@@ -307,7 +307,7 @@ _BUILDING_BASE = {
                      free_unit="harvester",
                      description="Harvesters unload crude oil here. Comes with one harvester."),
     "oil_rig": dict(footprint=(2, 2), hp=600, cost=500, build_time=12, power=-10, sight=5,
-                    requires_oil_field=True, pump_rate=8.0, storage=1500,
+                    requires_oil_field=True, pump_rate=20.0, storage=1500,
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
     "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=-20, sight=5,
                      produces=("soldier", "rocket_soldier", "medic"),
@@ -373,7 +373,7 @@ def building_def(faction: str, role: str) -> BuildingDef:
 # ---------------------------------------------------------------------------
 
 STARTING_OIL = 2500
-OIL_FIELD_RESERVE = 12000        # oil per field before it runs dry
+OIL_FIELD_RESERVE = 20000        # oil per field before it runs dry
 HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
 LOW_POWER_PRODUCTION_FACTOR = 0.5  # production speed when consumption > production

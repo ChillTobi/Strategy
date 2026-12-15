@@ -1,0 +1,374 @@
+"""Synthesised sound effects (no audio files).
+
+Every sound is generated once at start-up in pure Python (``array`` of signed
+16-bit samples -> ``pygame.mixer.Sound(buffer=...)``). :class:`SoundManager`
+maps world events to sounds, throttles rapid repeats, attenuates sounds far
+from the camera and silently does nothing when the mixer is unavailable.
+"""
+from __future__ import annotations
+
+import math
+import random
+import sys
+import time
+from array import array
+from typing import Callable, Dict, List, Optional, Tuple
+
+import pygame
+
+from . import data
+
+RATE = 22050
+
+#: minimum seconds between two plays of the same sound
+_MIN_GAP = {"mg": 0.05, "rifle": 0.06, "autocannon": 0.07, "flak": 0.08, "cannon": 0.12,
+            "rocket": 0.1, "explosion_small": 0.06, "explosion_medium": 0.1,
+            "explosion_large": 0.15, "click": 0.03, "unit_ready": 0.4, "complete": 0.5,
+            "placed": 0.2, "alert": 2.0, "error": 0.6, "power_down": 2.0, "heal": 0.5,
+            "impact": 0.05}
+#: maximum simultaneous instances of one sound
+_MAX_VOICES = {"mg": 4, "rifle": 4, "autocannon": 3, "flak": 3, "cannon": 3, "rocket": 3,
+               "explosion_small": 3, "explosion_medium": 3, "explosion_large": 3, "impact": 3}
+_DEFAULT_GAP = 0.08
+_DEFAULT_VOICES = 2
+#: per-sound base loudness
+_GAIN = {"mg": 0.45, "rifle": 0.4, "autocannon": 0.55, "flak": 0.55, "cannon": 0.8,
+         "rocket": 0.6, "explosion_small": 0.6, "explosion_medium": 0.8,
+         "explosion_large": 1.0, "click": 0.5, "unit_ready": 0.55, "complete": 0.6,
+         "placed": 0.6, "alert": 0.6, "error": 0.5, "power_down": 0.6, "impact": 0.4}
+
+_WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
+                  "rocket": "rocket", "flak": "flak"}
+
+
+# ---------------------------------------------------------------------------
+# synthesis helpers (pure Python, run once)
+# ---------------------------------------------------------------------------
+
+def _env(n: int, attack: float, decay_pow: float = 2.0) -> List[float]:
+    """Attack/decay envelope of n samples."""
+    a = max(1, int(attack * RATE))
+    out = []
+    for i in range(n):
+        if i < a:
+            out.append(i / a)
+        else:
+            t = (i - a) / max(1, n - a)
+            out.append((1.0 - t) ** decay_pow)
+    return out
+
+
+def _noise(rng: random.Random, n: int) -> List[float]:
+    r = rng.random
+    return [r() * 2.0 - 1.0 for _ in range(n)]
+
+
+def _lowpass(x: List[float], k: float) -> List[float]:
+    """One-pole low-pass; k in (0, 1], smaller = darker."""
+    out = []
+    y = 0.0
+    for v in x:
+        y += (v - y) * k
+        out.append(y)
+    return out
+
+
+def _sweep_lowpass(x: List[float], k0: float, k1: float) -> List[float]:
+    out = []
+    y = 0.0
+    n = max(1, len(x) - 1)
+    for i, v in enumerate(x):
+        k = k0 + (k1 - k0) * i / n
+        y += (v - y) * k
+        out.append(y)
+    return out
+
+
+def _normalize(x: List[float], peak: float = 0.9) -> List[float]:
+    m = max((abs(v) for v in x), default=0.0)
+    if m <= 1e-9:
+        return x
+    g = peak / m
+    return [v * g for v in x]
+
+
+def _tone(freq: float, n: int, shape: str = "sine", phase: float = 0.0) -> List[float]:
+    out = []
+    w = 2 * math.pi * freq / RATE
+    for i in range(n):
+        p = phase + w * i
+        if shape == "square":
+            out.append(1.0 if math.sin(p) >= 0 else -1.0)
+        elif shape == "tri":
+            out.append(2.0 / math.pi * math.asin(math.sin(p)))
+        else:
+            out.append(math.sin(p))
+    return out
+
+
+def _mul(a: List[float], b: List[float]) -> List[float]:
+    return [x * y for x, y in zip(a, b)]
+
+
+def _add(a: List[float], b: List[float], gb: float = 1.0) -> List[float]:
+    n = max(len(a), len(b))
+    out = [0.0] * n
+    for i, v in enumerate(a):
+        out[i] += v
+    for i, v in enumerate(b):
+        out[i] += v * gb
+    return out
+
+
+def _concat(*parts: List[float]) -> List[float]:
+    out: List[float] = []
+    for p in parts:
+        out.extend(p)
+    return out
+
+
+def _silence(sec: float) -> List[float]:
+    return [0.0] * int(sec * RATE)
+
+
+def _gunshot(rng, dur: float, k: float, body_hz: float, body: float) -> List[float]:
+    n = int(dur * RATE)
+    x = _mul(_lowpass(_noise(rng, n), k), _env(n, 0.001, 4.0))
+    thump = _mul(_tone(body_hz, n), _env(n, 0.001, 6.0))
+    return _normalize(_add(x, thump, body))
+
+
+def _boom(rng, dur: float, k: float, hz: float, crack: float) -> List[float]:
+    n = int(dur * RATE)
+    rumble = _mul(_sweep_lowpass(_noise(rng, n), k, k * 0.25), _env(n, 0.004, 2.2))
+    low = []
+    for i in range(n):
+        f = hz * (1.0 - 0.5 * i / n)
+        low.append(math.sin(2 * math.pi * f * i / RATE))
+    low = _mul(low, _env(n, 0.002, 3.0))
+    sharp = _mul(_noise(rng, n), _env(n, 0.0005, 40.0))
+    return _normalize(_add(_add(_normalize(rumble), low, 0.8), sharp, crack))
+
+
+def _chime(notes: List[Tuple[float, float]], shape: str = "sine") -> List[float]:
+    out: List[float] = []
+    for hz, dur in notes:
+        n = int(dur * RATE)
+        t = _add(_tone(hz, n, shape), _tone(hz * 2.0, n), 0.25)
+        out.extend(_mul(t, _env(n, 0.005, 1.6)))
+    return _normalize(out, 0.7)
+
+
+def synthesize_all(seed: int = 99) -> Dict[str, List[float]]:
+    """All game sounds as float sample lists in [-1, 1] (mono, ``RATE`` Hz)."""
+    rng = random.Random(seed)
+    s: Dict[str, List[float]] = {}
+    s["mg"] = _gunshot(rng, 0.09, 0.55, 140, 0.4)
+    s["rifle"] = _gunshot(rng, 0.11, 0.45, 180, 0.3)
+    s["autocannon"] = _gunshot(rng, 0.16, 0.3, 90, 0.8)
+    s["flak"] = _concat(_gunshot(rng, 0.12, 0.35, 110, 0.6),
+                        _mul(_lowpass(_noise(rng, int(0.12 * RATE)), 0.5),
+                             _env(int(0.12 * RATE), 0.01, 3.0)))
+    s["cannon"] = _boom(rng, 0.55, 0.22, 70, 0.5)
+    # rocket: filtered noise whoosh with a swelling envelope
+    n = int(0.6 * RATE)
+    whoosh = _sweep_lowpass(_noise(rng, n), 0.05, 0.35)
+    env = [math.sin(math.pi * min(1.0, i / n * 1.2)) ** 1.5 for i in range(n)]
+    s["rocket"] = _normalize(_add(_mul(whoosh, env),
+                                  _mul(_noise(rng, n), _env(n, 0.001, 30.0)), 0.3))
+    s["explosion_small"] = _boom(rng, 0.5, 0.25, 90, 0.3)
+    s["explosion_medium"] = _boom(rng, 0.9, 0.18, 60, 0.35)
+    s["explosion_large"] = _boom(rng, 1.5, 0.12, 45, 0.4)
+    s["impact"] = _gunshot(rng, 0.07, 0.25, 70, 0.5)
+    n = int(0.03 * RATE)
+    s["click"] = _normalize(_mul(_add(_tone(1800, n, "tri"), _tone(900, n), 0.5),
+                                 _env(n, 0.001, 3.0)), 0.6)
+    s["unit_ready"] = _chime([(659.3, 0.12), (987.8, 0.24)])
+    s["complete"] = _chime([(523.3, 0.1), (659.3, 0.1), (784.0, 0.1), (1046.5, 0.3)])
+    s["placed"] = _normalize(_concat(_boom(rng, 0.18, 0.3, 110, 0.2)), 0.7)
+    s["alert"] = _normalize(_concat(_mul(_tone(880, int(0.16 * RATE), "square"),
+                                         _env(int(0.16 * RATE), 0.005, 0.6)),
+                                    _silence(0.04),
+                                    _mul(_tone(660, int(0.22 * RATE), "square"),
+                                         _env(int(0.22 * RATE), 0.005, 0.8))), 0.35)
+    n = int(0.25 * RATE)
+    s["error"] = _normalize(_mul(_add(_tone(140, n, "square"), _tone(147, n, "square")),
+                                 _env(n, 0.005, 0.7)), 0.3)
+    n = int(0.7 * RATE)
+    down = []
+    ph = 0.0
+    for i in range(n):
+        ph += 2 * math.pi * (420 - 300 * i / n) / RATE
+        down.append(math.sin(ph))
+    s["power_down"] = _normalize(_mul(down, _env(n, 0.01, 1.2)), 0.45)
+    s["heal"] = _chime([(880.0, 0.08), (1174.7, 0.12)], "tri")
+    return s
+
+
+def to_pcm16(samples: List[float], channels: int = 1, gain: float = 1.0) -> bytes:
+    """Float samples -> interleaved signed 16-bit native-endian PCM bytes."""
+    g = 32767.0 * gain
+    mono = array("h", (int(max(-1.0, min(1.0, v)) * g) for v in samples))
+    if channels == 1:
+        return mono.tobytes()
+    out = array("h", [0]) * (len(mono) * channels)
+    for c in range(channels):
+        out[c::channels] = mono
+    return out.tobytes()
+
+
+def _resample(samples: List[float], src: int, dst: int) -> List[float]:
+    if src == dst or not samples:
+        return samples
+    n = max(1, int(len(samples) * dst / src))
+    k = src / dst
+    last = len(samples) - 1
+    return [samples[min(last, int(i * k))] for i in range(n)]
+
+
+# ---------------------------------------------------------------------------
+# manager
+# ---------------------------------------------------------------------------
+
+class SoundManager:
+    """Plays synthesised effects for world events.
+
+    ``SoundManager(volume)`` initialises the mixer if needed; when that fails
+    every method silently does nothing (``enabled`` is False).
+
+    Set ``listener`` to the camera's world rect (``pygame.Rect``) to get
+    distance attenuation; ``human_pid`` selects whose notifications
+    (unit ready, construction complete, ...) are voiced.
+    """
+
+    def __init__(self, volume: float = 0.6, enabled: bool = True,
+                 clock: Callable[[], float] = time.perf_counter):
+        self.volume = max(0.0, min(1.0, float(volume)))
+        self.enabled = False
+        self.sounds: Dict[str, "pygame.mixer.Sound"] = {}
+        self.human_pid = 0
+        self.listener: Optional[pygame.Rect] = None
+        self._clock = clock
+        self._last: Dict[str, float] = {}
+        self._active: Dict[str, List[Tuple[float, float]]] = {}
+        self._lengths: Dict[str, float] = {}
+        if enabled:
+            self._init()
+
+    def _init(self) -> None:
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.pre_init(RATE, -16, 2, 512)
+                pygame.mixer.init()
+            spec = pygame.mixer.get_init()
+            if not spec:
+                return
+            freq, size, channels = spec
+            if size != -16:
+                return
+            pygame.mixer.set_num_channels(32)
+            raw = synthesize_all()
+            for name, samples in raw.items():
+                pcm = to_pcm16(_resample(samples, RATE, freq), channels, _GAIN.get(name, 0.6))
+                self.sounds[name] = pygame.mixer.Sound(buffer=pcm)
+                self._lengths[name] = len(samples) / RATE
+            self.enabled = True
+        except Exception as exc:       # no audio device, broken driver, ...
+            self.sounds.clear()
+            self.enabled = False
+            print(f"[sound] disabled: {exc}", file=sys.stderr)
+
+    # ------------------------------------------------------------------
+    def set_volume(self, v: float) -> None:
+        """Master effects volume 0..1."""
+        self.volume = max(0.0, min(1.0, float(v)))
+
+    def _attenuation(self, x: Optional[float], y: Optional[float]) -> float:
+        lr = self.listener
+        if lr is None or x is None or y is None:
+            return 1.0
+        cx, cy = lr.center
+        half = max(lr.w, lr.h) * 0.5
+        d = math.hypot(x - cx, y - cy)
+        if d <= half:
+            return 1.0
+        if d >= half * 3.0:
+            return 0.0
+        return 1.0 - (d - half) / (half * 2.0)
+
+    def play(self, name: str, volume: float = 1.0, x: Optional[float] = None,
+             y: Optional[float] = None) -> bool:
+        """Play a sound by name (throttled). Returns True if it was started."""
+        if not self.enabled or self.volume <= 0.0:
+            return False
+        snd = self.sounds.get(name)
+        if snd is None:
+            return False
+        vol = volume * self.volume * self._attenuation(x, y)
+        if vol <= 0.02:
+            return False
+        now = self._clock()
+        if now - self._last.get(name, -1e9) < _MIN_GAP.get(name, _DEFAULT_GAP):
+            return False
+        active = [(t, ln) for (t, ln) in self._active.get(name, []) if now - t < ln]
+        if len(active) >= _MAX_VOICES.get(name, _DEFAULT_VOICES):
+            self._active[name] = active
+            return False
+        try:
+            ch = snd.play()
+        except Exception:
+            return False
+        if ch is None:
+            return False
+        try:
+            ch.set_volume(min(1.0, vol))
+        except Exception:
+            pass
+        self._last[name] = now
+        active.append((now, self._lengths.get(name, 0.3)))
+        self._active[name] = active
+        return True
+
+    def handle(self, event: dict) -> None:
+        """Voice one world event (unknown types are ignored)."""
+        if not self.enabled:
+            return
+        t = event.get("type")
+        try:
+            if t == "shot":
+                w = data.WEAPONS.get(event.get("weapon"))
+                if w is None:
+                    return
+                name = _WARHEAD_SOUND.get(w.warhead, "mg")
+                if w.id == "rifle":
+                    name = "rifle"
+                self.play(name, 1.0, event.get("x"), event.get("y"))
+            elif t == "explosion":
+                size = event.get("size", "medium")
+                self.play(f"explosion_{size}", 1.0, event.get("x"), event.get("y"))
+            elif t == "impact":
+                if event.get("warhead") in ("cannon", "rocket"):
+                    self.play("impact", 0.7, event.get("x"), event.get("y"))
+            elif event.get("pid") != self.human_pid:
+                return
+            elif t == "unit_ready":
+                self.play("unit_ready")
+            elif t == "building_complete":
+                self.play("complete")
+            elif t == "building_placed":
+                self.play("placed")
+            elif t == "under_attack":
+                self.play("alert")
+            elif t in ("insufficient_oil", "cannot_build"):
+                self.play("error")
+            elif t == "low_power":
+                self.play("power_down")
+        except (TypeError, ValueError, KeyError):
+            pass
+
+    def stop_all(self) -> None:
+        if self.enabled:
+            try:
+                pygame.mixer.stop()
+            except Exception:
+                pass

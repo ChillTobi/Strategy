@@ -1,0 +1,406 @@
+"""SpriteBank: cached pre-rendered rotations of every 3D model, plus icons.
+
+Every unit body, turret and shadow is rendered at ``ROTATIONS`` (32) yaw
+angles by the software renderer in :mod:`wasteland.render3d`; buildings are
+rendered once per look ("complete", "construct", "damaged"). Everything is
+rendered lazily on first use and cached; :meth:`SpriteBank.warmup`
+pre-renders it all (about 2-3 s for both factions).
+
+All sprite getters return ``(surface, (ax, ay))``: blit the surface at the
+entity's projected screen position plus the anchor offset. The projected
+position is the unit centre (at its altitude) for units and the footprint
+top-left corner for buildings.
+"""
+from __future__ import annotations
+
+import math
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
+
+import pygame
+
+from . import data, models
+from .render3d import Model, mix, render, render_shadow
+from .settings import HEIGHT_SCALE, TILE
+
+Sprite = Tuple[pygame.Surface, Tuple[int, int]]
+
+_TWO_PI = 2.0 * math.pi
+BUILDING_STATES = ("complete", "construct", "damaged")
+
+
+def _fin(sprite: Sprite) -> Sprite:
+    """Convert a finished sprite to the display's pixel format (faster blits)."""
+    surf, anchor = sprite
+    if pygame.display.get_surface() is not None:
+        try:
+            surf = surf.convert_alpha()
+        except pygame.error:
+            pass
+    return surf, anchor
+
+
+def outlined(sprite: Sprite, alpha: int = 120) -> Sprite:
+    """Add a soft 1 px dark outline around a sprite (readability on busy ground)."""
+    surf, (ax, ay) = sprite
+    w, h = surf.get_size()
+    sil = surf.copy()
+    sil.fill((14, 12, 10, 0), special_flags=pygame.BLEND_RGBA_MAX)
+    sil.fill((14, 12, 10, 255), special_flags=pygame.BLEND_RGBA_MIN)
+    sil.fill((255, 255, 255, alpha), special_flags=pygame.BLEND_RGBA_MULT)
+    out = pygame.Surface((w + 2, h + 2), pygame.SRCALPHA)
+    for dx, dy in ((0, 1), (2, 1), (1, 0), (1, 2)):
+        out.blit(sil, (dx, dy))
+    out.blit(surf, (1, 1))
+    return out, (ax - 1, ay - 1)
+
+
+def _turret_roles() -> set:
+    out = set()
+    for (f, role), u in data.UNITS.items():
+        if any(data.WEAPONS[w].turret for w in u.weapons):
+            out.add(role)
+    return out
+
+
+class SpriteBank:
+    """Pre-rendered, cached sprites for all units, buildings and icons."""
+
+    ROTATIONS = 32
+    ROTOR_FRAMES = 12
+    WRECK_ROTATIONS = 8
+    ICON_SIZE = (96, 64)
+
+    def __init__(self):
+        self._unit_sprites: Dict[tuple, List[Optional[Sprite]]] = {}
+        self._building_sprites: Dict[tuple, Sprite] = {}
+        self._icons: Dict[tuple, pygame.Surface] = {}
+        self._rotors: Dict[tuple, List[pygame.Surface]] = {}
+        self._ghosts: Dict[tuple, Sprite] = {}
+        self._wreck_models: Dict[tuple, Model] = {}
+        self._turret_roles = _turret_roles()
+
+    # ------------------------------------------------------------------
+    # helpers
+    # ------------------------------------------------------------------
+    @classmethod
+    def rot_index(cls, angle: float, n: Optional[int] = None) -> int:
+        """Index of the pre-rendered rotation closest to ``angle``."""
+        n = n or cls.ROTATIONS
+        return int(round(angle / _TWO_PI * n)) % n
+
+    @staticmethod
+    def team_color(faction: str) -> Tuple[int, int, int]:
+        return data.FACTIONS[faction].color
+
+    def _cached_rot(self, key: tuple, idx: int, n: int, make: Callable[[float], Sprite]) -> Sprite:
+        lst = self._unit_sprites.get(key)
+        if lst is None:
+            lst = [None] * n
+            self._unit_sprites[key] = lst
+        spr = lst[idx]
+        if spr is None:
+            spr = _fin(make(idx * _TWO_PI / n))
+            lst[idx] = spr
+        return spr
+
+    # ------------------------------------------------------------------
+    # units
+    # ------------------------------------------------------------------
+    def unit_body(self, faction: str, role: str, angle: float, frame: int = 0) -> Sprite:
+        """Body sprite. ``frame`` 1/2 are infantry stride poses (0 = standing)."""
+        um = models.unit_model(faction, role)
+        if frame and um.walk:
+            model = um.walk[(frame - 1) % len(um.walk)]
+        else:
+            frame = 0
+            model = um.body
+        col = self.team_color(faction)
+        return self._cached_rot(("body", faction, role, frame), self.rot_index(angle),
+                                self.ROTATIONS, lambda a: outlined(render(model, a, col)))
+
+    def unit_turret(self, faction: str, role: str, angle: float,
+                    body_angle: Optional[float] = None) -> Optional[Sprite]:
+        """Turret sprite (or None for units without a turret).
+
+        The anchor is relative to the unit centre. If ``body_angle`` is given
+        the turret mount offset (rotated with the hull) is included, so the
+        turret sits exactly on its ring; otherwise it is centred.
+        """
+        um = models.unit_model(faction, role)
+        if um.turret is None:
+            return None
+        col = self.team_color(faction)
+        surf, (ax, ay) = self._cached_rot(("turret", faction, role), self.rot_index(angle),
+                                          self.ROTATIONS, lambda a: render(um.turret, a, col))
+        if body_angle is not None:
+            ox, oy = self.turret_offset(faction, role, body_angle)
+            return surf, (ax + ox, ay + oy)
+        return surf, (ax, ay)
+
+    def turret_offset(self, faction: str, role: str, body_angle: float) -> Tuple[int, int]:
+        """Screen offset of the turret pivot from the unit centre."""
+        um = models.unit_model(faction, role)
+        mx, my = um.turret_mount
+        if not mx and not my:
+            return (0, 0)
+        # snap to the same rotation as the body sprite to keep them aligned
+        a = self.rot_index(body_angle) * _TWO_PI / self.ROTATIONS
+        c, s = math.cos(a), math.sin(a)
+        return (int(round(mx * c - my * s)), int(round(mx * s + my * c)))
+
+    def unit_shadow(self, faction: str, role: str, angle: float) -> Sprite:
+        """Soft ground shadow (body + turret). Anchor relative to the ground point."""
+        um = models.unit_model(faction, role)
+
+        def make(a: float) -> Sprite:
+            m = Model([um.body])
+            if um.turret is not None:
+                mx, my = um.turret_mount
+                m.add(um.turret.move(mx, my))
+            return render_shadow(m, a, alpha=90 if um.rotor is None else 70)
+        return self._cached_rot(("shadow", faction, role), self.rot_index(angle),
+                                self.ROTATIONS, make)
+
+    def rotor(self, faction: str, role: str, angle: float, phase: float) -> Optional[Sprite]:
+        """Animated translucent rotor disc + blurred blades.
+
+        ``phase`` is any increasing animation time (e.g. ``unit.anim``); the
+        anchor is relative to the unit's projected screen position (already
+        including altitude) and includes the rotor hub offset.
+        """
+        um = models.unit_model(faction, role)
+        if um.rotor is None:
+            return None
+        rx, ry, rz, radius, blades = um.rotor
+        key = (faction, role)
+        frames = self._rotors.get(key)
+        if frames is None:
+            frames = [_fin((self._make_rotor_frame(radius, blades, i), (0, 0)))[0]
+                      for i in range(self.ROTOR_FRAMES)]
+            self._rotors[key] = frames
+        idx = int(phase * 40.0) % self.ROTOR_FRAMES
+        surf = frames[idx]
+        a = self.rot_index(angle) * _TWO_PI / self.ROTATIONS
+        c, s = math.cos(a), math.sin(a)
+        hx = rx * c - ry * s
+        hy = rx * s + ry * c - rz * HEIGHT_SCALE
+        half = surf.get_width() // 2
+        return surf, (int(round(hx)) - half, int(round(hy)) - half)
+
+    def _make_rotor_frame(self, radius: float, blades: int, frame: int) -> pygame.Surface:
+        r = int(radius)
+        size = 2 * r + 4
+        c = size // 2
+        surf = pygame.Surface((size, size), pygame.SRCALPHA)
+        pygame.draw.circle(surf, (20, 22, 22, 38), (c, c), r)
+        pygame.draw.circle(surf, (210, 210, 200, 40), (c, c), r, 1)
+        sym = _TWO_PI / blades
+        base = frame / self.ROTOR_FRAMES * sym
+        layer = pygame.Surface((size, size), pygame.SRCALPHA)
+        for trail, alpha, width in ((0.42, 34, 3), (0.26, 60, 3), (0.12, 100, 2), (0.0, 175, 2)):
+            layer.fill((0, 0, 0, 0))
+            for b in range(blades):
+                a = base + b * sym - trail
+                ex = c + math.cos(a) * r
+                ey = c + math.sin(a) * r
+                pygame.draw.line(layer, (24, 24, 24, alpha), (c, c), (ex, ey), width)
+            surf.blit(layer, (0, 0))
+        pygame.draw.circle(surf, (40, 40, 40, 230), (c, c), 2)
+        return surf
+
+    def wreck(self, faction: str, role: str, angle: float) -> Sprite:
+        """Charred hulk of a destroyed vehicle (8 rotations, lazily rendered)."""
+        key = (faction, role)
+        m = self._wreck_models.get(key)
+        if m is None:
+            um = models.unit_model(faction, role)
+            m = Model()
+            for p in um.body.parts:
+                if not p.fragile:
+                    m.add(p.copy(color=mix(p.color if not p.team else (90, 80, 70),
+                                           (30, 27, 24), 0.62),
+                                 team=False, emissive=False, shine=0.0))
+            if um.turret is not None:
+                mx, my = um.turret_mount
+                t = um.turret.rot_z(0.7).move(mx, my)
+                for p in t.parts:
+                    m.add(p.copy(color=mix(p.color, (30, 27, 24), 0.62), team=False,
+                                 shine=0.0))
+            m = m.scale(1.0, 1.0, 0.85)
+            self._wreck_models[key] = m
+        return self._cached_rot(("wreck", faction, role),
+                                self.rot_index(angle, self.WRECK_ROTATIONS),
+                                self.WRECK_ROTATIONS, lambda a: render(m, a, None))
+
+    # ------------------------------------------------------------------
+    # buildings
+    # ------------------------------------------------------------------
+    def _building_model(self, faction: str, role: str, state: str) -> Model:
+        bm = models.building_model(faction, role)
+        if state not in BUILDING_STATES:
+            state = "complete"
+        return getattr(bm, state)
+
+    def building(self, faction: str, role: str, state: str = "complete") -> Sprite:
+        """Building sprite; anchor relative to the footprint top-left corner."""
+        if state not in BUILDING_STATES:
+            state = "complete"
+        key = ("b", faction, role, state)
+        spr = self._building_sprites.get(key)
+        if spr is None:
+            spr = _fin(render(self._building_model(faction, role, state), 0.0,
+                              self.team_color(faction)))
+            self._building_sprites[key] = spr
+        return spr
+
+    def building_shadow(self, faction: str, role: str, state: str = "complete") -> Sprite:
+        """Soft ground shadow of a building (anchor relative to footprint top-left)."""
+        if state not in BUILDING_STATES:
+            state = "complete"
+        key = ("s", faction, role, state)
+        spr = self._building_sprites.get(key)
+        if spr is None:
+            spr = _fin(render_shadow(self._building_model(faction, role, state), 0.0, alpha=100))
+            self._building_sprites[key] = spr
+        return spr
+
+    def building_turret(self, faction: str, role: str, angle: float) -> Optional[Sprite]:
+        """Rotating gun of main_building / light_tower; anchor relative to the
+        projected (ground) building centre."""
+        bm = models.building_model(faction, role)
+        if bm.turret is None:
+            return None
+        col = self.team_color(faction)
+        surf, (ax, ay) = self._cached_rot(("bturret", faction, role), self.rot_index(angle),
+                                          self.ROTATIONS, lambda a: render(bm.turret, a, col))
+        w, h = bm.footprint
+        mx, my = bm.turret_mount
+        return surf, (ax + int(round(mx - w * TILE / 2)), ay + int(round(my - h * TILE / 2)))
+
+    def building_emitters(self, faction: str, role: str) -> List[Tuple[float, float, float, str]]:
+        """Ambient (x, y, z, kind) emitters in footprint coordinates; kind is
+        "smoke", "steam" or "flame"."""
+        return list(models.building_model(faction, role).emitters)
+
+    def building_height(self, faction: str, role: str) -> float:
+        return models.building_model(faction, role).height
+
+    def ghost(self, faction: str, role: str) -> Sprite:
+        """Translucent complete-building sprite for the placement preview."""
+        key = (faction, role)
+        g = self._ghosts.get(key)
+        if g is None:
+            surf, anchor = self.building(faction, role, "complete")
+            s2 = surf.copy()
+            s2.fill((255, 255, 255, 150), special_flags=pygame.BLEND_RGBA_MULT)
+            g = (s2, anchor)
+            self._ghosts[key] = g
+        return g
+
+    # ------------------------------------------------------------------
+    # icons
+    # ------------------------------------------------------------------
+    def icon(self, faction: str, role: str, size: Tuple[int, int] = (96, 64)) -> pygame.Surface:
+        """Sidebar button picture: lit model render on a dark gradient plate."""
+        size = (int(size[0]), int(size[1]))
+        key = (faction, role, size)
+        ic = self._icons.get(key)
+        if ic is None:
+            ic = _fin((self._make_icon(faction, role, size), (0, 0)))[0]
+            self._icons[key] = ic
+        return ic
+
+    def _icon_model(self, faction: str, role: str) -> Tuple[Model, float]:
+        if (faction, role) in data.UNITS:
+            um = models.unit_model(faction, role)
+            m = Model([um.body])
+            yaw = 2.45
+            if um.turret is not None:
+                mx, my = um.turret_mount
+                m.add(um.turret.move(mx, my))
+            return m, yaw
+        bm = models.building_model(faction, role)
+        m = Model([bm.complete])
+        if bm.turret is not None:
+            mx, my = bm.turret_mount
+            m.add(bm.turret.rot_z(2.3).move(mx, my))
+        return m, 0.0
+
+    def _make_icon(self, faction: str, role: str, size: Tuple[int, int]) -> pygame.Surface:
+        w, h = size
+        plate = pygame.Surface(size, pygame.SRCALPHA)
+        top, bot = (58, 55, 50), (20, 19, 18)
+        tint = data.FACTIONS.get(faction).dark if faction in data.FACTIONS else (40, 40, 40)
+        for y in range(h):
+            t = y / max(1, h - 1)
+            col = mix(top, bot, t)
+            col = mix(col, tint, 0.12 * (1 - t))
+            pygame.draw.line(plate, col + (255,), (0, y), (w - 1, y))
+        # soft spotlight behind the model
+        gw, gh = max(4, w // 4), max(4, h // 4)
+        glow = pygame.Surface((gw, gh), pygame.SRCALPHA)
+        for i in range(8, 0, -1):
+            rw, rh = gw * i / 8.0, gh * 0.8 * i / 8.0
+            pygame.draw.ellipse(glow, (255, 236, 200, int(10 * (9 - i))),
+                                (gw / 2 - rw / 2, gh * 0.58 - rh / 2, rw, rh))
+        plate.blit(pygame.transform.smoothscale(glow, size), (0, 0))
+        model, yaw = self._icon_model(faction, role)
+        surf1, a1 = render(model, yaw, self.team_color(faction), ss=1, outline=False)
+        bw, bh = surf1.get_size()
+        scale = min((w - 10) / max(1, bw - 4), (h - 10) / max(1, bh - 4), 6.0)
+        surf, anchor = render(model, yaw, self.team_color(faction), scale=scale, ss=2)
+        shadow, sa = render_shadow(model, yaw, scale=scale, alpha=110)
+        sw, sh = surf.get_size()
+        ox = (w - sw) // 2 - anchor[0]
+        oy = (h - sh) // 2 - anchor[1]
+        plate.blit(shadow, (ox + sa[0], oy + sa[1]))
+        plate.blit(surf, (ox + anchor[0], oy + anchor[1]))
+        # bevelled frame
+        pygame.draw.line(plate, (96, 90, 80), (0, 0), (w - 1, 0))
+        pygame.draw.line(plate, (96, 90, 80), (0, 0), (0, h - 1))
+        pygame.draw.line(plate, (10, 10, 10), (0, h - 1), (w - 1, h - 1))
+        pygame.draw.line(plate, (10, 10, 10), (w - 1, 0), (w - 1, h - 1))
+        pygame.draw.line(plate, data.FACTIONS[faction].color, (1, h - 2), (w // 4, h - 2))
+        return plate
+
+    # ------------------------------------------------------------------
+    # warmup
+    # ------------------------------------------------------------------
+    def warmup(self, factions: Optional[Iterable[str]] = None,
+               progress_cb: Optional[Callable[[float], None]] = None) -> None:
+        """Pre-render everything for ``factions`` (default: all).
+
+        ``progress_cb(fraction)`` is called regularly with a value in 0..1.
+        """
+        facs = list(factions) if factions else list(data.FACTION_IDS)
+        jobs: List[Callable[[], object]] = []
+        n = self.ROTATIONS
+        for f in facs:
+            for role in data.UNIT_ROLES:
+                um = models.unit_model(f, role)
+                frames = [0] + ([1, 2] if um.walk else [])
+                for i in range(n):
+                    a = i * _TWO_PI / n
+                    for fr in frames:
+                        jobs.append(lambda f=f, r=role, a=a, fr=fr: self.unit_body(f, r, a, fr))
+                    jobs.append(lambda f=f, r=role, a=a: self.unit_shadow(f, r, a))
+                    if um.turret is not None:
+                        jobs.append(lambda f=f, r=role, a=a: self.unit_turret(f, r, a))
+                if um.rotor is not None:
+                    jobs.append(lambda f=f, r=role: self.rotor(f, r, 0.0, 0.0))
+                jobs.append(lambda f=f, r=role: self.icon(f, r, self.ICON_SIZE))
+            for role in data.BUILDING_ROLES:
+                for st in BUILDING_STATES:
+                    jobs.append(lambda f=f, r=role, st=st: self.building(f, r, st))
+                    jobs.append(lambda f=f, r=role, st=st: self.building_shadow(f, r, st))
+                if models.building_model(f, role).turret is not None:
+                    for i in range(n):
+                        a = i * _TWO_PI / n
+                        jobs.append(lambda f=f, r=role, a=a: self.building_turret(f, r, a))
+                jobs.append(lambda f=f, r=role: self.icon(f, r, self.ICON_SIZE))
+        total = len(jobs)
+        step = max(1, total // 100)
+        for i, job in enumerate(jobs):
+            job()
+            if progress_cb is not None and (i % step == 0 or i == total - 1):
+                progress_cb((i + 1) / total)

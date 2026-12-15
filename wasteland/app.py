@@ -1,0 +1,667 @@
+"""Application: window, scene stack, main loop, loading and the game scene.
+
+``python main.py [--windowed|--fullscreen] [--seed N] [--quickstart FACTION]
+[--difficulty D] [--map-size S] [--no-sound]``
+
+Structure
+---------
+:class:`App` owns the window, the :class:`~wasteland.sound.SoundManager`,
+the shared :class:`~wasteland.sprites.SpriteBank` and a stack of
+:class:`~wasteland.ui_widgets.Scene` objects. Only the top scene receives
+events and updates; overlay scenes (pause, settings, ...) are drawn over the
+scenes below them, which therefore stay visible but frozen - pausing stops
+the simulation.
+
+:meth:`App.step` runs exactly one frame (events -> update -> draw -> flip)
+and is what the blocking :meth:`App.run` loop calls; tests drive the app by
+posting synthetic pygame events and calling ``step(dt)`` themselves.
+
+:class:`GameScene` runs the fixed-step simulation (accumulator, ``SIM_DT``,
+at most ``MAX_SIM_STEPS`` per frame), updates the AI controllers every tick,
+drains world events each frame into effects / sound / HUD messages, and draws
+the battlefield, the sidebar and the context cursor.
+
+:class:`LoadingScene` builds a game step by step across frames (map, terrain
+prerender, sprite warm-up) and redraws its progress bar from the progress
+callbacks so the window stays responsive.
+"""
+from __future__ import annotations
+
+import argparse
+import random
+import sys
+import time
+import traceback
+from typing import Iterable, List, Optional
+
+import pygame
+
+from . import data, saveload
+from .camera import Camera
+from .hud import Sidebar
+from .input import InputController, draw_cursor
+from .menus import (TIPS, Backdrop, GameOverScene, MainMenuScene, MessageScene, NewGameScene,
+                    PauseScene, draw_loading)
+from .settings import (DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, MINIMAP_SIZE, SIDEBAR_W,
+                       SIM_DT, TILE, UserSettings)
+from .sound import SoundManager
+from .ui_widgets import Scene, Theme, Widget, blit_text
+
+#: maximum simulation ticks per rendered frame (avoids the spiral of death)
+MAX_SIM_STEPS = 5
+#: delay between the game_over event and the victory / defeat screen
+GAME_OVER_DELAY = 2.5
+
+
+def make_ai(world, pid: int, difficulty: str):
+    """Create the AI controller for ``pid`` (None if the AI module is missing)."""
+    try:
+        from .ai import AIController
+    except ImportError as exc:
+        print(f"[app] AI unavailable: {exc}", file=sys.stderr)
+        return None
+    return AIController(world, pid, difficulty)
+
+
+# ---------------------------------------------------------------------------
+# game scene
+# ---------------------------------------------------------------------------
+
+class GameScene(Scene):
+    """The battlefield: simulation, AI, renderer, sidebar and input."""
+
+    def __init__(self, app, world, ais, terrain, meta: Optional[dict] = None):
+        super().__init__(app)
+        from .effects import Effects
+        from .view import WorldRenderer
+        meta = dict(meta or {})
+        self.world = world
+        self.ais = [a for a in (ais or []) if a is not None]
+        self.terrain = terrain
+        self.pid = int(meta.get("human_pid", 0))
+        self.meta = meta
+        self.sprites = app.sprites
+        self.sound = app.sound
+        if self.sound is not None:
+            self.sound.human_pid = self.pid
+        self.effects = Effects(seed=world.seed)
+        self.renderer = WorldRenderer(world, self.sprites, terrain, self.effects)
+        W, H = app.screen.get_size()
+        m = world.map
+        self.camera = Camera(0, 0, pygame.Rect(0, 0, W - SIDEBAR_W, H), m.width * TILE,
+                             m.height * TILE)
+        self.input = InputController(self)
+        self.hud = Sidebar(self, pygame.Rect(W - SIDEBAR_W, 0, SIDEBAR_W, H))
+        cam = meta.get("camera")
+        if cam and len(cam) == 2:
+            self.camera.center_on(float(cam[0]), float(cam[1]))
+        else:
+            self.input.go_home()
+        self.acc = 0.0
+        self.frame_dt = 0.0
+        self.game_over_t: Optional[float] = None
+        self.game_over_shown = False
+        self.edge_dir = (0, 0)
+        self._ai_failed: set = set()
+        if world.winner is not None:
+            self.game_over_shown = True
+
+    # ------------------------------------------------------------------
+    # helpers used by the HUD / input
+    # ------------------------------------------------------------------
+    def notify(self, msg: str, kind: str = "info") -> None:
+        self.hud.notify(msg, kind)
+
+    def open_pause_menu(self) -> None:
+        if self.app.top is self:
+            self.input.cancel_placement()
+            self.app.push(PauseScene(self.app))
+
+    def save_meta(self) -> dict:
+        """HUD-independent state stored in a save game."""
+        cx, cy = self.camera.center
+        return {"human_pid": self.pid, "human_faction": self.world.players[self.pid].faction,
+                "difficulty": self.world.difficulty,
+                "map_size": getattr(self.world, "map_size", "medium"),
+                "seed": self.world.seed, "camera": [cx, cy], "game_time": self.world.time}
+
+    def on_resize(self) -> None:
+        W, H = self.app.screen.get_size()
+        self.camera.set_view_rect(pygame.Rect(0, 0, W - SIDEBAR_W, H))
+        self.hud.layout(pygame.Rect(W - SIDEBAR_W, 0, SIDEBAR_W, H))
+
+    # ------------------------------------------------------------------
+    # events
+    # ------------------------------------------------------------------
+    def handle_event(self, ev) -> None:
+        if ev.type == pygame.KEYDOWN:
+            if ev.key == pygame.K_ESCAPE:
+                if self.input.placement_role:
+                    self.input.cancel_placement()
+                else:
+                    self.open_pause_menu()
+                return
+            if ev.key == pygame.K_F5:
+                self.quick_save()
+                return
+            if ev.key == pygame.K_F9:
+                self.quick_load()
+                return
+            if ev.key in (pygame.K_p, pygame.K_PAUSE, pygame.K_F10):
+                self.open_pause_menu()
+                return
+            if self.hud.handle_event(ev):
+                return
+            self.input.handle_event(ev)
+            return
+        if ev.type == pygame.MOUSEMOTION:
+            self.hud.handle_event(ev)
+            self.input.handle_event(ev)
+            return
+        if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+            input_busy = self.input._press is not None or self.camera.dragging
+            if not input_busy and self.hud.wants_event(ev):
+                self.hud.handle_event(ev)
+            else:
+                self.input.handle_event(ev)
+
+    def quick_save(self) -> None:
+        ok, msg = self.app.save_current_game(saveload.QUICKSAVE, "Quicksave")
+        self.notify("Quicksave done" if ok else msg, "good" if ok else "bad")
+
+    def quick_load(self) -> None:
+        if saveload.QUICKSAVE not in saveload.saves_by_slot():
+            self.notify("No quicksave yet (F5)", "warn")
+            return
+        self.app.load_saved_game(saveload.QUICKSAVE)
+
+    # ------------------------------------------------------------------
+    # simulation
+    # ------------------------------------------------------------------
+    def sim_tick(self) -> None:
+        """Advance the world and the AIs by one fixed step."""
+        self.world.update(SIM_DT)
+        for ai in self.ais:
+            if id(ai) in self._ai_failed:
+                continue
+            try:
+                ai.update(SIM_DT)
+            except Exception:          # a broken AI must not take the game down
+                self._ai_failed.add(id(ai))
+                traceback.print_exc()
+
+    def process_world_events(self) -> List[dict]:
+        events = self.world.drain_events()
+        for ev in events:
+            self.effects.handle(ev)
+            if self.sound is not None:
+                self.sound.handle(ev)
+            self.hud.handle_world_event(ev)
+            t = ev.get("type")
+            if t == "field_depleted":
+                try:
+                    self.terrain.oil_field_changed(int(ev.get("field_id")))
+                except (TypeError, ValueError):
+                    pass
+            elif t == "game_over" and self.game_over_t is None:
+                self.game_over_t = GAME_OVER_DELAY
+                won = ev.get("winner") == self.pid
+                self.notify("Victory!" if won else "Your base has been destroyed", "good" if won else "bad")
+        return events
+
+    def update(self, dt: float) -> None:
+        dt = max(0.0, min(dt, 0.25))
+        self.frame_dt = dt
+        self.acc += dt
+        steps = 0
+        while self.acc >= SIM_DT - 1e-9 and steps < MAX_SIM_STEPS:
+            self.sim_tick()
+            self.acc -= SIM_DT
+            steps += 1
+        if steps >= MAX_SIM_STEPS:
+            self.acc = 0.0          # drop the backlog instead of spiralling
+        self.process_world_events()
+        self.effects.update(dt)
+        app = self.app
+        self.edge_dir = self.camera.update(dt, app.settings, app.mouse_pos, app.screen.get_size(),
+                                           app.mouse_focused(), app.keys_down,
+                                           s_scrolls=not self.input.own_units())
+        if self.sound is not None:
+            self.sound.listener = self.camera.world_rect()
+        self.input.update(dt)
+        self.hud.update(dt)
+        if self.game_over_t is not None and not self.game_over_shown:
+            self.game_over_t -= dt
+            if self.game_over_t <= 0:
+                self.game_over_shown = True
+                self.app.push(GameOverScene(self.app, self.world.winner == self.pid))
+
+    # ------------------------------------------------------------------
+    # drawing
+    # ------------------------------------------------------------------
+    def draw(self, surf: pygame.Surface) -> None:
+        inp = self.input
+        self.renderer.draw(surf, self.camera, self.pid, inp.selection, inp.hover_id,
+                           inp.placement_info(), inp.drag_rect)
+        inp.draw_overlay(surf)
+        vr = self.camera.view_rect
+        self.hud.draw_notifications(surf, vr)
+        if self.app.top is self and not self.world.players[self.pid].defeated and \
+                self.world.players[self.pid].low_power and int(self.hud.time * 2) % 2 == 0:
+            # bottom centre: the message ticker owns the top-left corner
+            blit_text(surf, "LOW POWER", (vr.centerx, vr.bottom - 14), 18, Theme.BAD, bold=True,
+                      anchor="midbottom")
+        self.hud.draw(surf)
+        if self.app.top is self:
+            self.hud.draw_tooltip(surf)
+        if self.app.settings.show_fps:
+            fps = self.app.clock.get_fps()
+            blit_text(surf, f"{fps:5.1f} FPS", (vr.right - 10, vr.y + 8), 14, Theme.TEXT,
+                      anchor="topright")
+
+    def cursor_kind(self, pos) -> str:
+        if self.camera.dragging:
+            return "pan"
+        if self.hud.rect.collidepoint(pos):
+            if self.hud.minimap_rect.collidepoint(pos) and self.input.own_units():
+                return "move"
+            return "arrow"
+        return self.input.cursor_kind(pos)
+
+
+# ---------------------------------------------------------------------------
+# loading scene
+# ---------------------------------------------------------------------------
+
+class LoadingScene(Scene):
+    """Builds a :class:`GameScene` across several frames with a progress bar.
+
+    ``new_game`` is the dict from the New Game screen (faction, difficulty,
+    map_size, seed, fog_of_war); ``loaded`` is ``(world, ais, meta)`` from
+    :func:`saveload.load_game`.
+    """
+
+    def __init__(self, app, new_game: Optional[dict] = None, loaded=None):
+        super().__init__(app)
+        self.new_game = new_game
+        self.loaded = loaded
+        self.stage = "Preparing"
+        self.progress = 0.0
+        self.tip = random.choice(TIPS)
+        self._job = self._work()
+        self._last_refresh = 0.0
+        self.done = False
+
+    def _set(self, stage: str, progress: float) -> None:
+        self.stage = stage
+        self.progress = progress
+
+    def _cb(self, lo: float, hi: float):
+        def cb(frac: float) -> None:
+            self.progress = lo + (hi - lo) * max(0.0, min(1.0, frac))
+            now = time.perf_counter()
+            if now - self._last_refresh > 1.0 / 30:
+                self._last_refresh = now
+                self.app.refresh()
+        return cb
+
+    def _work(self):
+        from .terrain import TerrainRenderer
+        from .world import World
+        app = self.app
+        if self.new_game is not None:
+            o = self.new_game
+            self._set("Generating the wasteland", 0.02)
+            yield
+            world = World(int(o["seed"]), o.get("map_size", "medium"),
+                          o.get("faction", "coalition"), o.get("difficulty", "normal"),
+                          bool(o.get("fog_of_war", True)))
+            ais = [make_ai(world, p.id, world.difficulty) for p in world.players if p.is_ai]
+            meta = {"human_pid": 0}
+        else:
+            world, ais, meta = self.loaded
+        self._set("Surveying the terrain", 0.08)
+        yield
+        terrain = TerrainRenderer(world.map)
+        self._set("Rendering terrain", 0.14)
+        yield
+        terrain.prerender_all(self._cb(0.14, 0.5))
+        terrain.minimap_base(MINIMAP_SIZE)
+        if not app.sprites_ready:
+            self._set("Building 3D models", 0.5)
+            yield
+            app.sprites.warmup(progress_cb=self._cb(0.5, 0.92))
+            app.sprites_ready = True
+            app.sprites._app_warm = True
+        self._set("Deploying forces", 0.94)
+        yield
+        game = GameScene(app, world, ais, terrain, meta)
+        game.hud.warm_icons()
+        self._set("Ready", 1.0)
+        yield
+        self.done = True
+        app.set_root(game)
+        if self.loaded is not None:
+            game.notify("Game loaded", "good")
+        else:
+            game.notify("Construct a power plant, a refinery and an oil rig", "info")
+
+    def update(self, dt: float) -> None:
+        self.app.backdrop.update(dt, self.app.screen.get_size())
+        if self.done:
+            return
+        try:
+            next(self._job)
+        except StopIteration:
+            self.done = True
+
+    def draw(self, surf) -> None:
+        draw_loading(surf, self.app.backdrop, self.stage, self.progress, self.tip)
+
+
+# ---------------------------------------------------------------------------
+# app
+# ---------------------------------------------------------------------------
+
+def _window_icon() -> pygame.Surface:
+    s = pygame.Surface((32, 32), pygame.SRCALPHA)
+    pygame.draw.rect(s, (40, 34, 28), (0, 0, 32, 32), border_radius=6)
+    pygame.draw.rect(s, (160, 50, 30), (8, 6, 16, 22), border_radius=3)
+    pygame.draw.line(s, (60, 16, 10), (8, 13), (23, 13), 2)
+    pygame.draw.line(s, (60, 16, 10), (8, 21), (23, 21), 2)
+    pygame.draw.circle(s, (242, 172, 52), (16, 17), 3)
+    return s
+
+
+class App:
+    """Window + scene stack + main loop (see module docstring)."""
+
+    def __init__(self, argv: Optional[Iterable[str]] = None, settings: Optional[UserSettings] = None,
+                 sprites=None, enable_sound: bool = True):
+        self.args = parse_args(list(argv) if argv is not None else [])
+        pygame.init()
+        self.settings = settings if settings is not None else UserSettings.load()
+        if self.args.windowed:
+            self.settings.fullscreen = False
+        elif self.args.fullscreen:
+            self.settings.fullscreen = True
+        self.screen = self._create_window()
+        pygame.display.set_caption(GAME_TITLE)
+        try:
+            pygame.display.set_icon(_window_icon())
+        except pygame.error:
+            pass
+        pygame.mouse.set_visible(False)
+        self.clock = pygame.time.Clock()
+        self.sound: Optional[SoundManager] = None
+        if enable_sound and not self.args.no_sound:
+            self.sound = SoundManager(self.settings.sfx_volume)
+            if not self.sound.enabled:
+                self.sound = None
+        Widget.click_hook = (lambda: self.sound.play("click", 0.7)) if self.sound else None
+        self.backdrop = Backdrop()
+        self.scenes: List[Scene] = []
+        self.running = True
+        self.time = 0.0
+        self.keys_down: set = set()
+        self.mods = 0
+        self.mouse_pos = (self.screen.get_width() // 2, self.screen.get_height() // 2)
+        self.force_mouse_focus: Optional[bool] = None
+        self._sprites = sprites
+        self.sprites_ready = bool(getattr(sprites, "_app_warm", False))
+        self.last_faction = "coalition"
+        self.show_cursor = True
+        if self.args.quickstart:
+            fac = self.args.quickstart if self.args.quickstart in data.FACTIONS else "coalition"
+            self.last_faction = fac
+            self.start_new_game({"faction": fac,
+                                 "difficulty": self.args.difficulty or self.settings.difficulty,
+                                 "map_size": self.args.map_size or self.settings.map_size,
+                                 "seed": self.args.seed if self.args.seed is not None
+                                 else random.randrange(1, 999999),
+                                 "fog_of_war": self.settings.fog_of_war})
+        else:
+            self.push(MainMenuScene(self))
+
+    # ------------------------------------------------------------------
+    # window
+    # ------------------------------------------------------------------
+    def _create_window(self) -> pygame.Surface:
+        w, h = (int(v) for v in self.settings.resolution)
+        w, h = max(1024, w), max(600, h)
+        flags = pygame.FULLSCREEN if self.settings.fullscreen else 0
+        try:
+            return pygame.display.set_mode((w, h), flags)
+        except pygame.error:
+            self.settings.fullscreen = False
+            return pygame.display.set_mode((w, h))
+
+    def apply_display_settings(self) -> None:
+        """Re-create the window from the settings and re-layout every scene."""
+        self.screen = self._create_window()
+        pygame.mouse.set_visible(False)
+        for s in self.scenes:
+            s.on_resize()
+
+    @property
+    def sprites(self):
+        """The shared SpriteBank (created lazily; needs the display)."""
+        if self._sprites is None:
+            from .sprites import SpriteBank
+            self._sprites = SpriteBank()
+        return self._sprites
+
+    @sprites.setter
+    def sprites(self, bank) -> None:
+        self._sprites = bank
+
+    # ------------------------------------------------------------------
+    # input state
+    # ------------------------------------------------------------------
+    def shift_held(self) -> bool:
+        return bool(self.keys_down & {pygame.K_LSHIFT, pygame.K_RSHIFT}) or \
+            bool(pygame.key.get_mods() & pygame.KMOD_SHIFT)
+
+    def ctrl_held(self) -> bool:
+        return bool(self.keys_down & {pygame.K_LCTRL, pygame.K_RCTRL}) or \
+            bool(pygame.key.get_mods() & pygame.KMOD_CTRL)
+
+    def mouse_focused(self) -> bool:
+        """Does the window have mouse focus (edge scrolling)?"""
+        if self.force_mouse_focus is not None:
+            return self.force_mouse_focus
+        return bool(pygame.mouse.get_focused())
+
+    # ------------------------------------------------------------------
+    # scene stack
+    # ------------------------------------------------------------------
+    @property
+    def top(self) -> Optional[Scene]:
+        return self.scenes[-1] if self.scenes else None
+
+    @property
+    def game(self) -> Optional[GameScene]:
+        """The current game scene, if one is on the stack."""
+        for s in reversed(self.scenes):
+            if isinstance(s, GameScene):
+                return s
+        return None
+
+    def push(self, scene: Scene) -> None:
+        self.scenes.append(scene)
+        scene.on_enter()
+
+    def pop(self) -> None:
+        if self.scenes:
+            s = self.scenes.pop()
+            s.on_exit()
+        if self.top is not None:
+            self.top.on_enter()
+
+    def set_root(self, scene: Scene) -> None:
+        """Replace the whole stack with ``scene``."""
+        while self.scenes:
+            self.scenes.pop().on_exit()
+        self.push(scene)
+
+    # ------------------------------------------------------------------
+    # actions used by the menus
+    # ------------------------------------------------------------------
+    def quit(self) -> None:
+        self.running = False
+
+    def go_main_menu(self) -> None:
+        if self.sound:
+            self.sound.stop_all()
+        self.set_root(MainMenuScene(self))
+
+    def open_new_game(self) -> None:
+        self.push(NewGameScene(self))
+
+    def open_new_game_from_game(self) -> None:
+        self.go_main_menu()
+        self.open_new_game()
+
+    def start_new_game(self, options: dict) -> None:
+        """Start loading a new game with the New Game screen options."""
+        o = dict(options)
+        if o.get("difficulty") not in DIFFICULTIES:
+            o["difficulty"] = "normal"
+        if o.get("map_size") not in MAP_SIZES:
+            o["map_size"] = "medium"
+        if o.get("faction") not in data.FACTIONS:
+            o["faction"] = "coalition"
+        self.set_root(LoadingScene(self, new_game=o))
+
+    def load_saved_game(self, slot) -> bool:
+        """Load a save; on failure show a message and stay where we are."""
+        try:
+            loaded = saveload.load_game(slot)
+        except saveload.SaveError as exc:
+            self.push(MessageScene(self, "Cannot load game", str(exc)))
+            return False
+        if self.sound:
+            self.sound.stop_all()
+        self.set_root(LoadingScene(self, loaded=loaded))
+        return True
+
+    def save_current_game(self, slot, name: str = ""):
+        """Save the running game; returns ``(ok, message)``."""
+        game = self.game
+        if game is None:
+            return False, "No game in progress"
+        meta = game.save_meta()
+        if name:
+            meta["name"] = name
+        try:
+            saveload.save_game(slot, game.world, game.ais, meta)
+        except saveload.SaveError as exc:
+            return False, str(exc)
+        return True, "Game saved"
+
+    # ------------------------------------------------------------------
+    # loop
+    # ------------------------------------------------------------------
+    def dispatch(self, ev) -> None:
+        """Track input state and hand the event to the top scene."""
+        if ev.type == pygame.QUIT:
+            self.running = False
+            return
+        if ev.type == pygame.KEYDOWN:
+            self.keys_down.add(ev.key)
+        elif ev.type == pygame.KEYUP:
+            self.keys_down.discard(ev.key)
+        elif ev.type == getattr(pygame, "WINDOWFOCUSLOST", -1):
+            self.keys_down.clear()
+        if hasattr(ev, "pos") and ev.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN,
+                                              pygame.MOUSEBUTTONUP):
+            self.mouse_pos = (int(ev.pos[0]), int(ev.pos[1]))
+        top = self.top
+        if top is not None:
+            top.handle_event(ev)
+
+    def draw(self) -> None:
+        surf = self.screen
+        if not self.scenes:
+            surf.fill((0, 0, 0))
+            return
+        i = len(self.scenes) - 1
+        while i > 0 and self.scenes[i].overlay:
+            i -= 1
+        for s in self.scenes[i:]:
+            s.draw(surf)
+        if self.show_cursor:
+            kind = self.top.cursor_kind(self.mouse_pos) if self.top else "arrow"
+            draw_cursor(surf, kind, self.mouse_pos, self.time)
+
+    def step(self, dt: Optional[float] = None) -> bool:
+        """Run one frame; ``dt`` defaults to the real frame time. Returns ``running``."""
+        if dt is None:
+            dt = self.clock.tick(FPS) / 1000.0
+        else:
+            self.clock.tick()
+        self.time += dt
+        for ev in pygame.event.get():
+            self.dispatch(ev)
+            if not self.running:
+                return False
+        if self.force_mouse_focus is None and pygame.mouse.get_focused():
+            # the OS cursor position is the freshest (events can lag a frame)
+            self.mouse_pos = pygame.mouse.get_pos()
+        top = self.top
+        if top is None:
+            self.running = False
+            return False
+        top.update(dt)
+        self.draw()
+        pygame.display.flip()
+        return self.running
+
+    def refresh(self) -> None:
+        """Redraw now (used from long loading callbacks); handles QUIT."""
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                self.running = False
+            elif ev.type == pygame.MOUSEMOTION:
+                self.mouse_pos = (int(ev.pos[0]), int(ev.pos[1]))
+        self.draw()
+        pygame.display.flip()
+
+    def run(self) -> None:
+        """Blocking main loop."""
+        while self.running:
+            self.step()
+        self.settings.save()
+
+
+# ---------------------------------------------------------------------------
+# entry point
+# ---------------------------------------------------------------------------
+
+def parse_args(argv: List[str]) -> argparse.Namespace:
+    """Command-line options (see ``python main.py --help``)."""
+    p = argparse.ArgumentParser(
+        prog="main.py", description=f"{GAME_TITLE} - a post-apocalyptic real-time strategy game.",
+        epilog="Without options the game opens the main menu. Settings and save games are "
+               "stored in ~/.wasteland_command (override with the WASTELAND_HOME variable).")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--windowed", action="store_true", help="start in a window")
+    g.add_argument("--fullscreen", action="store_true", help="start in fullscreen")
+    p.add_argument("--quickstart", metavar="FACTION", default=None, choices=data.FACTION_IDS,
+                   help="skip the menus and start a game as 'coalition' or 'raiders'")
+    p.add_argument("--seed", type=int, default=None, help="map seed for --quickstart (default: random)")
+    p.add_argument("--difficulty", choices=DIFFICULTIES, default=None,
+                   help="AI difficulty for --quickstart (default: from settings)")
+    p.add_argument("--map-size", dest="map_size", choices=tuple(MAP_SIZES), default=None,
+                   help="map size for --quickstart (default: from settings)")
+    p.add_argument("--no-sound", dest="no_sound", action="store_true", help="disable audio")
+    return p.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> None:
+    """Start the game (``python main.py``)."""
+    app = App(sys.argv[1:] if argv is None else argv)
+    try:
+        app.run()
+    finally:
+        pygame.quit()
