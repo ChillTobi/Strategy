@@ -1,0 +1,1709 @@
+"""Computer opponent for Wasteland Command.
+
+:class:`AIController` plays one side of the battle using exactly the same
+interface as the human player: the public :class:`~wasteland.world.World`
+queries and the ``cmd_*`` commands.  It never reads hidden information about
+the enemy -- enemy entities are only "known" once they have been seen through
+the fog of war (the only bonus is the economy multiplier
+``data.AI_INCOME_MULT`` that the simulation applies on delivery).
+
+The controller is split into four "brains" that run round-robin, one per
+``think_interval / 4`` seconds, so the per-tick cost stays tiny:
+
+``intel``       remember seen enemy buildings / units, detect attacks on own
+                property (hp drops, enemies in the base) and decide threats.
+``economy``     build order, building placement, bulldozers, harvesters.
+``production``  trains dozers / harvesters / a counter-weighted army.
+``military``    base defense, staging, scouting, attack waves, retreats.
+
+All persistent state is plain JSON data (see :meth:`to_dict`).
+"""
+from __future__ import annotations
+
+import math
+import os
+import random
+import sys
+import traceback
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+from . import data
+from .mapgen import OIL
+from .settings import SIM_DT, TILE
+
+AI_SAVE_VERSION = 1
+
+#: Difficulty profiles.  Times are in simulated seconds, distances in tiles.
+PROFILES: Dict[str, dict] = {
+    "easy": dict(
+        think=1.2,              # seconds for one full think cycle (4 brains)
+        first_attack=360.0,     # earliest first attack wave
+        attack_interval=170.0,  # pause between waves
+        wave_min=4,             # units in the first wave
+        wave_growth=1,          # extra units per following wave
+        wave_max=10,
+        army_cap=12,            # combat units alive at once
+        keep_home=0,            # combat units that stay home during a wave
+        queue_depth=1,          # production queue length the AI keeps filled
+        towers=1,               # light towers in the base
+        max_rigs=3,
+        max_dozers=2,
+        heliport_after=600.0,   # earliest time to build a heliport
+        factory2_after=99999.0,
+        retreat_hp=0.0,         # hp ratio below which wave units retreat (0 = never)
+        wave_retreat=0.0,       # fraction of a wave left alive that triggers a recall
+        smart_targets=False,
+        recall_waves=False,
+        jitter=30.0,
+        weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0,
+                     cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0),
+    ),
+    "normal": dict(
+        think=0.8, first_attack=270.0, attack_interval=135.0, wave_min=6, wave_growth=2,
+        wave_max=16, army_cap=22, keep_home=2, queue_depth=1, towers=2, max_rigs=4,
+        max_dozers=2, heliport_after=300.0, factory2_after=99999.0, retreat_hp=0.0,
+        wave_retreat=0.25, smart_targets=False, recall_waves=True, jitter=20.0,
+        weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0,
+                     cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5),
+    ),
+    "hard": dict(
+        think=0.5, first_attack=180.0, attack_interval=110.0, wave_min=6, wave_growth=3,
+        wave_max=24, army_cap=32, keep_home=3, queue_depth=2, towers=3, max_rigs=6,
+        max_dozers=3, heliport_after=240.0, factory2_after=720.0, retreat_hp=0.3,
+        wave_retreat=0.3, smart_targets=True, recall_waves=True, jitter=10.0,
+        weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0,
+                     cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0),
+    ),
+}
+
+#: unit roles trained for the army (everything except economy units)
+ARMY_ROLES = ("soldier", "rocket_soldier", "medic", "buggy", "cannon_truck", "aa_jeep",
+              "heavy", "light_heli")
+
+#: hard AI target preference (multiplies the distance-based target score)
+SMART_TARGET_WEIGHT = {"harvester": 0.35, "oil_rig": 0.5, "power_plant": 0.55,
+                       "refinery": 0.65, "bulldozer": 0.5, "vehicle_factory": 0.85,
+                       "barracks": 0.9, "heliport": 0.9, "light_tower": 1.1,
+                       "main_building": 1.15}
+
+#: oil fields further away than this (tiles) are only claimed after 5 minutes
+NEAR_EXPANSION_TILES = 34
+#: a rig further than this (tiles) from every refinery gets its own refinery
+FAR_RIG_TILES = 18
+
+#: rough defensive value of armed enemy buildings (compared to wave power)
+#: and the radius (tiles from the building centre) they cover
+DEFENSE_VALUE = {"main_building": (150.0, 10.0), "light_tower": (60.0, 8.0)}
+
+#: the home army never chases enemies further than this from the base (tiles)
+DEFENSE_ZONE_TILES = 28
+
+#: brains run in this order, one per think slot
+BRAINS = ("intel", "economy", "production", "military")
+
+
+def _strict_default() -> bool:
+    """Exceptions propagate under pytest or with ``WASTELAND_AI_STRICT=1``."""
+    return bool(os.environ.get("WASTELAND_AI_STRICT") == "1"
+                or os.environ.get("PYTEST_CURRENT_TEST"))
+
+
+def _dist(ax: float, ay: float, bx: float, by: float) -> float:
+    return math.hypot(ax - bx, ay - by)
+
+
+def siege_power(unit) -> float:
+    """How much a unit contributes to assaulting a defended position.
+
+    Durability (hp) times damage per second against buildings, so that
+    rifle infantry barely counts while cannon trucks / heavies do.
+    """
+    dps = 0.0
+    for w in unit.weapons:
+        if w.targets_ground:
+            dps = max(dps, w.damage * w.burst * data.damage_multiplier(w.warhead, "building")
+                      / max(0.05, w.cooldown))
+    return unit.hp / 100.0 * (dps + 5.0)
+
+
+_OFFSETS_CACHE: Dict[int, List[Tuple[int, int]]] = {}
+
+
+def _offsets(radius: int) -> List[Tuple[int, int]]:
+    """Tile offsets within ``radius`` sorted by distance (cached)."""
+    off = _OFFSETS_CACHE.get(radius)
+    if off is None:
+        off = [(dx, dy) for dy in range(-radius, radius + 1)
+               for dx in range(-radius, radius + 1) if dx * dx + dy * dy <= radius * radius]
+        off.sort(key=lambda p: (p[0] * p[0] + p[1] * p[1], p[1], p[0]))
+        _OFFSETS_CACHE[radius] = off
+    return off
+
+
+class AIController:
+    """Computer player ``pid`` of ``world`` at the given difficulty.
+
+    Call :meth:`update` once per simulation tick (before or after
+    ``world.update``).  The controller only issues ``cmd_*`` commands.
+    """
+
+    #: if True, exceptions inside the AI propagate (tests); otherwise they are
+    #: logged once and the AI keeps going.  ``None`` = decide from environment.
+    strict: Optional[bool] = None
+
+    def __init__(self, world, pid: int, difficulty: str = "normal"):
+        self.world = world
+        self.pid = int(pid)
+        self.difficulty = difficulty if difficulty in PROFILES else "normal"
+        self.prof = PROFILES[self.difficulty]
+        self.rng = random.Random((int(getattr(world, "seed", 0)) * 1009 + 31 * self.pid + 7)
+                                 & 0xFFFFFFFF)
+        self.clock = 0.0                    # accumulated update() time
+        self.slot_t = 0.0                   # time until the next brain runs
+        self.slot = self.pid % len(BRAINS)  # stagger the two AIs
+        self.errors = 0
+        # --- intel ---
+        #: id -> [role, x, y, tx, ty, w, h, last_seen]
+        self.known_buildings: Dict[int, list] = {}
+        #: id -> [role, last_seen]   (recently seen enemy units, for counters)
+        self.seen_units: Dict[int, list] = {}
+        self.hp_memory: Dict[int, float] = {}
+        self.threats: List[int] = []                 # enemy ids threatening the base
+        self.threat_pos: Optional[Tuple[float, float]] = None
+        self.threat_t = -1e9                         # last time a threat was seen
+        self.enemy_guess: Tuple[float, float] = self._initial_enemy_guess()
+        self.search_done: List[int] = []             # oil field ids already searched
+        self.own_rigs: Dict[int, int] = {}           # field id -> own rig id
+        self.field_lost: Dict[int, float] = {}       # field id -> time its rig was lost
+        # --- economy ---
+        self.site_attempts: Dict[int, int] = {}     # site id -> resume attempts
+        self.blacklist: List[int] = []              # unreachable construction sites
+        self.planned: Optional[str] = None          # next building we save oil for
+        self.planned_essential = False
+        self.no_spot: Dict[str, float] = {}         # role -> time no site was found
+        self._rig_cache: Dict[tuple, Optional[Tuple[int, int]]] = {}
+        # --- production ---
+        self.next_unit: Optional[str] = None
+        # --- military ---
+        self.staging: Optional[Tuple[float, float]] = None
+        self.defending = False
+        self.wave: List[int] = []
+        self.wave_size0 = 0
+        self.wave_no = 0
+        self.wave_target: Optional[list] = None      # [x, y, eid or None]
+        self.wave_leg: Optional[Tuple[float, float]] = None
+        self.wave_leg_t = 0.0
+        self.next_attack_t = self.prof["first_attack"] + self.rng.uniform(
+            -self.prof["jitter"], self.prof["jitter"])
+        self.scout_id: Optional[int] = None
+        self.retreating: List[int] = []
+        self.attacks_launched = 0
+
+    # ------------------------------------------------------------------
+    # main entry
+    # ------------------------------------------------------------------
+    def update(self, dt: float = SIM_DT) -> None:
+        """Advance the AI clock; runs at most one brain per call (cheap)."""
+        self.clock += dt
+        self.slot_t -= dt
+        if self.slot_t > 0.0:
+            return
+        self.slot_t += self.prof["think"] / len(BRAINS)
+        if self.slot_t < 0.0:
+            self.slot_t = 0.0
+        brain = BRAINS[self.slot]
+        self.slot = (self.slot + 1) % len(BRAINS)
+        player = self._player()
+        if player is None or player.defeated or self.world.winner is not None:
+            return
+        strict = self.strict if self.strict is not None else _strict_default()
+        if strict:
+            getattr(self, "_think_" + brain)()
+            return
+        try:
+            getattr(self, "_think_" + brain)()
+        except Exception:      # pragma: no cover - defensive: never crash the game
+            self.errors += 1
+            if self.errors <= 3:
+                print(f"[ai {self.pid}] error in {brain} brain:", file=sys.stderr)
+                traceback.print_exc()
+
+    # ------------------------------------------------------------------
+    # small helpers
+    # ------------------------------------------------------------------
+    def _player(self):
+        try:
+            return self.world.players[self.pid]
+        except (IndexError, AttributeError):
+            return None
+
+    @property
+    def faction(self) -> str:
+        return self.world.players[self.pid].faction
+
+    @property
+    def time(self) -> float:
+        return float(self.world.time)
+
+    def _enemy_pids(self) -> List[int]:
+        return [p.id for p in self.world.players if p.id != self.pid and not p.defeated]
+
+    def _hq(self):
+        for b in self.world.buildings_of(self.pid):
+            if b.role == "main_building":
+                return b
+        return None
+
+    def _start_centre(self) -> Tuple[float, float]:
+        m = self.world.map
+        try:
+            sx, sy = m.start_positions[self.pid]
+            return ((sx + 1.5) * TILE, (sy + 1.5) * TILE)
+        except (IndexError, TypeError, ValueError):
+            return (m.width * TILE / 2.0, m.height * TILE / 2.0)
+
+    def _initial_enemy_guess(self) -> Tuple[float, float]:
+        """Without scouting info, assume the enemy starts in the opposite corner."""
+        m = self.world.map
+        x, y = self._start_centre()
+        return (m.width * TILE - x, m.height * TILE - y)
+
+    def _base_centre(self) -> Tuple[float, float]:
+        hq = self._hq()
+        if hq is not None:
+            return (hq.x, hq.y)
+        own = self.world.buildings_of(self.pid)
+        if own:
+            return (sum(b.x for b in own) / len(own), sum(b.y for b in own) / len(own))
+        return self._start_centre()
+
+    def _enemy_base(self) -> Tuple[float, float]:
+        """Best estimate of the enemy base position (known HQ > known buildings > guess)."""
+        kb = self.known_buildings
+        for v in kb.values():
+            if v[0] == "main_building":
+                return (v[1], v[2])
+        if kb:
+            xs = [v[1] for v in kb.values()]
+            ys = [v[2] for v in kb.values()]
+            return (sum(xs) / len(xs), sum(ys) / len(ys))
+        return self.enemy_guess
+
+    def _front_dir(self) -> Tuple[float, float]:
+        bx, by = self._base_centre()
+        ex, ey = self._enemy_base()
+        d = _dist(bx, by, ex, ey)
+        if d < 1.0:
+            return (0.0, 1.0)
+        return ((ex - bx) / d, (ey - by) / d)
+
+    def _pf(self):
+        return getattr(self.world, "pf", None)
+
+    def _component(self, tx: int, ty: int) -> int:
+        pf = self._pf()
+        if pf is None:
+            return 1 if self.world.ground_passable(tx, ty) else 0
+        return pf.component(tx, ty)
+
+    def _snap(self, x: float, y: float) -> Tuple[float, float]:
+        """Nearest ground-passable tile centre to world point (x, y)."""
+        m = self.world.map
+        tx = min(max(int(x // TILE), 0), m.width - 1)
+        ty = min(max(int(y // TILE), 0), m.height - 1)
+        pf = self._pf()
+        near = None
+        if pf is not None:
+            hq = self._hq()
+            comp = 0
+            if hq is not None:
+                spot = self._exit_tile(hq)
+                if spot is not None:
+                    comp = self._component(*spot)
+            near = pf.nearest_passable(tx, ty, comp, max_radius=24) if comp else None
+            if near is None:
+                near = pf.nearest_passable(tx, ty, max_radius=24)
+        else:
+            for dx, dy in _offsets(12):
+                if self.world.ground_passable(tx + dx, ty + dy):
+                    near = (tx + dx, ty + dy)
+                    break
+        if near is None:
+            return (x, y)
+        return ((near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE)
+
+    def _exit_tile(self, b) -> Optional[Tuple[int, int]]:
+        """First passable tile south of ``b`` (its exit / dock side)."""
+        cx = b.tx + b.w // 2
+        for dx in (0, -1, 1, -2, 2):
+            for dy in (0, 1):
+                t = (cx + dx, b.ty + b.h + dy)
+                if self.world.ground_passable(*t):
+                    return t
+        return None
+
+    def _tile_visible(self, tx: int, ty: int) -> bool:
+        w = self.world
+        if not w.fog_of_war:
+            return True
+        m = w.map
+        if not (0 <= tx < m.width and 0 <= ty < m.height):
+            return False
+        return w.players[self.pid].visible[ty * m.width + tx] == 1
+
+    def _classify_units(self):
+        """(dozers, harvesters, combat units) of this player."""
+        dozers, harvesters, combat = [], [], []
+        for u in self.world.units_of(self.pid):
+            if not u.alive:
+                continue
+            d = u.defn
+            if d.can_build:
+                dozers.append(u)
+            elif d.can_harvest:
+                harvesters.append(u)
+            elif u.weapons or d.can_heal:
+                combat.append(u)
+        return dozers, harvesters, combat
+
+    # ==================================================================
+    # INTEL
+    # ==================================================================
+    def _think_intel(self) -> None:
+        w = self.world
+        now = self.time
+        enemies = set(self._enemy_pids())
+        visible_enemies = []
+        for e in list(w.entities.values()):
+            if not e.alive or e.owner not in enemies:
+                continue
+            if not w.is_visible_to(e, self.pid):
+                continue
+            visible_enemies.append(e)
+            if e.kind == "building":
+                self.known_buildings[e.id] = [e.role, e.x, e.y, e.tx, e.ty, e.w, e.h, now]
+            else:
+                self.seen_units[e.id] = [e.role, now]
+        # forget buildings we can see are gone
+        for bid in list(self.known_buildings):
+            ent = w.get(bid)
+            if ent is not None and ent.alive:
+                continue
+            _, _, _, tx, ty, bw, bh, _ = self.known_buildings[bid]
+            if any(self._tile_visible(x, y) for y in range(ty, ty + bh)
+                   for x in range(tx, tx + bw)):
+                del self.known_buildings[bid]
+        for uid in list(self.seen_units):
+            if now - self.seen_units[uid][1] > 150.0:
+                del self.seen_units[uid]
+        # remember where our rigs got destroyed (don't rebuild into a raid)
+        rigs = {b.field_id: b.id for b in w.buildings_of(self.pid)
+                if b.role == "oil_rig" and b.field_id is not None}
+        for fid, rid in self.own_rigs.items():
+            if rigs.get(fid) != rid and w.get(rid) is None:
+                self.field_lost[fid] = now
+        self.own_rigs = rigs
+        # a scout / wave that reaches the guessed position and finds nothing
+        gx, gy = self.enemy_guess
+        if not self.known_buildings and self._tile_visible(int(gx // TILE), int(gy // TILE)):
+            self._advance_guess()
+        self._detect_threats(visible_enemies)
+
+    def _advance_guess(self) -> None:
+        """Move the enemy-position guess to the next unexplored candidate."""
+        w = self.world
+        bx, by = self._base_centre()
+        best = None
+        bestd = 1e18
+        for f in w.map.oil_fields:
+            if f.id in self.search_done:
+                continue
+            fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
+            if self._tile_visible(f.cx, f.cy):
+                self.search_done.append(f.id)
+                continue
+            d = -_dist(fx, fy, bx, by)      # prefer far-away fields (enemy side)
+            if d < bestd:
+                best, bestd = (fx, fy), d
+        if best is None:
+            # everything searched once: sweep a random far point
+            self.search_done = []
+            m = w.map
+            best = (self.rng.uniform(4, m.width - 4) * TILE,
+                    self.rng.uniform(4, m.height - 4) * TILE)
+        self.enemy_guess = best
+
+    def _in_zone(self, e) -> bool:
+        """Is ``e`` close enough to the base that the army should defend there?"""
+        bx, by = self._base_centre()
+        return _dist(e.x, e.y, bx, by) <= DEFENSE_ZONE_TILES * TILE
+
+    def _detect_threats(self, visible_enemies: Sequence) -> None:
+        """Find enemies attacking or approaching own buildings / workers."""
+        w = self.world
+        own_b = w.buildings_of(self.pid)
+        hq = self._hq()
+        threats: Dict[int, object] = {}
+        # 1) property that lost hp: the attacker is a threat (seen or not)
+        new_mem: Dict[int, float] = {}
+        for e in list(own_b) + [u for u in w.units_of(self.pid)
+                                if u.defn.can_harvest or u.defn.can_build]:
+            last = self.hp_memory.get(e.id)
+            new_mem[e.id] = e.hp
+            if last is not None and e.hp < last - 0.5:
+                att = w.get(getattr(e, "last_attacker", None))
+                if att is not None and att.alive and att.owner != self.pid and \
+                        _dist(att.x, att.y, e.x, e.y) < 11 * TILE and self._in_zone(att):
+                    threats[att.id] = att
+        self.hp_memory = new_mem
+        # 2) visible enemies inside the base / next to outlying buildings
+        if own_b:
+            if hq is not None:
+                cx, cy = hq.x, hq.y
+                radius = 10 * TILE
+                for b in own_b:
+                    if b.role != "oil_rig":
+                        radius = max(radius, _dist(b.x, b.y, cx, cy) + 6 * TILE)
+                radius = min(radius, 22 * TILE)
+            else:
+                cx, cy, radius = 0.0, 0.0, -1.0
+            far = [b for b in own_b if radius < 0 or _dist(b.x, b.y, cx, cy) > radius - 4 * TILE]
+            for e in visible_enemies:
+                if e.kind == "building" and not e.weapons:
+                    continue
+                if radius > 0 and _dist(e.x, e.y, cx, cy) <= radius:
+                    threats[e.id] = e
+                    continue
+                for b in far:
+                    if _dist(e.x, e.y, b.x, b.y) <= 8 * TILE:
+                        threats[e.id] = e
+                        break
+        self.threats = list(threats)
+        if threats:
+            self.threat_t = self.time
+            # threat position: the threat closest to the base core
+            bx, by = self._base_centre()
+            t = min(threats.values(), key=lambda e: _dist(e.x, e.y, bx, by))
+            self.threat_pos = (t.x, t.y)
+
+    # ==================================================================
+    # ECONOMY
+    # ==================================================================
+    def _think_economy(self) -> None:
+        w = self.world
+        dozers, harvesters, _ = self._classify_units()
+        self._manage_harvesters(harvesters)
+        hq = self._hq()
+        if hq is None or not dozers:
+            self.planned = None
+            return
+        own_b = w.buildings_of(self.pid)
+        sites = [b for b in own_b if not b.complete and b.id not in self.blacklist]
+        working: Dict[int, List] = {}
+        idle = []
+        for d in dozers:
+            bid = getattr(d, "build_id", None)
+            if d.order == "build" and bid is not None and w.get(bid) is not None:
+                working.setdefault(bid, []).append(d)
+            elif d.order in ("idle", "guard") or (d.order == "move" and not d.moving):
+                idle.append(d)
+        # forget resume counters of finished sites
+        for sid in list(self.site_attempts):
+            if w.get(sid) is None or w.get(sid).complete:
+                del self.site_attempts[sid]
+        self.planned = self._next_build(own_b)
+        for d in idle:
+            # 1) resume an abandoned construction site
+            orphan = [s for s in sites if s.id not in working]
+            if orphan:
+                s = min(orphan, key=lambda s: _dist(s.x, s.y, d.x, d.y))
+                n = self.site_attempts.get(s.id, 0) + 1
+                self.site_attempts[s.id] = n
+                if n > 6:
+                    self.blacklist.append(s.id)
+                    continue
+                w.cmd_resume_build([d.id], s.id)
+                working.setdefault(s.id, []).append(d)
+                continue
+            # 2) start the next building of the plan
+            role = self.planned
+            if role is not None and not self.planned_essential and not self._army_ready():
+                spare = data.building_def(self.faction, role).cost + 500
+                if w.players[self.pid].oil < spare:
+                    role = None
+            if role is not None and self._try_build(d, role, own_b):
+                own_b = w.buildings_of(self.pid)
+                self.planned = self._next_build(own_b)
+                continue
+            # 3) help with the biggest site
+            if sites:
+                s = max(sites, key=lambda s: s.defn.build_time * (1.0 - s.build_progress))
+                if len(working.get(s.id, [])) < 2 and s.defn.build_time >= 12:
+                    w.cmd_resume_build([d.id], s.id)
+                    working.setdefault(s.id, []).append(d)
+                    continue
+            # 4) wait near the base core, out of the way
+            hx, hy = hq.x, hq.y
+            if _dist(d.x, d.y, hx, hy) > 9 * TILE:
+                fx, fy = self._front_dir()
+                w.cmd_move([d.id], *self._snap(hx - fx * 3 * TILE + 2 * TILE,
+                                                hy - fy * 3 * TILE))
+
+    # -- build order ---------------------------------------------------
+    def _role_counts(self, own_b) -> Dict[str, int]:
+        c: Dict[str, int] = {r: 0 for r in data.BUILDING_ROLES}
+        for b in own_b:
+            if b.id in self.blacklist:
+                continue
+            c[b.role] = c.get(b.role, 0) + 1
+        return c
+
+    def _power_balance(self, own_b) -> int:
+        """Projected power surplus counting construction sites as finished."""
+        bal = 0
+        for b in own_b:
+            if b.id not in self.blacklist:
+                bal += b.defn.power
+        return bal
+
+    def _next_build(self, own_b) -> Optional[str]:
+        """Pick the next building role (adaptive build order).
+
+        Also sets ``self.planned_essential``: essential buildings (economy
+        and the first production buildings) make the production brain save
+        oil for them; optional ones (towers, heliport, extra factories) are
+        only started from spare oil.
+        """
+        p = self.prof
+        c = self._role_counts(own_b)
+        rigs = c["oil_rig"]
+        t = self.time
+        under_fire = self.time - self.threat_t < 10.0
+        near_rig = self._rig_candidate(own_b, expansion=False) is not None
+        want: List[Tuple[str, bool]] = []
+        # rigs first: they pump into their storage while the refinery is built
+        if rigs == 0 and near_rig:
+            want.append(("oil_rig", True))
+        if c["refinery"] == 0:
+            want.append(("refinery", True))
+        if near_rig and rigs < max(2, p["max_rigs"]):
+            # free fields next to the base are cheap, safe income (rebuilt too)
+            want.append(("oil_rig", True))       # (the power check adds a plant first)
+        if c["power_plant"] == 0:
+            want.append(("power_plant", True))
+        if c["barracks"] == 0:
+            want.append(("barracks", True))
+        if c["vehicle_factory"] == 0:
+            want.append(("vehicle_factory", True))
+        if under_fire and c["light_tower"] < p["towers"] + 1:
+            want.append(("light_tower", True))
+        # expansions are worth saving for only once the army can protect them
+        expand_now = rigs < 2 or self._army_ready()
+        if self._far_rig(own_b) is not None and c["refinery"] < 3:
+            # a refinery next to a distant rig comes with its own harvester
+            want.append(("refinery", expand_now))
+        if rigs < p["max_rigs"] and self._rig_candidate(own_b, expansion=True) is not None:
+            want.append(("oil_rig", expand_now))
+        if c["heliport"] == 0 and t >= p["heliport_after"]:
+            # optional at first, then saved for (helicopters scout and raid)
+            want.append(("heliport", t >= p["heliport_after"] + 120 and rigs >= 2))
+        towers_target = p["towers"] if t > 150 else 0
+        if self.difficulty == "hard":
+            towers_target += max(0, rigs - 2)
+        if c["light_tower"] < towers_target:
+            want.append(("light_tower", False))
+        if c["vehicle_factory"] < 2 and t >= p["factory2_after"]:
+            want.append(("vehicle_factory", False))
+        if c["barracks"] < 2 and t > 480 and self.difficulty != "easy" and \
+                self.world.players[self.pid].oil > 2500:
+            want.append(("barracks", False))
+        if self._power_balance(own_b) < 30 and c["power_plant"] and t > 300:
+            want.append(("power_plant", False))      # keep some power headroom
+        self.planned_essential = False
+        # essential items first (in order), then the optional ones
+        want = [x for x in want if x[1]] + [x for x in want if not x[1]]
+        for role, essential in want:
+            if not self.world.can_build_role(self.pid, role)[0]:
+                continue            # prerequisites missing (e.g. barracks destroyed)
+            if t - self.no_spot.get(role, -1e9) < 60.0:
+                continue            # no room for it lately: don't block the plan
+            # make sure the new consumer will be powered
+            need = -data.building_def(self.faction, role).power
+            if role != "power_plant" and need > 0 and \
+                    self._power_balance(own_b) - need < (10 if c["power_plant"] else 0):
+                role, essential = "power_plant", True
+            self.planned_essential = essential
+            return role
+        return None
+
+    def _army_ready(self) -> bool:
+        """True when a basic defense force exists, so buildings may take the oil."""
+        _, _, combat = self._classify_units()
+        n = sum(1 for u in combat if u.weapons)
+        return n >= min(self._wave_size(), self.prof["wave_min"] + 2) or \
+            n >= self.prof["army_cap"] * 0.7
+
+    def _military_urgent(self) -> bool:
+        """An attack is due soon (or we are attacked) and the army is too small.
+
+        Only the first wave gets this priority; its window closes 90 s after
+        the attack time so that the economy is never starved for long.
+        """
+        if self.time - self.threat_t < 8.0:
+            return True
+        if self.wave_no > 0:
+            return False            # later waves are paid from the running income
+        return (self.next_attack_t - 75.0 < self.time < self.next_attack_t + 90.0
+                and not self._army_ready())
+
+    def _try_build(self, dozer, role: str, own_b) -> bool:
+        """Find a spot for ``role`` and order ``dozer`` to build it."""
+        w = self.world
+        defn = data.building_def(self.faction, role)
+        if w.players[self.pid].oil < defn.cost:
+            return False
+        if role == "oil_rig":
+            spot = (self._rig_candidate(own_b, expansion=False)
+                    or self._rig_candidate(own_b, expansion=True))
+        else:
+            spot = self._find_spot(role, own_b)
+        if spot is None:
+            self.no_spot[role] = self.time
+            return False
+        return bool(w.cmd_build(dozer.id, role, spot[0], spot[1]))
+
+    # -- oil fields ----------------------------------------------------
+    def _rig_spots(self, field, base_x: float, base_y: float) -> List[Tuple[int, int]]:
+        """Valid 2x2 rig positions on ``field``, closest to the base first."""
+        w = self.world
+        out = []
+        for (tx, ty) in field.tiles:
+            if w.can_place(self.pid, "oil_rig", tx, ty):
+                out.append((tx, ty))
+        out.sort(key=lambda s: _dist((s[0] + 1) * TILE, (s[1] + 1) * TILE, base_x, base_y))
+        return out
+
+    def _rig_candidate(self, own_b, expansion: bool) -> Optional[Tuple[int, int]]:
+        """Top-left tile for a new oil rig.
+
+        ``expansion=False`` only considers the fields close to the base
+        (within ~16 tiles); ``expansion=True`` also considers fields further
+        out that are still closer to us than to the (estimated) enemy.
+        """
+        key = (bool(expansion), self.world.tick, len(own_b))
+        if key in self._rig_cache:
+            return self._rig_cache[key]
+        if len(self._rig_cache) > 8:
+            self._rig_cache.clear()
+        res = self._rig_candidate_uncached(expansion)
+        self._rig_cache[key] = res
+        return res
+
+    def _rig_candidate_uncached(self, expansion: bool) -> Optional[Tuple[int, int]]:
+        w = self.world
+        bx, by = self._base_centre()
+        ex, ey = self._enemy_base()
+        rigged = {b.field_id for b in w.entities.values()
+                  if b.kind == "building" and b.role == "oil_rig"
+                  and b.owner == self.pid and b.field_id is not None}
+        fields = []
+        for f in w.map.oil_fields:
+            if f.reserve <= 0 or f.id in rigged:
+                continue
+            fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
+            d_own = _dist(fx, fy, bx, by)
+            d_enemy = _dist(fx, fy, ex, ey)
+            if not expansion and d_own > 17 * TILE:
+                continue
+            if expansion and d_own > d_enemy * 0.9:
+                continue
+            if expansion and d_own > NEAR_EXPANSION_TILES * TILE and self.time < 420.0:
+                continue            # distant fields only once the base stands
+            if d_own > 17 * TILE and self.time - self.field_lost.get(f.id, -1e9) < 240.0:
+                continue            # its rig was just destroyed: the enemy raids there
+            # skip fields that are known to sit next to enemy buildings
+            if any(_dist(fx, fy, v[1], v[2]) < 9 * TILE for v in self.known_buildings.values()):
+                continue
+            fields.append((d_own - 0.25 * d_enemy, f))
+        fields.sort(key=lambda t: t[0])
+        for _, f in fields[:4]:
+            spots = self._rig_spots(f, bx, by)
+            if spots:
+                hq = self._hq()
+                if hq is not None and self._pf() is not None:
+                    ex_t = self._exit_tile(hq)
+                    near = self._ring_passable(spots[0][0], spots[0][1], 2, 2)
+                    if ex_t is not None and near is not None and \
+                            self._component(*ex_t) != self._component(*near):
+                        continue
+                return spots[0]
+        return None
+
+    def _ring_passable(self, tx: int, ty: int, w: int, h: int) -> Optional[Tuple[int, int]]:
+        for y in range(ty - 1, ty + h + 1):
+            for x in range(tx - 1, tx + w + 1):
+                if (tx <= x < tx + w and ty <= y < ty + h):
+                    continue
+                if self.world.ground_passable(x, y):
+                    return (x, y)
+        return None
+
+    def _far_rig(self, own_b):
+        """A completed rig far from every refinery (wants its own refinery)."""
+        refs = [b for b in own_b if b.role == "refinery"]
+        if not refs:
+            return None
+        for b in own_b:
+            if b.role != "oil_rig" or not b.complete:
+                continue
+            if b.field_id is not None and self.world.map.oil_fields[b.field_id].reserve < 3000:
+                continue
+            if min(_dist(b.x, b.y, r.x, r.y) for r in refs) > FAR_RIG_TILES * TILE:
+                return b
+        return None
+
+    # -- building placement ------------------------------------------------
+    def _reserved_tiles(self, own_b) -> set:
+        """Exit lanes / docks of own buildings that must stay free."""
+        res = set()
+        for b in own_b:
+            if b.defn.produces or b.role in ("refinery", "main_building"):
+                for y in (b.ty + b.h, b.ty + b.h + 1):
+                    for x in range(b.tx - 1, b.tx + b.w + 1):
+                        res.add((x, y))
+            if b.role == "oil_rig":
+                for y in range(b.ty - 1, b.ty + b.h + 1):
+                    for x in range(b.tx - 1, b.tx + b.w + 1):
+                        res.add((x, y))
+        return res
+
+    def _anchor(self, role: str, own_b) -> Tuple[float, float, int]:
+        """World point around which ``role`` is placed, and the search radius."""
+        hq = self._hq()
+        hx, hy = (hq.x, hq.y) if hq is not None else self._base_centre()
+        fx, fy = self._front_dir()
+        px, py = -fy, fx                         # perpendicular
+        side = 1.0 if (self.pid % 2 == 0) else -1.0
+        if role == "power_plant":
+            n = sum(1 for b in own_b if b.role == "power_plant")
+            s = side if n % 2 == 0 else -side
+            return (hx - fx * 4 * TILE + px * s * 3 * TILE,
+                    hy - fy * 4 * TILE + py * s * 3 * TILE, 14)
+        if role == "refinery":
+            far = self._far_rig(own_b)
+            if far is not None and any(b.role == "refinery" for b in own_b):
+                return (far.x, far.y, 9)
+            rig = self._rig_candidate(own_b, expansion=False)
+            rigs = [b for b in own_b if b.role == "oil_rig"]
+            if rigs:
+                r = min(rigs, key=lambda b: _dist(b.x, b.y, hx, hy))
+                tx, ty = r.x, r.y
+            elif rig is not None:
+                tx, ty = (rig[0] + 1) * TILE, (rig[1] + 1) * TILE
+            else:
+                tx, ty = hx, hy
+            d = _dist(tx, ty, hx, hy)
+            k = min(0.5, 7 * TILE / d) if d > 1 else 0.0
+            return (hx + (tx - hx) * k, hy + (ty - hy) * k, 14)
+        if role == "light_tower":
+            n = sum(1 for b in own_b if b.role == "light_tower")
+            if n >= self.prof["towers"]:
+                rigs = [b for b in own_b if b.role == "oil_rig"]
+                if rigs:
+                    r = rigs[n % len(rigs)]
+                    return (r.x + fx * 2 * TILE, r.y + fy * 2 * TILE, 6)
+            ang = math.atan2(fy, fx) + (0.0, 0.7, -0.7, 1.3, -1.3)[n % 5]
+            return (hx + math.cos(ang) * 8 * TILE, hy + math.sin(ang) * 8 * TILE, 6)
+        if role in ("barracks", "vehicle_factory"):
+            s = side if role == "barracks" else -side
+            return (hx + fx * 3 * TILE + px * s * 4 * TILE,
+                    hy + fy * 3 * TILE + py * s * 4 * TILE, 14)
+        if role == "heliport":
+            return (hx - fx * 2 * TILE - px * side * 5 * TILE,
+                    hy - fy * 2 * TILE - py * side * 5 * TILE, 14)
+        return (hx, hy, 14)
+
+    def _find_spot(self, role: str, own_b) -> Optional[Tuple[int, int]]:
+        """Top-left tile for ``role`` near its anchor, keeping lanes free.
+
+        Searches around the role's anchor first, then (base full) in a wider
+        radius around the main building.
+        """
+        w = self.world
+        bw, bh = data.building_def(self.faction, role).footprint
+        ax, ay, radius = self._anchor(role, own_b)
+        hq = self._hq()
+        hx, hy = (hq.x, hq.y) if hq is not None else (ax, ay)
+        reserved = self._reserved_tiles(own_b)
+        hq_comp = 0
+        if hq is not None:
+            et = self._exit_tile(hq)
+            if et is not None:
+                hq_comp = self._component(*et)
+        for sx, sy, r in ((ax, ay, radius), (hx, hy, 20)):
+            best = None
+            bests = 1e18
+            found = 0
+            atx = int(sx // TILE) - bw // 2
+            aty = int(sy // TILE) - bh // 2
+            for dx, dy in _offsets(r):
+                tx, ty = atx + dx, aty + dy
+                if not w.can_place(self.pid, role, tx, ty) or \
+                        not self._spot_ok(role, tx, ty, bw, bh, reserved, hq_comp):
+                    continue
+                cx, cy = (tx + bw / 2.0) * TILE, (ty + bh / 2.0) * TILE
+                score = _dist(cx, cy, ax, ay) + 0.35 * _dist(cx, cy, hx, hy)
+                score += self.rng.uniform(0.0, 0.5 * TILE)
+                if score < bests:
+                    best, bests = (tx, ty), score
+                found += 1
+                if found >= 12:
+                    break
+            if best is not None:
+                return best
+        return None
+
+    def _spot_ok(self, role: str, tx: int, ty: int, bw: int, bh: int,
+                 reserved: set, hq_comp: int) -> bool:
+        """Base-layout rules for a footprint that ``World.can_place`` accepts.
+
+        * it must not cover the exit lanes / docks of own buildings,
+        * it keeps a 1-tile ring of open, building-free, non-oil ground
+          around it (so buildings never wall anything in or block rigs),
+        * producers / refineries need their own two-row exit lane,
+        * the exit must be reachable from the main building.
+        """
+        w = self.world
+        m = w.map
+        grid = w.building_grid
+        W = m.width
+        for y in range(ty, ty + bh):
+            for x in range(tx, tx + bw):
+                if (x, y) in reserved:
+                    return False
+        for y in range(ty - 1, ty + bh + 1):
+            for x in range(tx - 1, tx + bw + 1):
+                if tx <= x < tx + bw and ty <= y < ty + bh:
+                    continue
+                if not m.in_bounds(x, y) or grid[y * W + x] or \
+                        not m.ground_passable(x, y) or m.tile(x, y) == OIL:
+                    return False
+        defn = data.building_def(self.faction, role)
+        if defn.produces or role == "refinery":
+            y2 = ty + bh + 1
+            for x in range(tx, tx + bw):
+                if not m.in_bounds(x, y2) or grid[y2 * W + x] or not m.ground_passable(x, y2):
+                    return False
+        if hq_comp and self._component(tx - 1 + (bw + 2) // 2, ty + bh) != hq_comp:
+            return False
+        return True
+
+    # -- harvesters ----------------------------------------------------
+    def _manage_harvesters(self, harvesters) -> None:
+        """Send idle harvesters to work and re-balance empty-handed ones.
+
+        A harvester heading for a rig (no cargo, not docked) is redirected
+        when another rig promises clearly more oil per second of travel --
+        this keeps one harvester from commuting to a distant rig while the
+        rigs next to the refinery overflow.
+        """
+        w = self.world
+        own_b = w.buildings_of(self.pid)
+        rigs = [b for b in own_b if b.role == "oil_rig" and w.rig_usable(b, self.pid)]
+        refs = [b for b in own_b if b.role == "refinery" and b.complete]
+        if not rigs or not refs:
+            return
+        speed = data.unit_def(self.faction, "harvester").speed
+        cap = data.unit_def(self.faction, "harvester").cargo_capacity
+        back = {r.id: min(_dist(r.dock[0], r.dock[1], f.dock[0], f.dock[1]) for f in refs)
+                for r in rigs}
+        claimed: Dict[int, float] = {r.id: 0.0 for r in rigs}
+        for h in harvesters:
+            rid = getattr(h, "rig_id", None)
+            if h.order == "harvest" and rid in claimed and \
+                    h.harvest_state in ("to_rig", "loading", "waiting"):
+                claimed[rid] += cap - h.cargo
+
+        def rate(h, r) -> float:
+            """Oil per second delivered by a trip of ``h`` via rig ``r``."""
+            travel = _dist(h.x, h.y, r.dock[0], r.dock[1]) / speed
+            avail = r.stored_oil + r.defn.pump_rate * travel - claimed[r.id]
+            if getattr(h, "rig_id", None) == r.id and h.order == "harvest":
+                avail += cap - h.cargo       # its own claim
+            get = max(0.0, min(cap - h.cargo, avail))
+            return (h.cargo + get) / (travel + back[r.id] / speed + 8.0)
+
+        for h in harvesters:
+            idle = h.order == "idle" and not h.moving
+            heading = (h.order == "harvest" and h.harvest_state == "to_rig"
+                       and getattr(h, "dock_id", None) is None)
+            if not idle and not heading:
+                continue
+            best = max(rigs, key=lambda r: rate(h, r))
+            best_rate = rate(h, best)
+            if h.cargo >= 200:
+                ref = min(refs, key=lambda f: _dist(f.dock[0], f.dock[1], h.x, h.y))
+                unload = h.cargo / (_dist(h.x, h.y, ref.dock[0], ref.dock[1]) / speed + 6.0)
+                if unload > best_rate * 1.2:
+                    # partial load and only distant oil left: deliver what we have
+                    if heading and getattr(h, "rig_id", None) in claimed:
+                        claimed[h.rig_id] -= cap - h.cargo
+                    w.cmd_smart([h.id], ref.x, ref.y)
+                    continue
+            cur = w.get(getattr(h, "rig_id", None)) if heading else None
+            if cur is not None and cur.id in claimed:
+                if cur.id == best.id or best_rate < rate(h, cur) * 1.5 + 0.5:
+                    continue
+                claimed[cur.id] -= cap - h.cargo
+            w.cmd_harvest([h.id], best.id)
+            claimed[best.id] += cap - h.cargo
+
+    def _wanted_harvesters(self) -> int:
+        """Harvesters needed to keep up with the rigs' pump rate (1-2 per rig)."""
+        w = self.world
+        own_b = w.buildings_of(self.pid)
+        refs = [b for b in own_b if b.role == "refinery" and b.complete]
+        if not refs:
+            return 0
+        need = 0.0
+        n = 0
+        for b in own_b:
+            if b.role != "oil_rig" or not b.complete or not w.rig_usable(b, self.pid):
+                continue
+            n += 1
+            d = min(_dist(b.x, b.y, r.x, r.y) for r in refs)
+            udef = data.unit_def(self.faction, "harvester")
+            cycle = 2 * d / udef.speed + udef.cargo_capacity / data.HARVEST_LOAD_RATE \
+                + udef.cargo_capacity / data.HARVEST_UNLOAD_RATE + 10.0
+            need += 0.3 + b.defn.pump_rate * cycle / udef.cargo_capacity
+        if n == 0:
+            return 1
+        return max(1, min(n * 2, int(math.ceil(need))))
+
+    # ==================================================================
+    # PRODUCTION
+    # ==================================================================
+    def _think_production(self) -> None:
+        w = self.world
+        player = w.players[self.pid]
+        dozers, harvesters, combat = self._classify_units()
+        own_b = w.buildings_of(self.pid)
+        producers = [b for b in own_b if b.complete and b.defn.produces]
+        if not producers:
+            return
+        defending = self.time - self.threat_t < 8.0
+        reserve = 0
+        if self.planned is not None and self.planned_essential and not defending and dozers \
+                and self._hq() is not None:
+            cheap_eco = self.planned in ("oil_rig", "power_plant", "refinery")
+            if cheap_eco or not self._military_urgent():
+                reserve = data.building_def(self.faction, self.planned).cost
+
+        def queued(role: str) -> int:
+            return sum(1 for b in producers for q in b.queue if q.get("role") == role)
+
+        def free_producer(role: str):
+            depth = self.prof["queue_depth"]
+            best = None
+            for b in producers:
+                if role in b.defn.produces and len(b.queue) < depth and \
+                        w.can_produce(self.pid, role)[0]:
+                    if best is None or len(b.queue) < len(best.queue) or (
+                            b.role == "main_building" and len(b.queue) == len(best.queue)):
+                        best = b
+            return best
+
+        # --- economy units first (unless the base is overrun) ---
+        overrun = defending and sum(1 for u in combat if u.weapons) < 4 and \
+            any(w.can_produce(self.pid, r)[0] for r in ARMY_ROLES)
+        if not overrun:
+            if self._train_economy_units(dozers, harvesters, own_b, producers, reserve,
+                                         defending, queued, free_producer):
+                return
+            if len(harvesters) + queued("harvester") < self._wanted_harvesters() \
+                    and free_producer("harvester") is not None \
+                    and not (defending or (harvesters and self._military_urgent())):
+                # save up for the missing harvester before buying more army
+                reserve = max(reserve, data.unit_def(self.faction, "harvester").cost)
+        # --- army ---
+        n_army = len(combat) + sum(queued(r) for r in ARMY_ROLES)
+        if n_army >= self.prof["army_cap"]:
+            return
+        self._set_rally(producers)
+        for _ in range(3):
+            role = self._pick_unit(producers, combat)
+            if role is None:
+                return
+            b = free_producer(role)
+            if b is None:
+                self.next_unit = None
+                return
+            cost = data.unit_def(self.faction, role).cost
+            if player.oil - reserve < cost:
+                return              # save up for it
+            if not w.cmd_train(b.id, role):
+                self.next_unit = None
+                return
+            self.next_unit = None
+            n_army += 1
+            if n_army >= self.prof["army_cap"]:
+                return
+
+    def _train_economy_units(self, dozers, harvesters, own_b, producers, reserve,
+                             defending, queued, free_producer) -> bool:
+        """Replace / add bulldozers and harvesters. True if something was queued."""
+        w = self.world
+        player = w.players[self.pid]
+        n_dozers = len(dozers) + queued("bulldozer")
+        has_ref = any(b.role == "refinery" and b.complete for b in own_b)
+        want_dozers = 1
+        if has_ref and self.time > 300:
+            want_dozers = 2
+        if self.time > 600 and w.map.width >= 96:
+            want_dozers = 3
+        want_dozers = min(want_dozers, self.prof["max_dozers"])
+        if self._hq() is not None and n_dozers < want_dozers:
+            cost = data.unit_def(self.faction, "bulldozer").cost
+            # the first dozer is vital; extra ones are bought from surplus oil
+            if player.oil >= cost + (reserve + 300 if n_dozers > 0 else 0):
+                b = free_producer("bulldozer")
+                if b is not None and w.cmd_train(b.id, "bulldozer"):
+                    return True
+        n_harv = len(harvesters) + queued("harvester")
+        if n_harv < self._wanted_harvesters():
+            # harvesters are the income: they come before the army
+            cost = data.unit_def(self.faction, "harvester").cost
+            b = free_producer("harvester")
+            if b is not None and player.oil >= cost and w.cmd_train(b.id, "harvester"):
+                return True
+        return False
+
+    def _set_rally(self, producers) -> None:
+        if self.staging is None:
+            self.staging = self._compute_staging()
+        sx, sy = self.staging
+        for i, b in enumerate(producers):
+            if b.role == "main_building":
+                continue            # dozers / harvesters go to work, not to the front
+            ox = ((i % 3) - 1) * TILE
+            want = (sx + ox, sy)
+            if b.rally is None or _dist(b.rally[0], b.rally[1], want[0], want[1]) > 2 * TILE:
+                self.world.cmd_set_rally(b.id, want[0], want[1])
+
+    def _enemy_mix(self) -> Dict[str, float]:
+        """Fractions of recently seen enemy units per class."""
+        mix = {"air": 0.0, "infantry": 0.0, "light": 0.0, "armored": 0.0}
+        n = 0
+        ef = data.other_faction(self.faction)
+        for role, _t in self.seen_units.values():
+            try:
+                d = data.unit_def(ef, role)
+            except KeyError:
+                continue
+            if d.can_build or d.can_harvest:
+                continue
+            n += 1
+            if d.flying:
+                mix["air"] += 1
+            elif d.category == "infantry":
+                mix["infantry"] += 1
+            elif d.armor == "light":
+                mix["light"] += 1
+            else:
+                mix["armored"] += 1
+        if n:
+            for k in mix:
+                mix[k] /= n
+        mix["count"] = float(n)
+        return mix
+
+    def _pick_unit(self, producers, combat) -> Optional[str]:
+        """Choose the next army unit (sticky until trained so we save for it)."""
+        w = self.world
+        avail = [r for r in ARMY_ROLES
+                 if any(r in b.defn.produces for b in producers) and w.can_produce(self.pid, r)[0]]
+        if not avail:
+            return None
+        threats = [self.world.get(i) for i in self.threats]
+        air_raid = any(t is not None and t.kind == "unit" and t.is_air for t in threats)
+        if air_raid:
+            # aircraft over the base: only units that can shoot back
+            anti_air = [r for r in avail if any(
+                data.WEAPONS[wid].targets_air for wid in data.unit_def(self.faction, r).weapons)]
+            if anti_air:
+                if self.next_unit not in anti_air:
+                    self.next_unit = None
+                avail = anti_air
+        if self.next_unit in avail:
+            return self.next_unit
+        weights = dict(self.prof["weights"])
+        mix = self._enemy_mix()
+        weights["aa_jeep"] *= (1 + 5 * mix["air"]) * (1 if mix["air"] > 0 else 0.6)
+        weights["rocket_soldier"] *= 1 + 2.5 * mix["air"] + 1.5 * mix["armored"]
+        weights["cannon_truck"] *= 1 + 2 * mix["armored"] + mix["light"]
+        weights["heavy"] *= 1 + 2 * mix["armored"]
+        weights["buggy"] *= 1 + 2.5 * mix["infantry"]
+        weights["soldier"] *= 1 + 1.5 * mix["infantry"]
+        weights["light_heli"] *= 1 + 1.5 * mix["infantry"] - 0.8 * mix["air"]
+        inf = sum(1 for u in combat if u.is_infantry and not u.defn.can_heal)
+        medics = sum(1 for u in combat if u.defn.can_heal)
+        weights["medic"] = weights["medic"] * 2 if inf >= 4 and medics * 4 < inf else 0.0
+        # once vehicles are available, infantry becomes the cheap filler;
+        # before that, cheap riflemen make up the numbers
+        if "cannon_truck" in avail:
+            weights["soldier"] *= 0.6
+        elif mix["armored"] + mix["air"] < 0.3:
+            weights["rocket_soldier"] *= 0.5
+        total = 0.0
+        pool = []
+        for r in avail:
+            wgt = max(0.0, weights.get(r, 0.0))
+            if wgt > 0:
+                pool.append((r, wgt))
+                total += wgt
+        if not pool:
+            return None
+        x = self.rng.uniform(0.0, total)
+        for r, wgt in pool:
+            x -= wgt
+            if x <= 0:
+                self.next_unit = r
+                return r
+        self.next_unit = pool[-1][0]
+        return self.next_unit
+
+    # ==================================================================
+    # MILITARY
+    # ==================================================================
+    def _compute_staging(self) -> Tuple[float, float]:
+        """Rally point in front of the base, toward the enemy."""
+        bx, by = self._base_centre()
+        fx, fy = self._front_dir()
+        return self._snap(bx + fx * 6 * TILE, by + fy * 6 * TILE)
+
+    def _think_military(self) -> None:
+        w = self.world
+        _, _, combat = self._classify_units()
+        alive = {u.id for u in combat}
+        self.wave = [i for i in self.wave if i in alive]
+        self.retreating = [i for i in self.retreating if i in alive]
+        if self.scout_id not in alive:
+            self.scout_id = None
+        self.staging = self._compute_staging()
+        busy = set(self.wave) | set(self.retreating)
+        if self.scout_id is not None:
+            busy.add(self.scout_id)
+        home = [u for u in combat if u.id not in busy]
+        # retreating units become home units once back
+        sx, sy = self.staging
+        for uid in list(self.retreating):
+            u = w.get(uid)
+            if u is None or _dist(u.x, u.y, sx, sy) < 5 * TILE or u.order == "idle":
+                self.retreating.remove(uid)
+        if self.prof["retreat_hp"] > 0:
+            self._retreat_damaged()
+        threatened = bool(self.threats) or self.time - self.threat_t < 5.0
+        if threatened:
+            self._defend(home)
+        elif self.defending:
+            self.defending = False
+            for u in home:
+                if _dist(u.x, u.y, sx, sy) > 6 * TILE:
+                    w.cmd_move([u.id], sx, sy)
+        else:
+            self._gather_home(home)
+        self._manage_wave(home)
+        self._manage_scout(home)
+
+    def _gather_home(self, home) -> None:
+        """Idle home units drift back to the staging point."""
+        sx, sy = self.staging
+        stray = [u.id for u in home if u.order == "idle" and not u.moving
+                 and _dist(u.x, u.y, sx, sy) > 9 * TILE]
+        if stray:
+            self.world.cmd_move(stray, sx, sy)
+        # defenders that chase too far are called back
+        far = [u.id for u in home if u.order == "attack" and not self._in_zone(u)]
+        if far:
+            self.world.cmd_move(far, sx, sy)
+
+    def _retreat_damaged(self) -> None:
+        w = self.world
+        sx, sy = self.staging
+        lim = self.prof["retreat_hp"]
+        back = []
+        for uid in list(self.wave):
+            u = w.get(uid)
+            if u is None:
+                continue
+            if u.hp < u.max_hp * lim and not u.defn.can_heal:
+                self.wave.remove(uid)
+                self.retreating.append(uid)
+                back.append(uid)
+        if back:
+            w.cmd_move(back, sx, sy)
+
+    # -- defense -----------------------------------------------------------
+    def _defend(self, home) -> None:
+        w = self.world
+        self.defending = True
+        threats = [w.get(i) for i in self.threats]
+        threats = [t for t in threats if t is not None and t.alive and self._in_zone(t)]
+        visible = [t for t in threats if w.is_visible_to(t, self.pid)]
+        # never chase out of the defense zone (into the enemy's guns)
+        sx, sy = self.staging
+        far = [u.id for u in home if u.order == "attack" and (
+            not self._in_zone(u) or (w.get(u.target_id) is not None
+                                     and not self._in_zone(w.get(u.target_id))))]
+        if far:
+            w.cmd_move(far, sx, sy)
+            home = [u for u in home if u.id not in far]
+        # a large assault on the core: call the attack wave back
+        if self.wave and self.prof["recall_waves"]:
+            bx, by = self._base_centre()
+            core = [t for t in visible if t.kind == "unit" and _dist(t.x, t.y, bx, by) < 14 * TILE]
+            if len(core) >= max(3, len(home)):
+                ids = list(self.wave)
+                self.wave = []
+                self.wave_target = None
+                self.next_attack_t = self.time + self.prof["attack_interval"] * 0.5
+                home = home + [u for u in (w.get(i) for i in ids) if u is not None]
+        if not visible:
+            if self.threat_pos is not None:
+                tx, ty = self.threat_pos
+                movers = [u.id for u in home if u.order in ("idle", "move")
+                          and _dist(u.x, u.y, tx, ty) > 5 * TILE]
+                if movers:
+                    w.cmd_move(movers, tx, ty)
+            return
+        medics = []
+        for u in home:
+            if u.defn.can_heal:
+                medics.append(u.id)
+                continue
+            cur = w.get(u.target_id) if u.order == "attack" else None
+            if cur is not None and cur.alive and w.is_visible_to(cur, self.pid):
+                continue
+            t = self._best_target(u, visible)
+            if t is not None:
+                w.cmd_attack([u.id], t.id)
+            elif self.threat_pos is not None and u.order == "idle":
+                w.cmd_move([u.id], *self.threat_pos)
+        if medics and self.threat_pos is not None:
+            bx, by = self._base_centre()
+            tx, ty = self.threat_pos
+            # medics stay a bit behind the fight
+            mx, my = tx + (bx - tx) * 0.25, ty + (by - ty) * 0.25
+            lag = [m for m in medics if w.get(m).order not in ("heal",)
+                   and _dist(w.get(m).x, w.get(m).y, mx, my) > 4 * TILE]
+            if lag:
+                w.cmd_move(lag, mx, my)
+
+    def _best_target(self, u, cands: Iterable, max_d: float = 26 * TILE):
+        """Most attractive enemy for unit ``u`` (distance, threat, effectiveness)."""
+        best = None
+        bests = 1e18
+        smart = self.prof["smart_targets"]
+        for e in cands:
+            if not u.can_attack(e):
+                continue
+            d = _dist(u.x, u.y, e.x, e.y)
+            if d > max_d:
+                continue
+            mult = 0.0
+            for wpn in u.weapons:
+                if wpn.targets_air if e.is_air else wpn.targets_ground:
+                    mult = max(mult, data.damage_multiplier(wpn.warhead, e.armor))
+            score = d / (0.35 + mult)
+            if e.kind == "building":
+                score += (2 if e.weapons else 5) * TILE
+            elif e.weapons:
+                score -= 1.5 * TILE
+            if smart:
+                score *= SMART_TARGET_WEIGHT.get(e.role, 1.0)
+            if score < bests:
+                best, bests = e, score
+        return best
+
+    # -- attack waves ------------------------------------------------------
+    def _wave_size(self) -> int:
+        p = self.prof
+        return min(p["wave_max"], p["wave_min"] + p["wave_growth"] * self.wave_no)
+
+    def _manage_wave(self, home) -> None:
+        if not self.wave:
+            if self.wave_target is not None:
+                # the previous wave is gone
+                self.wave_target = None
+                self.wave_leg = None
+                self.next_attack_t = self.time + self.prof["attack_interval"] + \
+                    self.rng.uniform(-self.prof["jitter"], self.prof["jitter"])
+            self._maybe_launch(home)
+            return
+        self._drive_wave()
+
+    def _maybe_launch(self, home) -> None:
+        if self.defending or self.time < self.next_attack_t:
+            return
+        fighters = [u for u in home if u.weapons]
+        need = self._wave_size()
+        overdue = self.time > self.next_attack_t + 120.0
+        full = len(fighters) >= self.prof["army_cap"] * 0.8
+        if len(fighters) < need and not (overdue and len(fighters) >= max(4, int(need * 0.7))) \
+                and not full:
+            return
+        keep = self.prof["keep_home"] if self.wave_no > 0 else 0
+        mix = self._enemy_mix()
+        # keep AA at home first if the enemy flies, otherwise the slowest units
+        if mix["air"] > 0:
+            fighters.sort(key=lambda u: (u.role == "aa_jeep", -u.defn.speed))
+        else:
+            fighters.sort(key=lambda u: u.defn.speed)
+        keep = min(keep, max(0, len(fighters) - 3))
+        send = fighters[:len(fighters) - keep] if keep else fighters
+        medics = [u for u in home if u.defn.can_heal]
+        inf = sum(1 for u in send if u.is_infantry)
+        send += medics[:max(0, inf // 3)]
+        # the first wave and overdue waves go anyway as a probing raid: they
+        # only engage what lies outside the enemy defenses (see _drive_wave)
+        force = full or overdue or self.wave_no == 0
+        if self._pick_target(send, force=force) is None:
+            return              # only strong defenses known: keep building up
+        self.wave = [u.id for u in send]
+        self.wave_size0 = len(self.wave)
+        self.wave_no += 1
+        self.attacks_launched += 1
+        self.wave_target = None
+        self.wave_leg = None
+        self._choose_wave_target(force=force)
+
+    def _wave_units(self):
+        w = self.world
+        return [u for u in (w.get(i) for i in self.wave) if u is not None and u.alive]
+
+    def _danger_at(self, x: float, y: float) -> float:
+        """Known static defense covering world point (x, y)."""
+        d = 0.0
+        for v in self.known_buildings.values():
+            val = DEFENSE_VALUE.get(v[0])
+            if val and _dist(x, y, v[1], v[2]) <= val[1] * TILE:
+                d += val[0]
+        return d
+
+    def _pick_target(self, units, force: bool = False) -> Optional[list]:
+        """[x, y, building id | None] for a wave made of ``units``.
+
+        Normal / hard AIs skip targets whose known defenses outweigh the
+        wave's :func:`siege_power` (``force`` takes the least defended one
+        instead).  Returns None when nothing worthwhile is known/feasible;
+        with no known enemy building the current guess is returned.
+        """
+        if not units:
+            return None
+        cx = sum(u.x for u in units) / len(units)
+        cy = sum(u.y for u in units) / len(units)
+        power = sum(siege_power(u) for u in units)
+        careful = self.difficulty != "easy"
+        best = None
+        bests = 1e18
+        safest = None
+        safest_d = 1e18
+        bx, by = self._base_centre()
+        for bid, v in self.known_buildings.items():
+            role, x, y = v[0], v[1], v[2]
+            if self.difficulty == "easy":
+                score = _dist(x, y, bx, by)
+            else:
+                score = _dist(x, y, cx, cy)
+            if self.prof["smart_targets"]:
+                score *= SMART_TARGET_WEIGHT.get(role, 1.0)
+            elif role == "light_tower":
+                score *= 1.3
+            if careful:
+                danger = self._danger_at(x, y)
+                if danger < safest_d or (danger == safest_d and safest is not None
+                                         and score < safest[3]):
+                    safest, safest_d = [x, y, bid, score], danger
+                if danger > power:
+                    continue
+            if score < bests:
+                best, bests = [x, y, bid], score
+        if best is None and force and safest is not None:
+            best = safest[:3]
+        if best is None and not self.known_buildings:
+            gx, gy = self.enemy_guess
+            best = [gx, gy, None]
+        return best
+
+    def _choose_wave_target(self, force: bool = False) -> None:
+        units = self._wave_units()
+        force = force or len(units) >= self.prof["army_cap"] * 0.7
+        self.wave_target = self._pick_target(units, force=force)
+        if self.wave_target is None and units:
+            # nothing we can take on: regroup at home and grow the army
+            sx, sy = self.staging
+            self.world.cmd_move([u.id for u in units], sx, sy)
+            self.wave = []
+            self.wave_leg = None
+            self.next_attack_t = self.time + 45.0
+
+    def _drive_wave(self) -> None:
+        w = self.world
+        units = self._wave_units()
+        if not units:
+            self.wave = []
+            return
+        n = len(units)
+        cx = sum(u.x for u in units) / n
+        cy = sum(u.y for u in units) / n
+        # recall a beaten wave
+        if self.prof["wave_retreat"] > 0 and self.wave_size0 >= 4 and \
+                n < self.wave_size0 * self.prof["wave_retreat"]:
+            sx, sy = self.staging
+            w.cmd_move([u.id for u in units], sx, sy)
+            self.retreating.extend(u.id for u in units)
+            self.wave = []
+            return
+        # fight whatever is visible around the wave
+        spread = max(_dist(u.x, u.y, cx, cy) for u in units)
+        radius = 9 * TILE + min(spread, 8 * TILE)
+        enemies = set(self._enemy_pids())
+        near = [e for e in w.entities_in_radius(cx, cy, radius)
+                if e.owner in enemies and e.alive and w.is_visible_to(e, self.pid)]
+        if near and self.difficulty != "easy":
+            # don't bleed against defenses the wave cannot crack: fight what
+            # is outside them (or shooting at us up close), else re-target
+            power = sum(siege_power(u) for u in units)
+            danger: Dict[int, float] = {}
+            ok = []
+            for e in near:
+                dz = self._danger_at(e.x, e.y)
+                if dz <= power or (e.kind == "unit" and e.weapons and any(
+                        _dist(e.x, e.y, u.x, u.y) < 5 * TILE for u in units)):
+                    ok.append(e)
+                danger[e.id] = dz
+            if not ok:
+                if self.wave_target is not None and \
+                        self._danger_at(self.wave_target[0], self.wave_target[1]) > power:
+                    self.wave_target = None
+                    self.wave_leg = None
+                    self._choose_wave_target()
+                    if not self.wave:
+                        return
+                near = []
+            else:
+                near = ok
+        if near:
+            self._wave_fight(units, near, cx, cy)
+            return
+        # no contact: advance toward the target in legs, keeping the group together
+        if self.wave_target is None or self._target_gone():
+            self._choose_wave_target()
+        if self.wave_target is None:
+            return
+        tx, ty = self.wave_target[0], self.wave_target[1]
+        if _dist(cx, cy, tx, ty) < 4 * TILE:
+            # arrived and nothing to fight here
+            eid = self.wave_target[2]
+            if eid is None:
+                self._advance_guess()             # search on
+            else:
+                ent = w.get(eid)
+                if ent is None or not w.is_visible_to(ent, self.pid):
+                    self.known_buildings.pop(eid, None)   # it is gone
+                else:
+                    # still standing but too well defended: back home
+                    sx, sy = self.staging
+                    w.cmd_move([u.id for u in units], sx, sy)
+                    self.wave = []
+            self.wave_target = None
+            self.wave_leg = None
+            return
+        leg = self.wave_leg
+        arrived = 0
+        if leg is not None:
+            arrived = sum(1 for u in units if _dist(u.x, u.y, leg[0], leg[1]) < 5 * TILE
+                          or (not u.moving and u.order == "idle"))
+        if leg is None or arrived >= 0.65 * n or self.time - self.wave_leg_t > 30.0:
+            d = _dist(cx, cy, tx, ty)
+            step = 11 * TILE
+            if d <= step * 1.3:
+                lx, ly = tx, ty
+            else:
+                lx, ly = cx + (tx - cx) / d * step, cy + (ty - cy) / d * step
+            lx, ly = self._snap(lx, ly)
+            self.wave_leg = (lx, ly)
+            self.wave_leg_t = self.time
+            w.cmd_move([u.id for u in units], lx, ly)
+        else:
+            # stragglers that stopped (lost a fight, blocked) rejoin the leg
+            idle = [u.id for u in units if u.order == "idle" and not u.moving
+                    and _dist(u.x, u.y, leg[0], leg[1]) > 6 * TILE]
+            if idle:
+                w.cmd_move(idle, leg[0], leg[1])
+
+    def _target_gone(self) -> bool:
+        tgt = self.wave_target
+        if tgt is None:
+            return True
+        if tgt[2] is not None and tgt[2] not in self.known_buildings:
+            return True
+        return False
+
+    def _wave_fight(self, units, near, cx: float, cy: float) -> None:
+        w = self.world
+        medics = []
+        for u in units:
+            if u.defn.can_heal:
+                medics.append(u)
+                continue
+            cur = w.get(u.target_id) if u.order == "attack" else None
+            if cur is not None and cur.alive and w.is_visible_to(cur, self.pid) and cur in near:
+                # keep shooting, unless a building target is chosen while armed units attack us
+                if cur.kind == "unit" or not any(e.kind == "unit" and e.weapons and u.can_attack(e)
+                                                 and _dist(e.x, e.y, u.x, u.y) < 7 * TILE
+                                                 for e in near):
+                    continue
+            t = self._best_target(u, near)
+            if t is not None:
+                if t.id != u.target_id or u.order != "attack":
+                    w.cmd_attack([u.id], t.id)
+            elif u.order == "idle":
+                w.cmd_move([u.id], cx, cy)
+        if medics:
+            inf = [u for u in units if u.is_infantry and not u.defn.can_heal]
+            if inf:
+                mx = sum(u.x for u in inf) / len(inf)
+                my = sum(u.y for u in inf) / len(inf)
+                lag = [m.id for m in medics if m.order != "heal"
+                       and _dist(m.x, m.y, mx, my) > 4 * TILE]
+                if lag:
+                    w.cmd_move(lag, mx, my)
+
+    # -- scouting --------------------------------------------------------
+    def _manage_scout(self, home) -> None:
+        w = self.world
+        if self.known_buildings:
+            if self.scout_id is not None:
+                # job done: rejoin the home army
+                sx, sy = self.staging
+                w.cmd_move([self.scout_id], sx, sy)
+                self.scout_id = None
+            return
+        if self.scout_id is None:
+            if self.time < 45.0:
+                return
+            cands = [u for u in home if u.role in ("light_heli", "buggy")]
+            if not cands and self.time > (200.0 if self.difficulty == "easy" else 120.0):
+                cands = [u for u in home if u.weapons and u.is_infantry]
+            if not cands:
+                return
+            scout = max(cands, key=lambda u: u.defn.speed)
+            self.scout_id = scout.id
+        u = w.get(self.scout_id)
+        if u is None:
+            self.scout_id = None
+            return
+        gx, gy = self.enemy_guess
+        if not u.moving or u.order == "idle" or _dist(u.x, u.y, gx, gy) < 3 * TILE:
+            if _dist(u.x, u.y, gx, gy) < 4 * TILE:
+                self._advance_guess()
+                gx, gy = self.enemy_guess
+            if u.is_air:
+                w.cmd_move([u.id], gx, gy)
+            else:
+                w.cmd_move([u.id], *self._snap(gx, gy))
+
+    # ==================================================================
+    # persistence
+    # ==================================================================
+    def to_dict(self) -> dict:
+        """JSON-safe snapshot of the AI state."""
+        v, internal, gauss = self.rng.getstate()
+        return {
+            "version": AI_SAVE_VERSION,
+            "pid": self.pid,
+            "difficulty": self.difficulty,
+            "rng": [v, list(internal), gauss],
+            "clock": self.clock,
+            "slot_t": self.slot_t,
+            "slot": self.slot,
+            "known_buildings": [[int(k)] + list(v) for k, v in self.known_buildings.items()],
+            "seen_units": [[int(k)] + list(v) for k, v in self.seen_units.items()],
+            "hp_memory": [[int(k), float(v)] for k, v in self.hp_memory.items()],
+            "threats": list(self.threats),
+            "threat_pos": list(self.threat_pos) if self.threat_pos else None,
+            "threat_t": self.threat_t,
+            "enemy_guess": list(self.enemy_guess),
+            "search_done": list(self.search_done),
+            "own_rigs": [[int(k), int(v)] for k, v in self.own_rigs.items()],
+            "field_lost": [[int(k), float(v)] for k, v in self.field_lost.items()],
+            "site_attempts": [[int(k), int(v)] for k, v in self.site_attempts.items()],
+            "blacklist": list(self.blacklist),
+            "planned": self.planned,
+            "planned_essential": self.planned_essential,
+            "no_spot": dict(self.no_spot),
+            "next_unit": self.next_unit,
+            "staging": list(self.staging) if self.staging else None,
+            "defending": self.defending,
+            "wave": list(self.wave),
+            "wave_size0": self.wave_size0,
+            "wave_no": self.wave_no,
+            "wave_target": list(self.wave_target) if self.wave_target else None,
+            "wave_leg": list(self.wave_leg) if self.wave_leg else None,
+            "wave_leg_t": self.wave_leg_t,
+            "next_attack_t": self.next_attack_t,
+            "scout_id": self.scout_id,
+            "retreating": list(self.retreating),
+            "attacks_launched": self.attacks_launched,
+        }
+
+    @classmethod
+    def from_dict(cls, world, d: dict) -> "AIController":
+        """Recreate a controller saved with :meth:`to_dict` for ``world``."""
+        ai = cls(world, int(d.get("pid", 1)), d.get("difficulty", "normal"))
+        rng = d.get("rng")
+        if rng:
+            try:
+                ai.rng.setstate((rng[0], tuple(rng[1]), rng[2]))
+            except (TypeError, ValueError):
+                pass
+
+        def tup(v):
+            return None if v is None else (float(v[0]), float(v[1]))
+
+        ai.clock = float(d.get("clock", 0.0))
+        ai.slot_t = float(d.get("slot_t", 0.0))
+        ai.slot = int(d.get("slot", 0)) % len(BRAINS)
+        ai.known_buildings = {int(r[0]): list(r[1:]) for r in d.get("known_buildings", [])}
+        ai.seen_units = {int(r[0]): list(r[1:]) for r in d.get("seen_units", [])}
+        ai.hp_memory = {int(k): float(v) for k, v in d.get("hp_memory", [])}
+        ai.threats = [int(i) for i in d.get("threats", [])]
+        ai.threat_pos = tup(d.get("threat_pos"))
+        ai.threat_t = float(d.get("threat_t", -1e9))
+        ai.enemy_guess = tup(d.get("enemy_guess")) or ai.enemy_guess
+        ai.search_done = [int(i) for i in d.get("search_done", [])]
+        ai.own_rigs = {int(k): int(v) for k, v in d.get("own_rigs", [])}
+        ai.field_lost = {int(k): float(v) for k, v in d.get("field_lost", [])}
+        ai.site_attempts = {int(k): int(v) for k, v in d.get("site_attempts", [])}
+        ai.blacklist = [int(i) for i in d.get("blacklist", [])]
+        ai.planned = d.get("planned")
+        ai.planned_essential = bool(d.get("planned_essential", False))
+        ai.no_spot = {str(k): float(v) for k, v in d.get("no_spot", {}).items()}
+        ai.next_unit = d.get("next_unit")
+        ai.staging = tup(d.get("staging"))
+        ai.defending = bool(d.get("defending", False))
+        ai.wave = [int(i) for i in d.get("wave", [])]
+        ai.wave_size0 = int(d.get("wave_size0", 0))
+        ai.wave_no = int(d.get("wave_no", 0))
+        wt = d.get("wave_target")
+        ai.wave_target = None if wt is None else [float(wt[0]), float(wt[1]),
+                                                  None if wt[2] is None else int(wt[2])]
+        ai.wave_leg = tup(d.get("wave_leg"))
+        ai.wave_leg_t = float(d.get("wave_leg_t", 0.0))
+        ai.next_attack_t = float(d.get("next_attack_t", ai.next_attack_t))
+        sid = d.get("scout_id")
+        ai.scout_id = None if sid is None else int(sid)
+        ai.retreating = [int(i) for i in d.get("retreating", [])]
+        ai.attacks_launched = int(d.get("attacks_launched", 0))
+        return ai
