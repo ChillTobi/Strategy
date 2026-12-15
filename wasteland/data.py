@@ -40,7 +40,7 @@ FACTIONS: Dict[str, Faction] = {
         id="raiders", name="Rust Raiders",
         color=(215, 75, 45), dark=(110, 35, 20), style="scrap",
         blurb="Scavenger clans riding welded scrap. Cheap and fast, "
-              "but thinner armour."),
+              "but thinner armour and cruder guns."),
 }
 FACTION_IDS = tuple(FACTIONS)
 
@@ -62,7 +62,7 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     "autocannon": dict(infantry=0.80, light=0.90, medium=0.60, heavy=0.35, building=0.30, air=1.00),
     "cannon":     dict(infantry=0.40, light=0.90, medium=1.00, heavy=0.90, building=0.90, air=0.00),
     "rocket":     dict(infantry=0.30, light=1.00, medium=1.00, heavy=1.00, building=0.70, air=1.00),
-    "flak":       dict(infantry=0.60, light=0.70, medium=0.40, heavy=0.20, building=0.20, air=1.50),
+    "flak":       dict(infantry=0.50, light=0.60, medium=0.40, heavy=0.20, building=0.20, air=1.50),
 }
 
 
@@ -99,19 +99,20 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("rifle", "Assault Rifle", 8, 4.5, 0.7, "mg", "bullet", 900),
     WeaponDef("rocket_launcher", "Rocket Launcher", 45, 6.0, 2.2, "rocket", "rocket", 320,
               targets_air=True),
-    WeaponDef("buggy_mg", "Machine Gun", 7, 5.0, 0.25, "mg", "bullet", 950, turret=True),
+    WeaponDef("buggy_mg", "Machine Gun", 9, 5.0, 0.25, "mg", "bullet", 950, turret=True),
     WeaponDef("truck_cannon", "Field Cannon", 55, 6.0, 2.0, "cannon", "shell", 420,
               splash=16, turret=True),
     WeaponDef("aa_cannon", "AA Cannon", 18, 7.0, 0.5, "flak", "flak", 650,
               targets_air=True, splash=12, turret=True),
-    WeaponDef("heavy_cannon", "Heavy Cannon", 90, 6.5, 2.6, "cannon", "shell", 460,
+    WeaponDef("heavy_cannon", "Heavy Cannon", 100, 6.5, 2.6, "cannon", "shell", 460,
               splash=20, turret=True),
-    WeaponDef("rocket_pods", "Twin Rocket Pods", 40, 6.5, 1.8, "rocket", "rocket", 340,
+    WeaponDef("rocket_pods", "Twin Rocket Pods", 34, 6.5, 1.8, "rocket", "rocket", 340,
               burst=2, turret=True),
     WeaponDef("heli_mg", "Chin Gun", 9, 5.0, 0.2, "mg", "bullet", 1000),
     WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 8.0, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
-    WeaponDef("tower_mg", "Tower MG", 12, 7.0, 0.3, "mg", "bullet", 950, turret=True),
+    WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
+              targets_air=True, turret=True),
 ]}
 
 
@@ -143,6 +144,7 @@ class UnitDef:
     heal_range: float = 0.0      # tiles
     cargo_capacity: int = 0      # harvester oil capacity
     flying: bool = False
+    damage_mult: float = 1.0     # faction weapon quality (multiplies weapon damage)
     description: str = ""
 
     @property
@@ -218,11 +220,16 @@ _UNIT_NAMES = {
                     light_heli="Vulture Copter"),
 }
 
-# faction-specific stat modifiers: (hp mult, speed mult, cost mult)
+# faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
+# Tuned with equal-cost same-role fights: cheaper, faster raider units with
+# thinner armour and cruder guns trade roughly evenly with the coalition's.
 _FACTION_MODS = {
-    "coalition": (1.00, 1.00, 1.00),
-    "raiders": (0.85, 1.12, 0.90),
+    "coalition": (1.00, 1.00, 1.00, 1.00),
+    "raiders": (0.85, 1.12, 0.90, 0.92),
 }
+# the oil economy costs the same for both factions (no faction discount)
+_FLAT_COST_UNITS = ("harvester",)
+_FLAT_COST_BUILDINGS = ("oil_rig", "refinery")
 
 # faction-unique heavy weapons
 _HEAVY_WEAPONS = {"coalition": ("heavy_cannon",), "raiders": ("rocket_pods",)}
@@ -239,12 +246,14 @@ def _round_cost(c: float) -> int:
 def _build_units() -> Dict[Tuple[str, str], UnitDef]:
     out = {}
     for fid in FACTION_IDS:
-        hp_m, sp_m, cost_m = _FACTION_MODS[fid]
+        hp_m, sp_m, cost_m, dmg_m = _FACTION_MODS[fid]
         for role, base in _UNIT_BASE.items():
             kw = dict(base)
             kw["hp"] = round(kw["hp"] * hp_m)
             kw["speed"] = kw["speed"] * sp_m
-            kw["cost"] = _round_cost(kw["cost"] * cost_m)
+            if role not in _FLAT_COST_UNITS:
+                kw["cost"] = _round_cost(kw["cost"] * cost_m)
+            kw["damage_mult"] = dmg_m
             if role == "heavy":
                 kw["weapons"] = _HEAVY_WEAPONS[fid]
                 kw["description"] = _HEAVY_DESC[fid]
@@ -314,8 +323,8 @@ _BUILDING_BASE = {
                      description="Trains infantry."),
     "light_tower": dict(footprint=(1, 1), hp=500, cost=350, build_time=8, power=-15, sight=11,
                         weapons=("tower_mg",), needs_power_to_fire=True,
-                        description="Search-light tower: wide vision and a machine gun. "
-                                    "Needs power."),
+                        description="Search-light tower: wide vision and an autocannon "
+                                    "against ground and air. Needs power."),
     "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=1200, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
                             produces=("buggy", "cannon_truck", "aa_jeep", "heavy", "harvester"),
@@ -355,7 +364,8 @@ def _build_buildings() -> Dict[Tuple[str, str], BuildingDef]:
         for role, base in _BUILDING_BASE.items():
             kw = dict(base)
             kw["hp"] = round(kw["hp"] * hp_m)
-            kw["cost"] = _round_cost(kw["cost"] * cost_m)
+            if role not in _FLAT_COST_BUILDINGS:
+                kw["cost"] = _round_cost(kw["cost"] * cost_m)
             out[(fid, role)] = BuildingDef(role=role, faction=fid,
                                            name=_BUILDING_NAMES[fid][role], **kw)
     return out
@@ -373,7 +383,7 @@ def building_def(faction: str, role: str) -> BuildingDef:
 # ---------------------------------------------------------------------------
 
 STARTING_OIL = 2500
-OIL_FIELD_RESERVE = 20000        # oil per field before it runs dry
+OIL_FIELD_RESERVE = 30000        # oil per field before it runs dry (25 min for one rig)
 HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
 LOW_POWER_PRODUCTION_FACTOR = 0.5  # production speed when consumption > production

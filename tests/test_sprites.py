@@ -91,6 +91,24 @@ def test_unit_sprites_and_caching(bank):
     assert sh.get_at(sh.get_bounding_rect(min_alpha=1).center).a < 200
 
 
+@pytest.mark.parametrize("faction", data.FACTION_IDS)
+def test_heli_shadow_has_rotor_disc_and_is_visible(bank, faction):
+    """UI-9: rotorcraft shadows are dark enough to see and include the disc
+    swept by the rotor, so they read as a helicopter's shadow."""
+    um = models.unit_model(faction, "light_heli")
+    radius = um.rotor[3]
+    sh, (ax, ay) = bank.unit_shadow(faction, "light_heli", 0.0)
+    rect = sh.get_bounding_rect(min_alpha=1)
+    assert rect.w >= 2 * radius - 2 and rect.h >= 2 * radius - 2
+    alphas = [sh.get_at((x, y)).a for y in range(sh.get_height()) for x in range(sh.get_width())]
+    assert max(alphas) >= 100                                   # fuselage
+    # the rotor disc: a soft, lighter shadow wider than the fuselage
+    assert sum(1 for a in alphas if 25 <= a <= 70) > radius * radius
+    ground, _ = bank.unit_shadow(faction, "buggy", 0.0)
+    assert max(alphas) > max(ground.get_at((x, y)).a for y in range(ground.get_height())
+                             for x in range(ground.get_width())) - 1
+
+
 def test_turrets(bank):
     assert bank.unit_turret("coalition", "soldier", 0.0) is None
     t, (ax, ay) = bank.unit_turret("coalition", "cannon_truck", 0.0)

@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 
 GAME_TITLE = "Wasteland Command"
 
@@ -35,18 +36,43 @@ DIFFICULTIES = ("easy", "normal", "hard")
 RESOLUTIONS = [(1280, 720), (1366, 768), (1600, 900), (1920, 1080)]
 
 
+def _makedirs(path: str) -> None:
+    """Create ``path``; failure (read-only home, ...) is not fatal here - the
+    actual read / write then fails with an OSError that the callers handle
+    (no settings are stored, saving reports an error)."""
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        pass
+
+
 def user_dir() -> str:
     """Directory for settings.json and save games (created on demand)."""
     base = os.environ.get("WASTELAND_HOME") or os.path.join(
         os.path.expanduser("~"), ".wasteland_command")
-    os.makedirs(base, exist_ok=True)
+    _makedirs(base)
     return base
 
 
 def saves_dir() -> str:
     d = os.path.join(user_dir(), "saves")
-    os.makedirs(d, exist_ok=True)
+    _makedirs(d)
     return d
+
+
+#: limits for values read from settings.json
+RESOLUTION_MIN = (1024, 600)
+RESOLUTION_MAX = (7680, 4320)
+SCROLL_SPEED_RANGE = (300, 2400)
+EDGE_MARGIN_RANGE = (0, 64)
+
+
+def _number(v):
+    """``v`` as a finite float, or None (bools and strings are rejected)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    v = float(v)
+    return v if math.isfinite(v) else None
 
 
 @dataclass
@@ -69,16 +95,57 @@ class UserSettings:
 
     @classmethod
     def load(cls) -> "UserSettings":
+        """Settings from settings.json; missing, unreadable or invalid values
+        fall back to the defaults (a hand-edited file can never crash the game)."""
         s = cls()
         try:
             with open(cls.path(), "r", encoding="utf-8") as fh:
                 data = json.load(fh)
-            for k, v in data.items():
-                if hasattr(s, k):
-                    setattr(s, k, v)
         except (OSError, ValueError):
-            pass
+            return s
+        if isinstance(data, dict):
+            s.apply(data)
         return s
+
+    def apply(self, values: dict) -> None:
+        """Set every known, valid value of ``values`` (others are ignored)."""
+        default = type(self)()
+        for f in fields(self):
+            if f.name not in values:
+                continue
+            v = self._coerce(f.name, values[f.name], getattr(default, f.name))
+            if v is not None:
+                setattr(self, f.name, v)
+
+    @staticmethod
+    def _coerce(name: str, v, default):
+        """Validated / clamped ``v`` for setting ``name``, or None if unusable."""
+        if name == "resolution":
+            if not isinstance(v, (list, tuple)) or len(v) != 2:
+                return None
+            w, h = _number(v[0]), _number(v[1])
+            if w is None or h is None:
+                return None
+            return [int(min(max(w, RESOLUTION_MIN[0]), RESOLUTION_MAX[0])),
+                    int(min(max(h, RESOLUTION_MIN[1]), RESOLUTION_MAX[1]))]
+        if isinstance(default, bool):
+            if isinstance(v, bool):
+                return v
+            return bool(v) if v in (0, 1) and not isinstance(v, float) else None
+        if name == "difficulty":
+            return v if v in DIFFICULTIES else None
+        if name == "map_size":
+            return v if isinstance(v, str) and v in MAP_SIZES else None
+        n = _number(v)
+        if n is None:
+            return None
+        if name == "scroll_speed":
+            return int(min(max(n, SCROLL_SPEED_RANGE[0]), SCROLL_SPEED_RANGE[1]))
+        if name == "edge_margin":
+            return int(min(max(n, EDGE_MARGIN_RANGE[0]), EDGE_MARGIN_RANGE[1]))
+        if name == "sfx_volume":
+            return min(max(n, 0.0), 1.0)
+        return type(default)(n)
 
     def save(self) -> None:
         try:

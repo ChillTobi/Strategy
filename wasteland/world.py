@@ -22,22 +22,47 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from . import data
 from .entities import (Building, Entity, Projectile, Unit, gap, point_rect_dist)
 from .mapgen import OIL, GameMap
-from .pathfinding import PathFinder
+from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
 from .settings import HEIGHT_SCALE, MAP_SIZES, SIM_DT, TILE
 
 #: fog of war is recomputed every this many ticks (~0.27 s at 30 Hz)
 FOG_EVERY = 8
-#: A* expansions allowed per tick (requests beyond it wait for the next tick)
+#: radius (tiles) around each start that is explored from the beginning
+START_REVEAL_TILES = 12
+#: oil fields whose centre is this close (tiles) to a start are explored too
+START_FIELD_TILES = 17
+#: A* expansions allowed per tick; a search that needs more is suspended and
+#: resumed next tick, requests beyond it wait for the next tick
 PATH_BUDGET = 3000
-#: minimum path requests served per tick, regardless of the budget
-PATH_MIN_REQUESTS = 1
 #: seconds between two "under_attack" events for the same player
 UNDER_ATTACK_THROTTLE = 8.0
 #: spatial bucket size (px) for target / radius queries
 BUCKET = 128
 #: ground units push-out speed (px/s) when standing on a blocked tile
 PUSH_OUT_SPEED = 90.0
+#: a moving unit counts as driving into another one when its heading is
+#: within acos(HEAD_ON_COS) of the line between them...
+HEAD_ON_COS = 0.7
+#: ...and then sidesteps to its right by this fraction of the overlap per tick
+SIDESTEP = 0.8
 SAVE_VERSION = 1
+
+#: How far (px) the drawn sprite of a building rises above the north edge of
+#: its footprint: (finished, construction site) per (faction, role).  Clicks
+#: and hovers on the visible tall part of a building (towers, chimneys, roofs)
+#: must hit it, not the ground behind it.  The values follow the pre-rendered
+#: sprites (tests/test_world.py checks them against the SpriteBank).
+BUILDING_RISE: Dict[Tuple[str, str], Tuple[float, float]] = {
+    ("coalition", "main_building"): (15, 21), ("coalition", "power_plant"): (10, 13),
+    ("coalition", "refinery"): (20, 19), ("coalition", "oil_rig"): (4, 5),
+    ("coalition", "barracks"): (9, 10), ("coalition", "light_tower"): (32, 19),
+    ("coalition", "vehicle_factory"): (30, 21), ("coalition", "heliport"): (13, 10),
+    ("raiders", "main_building"): (12, 21), ("raiders", "power_plant"): (26, 18),
+    ("raiders", "refinery"): (14, 17), ("raiders", "oil_rig"): (23, 18),
+    ("raiders", "barracks"): (12, 10), ("raiders", "light_tower"): (37, 21),
+    ("raiders", "vehicle_factory"): (16, 17), ("raiders", "heliport"): (10, 7),
+}
+_MAX_RISE = max(max(v) for v in BUILDING_RISE.values())
 
 STAT_KEYS = ("units_built", "units_lost", "units_killed", "buildings_built",
              "buildings_lost", "buildings_killed", "oil_harvested")
@@ -143,6 +168,15 @@ class World:
         self.next_id = 1
         self._events: List[dict] = []
         self.path_queue: List[int] = []
+        self._hq_tick = -1
+        self._hq: List[bool] = []
+        self._dozer_tiles = None
+        #: a game was decided (also set for a draw, when ``winner`` stays None)
+        self.game_over = False
+        #: entities have existed (an empty sandbox world never ends)
+        self._populated = False
+        #: sliced path search in progress: (unit id, goal, PathSearch)
+        self._active_search = None
         self.under_attack_t: List[float] = [-1e9, -1e9]
         self.depleted_fields: List[int] = [f.id for f in m.oil_fields if f.reserve <= 0]
         self.pf = PathFinder(W, H, m.ground_passable)
@@ -161,6 +195,7 @@ class World:
             self._setup_start()
             self._update_power()
             self._update_fog()
+            self._reveal_start_areas()
 
     # ------------------------------------------------------------------
     # setup
@@ -173,6 +208,32 @@ class World:
             if spot is None:
                 spot = (hq.x, hq.y + 2 * TILE)
             self.spawn_unit(p.id, "bulldozer", spot[0], spot[1])
+
+    def _reveal_start_areas(self) -> None:
+        """Mark each player's home area and its nearby oil fields as explored.
+
+        Construction needs explored land (see :meth:`placement_problem`), so
+        the oil fields next to the start are known from the beginning, as in
+        the classic games; everything further out must be scouted.
+        """
+        m = self.map
+        W, H = m.width, m.height
+        for p in self.players:
+            sx, sy = m.start_positions[p.id]
+            cx, cy = sx + 1.5, sy + 1.5
+            exp = p.explored
+            r = START_REVEAL_TILES
+            for y in range(max(0, int(cy - r)), min(H, int(cy + r) + 1)):
+                for x in range(max(0, int(cx - r)), min(W, int(cx + r) + 1)):
+                    if (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r:
+                        exp[y * W + x] = 1
+            for f in m.oil_fields:
+                if math.hypot(f.cx + 0.5 - cx, f.cy + 0.5 - cy) > START_FIELD_TILES:
+                    continue
+                for (fx, fy) in f.tiles:
+                    for y in range(max(0, fy - 1), min(H, fy + 2)):
+                        for x in range(max(0, fx - 1), min(W, fx + 2)):
+                            exp[y * W + x] = 1
 
     def _new_id(self) -> int:
         i = self.next_id
@@ -192,6 +253,7 @@ class World:
         """Create a building on the grid (no cost, no validation)."""
         b = Building(self._new_id(), pid, self.players[pid].faction, role, tx, ty, complete)
         self.entities[b.id] = b
+        self._hq_tick = -1
         for (x, y) in b.tiles():
             if self.map.in_bounds(x, y):
                 self.building_grid[y * self.map.width + x] = b.id
@@ -365,13 +427,41 @@ class World:
                 best, bestd = e, d
         if best is not None:
             return best
-        tx, ty = int(x // TILE), int(y // TILE)
-        if self.map.in_bounds(tx, ty):
-            b = self.entities.get(self.building_grid[ty * self.map.width + tx])
-            if b is not None and b.alive and (pid_filter is None or b.owner == pid_filter) and (
-                    visible_to is None or self.is_visible_to(b, visible_to)):
-                return b
-        return None
+        # buildings: the footprint plus the part of the sprite that rises above
+        # it; where sprites overlap the southern (front-most, drawn last) wins
+        m = self.map
+        tx = int(x // TILE)
+        if not 0 <= tx < m.width:
+            return None
+        W = m.width
+        grid = self.building_grid
+        ty0 = max(0, int(y // TILE))
+        ty1 = min(m.height - 1, int((y + _MAX_RISE) // TILE))
+        seen = set()
+        for ty in range(ty0, ty1 + 1):
+            b = self.entities.get(grid[ty * W + tx])
+            if b is None or b.id in seen:
+                continue
+            seen.add(b.id)
+            if not b.alive or (pid_filter is not None and b.owner != pid_filter):
+                continue
+            if y < b.ty * TILE - self.building_rise(b) or y >= (b.ty + b.h) * TILE:
+                continue
+            if visible_to is not None and not self.is_visible_to(b, visible_to):
+                continue
+            if best is None or b.ty + b.h > best.ty + best.h:
+                best = b
+        return best
+
+    @staticmethod
+    def building_rise(b: Building) -> float:
+        """Px the drawn building sprite reaches above its footprint's north edge."""
+        full, site = BUILDING_RISE.get((b.faction, b.role), (16.0, 16.0))
+        if b.complete:
+            return full
+        # the finished building grows out of the scaffolding from 30 % on
+        grown = full * max(0.0, (b.build_progress - 0.3) / 0.7)
+        return max(site, grown)
 
     def units_in_rect(self, rect, pid: int) -> List[Unit]:
         """Own units of ``pid`` whose (drawn) centre lies in the world rect."""
@@ -451,6 +541,8 @@ class World:
             cx, cy = int(e.x // TILE), int(e.y // TILE)
             r = int(e.defn.sight + (max(e.w, e.h) // 2 if e.kind == "building" else 0))
             if e.kind == "building" and not e.complete:
+                if e.build_progress <= 0.0:
+                    continue    # a bare site sees nothing until a bulldozer works on it
                 r = min(r, 3)
             for dy, hw in self._circle(r):
                 y = cy + dy
@@ -504,21 +596,39 @@ class World:
                 return False, f"Requires {data.building_def(p.faction, pre).name}"
         return True, ""
 
-    def placement_problem(self, pid: int, role: str, tx: int, ty: int) -> str:
-        """Why ``role`` cannot be placed at (tx, ty) ("" if it can)."""
+    def placement_problem(self, pid: int, role: str, tx: int, ty: int,
+                          builder: Optional[Unit] = None) -> str:
+        """Why ``role`` cannot be placed at (tx, ty) ("" if it can).
+
+        ``builder`` is the bulldozer that will construct it; without one, any
+        bulldozer of ``pid`` will do.  The site must be reachable by ground
+        from the builder.  Human players can only build on explored land, and
+        nothing the player cannot see (hidden enemy buildings / units) is
+        reported as such.  (The computer player plans with the full map
+        layout anyway, so the explored check does not apply to it.)
+        """
         if role not in data.BUILDING_ROLES:
             return "Unknown building"
-        defn = data.building_def(self.players[pid].faction, role)
+        p = self.players[pid]
+        defn = data.building_def(p.faction, role)
         w, h = defn.footprint
         m = self.map
         W = m.width
+        explored = p.explored if (self.fog_of_war and not p.is_ai) else None
         field = None
         for y in range(ty, ty + h):
             for x in range(tx, tx + w):
                 if not m.in_bounds(x, y):
                     return "Out of bounds"
-                if self.building_grid[y * W + x]:
-                    return "Blocked by a building"
+                if explored is not None and not explored[y * W + x]:
+                    return "Unexplored area"
+                bid = self.building_grid[y * W + x]
+                if bid:
+                    other = self.entities.get(bid)
+                    if (other is None or other.owner == pid
+                            or self.tile_visible(pid, x, y)):
+                        return "Blocked by a building"
+                    return "Cannot build here"      # do not reveal hidden buildings
                 if not self.pf.terrain_passable(x, y):
                     return "Terrain is blocked"
                 if defn.requires_oil_field:
@@ -536,11 +646,67 @@ class World:
             for e in self.entities.values():
                 if e.kind == "building" and e.defn.requires_oil_field and e.field_id == field.id:
                     return "Oil field already has a rig"
+        x0, y0 = tx * TILE, ty * TILE
+        x1, y1 = (tx + w) * TILE, (ty + h) * TILE
+        for e in self._query((x0 + x1) / 2, (y0 + y1) / 2, max(w, h) * TILE):
+            if (e.kind == "unit" and e.alive and e.owner != pid and not e.is_air
+                    and x0 - 2 <= e.x <= x1 + 2 and y0 - 2 <= e.y <= y1 + 2
+                    and self.is_visible_to(e, pid)):
+                return "Blocked by enemy units"
+        comps = self._builder_components(pid, builder)
+        if comps and not any(self.pf.passable(rx, ry) and self.pf.component(rx, ry) in comps
+                             for rx, ry in self._ring_rect(tx, ty, w, h)):
+            return "Bulldozer cannot reach this place"
         return ""
 
-    def can_place(self, pid: int, role: str, tx: int, ty: int) -> bool:
+    def _builder_components(self, pid: int, builder: Optional[Unit]) -> set:
+        """Ground components the builder (or any bulldozer of ``pid``) can drive in."""
+        if builder is not None:
+            tiles = [builder.tile()]
+        else:
+            key = (pid, self.tick, self.next_id, len(self.entities))
+            cache = self._dozer_tiles
+            if cache is None or cache[0] != key:
+                tiles = [u.tile() for u in self.entities.values()
+                         if u.kind == "unit" and u.owner == pid and u.alive
+                         and u.defn.can_build and not u.is_air]
+                self._dozer_tiles = (key, tiles)
+            else:
+                tiles = cache[1]
+        pf = self.pf
+        out = set()
+        for (x, y) in tiles:
+            c = pf.component(x, y)
+            if not c:
+                near = pf.nearest_passable(x, y, max_radius=4)
+                if near is not None:
+                    c = pf.component(*near)
+            if c:
+                out.add(c)
+        return out
+
+    def can_place(self, pid: int, role: str, tx: int, ty: int,
+                  builder: Optional[Unit] = None) -> bool:
         """Footprint check for placing ``role`` with its top-left at (tx, ty)."""
-        return self.placement_problem(pid, role, tx, ty) == ""
+        return self.placement_problem(pid, role, tx, ty, builder) == ""
+
+    def has_main_building(self, pid: int) -> bool:
+        """Does ``pid`` own a completed main building? (cached per tick)"""
+        if self._hq_tick != self.tick:
+            self._hq_tick = self.tick
+            hq = [False] * len(self.players)
+            for e in self.entities.values():
+                if e.kind == "building" and e.role == "main_building" and e.complete \
+                        and e.alive and 0 <= e.owner < len(hq):
+                    hq[e.owner] = True
+            self._hq = hq
+        return self._hq[pid]
+
+    def construction_problem(self, pid: int) -> str:
+        """Why bulldozers of ``pid`` cannot work at all right now ("" if they can)."""
+        if self.has_main_building(pid):
+            return ""
+        return f"Requires {data.building_def(self.players[pid].faction, 'main_building').name}"
 
     # ------------------------------------------------------------------
     # commands
@@ -702,7 +868,7 @@ class World:
         if not ok:
             self.emit("cannot_build", pid=pid, reason=reason)
             return False
-        problem = self.placement_problem(pid, role, tx, ty)
+        problem = self.placement_problem(pid, role, tx, ty, builder=dozer)
         if problem:
             self.emit("cannot_build", pid=pid, reason=problem)
             return False
@@ -718,23 +884,43 @@ class World:
         return True
 
     def _nudge_units_from(self, b: Building) -> None:
-        """Move ground units standing on a new footprint out of the way."""
+        """Get the owner's ground units off a new footprint without losing orders.
+
+        Idle / guarding units step to the nearest free spot next to the site.
+        Units already on their way somewhere keep their order and only get a
+        new path around the site (their goal moves next to the site if it
+        lay on it).  Other players' units are never given orders: the
+        separation pass pushes them off the blocked tiles.
+        """
         x0, y0, x1, y1 = b.rect_px()
-        for e in list(self.entities.values()):
-            if e.kind != "unit" or e.is_air or not e.alive:
+        for e in self._query(b.x, b.y, max(b.w, b.h) * TILE):
+            if e.kind != "unit" or e.is_air or not e.alive or e.owner != b.owner:
                 continue
-            if x0 - 2 <= e.x <= x1 + 2 and y0 - 2 <= e.y <= y1 + 2:
-                spot = self.adjacent_spot(b, e.x, e.y)
-                if e.order in ("idle", "guard", "move"):
+            if not (x0 - 2 <= e.x <= x1 + 2 and y0 - 2 <= e.y <= y1 + 2):
+                continue
+            if e.goal is None and not e.path_pending:
+                if e.order in ("idle", "guard"):
                     e.clear_orders(self)
                     e.order = "move"
-                    e.set_goal(self, *spot)
+                    e.set_goal(self, *self.adjacent_spot(b, e.x, e.y))
                 # units with other orders are pushed out by the separation pass
+                continue
+            if e.goal is None:
+                continue
+            gx, gy = e.goal
+            if x0 <= gx < x1 and y0 <= gy < y1:
+                gx, gy = self.adjacent_spot(b, gx, gy)
+            e.set_goal(self, gx, gy)        # re-path around the site, same order
 
     def cmd_resume_build(self, dozer_ids, site_id: int) -> None:
         """Send bulldozers to (continue to) construct ``site_id``."""
         site = self.get(site_id)
         if site is None or site.kind != "building" or site.complete:
+            return
+        problem = self.construction_problem(site.owner)
+        if problem:
+            if any(u.defn.can_build and u.owner == site.owner for u in self._units(dozer_ids)):
+                self.emit("cannot_build", pid=site.owner, reason=problem)
             return
         for u in self._units(dozer_ids):
             if not u.defn.can_build or u.owner != site.owner:
@@ -823,19 +1009,53 @@ class World:
         share one A* search: the waypoints of a path computed earlier in the
         same tick are reused when the unit can see its first waypoint and the
         last shared waypoint can see the unit's own goal.
+
+        A search is never allowed to blow the budget: once the budget of the
+        tick is used up, the search in progress is suspended and resumed
+        first thing next tick (the unit keeps waiting with ``path_pending``).
         """
-        spent = 0
-        served = 0
         q = self.path_queue
         pf = self.pf
+        work0 = pf.work
+        searched = 0
         shared: List[Tuple[int, int, int, int, List[Tuple[float, float]]]] = []
-        while q and (spent < PATH_BUDGET or served < PATH_MIN_REQUESTS):
+        while True:
+            # A* expansions + line-of-sight work (smoothing, shared paths)
+            spent = searched + (pf.work - work0) // LINE_STEPS_PER_EXPANSION
+            if spent >= PATH_BUDGET:
+                break
+            act = self._active_search
+            if act is not None:
+                uid, goal, search = act
+                u = self.entities.get(uid)
+                if u is None or not u.alive or not u.path_pending or search.abandoned:
+                    # unit gone / stopped meanwhile (or the search was reset)
+                    self._active_search = None
+                    if u is not None and u.alive and u.path_pending:
+                        q.insert(0, uid)
+                    continue
+                before = search.expansions
+                done = search.run(PATH_BUDGET - spent)
+                searched += search.expansions - before + 20
+                if not done:
+                    break
+                self._active_search = None
+                if u.goal != goal:
+                    q.insert(0, uid)         # re-ordered while we searched: search again
+                    continue
+                u.path_pending = False
+                path = search.path()
+                self._share(shared, u, goal, path, search)
+                u.path = list(path)
+                continue
+            if not q:
+                break
             uid = q.pop(0)
             u = self.entities.get(uid)
             if u is None or not u.alive or not u.path_pending:
                 continue
-            u.path_pending = False
             if u.goal is None:
+                u.path_pending = False
                 continue
             gx, gy = u.goal
             clearance = min(12.0, u.radius + 2.0)
@@ -848,7 +1068,6 @@ class World:
                             or abs(d - gty) > 5:
                         continue
                     lx, ly = pts[-2]
-                    spent += 40
                     if not pf.line_clear(lx, ly, gx, gy, clearance):
                         continue
                     # join the shared path at the furthest visible early waypoint
@@ -860,14 +1079,20 @@ class World:
                     if path is not None:
                         break
             if path is None:
-                path = pf.find_path(u.x, u.y, gx, gy, clearance=clearance)
-                spent += pf.last_expansions + 20
-                if len(path) >= 3 and pf.last_expansions > 50:
-                    shared.append((stx, sty, gtx, gty, path))
-                    if len(shared) > 8:
-                        shared.pop(0)
+                self._active_search = (uid, u.goal,
+                                       pf.start_search(u.x, u.y, gx, gy, clearance=clearance))
+                continue
+            u.path_pending = False
             u.path = list(path)
-            served += 1
+
+    @staticmethod
+    def _share(shared, u: Unit, goal, path, search) -> None:
+        """Offer a freshly searched path for reuse by the rest of the tick."""
+        if len(path) >= 3 and search.expansions > 50:
+            shared.append((int(u.x // TILE), int(u.y // TILE), int(goal[0] // TILE),
+                           int(goal[1] // TILE), path))
+            if len(shared) > 8:
+                shared.pop(0)
 
     def adjacent_spot(self, b: Building, x: float, y: float) -> Tuple[float, float]:
         """Centre of the passable tile around ``b`` closest to (x, y)."""
@@ -887,17 +1112,55 @@ class World:
             return ((near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE)
         return best
 
+    def build_spot(self, site: Building, unit: Unit, attempt: int = 0
+                   ) -> Tuple[float, float]:
+        """Where a bulldozer should drive to work on ``site``.
+
+        Candidates are the passable tiles around the footprint that the unit
+        can reach, free ones (no other ground unit on them) first, each
+        group closest first.  ``attempt`` > 0 (the previous approach failed)
+        cycles to the next candidate instead of retrying the same crowded
+        tile.
+        """
+        pf = self.pf
+        utx, uty = unit.tile()
+        comp = pf.component(utx, uty)
+        if not comp:
+            near = pf.nearest_passable(utx, uty, max_radius=4)
+            comp = pf.component(*near) if near is not None else 0
+        free = []
+        busy = []
+        for tx, ty in self._ring_tiles(site):
+            if not pf.passable(tx, ty) or (comp and pf.component(tx, ty) != comp):
+                continue
+            cx, cy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+            d = (cx - unit.x) ** 2 + (cy - unit.y) ** 2
+            occupied = any(e.kind == "unit" and e is not unit and e.alive and not e.is_air
+                           and abs(e.x - cx) < TILE * 0.5 and abs(e.y - cy) < TILE * 0.5
+                           for e in self._query(cx, cy, TILE))
+            (busy if occupied else free).append((d, cx, cy))
+        cands = sorted(free) + sorted(busy)
+        if not cands:
+            return self.adjacent_spot(site, unit.x, unit.y)
+        _d, cx, cy = cands[attempt % len(cands)]
+        return cx, cy
+
     @staticmethod
     def _ring_tiles(b: Building) -> List[Tuple[int, int]]:
         """Tiles surrounding a footprint, south side first (exit order)."""
-        cx = b.tx + (b.w - 1) / 2.0
-        south = sorted(range(b.tx - 1, b.tx + b.w + 1), key=lambda x: (abs(x - cx), x))
-        out = [(x, b.ty + b.h) for x in south]
-        side = sorted(range(b.ty, b.ty + b.h), key=lambda y: (-y, y))
-        out += [(b.tx + b.w, y) for y in side]
-        out += [(b.tx - 1, y) for y in side]
-        north = sorted(range(b.tx - 1, b.tx + b.w + 1), key=lambda x: (abs(x - cx), x))
-        out += [(x, b.ty - 1) for x in north]
+        return World._ring_rect(b.tx, b.ty, b.w, b.h)
+
+    @staticmethod
+    def _ring_rect(tx: int, ty: int, w: int, h: int) -> List[Tuple[int, int]]:
+        """Tiles surrounding the footprint rect, south side first (exit order)."""
+        cx = tx + (w - 1) / 2.0
+        south = sorted(range(tx - 1, tx + w + 1), key=lambda x: (abs(x - cx), x))
+        out = [(x, ty + h) for x in south]
+        side = sorted(range(ty, ty + h), key=lambda y: (-y, y))
+        out += [(tx + w, y) for y in side]
+        out += [(tx - 1, y) for y in side]
+        north = sorted(range(tx - 1, tx + w + 1), key=lambda x: (abs(x - cx), x))
+        out += [(x, ty - 1) for x in north]
         return out
 
     def spawn_spot(self, b: Building) -> Optional[Tuple[float, float]]:
@@ -1077,7 +1340,17 @@ class World:
             if occ is not None and occ.kind == "unit":
                 occ.dock_id = None
             e.docked_id = None
-            e.queue = []
+            if e.queue:
+                # production is prepaid: give back what was not yet built
+                refund = sum(float(item.get("cost", 0)) * (1.0 - float(item.get("progress", 0.0)))
+                             for item in e.queue)
+                e.queue = []
+                if refund > 0:
+                    owner.oil += refund
+                    self.emit("production_refund", pid=e.owner, id=e.id,
+                              amount=round(refund, 1))
+            if e.role == "main_building":
+                self._hq_tick = -1
         else:
             if e.is_infantry:
                 size = "small"
@@ -1105,6 +1378,8 @@ class World:
         """One bulldozer works ``dt`` seconds on ``site``."""
         if site.complete or not site.alive:
             return
+        if not self.has_main_building(site.owner):
+            return          # the main building is required for all construction
         bt = max(0.1, site.defn.build_time)
         dp = min(dt / bt, 1.0 - site.build_progress)
         site.build_progress += dp
@@ -1386,6 +1661,24 @@ class World:
                             k = 2 * wv / tot
                             pv[0] += nx * k
                             pv[1] += ny * k
+                        # head-on: a push along the centre line alone cannot
+                        # resolve it, so a unit driving into the other one
+                        # also sidesteps to its own right (both do when they
+                        # meet face to face, which lets them pass)
+                        if wu > 0 and u.moving:
+                            hx, hy = math.cos(u.angle), math.sin(u.angle)
+                            if (hx * dx + hy * dy) > HEAD_ON_COS * d and not (
+                                    v.moving and math.cos(v.angle - u.angle) > 0.3):
+                                pu = push.setdefault(u.id, [0.0, 0.0, u])
+                                pu[0] -= hy * overlap * SIDESTEP
+                                pu[1] += hx * overlap * SIDESTEP
+                        if wv > 0 and v.moving:
+                            hx, hy = math.cos(v.angle), math.sin(v.angle)
+                            if -(hx * dx + hy * dy) > HEAD_ON_COS * d and not (
+                                    u.moving and math.cos(u.angle - v.angle) > 0.3):
+                                pv = push.setdefault(v.id, [0.0, 0.0, v])
+                                pv[0] -= hy * overlap * SIDESTEP
+                                pv[1] += hx * overlap * SIDESTEP
         for px, py, u in push.values():
             m = math.hypot(px, py)
             if m > 3.0:
@@ -1440,8 +1733,8 @@ class World:
         """How much ``u`` yields when overlapping ``other``."""
         if u.dock_id is not None and u.harvest_state in ("loading", "unloading"):
             return 0.0
-        if u.order == "build" and not u.moving:
-            return 0.15
+        if u.order == "build" and not u.moving and not u.path_pending:
+            return 0.0      # a working bulldozer holds its spot at the site
         if u.moving and not other.moving:
             return 0.3
         if not u.moving and other.moving:
@@ -1449,22 +1742,31 @@ class World:
         return 0.5
 
     def _check_victory(self) -> None:
-        if self.winner is not None:
+        if self.game_over:
             return
         counts = [0] * len(self.players)
+        # what can still fight back: buildings and armed units (a lone
+        # bulldozer / harvester / medic can neither build without a main
+        # building nor ever destroy anything)
+        assets = [0] * len(self.players)
         for e in self.entities.values():
             if e.alive:
                 counts[e.owner] += 1
-        if not any(counts):
+                if e.kind == "building" or e.weapons:
+                    assets[e.owner] += 1
+        if any(counts):
+            self._populated = True
+        elif not self._populated:
             return          # empty sandbox world (tests / editor): nothing to decide
         for p in self.players:
-            if not p.defeated and counts[p.id] == 0:
+            if not p.defeated and assets[p.id] == 0:
                 p.defeated = True
         alive = [p for p in self.players if not p.defeated]
         if len(alive) <= 1:
+            # one survivor wins; if the last forces died together it is a draw
+            self.game_over = True
             self.winner = alive[0].id if alive else None
-            if self.winner is not None:
-                self.emit("game_over", winner=self.winner)
+            self.emit("game_over", winner=self.winner)
 
     # ------------------------------------------------------------------
     # persistence
@@ -1483,15 +1785,24 @@ class World:
             "time": self.time,
             "tick": self.tick,
             "winner": self.winner,
+            "game_over": self.game_over,
+            "populated": self._populated,
             "next_id": self.next_id,
             "rng": [v, list(internal), gauss],
             "players": [p.to_dict() for p in self.players],
             "entities": [e.to_dict() for e in self.entities.values()],
             "projectiles": [p.to_dict() for p in self.projectiles],
-            "path_queue": list(self.path_queue),
+            "path_queue": self._pending_path_ids(),
             "under_attack_t": list(self.under_attack_t),
             "depleted_fields": list(self.depleted_fields),
         }
+
+    def _pending_path_ids(self) -> List[int]:
+        """Path requests to save: the suspended search (if any) comes first."""
+        out = list(self.path_queue)
+        if self._active_search is not None and self._active_search[0] not in out:
+            out.insert(0, self._active_search[0])
+        return out
 
     @classmethod
     def from_dict(cls, d: dict) -> "World":
@@ -1503,6 +1814,7 @@ class World:
         w.time = float(d["time"])
         w.tick = int(d["tick"])
         w.winner = d.get("winner")
+        w.game_over = bool(d.get("game_over", w.winner is not None))
         w.next_id = int(d["next_id"])
         v, internal, gauss = d["rng"]
         w.rng.setstate((v, tuple(internal), gauss))
@@ -1522,5 +1834,6 @@ class World:
         w.path_queue = [int(i) for i in d.get("path_queue", [])]
         w.under_attack_t = [float(t) for t in d.get("under_attack_t", [-1e9, -1e9])]
         w.depleted_fields = [int(i) for i in d.get("depleted_fields", [])]
+        w._populated = bool(d.get("populated", bool(w.entities)))
         w._buckets_dirty = True
         return w

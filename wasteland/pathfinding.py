@@ -16,6 +16,9 @@ Features
   start - unreachable goals therefore never trigger a full-map search.
 * An expansion cap; when it is hit the path to the explored node closest to
   the goal is returned.
+* Sliced searches (:meth:`PathFinder.start_search`): one long search can be
+  spread over several simulation ticks so a single cross-map request never
+  blows the per-tick path budget.
 * Paths are smoothed by "string pulling": collinear tiles are dropped and
   corners that can see each other (with a clearance margin for the unit's
   width) are joined, leaving a short list of world-pixel waypoints.
@@ -36,6 +39,11 @@ SQRT2 = math.sqrt(2.0)
 MAX_EXPANSIONS = 20000
 #: heuristic weight (> 1 trades a little optimality for far fewer expansions)
 HEURISTIC_WEIGHT = 1.5
+#: path smoothing joins corners at most this far apart (px)
+SMOOTH_REACH_PX = 16 * TILE
+#: line-of-sight samples (see ``PathFinder.work``) that cost about as much
+#: time as one A* expansion
+LINE_STEPS_PER_EXPANSION = 5
 
 Waypoint = Tuple[float, float]
 
@@ -65,12 +73,11 @@ class PathFinder:
         #: current passability = terrain and no building (padded)
         self.grid = bytearray(static)
         self._blocked_count = bytearray(self.size)
-        # search scratch arrays, invalidated by bumping the stamp
-        self._stamp = 0
-        self._seen = [0] * self.size
-        self._closed = [0] * self.size
-        self._g = [0.0] * self.size
-        self._parent = [0] * self.size
+        # search scratch arrays (invalidated by bumping their stamp): one set for
+        # ordinary searches, one for the sliced search of start_search()
+        self._scratch = _Scratch(self.size)
+        self._bg_scratch = _Scratch(self.size)
+        self._bg_search: Optional["PathSearch"] = None
         # index -> padded column / row (avoids divmod in the A* inner loop)
         self._xs = [i % pw for i in range(self.size)]
         self._ys = [i // pw for i in range(self.size)]
@@ -84,6 +91,9 @@ class PathFinder:
         )
         #: statistics of the last request (for tests / profiling)
         self.last_expansions = 0
+        #: running count of line-of-sight samples (smoothing, shared paths);
+        #: lets callers budget that work deterministically
+        self.work = 0
 
     # ------------------------------------------------------------------
     # grid access
@@ -216,6 +226,25 @@ class PathFinder:
     # ------------------------------------------------------------------
     # A*
     # ------------------------------------------------------------------
+    def _endpoints(self, sx: int, sy: int, gx: int, gy: int
+                   ) -> Optional[Tuple[int, int, int, int]]:
+        """Start / goal tiles actually searched (blocked or unreachable ends are
+        replaced by the nearest suitable tile); None if the start is stuck."""
+        if not self.passable(sx, sy):
+            near = self.nearest_passable(sx, sy, max_radius=6)
+            if near is None:
+                return None
+            sx, sy = near
+        comp = self.component(sx, sy)
+        gx = min(max(gx, 0), self.width - 1)
+        gy = min(max(gy, 0), self.height - 1)
+        if self.component(gx, gy) != comp:
+            near = self.nearest_passable(gx, gy, comp)
+            if near is None:
+                return sx, sy, sx, sy
+            gx, gy = near
+        return sx, sy, gx, gy
+
     def find_tiles(self, sx: int, sy: int, gx: int, gy: int,
                    max_expansions: int = MAX_EXPANSIONS) -> List[Tuple[int, int]]:
         """Raw A* tile path from (sx, sy) to (gx, gy), both ends included.
@@ -225,94 +254,40 @@ class PathFinder:
         nearby.
         """
         self.last_expansions = 0
-        if not self.passable(sx, sy):
-            near = self.nearest_passable(sx, sy, max_radius=6)
-            if near is None:
-                return []
-            sx, sy = near
-        comp = self.component(sx, sy)
-        gx = min(max(gx, 0), self.width - 1)
-        gy = min(max(gy, 0), self.height - 1)
-        if self.component(gx, gy) != comp:
-            near = self.nearest_passable(gx, gy, comp)
-            if near is None:
-                return [(sx, sy)]
-            gx, gy = near
+        ends = self._endpoints(sx, sy, gx, gy)
+        if ends is None:
+            return []
+        sx, sy, gx, gy = ends
         if (sx, sy) == (gx, gy):
             return [(sx, sy)]
-        return self._astar(self.index(sx, sy), self.index(gx, gy), max_expansions)
+        search = _AStar(self, self._scratch, self.index(sx, sy), self.index(gx, gy),
+                        max_expansions)
+        search.run(max_expansions)
+        self.last_expansions = search.expansions
+        return search.tiles()
+
+    def start_search(self, x0: float, y0: float, x1: float, y1: float,
+                     clearance: float = 10.0,
+                     max_expansions: int = MAX_EXPANSIONS) -> "PathSearch":
+        """Begin a world-px path search that can be run in slices.
+
+        Call :meth:`PathSearch.run` with an expansion budget until it returns
+        True, then read :meth:`PathSearch.path` (the same result
+        :meth:`find_path` gives).  Only one sliced search can be in progress
+        at a time: starting a new one abandons the previous one.  Searches
+        done with :meth:`find_path` / :meth:`find_tiles` in between are fine.
+        """
+        if self._bg_search is not None:
+            self._bg_search.abandon()
+        s = PathSearch(self, x0, y0, x1, y1, clearance, max_expansions)
+        self._bg_search = s if not s.done else None
+        return s
 
     def _astar(self, start: int, goal: int, max_exp: int) -> List[Tuple[int, int]]:
-        pw = self.pw
-        grid = self.grid
-        self._stamp += 1
-        stamp = self._stamp
-        seen = self._seen
-        closed = self._closed
-        gs = self._g
-        parent = self._parent
-        nbrs = self._nbrs
-        w = HEURISTIC_WEIGHT
-        k = (SQRT2 - 2.0)
-        xs = self._xs
-        ys = self._ys
-        gy, gx = divmod(goal, pw)
-
-        seen[start] = stamp
-        gs[start] = 0.0
-        parent[start] = -1
-        heap = [(0.0, 0.0, start)]
-        pop = heapq.heappop
-        push = heapq.heappush
-        best = start
-        besth = 1e18
-        expansions = 0
-        while heap:
-            _f, _neg, cur = pop(heap)
-            if closed[cur] == stamp:
-                continue
-            closed[cur] = stamp
-            if cur == goal:
-                best = goal
-                break
-            expansions += 1
-            cx = xs[cur]
-            cy = ys[cur]
-            dx = cx - gx if cx > gx else gx - cx
-            dy = cy - gy if cy > gy else gy - cy
-            h = dx + dy + k * (dx if dx < dy else dy)
-            if h < besth:
-                besth = h
-                best = cur
-            if expansions >= max_exp:
-                break
-            gc = gs[cur]
-            for off, cost, oa, ob in nbrs:
-                n = cur + off
-                if not grid[n] or closed[n] == stamp:
-                    continue
-                if oa and not (grid[cur + oa] and grid[cur + ob]):
-                    continue
-                ng = gc + cost
-                if seen[n] == stamp and ng >= gs[n]:
-                    continue
-                seen[n] = stamp
-                gs[n] = ng
-                parent[n] = cur
-                nx = xs[n]
-                ny = ys[n]
-                dx = nx - gx if nx > gx else gx - nx
-                dy = ny - gy if ny > gy else gy - ny
-                push(heap, (ng + w * (dx + dy + k * (dx if dx < dy else dy)), -ng, n))
-        self.last_expansions = expansions
-        out = []
-        node = best
-        while node != -1:
-            y, x = divmod(node, pw)
-            out.append((x - 1, y - 1))
-            node = parent[node] if node != start else -1
-        out.reverse()
-        return out
+        search = _AStar(self, self._scratch, start, goal, max_exp)
+        search.run(max_exp)
+        self.last_expansions = search.expansions
+        return search.tiles()
 
     # ------------------------------------------------------------------
     # smoothing
@@ -327,6 +302,7 @@ class PathFinder:
         if length < 1e-6:
             return self.passable(int(x0 // TILE), int(y0 // TILE))
         steps = int(length / 8.0) + 1
+        self.work += steps
         ux = dx / length
         uy = dy / length
         px = -uy * clearance
@@ -370,11 +346,17 @@ class PathFinder:
         anchor = pts[0]
         i = 1
         n = len(pts)
+        reach2 = SMOOTH_REACH_PX * SMOOTH_REACH_PX
         while i < n:
             j = i
-            # extend as far as the anchor can see
-            while j + 1 < n and self.line_clear(anchor[0], anchor[1], pts[j + 1][0],
-                                                pts[j + 1][1], clearance):
+            # extend as far as the anchor can see (but not too far: each try
+            # re-checks the whole line, which gets expensive on long paths)
+            while j + 1 < n:
+                nx, ny = pts[j + 1]
+                if (nx - anchor[0]) ** 2 + (ny - anchor[1]) ** 2 > reach2:
+                    break
+                if not self.line_clear(anchor[0], anchor[1], nx, ny, clearance):
+                    break
                 j += 1
             out.append(pts[j])
             anchor = pts[j]
@@ -394,8 +376,15 @@ class PathFinder:
         sx, sy = int(x0 // TILE), int(y0 // TILE)
         gx, gy = int(x1 // TILE), int(y1 // TILE)
         tiles = self.find_tiles(sx, sy, gx, gy, max_expansions)
+        return self._waypoints(tiles, x0, y0, x1, y1, clearance)
+
+    def _waypoints(self, tiles: Sequence[Tuple[int, int]], x0: float, y0: float,
+                   x1: float, y1: float, clearance: float) -> List[Waypoint]:
+        """Smoothed world-px waypoints of a tile path (see :meth:`find_path`)."""
         if not tiles:
             return []
+        sx, sy = int(x0 // TILE), int(y0 // TILE)
+        gx, gy = int(x1 // TILE), int(y1 // TILE)
         start_ok = self.passable(sx, sy)
         if len(tiles) == 1:
             pts = [(tiles[0][0] * TILE + TILE / 2, tiles[0][1] * TILE + TILE / 2)]
@@ -407,3 +396,209 @@ class PathFinder:
             else:
                 pts = [(float(x1), float(y1))]
         return pts
+
+
+class _Scratch:
+    """Per-node search arrays, invalidated by bumping ``stamp``."""
+
+    __slots__ = ("stamp", "seen", "closed", "g", "parent")
+
+    def __init__(self, size: int):
+        self.stamp = 0
+        self.seen = [0] * size
+        self.closed = [0] * size
+        self.g = [0.0] * size
+        self.parent = [0] * size
+
+
+class _AStar:
+    """Weighted A* between two padded grid indices that can run in slices.
+
+    All node state lives in a :class:`_Scratch`; the search stays valid as
+    long as nobody else starts a search on the same scratch arrays.
+    """
+
+    def __init__(self, pf: PathFinder, scratch: _Scratch, start: int, goal: int,
+                 max_exp: int):
+        self.pf = pf
+        self.sc = scratch
+        scratch.stamp += 1
+        self.stamp = scratch.stamp
+        self.start = start
+        self.goal = goal
+        self.max_exp = max_exp
+        self.expansions = 0
+        self.best = start
+        self.besth = 1e18
+        self.done = False
+        scratch.seen[start] = self.stamp
+        scratch.g[start] = 0.0
+        scratch.parent[start] = -1
+        self.heap: List[Tuple[float, float, int]] = [(0.0, 0.0, start)]
+
+    @property
+    def valid(self) -> bool:
+        return self.sc.stamp == self.stamp
+
+    def run(self, budget: int) -> bool:
+        """Expand up to ``budget`` nodes. Returns True once the search is over."""
+        if self.done:
+            return True
+        if not self.valid:
+            raise RuntimeError("A* scratch arrays were reused by another search")
+        pf = self.pf
+        pw = pf.pw
+        grid = pf.grid
+        sc = self.sc
+        stamp = self.stamp
+        seen = sc.seen
+        closed = sc.closed
+        gs = sc.g
+        parent = sc.parent
+        nbrs = pf._nbrs
+        w = HEURISTIC_WEIGHT
+        k = (SQRT2 - 2.0)
+        xs = pf._xs
+        ys = pf._ys
+        goal = self.goal
+        gy, gx = divmod(goal, pw)
+        heap = self.heap
+        pop = heapq.heappop
+        push = heapq.heappush
+        best = self.best
+        besth = self.besth
+        expansions = self.expansions
+        max_exp = self.max_exp
+        stop_at = min(max_exp, expansions + max(1, int(budget)))
+        finished = False
+        while True:
+            if not heap:
+                finished = True
+                break
+            _f, _neg, cur = pop(heap)
+            if closed[cur] == stamp:
+                continue
+            closed[cur] = stamp
+            if cur == goal:
+                best = goal
+                finished = True
+                break
+            expansions += 1
+            cx = xs[cur]
+            cy = ys[cur]
+            dx = cx - gx if cx > gx else gx - cx
+            dy = cy - gy if cy > gy else gy - cy
+            h = dx + dy + k * (dx if dx < dy else dy)
+            if h < besth:
+                besth = h
+                best = cur
+            if expansions >= max_exp:
+                finished = True
+                break
+            gc = gs[cur]
+            for off, cost, oa, ob in nbrs:
+                n = cur + off
+                if not grid[n] or closed[n] == stamp:
+                    continue
+                if oa and not (grid[cur + oa] and grid[cur + ob]):
+                    continue
+                ng = gc + cost
+                if seen[n] == stamp and ng >= gs[n]:
+                    continue
+                seen[n] = stamp
+                gs[n] = ng
+                parent[n] = cur
+                nx = xs[n]
+                ny = ys[n]
+                dx = nx - gx if nx > gx else gx - nx
+                dy = ny - gy if ny > gy else gy - ny
+                push(heap, (ng + w * (dx + dy + k * (dx if dx < dy else dy)), -ng, n))
+            if expansions >= stop_at:
+                break
+        self.best = best
+        self.besth = besth
+        self.expansions = expansions
+        if finished:
+            self.done = True
+            self.heap = []
+        return finished
+
+    def tiles(self) -> List[Tuple[int, int]]:
+        """Tile path from the start to the goal (or the closest node found)."""
+        pw = self.pf.pw
+        parent = self.sc.parent
+        start = self.start
+        out = []
+        node = self.best
+        while node != -1:
+            y, x = divmod(node, pw)
+            out.append((x - 1, y - 1))
+            node = parent[node] if node != start else -1
+        out.reverse()
+        return out
+
+
+class PathSearch:
+    """A world-px path request that can be computed over several calls.
+
+    Created by :meth:`PathFinder.start_search`; it uses its own scratch
+    arrays, so ordinary :meth:`PathFinder.find_path` calls can run while it
+    is suspended.  The result equals :meth:`PathFinder.find_path` for the
+    same arguments (as long as the grid does not change in between).
+    """
+
+    def __init__(self, pf: PathFinder, x0: float, y0: float, x1: float, y1: float,
+                 clearance: float, max_expansions: int):
+        self.pf = pf
+        self.x0, self.y0, self.x1, self.y1 = x0, y0, x1, y1
+        self.clearance = clearance
+        #: expansions spent so far (all slices)
+        self.expansions = 0
+        self._astar: Optional[_AStar] = None
+        self._tiles: Optional[List[Tuple[int, int]]] = None
+        self.abandoned = False
+        ends = pf._endpoints(int(x0 // TILE), int(y0 // TILE), int(x1 // TILE),
+                             int(y1 // TILE))
+        if ends is None:
+            self._tiles = []
+        else:
+            sx, sy, gx, gy = ends
+            if (sx, sy) == (gx, gy):
+                self._tiles = [(sx, sy)]
+            else:
+                self._astar = _AStar(pf, pf._bg_scratch, pf.index(sx, sy), pf.index(gx, gy),
+                                     max_expansions)
+
+    @property
+    def done(self) -> bool:
+        return self._tiles is not None
+
+    def abandon(self) -> None:
+        """Stop this search for good (its scratch arrays are being reused)."""
+        if self._tiles is None:
+            self._tiles = []
+        self.abandoned = True
+        if self.pf._bg_search is self:
+            self.pf._bg_search = None
+
+    def run(self, budget: int) -> bool:
+        """Expand up to ``budget`` nodes; True once the path is ready."""
+        if self._tiles is not None:
+            return True
+        a = self._astar
+        before = a.expansions
+        finished = a.run(budget)
+        self.expansions += a.expansions - before
+        if finished:
+            self._tiles = a.tiles()
+            self._astar = None
+            if self.pf._bg_search is self:
+                self.pf._bg_search = None
+        return finished
+
+    def path(self) -> List[Waypoint]:
+        """Smoothed waypoints (only meaningful once :meth:`run` returned True)."""
+        if not self._tiles:
+            return []
+        return self.pf._waypoints(self._tiles, self.x0, self.y0, self.x1, self.y1,
+                                  self.clearance)

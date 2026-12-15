@@ -16,7 +16,13 @@ Mouse:
     * middle drag - pan (handled together with the camera)
 
 Keys: ``S`` stop, ``H`` / ``Space`` jump to the main building, ``Ctrl+1..9``
-store a control group, ``1..9`` recall it (twice quickly: centre on it).
+store a control group, ``1..9`` recall it (twice quickly: centre on it),
+``Shift+1..9`` add it to the selected units, ``Esc`` cancel a box drag /
+placement.
+
+Invariant: a building or an enemy entity is only ever selected on its own;
+every way of changing the selection keeps that (see
+:meth:`InputController.enforce_selection_rules`).
 """
 from __future__ import annotations
 
@@ -29,9 +35,14 @@ from . import data
 from .mapgen import OIL
 from .settings import TILE
 
+#: edge-scroll cursor names by (dx, dy) direction
+SCROLL_CURSORS = {(0, -1): "scroll_n", (1, -1): "scroll_ne", (1, 0): "scroll_e",
+                  (1, 1): "scroll_se", (0, 1): "scroll_s", (-1, 1): "scroll_sw",
+                  (-1, 0): "scroll_w", (-1, -1): "scroll_nw"}
+
 #: every cursor shape :func:`draw_cursor` knows
 CURSORS = ("arrow", "select", "move", "attack", "harvest", "build", "heal", "invalid",
-           "rally", "pan")
+           "rally", "pan") + tuple(SCROLL_CURSORS.values())
 
 DRAG_THRESHOLD = 5          # px before a left press becomes a box drag
 DOUBLE_CLICK_TIME = 0.35    # s
@@ -167,6 +178,20 @@ def _make_cursor(kind: str) -> Tuple[pygame.Surface, Tuple[int, int]]:
         pygame.draw.circle(s, col, (c, c), 4)
         pygame.draw.circle(s, dark, (c, c), 4, 1)
         return s, (c, c)
+    if kind.startswith("scroll_"):
+        # a big arrow pointing in the scroll direction; the hotspot is its tip
+        d = next((k for k, v in SCROLL_CURSORS.items() if v == kind), (1, 0))
+        n = math.hypot(*d)
+        ux, uy = d[0] / n, d[1] / n
+        px, py = -uy, ux
+        tip = (c + ux * 15, c + uy * 15)
+        neck = (c + ux * 3, c + uy * 3)
+        tail = (c - ux * 13, c - uy * 13)
+        pts = [tip, (neck[0] + px * 10, neck[1] + py * 10), (neck[0] + px * 4, neck[1] + py * 4),
+               (tail[0] + px * 4, tail[1] + py * 4), (tail[0] - px * 4, tail[1] - py * 4),
+               (neck[0] - px * 4, neck[1] - py * 4), (neck[0] - px * 10, neck[1] - py * 10)]
+        _outlined_poly(s, pts, (250, 210, 70), dark, 2)
+        return s, (int(round(tip[0])), int(round(tip[1])))
     return _make_cursor("arrow")
 
 
@@ -214,7 +239,8 @@ class InputController:
         self.hover_id: Optional[int] = None
         self.markers: List[list] = []        # [wx, wy, kind, age]
         self.time = 0.0
-        self._press: Optional[Tuple[int, int]] = None
+        self._press: Optional[Tuple[int, int]] = None      # screen pos of a left press
+        self._press_world: Optional[Tuple[float, float]] = None   # same point in the world
         self._press_shift = False
         self.drag_rect: Optional[pygame.Rect] = None
         self._last_click: Tuple[float, Optional[int]] = (-10.0, None)
@@ -275,8 +301,24 @@ class InputController:
         for e in self.entities():
             if e.owner != self.pid and not w.is_visible_to(e, self.pid):
                 self.selection.discard(e.id)
+        self.enforce_selection_rules()
         if self.placement_role and not self.selected_dozers():
             self.cancel_placement()
+
+    def enforce_selection_rules(self) -> None:
+        """Buildings and enemy entities are only ever selected on their own.
+
+        A selection of several entities may only hold own units; if anything
+        else slipped in, the own units are kept (or, if there are none, the
+        first entity alone).
+        """
+        ents = self.entities()
+        if len(ents) <= 1:
+            return
+        units = [e for e in ents if e.kind == "unit" and e.owner == self.pid]
+        if len(units) == len(ents):
+            return
+        self.selection = {e.id for e in units} if units else {ents[0].id}
 
     # ------------------------------------------------------------------
     # selection
@@ -284,10 +326,28 @@ class InputController:
     def clear_selection(self) -> None:
         self.selection.clear()
 
+    def _mixed_selection(self) -> bool:
+        """Does the current selection hold a building or a foreign entity?"""
+        return any(x.kind == "building" or x.owner != self.pid for x in self.entities())
+
     def select_ids(self, ids, add: bool = False) -> None:
+        """Select ``ids`` (``add``: extend the selection).
+
+        The single-selection rule for buildings and enemies is kept: adding
+        to such a selection, or adding a building / enemy to anything,
+        replaces the selection instead.
+        """
+        ids = [int(i) for i in ids]
+        if add:
+            w = self.world
+            new = [w.get(i) for i in ids]
+            if self._mixed_selection() or any(
+                    e is not None and (e.kind != "unit" or e.owner != self.pid) for e in new):
+                add = False
         if not add:
             self.selection.clear()
-        self.selection.update(int(i) for i in ids)
+        self.selection.update(ids)
+        self.enforce_selection_rules()
         self.cancel_placement()
 
     def click_select(self, e, shift: bool) -> None:
@@ -302,7 +362,7 @@ class InputController:
             self.selection = {e.id}
             return
         if shift:
-            if any(x.kind == "building" or x.owner != self.pid for x in self.entities()):
+            if self._mixed_selection():
                 self.selection.clear()
             if e.id in self.selection:
                 self.selection.discard(e.id)
@@ -318,13 +378,18 @@ class InputController:
         self.selection = {u.id for u in units if u.role == e.role} | {e.id}
 
     def box_select(self, screen_rect: pygame.Rect, shift: bool) -> None:
+        """Box-select own units inside a rectangle given in screen pixels."""
         r = pygame.Rect(screen_rect)
         r.normalize()
         x0, y0 = self.camera.screen_to_world(r.x, r.y)
-        units = self.world.units_in_rect((x0, y0, r.w, r.h), self.pid)
+        self.box_select_world((x0, y0, r.w, r.h), shift)
+
+    def box_select_world(self, world_rect, shift: bool) -> None:
+        """Box-select own units inside a rectangle given in world pixels."""
+        units = self.world.units_in_rect(world_rect, self.pid)
         ids = {u.id for u in units}
         if shift:
-            if any(x.kind == "building" or x.owner != self.pid for x in self.entities()):
+            if self._mixed_selection():
                 self.selection.clear()
             self.selection |= ids
         else:
@@ -392,7 +457,15 @@ class InputController:
             self.game.notify(f"Group {n} assigned ({len(ids)})", "info")
 
     def recall_group(self, n: int, shift: bool = False) -> None:
-        ids = [i for i in self.groups.get(n, []) if self.world.get(i) is not None]
+        """Select control group ``n``; ``shift`` adds it to the selection.
+
+        Adding follows the same rules as Shift+click: a group holding a
+        building, or a current selection holding a building / enemy, is
+        never merged - the group replaces the selection instead.
+        """
+        w = self.world
+        ids = [i for i in self.groups.get(n, [])
+               if w.get(i) is not None and w.get(i).alive and w.get(i).owner == self.pid]
         if not ids:
             return
         last_n, last_t = self._last_group
@@ -443,7 +516,45 @@ class InputController:
         wx, wy = self.camera.screen_to_world(*pos)
         tx = int(math.floor(wx / TILE - w_ / 2.0 + 0.5))
         ty = int(math.floor(wy / TILE - h_ / 2.0 + 0.5))
+        if self.placement_role == "oil_rig":
+            snap = self._snap_to_oil_field(wx, wy, tx, ty, w_, h_)
+            if snap is not None:
+                tx, ty = snap
         self.placement_tile = (tx, ty)
+
+    def _snap_to_oil_field(self, wx: float, wy: float, tx: int, ty: int,
+                           fw: int, fh: int) -> Optional[Tuple[int, int]]:
+        """Nearest valid oil-rig origin on the field under the mouse / ghost.
+
+        Oil fields are irregular, so the footprint centred on the mouse is
+        often only partly on oil. If the mouse tile or any tile of that
+        footprint belongs to a field, the ghost snaps to the valid origin of
+        that field whose centre is closest to the mouse. ``None`` (free
+        placement) if there is no such field or no valid spot on it.
+        """
+        m = self.world.map
+        field = m.field_at(int(wx // TILE), int(wy // TILE))
+        if field is None:
+            for j in range(fh):
+                for i in range(fw):
+                    field = m.field_at(tx + i, ty + j)
+                    if field is not None:
+                        break
+                if field is not None:
+                    break
+        if field is None:
+            return None
+        tiles = set(map(tuple, field.tiles))
+        best, best_d = None, None
+        for (ox, oy) in tiles:
+            if not all((ox + i, oy + j) in tiles for j in range(fh) for i in range(fw)):
+                continue
+            if not self.world.can_place(self.pid, "oil_rig", ox, oy):
+                continue
+            d = ((ox + fw / 2.0) * TILE - wx) ** 2 + ((oy + fh / 2.0) * TILE - wy) ** 2
+            if best_d is None or d < best_d or (d == best_d and (ox, oy) < best):
+                best, best_d = (ox, oy), d
+        return best
 
     def _tile_ok(self, role: str, x: int, y: int) -> bool:
         w = self.world
@@ -502,7 +613,8 @@ class InputController:
                     self._update_placement_tile(ev.pos)
                     self.try_place()
                     return True
-                self._press = ev.pos
+                self._press = (int(ev.pos[0]), int(ev.pos[1]))
+                self._press_world = self.camera.screen_to_world(*ev.pos)
                 self._press_shift = app.shift_held()
                 self.drag_rect = None
                 return True
@@ -517,13 +629,7 @@ class InputController:
         if ev.type == pygame.MOUSEMOTION:
             if self.camera.dragging:
                 self.camera.drag_to(ev.pos)
-            if self._press is not None:
-                px, py = self._press
-                if self.drag_rect is not None or \
-                        abs(ev.pos[0] - px) + abs(ev.pos[1] - py) > DRAG_THRESHOLD:
-                    x = min(max(ev.pos[0], vr.left), vr.right - 1)
-                    y = min(max(ev.pos[1], vr.top), vr.bottom - 1)
-                    self.drag_rect = pygame.Rect(min(px, x), min(py, y), abs(x - px), abs(y - py))
+            self._update_drag(ev.pos)
             self._update_placement_tile(ev.pos)
             return False
         if ev.type == pygame.MOUSEBUTTONUP:
@@ -532,20 +638,67 @@ class InputController:
                 return True
             if ev.button == 1 and self._press is not None:
                 shift = self._press_shift or app.shift_held()
-                if self.drag_rect is not None and self.drag_rect.w * self.drag_rect.h > 4:
-                    self.box_select(self.drag_rect, shift)
+                self._update_drag(ev.pos)
+                box = self._drag_world_rect(ev.pos)
+                if self.drag_rect is not None and box is not None and box[2] * box[3] > 4:
+                    self.box_select_world(box, shift)
                 else:
-                    self._click(self._press, shift)
-                self._press = None
-                self.drag_rect = None
+                    self._click_world(self._press_world, shift)
+                self.cancel_drag()
                 return True
             return False
         if ev.type == pygame.KEYDOWN:
             return self._key(ev)
         return False
 
+    # -- left-button box drag (anchored in the world) --------------------
+    def _clamped_view_pos(self, pos) -> Tuple[int, int]:
+        vr = self.camera.view_rect
+        return (min(max(int(pos[0]), vr.left), vr.right - 1),
+                min(max(int(pos[1]), vr.top), vr.bottom - 1))
+
+    def _drag_world_rect(self, pos) -> Optional[Tuple[float, float, float, float]]:
+        """World rect between the press point and the (view-clamped) mouse."""
+        if self._press_world is None:
+            return None
+        ax, ay = self._press_world
+        bx, by = self.camera.screen_to_world(*self._clamped_view_pos(pos))
+        return (min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay))
+
+    def _update_drag(self, pos) -> None:
+        """Rebuild the on-screen drag box for the mouse at ``pos``.
+
+        The press point is stored in world coordinates, so the box keeps its
+        anchor while the camera edge- or keyboard-scrolls during the drag.
+        """
+        if self._press_world is None:
+            return
+        ax, ay = self.camera.world_to_screen(*self._press_world)
+        x, y = self._clamped_view_pos(pos)
+        if self.drag_rect is None and abs(x - ax) + abs(y - ay) <= DRAG_THRESHOLD:
+            return
+        vr = self.camera.view_rect
+        r = pygame.Rect(min(ax, x), min(ay, y), abs(x - ax), abs(y - ay))
+        self.drag_rect = r.clip(vr) if r.colliderect(vr) else pygame.Rect(x, y, 0, 0)
+
+    def cancel_drag(self) -> bool:
+        """Abort a left-button press / box drag; returns True if one was active."""
+        active = self._press is not None
+        self._press = None
+        self._press_world = None
+        self.drag_rect = None
+        return active
+
+    def reset_pointer(self) -> None:
+        """Forget every mouse-button state (the button-up may never arrive)."""
+        self.cancel_drag()
+        self.camera.end_drag()
+
     def _click(self, pos, shift: bool) -> None:
-        wx, wy = self.camera.screen_to_world(*pos)
+        self._click_world(self.camera.screen_to_world(*pos), shift)
+
+    def _click_world(self, world_pos, shift: bool) -> None:
+        wx, wy = world_pos
         e = self.world.entity_at(wx, wy, visible_to=self.pid)
         last_t, last_id = self._last_click
         if (e is not None and e.kind == "unit" and e.owner == self.pid and last_id == e.id
@@ -574,7 +727,9 @@ class InputController:
         if k in (pygame.K_h, pygame.K_SPACE):
             self.go_home()
             return True
-        if k == pygame.K_ESCAPE and self.placement_role:
+        if k == pygame.K_ESCAPE and (self.placement_role or self._press is not None):
+            # Esc cancels a box drag / placement before it opens the menu
+            self.cancel_drag()
             self.cancel_placement()
             return True
         return False
@@ -592,6 +747,7 @@ class InputController:
             self.hover_id = e.id if e is not None else None
         else:
             self.hover_id = None
+        self._update_drag(pos)
         self._update_placement_tile(pos)
         for m in self.markers:
             m[3] += dt

@@ -29,6 +29,12 @@ K = HEIGHT_SCALE
 # ground offset of a shadow cast from height z (light from the north-west)
 _SHADOW_DX = -LIGHT_DIR[0] / LIGHT_DIR[2]
 _SHADOW_DY = -LIGHT_DIR[1] / LIGHT_DIR[2]
+# Aircraft cast their shadow with a shortened light offset.  The true offset
+# (z * (0.64, 0.79), ~(31, 38) px at cruising altitude) on top of the
+# z * HEIGHT_SCALE lift of the sprite would put the shadow ~75 px from the
+# aircraft, where it no longer reads as its shadow; the lift alone already
+# conveys the altitude.
+AIR_SHADOW_SCALE = 0.35
 
 _OWN_SEL = (120, 255, 140)
 _ENEMY_SEL = (255, 96, 72)
@@ -303,7 +309,8 @@ class WorldRenderer:
         for u in air:
             z = getattr(u, "z", 0.0)
             s, (ax, ay) = sp.unit_shadow(u.faction, u.role, u.angle)
-            surf.blit(s, (u.x + z * _SHADOW_DX + ox + ax, u.y + z * _SHADOW_DY + oy + ay))
+            gx, gy = self.air_shadow_offset(z)
+            surf.blit(s, (u.x + gx + ox + ax, u.y + gy + oy + ay))
         for u in air:
             drawn[u.id] = self._draw_unit(surf, u, ox, oy)
 
@@ -343,6 +350,12 @@ class WorldRenderer:
     # ------------------------------------------------------------------
     # entities
     # ------------------------------------------------------------------
+    @staticmethod
+    def air_shadow_offset(z: float) -> Tuple[float, float]:
+        """Ground offset of an aircraft's shadow at altitude ``z`` (world px)."""
+        k = z * AIR_SHADOW_SCALE
+        return k * _SHADOW_DX, k * _SHADOW_DY
+
     @staticmethod
     def _bstate(b) -> str:
         if not getattr(b, "complete", True):

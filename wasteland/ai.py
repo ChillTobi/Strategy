@@ -98,6 +98,37 @@ DEFENSE_VALUE = {"main_building": (150.0, 10.0), "light_tower": (60.0, 8.0)}
 #: the home army never chases enemies further than this from the base (tiles)
 DEFENSE_ZONE_TILES = 28
 
+#: attack waves advance in legs of about this much path distance (tiles)
+WAVE_LEG_TILES = 11
+#: a wave whose path distance to its target has not dropped by this much
+#: (tiles) ...
+WAVE_PROGRESS_TILES = 4
+#: ... within this many seconds stops leg-stepping and moves straight to the
+#: target (the units' own path finding takes over) ...
+WAVE_DIRECT_AFTER = 30.0
+#: ... and is called off altogether (merged into the home army) after this long
+WAVE_ABORT_AFTER = 60.0
+#: a wave further than this (tiles) from its planned route re-plans it
+WAVE_OFF_ROUTE_TILES = 10
+#: after an enemy building falls, the area around it is searched (points on a
+#: ring of this radius, tiles) before the AI falls back to map-wide guesses
+RUIN_SEARCH_TILES = 7
+#: search points older than this (seconds) are dropped
+SEARCH_SPOT_TTL = 300.0
+#: own oil reserve (per own rig) below which contested oil fields are claimed
+LOW_RESERVE_PER_RIG = 3000.0
+#: fields are "contested" when own distance > this * enemy distance; normally
+#: only uncontested fields are claimed, with dwindling oil up to the wider ratio
+EXPANSION_RATIO = 0.9
+EXPANSION_RATIO_LOW_OIL = 1.1
+#: from this time (seconds) on contested fields are claimed in any case
+CONTEST_FIELDS_AFTER = 900.0
+#: escort size for a rig on a contested field
+ESCORT_MAX = 4
+
+#: unit roles that fly (ignored when hunting last-seen enemy positions)
+FLYING_ROLES = frozenset(r for (_f, r), d in data.UNITS.items() if d.flying)
+
 #: brains run in this order, one per think slot
 BRAINS = ("intel", "economy", "production", "military")
 
@@ -175,6 +206,8 @@ class AIController:
         self.search_done: List[int] = []             # oil field ids already searched
         self.own_rigs: Dict[int, int] = {}           # field id -> own rig id
         self.field_lost: Dict[int, float] = {}       # field id -> time its rig was lost
+        #: [x, y, time] points to search (around destroyed enemy buildings)
+        self.search_spots: List[list] = []
         # --- economy ---
         self.site_attempts: Dict[int, int] = {}     # site id -> resume attempts
         self.blacklist: List[int] = []              # unreachable construction sites
@@ -193,6 +226,16 @@ class AIController:
         self.wave_target: Optional[list] = None      # [x, y, eid or None]
         self.wave_leg: Optional[Tuple[float, float]] = None
         self.wave_leg_t = 0.0
+        #: ground route of the wave to its target (A* tile path) and the index
+        #: of the route tile the wave has progressed to
+        self.wave_route: Optional[List[Tuple[int, int]]] = None
+        self.wave_route_i = 0
+        self._route_rem: List[float] = []            # path tiles left from route[i]
+        self._replan_t = -1e9                        # last time the route was planned
+        self.wave_best = 1e9                         # least path distance seen (tiles)
+        self.wave_prog_t = 0.0                       # last time the wave made progress
+        self.wave_direct = False                     # stalled: moving straight at the target
+        self.escort: List[int] = []                  # home units guarding a contested rig
         self.next_attack_t = self.prof["first_attack"] + self.rng.uniform(
             -self.prof["jitter"], self.prof["jitter"])
         self.scout_id: Optional[int] = None
@@ -374,6 +417,7 @@ class AIController:
         now = self.time
         enemies = set(self._enemy_pids())
         visible_enemies = []
+        seen_now = set()
         for e in list(w.entities.values()):
             if not e.alive or e.owner not in enemies:
                 continue
@@ -383,8 +427,10 @@ class AIController:
             if e.kind == "building":
                 self.known_buildings[e.id] = [e.role, e.x, e.y, e.tx, e.ty, e.w, e.h, now]
             else:
-                self.seen_units[e.id] = [e.role, now]
-        # forget buildings we can see are gone
+                # [role, last seen, last x, last y]
+                self.seen_units[e.id] = [e.role, now, e.x, e.y]
+                seen_now.add(e.id)
+        # forget buildings we can see are gone (and search the area around them)
         for bid in list(self.known_buildings):
             ent = w.get(bid)
             if ent is not None and ent.alive:
@@ -392,10 +438,18 @@ class AIController:
             _, _, _, tx, ty, bw, bh, _ = self.known_buildings[bid]
             if any(self._tile_visible(x, y) for y in range(ty, ty + bh)
                    for x in range(tx, tx + bw)):
-                del self.known_buildings[bid]
+                self._forget_building(bid)
         for uid in list(self.seen_units):
-            if now - self.seen_units[uid][1] > 150.0:
+            v = self.seen_units[uid]
+            if now - v[1] > 150.0:
                 del self.seen_units[uid]
+            elif uid not in seen_now and len(v) >= 4 and v[2] is not None and \
+                    self._tile_visible(int(v[2] // TILE), int(v[3] // TILE)):
+                v[2] = v[3] = None          # looked there again: it has moved on
+        # search points we have looked at (or that are too old) are done
+        self.search_spots = [s for s in self.search_spots
+                             if now - s[2] <= SEARCH_SPOT_TTL
+                             and not self._tile_visible(int(s[0] // TILE), int(s[1] // TILE))]
         # remember where our rigs got destroyed (don't rebuild into a raid)
         rigs = {b.field_id: b.id for b in w.buildings_of(self.pid)
                 if b.role == "oil_rig" and b.field_id is not None}
@@ -408,6 +462,52 @@ class AIController:
         if not self.known_buildings and self._tile_visible(int(gx // TILE), int(gy // TILE)):
             self._advance_guess()
         self._detect_threats(visible_enemies)
+
+    def _forget_building(self, bid: int) -> None:
+        """Drop a destroyed known building and plan a search around it.
+
+        Survivors of a base (a bulldozer next to the ruins, units just out of
+        sight) are usually close by, so the area is swept before any wave
+        falls back to map-wide guesses (see :meth:`_search_target`).
+        """
+        v = self.known_buildings.pop(bid, None)
+        if v is None:
+            return
+        x, y = v[1], v[2]
+        pts = [(x, y)]
+        for k in range(6):
+            a = k * math.pi / 3.0
+            pts.append((x + math.cos(a) * RUIN_SEARCH_TILES * TILE,
+                        y + math.sin(a) * RUIN_SEARCH_TILES * TILE))
+        m = self.world.map
+        for px, py in pts:
+            px = min(max(px, TILE * 0.5), (m.width - 0.5) * TILE)
+            py = min(max(py, TILE * 0.5), (m.height - 0.5) * TILE)
+            if any(_dist(px, py, s[0], s[1]) < 3 * TILE for s in self.search_spots):
+                continue
+            self.search_spots.append([px, py, self.time])
+        del self.search_spots[:-32]
+
+    def _search_target(self, cx: float, cy: float) -> Tuple[float, float]:
+        """Where to look for the enemy when no enemy building is known.
+
+        Unsearched points around destroyed enemy buildings first (closest),
+        then the last-seen position of a ground unit (most recent), then the
+        map-wide guess.
+        """
+        if self.search_spots:
+            s = min(self.search_spots, key=lambda s: _dist(s[0], s[1], cx, cy))
+            return (s[0], s[1])
+        best = None
+        for v in self.seen_units.values():
+            if len(v) < 4 or v[2] is None or v[0] in FLYING_ROLES:
+                continue
+            key = (v[1], -_dist(v[2], v[3], cx, cy))
+            if best is None or key > best[0]:
+                best = (key, (v[2], v[3]))
+        if best is not None:
+            return best[1]
+        return self.enemy_guess
 
     def _advance_guess(self) -> None:
         """Move the enemy-position guess to the next unexplored candidate."""
@@ -553,10 +653,41 @@ class AIController:
     def _role_counts(self, own_b) -> Dict[str, int]:
         c: Dict[str, int] = {r: 0 for r in data.BUILDING_ROLES}
         for b in own_b:
-            if b.id in self.blacklist:
+            if b.id in self.blacklist or self._rig_spent(b):
                 continue
             c[b.role] = c.get(b.role, 0) + 1
         return c
+
+    def _rig_spent(self, b) -> bool:
+        """A completed rig whose field ran dry and whose storage is empty.
+
+        Spent rigs are worthless: they must not count toward ``max_rigs``,
+        or the AI would never claim a new field once its first ones run dry.
+        """
+        return (b.role == "oil_rig" and b.complete and self.world.field_dry(b)
+                and b.stored_oil < 1.0)
+
+    def _contest_fields(self) -> bool:
+        """May expansions go to contested oil fields?
+
+        In the late game (or once the own fields run dry) the safe fields are
+        usually exhausted or taken; without the contested fields in the
+        middle of the map the economy would die and the game stall.
+        """
+        if self.time < 420.0:
+            return False
+        return self.time >= CONTEST_FIELDS_AFTER or self._oil_running_low()
+
+    def _oil_running_low(self) -> bool:
+        """The fields the AI pumps are nearly exhausted (time to contest more)."""
+        fields = self.world.map.oil_fields
+        n = 0
+        left = 0.0
+        for b in self.world.buildings_of(self.pid):
+            if b.role == "oil_rig" and b.field_id is not None and not self._rig_spent(b):
+                n += 1
+                left += fields[b.field_id].reserve + b.stored_oil
+        return left < LOW_RESERVE_PER_RIG * max(1, n)
 
     def _power_balance(self, own_b) -> int:
         """Projected power surplus counting construction sites as finished."""
@@ -707,6 +838,11 @@ class AIController:
                   if b.kind == "building" and b.role == "oil_rig"
                   and b.owner == self.pid and b.field_id is not None}
         fields = []
+        # contested fields (about as close to the enemy as to us) are only
+        # claimed once our own oil dwindles; an escort guards them then
+        ratio = EXPANSION_RATIO
+        if expansion and self._contest_fields():
+            ratio = EXPANSION_RATIO_LOW_OIL
         for f in w.map.oil_fields:
             if f.reserve <= 0 or f.id in rigged:
                 continue
@@ -715,7 +851,7 @@ class AIController:
             d_enemy = _dist(fx, fy, ex, ey)
             if not expansion and d_own > 17 * TILE:
                 continue
-            if expansion and d_own > d_enemy * 0.9:
+            if expansion and d_own > d_enemy * ratio:
                 continue
             if expansion and d_own > NEAR_EXPANSION_TILES * TILE and self.time < 420.0:
                 continue            # distant fields only once the base stands
@@ -724,7 +860,10 @@ class AIController:
             # skip fields that are known to sit next to enemy buildings
             if any(_dist(fx, fy, v[1], v[2]) < 9 * TILE for v in self.known_buildings.values()):
                 continue
-            fields.append((d_own - 0.25 * d_enemy, f))
+            score = d_own - 0.25 * d_enemy
+            if d_own > d_enemy * EXPANSION_RATIO:
+                score += 20 * TILE          # safe fields first
+            fields.append((score, f))
         fields.sort(key=lambda t: t[0])
         for _, f in fields[:4]:
             spots = self._rig_spots(f, bx, by)
@@ -1095,7 +1234,8 @@ class AIController:
         mix = {"air": 0.0, "infantry": 0.0, "light": 0.0, "armored": 0.0}
         n = 0
         ef = data.other_faction(self.faction)
-        for role, _t in self.seen_units.values():
+        for v in self.seen_units.values():
+            role = v[0]
             try:
                 d = data.unit_def(ef, role)
             except KeyError:
@@ -1187,10 +1327,11 @@ class AIController:
         alive = {u.id for u in combat}
         self.wave = [i for i in self.wave if i in alive]
         self.retreating = [i for i in self.retreating if i in alive]
+        self.escort = [i for i in self.escort if i in alive and i not in self.wave]
         if self.scout_id not in alive:
             self.scout_id = None
         self.staging = self._compute_staging()
-        busy = set(self.wave) | set(self.retreating)
+        busy = set(self.wave) | set(self.retreating) | set(self.escort)
         if self.scout_id is not None:
             busy.add(self.scout_id)
         home = [u for u in combat if u.id not in busy]
@@ -1212,8 +1353,66 @@ class AIController:
                     w.cmd_move([u.id], sx, sy)
         else:
             self._gather_home(home)
+        home = self._manage_escort(home, threatened)
         self._manage_wave(home)
         self._manage_scout(home)
+
+    # -- escorts -----------------------------------------------------------
+    def _contested(self, x: float, y: float) -> bool:
+        """Is world point (x, y) about as close to the enemy as to us?"""
+        bx, by = self._base_centre()
+        ex, ey = self._enemy_base()
+        return _dist(x, y, bx, by) > EXPANSION_RATIO * _dist(x, y, ex, ey)
+
+    def _contested_rig(self):
+        """An own (working or unfinished) rig on a contested oil field."""
+        bx, by = self._base_centre()
+        rigs = [b for b in self.world.buildings_of(self.pid)
+                if b.role == "oil_rig" and not self._rig_spent(b) and self._contested(b.x, b.y)]
+        if not rigs:
+            return None
+        return min(rigs, key=lambda b: _dist(b.x, b.y, bx, by))
+
+    def _manage_escort(self, home, threatened: bool):
+        """Guard a rig on a contested field with a few home units.
+
+        Returns the home units that are still free for waves / scouting.
+        """
+        w = self.world
+        rig = self._contested_rig()
+        if rig is None:
+            if self.escort:
+                # the rig is gone (or dry): come home
+                sx, sy = self.staging
+                w.cmd_move(list(self.escort), sx, sy)
+                self.escort = []
+            return home
+        bx, by = self._base_centre()
+        d = _dist(rig.x, rig.y, bx, by)
+        k = min(1.0, 3 * TILE / d) if d > 1 else 0.0
+        gx, gy = self._snap(rig.x + (bx - rig.x) * k, rig.y + (by - rig.y) * k)
+        fighters = [u for u in home if u.weapons]
+        want = min(ESCORT_MAX, len(fighters) // 3)
+        if len(self.escort) < want and not threatened:
+            fighters.sort(key=lambda u: _dist(u.x, u.y, gx, gy))
+            new = [u.id for u in fighters[:want - len(self.escort)]]
+            if new:
+                w.cmd_move(new, gx, gy)
+                self.escort += new
+                home = [u for u in home if u.id not in new]
+        # escorts fight what comes near the rig, but never wander off
+        back = []
+        for uid in self.escort:
+            u = w.get(uid)
+            if u is None:
+                continue
+            if u.order == "idle" and not u.moving and _dist(u.x, u.y, gx, gy) > 5 * TILE:
+                back.append(uid)
+            elif u.order == "attack" and _dist(u.x, u.y, rig.x, rig.y) > 12 * TILE:
+                back.append(uid)
+        if back:
+            w.cmd_move(back, gx, gy)
+        return home
 
     def _gather_home(self, home) -> None:
         """Idle home units drift back to the staging point."""
@@ -1265,7 +1464,7 @@ class AIController:
             if len(core) >= max(3, len(home)):
                 ids = list(self.wave)
                 self.wave = []
-                self.wave_target = None
+                self._reset_wave_nav()
                 self.next_attack_t = self.time + self.prof["attack_interval"] * 0.5
                 home = home + [u for u in (w.get(i) for i in ids) if u is not None]
         if not visible:
@@ -1334,8 +1533,7 @@ class AIController:
         if not self.wave:
             if self.wave_target is not None:
                 # the previous wave is gone
-                self.wave_target = None
-                self.wave_leg = None
+                self._reset_wave_nav()
                 self.next_attack_t = self.time + self.prof["attack_interval"] + \
                     self.rng.uniform(-self.prof["jitter"], self.prof["jitter"])
             self._maybe_launch(home)
@@ -1373,8 +1571,7 @@ class AIController:
         self.wave_size0 = len(self.wave)
         self.wave_no += 1
         self.attacks_launched += 1
-        self.wave_target = None
-        self.wave_leg = None
+        self._reset_wave_nav()
         self._choose_wave_target(force=force)
 
     def _wave_units(self):
@@ -1396,7 +1593,8 @@ class AIController:
         Normal / hard AIs skip targets whose known defenses outweigh the
         wave's :func:`siege_power` (``force`` takes the least defended one
         instead).  Returns None when nothing worthwhile is known/feasible;
-        with no known enemy building the current guess is returned.
+        with no known enemy building a search point is returned (see
+        :meth:`_search_target`).
         """
         if not units:
             return None
@@ -1431,21 +1629,103 @@ class AIController:
         if best is None and force and safest is not None:
             best = safest[:3]
         if best is None and not self.known_buildings:
-            gx, gy = self.enemy_guess
+            gx, gy = self._search_target(cx, cy)
             best = [gx, gy, None]
         return best
+
+    def _reset_wave_nav(self) -> None:
+        """Forget the wave's target, route, leg and progress watchdog."""
+        self.wave_target = None
+        self.wave_leg = None
+        self.wave_route = None
+        self.wave_route_i = 0
+        self._route_rem = []
+        self.wave_best = 1e9
+        self.wave_prog_t = self.time
+        self.wave_direct = False
 
     def _choose_wave_target(self, force: bool = False) -> None:
         units = self._wave_units()
         force = force or len(units) >= self.prof["army_cap"] * 0.7
-        self.wave_target = self._pick_target(units, force=force)
+        old = self.wave_target
+        tgt = self._pick_target(units, force=force)
+        if old is None or tgt is None or tgt[2] != old[2] or \
+                _dist(tgt[0], tgt[1], old[0], old[1]) > 3 * TILE:
+            # a new destination: new route, new leg, fresh progress watchdog
+            self._reset_wave_nav()
+        self.wave_target = tgt
         if self.wave_target is None and units:
             # nothing we can take on: regroup at home and grow the army
             sx, sy = self.staging
             self.world.cmd_move([u.id for u in units], sx, sy)
             self.wave = []
-            self.wave_leg = None
             self.next_attack_t = self.time + 45.0
+
+    def _end_wave(self, units, delay: float) -> None:
+        """Call the wave off: it rejoins the home army, the next one comes soon."""
+        sx, sy = self.staging
+        if units:
+            self.world.cmd_move([u.id for u in units], sx, sy)
+        self.wave = []
+        self._reset_wave_nav()
+        self.next_attack_t = self.time + delay
+
+    # -- wave routes -------------------------------------------------------
+    def _plan_route(self, units, tx: float, ty: float) -> None:
+        """A* ground route from the wave to (tx, ty); legs follow it.
+
+        A straight-line leg can point at the far side of a ridge whose detour
+        starts in the opposite direction; following the real route means a
+        leg never asks the wave to move away from its target.
+        """
+        self.wave_route = None
+        self.wave_route_i = 0
+        self._route_rem = []
+        self._replan_t = self.time
+        pf = self._pf()
+        ground = [u for u in units if not u.is_air]
+        if pf is None or not ground:
+            return              # air units fly straight
+        gx = sum(u.x for u in ground) / len(ground)
+        gy = sum(u.y for u in ground) / len(ground)
+        lead = min(ground, key=lambda u: _dist(u.x, u.y, gx, gy))
+        tiles = pf.find_tiles(int(lead.x // TILE), int(lead.y // TILE),
+                              int(tx // TILE), int(ty // TILE))
+        if len(tiles) < 2:
+            return
+        self.wave_route = [(int(a), int(b)) for a, b in tiles]
+        self._compute_route_rem()
+
+    def _compute_route_rem(self) -> None:
+        r = self.wave_route or []
+        rem = [0.0] * len(r)
+        for k in range(len(r) - 2, -1, -1):
+            rem[k] = rem[k + 1] + math.hypot(r[k + 1][0] - r[k][0], r[k + 1][1] - r[k][1])
+        self._route_rem = rem
+
+    def _route_progress(self, cx: float, cy: float) -> Tuple[int, float]:
+        """(route index the wave has reached, distance of the wave from it, px).
+
+        Only a window ahead of the last index is searched and the index never
+        moves backwards, so legs always advance along the route.
+        """
+        r = self.wave_route
+        i0 = min(self.wave_route_i, len(r) - 1)
+        best_i, best_d = i0, 1e18
+        for k in range(max(0, i0 - 6), min(len(r), i0 + 48)):
+            d = _dist((r[k][0] + 0.5) * TILE, (r[k][1] + 0.5) * TILE, cx, cy)
+            if d < best_d - 1e-6:
+                best_i, best_d = k, d
+        return max(i0, best_i), best_d
+
+    def _route_leg(self, i: int) -> Tuple[float, float]:
+        """World point about :data:`WAVE_LEG_TILES` of path distance past ``i``."""
+        r = self.wave_route
+        rem = self._route_rem
+        j = i
+        while j < len(r) - 1 and rem[i] - rem[j] < WAVE_LEG_TILES:
+            j += 1
+        return ((r[j][0] + 0.5) * TILE, (r[j][1] + 0.5) * TILE)
 
     def _drive_wave(self) -> None:
         w = self.world
@@ -1468,25 +1748,26 @@ class AIController:
         spread = max(_dist(u.x, u.y, cx, cy) for u in units)
         radius = 9 * TILE + min(spread, 8 * TILE)
         enemies = set(self._enemy_pids())
+        # only what the wave can actually shoot at (helicopters cannot hit
+        # aircraft: two heli waves must not freeze facing each other)
+        hits_air = any(wp.targets_air for u in units for wp in u.weapons)
+        hits_ground = any(wp.targets_ground for u in units for wp in u.weapons)
         near = [e for e in w.entities_in_radius(cx, cy, radius)
-                if e.owner in enemies and e.alive and w.is_visible_to(e, self.pid)]
+                if e.owner in enemies and e.alive and (hits_air if e.is_air else hits_ground)
+                and w.is_visible_to(e, self.pid)]
         if near and self.difficulty != "easy":
             # don't bleed against defenses the wave cannot crack: fight what
             # is outside them (or shooting at us up close), else re-target
             power = sum(siege_power(u) for u in units)
-            danger: Dict[int, float] = {}
             ok = []
             for e in near:
                 dz = self._danger_at(e.x, e.y)
                 if dz <= power or (e.kind == "unit" and e.weapons and any(
                         _dist(e.x, e.y, u.x, u.y) < 5 * TILE for u in units)):
                     ok.append(e)
-                danger[e.id] = dz
             if not ok:
                 if self.wave_target is not None and \
                         self._danger_at(self.wave_target[0], self.wave_target[1]) > power:
-                    self.wave_target = None
-                    self.wave_leg = None
                     self._choose_wave_target()
                     if not self.wave:
                         return
@@ -1494,6 +1775,7 @@ class AIController:
             else:
                 near = ok
         if near:
+            self.wave_prog_t = self.time        # fighting is progress
             self._wave_fight(units, near, cx, cy)
             return
         # no contact: advance toward the target in legs, keeping the group together
@@ -1502,22 +1784,76 @@ class AIController:
         if self.wave_target is None:
             return
         tx, ty = self.wave_target[0], self.wave_target[1]
-        if _dist(cx, cy, tx, ty) < 4 * TILE:
-            # arrived and nothing to fight here
+        if self.wave_route is None or not self._route_rem:
+            self._plan_route(units, tx, ty)
+        rem = _dist(cx, cy, tx, ty) / TILE      # tiles left (straight, air waves)
+        i = 0
+        if self.wave_route:
+            i, off = self._route_progress(cx, cy)
+            if off > WAVE_OFF_ROUTE_TILES * TILE and self.time - self._replan_t > 8.0:
+                # pushed off the route (a fight, a detour): plan again from here
+                self._plan_route(units, tx, ty)
+                if self.wave_route:
+                    i, off = self._route_progress(cx, cy)
+            if self.wave_route:
+                self.wave_route_i = i
+                rem = self._route_rem[i] + off / TILE
+        route_end = False
+        if self.wave_route and self._route_rem[i] < 2.0:
+            r = self.wave_route
+            ex, ey = (r[-1][0] + 0.5) * TILE, (r[-1][1] + 0.5) * TILE
+            route_end = _dist(cx, cy, ex, ey) < 4 * TILE
+            if route_end and _dist(ex, ey, tx, ty) > 5 * TILE and \
+                    self.time - self._replan_t > 8.0:
+                # the route stopped short (search cap): continue from here,
+                # unless the target really is out of reach by ground
+                self._plan_route(units, tx, ty)
+                if self.wave_route and self.wave_route[-1] != r[-1]:
+                    return
+                self.wave_route, self.wave_route_i = r, i
+                self._compute_route_rem()
+        if _dist(cx, cy, tx, ty) < 4 * TILE or route_end:
+            # arrived (or as close as the ground allows) and nothing to fight here
             eid = self.wave_target[2]
             if eid is None:
-                self._advance_guess()             # search on
+                if _dist(tx, ty, *self.enemy_guess) < 2 * TILE:
+                    self._advance_guess()         # search on
+                self.search_spots = [s for s in self.search_spots
+                                     if _dist(s[0], s[1], tx, ty) > 3 * TILE]
             else:
                 ent = w.get(eid)
                 if ent is None or not w.is_visible_to(ent, self.pid):
-                    self.known_buildings.pop(eid, None)   # it is gone
+                    self._forget_building(eid)     # it is gone
                 else:
                     # still standing but too well defended: back home
-                    sx, sy = self.staging
-                    w.cmd_move([u.id for u in units], sx, sy)
-                    self.wave = []
-            self.wave_target = None
+                    self._end_wave(units, self.prof["attack_interval"] * 0.5)
+                    return
+            self._reset_wave_nav()
+            return
+        # progress watchdog: path distance to the target must keep dropping
+        if rem < self.wave_best - WAVE_PROGRESS_TILES:
+            self.wave_best = rem
+            self.wave_prog_t = self.time
+        stalled = self.time - self.wave_prog_t
+        if self.wave_direct and stalled > WAVE_ABORT_AFTER - WAVE_DIRECT_AFTER:
+            # not even the units' own path finding gets closer: call it off so
+            # that a fresh wave can launch
+            self._end_wave(units, 30.0)
+            return
+        if not self.wave_direct and stalled > WAVE_DIRECT_AFTER:
+            self.wave_direct = True
+            self.wave_prog_t = self.time
             self.wave_leg = None
+        if self.wave_direct:
+            gx, gy = (tx, ty) if all(u.is_air for u in units) else self._snap(tx, ty)
+            if self.wave_leg != (gx, gy):
+                self.wave_leg = (gx, gy)
+                self.wave_leg_t = self.time
+                w.cmd_move([u.id for u in units], gx, gy)
+            else:
+                idle = [u.id for u in units if u.order == "idle" and not u.moving]
+                if idle:
+                    w.cmd_move(idle, gx, gy)
             return
         leg = self.wave_leg
         arrived = 0
@@ -1525,13 +1861,17 @@ class AIController:
             arrived = sum(1 for u in units if _dist(u.x, u.y, leg[0], leg[1]) < 5 * TILE
                           or (not u.moving and u.order == "idle"))
         if leg is None or arrived >= 0.65 * n or self.time - self.wave_leg_t > 30.0:
-            d = _dist(cx, cy, tx, ty)
-            step = 11 * TILE
-            if d <= step * 1.3:
-                lx, ly = tx, ty
+            if rem <= WAVE_LEG_TILES * 1.3:
+                lx, ly = (tx, ty) if all(u.is_air for u in units) else self._snap(tx, ty)
+            elif self.wave_route:
+                # the next leg lies along the route: never away from the target
+                lx, ly = self._route_leg(self.wave_route_i)
             else:
+                d = _dist(cx, cy, tx, ty)
+                step = WAVE_LEG_TILES * TILE
                 lx, ly = cx + (tx - cx) / d * step, cy + (ty - cy) / d * step
-            lx, ly = self._snap(lx, ly)
+                if not all(u.is_air for u in units):
+                    lx, ly = self._snap(lx, ly)
             self.wave_leg = (lx, ly)
             self.wave_leg_t = self.time
             w.cmd_move([u.id for u in units], lx, ly)
@@ -1546,9 +1886,13 @@ class AIController:
         tgt = self.wave_target
         if tgt is None:
             return True
-        if tgt[2] is not None and tgt[2] not in self.known_buildings:
+        if tgt[2] is not None:
+            return tgt[2] not in self.known_buildings
+        # a search point / guess: replaced as soon as a real building is known,
+        # or once it is in sight (an enemy there would have started a fight)
+        if self.known_buildings:
             return True
-        return False
+        return self._tile_visible(int(tgt[0] // TILE), int(tgt[1] // TILE))
 
     def _wave_fight(self, units, near, cx: float, cy: float) -> None:
         w = self.world
@@ -1638,6 +1982,7 @@ class AIController:
             "search_done": list(self.search_done),
             "own_rigs": [[int(k), int(v)] for k, v in self.own_rigs.items()],
             "field_lost": [[int(k), float(v)] for k, v in self.field_lost.items()],
+            "search_spots": [list(sp) for sp in self.search_spots],
             "site_attempts": [[int(k), int(v)] for k, v in self.site_attempts.items()],
             "blacklist": list(self.blacklist),
             "planned": self.planned,
@@ -1652,6 +1997,12 @@ class AIController:
             "wave_target": list(self.wave_target) if self.wave_target else None,
             "wave_leg": list(self.wave_leg) if self.wave_leg else None,
             "wave_leg_t": self.wave_leg_t,
+            "wave_route": [list(t) for t in self.wave_route] if self.wave_route else None,
+            "wave_route_i": self.wave_route_i,
+            "wave_best": self.wave_best,
+            "wave_prog_t": self.wave_prog_t,
+            "wave_direct": self.wave_direct,
+            "escort": list(self.escort),
             "next_attack_t": self.next_attack_t,
             "scout_id": self.scout_id,
             "retreating": list(self.retreating),
@@ -1685,6 +2036,8 @@ class AIController:
         ai.search_done = [int(i) for i in d.get("search_done", [])]
         ai.own_rigs = {int(k): int(v) for k, v in d.get("own_rigs", [])}
         ai.field_lost = {int(k): float(v) for k, v in d.get("field_lost", [])}
+        ai.search_spots = [[float(sp[0]), float(sp[1]), float(sp[2])]
+                           for sp in d.get("search_spots", [])]
         ai.site_attempts = {int(k): int(v) for k, v in d.get("site_attempts", [])}
         ai.blacklist = [int(i) for i in d.get("blacklist", [])]
         ai.planned = d.get("planned")
@@ -1701,6 +2054,16 @@ class AIController:
                                                   None if wt[2] is None else int(wt[2])]
         ai.wave_leg = tup(d.get("wave_leg"))
         ai.wave_leg_t = float(d.get("wave_leg_t", 0.0))
+        route = d.get("wave_route")
+        ai.wave_route = [(int(t[0]), int(t[1])) for t in route] if route else None
+        ai.wave_route_i = int(d.get("wave_route_i", 0))
+        ai._compute_route_rem()
+        if ai.wave_route:
+            ai.wave_route_i = min(max(0, ai.wave_route_i), len(ai.wave_route) - 1)
+        ai.wave_best = float(d.get("wave_best", 1e9))
+        ai.wave_prog_t = float(d.get("wave_prog_t", ai.time))
+        ai.wave_direct = bool(d.get("wave_direct", False))
+        ai.escort = [int(i) for i in d.get("escort", [])]
         ai.next_attack_t = float(d.get("next_attack_t", ai.next_attack_t))
         sid = d.get("scout_id")
         ai.scout_id = None if sid is None else int(sid)

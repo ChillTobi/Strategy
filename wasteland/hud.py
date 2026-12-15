@@ -37,6 +37,24 @@ MAX_MESSAGES = 6
 
 PAD = (SIDEBAR_W - MINIMAP_SIZE) // 2
 
+#: the sidebar grows with the window height between these heights ...
+_SCALE_H0, _SCALE_H1 = 720, 1080
+#: ... up to this width (the minimap grows with it)
+SIDEBAR_W_MAX = 340
+
+
+def sidebar_metrics(window_h: int) -> Tuple[int, int]:
+    """``(sidebar width, minimap size)`` for a window ``window_h`` px high.
+
+    ``SIDEBAR_W`` / ``MINIMAP_SIZE`` at 720p and below, growing linearly to
+    ``SIDEBAR_W_MAX`` at 1080p and above, so the panel (names, buttons and
+    minimap) does not look cramped on large screens.
+    """
+    t = (int(window_h) - _SCALE_H0) / float(_SCALE_H1 - _SCALE_H0)
+    t = max(0.0, min(1.0, t))
+    w = int(round(SIDEBAR_W + t * (SIDEBAR_W_MAX - SIDEBAR_W)))
+    return w, w - 2 * PAD
+
 
 def format_clock(t: float) -> str:
     t = max(0, int(t))
@@ -144,6 +162,15 @@ def _overlay(size: Tuple[int, int], rgba: Tuple[int, int, int, int]) -> pygame.S
     return s
 
 
+def _label_fit(name: str, width: int) -> Optional[Tuple[str, int]]:
+    """``(name, font size)`` that shows ``name`` uncut in ``width`` px (11 or
+    10 px font), or None if it does not fit even at the smaller size."""
+    for size in (11, 10):
+        if text(name, size, Theme.TEXT).get_width() <= width:
+            return name, size
+    return None
+
+
 def _wipe(size: Tuple[int, int], progress: float) -> pygame.Surface:
     """Clock-wipe overlay darkening the not-yet-done part."""
     w, h = size
@@ -187,6 +214,8 @@ class Sidebar:
         self._fog_key = None
         self._fog_t = 1e9
         self._minimap_drag = False
+        self.mm_size = MINIMAP_SIZE
+        self._type_names = True
         self.buttons: List[ActionButton] = []
         self._ctx_key = None
         self.hover_button: Optional[ActionButton] = None
@@ -202,9 +231,10 @@ class Sidebar:
     def layout(self, rect: pygame.Rect) -> None:
         """Compute all sub-rectangles for a sidebar occupying ``rect``."""
         self.rect = pygame.Rect(rect)
-        x, w = self.rect.x + PAD, MINIMAP_SIZE
+        self.mm_size = max(64, self.rect.w - 2 * PAD)
+        x, w = self.rect.x + PAD, self.mm_size
         H = self.rect.h
-        self.minimap_rect = pygame.Rect(x, self.rect.y + PAD, w, MINIMAP_SIZE)
+        self.minimap_rect = pygame.Rect(x, self.rect.y + PAD, w, self.mm_size)
         y = self.minimap_rect.bottom + 8
         self.oil_rect = pygame.Rect(x, y, w, 34)
         y = self.oil_rect.bottom + 6
@@ -219,12 +249,16 @@ class Sidebar:
         self._ctx_key = None
         self._fog_key = None
         cam = self.game.camera
-        self.mm_scale = MINIMAP_SIZE / float(max(cam.map_px_w, cam.map_px_h, 1))
-        self.mm_off = ((MINIMAP_SIZE - cam.map_px_w * self.mm_scale) / 2.0,
-                       (MINIMAP_SIZE - cam.map_px_h * self.mm_scale) / 2.0)
+        mm = self.mm_size
+        self.mm_scale = mm / float(max(cam.map_px_w, cam.map_px_h, 1))
+        self.mm_off = ((mm - cam.map_px_w * self.mm_scale) / 2.0,
+                       (mm - cam.map_px_h * self.mm_scale) / 2.0)
+        self._minimap_drag = False
+        self._pressed = None
 
     def _make_background(self, H: int) -> pygame.Surface:
-        bg = metal_panel(SIDEBAR_W, H, Theme.PANEL, rivets=False, seed=23, rust=1.4, border=3)
+        W = self.rect.w
+        bg = metal_panel(W, H, Theme.PANEL, rivets=False, seed=23, rust=1.4, border=3)
         bg = bg.copy()
         ox, oy = self.rect.x, self.rect.y
         # dark seam along the map edge
@@ -241,7 +275,7 @@ class Sidebar:
         # rivets along the sides of the plate
         for yy in range(18, H - 10, 64):
             draw_rivet(bg, 6, yy, 2)
-            draw_rivet(bg, SIDEBAR_W - 6, yy, 2)
+            draw_rivet(bg, W - 6, yy, 2)
         # section captions
         for r, cap in ((self.oil_rect, "OIL"), (self.energy_rect, "ENERGY")):
             rr = r.move(-ox, -oy)
@@ -350,15 +384,28 @@ class Sidebar:
         if not ents:
             return "none", None
         if len(ents) == 1:
-            e = ents[0]
-            if e.owner == pid and e.kind == "unit" and e.defn.can_build:
-                return "build", ents
-            if e.owner == pid and e.kind == "building" and e.complete and e.defn.produces:
-                return "produce", e
-            return ("building" if e.kind == "building" else "unit"), e
-        if all(e.kind == "unit" and e.owner == pid and e.defn.can_build for e in ents):
+            return self._context_single(ents[0])
+        units = [e for e in ents if e.kind == "unit" and e.owner == pid]
+        if len(units) != len(ents):
+            # a building / enemy never shares the selection (InputController
+            # enforces that); should one slip through, never show it in the
+            # unit-type panel
+            if not units:
+                return self._context_single(ents[0])
+            if len(units) == 1:
+                return self._context_single(units[0])
+            ents = units
+        if all(e.defn.can_build for e in ents):
             return "build", ents
         return "multi", ents
+
+    def _context_single(self, e):
+        pid = self.game.pid
+        if e.owner == pid and e.kind == "unit" and e.defn.can_build:
+            return "build", [e]
+        if e.owner == pid and e.kind == "building" and e.complete and e.defn.produces:
+            return "produce", e
+        return ("building" if e.kind == "building" else "unit"), e
 
     def _grid(self, n: int, top: int, bottom: int, max_h: int = 82, cols: int = 2,
               min_h: int = 40) -> List[pygame.Rect]:
@@ -435,7 +482,8 @@ class Sidebar:
                 b.count = sum(1 for it in q if it.get("role") == b.role)
                 b.progress = float(q[0].get("progress", 0.0)) if q and q[0].get("role") == b.role else None
             else:
-                d = data.unit_def(b.faction, b.role)
+                d = (data.unit_def(b.faction, b.role) if b.role in data.UNIT_ROLES
+                     else data.building_def(b.faction, b.role))
                 b.name, b.cost = d.name, 0
                 b.count = sum(1 for e in subj if e.role == b.role)
                 b.enabled, b.affordable = True, True
@@ -488,6 +536,12 @@ class Sidebar:
     # ------------------------------------------------------------------
     # events
     # ------------------------------------------------------------------
+    def reset_pointer(self) -> None:
+        """Forget a minimap drag / pressed button whose release will not come."""
+        self._minimap_drag = False
+        self._pressed = None
+        self.menu_button.pressed = False
+
     def wants_event(self, ev) -> bool:
         """Should this (mouse) event go to the sidebar?"""
         if self._minimap_drag or self._pressed is not None or self.menu_button.pressed:
@@ -640,7 +694,6 @@ class Sidebar:
                     lines.append((f"Shift-click: queue {data.MAX_QUEUE}", Theme.TEXT_DIM))
                     lines.append(("Right-click: cancel (refund)", Theme.TEXT_DIM))
             else:
-                d = data.unit_def(b.faction, b.role)
                 lines.append((f"{b.count} selected", Theme.TEXT))
                 lines.append(("Click: select only these. Right-click: deselect", Theme.TEXT_DIM))
             draw_tooltip(surf, (self.rect.x, b.rect.centery), lines, 270, b.name)
@@ -686,7 +739,7 @@ class Sidebar:
         game = self.game
         world = game.world
         r = self.minimap_rect
-        base = game.terrain.minimap_base(MINIMAP_SIZE)
+        base = game.terrain.minimap_base(self.mm_size)
         surf.blit(base, r)
         old_clip = surf.get_clip()
         surf.set_clip(r)
@@ -761,6 +814,11 @@ class Sidebar:
         txt_col = Theme.BAD if low else Theme.TEXT
         num = blit_text(surf, f"{co} / {pr}", (r.right - 10, r.y + 3), 13, txt_col, bold=True,
                         anchor="topright", shadow=False)
+        if not low:
+            # "used 0 / 40": consumed of produced (the tooltip has the details)
+            nx = num.x if isinstance(num, pygame.Rect) else r.right - 70
+            blit_text(surf, "used", (nx - 4, r.y + 4), 11, Theme.TEXT_DIM, anchor="topright",
+                      shadow=False)
         if low:
             # warning between the baked "ENERGY" caption and the numbers
             lab_col = Theme.BAD if flash else (150, 60, 50)
@@ -776,8 +834,6 @@ class Sidebar:
         full = max(pr, co, 1)
         prod_w = int((bar.w - 2) * pr / full)
         cons_w = int((bar.w - 2) * co / full)
-        # capacity (produced) background
-        pygame.draw.rect(surf, (36, 52, 30), (bar.x + 1, bar.y + 1, prod_w, bar.h - 2))
         ratio = co / pr if pr > 0 else (2.0 if co > 0 else 0.0)
         if ratio <= 0.8:
             col = (96, 200, 80)
@@ -785,20 +841,33 @@ class Sidebar:
             col = (232, 196, 60)
         else:
             col = (230, 60, 44) if not flash else (255, 120, 90)
-        ok_w = min(cons_w, prod_w)
-        if ok_w > 0:
-            pygame.draw.rect(surf, col, (bar.x + 1, bar.y + 1, ok_w, bar.h - 2))
+        inner_h = bar.h - 2
+        # the produced capacity is a bright fill: plenty of power = a full bar
+        if prod_w > 0:
+            pygame.draw.rect(surf, col, (bar.x + 1, bar.y + 1, prod_w, inner_h))
             pygame.draw.line(surf, tuple(min(255, c + 60) for c in col),
-                             (bar.x + 1, bar.y + 2), (bar.x + ok_w, bar.y + 2))
+                             (bar.x + 1, bar.y + 2), (bar.x + prod_w, bar.y + 2))
+        # the consumed part of it is drawn dimmed ("used up")
+        used_w = min(cons_w, prod_w)
+        if used_w > 0:
+            pygame.draw.rect(surf, tuple(int(c * 0.45) for c in col),
+                             (bar.x + 1, bar.y + 1, used_w, inner_h))
+            for xx in range(bar.x + 1, bar.x + 1 + used_w, 4):
+                pygame.draw.line(surf, tuple(int(c * 0.3) for c in col),
+                                 (xx, bar.y + 1), (xx, bar.bottom - 2))
+        # demand above the supply: hatched red overflow
         if cons_w > prod_w:
-            over = pygame.Rect(bar.x + 1 + prod_w, bar.y + 1, cons_w - prod_w, bar.h - 2)
+            over = pygame.Rect(bar.x + 1 + prod_w, bar.y + 1, cons_w - prod_w, inner_h)
             pygame.draw.rect(surf, (150, 30, 24) if not flash else (240, 70, 50), over)
             for xx in range(over.x - 6, over.right, 6):
                 pygame.draw.line(surf, (60, 10, 8), (max(over.x, xx), over.bottom - 1),
                                  (min(over.right - 1, xx + 6), over.y), 2)
-        # produced marker + ticks
-        mx = bar.x + 1 + prod_w
-        pygame.draw.line(surf, (240, 240, 220), (mx, bar.y - 2), (mx, bar.bottom + 1), 2)
+            mx = bar.x + 1 + prod_w
+            pygame.draw.line(surf, (240, 240, 220), (mx, bar.y - 2), (mx, bar.bottom + 1), 2)
+        elif co > 0:
+            # consumption marker
+            mx = bar.x + 1 + cons_w
+            pygame.draw.line(surf, (240, 240, 220), (mx, bar.y - 2), (mx, bar.bottom + 1), 2)
         for i in range(1, 4):
             tx = bar.x + bar.w * i // 4
             pygame.draw.line(surf, (0, 0, 0), (tx, bar.y + 1), (tx, bar.y + 3))
@@ -944,18 +1013,28 @@ class Sidebar:
         surf.blit(_overlay((r.w, 16), (8, 7, 6, 190)), (r.x, r.bottom - 16))
         name_col = Theme.TEXT if b.enabled else Theme.TEXT_DISABLED
         if b.kind == "type":
-            blit_text(surf, fit_text(b.name, r.w - 30, 11), (r.x + 4, r.bottom - 8), 11, name_col,
-                      anchor="midleft", shadow=False)
-            blit_text(surf, f"x{b.count}", (r.right - 4, r.bottom - 8), 13, Theme.AMBER_GLOW,
-                      bold=True, anchor="midright", shadow=False)
+            cnt = f"x{b.count}"
+            cw = text(cnt, 13, Theme.AMBER_GLOW, True).get_width()
+            name = _label_fit(b.name, r.w - cw - 12) if self._type_names else None
+            if name:
+                blit_text(surf, name[0], (r.x + 4, r.bottom - 8), name[1], name_col,
+                          anchor="midleft", shadow=False)
+            # without room for the whole name, the icon and the tooltip identify
+            # the type and the count is centred
+            pos, anchor = ((r.right - 4, r.bottom - 8), "midright") if name else \
+                ((r.centerx, r.bottom - 8), "center")
+            blit_text(surf, cnt, pos, 13, Theme.AMBER_GLOW, bold=True, anchor=anchor, shadow=False)
         else:
+            # the name gets the whole strip; the cost sits in a badge top-right
             cost_col = (Theme.AMBER if b.affordable else Theme.BAD) if b.enabled else Theme.TEXT_DISABLED
-            cost_s = str(b.cost)
-            cw = text(cost_s, 12, cost_col, True).get_width()
-            blit_text(surf, fit_text(b.name, r.w - cw - 12, 11), (r.x + 4, r.bottom - 8), 11, name_col,
+            name = _label_fit(b.name, r.w - 8) or (fit_text(b.name, r.w - 8, 10), 10)
+            blit_text(surf, name[0], (r.x + 4, r.bottom - 8), name[1], name_col,
                       anchor="midleft", shadow=False)
-            blit_text(surf, cost_s, (r.right - 4, r.bottom - 8), 12, cost_col, bold=True,
-                      anchor="midright", shadow=False)
+            cost_img = text(str(b.cost), 12, cost_col, True)
+            cr = pygame.Rect(0, 0, cost_img.get_width() + 8, 15)
+            cr.topright = (r.right - 3, r.y + 3)
+            surf.blit(_overlay(cr.size, (10, 9, 8, 200)), cr.topleft)
+            surf.blit(cost_img, cost_img.get_rect(center=cr.center))
             key = b.hotkey_name
             if key:
                 kr = pygame.Rect(r.x + 3, r.y + 3, 15, 15)
@@ -964,15 +1043,15 @@ class Sidebar:
                 blit_text(surf, key, kr.center, 11, Theme.AMBER, bold=True, anchor="center",
                           shadow=False)
             if b.count:
-                blit_text(surf, str(b.count), (r.right - 6, r.y + 3), 20, Theme.AMBER_GLOW,
+                blit_text(surf, str(b.count), (r.right - 6, cr.bottom + 1), 20, Theme.AMBER_GLOW,
                           bold=True, anchor="topright")
         if not b.enabled and b.kind == "build":
-            blit_text(surf, "LOCKED", (r.centerx, r.centery - 8), 13, (200, 190, 170), bold=True,
+            blit_text(surf, "LOCKED", (r.centerx, r.centery - 1), 13, (200, 190, 170), bold=True,
                       anchor="center")
         if b.active:
             pulse = int(160 + 90 * math.sin(self.time * 8))
             pygame.draw.rect(surf, (pulse, int(pulse * 0.75), 40), r, 2)
-            blit_text(surf, "PLACING", (r.centerx, r.centery - 8), 13, Theme.AMBER_GLOW, bold=True,
+            blit_text(surf, "PLACING", (r.centerx, r.centery - 1), 13, Theme.AMBER_GLOW, bold=True,
                       anchor="center")
         elif hovered and b.enabled:
             pygame.draw.rect(surf, Theme.AMBER, r, 2)
@@ -1011,6 +1090,10 @@ class Sidebar:
         if self.buttons:
             pygame.draw.line(surf, (70, 64, 56), (self.ctx_rect.x + 6, self.ctx_rect.y + self._header_h()),
                              (self.ctx_rect.right - 6, self.ctx_rect.y + self._header_h()))
+        # unit-type buttons show their names only if every name fits uncut
+        self._type_names = all(
+            _label_fit(b.name, b.rect.w - text(f"x{b.count}", 13, Theme.AMBER_GLOW, True).get_width() - 12)
+            for b in self.buttons if b.kind == "type")
         for b in self.buttons:
             self._draw_button(surf, b)
         if mode == "produce":

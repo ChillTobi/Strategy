@@ -13,6 +13,7 @@ Scrolling (see :meth:`Camera.update`):
 """
 from __future__ import annotations
 
+import math
 from typing import Iterable, Optional, Tuple
 
 import pygame
@@ -21,6 +22,14 @@ from .settings import HEIGHT_SCALE
 
 #: how far (px) the camera may show beyond the map border
 OVERSCROLL = 0
+
+
+def _setting_num(settings, name: str, default: float) -> float:
+    """Numeric user setting, ``default`` if missing or not a finite number."""
+    v = getattr(settings, name, default)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return default
+    return float(v)
 
 
 class Camera:
@@ -125,13 +134,13 @@ class Camera:
         S scrolls (False while own units are selected - S is then *stop*).
         Returns the edge-scroll direction (for the cursor).
         """
-        speed = float(getattr(settings, "scroll_speed", 900))
+        speed = _setting_num(settings, "scroll_speed", 900.0)
         dx = dy = 0.0
         edge = (0, 0)
         if (mouse_pos is not None and window_size is not None and focused
                 and getattr(settings, "edge_scroll", True) and not self.dragging):
             edge = self.edge_direction(mouse_pos, window_size,
-                                       int(getattr(settings, "edge_margin", 12)))
+                                       int(_setting_num(settings, "edge_margin", 12.0)))
             dx += edge[0]
             dy += edge[1]
         keys = set(keys)

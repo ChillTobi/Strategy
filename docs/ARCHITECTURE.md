@@ -183,12 +183,14 @@ class World:
     def get(self, eid) -> Entity | None
     def units_of(self, pid) -> list[Unit]; def buildings_of(self, pid) -> list[Building]
     def entity_at(self, x, y, pid_filter=None) -> Entity | None   # topmost at world point
+        # (aircraft at their drawn position, ground units, then buildings incl.
+        #  the part of their sprite above the footprint: world.BUILDING_RISE)
     def units_in_rect(self, rect: pygame.Rect|tuple, pid) -> list[Unit]
     def entities_in_radius(self, x, y, r) -> list[Entity]
     def has_building(self, pid, role, completed=True) -> bool
     def can_build_role(self, pid, role) -> tuple[bool, str]   # main building + prereqs
     def can_produce(self, pid, unit_role) -> tuple[bool, str]
-    def can_place(self, pid, role, tx, ty) -> bool
+    def can_place(self, pid, role, tx, ty, builder=None) -> bool   # builder: the dozer
     def is_visible_to(self, entity, pid) -> bool               # fog check
     def ground_passable(self, tx, ty) -> bool                  # terrain AND no building
 
@@ -232,7 +234,8 @@ Otherwise → move. Air units ignore terrain.
 {"type":"cannot_build", "pid", "reason": str}
 {"type":"oil_delivered", "pid", "amount"}
 {"type":"field_depleted", "field_id"}
-{"type":"game_over", "winner": pid}
+{"type":"production_refund", "pid", "id", "amount"}      # queue of a destroyed producer refunded
+{"type":"game_over", "winner": pid | None}               # None = draw (both sides wiped out together)
 ```
 
 ### Entities (`entities.py`)
@@ -282,13 +285,18 @@ class Projectile:
   completed main building (`can_build_role`). Main building is not buildable.
   Prerequisites: `vehicle_factory` and `heliport` need completed `barracks`.
   `cmd_build` validates placement (all footprint tiles in bounds, buildable,
-  ground passable, no building, no *other* ground units sitting there — they're
-  nudged away; oil rig: all tiles OIL of one field, field reserve > 0, not
-  already rigged), pays the cost, creates a Building with `complete=False`,
+  ground passable, no building, no visible enemy ground units on it, own
+  units are moved off it without losing their orders; reachable by ground
+  from the bulldozer; for human players only on explored tiles; oil rig: all
+  tiles OIL of one field, field reserve > 0, not already rigged), pays the cost, creates a Building with `complete=False`,
   `build_progress=0`, `hp=max_hp*0.1`, and orders the dozer to drive next to
   it and build. Progress advances `dt / build_time` per adjacent dozer
-  (several dozers stack); hp grows with progress. Dozer stops building when
-  ordered elsewhere; resume via right-click. Completed refinery spawns its
+  (several dozers stack); hp grows with progress, and only while the owner
+  has a completed main building (otherwise dozers give up with a
+  `cannot_build` event). Dozer stops building when ordered elsewhere; resume
+  via right-click. A dozer that fails to reach its site 4 times in a row
+  gives up with `cannot_build` "Construction site unreachable". A site has
+  no sight until work on it has started. Completed refinery spawns its
   free harvester which auto-harvests the nearest own rig.
 * **Production**: buildings with `produces` hold a queue (max `MAX_QUEUE`).
   `cmd_train` checks `can_produce` (completed producer building owned,
@@ -319,15 +327,20 @@ class Projectile:
 * **Movement**: ground units path with A* (8-neighbour, no corner cutting)
   over `ground_passable`; terrain `speed_mult` applies. Group moves use a
   formation offset per unit. Units softly separate (no hard collisions);
-  units never end up inside buildings or impassable tiles. Path requests are
-  budgeted per tick. Air units fly straight, hover at `HELI_ALTITUDE`.
+  units never end up inside buildings or impassable tiles; a unit driving
+  head-on into another one sidesteps to its right. Path requests are
+  budgeted per tick (A* expansions + smoothing work); a long search is
+  suspended and resumed in the next tick instead of exceeding the budget. Air units fly straight, hover at `HELI_ALTITUDE`.
   Bulldozers / harvesters are ground vehicles.
 * **Fog of war**: each player has `explored`/`visible`. Recompute `visible`
   ≈ every 0.25 s from owned entities' `sight`. If `fog_of_war` is False,
   everything is visible/explored. Auto-targeting only targets entities
   visible to the attacker's owner.
-* **Victory**: a player with no buildings and no units is defeated; when only
-  one player remains, set `winner` and emit `game_over`.
+* **Victory**: a player with no buildings and no armed units (only bulldozers,
+  harvesters or medics left, or nothing at all) is defeated; when only
+  one player remains, set `winner` and emit `game_over`. If the last players
+  are wiped out in the same tick it is a draw (`winner` None, `game_over`
+  still emitted once; `world.game_over` is True).
 * `to_dict()`/`from_dict()` round-trip the full state (map via seed + reserves,
   entities incl. orders/paths/queues, players incl. explored as base64, projectiles,
   time, rng state via `rng.getstate()` converted to lists, next id).
@@ -408,6 +421,17 @@ keeps harvesters/bulldozers busy, trains a mixed army that counters what it
 sees, defends its base when attacked, and launches attack waves whose size and
 timing scale with difficulty (easy: first attack ~6 min, small; hard: ~3 min,
 larger, smarter target choice). Must never crash on any world state.
+
+Waves advance in ~11-tile legs along one A* route to their target (never a
+straight-line leg, which can point through a ridge whose detour starts the
+other way). A wave whose path distance to the target does not drop by 4 tiles
+in 30 s moves straight at it; after 60 s it is called off and the next wave
+launches 30 s later. A guessed target is replaced as soon as a real enemy
+building is known; when a known building falls, the ring around its ruins
+(and the last-seen positions of enemy ground units) is searched before
+map-wide guesses. Spent rigs do not count toward `max_rigs`; once its own oil
+runs low (or after 15 min) the AI also claims contested central fields and
+guards such a rig with a small escort.
 
 ## 8. APP — `app.py`, `camera.py`, `hud.py`, `input.py`, `menus.py`, `saveload.py`, `sound.py`, `ui_widgets.py`
 

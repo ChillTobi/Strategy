@@ -141,6 +141,124 @@ def test_fog_cheap_when_cached(small):
     assert (time.perf_counter() - t) / 20 < 0.006
 
 
+def _blur121_reference(vals, w, h):
+    rows = []
+    for j in range(h):
+        r = vals[j * w:(j + 1) * w]
+        rows.append([(r[max(0, i - 1)] + 2 * r[i] + r[min(w - 1, i + 1)] + 2) >> 2 for i in range(w)])
+    out = bytearray(w * h)
+    for j in range(h):
+        a, b, c = rows[max(0, j - 1)], rows[j], rows[min(h - 1, j + 1)]
+        out[j * w:(j + 1) * w] = bytes((x + 2 * y + z + 2) >> 2 for x, y, z in zip(a, b, c))
+    return bytes(out)
+
+
+def test_blur121_matches_reference():
+    import random
+    rng = random.Random(5)
+    for w, h in ((1, 1), (1, 5), (7, 1), (2, 3), (17, 11), (64, 40)):
+        vals = bytes(rng.choice((0, 140, 255, rng.randrange(256))) for _ in range(w * h))
+        assert terrain._blur121(vals, w, h) == _blur121_reference(vals, w, h)
+
+
+def test_changed_boxes():
+    import random
+    rng = random.Random(9)
+    w, h = 20, 15
+    old = bytes(rng.randrange(256) for _ in range(w * h))
+    assert terrain._changed_boxes(old, old, w, h, 0, 0) == []
+    new = bytearray(old)
+    new[3 * w + 4] ^= 1
+    new[4 * w + 9] ^= 1
+    new[12 * w + 17] ^= 1
+    # rows 3-4 form one band, row 12 another
+    assert terrain._changed_boxes(old, bytes(new), w, h, 0, 0) == [(4, 3, 9, 4), (17, 12, 17, 12)]
+    # window moved 4 cells right / 4 down with unchanged content: only the
+    # strips that scrolled in
+    shifted = bytearray(w * h)
+    for j in range(h):
+        for i in range(w):
+            if i + 4 < w and j + 4 < h:
+                shifted[j * w + i] = old[(j + 4) * w + i + 4]
+    boxes = terrain._changed_boxes(old, bytes(shifted), w, h, 4, 4)
+    assert boxes == [(16, 0, 19, 14), (0, 11, 19, 14)]
+
+
+def _fog_pixels(tr):
+    return pygame.image.tobytes(tr._fog_surf, "RGBA")
+
+
+def test_fog_incremental_update_is_exact_and_local(small, monkeypatch):
+    """ROB-5: a visibility change re-renders only the affected area, scrolling
+    re-renders only the new strip, and the result is bit-identical to a full
+    rebuild."""
+    import random
+    m, _ = small
+    inc, ref = TerrainRenderer(m), TerrainRenderer(m)
+    rng = random.Random(4)
+    n = m.width * m.height
+    p = FakePlayer(n, 1, 0)
+    view = pygame.Rect(0, 0, 800, 600)
+    surf = pygame.Surface(view.size)
+
+    areas = []
+    real = pygame.transform.smoothscale
+
+    def spy(src, size, *a):
+        areas.append(size[0] * size[1])
+        return real(src, size, *a)
+
+    def blob():
+        x, y = rng.randrange(m.width), rng.randrange(m.height)
+        for yy in range(max(0, y - 3), min(m.height, y + 3)):
+            for xx in range(max(0, x - 3), min(m.width, x + 3)):
+                p.visible[yy * m.width + xx] = rng.randrange(2)
+                p.explored[yy * m.width + xx] |= rng.randrange(2)
+
+    inc.draw_fog(surf, 300, 300, view, p)
+    full_area = (inc._fog_surf.get_width() // 2) * (inc._fog_surf.get_height() // 2)
+    monkeypatch.setattr(terrain.pygame.transform, "smoothscale", spy)
+    # one unit's sight moves in the middle of the view: a small local update
+    for i in range(16, 20):
+        p.visible[18 * m.width + i] = 1
+    inc.draw_fog(surf, 300, 300, view, p)
+    assert 0 < sum(areas) < full_area / 8
+    # scrolling by the 4-tile snap renders only the strip that came in
+    areas.clear()
+    inc.draw_fog(surf, 300 + 4 * TILE, 300, view, p)
+    assert 0 < sum(areas) < full_area / 3
+    monkeypatch.undo()
+
+    cams = [(0, 0), (128, 0), (128, 128), (64, 300), (600, 900), (1400, 1400), (1400, 1300)]
+    for step in range(30):
+        for _ in range(rng.randrange(4)):
+            blob()
+        cam = cams[step % len(cams)] if step % 3 else (rng.randrange(1500), rng.randrange(1500))
+        inc.draw_fog(surf, *cam, view, p)
+        ref._fog_prev = ref._fog_key = ref._fog_surf = None
+        ref.draw_fog(surf, *cam, view, p)
+        assert _fog_pixels(inc) == _fog_pixels(ref), (step, cam)
+
+
+def test_fog_rebuild_is_cheap(small):
+    """ROB-5: a forced full fog rebuild at 1920x1080 stays well inside a frame."""
+    m, tr = small
+    n = m.width * m.height
+    p = FakePlayer(n, 1, 0)
+    for i in range(0, n, 7):
+        p.visible[i] = 1
+    surf = pygame.Surface((1920, 1080))
+    view = pygame.Rect(0, 0, 1700, 1080)
+    times = []
+    for k in range(8):
+        tr._fog_prev = tr._fog_key = None
+        t = time.perf_counter()
+        tr.draw_fog(surf, 64, 64, view, p)
+        times.append(time.perf_counter() - t)
+    times.sort()
+    assert times[len(times) // 2] < 0.012
+
+
 def test_minimap(small):
     m, tr = small
     mm = tr.minimap_base(236)

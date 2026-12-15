@@ -19,7 +19,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 import pygame
 
 from . import data, models
-from .render3d import Model, mix, render, render_shadow
+from .render3d import LIGHT, Model, mix, render, render_shadow
 from .settings import HEIGHT_SCALE, TILE
 
 Sprite = Tuple[pygame.Surface, Tuple[int, int]]
@@ -148,8 +148,18 @@ class SpriteBank:
         c, s = math.cos(a), math.sin(a)
         return (int(round(mx * c - my * s)), int(round(mx * s + my * c)))
 
+    #: shadow opacity of ground units / rotorcraft fuselage, and of the
+    #: rotor disc's shadow (a spinning rotor only half-blocks the light)
+    SHADOW_ALPHA = 90
+    AIR_SHADOW_ALPHA = 105
+    ROTOR_SHADOW_ALPHA = 48
+
     def unit_shadow(self, faction: str, role: str, angle: float) -> Sprite:
-        """Soft ground shadow (body + turret). Anchor relative to the ground point."""
+        """Soft ground shadow (body + turret, + rotor disc for rotorcraft).
+
+        Anchor relative to the ground point; for aircraft the view adds the
+        altitude offset on top.
+        """
         um = models.unit_model(faction, role)
 
         def make(a: float) -> Sprite:
@@ -157,9 +167,36 @@ class SpriteBank:
             if um.turret is not None:
                 mx, my = um.turret_mount
                 m.add(um.turret.move(mx, my))
-            return render_shadow(m, a, alpha=90 if um.rotor is None else 70)
+            if um.rotor is None:
+                return render_shadow(m, a, alpha=self.SHADOW_ALPHA)
+            return self._rotor_shadow(render_shadow(m, a, alpha=self.AIR_SHADOW_ALPHA),
+                                      um.rotor, a)
         return self._cached_rot(("shadow", faction, role), self.rot_index(angle),
                                 self.ROTATIONS, make)
+
+    def _rotor_shadow(self, body: Sprite, rotor: tuple, a: float) -> Sprite:
+        """Add the soft disc shadow of a spinning rotor to a fuselage shadow."""
+        rx, ry, rz, radius, _blades = rotor
+        c, s = math.cos(a), math.sin(a)
+        sx, sy = -LIGHT[0] / LIGHT[2], -LIGHT[1] / LIGHT[2]
+        # the disc is horizontal: its shadow is a circle at the projected hub
+        hx = rx * c - ry * s + rz * sx
+        hy = rx * s + ry * c + rz * sy
+        r = int(round(radius))
+        bs, (bx, by) = body
+        x0 = min(bx, int(math.floor(hx)) - r - 2)
+        y0 = min(by, int(math.floor(hy)) - r - 2)
+        x1 = max(bx + bs.get_width(), int(math.ceil(hx)) + r + 2)
+        y1 = max(by + bs.get_height(), int(math.ceil(hy)) + r + 2)
+        out = pygame.Surface((x1 - x0, y1 - y0), pygame.SRCALPHA)
+        out.blit(bs, (bx - x0, by - y0))
+        size = 2 * r + 4
+        disc = pygame.Surface((size, size), pygame.SRCALPHA)
+        pygame.draw.circle(disc, (8, 10, 6, self.ROTOR_SHADOW_ALPHA), (size // 2, size // 2), r)
+        disc = pygame.transform.smoothscale(
+            pygame.transform.smoothscale(disc, (size // 2, size // 2)), (size, size))
+        out.blit(disc, (int(round(hx)) - size // 2 - x0, int(round(hy)) - size // 2 - y0))
+        return out, (x0, y0)
 
     def rotor(self, faction: str, role: str, angle: float, phase: float) -> Optional[Sprite]:
         """Animated translucent rotor disc + blurred blades.

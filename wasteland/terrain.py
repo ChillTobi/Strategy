@@ -103,16 +103,84 @@ def _rgb_surface(r: bytes, g: bytes, b: bytes, w: int, h: int) -> pygame.Surface
 
 
 def _blur121(vals: bytes, w: int, h: int) -> bytes:
-    """Separable (1, 2, 1) blur of a small w*h byte grid (edges replicated)."""
-    rows = []
+    """Separable (1, 2, 1) blur of a small w*h byte grid (edges replicated).
+
+    Each pass rounds like ``(a + 2*b + c + 2) >> 2``.  The whole grid is
+    processed at once as one big integer with a 16-bit lane per cell (SWAR):
+    neighbours are lane shifts, and no lane can overflow into the next one
+    (at most 4*255+2 before the shift), so this is exact and ~100x faster than
+    a per-cell Python loop.
+    """
+    if w <= 0 or h <= 0:
+        return b""
+    W = w + 2                                 # one replicated cell left/right
+    rows = [vals[j * w:(j + 1) * w] for j in range(h)]
+    rows = [r[:1] + r + r[-1:] for r in rows]
+    padded = b"".join([rows[0]] + rows + [rows[-1]])   # replicated top/bottom row
+    n = len(padded)
+    wide = bytearray(2 * n)
+    wide[0::2] = padded
+    g = int.from_bytes(wide, "little")
+    ones = _lane_ones(n)
+    mask, two = ones * 0xFF, ones * 2
+    g = (((g << 16) + (g << 1) + (g >> 16) + two) >> 2) & mask      # horizontal
+    s = 16 * W
+    g = (((g << s) + (g << 1) + (g >> s) + two) >> 2) & mask        # vertical
+    low = g.to_bytes(2 * n, "little")[0::2]
+    return b"".join(low[j * W + 1:j * W + 1 + w] for j in range(1, h + 1))
+
+
+_LANE_ONES: Dict[int, int] = {}
+
+
+def _lane_ones(n: int) -> int:
+    """Integer with the value 1 in each of ``n`` little-endian 16-bit lanes."""
+    v = _LANE_ONES.get(n)
+    if v is None:
+        if len(_LANE_ONES) > 16:
+            _LANE_ONES.clear()
+        v = _LANE_ONES[n] = int.from_bytes(b"\x01\x00" * n, "little")
+    return v
+
+
+def _changed_boxes(old: bytes, new: bytes, w: int, h: int, dx: int, dy: int
+                   ) -> List[Tuple[int, int, int, int]]:
+    """Boxes ``(i0, j0, i1, j1)`` (inclusive) covering every cell of grid
+    ``new`` that differs from grid ``old`` shifted by ``(dx, dy)`` cells (new
+    cell (i, j) corresponds to old cell (i + dx, j + dy)); cells without an
+    old counterpart count as changed.  Changed rows are grouped into bands
+    (rows at most one apart), each with the union of its column ranges, so
+    separate areas of change are not merged into one huge box.
+    """
+    lo, hi = max(0, -dx), min(w, w - dx)
+    boxes: List[Tuple[int, int, int, int]] = []
+    if dx > 0:
+        boxes.append((hi, 0, w - 1, h - 1))         # columns scrolled in
+    elif dx < 0:
+        boxes.append((0, 0, lo - 1, h - 1))
+    n = hi - lo
+    band: Optional[List[int]] = None                 # [i0, j0, i1, j1]
     for j in range(h):
-        r = vals[j * w:(j + 1) * w]
-        rows.append([(r[max(0, i - 1)] + 2 * r[i] + r[min(w - 1, i + 1)] + 2) >> 2 for i in range(w)])
-    out = bytearray(w * h)
-    for j in range(h):
-        a, b, c = rows[max(0, j - 1)], rows[j], rows[min(h - 1, j + 1)]
-        out[j * w:(j + 1) * w] = bytes((x + 2 * y + z + 2) >> 2 for x, y, z in zip(a, b, c))
-    return bytes(out)
+        pj = j + dy
+        if not 0 <= pj < h:
+            first, last = 0, w - 1                   # row scrolled in
+        else:
+            a = new[j * w + lo:j * w + hi]
+            b = old[pj * w + lo + dx:pj * w + hi + dx]
+            if a == b:
+                continue
+            x = int.from_bytes(a, "big") ^ int.from_bytes(b, "big")
+            first = lo + n - 1 - (x.bit_length() - 1) // 8
+            last = lo + n - 1 - ((x & -x).bit_length() - 1) // 8
+        if band is not None and band[3] >= j - 2:
+            band[0], band[2], band[3] = min(band[0], first), max(band[2], last), j
+        else:
+            if band is not None:
+                boxes.append((band[0], band[1], band[2], band[3]))
+            band = [first, j, last, j]
+    if band is not None:
+        boxes.append((band[0], band[1], band[2], band[3]))
+    return boxes
 
 
 def _edge_band(half: pygame.Surface, d: int) -> pygame.Surface:
@@ -380,7 +448,8 @@ class TerrainRenderer:
         self._minimaps: Dict[int, pygame.Surface] = {}
         self._fog_key = None
         self._fog_surf: Optional[pygame.Surface] = None
-        self._fog_origin = (0, 0)
+        # (tx0, ty0, tw, th, alpha) the fog surface was last rendered from
+        self._fog_prev: Optional[Tuple[int, int, int, int, bytes]] = None
         self._ruin_cache: Dict[int, Tuple[pygame.Surface, Tuple[int, int]]] = {}
         self._depleted = {f.id for f in game_map.oil_fields if f.reserve <= 0}
         rng = random.Random((game_map.seed * 7919 + 17) & 0xFFFFFFFF)
@@ -450,33 +519,34 @@ class TerrainRenderer:
         ty0 = (int(cam_y) // TILE) // 4 * 4 - 4
         tw = view_rect.w // TILE + 12
         th = view_rect.h // TILE + 12
+        # Codes are read with a margin (1 cell left/top, 2 right/bottom) so
+        # that the blurred alpha of window cells 0..tw / 0..th depends on the
+        # map only, never on where the window edge is: after a scroll the
+        # overlapping cells are unchanged and only the strip that scrolled in
+        # has to be rendered.
+        ew, eh = tw + 3, th + 3
         rows = []
-        cols_idx = [min(w - 1, max(0, x)) for x in range(tx0, tx0 + tw)]
-        contiguous = cols_idx[0] + tw - 1 == cols_idx[-1]
-        for ty in range(ty0, ty0 + th):
+        cols_idx = [min(w - 1, max(0, x)) for x in range(tx0 - 1, tx0 - 1 + ew)]
+        contiguous = cols_idx[0] + ew - 1 == cols_idx[-1]
+        for ty in range(ty0 - 1, ty0 - 1 + eh):
             yy = min(h - 1, max(0, ty)) * w
             if contiguous:
-                ex = explored[yy + cols_idx[0]:yy + cols_idx[0] + tw]
-                vi = visible[yy + cols_idx[0]:yy + cols_idx[0] + tw]
+                ex = explored[yy + cols_idx[0]:yy + cols_idx[0] + ew]
+                vi = visible[yy + cols_idx[0]:yy + cols_idx[0] + ew]
             else:
                 ex = bytes(explored[yy + c] for c in cols_idx)
                 vi = bytes(visible[yy + c] for c in cols_idx)
             # each byte is 0/1, so e + 2*v never carries between bytes
             code = (int.from_bytes(bytes(ex), "big") + 2 * int.from_bytes(bytes(vi), "big"))
-            rows.append(code.to_bytes(tw, "big"))
+            rows.append(code.to_bytes(ew, "big"))
         codes = b"".join(rows)
         key = (tx0, ty0, tw, th, codes)
         if key != self._fog_key:
             self._fog_key = key
-            alpha = _blur121(codes.translate(_FOG_TABLE), tw, th)
-            buf = bytearray(tw * th * 4)
-            buf[_ALPHA_BYTE::4] = alpha
-            small = _native_surface(bytes(buf), tw, th)
-            # bilinear at half resolution, then plain 2x: soft and cheap
-            half = _upscale(small, TILE // 2)
-            self._fog_surf = pygame.transform.scale(half, (half.get_width() * 2, half.get_height() * 2))
-            if pygame.display.get_surface() is not None:
-                self._fog_surf = self._fog_surf.convert_alpha()
+            blurred = _blur121(codes.translate(_FOG_TABLE), ew, eh)
+            gw = tw + 1
+            alpha = b"".join(blurred[j * ew + 1:j * ew + 1 + gw] for j in range(1, th + 2))
+            self._update_fog_surface(tx0, ty0, tw, th, alpha)
         if not any(_FOG_TABLE[c] for c in set(codes)):
             return  # everything visible
         old_clip = surf.get_clip()
@@ -484,6 +554,61 @@ class TerrainRenderer:
         surf.blit(self._fog_surf, (view_rect.x + tx0 * TILE + TILE // 2 - int(math.floor(cam_x)),
                                    view_rect.y + ty0 * TILE + TILE // 2 - int(math.floor(cam_y))))
         surf.set_clip(old_clip)
+
+    def _update_fog_surface(self, tx0: int, ty0: int, tw: int, th: int, alpha: bytes) -> None:
+        """Bring the persistent full-resolution fog surface up to date.
+
+        ``alpha`` is the blurred fog grid of window cells 0..tw x 0..th
+        (``(tw + 1) * (th + 1)`` bytes).  Cell (i, j) lands on pixel
+        (i*TILE, j*TILE) of the surface and the TILE x TILE block there is the
+        bilinear blend towards cells i+1 / j+1 (at half resolution, then a
+        plain 2x).
+
+        Only blocks next to cells whose alpha changed are re-rendered, in place
+        (see :func:`_fog_blocks`): while units move, visibility changes in a
+        few small areas, and when the window scrolls by its 4-tile snap the old
+        content is scrolled and only the strip that came in is rendered.  The
+        rendering is shift-invariant, so a partial update is bit-identical to
+        a full rebuild.  The surface is allocated once per window size in the
+        default per-pixel-alpha format: no per-rebuild ``convert_alpha``.
+        """
+        gw, gh = tw + 1, th + 1
+        size = (tw * TILE, th * TILE)
+        fs = self._fog_surf
+        prev = self._fog_prev
+        boxes: List[Tuple[int, int, int, int]] = [(0, 0, gw - 1, gh - 1)]
+        if (prev is not None and fs is not None and fs.get_size() == size
+                and prev[2] == tw and prev[3] == th
+                and abs(tx0 - prev[0]) < tw and abs(ty0 - prev[1]) < th):
+            dx, dy = tx0 - prev[0], ty0 - prev[1]
+            if dx or dy:
+                fs.scroll(-dx * TILE, -dy * TILE)
+            boxes = _changed_boxes(prev[4], alpha, gw, gh, dx, dy)
+        elif fs is None or fs.get_size() != size:
+            fs = self._fog_surf = pygame.Surface(size, pygame.SRCALPHA)
+        self._fog_prev = (tx0, ty0, tw, th, alpha)
+        k = TILE // 2
+        for i0, j0, i1, j1 in boxes:
+            # a cell shapes the blocks on both sides of it: blocks bi0..bi1
+            # need cells bi0..bi1+1
+            bi0, bj0 = max(0, i0 - 1), max(0, j0 - 1)
+            bi1, bj1 = min(tw - 1, i1), min(th - 1, j1)
+            if bi1 < bi0 or bj1 < bj0:
+                continue
+            cw, ch = bi1 - bi0 + 2, bj1 - bj0 + 2
+            if cw == gw:
+                band = alpha[bj0 * gw:(bj0 + ch) * gw]
+            else:
+                band = b"".join(alpha[j * gw + bi0:j * gw + bi0 + cw]
+                                for j in range(bj0, bj0 + ch))
+            buf = bytearray(cw * ch * 4)
+            buf[_ALPHA_BYTE::4] = band
+            # n source pixels -> (n-1)*k: smoothscale then steps exactly 1/k
+            # per output pixel (shift-invariant), source i at output i*k
+            half = pygame.transform.smoothscale(_native_surface(bytes(buf), cw, ch),
+                                                ((cw - 1) * k, (ch - 1) * k))
+            full = ((cw - 1) * TILE, (ch - 1) * TILE)
+            pygame.transform.scale(half, full, fs.subsurface((bi0 * TILE, bj0 * TILE) + full))
 
     def minimap_base(self, size: int) -> pygame.Surface:
         """Cached ``size`` x ``size`` terrain thumbnail (do not draw onto it)."""

@@ -230,6 +230,15 @@ def _resample(samples: List[float], src: int, dst: int) -> List[float]:
 # manager
 # ---------------------------------------------------------------------------
 
+def _volume(v, default: float) -> float:
+    """``v`` clamped to 0..1; ``default`` for anything that is not a finite number."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    return max(0.0, min(1.0, v)) if math.isfinite(v) else default
+
+
 class SoundManager:
     """Plays synthesised effects for world events.
 
@@ -243,7 +252,7 @@ class SoundManager:
 
     def __init__(self, volume: float = 0.6, enabled: bool = True,
                  clock: Callable[[], float] = time.perf_counter):
-        self.volume = max(0.0, min(1.0, float(volume)))
+        self.volume = _volume(volume, 0.6)
         self.enabled = False
         self.sounds: Dict[str, "pygame.mixer.Sound"] = {}
         self.human_pid = 0
@@ -281,7 +290,7 @@ class SoundManager:
     # ------------------------------------------------------------------
     def set_volume(self, v: float) -> None:
         """Master effects volume 0..1."""
-        self.volume = max(0.0, min(1.0, float(v)))
+        self.volume = _volume(v, self.volume)
 
     def _attenuation(self, x: Optional[float], y: Optional[float]) -> float:
         lr = self.listener

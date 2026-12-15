@@ -37,6 +37,8 @@ DOCK_CLAIM_PX = 2.0 * TILE
 DOCK_EPS = 6.0
 #: px from a construction site (footprint edge) a bulldozer works from
 BUILD_REACH_PX = TILE * 1.05
+#: failed approaches in a row before a bulldozer gives up on a site
+MAX_BUILD_TRIES = 4
 #: turret rotation speed (rad/s) for buildings
 BUILDING_TURRET_RATE = 4.5
 #: veterancy thresholds (kills) and damage bonus per level
@@ -161,7 +163,8 @@ class Entity:
 
     @property
     def damage_mult(self) -> float:
-        return 1.0 + VETERANCY_BONUS * self.veterancy
+        """Weapon damage factor: faction weapon quality and veterancy."""
+        return getattr(self.defn, "damage_mult", 1.0) * (1.0 + VETERANCY_BONUS * self.veterancy)
 
     def hp_ratio(self) -> float:
         return self.hp / self.max_hp if self.max_hp > 0 else 0.0
@@ -667,26 +670,40 @@ class Unit(Entity):
             self.stop_moving()
             self.become_idle()
             return
+        problem = world.construction_problem(self.owner)
+        if problem:
+            # the main building is gone: no construction is possible any more
+            world.emit("cannot_build", pid=self.owner, reason=problem)
+            self._give_up_build()
+            return
         dist = point_rect_dist(self.x, self.y, *site.rect_px())
         if dist <= BUILD_REACH_PX:
             if self.goal is not None:
                 self.stop_moving()
+            self.tries = 0          # in reach: later approaches start afresh
             desired = math.atan2(site.y - self.y, site.x - self.x)
             self.angle = turn_toward(self.angle, desired, self.defn.turn_rate * dt)
             self.anim += dt
             world.advance_construction(site, dt)
             return
         if self.goal is None and not self.path_pending:
-            if self.tries >= 4:
+            if self.tries >= MAX_BUILD_TRIES:
                 # cannot reach the site: give up (right-click it again to retry)
-                self.build_id = None
-                self.become_idle()
+                world.emit("cannot_build", pid=self.owner,
+                           reason="Construction site unreachable")
+                self._give_up_build()
                 return
-            sx, sy = world.adjacent_spot(site, self.x, self.y)
+            sx, sy = world.build_spot(site, self, self.tries)
             self.set_goal(world, sx, sy)
             self.tries += 1
             return
         self.step_move(world, dt)
+
+    def _give_up_build(self) -> None:
+        self.build_id = None
+        self.tries = 0
+        self.stop_moving()
+        self.become_idle()
 
     # -- medic -------------------------------------------------------------------
     def _update_heal(self, world, dt: float) -> None:

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import os
 import re
 import time
@@ -163,7 +164,10 @@ def _check_version(doc: dict) -> None:
         from .world import SAVE_VERSION as WORLD_VERSION
     except ImportError:                    # pragma: no cover - world always present
         return
-    wv = doc.get("world", {}).get("version", WORLD_VERSION)
+    world = doc.get("world")
+    if not isinstance(world, dict):
+        raise SaveError("Save data is damaged (no world)")
+    wv = world.get("version", WORLD_VERSION)
     if wv != WORLD_VERSION:
         raise SaveError(f"Incompatible world data version {wv}")
 
@@ -171,7 +175,8 @@ def _check_version(doc: dict) -> None:
 def read_meta(path_or_slot: Slot) -> dict:
     """Only the meta block of a save (raises :class:`SaveError`)."""
     doc = _read_doc(slot_path(path_or_slot))
-    meta = dict(doc.get("meta") or {})
+    raw = doc.get("meta")
+    meta = dict(raw) if isinstance(raw, dict) else {}
     meta["version"] = doc.get("version")
     meta["compatible"] = True
     try:
@@ -192,10 +197,13 @@ def load_game(path_or_slot: Slot) -> Tuple[object, List[object], dict]:
     from .world import World
     try:
         world = World.from_dict(doc["world"])
-    except (KeyError, TypeError, ValueError, IndexError) as exc:
+    except Exception as exc:              # any malformed value is a damaged save
         raise SaveError(f"Save data is damaged ({exc.__class__.__name__})") from exc
+    validate_world(world)
     ais: List[object] = []
     ai_docs = doc.get("ai") or []
+    if not isinstance(ai_docs, list):
+        raise SaveError("Save data is damaged (AI state)")
     if ai_docs:
         try:
             from .ai import AIController
@@ -204,17 +212,76 @@ def load_game(path_or_slot: Slot) -> Tuple[object, List[object], dict]:
         for item in ai_docs:
             if AIController is None:
                 break
+            if not isinstance(item, dict):
+                raise SaveError("Save data is damaged (AI state)")
             try:
                 ais.append(AIController.from_dict(world, item["state"]))
             except Exception as exc:       # AI state must not block loading
-                pid = int(item.get("pid", 1))
+                pid = item.get("pid", 1)
+                if isinstance(pid, bool) or not isinstance(pid, int) or \
+                        not 0 <= pid < len(world.players):
+                    raise SaveError("Save data is damaged (AI player)") from exc
                 try:
                     ais.append(AIController(world, pid, world.difficulty))
                 except Exception:
                     raise SaveError(f"AI state could not be restored: {exc}") from exc
-    meta = dict(doc.get("meta") or {})
-    meta.setdefault("human_pid", 0)
+    raw = doc.get("meta")
+    meta = dict(raw) if isinstance(raw, dict) else {}
+    pid = meta.get("human_pid", 0)
+    if isinstance(pid, bool) or not isinstance(pid, int) or not 0 <= pid < len(world.players):
+        raise SaveError("Save data is damaged (human player)")
+    meta["human_pid"] = pid
     return world, ais, meta
+
+
+def _finite(v) -> bool:
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+
+
+def validate_world(world) -> None:
+    """Semantic checks of a freshly loaded world (raises :class:`SaveError`).
+
+    ``World.from_dict`` only parses; a hand-edited or forged save could still
+    hold values that would crash the game on its first frame (unknown
+    owners, a missing opponent, non-numeric hit points, ...).
+    """
+    def bad(what: str) -> SaveError:
+        return SaveError(f"Save data is damaged ({what})")
+
+    try:
+        players = list(world.players)
+        n = len(players)
+        if n < 2:
+            raise bad("players")
+        m = world.map
+        n_tiles = m.width * m.height
+        for i, p in enumerate(players):
+            if p.id != i or p.faction not in data.FACTIONS or not _finite(p.oil):
+                raise bad("players")
+            if len(p.explored) != n_tiles or len(p.visible) != n_tiles:
+                raise bad("fog of war")
+        if world.winner is not None and (isinstance(world.winner, bool) or
+                                         not isinstance(world.winner, int) or
+                                         not 0 <= world.winner < n):
+            raise bad("winner")
+        if not _finite(world.time):
+            raise bad("time")
+        for eid, e in world.entities.items():
+            if e.id != eid or isinstance(e.owner, bool) or not isinstance(e.owner, int) \
+                    or not 0 <= e.owner < n:
+                raise bad("entity owner")
+            roles = data.UNIT_ROLES if e.kind == "unit" else (
+                data.BUILDING_ROLES if e.kind == "building" else ())
+            if e.role not in roles or e.faction not in data.FACTIONS:
+                raise bad("entity type")
+            if not all(_finite(v) for v in (e.x, e.y, e.hp, e.max_hp)):
+                raise bad("entity values")
+            if e.defn is None:
+                raise bad("entity type")
+    except SaveError:
+        raise
+    except Exception as exc:
+        raise bad(exc.__class__.__name__) from exc
 
 
 def list_saves(include_quicksave: bool = True) -> List[dict]:
@@ -225,8 +292,8 @@ def list_saves(include_quicksave: bool = True) -> List[dict]:
     Unreadable files are listed with ``compatible=False``.
     """
     out = []
-    d = saves_dir()
     try:
+        d = saves_dir()
         names = os.listdir(d)
     except OSError:
         return out
@@ -241,17 +308,29 @@ def list_saves(include_quicksave: bool = True) -> List[dict]:
                  "map_size": "", "date": _mtime(path), "game_time": 0.0, "compatible": False}
         try:
             meta = read_meta(path)
-            entry.update({"name": meta.get("name", fn), "faction": meta.get("human_faction", ""),
-                          "difficulty": meta.get("difficulty", ""),
-                          "map_size": meta.get("map_size", ""),
-                          "date": meta.get("date", entry["date"]),
-                          "game_time": float(meta.get("game_time", 0.0)),
+            entry.update({"name": _str(meta.get("name"), fn),
+                          "faction": _str(meta.get("human_faction"), ""),
+                          "difficulty": _str(meta.get("difficulty"), ""),
+                          "map_size": _str(meta.get("map_size"), ""),
+                          "date": _num(meta.get("date"), entry["date"]),
+                          "game_time": _num(meta.get("game_time"), 0.0),
                           "compatible": bool(meta.get("compatible"))})
         except SaveError as exc:
             entry["name"] = f"{fn} ({exc})"
+        except Exception:                 # never let one bad file break the list
+            entry["name"] = f"{fn} (Save file is corrupt)"
+            entry["compatible"] = False
         out.append(entry)
-    out.sort(key=lambda e: -float(e["date"] or 0))
+    out.sort(key=lambda e: -e["date"])
     return out
+
+
+def _str(v, default: str) -> str:
+    return v if isinstance(v, str) and v else default
+
+
+def _num(v, default: float) -> float:
+    return float(v) if _finite(v) else float(default)
 
 
 def saves_by_slot() -> Dict[object, dict]:
