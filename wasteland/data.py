@@ -83,6 +83,10 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     "flame":      dict(infantry=1.00, light=0.45, medium=0.25, heavy=0.12, building=0.90, air=0.00),
     "fire":       dict(infantry=1.00, light=0.90, medium=0.60, heavy=0.35, building=0.80, air=0.00),
     "missile":    dict(infantry=1.00, light=1.00, medium=0.90, heavy=0.75, building=1.00, air=0.00),
+    # artillery rework: the bulldozer's blade (buildings; light vehicles with
+    # the Raiders' heavy armor) and an exploding oil harvester's fireball
+    "ram":        dict(infantry=0.00, light=1.00, medium=0.00, heavy=0.00, building=1.00, air=0.00),
+    "blast":      dict(infantry=1.00, light=1.00, medium=0.85, heavy=0.65, building=0.80, air=0.00),
 }
 
 
@@ -186,8 +190,9 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("heavy_bomb", "Heavy Bomb", 110, 0.0, 0.0, "bomb", "bomb", 0,
               splash=40),
     # -- feature update 3 ------------------------------------------------------
-    # sniper: 2x the soldier's range, one-shots (nearly) any infantry, slow
-    WeaponDef("sniper_rifle", "Sniper Rifle", 70, 9.0, 3.0, "sniper", "bullet", 1400),
+    # sniper: 3x the soldier's range (13.5 tiles since the artillery rework:
+    # 9 x 1.5), one-shots (nearly) any infantry, slow
+    WeaponDef("sniper_rifle", "Sniper Rifle", 70, 13.5, 3.0, "sniper", "bullet", 1400),
     # medic / engineer: 40 % of the soldier's rifle (damage per shot and per second)
     WeaponDef("sidearm", "Sidearm", 3.2, 4.0, 0.7, "mg", "bullet", 900),
     # -- faction update ---------------------------------------------------------
@@ -245,19 +250,32 @@ class BombDef:
 
 @dataclass(frozen=True)
 class FortifyDef:
-    """Fortified (deployed) mode of the cannon truck and the heavy tank.
+    """Fortified (deployed) mode of the artillery (cannon truck) and the heavy tank.
 
     Switching takes ``deploy_time`` s each way; while fortified or switching
     the unit cannot move.  Fortified: weapon range x ``range_mult``, damage
-    from ``resist_warheads`` x ``resist_mult``.  ``mark_range_mult`` > 0: the
-    unit may also hit targets inside an active sniper mark of its owner at up
-    to that multiple of its NORMAL weapon range (cannon truck: artillery).
+    from ``resist_warheads`` x ``resist_mult``.  ``min_range`` > 0: while
+    fortified the unit cannot hit ground targets closer than that (a dead
+    zone around it).  ``mark_range_mult`` > 0 (artillery): a fortified unit
+    may bombard an own sniper mark whose centre is between ``min_range`` and
+    that multiple of its NORMAL weapon range (``World.cmd_fire_at_mark``);
+    each shell lands at a random point of the mark (extra scatter at long
+    range: ``mark_scatter`` x the mark radius at the outer ring) with a splash
+    of ``mark_splash`` px.
     """
     deploy_time: float = 3.0
     range_mult: float = 1.5
     resist_warheads: Tuple[str, ...] = ("mg", "autocannon", "sniper")   # bullets
     resist_mult: float = 0.5
     mark_range_mult: float = 0.0
+    # -- artillery rework (ARCHITECTURE.md section 13) --------------------------
+    min_range: float = 0.0          # tiles: fortified dead zone (ground targets)
+    mark_splash: float = 32.0       # px splash of a shell fired at a mark
+    mark_scatter: float = 0.35      # extra scatter (x mark radius) at the outer ring
+
+    @property
+    def min_range_px(self) -> float:
+        return self.min_range * TILE
 
 
 @dataclass(frozen=True)
@@ -284,12 +302,47 @@ class StealthDef:
 
 
 @dataclass(frozen=True)
+class MuzzleFlashDef:
+    """Counter-play against long-range fire (fortified artillery, snipers):
+    a hit from a unit at least ``min_range`` tiles away that the victim's
+    owner cannot see gives that player a glimpse of the shooter - a fog
+    reveal of ``radius`` tiles around it for ``duration`` s (``World.reveals``
+    entries of kind ``"flash"``).  It shows only what is not camouflaged: a
+    sniper is seen during its own ``StealthDef.shot_reveal``.  The AI sends
+    hunters to such glimpses (``AIController._manage_counterfire``)."""
+    min_range: float = 7.0          # tiles
+    radius: float = 1.0             # tiles
+    duration: float = 3.0           # s
+
+    @property
+    def radius_px(self) -> float:
+        return self.radius * TILE
+
+    @property
+    def min_range_px(self) -> float:
+        return self.min_range * TILE
+
+
+MUZZLE_FLASH = MuzzleFlashDef()
+
+
+#: ``MarkDef.duration`` of a mark that stays until it is replaced or
+#: cleared or its sniper dies (the artillery rework: marks never expire)
+MARK_PERMANENT = 1.0e9
+
+
+@dataclass(frozen=True)
 class MarkDef:
-    """Sniper artillery mark: a ground circle fortified cannon trucks of the
-    owner may strike from up to ``FortifyDef.mark_range_mult`` x their range.
-    Placed within the sniper's sight; one active mark per sniper."""
+    """Sniper artillery mark: a ground circle fortified artillery of the
+    owner can bombard (``World.cmd_fire_at_mark``) from between its minimum
+    range and ``FortifyDef.mark_range_mult`` x its range.  Placed within the
+    sniper's sight; one mark per sniper.  Since the artillery rework a mark
+    STAYS until the sniper places a new one, it is cleared
+    (``World.cmd_clear_mark``) or the sniper dies; ``duration`` is
+    ``MARK_PERMANENT`` (the mark dicts keep an ``until`` far in the future
+    so that ``until - duration`` is the time it was placed)."""
     radius: float = 2.5             # tiles
-    duration: float = 30.0          # s
+    duration: float = MARK_PERMANENT  # s (no expiry)
 
     @property
     def radius_px(self) -> float:
@@ -348,6 +401,55 @@ class ReconDef:
     @property
     def radius_px(self) -> float:
         return self.radius * TILE
+
+
+@dataclass(frozen=True)
+class RamDef:
+    """Bulldozer blade (artillery rework, I2): the bulldozer drives up to an
+    ordered target and rams it, ``dps`` damage per second (x the warhead
+    table) while within ``reach`` tiles.  Buildings only (walls and sites
+    too); light vehicles as well once the ``unlock`` ability is researched
+    (the Raiders' heavy armor).  Never used for automatic attacks."""
+    dps: float = 25.0
+    reach: float = 1.05             # tiles from the footprint / vehicle edge
+    warhead: str = "ram"
+    unlock: str = "ram_light"       # upgrade unlock: also light vehicles
+    event_every: float = 0.5        # s between two blade "impact" events (sound / sparks)
+
+    @property
+    def reach_px(self) -> float:
+        return self.reach * TILE
+
+
+@dataclass(frozen=True)
+class BlastDef:
+    """A harvester destroyed with oil on board explodes (artillery rework,
+    I1): ``damage`` at the centre with linear falloff to 0 at ``radius``
+    tiles, both scaled by the load (cargo / capacity), hitting every ground
+    unit and building (own too), plus a burning field ``fire`` (its radius
+    scaled by the load as well, at least ``min_fire`` tiles).
+
+    Another harvester with oil on board caught in the fireball has its tanks
+    ruptured: it takes an extra ``chain`` x falloff x its own load x its max
+    hp, so a loaded harvester right beside the blast explodes too (a chain
+    reaction), one further out or nearly empty is only damaged."""
+    radius: float = 2.5             # tiles at a full load
+    damage: float = 250.0           # at the centre, full load
+    warhead: str = "blast"
+    min_radius: float = 1.0         # tiles: smallest blast of a nearly empty one
+    fire: Optional[FireDef] = None
+    min_fire: float = 0.75          # tiles
+    chain: float = 2.2              # tank rupture of loaded harvesters (see above)
+
+    @property
+    def radius_px(self) -> float:
+        return self.radius * TILE
+
+
+#: burning oil left by an exploding harvester (a short burning field)
+BLAST_FIRE = FireDef(kind="blast", radius=1.75, duration=5.0, intensity=1.0)
+#: the fireball of a loaded harvester
+HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
 
 
 @dataclass(frozen=True)
@@ -414,10 +516,22 @@ class UnitDef:
     lifetime: float = 0.0          # s until the unit expires by itself (0 = never)
     # -- faction update --------------------------------------------------------
     available: bool = True         # this faction can train it (``factions`` of the base)
+    # -- artillery rework (ARCHITECTURE.md section 13) ----------------------------
+    troop_capacity: int = 0        # infantry a transport carries (instead of a vehicle)
+    ram: Optional[RamDef] = None   # bulldozer blade (ordered attacks only)
+    blast: Optional[BlastDef] = None  # explodes when destroyed with cargo (harvester)
 
     @property
     def sight_px(self) -> float:
         return self.sight * TILE
+
+    @property
+    def can_ram(self) -> bool:
+        return self.ram is not None
+
+    @property
+    def can_carry_troops(self) -> bool:
+        return self.troop_capacity > 0
 
     @property
     def is_object(self) -> bool:
@@ -426,8 +540,9 @@ class UnitDef:
 
     @property
     def can_attack_cmd(self) -> bool:
-        """Gets the ATTACK button / hotkey: has weapons or a bomb load."""
-        return bool(self.weapons) or self.bomb_load is not None
+        """Gets the ATTACK button / hotkey: has weapons, a bomb load or a ram
+        (the bulldozer's blade)."""
+        return bool(self.weapons) or self.bomb_load is not None or self.ram is not None
 
     @property
     def can_fortify(self) -> bool:
@@ -459,7 +574,8 @@ class UnitDef:
 
     @property
     def can_transport(self) -> bool:
-        """Can pick up and carry one ground vehicle (heavy helicopter)."""
+        """Can carry one ground vehicle or ``troop_capacity`` infantry (heavy
+        helicopter); loading and unloading need a landing."""
         return "transport" in self.abilities
 
     @property
@@ -486,14 +602,17 @@ _UNIT_BASE = {
     "bulldozer": dict(category="vehicle", armor="medium", hp=600, speed=55, turn_rate=3.0,
                       sight=6, cost=1000, build_time=15, produced_at=("main_building",),
                       radius=12, can_build=True, crushes=True, building_repair_rate=25.0,
-                      abilities=("repair_building",),
+                      abilities=("repair_building",), ram=RamDef(),
                       description="Constructs buildings and walls, repairs own buildings "
-                                  "for a little oil. Unarmed."),
+                                  "for a little oil. No gun, but its blade demolishes "
+                                  "enemy buildings when ordered to attack."),
     "harvester": dict(category="vehicle", armor="heavy", hp=900, speed=60, turn_rate=2.6,
                       sight=5, cost=1000, build_time=15,
                       produced_at=("vehicle_factory",),
                       radius=14, can_harvest=True, cargo_capacity=500, crushes=True,
-                      description="Collects oil from oil rigs and delivers it to a refinery."),
+                      blast=HARVESTER_BLAST,
+                      description="Collects oil from oil rigs and delivers it to a refinery. "
+                                  "Explodes in a fireball when destroyed with oil on board."),
     "soldier": dict(category="infantry", armor="infantry", hp=60, speed=36, turn_rate=8.0,
                     sight=6, cost=100, build_time=5, produced_at=("barracks",),
                     weapons=("rifle",), radius=5,
@@ -510,21 +629,25 @@ _UNIT_BASE = {
                   sight=8, cost=400, build_time=9, produced_at=("vehicle_factory",),
                   weapons=("buggy_mg",), radius=9,
                   description="Fast light vehicle with a machine gun."),
+    # artillery rework: the cannon truck is the ARTILLERY (needs a com station)
     "cannon_truck": dict(category="vehicle", armor="medium", hp=420, speed=70, turn_rate=2.6,
                          sight=7, cost=700, build_time=14, produced_at=("vehicle_factory",),
+                         prereqs=("com_station",),
                          weapons=("truck_cannon",), radius=12, crushes=True,
-                         abilities=("fortify",), fortify=FortifyDef(mark_range_mult=3.0),
+                         abilities=("fortify",),
+                         fortify=FortifyDef(mark_range_mult=3.0, min_range=4.0),
                          trophy=TrophyDef(),
-                         description="Medium armour, cannon. Good vs vehicles and buildings. "
-                                     "Fortify: 1.5x range, can shell sniper marks from 3x "
-                                     "range."),
+                         description="Artillery: medium armour, cannon. Good vs vehicles and "
+                                     "buildings. Fortify: 1.5x range but a 4-tile dead zone; "
+                                     "bombards sniper marks from up to 3x range. Requires "
+                                     "{com_station}."),
     "aa_jeep": dict(category="vehicle", armor="light", hp=260, speed=95, turn_rate=3.8,
                     sight=8, cost=600, build_time=12, produced_at=("vehicle_factory",),
                     weapons=("aa_cannon",), radius=10,
                     description="AA cannon. Deadly vs aircraft, also hits ground units."),
     "heavy": dict(category="vehicle", armor="heavy", hp=800, speed=50, turn_rate=1.9,
                   sight=7, cost=1200, build_time=22, produced_at=("vehicle_factory",),
-                  prereqs=("power_plant",), radius=14, crushes=True,
+                  prereqs=("science_center", "power_plant"), radius=14, crushes=True,
                   abilities=("fortify",), fortify=FortifyDef(), trophy=TrophyDef(),
                   description="Heavy armoured vehicle."),
     "light_heli": dict(category="air", armor="air", hp=220, speed=170, turn_rate=4.0,
@@ -544,19 +667,20 @@ _UNIT_BASE = {
     "heavy_heli": dict(category="air", armor="air", hp=650, speed=120, turn_rate=2.4,
                        sight=9, cost=1500, build_time=26, produced_at=("heliport",),
                        radius=18, flying=True, abilities=("transport", "bomb", "land"),
-                       bomb_load=BombDef(),
-                       description="Heavy helicopter. Transport: carries one vehicle. "
-                                   "Bomber: drops 6 bombs in a line, rearms at a heliport. "
-                                   "The mode is switched on a heliport."),
+                       bomb_load=BombDef(), troop_capacity=8,
+                       description="Heavy helicopter. Transport: carries one vehicle or up "
+                                   "to 8 infantry (lands to load and unload). Bomber: drops "
+                                   "6 bombs in a line, rearms at a heliport. The mode is "
+                                   "switched on a heliport."),
     # -- feature update 3 ----------------------------------------------------
     "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
-                   sight=10, cost=400, build_time=12, produced_at=("barracks",),
+                   sight=14, cost=400, build_time=12, produced_at=("barracks",),
                    weapons=("sniper_rifle",), radius=5, abilities=("mark",),
                    stealth=StealthDef(), mark=MarkDef(), factions=("coalition",),
                    description="Long-range rifle that kills infantry with a single shot; "
                                "useless vs vehicles, buildings and aircraft. Hidden while "
-                               "standing still. Mark: target area for fortified cannon "
-                               "trucks."),
+                               "standing still. Mark: target area fortified artillery "
+                               "can bombard."),
     "engineer": dict(category="infantry", armor="infantry", hp=50, speed=36, turn_rate=8.0,
                      sight=6, cost=500, build_time=10, produced_at=("barracks",),
                      weapons=("sidearm",), radius=5,
@@ -592,7 +716,7 @@ ALL_UNIT_ROLES = tuple(_UNIT_BASE)
 _UNIT_NAMES = {
     "coalition": dict(bulldozer="Dozer", harvester="Oil Harvester", soldier="Trooper",
                       rocket_soldier="Rocket Trooper", medic="Field Medic",
-                      buggy="Scout Buggy", cannon_truck="Cannon Truck",
+                      buggy="Scout Buggy", cannon_truck="Artillery",
                       aa_jeep="Skyguard Jeep", heavy="Bastion Tank",
                       light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Truck",
                       heavy_heli="Atlas Heavy Copter", sniper="Sniper",
@@ -622,8 +746,16 @@ _FLAT_COST_BUILDINGS = ("oil_rig", "refinery")
 # faction-unique heavy weapons
 _HEAVY_WEAPONS = {"coalition": ("heavy_cannon",), "raiders": ("rocket_pods",)}
 _HEAVY_DESC = {
-    "coalition": "Heavy tank with a long-barrel cannon. Slow but very tough.",
-    "raiders": "Tracked scrap fortress with twin rocket pods.",
+    "coalition": "Heavy tank with a long-barrel cannon. Slow but very tough. "
+                 "Requires {science_center}.",
+    "raiders": "Tracked scrap fortress with twin rocket pods. Requires {science_center}.",
+}
+
+
+#: the Raiders have no snipers (no marks): their artillery's text says so
+_ARTILLERY_DESC = {
+    "raiders": "Artillery: medium armour, cannon. Good vs vehicles and buildings. Fortify: "
+               "1.5x range but a 4-tile dead zone. Requires {com_station}.",
 }
 
 
@@ -646,6 +778,8 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
             if role == "heavy":
                 kw["weapons"] = _HEAVY_WEAPONS[fid]
                 kw["description"] = _HEAVY_DESC[fid]
+            elif role == "cannon_truck" and fid in _ARTILLERY_DESC:
+                kw["description"] = _ARTILLERY_DESC[fid]
             kw["description"] = _faction_text(fid, kw.get("description", ""))
             out[(fid, role)] = UnitDef(role=role, faction=fid, name=_UNIT_NAMES[fid][role], **kw)
     return out
@@ -810,7 +944,7 @@ _BUILDING_BASE = {
     "science_center": dict(footprint=(3, 3), hp=1200, cost=1500, build_time=24, power=-50,
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
-                                       "trophy_system", "napalm"),
+                                       "trophy_system", "napalm", "heavy_armor"),
                            description="Researches upgrades. Research halts while it is "
                                        "disabled or the base is low on power. "
                                        "Requires {vehicle_factory}."),
@@ -952,6 +1086,12 @@ FIRE_MAX_FIELDS = 160            # cap of simultaneous fields (oldest patches go
 FIRE_ESCAPE_TILES = 5            # idle units look this far for a spot out of the fire
 RIG_BURN_DPS = 40.0              # damage per second a burning oil rig takes itself
 
+# -- artillery rework tuning (ARCHITECTURE.md section 13) ---------------------
+LANDED_ALTITUDE = 3              # px: a transport landed in the field (loading / unloading)
+BOARD_REACH = 0.9                # tiles from a landed transport's edge at which infantry boards
+BOARD_PATIENCE = 20.0            # s a landed transport waits for infantry that does not come
+CARGO_DWELL = 0.5                # s a landed transport sits while its cargo gets in / out
+
 
 # ---------------------------------------------------------------------------
 # Upgrades (science center / barracks research)
@@ -984,6 +1124,9 @@ class UpgradeDef:
     fire_damage_mult: float = 1.0  # damage of every burning field the owner starts
     fire_duration_mult: float = 1.0  # burn time of those fields and of burning rigs
     available: bool = True         # this faction can research it (``factions`` of the base)
+    # -- artillery rework (ARCHITECTURE.md section 13) ----------------------------
+    armor_mult: float = 1.0        # damage taken by ``roles`` (heavy armor: 0.6)
+    ram_mult: float = 1.0          # ram (blade) damage of ``roles``
 
 
 _UPGRADE_BASE = {
@@ -991,7 +1134,7 @@ _UPGRADE_BASE = {
                          roles=("cannon_tower", "heavy", "cannon_truck"),
                          damage_mult=1.25, range_mult=1.2,
                          description="+25 % damage and +20 % range for the {cannon_tower}, "
-                                     "the heavy tank and the cannon truck."),
+                                     "the heavy tank and the artillery."),
     "drill_improvement": dict(cost=1000, time=45.0, researched_at="science_center",
                               roles=("oil_rig",), pump_mult=1.6,
                               description="{oil_rig}s on deep oil fields pump 60 % more "
@@ -1008,7 +1151,7 @@ _UPGRADE_BASE = {
                                        "Requires a {science_center}."),
     "trophy_system": dict(cost=1200, time=50.0, researched_at="science_center",
                           roles=("heavy", "cannon_truck"), unlocks=("trophy",),
-                          description="Fortified heavy tanks and cannon trucks shoot down "
+                          description="Fortified heavy tanks and artillery shoot down "
                                       "an incoming rocket, then reload for 3 s."),
     # -- faction update (Raiders only) ------------------------------------------
     "napalm": dict(cost=1200, time=45.0, researched_at="science_center",
@@ -1017,6 +1160,13 @@ _UPGRADE_BASE = {
                    description="Sticky fuel: fires started by flamethrowers, barrel "
                                "catapults and burning oil rigs do 40 % more damage and burn "
                                "50 % longer."),
+    # -- artillery rework (Raiders only) --------------------------------------------
+    "heavy_armor": dict(cost=1000, time=40.0, researched_at="science_center",
+                        roles=("bulldozer",), armor_mult=0.6, ram_mult=1.5,
+                        unlocks=("ram_light",), factions=("raiders",),
+                        description="Welded plates for every bulldozer: 40 % less damage "
+                                    "taken, +50 % ram damage vs buildings, and the blade can "
+                                    "also attack light vehicles."),
 }
 
 #: upgrade ids in menu order
@@ -1025,10 +1175,12 @@ UPGRADE_IDS = tuple(_UPGRADE_BASE)
 _UPGRADE_NAMES = {
     "coalition": dict(cannon_150mm="150mm Cannon", drill_improvement="Drill Improvement",
                       recon_drop="Recon Drop", medic_training="Advanced Medic Training",
-                      trophy_system="Trophy System", napalm="Napalm"),
+                      trophy_system="Trophy System", napalm="Napalm",
+                      heavy_armor="Heavy Armor"),
     "raiders": dict(cannon_150mm="Big Bore Barrels", drill_improvement="Deep Drill Bits",
                     recon_drop="Junk Scanner Drop", medic_training="Field Surgery",
-                    trophy_system="Rocket Swatter", napalm="Napalm"),
+                    trophy_system="Rocket Swatter", napalm="Napalm",
+                    heavy_armor="Scrap Plating"),
 }
 
 

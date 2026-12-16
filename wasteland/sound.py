@@ -194,7 +194,8 @@ _ORDER_FIELDS = ("order", "goal", "target_id", "attack_pos", "build_id", "fix_id
                  "sabotage_id", "carry_target_id", "repair_id", "bomb_target",
                  "salvo_target", "scanner_target", "unload_pos", "fortify_state", "heli_mode",
                  "rearm_state", "rig_id", "heal_id")
-_ATTACK_ORDERS = ("attack", "attack_move", "bomb", "salvo", "sabotage")
+_ATTACK_ORDERS = ("attack", "attack_move", "bomb", "salvo", "sabotage", "attack_ground",
+                  "bombard", "ram")
 ACK_KINDS = ("select", "move", "attack")
 _ACK_GAP = 0.25
 
@@ -2178,12 +2179,18 @@ class SoundManager:
                     self.schedule(0.0, "explosion_small", 1.0, x, y, tag=(x, y))
                 else:
                     self.play(f"explosion_{size}", 1.0, x, y)
+                if event.get("blast"):
+                    # a loaded oil harvester: the crude goes up in a roaring fireball
+                    self.play("bomb", 1.0, x, y)
+                    self.play("ignite", 1.0, x, y)
             elif t == "destroyed":
                 self._destroyed(event)
             elif t == "impact":
                 w = event.get("warhead")
                 snd = _IMPACT_SOUND.get(w)
-                if snd is not None:
+                if w == "ram" or event.get("ram"):
+                    self.play("crumble", 0.7, x, y)     # the blade grinds into the target
+                elif snd is not None:
                     self.play(snd[0], snd[1], x, y)
                 elif w == "flak" and float(event.get("z", 0.0) or 0.0) > 4.0:
                     self.play("flak_burst", 0.8, x, y)
@@ -2195,6 +2202,9 @@ class SoundManager:
                 self.play("bomb_whistle", 1.0, x, y)
             elif t == "bomb_explode":
                 self.play("bomb", 1.0, x, y)
+            elif t in ("pickup", "unload") and event.get("infantry"):
+                # soldiers climb in / jump out of the landed transport
+                self.play("clunk", 0.45, x, y)
             elif t == "pickup":
                 self.play("winch", 1.0, x, y)
             elif t == "unload":
@@ -2307,7 +2317,7 @@ class SoundManager:
         tx, ty = event.get("tx"), event.get("ty")
         if w.projectile == "shell" and w.range > 0 and None not in (x, y, tx, ty):
             d = math.hypot(tx - x, ty - y)
-            if d > w.range_px * _ARTILLERY_RANGE:
+            if d > w.range_px * _ARTILLERY_RANGE or event.get("mark") is not None:
                 # a long-range artillery strike: the shell whistles in before it lands
                 eta = d / max(1.0, w.projectile_speed)
                 self.schedule(max(0.0, eta - _WHISTLE_LEAD), "shell_whistle", 1.0, tx, ty)

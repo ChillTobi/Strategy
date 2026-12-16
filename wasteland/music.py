@@ -46,9 +46,15 @@ world events near the player into the calm / combat decision (hysteresis).
 
 Generation and cache
 --------------------
-A daemon thread generates the pieces (the one needed now first) and paces
-itself to a share of one CPU (:class:`Pacer`) so the frame rate holds. The
-results are stored as 16-bit stereo WAV files plus a JSON manifest (version,
+A daemon thread provides the pieces (the one needed now first). Each piece
+is synthesised in a short-lived, low-priority child *process*
+(:func:`compose_main`, run as ``python -c`` or as the frozen game with
+``--compose-music``): pure-Python synthesis
+in a thread of the game process would compete with the game loop for the
+GIL and cost frame time in battles for minutes on the first start. Only
+when no process can be started (or with an injected ``render``, as in the
+tests) does the thread synthesise itself, paced to a share of one CPU
+(:class:`Pacer`). The results are stored as 16-bit stereo WAV files plus a JSON manifest (version,
 frames, CRC-32) in ``<user dir>/music_cache``; a missing, truncated, corrupt
 or outdated file is simply generated again and files of older versions are
 deleted. Without a mixer (``--no-sound``, no audio device) nothing is
@@ -56,17 +62,20 @@ generated and every method is a no-op.
 """
 from __future__ import annotations
 
+import atexit
 import bisect
 import cmath
 import json
 import math
 import os
 import random
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import wave
+import weakref
 import zlib
 from array import array
 from itertools import accumulate, repeat
@@ -148,7 +157,7 @@ Signal = List[float]
 TABLE_BITS = 11
 TABLE = 1 << TABLE_BITS
 _MASK = TABLE - 1
-_CHUNK = 16384
+_CHUNK = 8192
 #: block length of control-rate envelopes in :func:`mix_layers` (samples)
 _ENV_BLOCK = 256
 
@@ -1122,6 +1131,49 @@ def render_piece(name: str, rate: int = RATE, pace: Pace = _no_pace) -> Tuple[ar
         clear_caches()
 
 
+def _lower_priority() -> None:
+    """Make the calling process yield the CPU to the game (best effort)."""
+    try:
+        if hasattr(os, "nice"):
+            os.nice(10)
+        elif os.name == "nt":
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            k32.SetPriorityClass(k32.GetCurrentProcess(), 0x4000)   # BELOW_NORMAL
+    except Exception:
+        pass
+
+
+#: generator processes still running (killed when the game exits)
+_CHILDREN: "weakref.WeakSet[subprocess.Popen]" = weakref.WeakSet()
+
+
+@atexit.register
+def _kill_children() -> None:
+    for proc in list(_CHILDREN):
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
+
+
+def compose_main(argv: Sequence[str]) -> int:
+    """Entry point of a generator process (``python -c ...`` or the frozen
+    game with ``--compose-music``): ``argv`` = piece name, cache directory,
+    fallback WAV path. Synthesises the piece at low priority and stores it in
+    the cache, or - when the cache is not writable - as a plain WAV at the
+    fallback path. Returns the exit code."""
+    name, cache_dir, fallback = argv[0], argv[1], argv[2]
+    _lower_priority()
+    pcm, _stats = render_piece(name, RATE)
+    try:
+        MusicCache(cache_dir).store(name, pcm)
+    except OSError:
+        _write_wav(fallback, pcm)
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # cache (versioned WAV files + manifest in the user dir)
 # ---------------------------------------------------------------------------
@@ -1243,6 +1295,15 @@ class MusicCache:
                 pass
 
 
+def _write_wav(path: str, pcm: array) -> None:
+    """Interleaved stereo int16 ``pcm`` as a plain WAV file."""
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(pcm.tobytes() if sys.byteorder == "little" else _swapped(pcm))
+
+
 def _swapped(pcm: array) -> bytes:
     a = array("h", pcm)
     a.byteswap()
@@ -1361,7 +1422,9 @@ class MusicPlayer:
     quieter under the pause menu and :meth:`shutdown` on exit.
 
     ``render`` (tests) replaces :func:`render_piece`; ``threaded=False`` runs
-    the generation inside :meth:`update` (tests, tools).
+    the generation inside :meth:`update` (tests, tools). ``processes``
+    (default: when the stock renderer runs threaded) synthesises each piece
+    in a child process, see the module docstring.
     """
 
     #: seconds to fade a stream out / in when the piece changes
@@ -1374,19 +1437,24 @@ class MusicPlayer:
     CALM_UNDER_COMBAT = 0.45
     #: per-piece playback level (the combat layer sits on the calm bed)
     LEVEL = {"menu": 1.0, "calm": 0.9, "combat": 0.8}
-    #: CPU share of the generator thread in the menu / in a game
+    #: CPU share of a generator thread that synthesises itself (no child
+    #: process available) in the menu / in a game
     DUTY_MENU = 0.75
-    DUTY_GAME = 0.35
+    DUTY_GAME = 0.2
 
     def __init__(self, volume: float = 0.4, cache_dir: Optional[str] = None,
                  render: Optional[Callable[[str, Pace], Tuple[array, dict]]] = None,
-                 threaded: bool = True):
+                 threaded: bool = True, processes: Optional[bool] = None):
         self.volume = _clamp01(volume, 0.4)
         self.mood: Optional[str] = None
         self.duck = 1.0
         self.cache = MusicCache(cache_dir or default_cache_dir())
         self._render = render or (lambda name, pace: render_piece(name, RATE, pace))
         self._threaded = threaded
+        #: synthesise in a child process (no GIL contention with the game loop)
+        self._use_process = (render is None and threaded) if processes is None \
+            else bool(processes)
+        self._proc: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._cancel = threading.Event()
@@ -1468,6 +1536,12 @@ class MusicPlayer:
         """Stop the playback and the generator (call before pygame.quit)."""
         self._cancel.set()
         self._wake.set()
+        proc = self._proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
         if not self._closed:
             self._closed = True
             try:
@@ -1519,16 +1593,19 @@ class MusicPlayer:
             path = self.cache.path(name)
             if not self.cache.valid(name):
                 t0 = time.perf_counter()
-                self.pacer.work = 0.0
-                pcm, stats = self._render(name, self.pacer)
-                stats = dict(stats, busy=round(self.pacer.work, 2),
-                             wall=round(time.perf_counter() - t0, 2))
-                self.stats[name] = stats
-                try:
-                    path = self.cache.store(name, pcm)
-                except OSError:
-                    path = self._store_temp(name, pcm)
-                del pcm
+                done = self._render_in_process(name) if self._use_process else None
+                if done is not None:
+                    path, stats = done
+                else:
+                    self.pacer.work = 0.0
+                    pcm, stats = self._render(name, self.pacer)
+                    stats = dict(stats, busy=round(self.pacer.work, 2))
+                    try:
+                        path = self.cache.store(name, pcm)
+                    except OSError:
+                        path = self._store_temp(name, pcm)
+                    del pcm
+                self.stats[name] = dict(stats, wall=round(time.perf_counter() - t0, 2))
             layer = None
             if name not in STREAMS:
                 layer = pygame.mixer.Sound(file=path)
@@ -1544,17 +1621,77 @@ class MusicPlayer:
             print(f"[music] cannot provide '{name}': {exc}", file=sys.stderr)
         return True
 
+    def _child_command(self, name: str, fallback: str) -> List[str]:
+        """Command line of a generator process for piece ``name``."""
+        args = [name, self.cache.dir, fallback]
+        if getattr(sys, "frozen", False):          # the packaged game (see main.py)
+            return [sys.executable, "--compose-music"] + args
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                "from wasteland.music import compose_main; "
+                "sys.exit(compose_main(sys.argv[2:]))")
+        return [sys.executable, "-c", code, root] + args
+
+    def _render_in_process(self, name: str) -> Optional[Tuple[str, dict]]:
+        """Synthesise ``name`` in a child process and wait for it (waiting
+        holds no GIL). Returns (WAV path, stats), or None - and from then on
+        the thread synthesises itself - when no child process works here.
+        Raises :class:`GenerationCancelled` on shutdown."""
+        fallback = os.path.join(tempfile.gettempdir(),
+                                f"wasteland_music_{name}_{os.getpid()}_{id(self):x}.wav")
+        env = dict(os.environ, PYGAME_HIDE_SUPPORT_PROMPT="1")
+        try:
+            proc = subprocess.Popen(
+                self._child_command(name, fallback), stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env,
+                creationflags=0x08000000 if os.name == "nt" else 0)   # CREATE_NO_WINDOW
+        except (OSError, ValueError) as exc:
+            return self._no_process(f"cannot start it ({exc})")
+        self._proc = proc
+        _CHILDREN.add(proc)
+        t0 = time.perf_counter()
+        err = b""
+        try:
+            while True:
+                if self._cancel.is_set():
+                    raise GenerationCancelled()
+                try:
+                    err = proc.communicate(timeout=0.1)[1] or b""
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.communicate(timeout=1.0)
+                except (subprocess.TimeoutExpired, OSError, ValueError):
+                    pass
+            self._proc = None
+        stats = {"busy": round(time.perf_counter() - t0, 2), "process": True}
+        if proc.returncode == 0:
+            if self.cache.valid(name):
+                return self.cache.path(name), stats
+            if os.path.exists(fallback):              # the cache is not writable
+                self._temp_files.append(fallback)
+                return fallback, stats
+        tail = err.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+        return self._no_process(f"exit code {proc.returncode} {tail[0]}".strip())
+
+    def _no_process(self, why: str) -> None:
+        """Give up on generator processes: the thread synthesises from now on."""
+        self._use_process = False
+        print(f"[music] generator process failed: {why}; composing in a thread",
+              file=sys.stderr)
+        return None
+
     def _store_temp(self, name: str, pcm: array) -> str:
         """Fallback when the cache is not writable: a temporary file that is
         deleted on shutdown."""
         fd, path = tempfile.mkstemp(prefix=f"wasteland_music_{name}_", suffix=".wav")
         os.close(fd)
         self._temp_files.append(path)
-        with wave.open(path, "wb") as w:
-            w.setnchannels(2)
-            w.setsampwidth(2)
-            w.setframerate(RATE)
-            w.writeframes(pcm.tobytes() if sys.byteorder == "little" else _swapped(pcm))
+        _write_wav(path, pcm)
         return path
 
     # -- playback (main thread) -------------------------------------------------

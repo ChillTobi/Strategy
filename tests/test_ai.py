@@ -254,6 +254,9 @@ def test_counters_enemy_air():
     hq = next(b for b in w.buildings_of(1) if b.role == "main_building")
     for role, dx in (("barracks", -6), ("vehicle_factory", 4), ("power_plant", -9)):
         w.spawn_building(1, role, hq.tx + dx, hq.ty + 5)
+    # prerequisites of the artillery (com station) and the heavy tank (science center)
+    for role, dx in (("com_station", -6), ("science_center", 4)):
+        w.spawn_building(1, role, hq.tx + dx, hq.ty + 9)
     producers = [b for b in w.buildings_of(1) if b.defn.produces]
 
     def sample(n=400):
@@ -266,7 +269,8 @@ def test_counters_enemy_air():
     base = sample()
     ai.seen_units = {1000 + i: ["light_heli", w.time] for i in range(6)}
     vs_air = sample()
-    anti_air = ("aa_jeep", "rocket_soldier")
+    # the guided rocket truck (com station) is anti-air as well
+    anti_air = ("aa_jeep", "rocket_soldier", "rocket_truck")
     assert sum(vs_air[r] for r in anti_air) > 1.5 * sum(base[r] for r in anti_air)
     assert vs_air["light_heli"] == 0 and base["light_heli"] == 0   # no heliport
     ai.seen_units = {1000 + i: ["heavy", w.time] for i in range(6)}

@@ -19,7 +19,7 @@ Draw order (all clipped to ``camera.view_rect``)::
 
 Feature update 3 (ARCHITECTURE.md section 10): concrete walls are drawn
 joined toward their neighbours (``World.wall_links``), switched-off
-buildings dark with a power-off icon, fortified cannon trucks / heavies
+buildings dark with a power-off icon, fortified artillery / heavies
 with their outriggers (and the trophy launcher once researched), an own
 hidden sniper semi-transparent (enemy hidden snipers are never drawn), a
 dropped scanner box under its parachute and with a blinking beacon, and deep
@@ -72,6 +72,8 @@ _CARGO = (230, 190, 90)
 _AMMO = (250, 214, 90)
 _MARK = (255, 70, 50)
 _SCAN = (110, 230, 255)
+#: a long-range shooter glimpsed by its muzzle flash (data.MUZZLE_FLASH)
+_FLASH = (255, 90, 50)
 _FORTIFY = (200, 200, 120)
 _CHARGE = (255, 60, 40)
 _THROW = (240, 120, 50)
@@ -154,6 +156,9 @@ class WorldRenderer:
         self._mark_fill: Dict[tuple, pygame.Surface] = {}
         self._repairing: set = set()              # buildings a bulldozer repairs now
         self._font: Optional[pygame.font.Font] = None
+        #: world position of the mouse (set by the game scene before ``draw``;
+        #: hovered sniper marks show their ring labels)
+        self.mouse_world: Optional[Tuple[float, float]] = None
         self._fires_vis: list = []                # burning fields drawn this frame
         self._fire_layout: Dict[tuple, list] = {} # (fire id, n) -> flame tongue spots
         self._fire_acc: Dict[object, float] = {}  # smoke emission accumulators
@@ -419,7 +424,8 @@ class WorldRenderer:
 
         # ---- overlays ------------------------------------------------------
         self._draw_reveals(surf, viewer_pid, ox, oy, vr)
-        self._draw_marks(surf, viewer_pid, ox, oy, vr)
+        self._draw_marks(surf, viewer_pid, ox, oy, vr, selection)
+        self._draw_dead_zones(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_scanner_rings(surf, ground, viewer_pid, ox, oy)
         for e in buildings:
             r = drawn.get(e.id)
@@ -596,6 +602,8 @@ class WorldRenderer:
             extras.append("trophy")
         if getattr(u, "scanners", 0) > 0:
             extras.append("scanner")
+        if getattr(u, "plated", False):
+            extras.append("plates")         # the Raiders' heavy armor (section 13)
         if extras:
             variant += "+" + "+".join(extras)
         return variant
@@ -628,7 +636,8 @@ class WorldRenderer:
         z = getattr(u, "z", 0.0)
         anim = getattr(u, "anim", 0.0)
         flying = getattr(u.defn, "flying", False)
-        if z > 0 and flying:
+        grounded = bool(getattr(u, "touchdown", False))
+        if z > 0 and flying and not grounded:
             z += math.sin(anim * 2.3 + u.id) * 1.2          # gentle hover bob
         falling = self._scanner_fall(u)
         if falling > 0.0:
@@ -663,7 +672,8 @@ class WorldRenderer:
             surf.blit(ts, (sx + tax, sy + tay))
         if hasattr(sp, "rotors"):
             # a helicopter sitting on a pad idles its rotor
-            phase = anim * (0.45 if getattr(u, "landed", False) else 1.0)
+            # (also a transport landed in the field to load / unload)
+            phase = anim * (0.45 if getattr(u, "landed", False) or grounded else 1.0)
             rots = sp.rotors(u.faction, u.role, u.angle, phase)
         else:
             rot = sp.rotor(u.faction, u.role, u.angle, anim) if hasattr(sp, "rotor") else None
@@ -1368,10 +1378,14 @@ class WorldRenderer:
         hov = u.id == hover_id
         ratio = u.hp / u.max_hp if u.max_hp else 1.0
         damaged = ratio < 0.999
+        own = u.owner == pid
+        passengers = len(getattr(u, "passengers", ()) or ())
+        if passengers and own:
+            # troops on board: a small count badge on the transport
+            self._passenger_badge(surf, rect.right - 2, rect.centery - 4, passengers)
         if not (sel or hov or damaged):
             return
         r = rect.inflate(-2, -2)
-        own = u.owner == pid
         if sel:
             self._brackets(surf, r, _OWN_SEL if own else _ENEMY_SEL, 5)
         elif hov:
@@ -1403,7 +1417,8 @@ class WorldRenderer:
         if getattr(u, "heli_mode", "") == "transport":
             bw = max(14, min(30, r.w))
             self._cargo_mark(surf, r.centerx - bw // 2 - 8, r.top - 9,
-                             getattr(u, "carried", None) is not None)
+                             bool(getattr(u, "has_cargo", getattr(u, "carried", None)
+                                          is not None)))
         elif load is not None:
             n = load.count
             bombs = int(getattr(u, "bombs", n))
@@ -1412,7 +1427,7 @@ class WorldRenderer:
                 self._bar(surf, x, r.bottom + 2, n * 4 - 1, 2, u.reload, _BOMB)
             else:
                 self._pips(surf, x, r.bottom + 2, n, bombs, _BOMB)
-        if getattr(u, "has_min_range", False):
+        if any(getattr(data.WEAPONS.get(w), "min_range", 0.0) > 0 for w in u.defn.weapons):
             # lobbing weapon (catapult): reload bar while the arm is re-cocked
             cds = getattr(u, "cooldowns", None)
             w = data.WEAPONS.get(u.defn.weapons[0]) if u.defn.weapons else None
@@ -1449,6 +1464,19 @@ class WorldRenderer:
         if sd is not None and getattr(u, "sabotage_t", 0.0) > 0.0:
             self._bar(surf, r.centerx - 10, r.bottom + 2, 20, 2,
                       u.sabotage_t / max(0.1, sd.plant_time), _CHARGE)
+
+    def _passenger_badge(self, surf, cx: int, cy: int, n: int) -> None:
+        """A round amber badge with the number of passengers on board."""
+        pygame.draw.circle(surf, (16, 14, 12), (cx, cy), 8)
+        pygame.draw.circle(surf, _CARGO, (cx, cy), 7)
+        pygame.draw.circle(surf, (90, 64, 24), (cx, cy), 7, 1)
+        if pygame.font.get_init():
+            if self._font is None:
+                self._font = pygame.font.Font(None, 18)
+            img = self._font.render(str(n), True, (24, 18, 10))
+            surf.blit(img, img.get_rect(center=(cx, cy + 1)))
+        else:
+            self._digit(surf, cx - 3, cy - 5, n)
 
     @staticmethod
     def _fort_mark(surf, x: int, y: int) -> None:
@@ -1683,6 +1711,17 @@ class WorldRenderer:
             c = (x + ox, y + oy)
             if not vr.inflate(2 * rad, 2 * rad).collidepoint(c):
                 continue
+            if rv.get("kind") == "flash":
+                # a long-range shooter glimpsed by its muzzle flash: a pulsing
+                # red ring with corner ticks where the fire came from
+                k = (self.anim_time * 2.5) % 1.0
+                pr = rad * (0.45 + 0.35 * k)
+                self._ring(surf, c, pr, (255, int(120 * (1.0 - k)) + 40, 40), 2)
+                for a in (0.785, 2.356, 3.927, 5.498):
+                    ca, sa = math.cos(a), math.sin(a)
+                    pygame.draw.line(surf, _FLASH, (c[0] + ca * rad * 0.9, c[1] + sa * rad * 0.9),
+                                     (c[0] + ca * rad * 1.3, c[1] + sa * rad * 1.3), 2)
+                continue
             age = max(0.0, dur - (until - now))
             left = until - now
             if left < 2.0 and int(self.anim_time * 4.0) % 2:
@@ -1714,27 +1753,81 @@ class WorldRenderer:
             self._mark_fill[r] = s
         return s
 
-    def _draw_marks(self, surf, pid, ox, oy, vr) -> None:
-        """The viewer's sniper artillery marks (owner only): a pulsing red
-        target circle with crosshair ticks, blinking when about to expire."""
+    def _label(self, surf, msg: str, pos, col, anchor: str = "midbottom") -> None:
+        """Small text with a dark backing plate (world overlays)."""
+        if not pygame.font.get_init():
+            return
+        if self._font is None:
+            self._font = pygame.font.Font(None, 18)
+        img = self._font.render(msg, True, col)
+        r = img.get_rect(**{anchor: (int(pos[0]), int(pos[1]))})
+        back = pygame.Surface((r.w + 6, r.h + 2), pygame.SRCALPHA)
+        back.fill((10, 8, 6, 170))
+        surf.blit(back, (r.x - 3, r.y - 1))
+        surf.blit(img, r)
+
+    def _mark_focus(self, selection, pid) -> bool:
+        """Is an own sniper or artillery selected (the mark rings show bright)?"""
+        is_arty = getattr(self.world, "is_artillery", None)
+        for i in selection or ():
+            e = self.world.entities.get(i)
+            if e is None or e.kind != "unit" or e.owner != pid:
+                continue
+            if getattr(e.defn, "mark", None) is not None:
+                return True
+            if is_arty is not None and is_arty(e):
+                return True
+        return False
+
+    def _draw_marks(self, surf, pid, ox, oy, vr, selection=()) -> None:
+        """The viewer's sniper artillery marks (owner only, section 13): a
+        pulsing red target circle with crosshair ticks - marks stay until
+        they are replaced or cleared - and around it the artillery's range
+        rings: the outer ring is the farthest a fortified artillery can
+        bombard the mark from, the inner (red) ring its minimum range.
+        Faint normally, bright while a sniper / an artillery is selected,
+        labelled while the mouse rests on the mark."""
         marks = self._query("marks_of", pid)
         if not marks:
             return
         now = float(getattr(self.world, "time", 0.0))
-        dur = data.MarkDef().duration
+        focus = self._mark_focus(selection, pid)
+        mw = self.mouse_world
         for mk in marks:
             try:
-                x, y, rad, until = (float(mk["x"]), float(mk["y"]), float(mk["radius"]),
-                                    float(mk["until"]))
+                x, y, rad = float(mk["x"]), float(mk["y"]), float(mk["radius"])
             except (KeyError, TypeError, ValueError):
                 continue
+            placed = float(mk.get("placed", now)) if isinstance(mk, dict) else now
+            age = max(0.0, now - placed)
+            rings = self._query("mark_rings", mk) or {}
+            inner = float(rings.get("inner", 0.0) or 0.0)
+            outer = float(rings.get("outer", 0.0) or 0.0)
             c = (x + ox, y + oy)
-            if not vr.inflate(2 * rad + 20, 2 * rad + 20).collidepoint(c):
+            reach = max(rad + 20, outer + 4)
+            if not vr.inflate(2 * reach, 2 * reach).collidepoint(c):
                 continue
-            left = until - now
-            age = dur - left
-            if left < 5.0 and int(self.anim_time * 5.0) % 2:
-                continue
+            hovered = mw is not None and math.hypot(mw[0] - x, mw[1] - y) <= rad + 6
+            if outer > 0:
+                bright = focus or hovered
+                oc = (255, 170, 80) if bright else (150, 96, 52)
+                ic = (255, 80, 60) if bright else (140, 54, 40)
+                if bright:
+                    self._ring(surf, c, outer, (30, 20, 10), 3, 72, self.anim_time * 0.05)
+                self._ring(surf, c, outer, oc, 1, 72, self.anim_time * 0.05)
+                if inner > 0:
+                    dashes = max(32, int(inner / 4))        # ~25 px dashes
+                    if bright:
+                        self._ring(surf, c, inner, (30, 10, 8), 3, dashes, -self.anim_time * 0.1)
+                    self._ring(surf, c, inner, ic, 1, dashes, -self.anim_time * 0.1)
+                if hovered:
+                    self._label(surf, f"ARTILLERY RANGE {outer / TILE:.0f} tiles",
+                                (c[0], c[1] - outer - 3), oc)
+                    if inner > 0:
+                        self._label(surf, f"MIN RANGE {inner / TILE:.1f}",
+                                    (c[0], c[1] - inner - 3), ic)
+                    self._label(surf, "fortify artillery between the rings",
+                                (c[0], c[1] + outer + 3), (230, 220, 200), "midtop")
             r = int(rad)
             surf.blit(self._mark_disc(r), (c[0] - r - 1, c[1] - r - 1))
             pulse = 0.5 + 0.5 * math.sin(self.anim_time * 4.0)
@@ -1753,6 +1846,42 @@ class WorldRenderer:
             if age < 0.6:                                   # new mark: ring closes in
                 k = age / 0.6
                 self._ring(surf, c, rad * (2.2 - 1.2 * k), (255, int(200 * (1 - k)) + 40, 60), 2)
+            if hovered:
+                self._label(surf, "ARTILLERY MARK", (c[0], c[1] - rad - 6), (255, 214, 90))
+
+    def _draw_dead_zones(self, surf, selection, pid, ox, oy, vr) -> None:
+        """Selected own fortified artillery: its minimum-range dead zone (a
+        red hatched ring it cannot fire into) and its fortified range."""
+        for i in selection or ():
+            u = self.world.entities.get(i)
+            if (u is None or u.kind != "unit" or u.owner != pid
+                    or getattr(u, "fortify_state", "") != "fortified"):
+                continue
+            fd = getattr(u.defn, "fortify", None)
+            mn = float(getattr(fd, "min_range_px", 0.0) or 0.0)
+            if mn <= 0:
+                continue
+            c = (u.x + ox, u.y + oy)
+            rng = u.ground_range() if hasattr(u, "ground_range") else 0.0
+            if not vr.inflate(2 * rng + 8, 2 * rng + 8).collidepoint(c):
+                continue
+            if rng > mn:
+                self._ring(surf, c, rng, (210, 170, 90), 1, 56, self.anim_time * 0.08)
+            r = int(mn)
+            key = ("dead", r)
+            disc = self._mark_fill.get(key)
+            if disc is None:
+                disc = pygame.Surface((2 * r + 2, 2 * r + 2), pygame.SRCALPHA)
+                pygame.draw.circle(disc, (255, 50, 30, 26), (r + 1, r + 1), r)
+                for k in range(-2 * r, 2 * r, 10):         # diagonal hatching
+                    pygame.draw.line(disc, (255, 70, 40, 34), (k, 0), (k + 2 * r + 2, 2 * r + 2))
+                mask = pygame.Surface(disc.get_size(), pygame.SRCALPHA)
+                pygame.draw.circle(mask, (255, 255, 255, 255), (r + 1, r + 1), r)
+                disc.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+                self._mark_fill[key] = disc
+            surf.blit(disc, (c[0] - r - 1, c[1] - r - 1))
+            self._ring(surf, c, mn, (40, 10, 8), 3, 40, -self.anim_time * 0.2)
+            self._ring(surf, c, mn, (255, 80, 60), 1, 40, -self.anim_time * 0.2)
 
     SCAN_PERIOD = 2.4
 

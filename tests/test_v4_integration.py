@@ -261,7 +261,8 @@ def _drawn_texts(monkeypatch):
     return drawn
 
 
-def test_details_that_run_out_of_room_end_with_an_ellipsis(make_app, monkeypatch):
+def test_details_that_run_out_of_room_drop_whole_description_sentences(make_app,
+                                                                       monkeypatch):
     app = make_app("raiders")
     g = app.top
     w = g.world
@@ -275,10 +276,14 @@ def test_details_that_run_out_of_room_end_with_an_ellipsis(make_app, monkeypatch
     bottom = g.hud._ability_top - 4 if g.hud.ability_buttons else r.bottom - 4
     details = [(s_, p) for s_, p in drawn if isinstance(s_, str) and p[0] == r.x + 10]
     assert details and all(p[1] + 16 <= bottom for _, p in details)
+    # the role description gives way to the state lines: only whole sentences
+    # of it are shown (review round 5 - no line is cut with "..." any more)
+    assert not any(s_.endswith("...") for s_, _ in details)
     desc = data.unit_def("raiders", "flamethrower").description
     shown = " ".join(s_ for s_, _ in details)
-    if not shown.rstrip(" .").endswith(desc.split()[-1].rstrip(".")):
-        assert details[-1][0].endswith("...")     # cut (at 720p it is): it says so
+    first = desc.split(". ")[0]
+    if first.split()[0] in shown:
+        assert details[-1][0].rstrip().endswith((".", "!", "?"))
 
 
 def test_placing_label_does_not_cover_the_hotkey_badge(make_app, monkeypatch):

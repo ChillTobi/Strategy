@@ -64,12 +64,14 @@ SCROLL_CURSORS = {(0, -1): "scroll_n", (1, -1): "scroll_ne", (1, 0): "scroll_e",
 CURSORS = ("arrow", "select", "move", "attack", "harvest", "build", "heal", "invalid",
            "rally", "pan", "repair", "pickup", "unload", "bomb", "salvo", "attack_move", "land",
            "repair_building", "field_repair", "sabotage", "mark", "recon", "scanner",
-           "missile", "missile_off", "ignite") + \
+           "missile", "missile_off", "ignite", "force_attack", "attack_ground", "bombard",
+           "ram") + \
     tuple(SCROLL_CURSORS.values())
 
 #: ``World.smart_action`` results shown with their own cursor / command marker
 SMART_CURSORS = ("bomb", "pickup", "unload", "repair", "land", "harvest", "build",
-                 "repair_building", "heal", "field_repair", "sabotage", "attack")
+                 "repair_building", "heal", "field_repair", "sabotage", "attack", "bombard",
+                 "ram")
 
 #: ability target modes of :attr:`InputController.target_mode`
 TARGET_MODES = ("salvo", "attack", "repair", "sabotage", "mark", "scanner", "recon", "launch")
@@ -77,7 +79,7 @@ TARGET_MODES = ("salvo", "attack", "repair", "sabotage", "mark", "scanner", "rec
 MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon", "launch")
 #: cursor of each target mode (``"attack"`` / ``"repair"`` / ``"launch"`` pick
 #: theirs per target: ``"launch"`` is ``"missile_off"`` over spots not visible)
-TARGET_CURSORS = {"salvo": "salvo", "attack": "attack_move", "repair": "repair_building",
+TARGET_CURSORS = {"salvo": "salvo", "attack": "attack_ground", "repair": "repair_building",
                   "sabotage": "sabotage", "mark": "mark", "scanner": "scanner",
                   "recon": "recon", "launch": "missile"}
 #: seconds a cruise missile target lock waits for its confirming click
@@ -96,7 +98,13 @@ _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242,
                 "land": (110, 210, 255), "repair_building": (190, 230, 90),
                 "field_repair": (190, 230, 90), "sabotage": (255, 70, 40),
                 "mark": (255, 214, 70), "recon": (120, 230, 255), "scanner": (120, 230, 255),
-                "ignite": (255, 120, 40), "launch": (255, 60, 40)}
+                "ignite": (255, 120, 40), "launch": (255, 60, 40),
+                "force_attack": (255, 196, 40), "attack_ground": (255, 90, 50),
+                "bombard": (255, 120, 50), "ram": (255, 150, 60)}
+#: :meth:`World.attack_action` result -> ATTACK-mode cursor (section 13)
+ATTACK_CURSORS = {"attack": "attack", "force_attack": "force_attack",
+                  "attack_ground": "attack_ground", "bomb": "bomb", "ram": "ram",
+                  "bombard": "bombard"}
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +317,75 @@ def _make_cursor(kind: str) -> Tuple[pygame.Surface, Tuple[int, int]]:
         else:
             pygame.draw.circle(s, (255, 80, 40), (c, c), 2)
         return s, (c, c)
+    if kind in ("force_attack", "attack_ground"):
+        # force attack (section 13): an amber crosshair with a warning sign over
+        # an own / neutral target (friendly fire), a red crosshair over a
+        # ground target cross on the floor for a plain ground point
+        col = (255, 196, 40) if kind == "force_attack" else (255, 80, 50)
+        if kind == "attack_ground":
+            box = pygame.Rect(c - 11, c + 2, 22, 10)
+            pygame.draw.ellipse(s, dark, box.inflate(2, 2), 3)
+            pygame.draw.ellipse(s, (255, 150, 90), box, 1)
+            pygame.draw.line(s, dark, (c - 5, c + 4), (c + 5, c + 10), 3)
+            pygame.draw.line(s, dark, (c - 5, c + 10), (c + 5, c + 4), 3)
+            pygame.draw.line(s, col, (c - 4, c + 5), (c + 4, c + 9), 1)
+            pygame.draw.line(s, col, (c - 4, c + 9), (c + 4, c + 5), 1)
+        pygame.draw.circle(s, dark, (c, c), 12, 4)
+        pygame.draw.circle(s, col, (c, c), 12, 2)
+        for ang in (0, 90, 180, 270):
+            a = math.radians(ang)
+            p0 = (c + math.cos(a) * 6, c + math.sin(a) * 6)
+            p1 = (c + math.cos(a) * 16, c + math.sin(a) * 16)
+            pygame.draw.line(s, dark, p0, p1, 4)
+            pygame.draw.line(s, col, p0, p1, 2)
+        pygame.draw.circle(s, col, (c, c), 2)
+        if kind == "force_attack":
+            tri = [(c + 10, c + 4), (c + 3, c + 16), (c + 17, c + 16)]
+            _outlined_poly(s, tri, (255, 210, 60), dark, 1)
+            pygame.draw.line(s, dark, (c + 10, c + 8), (c + 10, c + 12), 2)
+            pygame.draw.circle(s, dark, (c + 10, c + 14), 1)
+        return s, (c, c)
+    if kind == "bombard":
+        # artillery on a sniper mark: a dashed mark ring, the crosshair and
+        # shells landing scattered over the area
+        col = (255, 120, 50)
+        for i in range(0, 16, 2):
+            a0, a1 = i * math.pi / 8, (i + 1) * math.pi / 8
+            p0 = (c + math.cos(a0) * 14, c + math.sin(a0) * 14)
+            p1 = (c + math.cos(a1) * 14, c + math.sin(a1) * 14)
+            pygame.draw.line(s, dark, p0, p1, 4)
+            pygame.draw.line(s, col, p0, p1, 2)
+        for ang in (0, 90, 180, 270):
+            a = math.radians(ang)
+            p0 = (c + math.cos(a) * 3, c + math.sin(a) * 3)
+            p1 = (c + math.cos(a) * 9, c + math.sin(a) * 9)
+            pygame.draw.line(s, dark, p0, p1, 3)
+            pygame.draw.line(s, (255, 214, 70), p0, p1, 1)
+        for dx, dy in ((-7, -6), (6, -3), (-2, 8), (8, 7)):
+            pygame.draw.circle(s, dark, (c + dx, c + dy), 3)
+            pygame.draw.circle(s, (255, 200, 90), (c + dx, c + dy), 2)
+        return s, (c, c)
+    if kind == "ram":
+        # the bulldozer blade hitting a wall: a thick blade with impact lines
+        col = (255, 110, 50)
+        blade = pygame.Rect(c - 13, c - 2, 18, 8)
+        pygame.draw.rect(s, dark, blade.inflate(4, 4), border_radius=2)
+        pygame.draw.rect(s, (226, 182, 60), blade, border_radius=2)
+        pygame.draw.line(s, (120, 96, 40), (blade.left + 2, blade.bottom - 2),
+                         (blade.right - 2, blade.bottom - 2), 2)
+        pygame.draw.line(s, dark, (c - 6, c + 6), (c - 6, c + 13), 4)
+        pygame.draw.line(s, (170, 170, 170), (c - 6, c + 6), (c - 6, c + 13), 2)
+        wall = pygame.Rect(c + 8, c - 12, 6, 22)
+        pygame.draw.rect(s, dark, wall.inflate(2, 2))
+        pygame.draw.rect(s, (150, 140, 128), wall)
+        for y in (c - 6, c + 1):
+            pygame.draw.line(s, dark, (wall.left, y), (wall.right, y), 1)
+        for a in (-0.7, 0.0, 0.7):
+            p0 = (c + 6 + math.cos(a + math.pi) * 2, c + 2 + math.sin(a + math.pi) * 2)
+            p1 = (c + 6 + math.cos(a + math.pi) * 9, c - 9 + math.sin(a) * 5)
+            pygame.draw.line(s, dark, p0, p1, 3)
+            pygame.draw.line(s, col, p0, p1, 1)
+        return s, (c, c)
     if kind == "ignite":
         # a flame inside the attack ring: set an oil rig on fire
         col = (255, 120, 40)
@@ -451,7 +528,8 @@ def draw_cursor(surf: pygame.Surface, kind: str, pos, t: float = 0.0) -> None:
     Attack / invalid cursors pulse slightly (``t`` = seconds).
     """
     img, (hx, hy) = cursor_image(kind)
-    if kind in ("attack", "move", "bomb", "salvo", "attack_move", "sabotage") and t:
+    if kind in ("attack", "move", "bomb", "salvo", "attack_move", "sabotage", "force_attack",
+                "attack_ground", "bombard", "ram") and t:
         k = 1.0 + 0.08 * math.sin(t * 9.0)
         w = int(img.get_width() * k)
         img = pygame.transform.smoothscale(img, (w, w))
@@ -726,7 +804,7 @@ class InputController:
             if target is not None and (kind in SMART_CURSORS or kind == "ignite") \
                     and kind not in ("unload", "bomb"):
                 self._add_marker(target.x, target.y, kind)
-            elif kind in ("bomb", "unload", "pickup"):
+            elif kind in ("bomb", "unload", "pickup", "bombard"):
                 self._add_marker(wx, wy, kind)
             else:
                 self._add_marker(wx, wy, "move")
@@ -766,14 +844,15 @@ class InputController:
 
     @staticmethod
     def can_attack_now(u) -> bool:
-        """Can unit ``u`` carry out an ATTACK order (weapons, or a bomber-mode
-        heavy helicopter without cargo)?"""
+        """Can unit ``u`` carry out an ATTACK order (weapons, a bulldozer's
+        blade, or a bomber-mode heavy helicopter without cargo)?"""
         d = u.defn
         if d.is_object:
             return False
-        if d.weapons:
+        if u.weapons or getattr(d, "can_ram", False):
             return True
-        return d.bomb_load is not None and u.heli_mode == "bomber" and u.carried is None
+        return (d.bomb_load is not None and u.heli_mode == "bomber"
+                and not getattr(u, "has_cargo", u.carried is not None))
 
     def own_armed_building(self):
         """The selected own completed armed building (tower), or None."""
@@ -911,53 +990,82 @@ class InputController:
             return None
         return t if gap(b, t) <= b.range_vs(t) else None
 
-    def ignites(self, units, target) -> bool:
+    def ignites(self, units, target, force: bool = False) -> bool:
         """Would attacking ``target`` with ``units`` set an oil rig on fire
-        (a flamethrower / catapult on a completed enemy rig that is not
-        burning yet)?"""
-        if (target is None or target.kind != "building" or target.owner == self.pid
+        (a flamethrower / catapult on a completed enemy rig - with ``force``
+        (ATTACK command) any rig - that is not burning yet)?"""
+        if (target is None or target.kind != "building"
+                or (target.owner == self.pid and not force)
                 or target.role != "oil_rig" or not target.complete
                 or getattr(target, "burning", False)):
             return False
         return any(any(getattr(w, "ignites", False) for w in u.weapons) and u.can_attack(target)
                    for u in units)
 
+    def attack_action(self, wx: float, wy: float) -> str:
+        """What a left click in ATTACK mode at (wx, wy) does (section 13):
+        ``World.attack_action`` for the selected units (or the selected own
+        tower) - ``"attack"``, ``"force_attack"``, ``"attack_ground"``,
+        ``"bomb"``, ``"ram"``, ``"bombard"`` or ``""`` (nothing can)."""
+        ids = [u.id for u in self.target_actors("attack")]
+        if not ids:
+            return ""
+        return self.world.attack_action(ids, wx, wy) or ""
+
     def attack_cursor(self, wx: float, wy: float) -> str:
-        """Cursor of the ATTACK mode at (wx, wy): attack / ignite / attack_move / bomb."""
-        ids = self.own_unit_ids()
-        if ids:
-            act = self.world.attack_action(ids, wx, wy)
-            if act == "attack" and self.ignites(self.own_units(), self._target_entity(wx, wy)):
-                return "ignite"
-            return {"attack": "attack", "bomb": "bomb", "attack_move": "attack_move"}.get(
-                act, "invalid")
-        return "attack" if self._tower_target(self.own_armed_building(), wx, wy) else "invalid"
+        """Cursor of the ATTACK mode (force attack) at (wx, wy): attack /
+        ignite / force_attack (own or neutral target) / attack_ground / bomb /
+        ram / bombard / invalid."""
+        act = self.attack_action(wx, wy)
+        if act in ("attack", "force_attack") and self.ignites(
+                self.own_units(), self._target_entity(wx, wy), force=True):
+            return "ignite"
+        return ATTACK_CURSORS.get(act, "invalid")
 
     def _target_attack(self, wx: float, wy: float) -> bool:
         w = self.world
-        ids = self.own_unit_ids()
-        if not ids:
-            b = self.own_armed_building()
-            t = self._tower_target(b, wx, wy)
-            if t is None:
-                self.game.notify("No enemy in range there", "warn")
-                return False
-            w.cmd_attack([b.id], t.id)
-            self._add_marker(t.x, t.y, "attack")
-            self._ui_sound()
-            return True
+        acts = self.target_actors("attack")
+        if not acts:
+            return False
+        ids = [a.id for a in acts]
         t = self._target_entity(wx, wy)
         act = w.cmd_attack_at(ids, wx, wy)
         if not act:
-            self.game.notify("Nothing to attack with", "warn")
+            units = self.own_units()
+            if not units:
+                self.game.notify("No target in range there", "warn")
+            # units: the world explains the refusal (cannot_move notice)
             return False
-        if act == "attack" and t is not None:
-            self._add_marker(t.x, t.y, "ignite" if self.ignites(self.own_units(), t)
-                             else "attack")
+        if act in ("attack", "force_attack", "ram") and t is not None:
+            kind = "attack" if act == "attack" else act
+            if act in ("attack", "force_attack") and self.ignites(self.own_units(), t, force=True):
+                kind = "ignite"
+            self._add_marker(t.x, t.y, kind)
+        elif act == "bombard":
+            m = w.mark_at(self.pid, wx, wy)
+            self._add_marker(m["x"] if m else wx, m["y"] if m else wy, "bombard")
         else:
-            self._add_marker(wx, wy, "bomb" if act == "bomb" else "attack_move")
+            self._add_marker(wx, wy, "bomb" if act == "bomb" else "attack_ground")
         self._ui_sound()
         return True
+
+    def _artillery_between(self, wx: float, wy: float, rings: dict) -> int:
+        """Own fortified artillery whose centre is between the mark ``rings``
+        around (wx, wy) - those could bombard a mark placed there."""
+        w = self.world
+        inner, outer = rings.get("inner", 0.0), rings.get("outer", 0.0)
+        return sum(1 for u in w.units_of(self.pid)
+                   if w.is_artillery(u) and u.fortified
+                   and inner <= math.hypot(u.x - wx, u.y - wy) <= outer)
+
+    def _bombard_count(self, wx: float, wy: float) -> int:
+        """Selected artillery that would bombard the own mark at (wx, wy)."""
+        w = self.world
+        m = w.mark_at(self.pid, wx, wy)
+        if m is None:
+            return 0
+        return sum(1 for u in self.own_units()
+                   if w.is_artillery(u) and w.artillery_can_fire_at_mark(u.id, m["id"])[0])
 
     def repair_cursor(self, wx: float, wy: float) -> str:
         """Cursor of the REPAIR mode: building (bulldozers) / vehicle (engineers)."""
@@ -1647,6 +1755,23 @@ class InputController:
             u.defn.can_repair_buildings and u.hp >= u.max_hp - 1e-6
             and self.world.building_repairable(target, u) for u in units)
 
+    def _smart_attack_kind(self, units, target, wx: float, wy: float) -> str:
+        """Right-click "attack" refined for its cursor (section 13):
+        ``"bombard"`` (fortified artillery into an own sniper mark),
+        ``"ram"`` (only bulldozers act: ramming a building / light vehicle)
+        or "" (a plain attack)."""
+        w = self.world
+        if target is None or target.owner != self.pid:
+            if (any(u.immobile and w.is_artillery(u) for u in units)
+                    and w.mark_at(self.pid, wx, wy) is not None):
+                return "bombard"
+        if target is not None and target.owner != self.pid:
+            actors = [u for u in units if u.can_attack(target) or w.can_ram(u, target)]
+            if actors and all(getattr(u.defn, "can_ram", False) and not u.weapons
+                              for u in actors):
+                return "ram"
+        return ""
+
     def _command_kind(self, target, wx: float, wy: float) -> str:
         """What a right click at (wx, wy) on ``target`` would do.
 
@@ -1660,8 +1785,12 @@ class InputController:
             if self._dozers_fix(target):
                 return "repair_building"
             act = self.world.smart_action([u.id for u in units], wx, wy)
-            if act == "attack" and self.ignites(units, target):
-                return "ignite"
+            if act == "attack":
+                if self.ignites(units, target):
+                    return "ignite"
+                special = self._smart_attack_kind(units, target, wx, wy)
+                if special:
+                    return special
             if act in SMART_CURSORS:
                 return act
         if target is None or self.game.app.ctrl_held():
@@ -1721,6 +1850,8 @@ class InputController:
         if not self.placement_role and self.target_mode in (None, "attack"):
             self._draw_min_range(surf)
         self._draw_build_queue(surf)
+        if not self.placement_role and not self.target_mode and self._press is None:
+            self._draw_transport_preview(surf)
         if self.wall_mode():
             self._draw_wall_ghost(surf)
         elif self.placement_role == "oil_rig" or (
@@ -1748,7 +1879,7 @@ class InputController:
                     pygame.draw.line(surf, col, tip, (tip[0] + ux * 5 - uy * 4, tip[1] + uy * 5 + ux * 3), 2)
                     pygame.draw.line(surf, col, tip, (tip[0] + ux * 5 + uy * 4, tip[1] + uy * 5 - ux * 3), 2)
             elif kind in ("attack", "bomb", "salvo", "attack_move", "sabotage", "mark", "ignite",
-                          "launch"):
+                          "launch", "force_attack", "attack_ground", "bombard", "ram"):
                 pygame.draw.line(surf, col, (sx - r, sy), (sx + r, sy), 1)
                 pygame.draw.line(surf, col, (sx, sy - r), (sx, sy + r), 1)
             elif kind in ("pickup", "unload"):
@@ -1810,6 +1941,61 @@ class InputController:
                 self._plate(surf, pos, [(f"Build queue #{n}", 12, QUEUE_ROUTE_COLOR, True)],
                             below=26)
 
+    # -- heavy helicopter transport (section 13) --------------------------------
+    def _draw_transport_preview(self, surf: pygame.Surface) -> None:
+        """Right-click preview of selected transports: where a loaded one
+        would land to unload (an H ring on the landing spot, red "NO PLACE
+        TO LAND" when there is none) and "LAND & LOAD" over own cargo."""
+        units = self.own_units()
+        helis = [u for u in units if u.defn.can_transport and u.heli_mode == "transport"]
+        cam = self.camera
+        pos = self.game.app.mouse_pos
+        if not helis or not cam.view_rect.collidepoint(pos) or self.game.app.ctrl_held():
+            return
+        w = self.world
+        wx, wy = cam.screen_to_world(*pos)
+        target = self._target_entity(wx, wy)
+        act = w.smart_action([u.id for u in units], wx, wy)
+        old = surf.get_clip()
+        surf.set_clip(cam.view_rect)
+        col = _MARK_COLORS["unload"]
+        if act == "pickup" and target is not None and target.owner == self.pid:
+            if target.kind == "unit" and target.defn.can_transport:
+                inf = [u for u in units if u.is_infantry]
+                lines = [("BOARD", 13, col, True),
+                         (f"{len(inf)} infantry walk to the landed helicopter", 11,
+                          Theme.TEXT_DIM, False)]
+            else:
+                what = ("infantry" if target.is_infantry else target.defn.name)
+                lines = [("LAND & LOAD", 13, col, True),
+                         (f"lands next to the {what}", 11, Theme.TEXT_DIM, False)]
+            self._plate(surf, pos, lines, below=22)
+        elif target is None:
+            loaded = [h for h in helis if h.has_cargo]
+            if loaded:
+                h = min(loaded, key=lambda u: (u.x - wx) ** 2 + (u.y - wy) ** 2)
+                spot = w.landing_spot(wx, wy, h)
+                if spot is None:
+                    self._plate(surf, pos, [("NO PLACE TO LAND", 13, Theme.BAD, True)],
+                                below=22)
+                else:
+                    sx, sy = cam.world_to_screen(*spot)
+                    r = int(max(h.defn.radius, 12) + 4)
+                    _dashed_line(surf, col, cam.world_to_screen(h.x, h.y, getattr(h, "z", 0.0)),
+                                 (sx, sy), 6, 1)
+                    _dashed_circle(surf, col, (sx, sy), r, 24)
+                    for x in (sx - 5, sx + 5):
+                        pygame.draw.line(surf, col, (x, sy - 6), (x, sy + 6), 2)
+                    pygame.draw.line(surf, col, (sx - 5, sy), (sx + 5, sy), 2)
+                    if h.carried is not None:
+                        what = h.carried.defn.name
+                    else:
+                        n = len(h.passengers)
+                        what = f"{n} passenger{'s' if n != 1 else ''}"
+                    self._plate(surf, (sx, sy), [("LAND & UNLOAD", 13, col, True),
+                                                 (what, 11, Theme.TEXT_DIM, False)], below=r + 6)
+        surf.set_clip(old)
+
     # -- target previews ------------------------------------------------------
     def _plate(self, surf: pygame.Surface, pos, lines, below: int = 18) -> None:
         """Dark label plate with text ``lines`` [(text, size, colour, bold)]
@@ -1866,32 +2052,53 @@ class InputController:
                 rng = max((b.weapon_range(wp) for wp in b.weapons), default=0.0)
                 _dashed_circle(surf, (255, 110, 70, 110), cam.world_to_screen(b.x, b.y),
                                rng + b.w * TILE / 2.0)
-            label = {"attack": "ATTACK", "bomb": "BOMB RUN", "attack_move": "ATTACK-MOVE",
-                     "ignite": "IGNITE",
-                     "invalid": "OUT OF RANGE" if b is not None else "NO TARGET"}.get(kind,
-                                                                                      "ATTACK")
-            lines.append((label, 13, (255, 150, 90) if kind != "invalid" else Theme.BAD, True))
-            if kind == "attack_move":
-                lines.append(("engage enemies on the way", 11, dim, False))
+            t = self._target_entity(wx, wy)
+            label = {"attack": "ATTACK", "bomb": "BOMB RUN", "ignite": "IGNITE",
+                     "force_attack": "FORCE ATTACK", "attack_ground": "FIRE AT GROUND",
+                     "ram": "RAM", "bombard": "BOMBARD MARK",
+                     "invalid": ("OUT OF RANGE" if b is not None and not self.own_units()
+                                 else "CANNOT ATTACK")}.get(kind, "ATTACK")
+            col = {"invalid": Theme.BAD, "force_attack": (255, 206, 70),
+                   "bombard": (255, 170, 80)}.get(kind, (255, 150, 90))
+            lines.append((label, 13, col, True))
+            if kind == "force_attack":
+                own = t is not None and t.owner == self.pid
+                lines.append(("friendly fire!" if own else "attack the neutral target", 11,
+                              Theme.WARN if own else dim, False))
+            elif kind == "attack_ground":
+                lines.append(("keeps firing at the spot (S stops)", 11, dim, False))
             elif kind == "ignite":
                 lines.append(("set the oil rig on fire", 11, dim, False))
+            elif kind == "ram":
+                lines.append(("demolish it with the blade", 11, dim, False))
+            elif kind == "bombard":
+                n = self._bombard_count(wx, wy)
+                lines.append((f"{n} artillery shelling the area until stopped", 11,
+                              Theme.GOOD if n else Theme.WARN, False))
+            elif kind == "bomb" and t is None:
+                lines.append(("bomb the spot", 11, dim, False))
         elif mode == "mark":
             u, reason = self.mark_sniper(wx, wy)
             for s_ in acts:
                 _dashed_circle(surf, (255, 214, 70, 110), cam.world_to_screen(s_.x, s_.y),
                                s_.sight_px)
             md = acts[0].defn.mark
+            rings = w.mark_rings({"pid": self.pid, "x": wx, "y": wy, "radius": md.radius_px})
+            if u is not None and rings.get("outer", 0.0) > 0:
+                # where the artillery must stand: between the two rings
+                c = pos
+                _dashed_circle(surf, (255, 170, 80, 120), c, rings["outer"], 96)
+                if rings.get("inner", 0.0) > 0:
+                    _dashed_circle(surf, (255, 80, 60, 140), c, rings["inner"], 40)
             self._area(surf, pos, md.radius_px, (255, 214, 70), u is not None)
-            lines.append((f"ARTILLERY MARK  {md.duration:g} s", 13, (255, 214, 90), True))
+            lines.append(("ARTILLERY MARK", 13, (255, 214, 90), True))
             if u is None:
                 lines.append((reason or "Out of sight", 11, Theme.BAD, False))
             else:
-                trucks = [t for t in w.units_of(self.pid)
-                          if getattr(t, "marks_artillery", False)
-                          and math.hypot(t.x - wx, t.y - wy) <= t.max_mark_range()]
-                n = len(trucks)
-                lines.append((f"{n} fortified cannon truck{'s' if n != 1 else ''} in range"
-                              if n else "no fortified cannon truck in range", 11,
+                n = self._artillery_between(wx, wy, rings)
+                lines.append(("stays until replaced or cleared", 11, dim, False))
+                lines.append((f"{n} fortified artillery between the rings"
+                              if n else "no fortified artillery between the rings", 11,
                               Theme.GOOD if n else dim, False))
         elif mode == "recon":
             rd = acts[0].defn.recon
@@ -2035,7 +2242,7 @@ class InputController:
         old = surf.get_clip()
         surf.set_clip(cam.view_rect)
         for u in units[:8]:
-            mn = max((w.min_range_px for w in u.weapons if w.min_range > 0), default=0.0)
+            mn = u.ground_min_range()
             c = cam.world_to_screen(u.x, u.y)
             _dashed_circle(surf, (250, 190, 60, 110), c, u.max_range())
             if mn > 0:
@@ -2049,8 +2256,12 @@ class InputController:
             elif len(close) == len(able):
                 m = max(u.min_range_vs(target) for u in close) / TILE
                 lines.append(("TOO CLOSE", 13, Theme.WARN, True))
-                lines.append((f"minimum range {m:g} tiles - backs off first", 11, Theme.TEXT_DIM,
-                              False))
+                if all(u.immobile for u in close):
+                    lines.append((f"inside the {m:g}-tile dead zone - cannot fire", 11,
+                                  Theme.TEXT_DIM, False))
+                else:
+                    lines.append((f"minimum range {m:g} tiles - backs off first", 11,
+                                  Theme.TEXT_DIM, False))
             if lines:
                 # above the cursor, clear of the (nearby) trucks' attack plate
                 self._plate(surf, (pos[0], pos[1] - 44 - 17 * len(lines)), lines, below=0)

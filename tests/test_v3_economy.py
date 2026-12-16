@@ -293,7 +293,8 @@ def test_sell_refunds_80_percent_and_removes_the_building():
     price = data.building_def("coalition", "vehicle_factory").cost
     assert w.sell_value(fac.id) == int(round(price * data.SELL_RATIO)) == 960
     assert w.can_sell(fac.id) == (True, "")
-    assert w.ability_state(fac.id)["sell"] == {"can": True, "value": 960, "reason": ""}
+    assert w.ability_state(fac.id)["sell"] == {"can": True, "value": 960, "reason": "",
+                                              "refund": 0}
     tiles = fac.tiles()
     assert w.cmd_sell(fac.id) == 960
     assert p.oil == 1960 and w.get(fac.id) is None
@@ -302,7 +303,8 @@ def test_sell_refunds_80_percent_and_removes_the_building():
     evs = w.drain_events()
     sold = of(evs, "sold")
     assert sold == [{"type": "sold", "pid": 0, "id": fac.id, "kind": "building",
-                     "role": "vehicle_factory", "x": fac.x, "y": fac.y, "amount": 960}]
+                     "role": "vehicle_factory", "x": fac.x, "y": fac.y, "amount": 960,
+                     "refund": 0}]
     assert not of(evs, "destroyed")
     assert p.stats["buildings_lost"] == 0
 

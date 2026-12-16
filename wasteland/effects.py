@@ -730,6 +730,78 @@ class Effects:
                                delay=0.1 + k * 0.08))
         self.add_fire(x, y, rng.uniform(5, 9), 4.0, spread=10)
 
+    def ram_hit(self, x: float, y: float) -> None:
+        """A bulldozer blade biting into a building / vehicle: a shower of
+        hot sparks, chips of concrete and scrap, and grinding dust."""
+        rng = self.rng
+        self._add(Particle("glow", x, y, 4.0, 0.1, 5, "fire", L_GLOW))
+        self.sparks(x, y, 4.0, 7, 85, 0.35)
+        for _ in range(3):
+            a = rng.uniform(0, math.tau)
+            sp = rng.uniform(15, 40)
+            self._add(Particle("debris", x, y, 3.0, 0.7, rng.uniform(0.8, 1.4), "smoke_dark",
+                               L_LOW, vx=math.cos(a) * sp, vy=math.sin(a) * sp,
+                               vz=rng.uniform(25, 55), gravity=240.0))
+        self._add(Particle("puff", x + rng.uniform(-3, 3), y + rng.uniform(-3, 3), 1.0,
+                           rng.uniform(0.6, 0.9), 2.4, "dust", L_LOW, vz=6, grow=6,
+                           drag=2, alpha=0.55))
+
+    def boots_dust(self, x: float, y: float, n: int = 1) -> None:
+        """Infantry boarding / leaving a landed transport: small dust puffs."""
+        rng = self.rng
+        for _ in range(max(1, min(8, n))):
+            self._add(Particle("puff", x + rng.uniform(-10, 10), y + rng.uniform(-8, 8), 0.5,
+                               rng.uniform(0.4, 0.7), 1.6, "dust", L_LOW, vz=5, grow=4,
+                               drag=2, alpha=0.5))
+
+    def oil_fireball(self, x: float, y: float, radius: float = 80.0) -> None:
+        """A loaded oil harvester exploding: a white flash, a huge rolling
+        fireball of burning crude, a dust shockwave the size of the blast,
+        burning debris arcing out, a black oil-smoke column, a wide scorch
+        mark and a screen shake."""
+        rng = self.rng
+        radius = max(24.0, radius)
+        self._recent_blasts.append((x, y, self.time))
+        self._add(Particle("glow", x, y, 8.0, 0.3, int(min(48, radius * 0.55)), "white",
+                           L_GLOW))
+        self._add(Particle("glow", x, y, 14.0, 1.1, int(min(46, radius * 0.5)), "fire",
+                           L_GLOW))
+        self._add(Particle("ring", x, y, 0.0, 0.5, 5.0, "white", L_GROUND,
+                           grow=radius * 2.0 / 0.5))
+        self._add(Particle("ring", x, y, 0.0, 0.8, 4.0, "dust", L_GROUND,
+                           grow=radius * 1.6 / 0.8, delay=0.06))
+        self.explosion(x, y, "large", 0.0, scorch=False)
+        for _ in range(14):                # rolling crude fireball
+            a = rng.uniform(0, math.tau)
+            sp = rng.uniform(0.25, 0.6) * radius
+            self._add(Particle("flame", x + math.cos(a) * 5, y + math.sin(a) * 4,
+                               rng.uniform(3, 12), rng.uniform(0.8, 1.4), rng.uniform(8, 13),
+                               "fire_y", L_FIRE, vx=math.cos(a) * sp, vy=math.sin(a) * sp * 0.8,
+                               vz=rng.uniform(20, 50), grow=5.0, drag=1.8,
+                               delay=rng.uniform(0.0, 0.15)))
+        for _ in range(9):                 # burning debris (trails of smoke)
+            a = rng.uniform(0, math.tau)
+            sp = rng.uniform(50, 110) * min(1.6, radius / 80.0)
+            p = Particle("debris", x, y, 5.0, 2.0, rng.uniform(1.5, 2.4), "smoke_dark", L_LOW,
+                         vx=math.cos(a) * sp, vy=math.sin(a) * sp, vz=rng.uniform(80, 150),
+                         gravity=240.0)
+            p.trail = 1.0
+            self._add(p)
+        for k in range(6):                 # black oil smoke column
+            self._add(Particle("puff", x + rng.uniform(-5, 5), y + rng.uniform(-5, 5),
+                               8.0 + k * 12.0, rng.uniform(3.5, 5.0), 9.0 - k * 0.4,
+                               "smoke_dark", L_SMOKE, vx=rng.uniform(2, 8),
+                               vy=rng.uniform(-3, 3), vz=rng.uniform(14, 26), grow=8.0,
+                               drag=0.4, alpha=0.95, delay=0.2 + k * 0.08))
+        self.sparks(x, y, 8.0, 12, 140, 0.6)
+        self.add_scorch(x, y, int(radius * 1.6))
+        for _ in range(4):                 # burning oil splashes
+            a = rng.uniform(0, math.tau)
+            r = rng.uniform(0.1, 0.6) * radius
+            self.add_fire(x + math.cos(a) * r, y + math.sin(a) * r, rng.uniform(3, 6), 3.4,
+                          spread=8)
+        self.shake(x, y, 6.0, 0.8)
+
     def intercept(self, x: float, y: float, z: float, src=None) -> None:
         """Trophy system kill: a white flash and shrapnel where the rocket
         dies, and the interceptor's streak from the launcher."""
@@ -955,6 +1027,10 @@ class Effects:
                 self._on_shot(event)
             elif t == "impact":
                 self._on_impact(event)
+            elif t == "explosion" and event.get("blast"):
+                # a loaded oil harvester goes up (section 13)
+                self.oil_fireball(float(event["x"]), float(event["y"]),
+                                  float(event.get("radius", 2.5 * 32.0) or 80.0))
             elif t == "explosion":
                 z = float(event.get("z", data.HELI_ALTITUDE if event.get("air") else 0.0))
                 self.explosion(float(event["x"]), float(event["y"]),
@@ -971,6 +1047,10 @@ class Effects:
                 self._add(Particle("puff", float(event["x"]), float(event["y"]),
                                    float(event.get("z", 30.0)), 0.5, 1.6, "smoke", L_SMOKE,
                                    vz=-6, grow=3.0, drag=1.0, alpha=0.45))
+            elif t in ("pickup", "unload") and event.get("infantry"):
+                # soldiers jump in / out of a landed transport: a little dust
+                self.boots_dust(float(event["x"]), float(event["y"]),
+                                int(event.get("count", 1) or 1) if t == "unload" else 1)
             elif t in ("pickup", "unload"):
                 self.rotor_wash(float(event["x"]), float(event["y"]), 12, 18.0)
             elif t == "repair_started":
@@ -1041,7 +1121,13 @@ class Effects:
             else:
                 self.rotor_wash(x, y, 5, 10.0)
         elif t == "landed":
-            self.rotor_wash(float(ev["x"]), float(ev["y"]), 10, 16.0)
+            if ev.get("field"):
+                # a transport touching down in the open: a big dust ring
+                self.rotor_wash(float(ev["x"]), float(ev["y"]), 18, 26.0)
+                self._add(Particle("ring", float(ev["x"]), float(ev["y"]), 0.0, 0.5, 4.0,
+                                   "dust", L_GROUND, grow=60.0))
+            else:
+                self.rotor_wash(float(ev["x"]), float(ev["y"]), 10, 16.0)
         elif t == "field_repaired":
             u = self._entity(ev.get("unit"))
             x, y = (u.x, u.y) if u is not None else (float(ev["x"]), float(ev["y"]))
@@ -1219,6 +1305,9 @@ class Effects:
             return
         if wh in ("fire", "missile"):
             return      # the splash / blast comes with barrel_impact / missile_impact
+        if wh == "ram" or ev.get("ram"):
+            self.ram_hit(x, y)
+            return
         self.sparks(x, y, z + 2, 3, 50, 0.25)
 
     def _on_destroyed(self, ev: dict) -> None:

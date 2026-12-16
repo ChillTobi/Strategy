@@ -547,7 +547,60 @@ def _bulldozer(f, P) -> UnitModel:
     else:
         for y in (-7.0, -2.5, 2.5, 7.0):
             m.add(_spike((12.4, y, 6.0), (15.2, y, 6.3), 0.7, P.metal2))
-    return UnitModel(body=m, muzzle=(12.0, 4.0))
+    return UnitModel(body=m, muzzle=(12.0, 4.0), extras={"plates": _dozer_plates(P, coal)})
+
+
+#: bright welded steel of add-on armour: stands out against rust and paint
+_ARMOUR_STEEL = (176, 178, 170)
+
+
+def _dozer_plates(P, coal: bool) -> Model:
+    """Welded armour of a bulldozer with the Raiders' heavy armor upgrade
+    (section 13, ``Unit.plated``), in bright steel so that it reads at a
+    glance from above: sloped wing plates over the tracks that widen the
+    silhouette, a steel frame round the (still team-coloured) roof, a
+    riveted glacis plate on the hood, slotted cab plates and a doubled blade
+    with a row of welded teeth."""
+    m = Model()
+    steel = _ARMOUR_STEEL
+    dark = P.gun
+    rivet = P.black
+    for s in (-1, 1):
+        # sloped wing plates: from the fender edge out and down over the tracks
+        m.add(box_at(-11.6, min(s * 4.2, s * 9.0), 5.8, 8.6, max(s * 4.2, s * 9.0), 7.0,
+                     steel))
+        m.add(prism_x([(s * 9.0, 7.0), (s * 10.6, 4.6), (s * 10.6, 3.6), (s * 9.0, 5.8)],
+                      -11.6, 8.6, steel))
+        for x in (-9.6, -5.4, -1.2, 3.0, 7.0):            # rivet rows on the wings
+            m.add(box_at(x, s * 5.6 - 0.35, 7.0, x + 0.7, s * 5.6 + 0.35, 7.4, rivet))
+            m.add(box_at(x, s * 8.4 - 0.35, 7.0, x + 0.7, s * 8.4 + 0.35, 7.4, rivet))
+        # cab side plates with a vision slit
+        cy0, cy1 = (3.9, 4.6) if s > 0 else (-4.6, -3.9)
+        m.add(box_at(-8.9, cy0, 8.0, -1.0, cy1, 10.6, steel))
+        m.add(box_at(-8.9, cy0, 11.6, -1.0, cy1, 13.6, steel))
+    # steel frame round the roof: the team colour stays visible inside it
+    for y0, y1 in ((-5.0, -3.4), (3.4, 5.0)):
+        m.add(box_at(-9.8, y0, 14.6, -0.2, y1, 15.8, steel))
+    for x0, x1 in ((-9.8, -8.4), (-1.6, -0.2)):
+        m.add(box_at(x0, -3.4, 14.6, x1, 3.4, 15.8, steel))
+    # front cab cage
+    m.add(box_at(-1.2, -4.0, 8.0, -0.4, 4.0, 10.8, steel))
+    m.add(box_at(-1.2, -4.0, 11.8, -0.4, 4.0, 13.6, steel))
+    # riveted glacis plate over the hood
+    m.add(prism_y([(0.0, 8.4), (6.0, 8.4), (8.0, 6.4), (8.0, 5.6), (6.0, 7.6), (0.0, 7.6)],
+                  -4.8, 4.8, steel))
+    for x in (1.0, 3.4, 5.6):
+        for y in (-3.8, 3.2):
+            m.add(box_at(x, y, 8.4, x + 0.6, y + 0.6, 8.9, rivet))
+    # a doubled blade face with welded ribs and a row of steel teeth on top
+    m.add(box_at(13.0, -10.2, 0.4, 14.0, 10.2, 7.4, steel))
+    for y in (-8.0, -3.0, 2.0, 7.0):
+        m.add(box_at(13.9, y, 0.8, 14.5, y + 1.0, 6.8, dark))
+    for y in (-9.0, -5.4, -1.8, 1.8, 5.4, 9.0):
+        m.add(_spike((13.4, y, 7.2), (17.2, y, 7.6), 0.9, steel))
+    if not coal:
+        m.add(box_at(13.0, -10.4, 7.2, 14.2, 10.4, 7.9, P.rust3))
+    return m
 
 
 def _harvester(f, P) -> UnitModel:

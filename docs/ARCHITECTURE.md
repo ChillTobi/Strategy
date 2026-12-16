@@ -234,7 +234,7 @@ Otherwise → move. Air units ignore terrain.
 {"type":"building_placed", "pid", "id", "role"}
 {"type":"building_complete", "pid", "id", "role"}
 {"type":"destroyed", "pid", "id", "kind": "unit"|"building", "role", "x","y", "by": pid|None}
-{"type":"under_attack", "pid", "id", "x","y"}            # throttled: max 1 per 8 s per player
+{"type":"under_attack", "pid", "id", "x","y", "kind"}    # throttled: max 1 per 8 s per player; kind "unit"|"building"
 {"type":"insufficient_oil", "pid"}
 {"type":"low_power", "pid"}                              # when it starts
 {"type":"cannot_build", "pid", "reason": str}
@@ -308,7 +308,8 @@ class Projectile:
   a Shift-click in the HUD queues `QUEUE_BATCH` = 5).
   `cmd_train` checks `can_produce` (completed producer building owned,
   prereqs, main building **not** required for training) and oil, pays, enqueues.
-  Progress `dt / build_time` × (`LOW_POWER_PRODUCTION_FACTOR` if low power).
+  Progress `dt / build_time` × (`LOW_POWER_PRODUCTION_FACTOR` if low power and the
+  producer consumes energy, `power < 0`; the main building and barracks run at full speed).
   Finished units spawn at a free tile next to the building's exit and move to
   the rally point if set. Helicopters spawn on the pad at `HELI_ALTITUDE`.
 * **Power**: completed buildings add `defn.power` (+produce / -consume).
@@ -1017,10 +1018,15 @@ can_disable(bid) -> bool
 cmd_sell(bid) -> int        # refund sell_value + production queue / research in full (event
                             # production_refund) and remove; main building refused. Returns
                             # the building's refund (0 = refused, cannot_build event)
-can_sell(bid) -> (bool, reason); sell_value(bid) -> int     # round(paid * SELL_RATIO)
-cmd_sell_unit(uid) -> int   # unit parked on an own repair pad: round(cost * UNIT_SELL_RATIO)
+can_sell(bid) -> (bool, reason); sell_value(bid) -> int     # round(paid * SELL_RATIO), minus
+                            # the free unit's cost * SELL_RATIO while Building.free_unit_id
+                            # (the refinery's harvester) lives (never below 0)
+cmd_sell_unit(uid) -> int   # unit parked on an own repair pad: round(paid * UNIT_SELL_RATIO);
+                            # Unit.paid = the queue entry's cost, 0 for a free unit, None
+                            # (older saves, spawn_unit) = its list price
 can_sell_unit(uid) -> (bool, reason)   # "Park it on a <Repair Depot> to sell it",
-                            # "Unload the vehicle first", "Only vehicles and helicopters ..."
+                            # "Unload the vehicle first", "Unload the passengers first",
+                            # "Only vehicles and helicopters ..."
 unit_sell_value(uid) -> int
 cmd_repair(ids, station_id, park=False) -> int   # park=True: undamaged units drive onto the
                             # pad and stay ("parked") until ordered away or another unit waits
@@ -1040,7 +1046,9 @@ can_research(bid, upgrade_id) -> (bool, reason)   # oil not checked; reasons: "A
                             # "Requires Science Center", "Under construction", ...
 research_state(bid) -> {"active": id|None, "progress", "halted": bool, "options": [{"id",
                             "name", "cost", "time", "description", "state": "done"|"active"|
-                            "available"|"locked", "reason"}]}   # {} without researches
+                            "available"|"busy"|"locked", "reason"}]}   # {} without researches
+    # "busy": only waits for the building's running research ("Busy researching X")
+    # or the same upgrade elsewhere; "locked": a missing prerequisite (reason)
 has_upgrade(pid, id) -> bool; upgrade_factor(pid, role, attr) -> float
 ability_unlocked(pid, role, ability) -> bool   # "scanner" / "trophy" gate
 apply_upgrades(entity); complete_research(pid, id, b=None)  # completion hook (tests use it)
@@ -1170,7 +1178,8 @@ damaged completed building) and `"repair"` for a single undamaged
 vehicle / helicopter on an own repair station (it parks: `cmd_repair(...,
 park=True)`); groups of undamaged units still gather beside the station.
 `ability_state(eid)` (P1) now also answers for **buildings**: `{"sell":
-{"can","value","reason"}, "power": {"can_disable","enabled"}, "research":
+{"can","value","reason","refund"}` ("refund": oil the sale also returns from the
+queue / research / bought missile), "power": {"can_disable","enabled"}, "research":
 research_state}` (research only where `researches`); units: `"sell":
 {"can","value","reason"}` (vehicles / aircraft), `"dozer": {"state","fix_id",
 "fix_state","build_id","queued"}` (bulldozers).
@@ -1333,6 +1342,8 @@ research_state}` (research only where `researches`); units: `"sell":
 
 ```
 {"type":"sold", "pid", "id", "kind": "building"|"unit", "role", "x","y", "amount"}    # P1
+    # buildings: "amount" = everything credited, "refund" = the part of it from the
+    # refunded queue / research / bought missile (cmd_sell returns the building part)
 {"type":"building_toggled", "pid", "id", "role", "enabled": bool}                      # P1
 {"type":"building_repaired", "pid", "id", "role", "x","y"}    # dozer repair finished  P1
 {"type":"wall_placed", "pid", "ids": [...], "count", "cost"}                           # P1
@@ -1476,7 +1487,7 @@ Burning fields (`FireDef(kind, radius, duration, intensity)`):
 
 | Field | Radius | Duration | Intensity | Started by |
 |---|---|---|---|---|
-| `FLAME_PATCH` (`"patch"`) | 0.75 tiles | 2.5 s | 0.6 | every flamethrower hit (at the target; on a building at its edge facing the shooter) |
+| `FLAME_PATCH` (`"patch"`) | 0.75 tiles | 2.5 s | 0.6 | every flamethrower hit (at the target; on a building at its edge facing the shooter; pushed along the line of fire so it never reaches the shooter itself) |
 | `BARREL_FIRE` (`"barrel"`) | 2 tiles | 8 s | 1.0 | every barrel impact |
 | `RIG_FIRE` (`"rig"`) | 2 tiles around the rig centre | 8 s | 1.0 | a burning oil rig (the rig itself is not hurt by its own field) |
 
@@ -1603,7 +1614,10 @@ can_build_role / can_produce / can_research: "Not available to the <faction name
 * **Flame / barrel impacts** (`projectile_impact` → `_impact_fire`): with
   `ignites`, an enemy completed oil rig that is the direct target or under the
   impact point is set on fire (`ignite_rig`); with `fire`, `add_fire` at the
-  impact point (a flame on a building: at its edge facing the shooter).
+  impact point (a flame on a building: at its edge facing the shooter). A
+  field that would reach the ground unit that fired it is moved along the
+  line of fire until it does not (`_fire_clear_of_shooter`: a Torcher next
+  to its target never sets itself on fire).
   Events `barrel_impact` (barrels) / `missile_impact` (missiles) after the
   usual `impact`.
 * **Burning fields** (`World._update_fires`, after the separation step): expired
@@ -1841,3 +1855,315 @@ sell_value(bid)      # a site with build_progress == 0 refunds 100 % of paid
   queued (... oil)".
 * **AI**: may use `queue=True` but does not have to; production respects
   `data.MAX_QUEUE` (= 10) through `cmd_train`.
+
+## 13. Artillery and transport rework
+
+Binding for the UI (APP), GFX, sound and AI owners after the simulation part
+(implemented: `data.py`, `world.py`, `entities.py`; tests in
+`tests/test_v7_artillery.py`, `tests/test_v7_transport.py`,
+`tests/test_v7_misc.py`).  Sections 2–12 stay valid unless this section
+changes them.  Every new field has a default, old saves load.  **No new event
+types** were added (the sound test voices every event type): the new
+situations reuse `landed`, `pickup`, `unload`, `impact`, `explosion`, `shot`,
+`mark` and `cannot_move` with extra keys (13.7).
+
+### 13.1 What changed
+
+| What | Before | Now |
+|---|---|---|
+| Coalition `cannon_truck` | "Cannon Truck", needs a factory | **"Artillery"** (role id unchanged; Raiders keep "Boomstick Truck", described as artillery), prereqs `("com_station",)` → lock reason "Requires Com Station" (Raiders: their com station's name) |
+| `heavy` (both factions) | needs a power plant | prereqs `("science_center", "power_plant")` → "Requires Science Center" |
+| Sniper rifle | 9 tiles, sight 10 | **13.5 tiles** (x1.5), sight **14** (MARK reaches as far as the sniper sees) |
+| Sniper marks | 30 s, auto-shelled by fortified trucks | **stay** until replaced / cleared / the sniper dies; shelled **only on order** (FIRE AT MARK), imprecisely |
+| Fortified artillery | 1.5x range | 1.5x range **and a 4-tile dead zone** (`FortifyDef.min_range`); the heavy tank's fortify is unchanged |
+| ATTACK (A) | enemy = attack, ground = attack-move | **force attack**: any entity (enemy, own, neutral) or a ground point; ground = fire at that point (`cmd_attack_move` still exists for scripts / the AI, no key) |
+| Atlas mode switch | only landed on the pad | landed on an own pad **or hovering idle within 2.5 tiles of a free own pad** (it then lands there); bombs loaded never block it |
+| Atlas transport | hooks one vehicle while hovering | **one vehicle XOR up to 8 infantry**; loading and unloading need a **landing** on a clear spot; landed it is a ground target; passengers die with it |
+| Harvester | dies | with oil on board it **explodes** (area damage to everyone + a short fire) |
+| Bulldozer | builds / repairs | also **rams buildings** on order (I2); Raiders upgrade **Scrap Plating** (`heavy_armor`) |
+
+### 13.2 `data.py`
+
+```python
+FortifyDef.min_range = 0.0 (tiles; cannon_truck 4.0), .min_range_px
+FortifyDef.mark_splash = 32.0      # px: splash of a shell fired into a mark (at least)
+FortifyDef.mark_scatter = 0.35     # the mark circle grows by this at full mark reach
+MARK_PERMANENT = 1e9; MarkDef.duration = MARK_PERMANENT      # marks stay
+RamDef(dps=25, reach=1.05 tiles, warhead="ram", unlock="ram_light", event_every=0.5)
+BlastDef(radius=2.5 tiles, damage=250, warhead="blast", min_radius=1.0, fire, min_fire=0.75,
+         chain=2.2)   # loaded harvesters in it: + chain x falloff x own load x max hp
+BLAST_FIRE = FireDef(kind="blast", radius=1.75, duration=5, intensity=1)
+HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
+DAMAGE_TABLE["ram"]   = infantry 0, light 1.0, medium 0, heavy 0, building 1.0, air 0
+DAMAGE_TABLE["blast"] = 1.0 / 1.0 / 0.85 / 0.65 / building 0.8 / air 0
+UnitDef.troop_capacity (heavy_heli 8), .ram (bulldozer RamDef()), .blast (harvester)
+UnitDef.can_ram, .can_carry_troops; can_attack_cmd now includes the ram (bulldozers
+    get the ATTACK button)
+UpgradeDef.armor_mult (damage taken), .ram_mult (ram damage)
+"heavy_armor": Raiders only ("Scrap Plating"; Coalition name "Heavy Armor" is never
+    shown), science center, 1000 oil, 40 s, roles ("bulldozer",), armor_mult 0.6,
+    ram_mult 1.5, unlocks ("ram_light",)
+LANDED_ALTITUDE = 3 (z of a transport landed in the field), BOARD_REACH = 0.9 tiles,
+BOARD_PATIENCE = 20 s (a landed transport waits that long for its infantry),
+CARGO_DWELL = 0.5 s (on the ground before lifting / setting down)
+```
+
+### 13.3 Entity attributes (read-only for GFX / APP / AI)
+
+```python
+Entity.air_layer        # True for aircraft that are NOT landed in the field: the hit
+                        # layer (weapons, splash, fire, bombs use it).  Unit.is_air stays
+                        # "is a flying type" (movement, drawing height, separation).
+Entity.ground_range() / ground_min_range() / weapon_min_range(w, air=False)
+Unit.touchdown          # transport landed in the field to load / unload (ground target)
+Unit.passengers         # [Unit] infantry on board (NOT in world.entities; carried_by =
+                        # heli id; saved nested like Unit.carried)
+Unit.cargo_count, .cargo_room (0 while a vehicle hangs below), .has_cargo
+Unit.load_ids           # pickup order: ids still to load (vehicle or infantry)
+Unit.land_pos           # where it lands (pickup / unload), Unit.cargo_t (s on the ground)
+Unit.carry_state        # pickup: "to_unit" -> "landing" -> "loading";
+                        # unload: "to_drop" -> "landing" -> "unloading"
+                        # (old saves: "hooking" -> "to_unit", "lowering" -> "to_drop")
+Unit.board_id           # infantry with order "board": the transport it walks to
+Unit.fire_pos           # order "attack_ground": the point it fires at
+Unit.mark_id            # order "bombard": the mark it shells
+Unit.attack_force       # the current attack / ram is a force attack (own targets allowed)
+Unit.upgrade_armor, .upgrade_ram   # cached upgrade factors (1.0)
+Unit.plated             # upgrade_armor < 1 (Scrap Plating): DRAW EXTRA ARMOUR PLATES
+Unit.has_min_range      # also True for a fortified artillery (dead zone)
+Projectile.force        # impact hurts the shooter's side too (never the shooter)
+Projectile.splash       # px override of the weapon's splash (mark shells) or None
+New orders: "attack_ground", "bombard", "ram", "board" (all count as busy for the AI's
+    ABILITY_ORDERS where it matters: "bombard", "board" should be added there).
+```
+
+### 13.4 World commands and queries
+
+```python
+# -- force attack (J1) ---------------------------------------------------------
+cmd_attack(ids, target_id, force=False) -> int
+    # force=True (ATTACK): own / neutral targets allowed (friendly fire); units
+    # that cannot hit the target ignore it (one cannot_move "Cannot attack that
+    # target"); without force (right-click) own targets are ignored and unarmed
+    # units move toward the enemy as before.  Bomber Atlas: bomb run (own target:
+    # on its spot); bulldozers: order "ram" (can_ram); fortified units refuse
+    # targets beyond their range (FORTIFIED_REASON) or inside the dead zone
+    # (MIN_RANGE_REASON "Too close - inside the minimum range").  Towers in ids
+    # take the target in range.  Returns units / towers given the target.
+cmd_attack_ground(ids, x, y) -> int
+    # order "attack_ground": close in until (x, y) is within a ground weapon's
+    # range (backing off out of a minimum range), then fire at the point until
+    # STOP / a new order; splash hits whatever stands there (own too); MGs just
+    # hit the ground.  Bombers: bomb run on the point.  No ground weapon (and
+    # bulldozers): refused, one cannot_move "Cannot attack the ground".
+attack_action(ids, x, y) -> "bombard" | "attack" | "force_attack" | "bomb" | "ram"
+                           | "attack_ground" | ""      ("": nobody can - invalid cursor)
+    # "bombard" only if some selected artillery may fire at that mark
+    # (artillery_can_fire_at_mark); immobile (fortified / switching) units only
+    # count for targets / points between their minimum range and their range.
+cmd_attack_at(ids, x, y) -> same string; fortified artillery + a click inside an own
+    mark -> cmd_fire_at_mark; else entity under the cursor (any owner) ->
+    cmd_attack(force=True); else cmd_attack_ground.  "" emits one cannot_move
+    with the reason (MARK_RANGE_REASON / FORTIFY_FIRST_REASON, FORTIFIED_REASON,
+    MIN_RANGE_REASON, else "Cannot attack that").
+    # attack_ground on a ground unit: it paths to World.fire_spot(u, x, y, rng,
+    # min_rng) - the nearest reachable tile with the point between min_rng and
+    # ~90 % of rng; none (a point in a wide lake) or still out of range after
+    # MAX_BUILD_TRIES approaches: cannot_move "Target out of reach", idle.
+# -- sniper marks and the artillery (G2-G5) -----------------------------------
+marks: dicts {"id", "pid", "sniper", "x", "y", "radius" px, "placed", "until"}
+    ("until" = placed + MARK_PERMANENT; GFX: age = time - placed, no expiry blink)
+cmd_mark(sniper_id, x, y) -> bool        # replaces the sniper's mark (new id)
+cmd_clear_mark(sniper_id) -> bool        # CLEAR MARK (no event)
+mark_of(sniper_id), marks_of(pid), mark_by_id(mark_id), mark_at(pid, x, y) -> dict|None
+mark_rings(mark) -> {"inner": px, "outer": px}
+    # outer = 3 x the artillery's normal range (150mm included; 18 tiles base);
+    # inner = the distance from which no scattered shell can land in the
+    # fortified dead zone: (min_range + R) / (1 - R x mark_scatter / outer)
+    # for a mark of radius R (~6.8 tiles for the 4-tile dead zone and a
+    # 2.5-tile mark).  fire_at_point also pushes any shell that would land in
+    # the shooter's dead zone out to its edge.  An artillery whose centre is
+    # between the rings (distance to the mark centre) AND that is fortified can
+    # bombard it.  Draw both rings for the owner when a sniper / an artillery is
+    # selected or the mark is hovered (faintly otherwise is fine).
+is_artillery(u) -> bool                  # fortify.mark_range_mult > 0 (cannon_truck)
+artillery_can_fire_at_mark(uid, mark_id=None) -> (bool, reason)
+    # reasons: "Not artillery", "No mark", "Fortify first",
+    #          "Out of range - place between the rings and fortify"
+    # mark_id None: the nearest own mark between its rings
+mark_for(uid, mark_id=None) -> dict|None # the mark it would shell
+cmd_fire_at_mark(ids, mark_id=None) -> int
+    # order "bombard" for each artillery that may; others: one cannot_move with
+    # the reason.  Shells (normal reload) land at a random point inside the mark
+    # (radius x (1 + 0.35 x distance / mark reach)), splash >= 32 px, hurt
+    # everyone there (own units too).  Ends on STOP / new order / undeploying /
+    # the mark gone (replaced, cleared, sniper dead).  Right-click (cmd_smart)
+    # into an own mark with fortified artillery selected = the same.
+fire_at_point(shooter, weapon, x, y, mark=None)   # (update_weapons) one ground shot
+find_target: no longer extends into marks; skips targets inside min ranges.
+# -- Atlas (H1 / H2) ------------------------------------------------------------
+can_set_heli_mode(eid, mode) -> (bool, reason)
+    # True when landed on an own pad OR idle / holding within PAD_SWITCH_TILES
+    # (2.5) of an own usable pad whose slot is free.  Reasons: "Land on a Heliport
+    # to switch mode", "Unload the vehicle first", "Unload the passengers first".
+cmd_set_heli_mode(ids, mode) -> int      # hovering beside the pad: lands there
+    # (order "land"); bombs -> 0 (transport) / reloaded on the pad (bomber)
+can_load(heli, e) -> bool                # own vehicle (can_lift) or own infantry with room
+can_lift(heli, v)                        # + the transport must be empty (no passengers)
+landing_spot(x, y, heli) -> (x, y)|None  # passable, no building, no ground unit
+cmd_load(heli_ids, target_ids) -> int    # vehicles: nearest empty heli each; infantry
+    # fill the rest (8 each, nearest first; their order "board").  Returns helis ordered.
+cmd_pickup(heli_ids, vehicle_id) -> bool # = cmd_load(heli_ids, [vehicle_id]) > 0
+cmd_board(inf_ids, heli_id) -> int       # infantry board an own transport (joins a
+    # landing in progress); refusals: cannot_move "No room on board" /
+    # "Switch to transport mode".  Returns infantry ordered.
+board(heli, inf)                         # (entities) infantry gets in: leaves entities
+unload_cargo(heli) -> bool               # (entities) vehicle set down / passengers out
+cmd_unload(heli_ids, x, y)               # any cargo: fly, land on landing_spot, unload,
+    # take off; no spot -> unload_failed (as before)
+carrier_of(uid)                          # also finds passengers (keeps control groups)
+carried_units(pid)                       # vehicles only (as before)
+# -- bulldozer and harvester (I1 / I2 / K3) -------------------------------------
+can_ram(u, t, force=False) -> bool       # enemy buildings (walls, sites too); light
+    # ground vehicles with "ram_light" (heavy_armor); own targets only with force;
+    # never infantry / aircraft.  Bulldozers never ram on their own.
+harvester_blast(h, by_pid)               # (kill) loaded harvester fireball
+kill(e, by_pid, by_id, blast=True)       # blast=False: cargo dying with its Atlas
+damage(): units take amount x upgrade_armor
+# -- right-click (cmd_smart / smart_action) ---------------------------------------
+# bulldozer on an enemy building (or light vehicle with Scrap Plating) -> ram
+#   (smart_action "attack"); infantry on an own transport with room -> board
+#   (smart_action "pickup"); transport on own infantry / vehicle -> load
+#   ("pickup"); transport with cargo on ground -> unload; fortified artillery
+#   into an own mark -> bombard ("attack").
+```
+
+`ability_state(uid)` additions:
+
+```python
+"attack": {"ground": bool (has a ground weapon), "ram": bool, "order": "attack" |
+           "attack_ground" | "bombard" | "ram" | "", "point": (x, y) | None}
+"fortify": + "min_range" px
+"bombard": {"can", "reason", "marks" (own marks), "mark" (id being shelled | None),
+            "inner", "outer"}                      # artillery only
+"mark": + "id", "permanent": True, "age" s, "rings": mark_rings | None
+           ("left" is huge now: do not show a countdown)
+"heli": + "passengers", "capacity", "passenger_roles", "carry_state", "touchdown",
+          "boarding" (ids still expected)
+"dozer": + "ram" (target id | None), "plated", "ram_light"
+```
+
+### 13.5 Simulation rules
+
+* **Marks** have ids (`World.next_mark_id`, saved); a sniper keeps one mark;
+  marking does not reveal it.
+* **Fortified artillery**: auto-targets visible enemies within 1.5x range but
+  never inside the dead zone (also not via `cmd_attack`, `cmd_attack_ground`,
+  retaliation); a target that drifts into the dead zone is dropped.  Mobile
+  artillery has no minimum range.  The bullet resistance stays.
+* **Bombardment** is manual only (B1's automatic fire into marks is gone).
+* **Force attack** targets stay attacked until destroyed / replaced / STOP;
+  a ground point forever until STOP.  Friendly fire credits nobody.
+* **Transport**: the Atlas flies to the cargo, chooses `landing_spot` next to
+  it (a vehicle: next to the vehicle; infantry: their centroid), lands
+  (`LANDED_ALTITUDE`, a vehicle sling at `CARRY_HANG_Z + 2`), emits
+  `landed` (`field: True`), and is a ground target until it lifts again.
+  A vehicle is lifted after `CARGO_DWELL`; infantry walk over and board one
+  by one (`pickup` with `infantry: True`); it takes off when full, when every
+  expected passenger is in, or after `BOARD_PATIENCE`.  Unloading: lands at
+  the drop point, vehicle set down / passengers placed around it (`unload`
+  with `infantry`, `count`), takes off.  If the transport dies, passengers
+  die (`destroyed` each); a harvester on the sling does not explode.
+* **Harvester blast**: radius `max(1, 2.5 x load)` tiles, centre damage
+  `250 x load`, linear falloff to 0 at the edge, warhead `blast`, every ground
+  unit / building (own too, aircraft not), credited to the killer; a
+  `BLAST_FIRE` field (radius `max(0.75, 1.75 x load)` tiles, 5 s).  A loaded
+  harvester caught in it also takes `chain x falloff x its load x its max hp`
+  (tank rupture, `BlastDef.chain = 2.2`): one right beside it (about 1.6
+  tiles, full load) explodes in turn, one further out only loses hp.
+* **Muzzle flash** (`data.MUZZLE_FLASH`, counter-play against the 13.5-tile
+  sniper and 18-tile bombardment): a hit by a unit at least 7 tiles away that
+  the victim's owner cannot see adds a `World.reveals` entry `{"kind":
+  "flash", "src": shooter id, ...}` for that player (1 tile, 3 s; refreshed
+  per shooter, saved).  A sniper is seen only during its own shot reveal.
+  GFX draws it as a pulsing red ring with ticks (`View._draw_reveals`).  The
+  AI remembers glimpses (`AIController.flash_seen`) and hunts stand-off
+  shooters (stealth or fortified) that shell its base area with
+  `counter_hunters` home units, vehicles first against snipers
+  (`_manage_counterfire`, job `AIController.counter`, saved).
+* **Ram**: within `reach` of the footprint / vehicle edge it deals
+  `dps x upgrade_ram x warhead factor` per second; buildings are approached via
+  `build_spot` (4 tries, then cannot_build "Target unreachable").
+* **Scrap Plating** applies to existing and new Raider bulldozers
+  (`apply_upgrades`), carried units and passengers too.
+
+### 13.6 Save games
+
+New unit fields (`fire_pos`, `mark_id`, `ram_t`, `passengers`, `load_ids`,
+`land_pos`, `cargo_t`, `board_id`, `attack_force`), projectile fields
+(`force`, `splash`) and `World.next_mark_id`; old marks get ids and become
+permanent; old hooking / lowering transports land instead.
+
+### 13.7 Events (existing types, new keys)
+
+```python
+{"type": "landed", "pid", "id", "x", "y", "pad": None, "field": True, "loading": bool}
+{"type": "pickup", ..., "infantry": True, "passengers": n}      # a soldier boarded
+{"type": "unload", ..., "infantry": True, "count": n}           # passengers got out
+{"type": "impact", "x", "y", "z", "warhead": "ram", "splash": 0, "ram": True,
+ "pid", "id", "target"}                                          # blade hit (every 0.5 s)
+{"type": "explosion", "x", "y", "z": 0, "size": "large", "air": False, "blast": True,
+ "radius" px}                                                    # harvester fireball
+{"type": "shot", ..., "ground": True, "mark": id | None}         # force fire at a point
+{"type": "mark", ..., "mark": id, "duration": MARK_PERMANENT}
+{"type": "cannot_move", "pid", "id", "ids", "reason"}            # refusals (attack,
+    # fire at mark, board / load "No place to land there")
+```
+
+### 13.8 Notes for the other owners
+
+* **APP (input / HUD)**: `attack_cursor` must map the new `attack_action`
+  results — a distinct force-attack cursor for `"force_attack"` and
+  `"attack_ground"`, `"ram"` → attack cursor, `"bombard"` → artillery cursor,
+  `""` → invalid; the ATTACK tooltip / README controls describe the force
+  attack.  New buttons: **FIRE AT MARK** on a selected artillery whenever own
+  marks exist (hotkey suggestion: the next free key, e.g. `B`; disabled with
+  `ability_state["bombard"]["reason"]`; click = `cmd_fire_at_mark(ids)` on
+  the nearest mark, or target mode + click on a mark = that `mark_id`),
+  **CLEAR MARK** on a sniper with a mark (`cmd_clear_mark`), and the MARK
+  button status must not show a countdown any more.  UNLOAD must use
+  `has_cargo` (passengers too); sidebar "Passengers n/8" or "Carrying: X".
+  Right-click with infantry on an own Atlas = board (`smart_action` says
+  "pickup"); the `cannon_truck` is "Artillery" in all texts; README tables:
+  artillery needs a Com Station, the heavy tank a Science Center, sniper
+  range 13.5, Scrap Plating, harvester explosion, bulldozer ram.
+* **GFX**: draw the mark rings (13.4), marks without the expiry blink (use
+  `placed`), the Atlas on the ground while `touchdown` (z ≈ 3; rotor wash on
+  `landed` with `field`), boarding infantry, the harvester fireball
+  (`explosion` with `blast`), ram sparks (`impact` warhead `ram`), plated
+  bulldozers (`Unit.plated`), shells landing scattered in a mark.
+* **Music** (`music.py`): every piece is synthesised in a low-priority child
+  process (`compose_main`, started as `python -c ...` or, in the packaged
+  game, as `<exe> --compose-music <piece> <cache dir> <fallback wav>` -
+  `main.py` hands that over before anything else); the generator thread only
+  waits for it, so the game loop never competes with the synthesis for the
+  GIL.  Without a working child process it falls back to the paced
+  in-thread synthesis (`Pacer`).
+* **Sound**: optional — `impact` warhead `ram` (metal scrape), `explosion`
+  with `blast` (big fireball), `pickup` / `unload` with `infantry` (boots
+  instead of the winch / clunk).
+* **AI**: (1) sieges: the trucks must now be ordered to bombard —
+  `cmd_fire_at_mark([truck ids], mark_id)` once fortified between the rings
+  (`mark_rings`); marks stay, so clear / move them (`cmd_mark`) when the
+  target is gone; three AI tests are marked `xfail` until then
+  (`test_v3_ai.py::test_hard_ai_walls_sieges_and_rearms`,
+  `::test_wave_besieges_defences_with_fortified_trucks_and_a_sniper`,
+  `test_v4_ai.py::test_coalition_ai_fires_cruise_missiles_at_what_it_sees`).
+  (2) Build order: the artillery needs a com station and the heavy tank a
+  science center (`can_produce` explains) — do not stall waiting for them.
+  (3) Research `heavy_armor` (Raiders) when bulldozers ram; bulldozers may
+  ram walls in the way (`cmd_attack(dozers, wall_id)`).  (4) Ferrying still
+  works through `cmd_pickup` / `cmd_unload` (now with landings; `carry_state`
+  values changed); troop transport via `cmd_load` / `cmd_board` is optional.
+  (5) Add "bombard", "board", "attack_ground" and "ram" to `ABILITY_ORDERS`
+  where the AI must not re-task such units.

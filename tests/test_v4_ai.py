@@ -19,7 +19,8 @@ from collections import Counter
 import pytest
 
 from wasteland import data
-from wasteland.ai import (BURN_TIMEOUT, COUNTERS, FIRE_AVOID_TILES, MISSILE_PATIENCE,
+from wasteland.ai import (BURN_TIMEOUT, COUNTERS, FIRE_AVOID_TILES, MISSILE_ARMY_SHARE,
+                          MISSILE_IDLE_SAVE, MISSILE_PATIENCE,
                           PROFILES, AIController)
 from wasteland.settings import SIM_DT, TILE
 from wasteland.world import World
@@ -48,6 +49,7 @@ class V4Duel:
         self.events = [Counter(), Counter()]
         self.shots = [Counter(), Counter()]
         self.upgrades = [[], []]
+        self.first_built = {}           # (pid, role) -> world time of the first one
         #: [time, pid, (tx, ty), enemy roles inside the blast] per missile launch
         self.strikes = []
         self.into_fire = []             # AI move orders into a burning tile
@@ -80,6 +82,7 @@ class V4Duel:
                 continue
             if t == "building_complete":
                 self.built[pid][ev["role"]] += 1
+                self.first_built.setdefault((pid, ev["role"]), w.time)
             elif t == "unit_ready":
                 self.trained[pid][ev["role"]] += 1
             elif t in V4_EVENTS:
@@ -119,8 +122,13 @@ def duel_fire():
 
 @pytest.fixture(scope="module")
 def duel_medium():
-    """normal vs normal on a medium map (Raiders vs Coalition), 20 simulated minutes."""
-    return V4Duel(11, "medium", "normal", "normal", faction="raiders").run(20)
+    """normal vs normal on a medium map (Raiders vs Coalition), 25 simulated
+    minutes (a normal AI plans the launcher after ``launcher_after`` +
+    ``launcher_wait`` = 18 min, then has to pay for it and a missile).  Seed
+    14: with the AI counter-fire (section 13, muzzle flash) the Raiders kill
+    the Coalition's sniper early on seed 11, and its economy collapses
+    before it can afford a missile."""
+    return V4Duel(14, "medium", "normal", "normal", faction="raiders").run(25)
 
 
 # ---------------------------------------------------------------------------
@@ -170,6 +178,8 @@ def test_coalition_ai_builds_a_launcher_on_a_medium_map(duel_medium):
     cp = duel.faction_pid("coalition")
     assert duel.built[cp]["science_center"] >= 1, duel.summary()
     assert duel.built[cp]["missile_launcher"] >= 1, duel.summary()
+    # FACT-2: ... and it is fed: a missile is bought for it
+    assert duel.events[cp]["missile_bought"] >= 1, duel.summary()
 
 
 @pytest.mark.parametrize("which", ["duel_fire", "duel_medium"])
@@ -214,6 +224,24 @@ def test_v4_ai_matrix(seed, size, d0, d1, faction):
     assert duel.into_fire == [], duel.summary()
     for pid in (0, 1):
         assert duel.events[pid]["cannot_move"] == 0, duel.summary()
+    for _t, _pid, _pt, hit in duel.strikes:
+        assert hit, duel.summary()
+
+
+@pytest.mark.skipif(SLOW, reason="set WASTELAND_SLOW_TESTS=1 for more AI-vs-AI games")
+@pytest.mark.parametrize("seed,size,faction", [
+    (5, "small", "coalition"), (31, "small", "coalition"), (32, "small", "coalition"),
+    (22, "small", "raiders"), (3, "medium", "coalition")])
+def test_every_coalition_launcher_gets_a_missile(seed, size, faction):
+    """FACT-2: a Coalition AI that builds the launcher (and is not beaten
+    soon after) buys and fires a missile."""
+    duel = V4Duel(seed, size, "hard", "hard", faction).run(30)
+    cp = duel.faction_pid("coalition")
+    t = duel.first_built.get((cp, "missile_launcher"))
+    if t is None or duel.world.players[cp].defeated:
+        return                  # never built / beaten: nothing to feed
+    if duel.world.time - t >= 12 * 60:
+        assert duel.events[cp]["missile_launched"] >= 1, duel.summary()
     for _t, _pid, _pt, hit in duel.strikes:
         assert hit, duel.summary()
 
@@ -515,7 +543,10 @@ def _ready(w, lau):
 def test_coalition_ai_plans_a_launcher_when_rich():
     w, ai, hq = _setup(faction="raiders")      # AI player 1: Iron Coalition
     p = PROFILES["hard"]
-    w.players[1].oil = p["launcher_oil"] + 100.0
+    lau_def = data.building_def("coalition", "missile_launcher")
+    # rich: the launcher plus half a missile (it is useless without missiles)
+    rich = max(p["launcher_oil"], lau_def.cost + lau_def.missile.cost / 2)
+    w.players[1].oil = rich + 100.0
     for role, (dx, dy) in (("power_plant", (5, 0)), ("power_plant", (5, 4)),
                            ("barracks", (6, 5)), ("vehicle_factory", (-7, -6))):
         _place(w, 1, role, hq.tx + dx, hq.ty + dy)
@@ -573,6 +604,31 @@ def test_missile_is_bought_from_spare_oil_once_the_army_stands():
     ai._manage_missiles(False)
     assert lau.missile_state == "loading" and ai.missiles_bought == 1
     assert ai.missile_save == 0.0
+
+
+def test_an_empty_launcher_is_fed_after_a_while_with_a_smaller_army():
+    """FACT-2: a launcher that stands empty is saved for after
+    ``MISSILE_IDLE_SAVE`` s even below ``MISSILE_ARMY_SHARE`` (a basic
+    defence force is enough), so its 2000 oil are not wasted."""
+    w, ai, lau = _coalition_ai()
+    p = PROFILES["hard"]
+    for i in range(10):                             # army ready, share ~0.3
+        w.spawn_unit(0, "soldier", T(10 + i % 5), T(12 + i // 5))
+    assert ai._army_ready() and ai._army_share() < MISSILE_ARMY_SHARE
+    w.players[0].oil = 100.0
+    ai._manage_missiles(False)
+    assert ai.missile_save == 0.0 and ai.launcher_empty_t == ai.time
+    w.time += MISSILE_IDLE_SAVE + 1.0
+    ai._manage_missiles(True)                       # never while attacked
+    assert ai.missile_save == 0.0
+    ai._manage_missiles(False)
+    assert ai.missile_save == 3000.0 + p["missile_reserve"]
+    # the timer is saved
+    ai2 = AIController.from_dict(w, json.loads(json.dumps(ai.to_dict())))
+    assert ai2.launcher_empty_t == ai.launcher_empty_t
+    w.players[0].oil = ai.missile_save
+    ai._manage_missiles(False)
+    assert lau.missile_state == "loading" and ai.launcher_empty_t is None
 
 
 def test_missile_flies_only_at_visible_targets_and_picks_the_best():

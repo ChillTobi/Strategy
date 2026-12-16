@@ -144,6 +144,7 @@ def test_destroyed_factory_refunds_queue():
     w.spawn_building(0, "power_plant", 9, 5)
     w.spawn_building(0, "barracks", 12, 5)
     fac = w.spawn_building(0, "vehicle_factory", 20, 20)
+    w.spawn_building(0, "science_center", 26, 20)      # heavy tank prerequisite (K1)
     p = w.players[0]
     p.oil = 10000
     for _ in range(5):

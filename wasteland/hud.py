@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 from typing import Dict, List, Optional, Tuple
 
 import pygame
@@ -47,19 +48,21 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: launcher, which uses B / N, has no grid buttons).  F is salvo when rocket
 #: trucks are selected, otherwise fortify; R is rearm for helicopters and
 #: recon for a com station.
-ABILITY_ORDER = ("attack", "salvo", "fortify", "mark", "mode", "unload", "rearm", "land",
-                 "scanner", "repair", "sabotage", "sell_unit", "buy_missile", "launch", "recon",
-                 "power", "sell")
+ABILITY_ORDER = ("attack", "salvo", "fortify", "fire_mark", "mark", "clear_mark", "mode",
+                 "unload", "rearm", "land", "scanner", "repair", "sabotage", "sell_unit",
+                 "buy_missile", "launch", "recon", "power", "sell")
 ABILITY_KEYS = {"attack": pygame.K_a, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "unload": pygame.K_u,
                 "rearm": pygame.K_r, "land": pygame.K_l, "scanner": pygame.K_c,
                 "repair": pygame.K_k, "sabotage": pygame.K_j, "sell_unit": pygame.K_DELETE,
                 "buy_missile": pygame.K_b, "launch": pygame.K_n,
-                "recon": pygame.K_r, "power": pygame.K_o, "sell": pygame.K_DELETE}
+                "recon": pygame.K_r, "power": pygame.K_o, "sell": pygame.K_DELETE,
+                "fire_mark": pygame.K_t, "clear_mark": pygame.K_x}
 ABILITY_KEY_NAMES = {"attack": "A", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
-                     "recon": "R", "power": "O", "sell": "Del"}
+                     "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
+                     "clear_mark": "X"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "salvo", "mark", "scanner", "repair", "sabotage", "recon",
                     "launch")
@@ -69,8 +72,8 @@ BUILDING_ABILITIES = ("buy_missile", "launch", "recon", "power", "sell")
 ABILITY_H = 46
 ABILITY_SLIM_H = 34          # command buttons when two rows share a small panel
 ABILITY_PER_ROW = 4
-#: commands with long labels and state lines (missile launcher): two per row
-WIDE_ABILITIES = ("buy_missile", "launch")
+#: commands with long labels and state lines (missile launcher, FIRE AT MARK): two per row
+WIDE_ABILITIES = ("buy_missile", "launch", "fire_mark")
 #: context header height: full (picture, name, owner, hp, status) and compact
 #: (small picture, name, hp - used by the construction menu when space is short)
 HEADER_H = 78
@@ -198,7 +201,7 @@ class ActionButton:
         self.status_col = Theme.TEXT_DIM
         self.glyph = ""             # abilities: picture drawn on the button
         self.pips: Optional[Tuple[int, int]] = None   # abilities: (filled, total) bomb pips
-        self.state = ""             # research: "available" | "active" | "done" | "locked"
+        self.state = ""             # research: "available" | "active" | "done" | "busy" | "locked"
 
     @property
     def hotkey_name(self) -> str:
@@ -221,6 +224,24 @@ def _overlay(size: Tuple[int, int], rgba: Tuple[int, int, int, int]) -> pygame.S
         s.fill(rgba)
         _overlays[key] = s
     return s
+
+
+def description_rows(desc: str, width: int, space: int, size: int = 13) -> List[str]:
+    """The wrapped lines of the longest leading run of whole sentences of
+    ``desc`` that fits into ``space`` px of height (17 px per line), so a
+    role description is never cut off in the middle of a sentence."""
+    sentences = re.split(r"(?<=[.!?])\s+", desc.strip()) if desc else []
+    for k in range(len(sentences), 0, -1):
+        rows = wrap_text(" ".join(sentences[:k]), width, size)
+        if 17 * len(rows) - 1 <= space:
+            return rows
+    return []
+
+
+def _lock_word(b) -> str:
+    """Badge of a disabled build / research button: "BUSY" when a research
+    option only waits for the running one, otherwise "LOCKED"."""
+    return "BUSY" if b.state == "busy" else "LOCKED"
 
 
 def _fit_status(s: str, width: int) -> Tuple[str, int]:
@@ -262,14 +283,16 @@ def _short_name(name: str, width: int) -> str:
     return " ".join(words)
 
 
-def _squeezed_label(name: str, width: int, col) -> pygame.Surface:
-    """``name`` at 10 px, narrowed (down to 85 %) or else cut to ``width`` px."""
-    img = text(name, 10, col)
+def _squeezed_label(name: str, width: int, col, size: int = 10, bold: bool = False,
+                    squeeze: float = 0.85) -> pygame.Surface:
+    """``name`` at ``size`` px, narrowed (down to ``squeeze``) or else cut to
+    ``width`` px."""
+    img = text(name, size, col, bold)
     if img.get_width() <= width:
         return img
-    if img.get_width() * 0.85 <= width:
+    if img.get_width() * squeeze <= width:
         return pygame.transform.smoothscale(img, (width, img.get_height()))
-    return text(fit_text(name, width, 10), 10, col)
+    return text(fit_text(name, width, size, bold), size, col, bold)
 
 
 def _wipe(size: Tuple[int, int], progress: float) -> pygame.Surface:
@@ -400,6 +423,26 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
         pygame.draw.polygon(surf, col, dia, 2)
         pygame.draw.circle(surf, (255, 90, 40), (cx, cy), 3)
         return
+    if kind == "fire_mark":
+        # shells falling scattered into a dashed mark ring
+        box = pygame.Rect(cx - 11, cy - 3, 22, 13)
+        pygame.draw.ellipse(surf, dark, box.inflate(2, 2), 3)
+        pygame.draw.ellipse(surf, col, box, 1)
+        for dx, dy in ((-6, -9), (1, -12), (7, -7)):
+            pygame.draw.line(surf, dark, (cx + dx - 2, cy + dy - 4), (cx + dx, cy + dy + 2), 4)
+            pygame.draw.line(surf, (255, 200, 90), (cx + dx - 2, cy + dy - 4),
+                             (cx + dx, cy + dy + 2), 2)
+        for dx, dy in ((-5, 3), (4, 5), (0, 1)):
+            pygame.draw.circle(surf, (255, 120, 50), (cx + dx, cy + dy), 2)
+        return
+    if kind == "clear_mark":
+        dia = [(cx, cy - 9), (cx + 9, cy), (cx, cy + 9), (cx - 9, cy)]
+        pygame.draw.polygon(surf, dark, dia, 4)
+        pygame.draw.polygon(surf, col, dia, 2)
+        for a, b in (((cx - 8, cy - 8), (cx + 8, cy + 8)), ((cx - 8, cy + 8), (cx + 8, cy - 8))):
+            pygame.draw.line(surf, dark, a, b, 5)
+            pygame.draw.line(surf, (255, 90, 60), a, b, 2)
+        return
     if kind == "land":
         pygame.draw.circle(surf, dark, (cx, cy), 10, 4)
         pygame.draw.circle(surf, col, (cx, cy), 10, 2)
@@ -494,7 +537,7 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
 #: (glyph, colour) of the research buttons' pictures
 _UPGRADE_GLYPHS = {"cannon_150mm": "shell", "drill_improvement": "drill",
                    "recon_drop": "scanner", "medic_training": "medic",
-                   "trophy_system": "trophy", "napalm": "flame"}
+                   "trophy_system": "trophy", "napalm": "flame", "heavy_armor": "plates"}
 _upgrade_icons: Dict[tuple, pygame.Surface] = {}
 
 
@@ -594,6 +637,24 @@ def upgrade_icon(uid: str, faction: str, size: Tuple[int, int]) -> pygame.Surfac
                 (cx, drum.y - int(12 * k)), (cx + int(3 * k), drum.y - int(5 * k)),
                 (cx + int(5 * k), drum.y + 1)]
         pygame.draw.polygon(img, (255, 220, 110), core)
+    elif kind == "plates":
+        # a bulldozer blade with riveted armour plates welded on
+        blade = pygame.Rect(0, 0, int(28 * k), int(12 * k))
+        blade.center = (cx, cy + int(7 * k))
+        pygame.draw.rect(img, dark, blade.inflate(4, 4), border_radius=3)
+        pygame.draw.rect(img, (206, 166, 60), blade, border_radius=2)
+        pygame.draw.line(img, (110, 84, 34), (blade.x + 2, blade.bottom - 3),
+                         (blade.right - 3, blade.bottom - 3), 2)
+        for i, dx in enumerate((-9, 0, 9)):
+            pl = pygame.Rect(0, 0, int(9 * k), int(11 * k))
+            pl.midbottom = (cx + int(dx * k), blade.y + int(2 * k))
+            pygame.draw.rect(img, dark, pl.inflate(3, 3))
+            pygame.draw.rect(img, (120, 118, 112) if i != 1 else (140, 136, 126), pl)
+            for rx, ry in ((pl.x + 2, pl.y + 2), (pl.right - 3, pl.y + 2)):
+                pygame.draw.circle(img, (210, 206, 196), (rx, ry), 1)
+        pygame.draw.polygon(img, (250, 200, 70), [(cx + int(13 * k), cy - int(14 * k)),
+                                                   (cx + int(17 * k), cy - int(8 * k)),
+                                                   (cx + int(9 * k), cy - int(8 * k))])
     pygame.draw.line(img, (96, 90, 80), (0, 0), (w - 1, 0))
     pygame.draw.line(img, (96, 90, 80), (0, 0), (0, h - 1))
     pygame.draw.line(img, (10, 10, 10), (0, h - 1), (w - 1, h - 1))
@@ -930,6 +991,9 @@ class Sidebar:
             self.notify("No heliport to rearm", "warn")
         elif t == "unload_failed":
             self.notify("No room to set down", "warn")
+        elif t == "unload" and ev.get("infantry"):
+            n = int(ev.get("count", 0) or 0)
+            self.notify(f"{n} soldier{'s' if n != 1 else ''} disembarked", "info")
         elif t == "sold":
             name = (self._bname(pid, ev.get("role", "")) if ev.get("kind") == "building"
                     else self._uname(pid, ev.get("role", "")))
@@ -1002,8 +1066,11 @@ class Sidebar:
         elif t == "missile_launched":
             self.notify("Missile launched", "good")
         elif t == "under_attack":
-            e = world.get(ev.get("id"))
-            is_base = e is not None and e.kind == "building"
+            kind = ev.get("kind")
+            if kind is None:                    # events of older versions
+                e = world.get(ev.get("id"))
+                kind = e.kind if e is not None else "unit"
+            is_base = kind == "building"
             self.notify("Base under attack!" if is_base else "Unit under attack!", "bad")
             if "x" in ev and "y" in ev:
                 self.ping(float(ev["x"]), float(ev["y"]))
@@ -1282,6 +1349,10 @@ class Sidebar:
                 out.add("fortify")
             if d.can_mark:
                 out.add("mark")
+                if world.mark_of(u.id) is not None:
+                    out.add("clear_mark")
+            if world.is_artillery(u) and world.marks_of(pid):
+                out.add("fire_mark")
             if "land" in d.abilities and u.is_air:
                 out.add("land")
             if d.scanner is not None and world.ability_unlocked(pid, u.role, "scanner"):
@@ -1296,7 +1367,7 @@ class Sidebar:
         if helis:
             # transports (or any heli carrying a vehicle) get UNLOAD, bombers REARM
             out.add("mode")
-            transport = (any(h.carried is not None for h in helis)
+            transport = (any(h.has_cargo for h in helis)
                          or all(h.heli_mode == "transport" for h in helis))
             out.add("unload" if transport else "rearm")
         return [a for a in ABILITY_ORDER if a in out]
@@ -1371,8 +1442,10 @@ class Sidebar:
             return [u for u in units if u.defn.salvo is not None]
         if ability == "fortify":
             return [u for u in units if u.defn.can_fortify]
-        if ability == "mark":
+        if ability in ("mark", "clear_mark"):
             return [u for u in units if u.defn.can_mark]
+        if ability == "fire_mark":
+            return [u for u in units if world.is_artillery(u)]
         if ability == "land":
             return [u for u in units if "land" in u.defn.abilities and u.is_air]
         if ability == "scanner":
@@ -1409,17 +1482,23 @@ class Sidebar:
             return
         hs = [world.ability_state(u.id).get("heli", {}) for u in units]
         modes = {h.get("mode") for h in hs}
-        carrying = [u for u in units if u.carried is not None]
+        carrying = [u for u in units if u.has_cargo]
         if b.role == "mode":
             transport = modes == {"transport"}
             b.name = "TRANSPORT" if transport else ("BOMBER" if modes == {"bomber"} else "MIXED")
             b.glyph = "transport" if transport else "bomb"
             if transport:
                 if carrying:
-                    name = carrying[0].carried.defn.name
-                    b.status = name if len(carrying) == 1 else f"{len(carrying)} carried"
+                    c0 = carrying[0]
+                    if len(carrying) > 1:
+                        b.status = f"{len(carrying)} LOADED"
+                    elif c0.carried is not None:
+                        b.status = c0.carried.defn.name
+                    else:
+                        b.status = f"{len(c0.passengers)}/{c0.defn.troop_capacity} TROOPS"
                     b.status_col = Theme.AMBER
-                    b.reason = "Unload the vehicle first"
+                    b.reason = ("Unload the vehicle first" if c0.carried is not None
+                                else "Unload the passengers first")
                 else:
                     b.status = "EMPTY"
             else:
@@ -1433,17 +1512,24 @@ class Sidebar:
             checks = [world.can_set_heli_mode(u.id, new) for u in units if u.heli_mode != new]
             if units and checks and not any(ok for ok, _ in checks):
                 b.enabled = False
-                b.reason = b.reason or checks[0][1] or "Land on a Heliport to switch mode"
+                b.reason = b.reason or checks[0][1] or \
+                    f"Land on a {self._bname(self.game.pid, 'heliport', 'Heliport')} to switch mode"
             return
         if b.role == "unload":
             b.name, b.glyph = "UNLOAD", "unload"
             b.enabled = bool(carrying)
-            b.reason = "" if carrying else "Not carrying a vehicle"
-            b.status = "SET DOWN" if carrying else "EMPTY"
+            b.reason = "" if carrying else "Nothing on board"
+            troops = sum(len(u.passengers) for u in carrying)
+            if any(u.order == "unload" for u in units):
+                b.status, b.status_col = "LANDING", Theme.AMBER
+            elif troops and not any(u.carried is not None for u in carrying):
+                b.status, b.status_col = f"{troops} TROOPS", Theme.AMBER
+            else:
+                b.status = "SET DOWN" if carrying else "EMPTY"
             return
         # rearm
         b.name, b.glyph = "REARM", "rearm"
-        bombers = [u for u in units if u.heli_mode == "bomber" and u.carried is None]
+        bombers = [u for u in units if u.heli_mode == "bomber" and not u.has_cargo]
         reloading = [h for h in hs if h.get("rearm_state") == "reloading"]
         if reloading:
             prog = max(h.get("reload", 0.0) for h in reloading)
@@ -1494,9 +1580,13 @@ class Sidebar:
         if not mobile:
             b.status = "IN RANGE"
             return
-        bombers = [u for u in mobile if not u.defn.weapons]
+        rams = [u for u in mobile if not u.weapons and u.defn.can_ram]
+        bombers = [u for u in mobile if not u.weapons and not u.defn.can_ram]
         ammo = [u for u in mobile if u.ammo_max > 0]
-        if len(bombers) == len(mobile):
+        if len(rams) == len(mobile):
+            b.status = "RAM"
+            b.status_col = Theme.AMBER
+        elif len(bombers) == len(mobile):
             bombs = sum(u.bombs for u in bombers)
             b.status = "BOMB RUN" if bombs else "NO BOMBS"
             b.status_col = Theme.AMBER if bombs else Theme.BAD
@@ -1534,10 +1624,42 @@ class Sidebar:
         marks = [world.ability_state(u.id).get("mark", {}) for u in units]
         live = [m for m in marks if m.get("active")]
         if live:
-            left = max(m.get("left", 0.0) for m in live)
-            b.status, b.status_col = f"MARKED {int(math.ceil(left))} s", Theme.AMBER
+            # marks stay (section 13): no countdown, a new mark replaces it
+            b.status, b.status_col = "MARKED", Theme.AMBER
         else:
             b.status, b.status_col = "READY", Theme.GOOD
+
+    def _refresh_clear_mark(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        b.name, b.glyph = "CLEAR MARK", "clear_mark"
+        live = [u for u in units if world.mark_of(u.id) is not None]
+        b.enabled = bool(live)
+        if live:
+            b.status, b.status_col = (f"{len(live)} MARKS" if len(live) > 1 else "MARKED",
+                                      Theme.AMBER)
+        else:
+            b.status, b.reason = "NO MARK", "No artillery mark set"
+
+    def _refresh_fire_mark(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        b.name, b.glyph = "FIRE AT MARK", "fire_mark"
+        st = [world.ability_state(u.id).get("bombard", {}) for u in units]
+        firing = [x for x in st if x.get("mark") is not None]
+        can = [x for x in st if x.get("can")]
+        b.count = len(can) if len(units) > 1 else 0
+        b.enabled = bool(can) or bool(firing)
+        if firing:
+            b.active = True
+            b.status, b.status_col = "FIRING", Theme.AMBER_GLOW
+        elif can:
+            b.status, b.status_col = "READY", Theme.GOOD
+        else:
+            reasons = [x.get("reason", "") for x in st if x.get("reason")]
+            reason = reasons[0] if reasons else "No mark"
+            b.reason = reason
+            b.status = {"Fortify first": "FORTIFY", "No mark": "NO MARK"}.get(
+                reason, "OUT OF RANGE")
+            b.status_col = Theme.BAD
 
     def _refresh_land(self, b: ActionButton, units) -> None:
         world = self.game.world
@@ -1580,7 +1702,8 @@ class Sidebar:
             b.status, b.status_col = "EMPTY", Theme.BAD
         if not count:
             b.enabled = False
-            b.reason = "Land on a Heliport to load a scanner box"
+            b.reason = f"Land on a {self._bname(self.game.pid, 'heliport', 'Heliport')} " \
+                       "to load a scanner box"
 
     def _refresh_repair(self, b: ActionButton, units) -> None:
         b.name, b.glyph = "REPAIR", "repair"
@@ -1629,7 +1752,10 @@ class Sidebar:
         confirm = bool(st.get("can")) and self._confirming("sell", units)
         b.name = "CONFIRM?" if confirm else "SELL"
         b.active = confirm
-        b.status, b.status_col = f"+{int(st.get('value', 0))} OIL", Theme.GOOD
+        # everything the sale credits: the building plus its refunded queue /
+        # research / bought missile (the tooltip itemises it)
+        total = int(st.get("value", 0)) + int(st.get("refund", 0))
+        b.status, b.status_col = f"+{total} OIL", Theme.GOOD
         b.enabled = bool(st.get("can"))
         b.reason = st.get("reason", "")
 
@@ -1761,12 +1887,25 @@ class Sidebar:
                 return
             world.cmd_set_heli_mode(ok, new)
         elif b.role == "unload":
-            carrying = [u for u in units if u.carried is not None]
+            carrying = [u for u in units if u.has_cargo]
             if not carrying:
-                refuse(b.reason or "Not carrying a vehicle")
+                refuse(b.reason or "Nothing on board")
                 return
             for u in carrying:
                 world.cmd_unload([u.id], u.x, u.y)
+        elif b.role == "fire_mark":
+            ok = [u.id for u in units if world.artillery_can_fire_at_mark(u.id)[0]]
+            if not ok:
+                refuse(b.reason or "Cannot fire at a mark")
+                return
+            world.cmd_fire_at_mark(ok)
+        elif b.role == "clear_mark":
+            live = [u.id for u in units if world.mark_of(u.id) is not None]
+            if not live:
+                refuse("No artillery mark set")
+                return
+            for i in live:
+                world.cmd_clear_mark(i)
         elif b.role == "rearm":
             if not b.enabled:
                 refuse(b.reason or "Not available")
@@ -1838,7 +1977,7 @@ class Sidebar:
                              "done": "Already researched"}.get(b.state, b.reason
                                                                or "Not available"),
                             "info" if b.state in ("active", "done") else "warn")
-                if snd and b.state == "locked":
+                if snd and b.state in ("locked", "busy"):
                     snd.play("error")
             return
         if button == 3:
@@ -1902,8 +2041,10 @@ class Sidebar:
         shift = self.game.app.shift_held()
         if ev.type == pygame.KEYDOWN:
             mods = getattr(ev, "mod", 0)
-            if mods & pygame.KMOD_CTRL or mods & pygame.KMOD_ALT:
+            if mods & pygame.KMOD_ALT:
                 return False
+            if mods & pygame.KMOD_CTRL:
+                return self._ctrl_build_key(ev.key)
             if ev.key in ABILITY_KEYS.values():
                 self._refresh_buttons()
                 for b in self.ability_buttons:
@@ -1960,6 +2101,21 @@ class Sidebar:
                 self._pressed = None
                 return True
             return self.rect.collidepoint(ev.pos)
+        return False
+
+    def _ctrl_build_key(self, key: int) -> bool:
+        """Ctrl + a build-menu hotkey: choose (or switch to) that building
+        while queueing placements with Ctrl held (E2).  Any other Ctrl key -
+        Ctrl+digit control groups in particular - is left to the input."""
+        if key not in BUTTON_KEYS:
+            return False
+        self._refresh_buttons()
+        idx = BUTTON_KEYS.index(key)
+        for b in self.buttons:
+            if b.index == idx and b.kind == "build":
+                if not b.active:              # the same key again keeps placing
+                    self._click_button(b, 1, False)
+                return True
         return False
 
     def _update_hover(self, pos) -> None:
@@ -2077,6 +2233,9 @@ class Sidebar:
                 elif b.state == "active":
                     lines.append((f"Researching {int((b.progress or 0.0) * 100)}%", Theme.AMBER))
                     lines.append(("Right-click: cancel (full refund)", Theme.TEXT_DIM))
+                elif b.state == "busy":
+                    lines.append((b.reason or "Busy", Theme.AMBER))
+                    lines.append(("Wait until the current research finishes", Theme.TEXT_DIM))
                 elif b.state == "locked":
                     lines.append((b.reason or "Not available", Theme.BAD))
                 else:
@@ -2107,7 +2266,8 @@ class Sidebar:
                 lines.append((f"{len(off)} building{'s' if len(off) != 1 else ''} disabled "
                               "(no energy used)", Theme.TEXT_DIM))
             if player.low_power:
-                lines.append(("LOW POWER: production, research and repairs at half speed, "
+                lines.append(("LOW POWER: production in energy consumers, research and "
+                              "repairs at half speed, "
                               "towers that need energy offline. Build power plants or "
                               "disable buildings!", Theme.BAD))
             draw_tooltip(surf, (self.rect.x, self.energy_rect.centery), lines, 260, "Energy")
@@ -2147,10 +2307,20 @@ class Sidebar:
             if units and units[0].kind == "building":
                 lines.append(("Left-click an enemy in range: the tower fires at it.", T))
             else:
-                lines.append(("Left-click an enemy: attack it. Left-click the ground: "
-                              "attack-move (fight everything met on the way).", T))
-                if any(not u.defn.weapons for u in units):
+                lines.append(("Force attack: left-click anything - an enemy, a neutral "
+                              "object, even your own units or buildings (friendly fire) - or "
+                              "a spot on the ground. The units close in until it is in range "
+                              "and keep firing until it is destroyed or you give a new order "
+                              "(S stops).", T))
+                if any(u.heli_mode == "bomber" for u in units if u.defn.bomb_load is not None):
                     lines.append(("Bombers fly a bomb run on the target / spot.", T))
+                if any(u.defn.can_ram and not u.weapons for u in units):
+                    lines.append(("Bulldozers ram buildings with their blade"
+                                  + (" (and light vehicles with armour plating)."
+                                     if any(u.plated for u in units) else "."), T))
+                if any(self.game.world.is_artillery(u) for u in units):
+                    lines.append(("Fortified artillery: click into a sniper mark to bombard "
+                                  "it.", T))
                 if any(u.ammo_max > 0 for u in units):
                     lines.append(("Helicopters with limited ammo rearm at a heliport on "
                                   "their own.", D))
@@ -2161,16 +2331,18 @@ class Sidebar:
         if b.role == "mode":
             lines.append(("Bomber: right-click an enemy, or ATTACK [A] + click a spot, for a "
                           "bomb run (6 bombs in a line), then rearm at a heliport.", T))
-            lines.append(("Transport: right-click an own vehicle to lift it, then "
-                          "right-click the ground to set it down.", T))
-            lines.append(("The mode is switched while landed on a heliport (LAND [L]).", D))
+            lines.append(("Transport: one vehicle or up to 8 infantry. Right-click an own "
+                          "vehicle or infantry to land next to it and load; right-click the "
+                          "ground to land there and unload.", T))
+            lines.append(("The mode is switched on a heliport pad (LAND [L]), also with "
+                          "bombs still loaded.", D))
             lines.append((f"{key}switches the mode.", D))
             if b.reason:
                 lines.append((b.reason, Theme.WARN))
             return f"Mode: {b.name.title()}"
         if b.role == "unload":
-            lines.append(("Set the carried vehicle down right here. Right-click the "
-                          "ground to set it down elsewhere.", T))
+            lines.append(("Land right here and set the vehicle down / let the passengers "
+                          "out. Right-click the ground to land and unload elsewhere.", T))
             lines.append((key.strip(), D))
             return "Unload"
         if b.role == "land":
@@ -2185,17 +2357,39 @@ class Sidebar:
             lines.append(("Deploy / undeploy (3 s each way). Fortified: cannot move, 1.5x "
                           "range, half damage from machine guns.", T))
             units = self._ability_units("fortify")
-            if any(getattr(u.defn.fortify, "mark_range_mult", 0) > 0 for u in units):
-                lines.append(("Cannon trucks shell targets in a sniper's mark from up to 3x "
-                              "range.", T))
+            fd = next((u.defn.fortify for u in units
+                       if getattr(u.defn.fortify, "min_range", 0) > 0), None)
+            if fd is not None:
+                lines.append((f"Artillery: a {fd.min_range:g}-tile dead zone around it while "
+                              "fortified; bombards sniper marks from between the mark's "
+                              "rings (FIRE AT MARK).", T))
             lines.append((key.strip(), D))
             return "Fortify"
         if b.role == "mark":
-            lines.append(("Mark a spot within the sniper's sight for 30 s: fortified cannon "
-                          "trucks shell targets in it from up to 3x their range. Marking "
-                          "does not reveal the sniper.", T))
+            lines.append(("Mark a spot within the sniper's sight. The mark stays until the "
+                          "sniper places a new one, you clear it or the sniper dies. "
+                          "Fortified artillery standing between its rings can bombard it "
+                          "(FIRE AT MARK). Marking does not reveal the sniper.", T))
             lines.append((f"{key}then left-click the spot. {cancel}", D))
             return "Artillery Mark"
+        if b.role == "clear_mark":
+            lines.append(("Remove this sniper's artillery mark; artillery bombarding it "
+                          "stops.", T))
+            lines.append((key.strip(), D))
+            if not b.enabled and b.reason:
+                lines.append((b.reason, Theme.WARN))
+            return "Clear Mark"
+        if b.role == "fire_mark":
+            lines.append(("Bombard the nearest own sniper mark: shells land scattered over "
+                          "the marked area and hit everything there (own units too) until "
+                          "you stop or the mark is gone.", T))
+            lines.append(("The artillery must be fortified and stand between the mark's "
+                          "two rings. Also: ATTACK [A] + click into the mark, or right-click "
+                          "the mark.", D))
+            lines.append((key.strip(), D))
+            if not b.enabled and b.reason:
+                lines.append((b.reason, Theme.WARN))
+            return "Fire at Mark"
         if b.role == "scanner":
             lines.append(("Fly to a spot and drop a recon scanner box: it reveals the area "
                           "for 2 minutes. One box per helicopter, reloaded on a heliport.", T))
@@ -2223,9 +2417,19 @@ class Sidebar:
             if b.role == "sell":
                 lines.append((f"Sell this building for {int(data.SELL_RATIO * 100)}% of the "
                               "price paid. Its production queue is refunded.", T))
+                bld = self._ability_units("sell")
+                st = self.game.world.ability_state(bld[0].id).get("sell", {}) if bld else {}
+                if st.get("refund"):
+                    what = "missile" if bld[0].missile_state else "queue / research"
+                    lines.append((f"Building +{int(st.get('value', 0))} oil, refunded {what} "
+                                  f"+{int(st['refund'])} oil", Theme.GOOD))
+                if bld and bld[0].defn.free_unit:
+                    lines.append(("While its free unit lives, that unit's value is kept "
+                                  "out of the refund.", D))
             else:
                 lines.append((f"Sell the unit on the repair pad for "
-                              f"{int(data.UNIT_SELL_RATIO * 100)}% of its price.", T))
+                              f"{int(data.UNIT_SELL_RATIO * 100)}% of the price paid "
+                              "(a free unit is worth nothing).", T))
             if b.active:
                 lines.append((f"Click again to sell ({b.status.lower()}).", Theme.AMBER_GLOW))
             else:
@@ -2234,8 +2438,14 @@ class Sidebar:
                 lines.append((b.reason, Theme.WARN))
             return "Sell"
         if b.role == "power":
-            lines.append(("Switch the building off: it uses no energy but does nothing "
-                          "(no production, research, firing, radar or repairs).", T))
+            if b.name == "DISABLE":
+                lines.append(("Switch the building off: it uses no energy but does nothing "
+                              "(no production, research, firing, radar or repairs).", T))
+            else:
+                bld = self._ability_units("power")
+                use = -int(bld[0].defn.power) if bld else 0
+                lines.append((f"Switch the building on again: it draws {use} energy and "
+                              "resumes its work.", T))
             lines.append((key.strip(), D))
             return "Disable" if b.name == "DISABLE" else "Enable"
         if b.role in ("buy_missile", "launch"):
@@ -2689,7 +2899,14 @@ class Sidebar:
         if e.kind == "unit":
             d = e.defn
             if not d.is_object:
-                lines.append((f"Weapon: {weapon_text(d)}", Theme.TEXT))
+                if getattr(e, "heli_mode", "") == "transport" and not d.weapons:
+                    # (a heavy helicopter in transport mode carries no bombs)
+                    cap = getattr(d, "troop_capacity", 0)
+                    wpn = f"Unarmed (transport: 1 vehicle or {cap} infantry)" if cap \
+                        else "Unarmed (transport)"
+                else:
+                    wpn = weapon_text(d)
+                lines.append((f"Weapon: {wpn}", Theme.TEXT))
                 lines.append((f"Armour: {d.armor}  |  Speed: {int(d.speed)}", Theme.TEXT_DIM))
                 if e.owner == self.game.pid:
                     lines.extend((t, Theme.AMBER) for t in _fire_traits(d.weapons))
@@ -2701,7 +2918,6 @@ class Sidebar:
             vet = getattr(e, "veterancy", 0)
             if vet:
                 lines.append(("Veteran " + "*" * vet, Theme.AMBER_GLOW))
-            lines.append((d.description, Theme.TEXT_DIM))
         else:
             d = e.defn
             if not e.complete:
@@ -2746,13 +2962,17 @@ class Sidebar:
                 else:
                     lines.append(("Damaged - right-click it with a bulldozer to repair",
                                   Theme.TEXT_DIM))
-            lines.append((d.description, Theme.TEXT_DIM))
         rows: List[Tuple[str, tuple]] = []
         for item, col in lines:
             if item == "bar":
                 rows.append((item, col))
             else:
                 rows.extend((ln, col) for ln in wrap_text(item, r.w - 22, 13))
+        # the role description comes last and gives way to the state lines:
+        # as many whole sentences as fit below them, none if not even one does
+        used = sum(14 if item == "bar" else 17 for item, _ in rows)
+        rows.extend((ln, Theme.TEXT_DIM) for ln in
+                    description_rows(e.defn.description, r.w - 22, bottom - y - used))
         for i, (item, col) in enumerate(rows):
             if item == "bar":
                 if y + 10 > bottom:
@@ -2804,6 +3024,8 @@ class Sidebar:
         if hs:
             mode = "Transport" if hs.get("mode") == "transport" else "Bomber"
             lines.append((f"Mode: {mode}", Theme.AMBER))
+            cap = int(hs.get("capacity", 0) or 0)
+            npass = int(hs.get("passengers", 0) or 0)
             if hs.get("carrying"):
                 try:
                     name = data.unit_def(u.faction, hs["carrying"]).name
@@ -2812,20 +3034,36 @@ class Sidebar:
                 hp = hs.get("carried_hp")
                 hp_txt = f" ({int(hp * 100)}%)" if hp is not None else ""
                 lines.append((f"Carrying: {name}{hp_txt}", Theme.AMBER_GLOW))
+            elif hs.get("mode") == "transport" and cap and npass:
+                lines.append((f"Passengers {npass}/{cap}", Theme.AMBER_GLOW))
             elif hs.get("mode") == "transport":
-                lines.append(("Cargo hook empty", Theme.TEXT_DIM))
-            bombs, mx = hs.get("bombs", 0), hs.get("max_bombs", 0)
-            lines.append((f"Bombs: {bombs}/{mx}", Theme.TEXT if bombs else Theme.WARN))
+                lines.append((f"Empty - 1 vehicle or {cap} infantry" if cap
+                              else "Cargo hook empty", Theme.TEXT_DIM))
+            cs = hs.get("carry_state", "")
+            if cs:
+                waiting = int(hs.get("boarding", 0) or 0)
+                lines.append(({"to_unit": "Flying to pick up",
+                               "to_drop": "Flying to the drop zone",
+                               "landing": "Landing",
+                               "loading": (f"Landed - boarding ({waiting} to come)" if waiting
+                                           else "Landed - loading"),
+                               "unloading": "Landed - unloading"}.get(cs, ""),
+                              Theme.AMBER))
+            if hs.get("mode") == "bomber" or hs.get("bombs", 0):
+                bombs, mx = hs.get("bombs", 0), hs.get("max_bombs", 0)
+                lines.append((f"Bombs: {bombs}/{mx}", Theme.TEXT if bombs else Theme.WARN))
             if hs.get("rearm_state") == "reloading":
                 lines.append((f"Reloading {int(hs.get('reload', 0.0) * 100)}%", Theme.AMBER))
                 lines.append(("bar", hs.get("reload", 0.0)))
             elif hs.get("rearm_state") == "no_pad":
                 lines.append(("No heliport to rearm", Theme.BAD))
-            if "can_switch" in hs and not hs.get("landed"):
-                lines.append((hs.get("switch_reason") or "Land on a Heliport to switch mode",
-                               Theme.TEXT_DIM))
-            elif hs.get("landed"):
-                lines.append(("Landed - mode switch possible (G)", Theme.GOOD))
+            if "can_switch" in hs:
+                if hs.get("can_switch"):
+                    lines.append(("On the heliport - mode switch possible (G)", Theme.GOOD))
+                else:
+                    pad = self._bname(self.game.pid, "heliport", "Heliport")
+                    lines.append((hs.get("switch_reason") or f"Land on a {pad} to switch mode",
+                                  Theme.TEXT_DIM))
         ld = st.get("land")
         if ld:
             if ld.get("landed") and not hs:
@@ -2853,10 +3091,21 @@ class Sidebar:
                 lines.append((f"{word} {int(ft.get('progress', 0.0) * 100)}%", Theme.AMBER))
                 lines.append(("bar", ft.get("progress", 0.0)))
             elif ft.get("fortified"):
-                extra = " - shells sniper marks" if ft.get("mark_range") else ""
-                lines.append((f"Fortified: 1.5x range, cannot move{extra}", Theme.GOOD))
+                lines.append(("Fortified: 1.5x range, cannot move", Theme.GOOD))
+                mn = float(ft.get("min_range", 0.0) or 0.0)
+                if mn > 0:
+                    lines.append((f"Dead zone: {mn / TILE:g} tiles around it", Theme.TEXT_DIM))
             else:
                 lines.append(("Mobile - F to fortify", Theme.TEXT_DIM))
+        bb = st.get("bombard")
+        if bb:
+            if bb.get("mark") is not None:
+                lines.append(("Bombarding the mark", Theme.AMBER_GLOW))
+            elif bb.get("marks"):
+                if bb.get("can"):
+                    lines.append(("Mark in range - fire with T", Theme.GOOD))
+                else:
+                    lines.append((bb.get("reason") or "Cannot reach a mark", Theme.TEXT_DIM))
         tr = st.get("trophy")
         if tr and tr.get("unlocked"):
             if tr.get("ready"):
@@ -2876,8 +3125,7 @@ class Sidebar:
         mk = st.get("mark")
         if mk:
             if mk.get("active"):
-                lines.append((f"Artillery mark: {int(math.ceil(mk.get('left', 0.0)))} s",
-                              Theme.AMBER))
+                lines.append(("Artillery mark set - stays until cleared (X)", Theme.AMBER))
             else:
                 lines.append(("No artillery mark (M)", Theme.TEXT_DIM))
         sb = st.get("sabotage")
@@ -2909,6 +3157,15 @@ class Sidebar:
                     lines.append((f"Driving to repair the {b.defn.name}", Theme.AMBER))
             if dz.get("queued"):
                 lines.append((f"Segments queued: {dz['queued']}", Theme.AMBER))
+            if dz.get("ram") is not None:
+                t = world.get(dz["ram"])
+                if t is not None:
+                    lines.append((f"Ramming: {t.defn.name} {int(t.hp_ratio() * 100)}%",
+                                  Theme.WARN))
+                    lines.append(("bar", t.hp_ratio()))
+            if dz.get("plated"):
+                lines.append(("Armour plating: -40% damage, rams light vehicles",
+                              Theme.GOOD))
         rp = st.get("repair")
         if rp and rp.get("state") == "repairing":
             lines.append((f"Repairing: {int(u.hp_ratio() * 100)}%", Theme.GOOD))
@@ -3019,7 +3276,7 @@ class Sidebar:
         off = 1 if b is self._pressed else 0
         surf.blit(icon, (r.x, r.y + off))
         if not b.enabled and b.state != "done":
-            alpha = 100 if b.reason == "Queue is full" else 170
+            alpha = 100 if b.reason == "Queue is full" or b.state == "busy" else 170
             surf.blit(_overlay(r.size, (20, 20, 20, alpha)), r.topleft)
         if b.progress is not None:
             surf.blit(_wipe(r.size, b.progress), r.topleft)
@@ -3073,7 +3330,7 @@ class Sidebar:
             if b.kind == "research" and b.state == "done":
                 cost_img = text("DONE", 11, Theme.GOOD, True)
             elif short and not b.enabled and b.kind in ("build", "research"):
-                cost_img = text("LOCKED", 11, (200, 190, 170), True)
+                cost_img = text(_lock_word(b), 11, (200, 190, 170), True)
             else:
                 cost_img = text(str(b.cost), 12, cost_col, True)
             cr = pygame.Rect(0, 0, cost_img.get_width() + 8, 15)
@@ -3087,13 +3344,17 @@ class Sidebar:
                 pygame.draw.rect(surf, Theme.AMBER_DIM, kr, 1)
                 blit_text(surf, key, kr.center, 11, Theme.AMBER, bold=True, anchor="center",
                           shadow=False)
-            if b.count:
+            if b.count and short:
+                # no room below the badge: the count sits beside it, clear of the name
+                blit_text(surf, str(b.count), (cr.x - 3, cr.centery), 16, Theme.AMBER_GLOW,
+                          bold=True, anchor="midright")
+            elif b.count:
                 blit_text(surf, str(b.count), (r.right - 6, cr.bottom + 1), 20, Theme.AMBER_GLOW,
                           bold=True, anchor="topright")
         if not b.enabled and b.kind in ("build", "research") and r.h >= 48 \
                 and b.state != "done":
-            blit_text(surf, "LOCKED", (r.centerx, r.centery - 1), 13, (200, 190, 170), bold=True,
-                      anchor="center")
+            blit_text(surf, _lock_word(b), (r.centerx, r.centery - 1), 13, (200, 190, 170),
+                      bold=True, anchor="center")
         if b.kind == "research" and b.state == "done":
             # researched: a green check mark over the picture
             c = (r.right - 14, r.bottom - 30)
@@ -3184,10 +3445,10 @@ class Sidebar:
             _draw_glyph(surf, b.glyph, (gx, rr.y + 14), col)
             size = next((sz for sz in (11, 10, 9)
                          if text(b.name, sz, Theme.TEXT, True).get_width() <= r.w - 6), 9)
-            name = fit_text(b.name, r.w - 6, size, True)
-            blit_text(surf, name, (rr.centerx, rr.y + 29), size,
-                      Theme.TEXT if not dim else Theme.TEXT_DISABLED, bold=True,
-                      anchor="center", shadow=False)
+            # a name a little too long ("CLEAR MARK") is narrowed, not cut
+            img = _squeezed_label(b.name, r.w - 6, Theme.TEXT if not dim else Theme.TEXT_DISABLED,
+                                  size, True, 0.8)
+            surf.blit(img, img.get_rect(center=(rr.centerx, rr.y + 29)))
             st, sz = _fit_status(b.status, r.w - 6)
             blit_text(surf, st, (rr.centerx, rr.y + 40), sz, b.status_col, bold=True,
                       anchor="center", shadow=False)
@@ -3269,9 +3530,18 @@ class Sidebar:
                     pygame.draw.rect(surf, (6, 6, 5), cell, 1)
             else:
                 pygame.draw.rect(surf, (30, 28, 25), cell, 1)
+        right = r.right - 8
         if bld.rally:
-            blit_text(surf, "Rally set", (r.right - 8, y + 2), 10, Theme.TEXT_DIM, anchor="topright",
+            blit_text(surf, "Rally set", (right, y + 2), 10, Theme.TEXT_DIM, anchor="topright",
                       shadow=False)
+            right -= text("Rally set", 10, Theme.TEXT_DIM).get_width() + 8
+        if self._produce_compact and q:
+            # the compact header has no status line: "Producing X n%" goes here
+            x0 = r.x + 52 + text(f"{len(q)}/{n}", 10, Theme.TEXT_DIM).get_width() + 10
+            status = bld.status_text()
+            if status and right - x0 > 30:
+                blit_text(surf, fit_text(status, right - x0, 10), (x0, y + 2), 10, Theme.AMBER,
+                          shadow=False)
 
     def _draw_context(self, surf: pygame.Surface) -> None:
         mode, subj = self._mode, self._subj

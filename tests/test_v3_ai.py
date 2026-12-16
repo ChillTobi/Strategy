@@ -518,6 +518,9 @@ def _siege_arena():
 
 
 def test_wave_besieges_defences_with_fortified_trucks_and_a_sniper():
+    # (since G5 the fortified trucks bombard the sniper's mark: the shells
+    # scatter over the whole mark, so cracking three towers takes a while;
+    # the siege moves the mark from tower to tower without unfortifying)
     w, ai, units, ct, lt = _siege_arena()
     # the defences outweigh the wave: storming them would fail
     assert ai._danger_at(ct.x, ct.y) > sum(siege_power(u) for u in units)
@@ -528,8 +531,10 @@ def test_wave_besieges_defences_with_fortified_trucks_and_a_sniper():
         fortified.extend(u.id for u in units[:2] if u.alive and u.fortified)
         return not ct.alive and not any(t.alive for t in lt)
 
-    assert _run(w, [ai], 150, until=watch, events=events), [b.role for b in w.buildings_of(0)]
+    assert _run(w, [ai], 320, until=watch, events=events), [b.role for b in w.buildings_of(0)]
     assert ai.sieges >= 2 and ai.marks >= 2
+    # every shell was a FIRE AT MARK bombardment ordered by the AI
+    assert any(e["type"] == "mark" for e in events)
     assert set(fortified) == {units[0].id, units[1].id}
     assert not any(e["type"] == "cannot_move" for e in events)
     # nobody was lost to the towers
