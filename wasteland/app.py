@@ -190,6 +190,8 @@ class GameScene(Scene):
 
     def on_cover(self) -> None:
         self.reset_pointer_state()
+        if self.sound is not None:
+            self.sound.silence_loops()      # sound hook: no engines under a menu
 
     def on_exit(self) -> None:
         self.reset_pointer_state()
@@ -767,15 +769,16 @@ class App:
     # background music
     # ------------------------------------------------------------------
     def update_music(self, dt: float) -> None:
-        """Pick the music for the current scene: the title theme outside a
-        game, calm / combat (from the game's CombatMeter) in a game, quieter
-        while a menu or result screen covers the battlefield."""
+        """Pick the music for the current scene: the title theme in the
+        menus, calm / combat (from the game's CombatMeter) in a game - the
+        loading screen already leads into it - and quieter while a menu or
+        result screen covers the battlefield."""
         m = self.music
         if m is None:
             return
         game = self.game
         if game is None:
-            m.set_mood("menu")
+            m.set_mood("calm" if isinstance(self.top, LoadingScene) else "menu")
             m.set_duck(1.0)
         else:
             m.set_mood(game.music_meter.mood)

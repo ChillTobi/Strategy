@@ -96,7 +96,9 @@ mountains are extruded, and everything casts shadows.
 * **Effects**: muzzle flashes, tracers, rocket smoke trails, shells, flak
   bursts, explosions with debris and shockwaves, burning wrecks, scorch marks
   and helicopter crashes.
-* **Sound effects** synthesised in code at start-up (no asset files).
+* **Sound and music** synthesised in code: punchy weapon, vehicle, aircraft
+  and soldier sounds plus an original dark-ambient / industrial soundtrack
+  that follows the battle (no audio files at all, see [Audio](#audio)).
 * **Menus**: new game, save and load (10 slots plus a quicksave), settings,
   and exit, both from the main menu and from the in-game pause menu, plus a
   victory/defeat screen with statistics (load or start a new game from there).
@@ -173,7 +175,7 @@ environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`
 | `--seed N` | map seed for `--quickstart` (default: random) |
 | `--difficulty {easy,normal,hard}` | AI difficulty for `--quickstart` |
 | `--map-size {small,medium,large}` | map size for `--quickstart` |
-| `--no-sound` | disable audio |
+| `--no-sound` | disable audio (effects and music) |
 
 Settings and save games are stored in `~/.wasteland_command`. Set the
 `WASTELAND_HOME` environment variable to use a different folder.
@@ -548,6 +550,53 @@ The AI gets an oil income multiplier of 0.75 on easy, 1.0 on normal and 1.3 on
 hard. Otherwise it plays by the same rules and only sees what its units see
 (it does know the map layout, so it may build on land it has not explored).
 
+## Audio
+
+All audio is **original and procedurally synthesised** by the game itself, in
+pure Python (standard library + the pygame-ce mixer, no numpy). There are no
+recorded samples, downloaded tracks or other third-party audio files, so the
+sound and the music are part of this project and covered by its licence
+(AGPL-3.0) - there is nothing else to license.
+
+**Sound effects** (`wasteland/sound.py`): weapons (rifles, machine guns,
+autocannons, cannons, artillery, rockets, missiles, bombs, flamethrowers,
+burning barrels), vehicle engines and helicopter rotors near the camera,
+soldiers' radio acknowledgements and cries, UI sounds. Every sound has
+several variants with small pitch / volume changes, is panned by its position
+on screen, attenuated by distance and mixed with voice limits and a limiter
+so big battles never clip.
+
+**Music** (`wasteland/music.py`) - three looping pieces in D Phrygian on a
+common 80 BPM grid:
+
+| Piece | Length | Used | Content |
+|---|---|---|---|
+| Title theme | 96 s | menus, loading | hollow drone, tolling bell, slow chorale, a lonely horn melody, wind and radio static |
+| Calm | 144 s | building up your base | breathing drone, an eight-chord pad progression, a sparse glass-bell motif with echoes, a distant machine heartbeat, metal and static |
+| Combat | 72 s | fighting near your units or base | industrial drums, bass ostinato, tremolo string clusters and brass swells, layered on top of the calm music |
+
+The game crossfades between calm and combat on its own: shots and explosions
+that you can see, and attacks on your own units and buildings, raise the
+"combat heat"; the combat layer fades in within a few seconds and fades out
+again only when the fighting has been over for a while (from about half a
+minute after a skirmish), so it does not flip back and forth.
+Under the pause menu the music continues more quietly.
+
+Generating the music takes some CPU time once: on the first start it is
+composed in a background thread (the menu stays responsive; the title theme
+starts after roughly 20 seconds, the in-game music is ready about half a
+minute later). The result is cached as WAV files (about 27 MB) in
+`~/.wasteland_command/music_cache`; later starts play it at once. The cache
+is versioned and checksummed - it is safe to delete, and a damaged or
+outdated file is simply generated again. The sound effects have a similar
+cache in `~/.wasteland_command/cache`.
+
+**Settings** (main menu or pause menu -> SETTINGS): *Effects volume* and
+*Music volume* (default 40 %; 0 = "Off" - then no music is generated or
+played at all). Both are stored in `settings.json`; older settings files
+without the music volume simply use the default. `--no-sound` turns off all
+audio.
+
 ## Project structure
 
 ```
@@ -577,7 +626,8 @@ wasteland/
   input.py                selection, commands, placement mode, cursors
   menus.py                title, new game, pause, save/load, settings, game over
   saveload.py             gzip JSON save games with a version number
-  sound.py                synthesised sound effects
+  sound.py                synthesised sound effects (cached PCM bank, mixing, loops)
+  music.py                procedurally composed background music + MusicPlayer
   ui_widgets.py           theme, fonts, buttons, sliders, dropdowns, Scene base class
 tests/                    pytest suite (one or more files per module)
 ```

@@ -858,6 +858,16 @@ def test_game_scene_hooks(bank, sbank, tmp_path, monkeypatch):  # noqa: F811
         clock.t += 1 / 30
         a.step(1 / 30)
     assert sm.loop_volume("loop_light") > 0.0         # its engine runs while it drives
+    # the pause menu silences the engines; they fade back in afterwards
+    g.open_pause_menu()
+    assert a.top is not g
+    assert sm.loop_volume("loop_light") == 0.0
+    a.pop()
+    assert a.top is g
+    for _ in range(10):
+        clock.t += 1 / 30
+        a.step(1 / 30)
+    assert sm.loop_volume("loop_light") > 0.0
     # selecting the bulldozer by clicking it answers on the radio
     dozer = own(g.world, "bulldozer")[0]
     g.camera.center_on(dozer.x, dozer.y)

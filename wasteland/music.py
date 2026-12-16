@@ -36,7 +36,9 @@ Playback (:class:`MusicPlayer`)
 ``menu`` and ``calm`` stream from their cached WAV files through
 ``pygame.mixer.music`` (no memory, no effect channel used). The ``combat``
 layer is a looping ``Sound`` on ONE extra mixer channel that the player adds
-above the effects' channels; calm <-> combat is a crossfade purely by volume
+above the effects' channels and keeps busy all the time (a silent loop when
+the layer is not needed), so no effect ever lands on it; calm <-> combat is a
+crossfade purely by volume
 (the calm bed ducks to ``CALM_UNDER_COMBAT`` under the combat layer), so
 nothing restarts and the change is never jarring. Menu <-> game changes fade
 the stream out, switch it and fade the new one in. :class:`CombatMeter` turns
@@ -114,7 +116,7 @@ class Pacer:
         self.duty = duty
         self.cancel = cancel
         self.slice_s = slice_s
-        self.work = 0.0              # seconds of work measured between checkpoints
+        self.work = 0.0              # seconds spent between checkpoints (work + GIL waits)
         self._t0 = time.perf_counter()
 
     def __call__(self) -> None:
@@ -147,7 +149,7 @@ TABLE_BITS = 11
 TABLE = 1 << TABLE_BITS
 _MASK = TABLE - 1
 _CHUNK = 16384
-#: block length of control-rate envelopes in :func:`mix_tiled` (samples)
+#: block length of control-rate envelopes in :func:`mix_layers` (samples)
 _ENV_BLOCK = 256
 
 
@@ -557,7 +559,7 @@ class Composer:
         self.send, self.echo = zeros(self.n), zeros(self.n)
         self.rng = random.Random(seed)
         self.pace = pace
-        self._cache: Dict[tuple, Signal] = {}
+        self._cache: Dict[tuple, array] = {}   # rendered notes / hits
 
     def s(self, sec: float) -> int:
         return int(round(sec * self.rate))
@@ -605,7 +607,7 @@ class Composer:
             o = self.rng.randrange(p)            # a random phase per voice
             v = v[o:] + v[:o]
             key = (side > 0) - (side < 0)
-            groups[key] = [a + amp * b for a, b in zip(groups[key], v)]
+            groups[key] = array("f", [a + amp * b for a, b in zip(groups[key], v)])
             self.pace()
         lg, mid, rg = groups[-1], groups[0], groups[1]
         left = [a + m + bleed * b for a, m, b in zip(lg, mid, rg)]
@@ -616,7 +618,7 @@ class Composer:
 
     # -- instruments (short signals, cached) --------------------------------
     def bell(self, freq: float, dur: float, partials: Sequence[Tuple[float, float, float]],
-             strike: float = 0.0) -> Signal:
+             strike: float = 0.0) -> array:
         """Additive bell / metal: ``partials`` = (ratio, amp, decay seconds)."""
         key = ("bell", round(freq, 3), dur, tuple(partials), strike)
         sig = self._cache.get(key)
@@ -636,22 +638,22 @@ class Composer:
             click = times(lowpass(noise(self.rng, m), 0.5), decay(m, 0.003, rate))
             for i in range(m):
                 out[i] += click[i] * strike
-        sig = self._cache[key] = fade_edges(out, rate, 0.003, 0.08)
+        sig = self._cache[key] = array("f", fade_edges(out, rate, 0.003, 0.08))
         return sig
 
-    def glass(self, freq: float) -> Signal:
+    def glass(self, freq: float) -> array:
         """Glassy struck tone for the calm motif."""
         return self.bell(freq, 4.5, ((1.0, 1.0, 1.7), (2.0, 0.3, 0.9), (3.01, 0.14, 0.5),
                                      (4.2, 0.07, 0.3), (0.5, 0.12, 2.2)), strike=0.05)
 
-    def toll(self, freq: float) -> Signal:
+    def toll(self, freq: float) -> array:
         """Low church-like bell (hum, prime, minor tierce, quint, nominal ...)."""
         return self.bell(freq, 7.0, ((0.5, 0.5, 4.5), (0.503, 0.3, 4.0), (1.0, 0.8, 2.6),
                                      (1.19, 0.5, 2.0), (1.5, 0.3, 1.5), (2.0, 0.45, 1.2),
                                      (2.52, 0.22, 0.8), (3.0, 0.15, 0.6), (4.07, 0.08, 0.35)),
                          strike=0.25)
 
-    def metal(self, base: float) -> Signal:
+    def metal(self, base: float) -> array:
         """Distant struck metal (pipe / sheet) with inharmonic partials."""
         u = self.rng.uniform
         parts = tuple((r * u(0.98, 1.02), a, t) for r, a, t in
@@ -659,8 +661,8 @@ class Composer:
                        (3.17, 0.3, 0.5), (4.33, 0.2, 0.35), (5.9, 0.12, 0.25)))
         return self.bell(base, 3.5, parts, strike=0.6)
 
-    def kick(self, drive: float = 2.2) -> Signal:
-        """Industrial kick: sine falling 110 -> 42 Hz, a click, saturated."""
+    def kick(self, drive: float = 2.2) -> array:
+        """Industrial kick: sine falling 120 -> 48 Hz, a click, saturated."""
         key = ("kick", drive)
         if key not in self._cache:
             rate = self.rate
@@ -674,10 +676,10 @@ class Composer:
             click = highpass(noise(random.Random(7), self.s(0.006)), lp_k(1500, rate))
             for i, v in enumerate(click):
                 out[i] += v * 0.6 * (1 - i / len(click))
-            self._cache[key] = fade_edges(soft_sat(out, drive), rate, 0.0005, 0.05)
+            self._cache[key] = array("f", fade_edges(soft_sat(out, drive), rate, 0.0005, 0.05))
         return self._cache[key]
 
-    def clank(self, variant: int) -> Signal:
+    def clank(self, variant: int) -> array:
         """Industrial backbeat: noise crack + ringing metal + low thud."""
         key = ("clank", variant)
         if key not in self._cache:
@@ -695,20 +697,20 @@ class Composer:
                 ring = [a + amp * b for a, b in zip(ring, p)]
             thud = damped_sine(rng.uniform(120, 150), 0.07, n, rate)
             out = [a + 0.5 * b + 0.6 * c for a, b, c in zip(crack, ring, thud)]
-            self._cache[key] = fade_edges(soft_sat(out, 1.8), rate, 0.0005, 0.05)
+            self._cache[key] = array("f", fade_edges(soft_sat(out, 1.8), rate, 0.0005, 0.05))
         return self._cache[key]
 
-    def hat(self, open_: bool, variant: int) -> Signal:
+    def hat(self, open_: bool, variant: int) -> array:
         key = ("hat", open_, variant)
         if key not in self._cache:
             rng = random.Random(5000 + variant * 2 + open_)
             n = self.s(0.3 if open_ else 0.08)
             out = highpass(noise(rng, n), lp_k(6000, self.rate))
             out = times(out, decay(n, 0.08 if open_ else 0.016, self.rate))
-            self._cache[key] = fade_edges(out, self.rate, 0.0005, 0.01)
+            self._cache[key] = array("f", fade_edges(out, self.rate, 0.0005, 0.01))
         return self._cache[key]
 
-    def bass(self, midi: int, dur: float, accent: float) -> Signal:
+    def bass(self, midi: int, dur: float, accent: float) -> array:
         """Plucked, filtered saw bass with a sub octave."""
         key = ("bass", midi, round(dur, 3), round(accent, 2))
         if key not in self._cache:
@@ -723,7 +725,7 @@ class Composer:
             env = envelope([(0.0, 0.0), (0.004, 1.0), (dur * 0.5, 0.75), (dur - 0.03, 0.6),
                             (dur, 0.0)], n, rate)
             out = [(a + 0.3 * b) * e for a, b, e in zip(sig, sub, env)]
-            self._cache[key] = soft_sat(out, 1.6)
+            self._cache[key] = array("f", soft_sat(out, 1.6))
         return self._cache[key]
 
     def horn(self, midi: int, dur: float) -> Tuple[Signal, Signal]:
@@ -1405,6 +1407,7 @@ class MusicPlayer:
         self._on_channel: Optional[str] = None     # "layer" / "silence" / None
         self._silent: Optional["pygame.mixer.Sound"] = None
         self._closed = False
+        self._last_error = ""
 
     # -- public API -------------------------------------------------------
     @property
@@ -1457,7 +1460,9 @@ class MusicPlayer:
             self._update_layer(dt)
             self._apply_volumes(dt)
         except pygame.error as exc:      # the mixer went away under us
-            print(f"[music] playback error: {exc}", file=sys.stderr)
+            if str(exc) != self._last_error:
+                self._last_error = str(exc)
+                print(f"[music] playback error: {exc}", file=sys.stderr)
 
     def shutdown(self) -> None:
         """Stop the playback and the generator (call before pygame.quit)."""
@@ -1516,7 +1521,7 @@ class MusicPlayer:
                 t0 = time.perf_counter()
                 self.pacer.work = 0.0
                 pcm, stats = self._render(name, self.pacer)
-                stats = dict(stats, cpu=round(self.pacer.work, 2),
+                stats = dict(stats, busy=round(self.pacer.work, 2),
                              wall=round(time.perf_counter() - t0, 2))
                 self.stats[name] = stats
                 try:

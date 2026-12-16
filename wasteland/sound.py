@@ -47,7 +47,7 @@ from . import data
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 7
+SYNTH_VERSION = 8
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -132,6 +132,8 @@ for _cat, _names in (
 #: at most this many one-shot voices at once (engine loops come on top)
 _MAX_ONESHOTS = 24
 _NUM_CHANNELS = 40
+#: s of a frame a background load may spend creating mixer sounds
+_LOAD_BUDGET = 0.006
 
 #: bus limiter: the predicted peak of the mix is held at about this value
 _LIMIT_LEVEL = 0.95
@@ -1394,12 +1396,12 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     def salvo(r):
         # the launcher slews onto the target, then the first rockets ignite
         n = _n(0.45)
-        servo = _mul(_sweep(180.0, 260.0, n), [min(1.0, i / 400, (n - i) / 800) for i in range(n)])
+        servo = _mul(_sweep(180.0, 260.0, n), _fade(n, 0.01, 0.02))
         out = _norm(_lp(_sat(servo, 3.0), 2500.0), 0.3)
         _mix(out, _norm(_mul(_lp(_noise(r, n), 1500.0), _decay(n, 0.1)), 0.15), 0)
         for k in range(3):
-            _mix(out, _rocket(r, dur=0.6, pop=0.7, fc0=5000.0, fc1=1500.0, tau=0.2), _n(0.4 + k * 0.15),
-                 0.9 - 0.1 * k)
+            _mix(out, _rocket(r, dur=0.6, pop=0.7, fc0=5000.0, fc1=1500.0, tau=0.2),
+                 _n(0.4 + k * 0.15), 0.9 - 0.1 * k)
         return _finish(out)
     add("salvo", salvo)
     add("flame", lambda r: _flame(r, 0.5), 3, _P3)
@@ -1839,6 +1841,8 @@ class SoundManager:
         self._heli_landed: Dict[int, bool] = {}
         self._ack_t = -1e9
         self._seq = 0
+        self._loaded = False
+        self._pending_names: Optional[List[str]] = None
         self._freq = RATE
         self._channels = 2
         #: sounds waiting for their time: [due, name, volume, x, y, tag]
@@ -1866,17 +1870,25 @@ class SoundManager:
             self.enabled = True
             bank = get_bank(block=not background)
             if bank is not None:
-                self._load(bank)
+                self._loaded = self._load(bank)
         except Exception as exc:       # no audio device, broken driver, ...
             self.sounds.clear()
             self.variants.clear()
             self.enabled = False
             print(f"[sound] disabled: {exc}", file=sys.stderr)
 
-    def _load(self, bank: SoundBank) -> None:
-        """Create the mixer sounds from the int16 bank (fast: C-level copies)."""
+    def _load(self, bank: SoundBank, budget: Optional[float] = None) -> bool:
+        """Create the mixer sounds from the int16 bank (C-level copies).  With
+        a ``budget`` (s) only as many sounds as fit in it are made, the rest on
+        the next calls, so a background load never stalls a frame.  Returns
+        True when every sound is loaded."""
+        if self._pending_names is None:
+            self._pending_names = sorted(bank.pcm)
+        t0 = time.perf_counter()
         stereo = self._channels == 2
-        for name, vs in bank.pcm.items():
+        while self._pending_names:
+            name = self._pending_names.pop()
+            vs = bank.pcm[name]
             snds = []
             for mono in vs:
                 if self._freq != RATE:
@@ -1896,27 +1908,34 @@ class SoundManager:
             self.sounds[name] = snds[0]
             self._lengths[name] = max(len(m) for m in vs) / RATE
             self._envs[name] = bank.envs.get(name) or [PEAK]
-        for name, lp in self._loops.items():
-            lp.snd = self.sounds.get(name)
+            if name in self._loops:
+                self._loops[name].snd = snds[0]
+            if budget is not None and time.perf_counter() - t0 > budget:
+                break
+        return not self._pending_names
 
     @property
     def ready(self) -> bool:
-        """True once the sounds are loaded (always with ``background=False``)."""
-        return self._poll()
+        """True once every sound is loaded (at once with ``background=False``;
+        asking finishes a background load that has its bank already)."""
+        return self._poll(None)
 
-    def _poll(self) -> bool:
-        if self.sounds:
+    def _poll(self, budget: Optional[float] = _LOAD_BUDGET) -> bool:
+        """Load what is available; True if (some) sounds can be played."""
+        if self._loaded:
             return True
         if not self.enabled:
             return False
         if _BANK is not None:
             try:
-                self._load(_BANK)
+                self._loaded = self._load(_BANK, budget)
             except Exception as exc:     # pragma: no cover
                 self.enabled = False
+                self.sounds.clear()
+                self.variants.clear()
                 print(f"[sound] disabled: {exc}", file=sys.stderr)
                 return False
-            return True
+            return self._loaded if budget is None else bool(self.sounds)
         if _BANK_ERROR is not None:
             self.enabled = False
         return False
@@ -2513,6 +2532,12 @@ class SoundManager:
         for v in list(self._voices):
             self._release(v, now)
         self._voices = []
+        self.silence_loops()
+        self._bus = 1.0
+
+    def silence_loops(self) -> None:
+        """Stop the engine / rotor loops at once (e.g. while the pause menu
+        covers the game); the next :meth:`update_world` fades them back in."""
         for lp in self._loops.values():
             if lp.ch is not None:
                 try:
@@ -2522,7 +2547,6 @@ class SoundManager:
                     pass
             lp.ch = None
             lp.vol = lp.target = 0.0
-        self._bus = 1.0
 
 
 def _unit_category(role: str) -> str:
