@@ -47,7 +47,7 @@ from . import data
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 6
+SYNTH_VERSION = 7
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -133,9 +133,13 @@ for _cat, _names in (
 _MAX_ONESHOTS = 24
 _NUM_CHANNELS = 40
 
-#: bus limiter: the estimated summed level is held at about this value
-_LIMIT_LEVEL = 0.34
+#: bus limiter: the predicted peak of the mix is held at about this value
+_LIMIT_LEVEL = 0.95
 _LIMIT_RELEASE = 1.2        # gain recovery per second
+#: weight of the coherent (worst case) sum in the peak prediction (rest: power sum)
+_COHERENCE = 0.15
+#: block length (s) of the stored peak envelopes
+ENV_BLOCK = 0.02
 #: small arms / fx are ducked to this factor right after a big blast starts
 _DUCK = 0.6
 _DUCK_TIME = 0.35
@@ -626,10 +630,12 @@ def _flame(rng: random.Random, dur: float = 0.5) -> List[float]:
     """Flamethrower: igniter click, roaring turbulent gas and a low rumble."""
     n = _n(dur)
     out = [0.0] * n
-    roar = _norm(_lp(_lp(_hp(_noise(rng, n), 80.0), 700.0), 1100.0), 1.0)
+    roar = _norm(_lp(_lp(_hp(_noise(rng, n), 120.0), 1200.0), 1800.0), 1.0)
     _mix(out, _mul(roar, _am(rng, n, 22.0, 0.7)), 0, 1.0)
+    whoosh = _norm(_bandpass(_noise(rng, n), 600.0, 0.9), 1.0)
+    _mix(out, _mul(whoosh, _am(rng, n, 9.0, 0.6)), 0, 0.6)
     _mix(out, _norm(_hp(_noise(rng, n), 3500.0), 1.0), 0, 0.12)
-    _mix(out, _mul(_sweep(70.0, 52.0, n), _am(rng, n, 6.0, 0.5)), 0, 0.35)
+    _mix(out, _mul(_sweep(70.0, 52.0, n), _am(rng, n, 6.0, 0.5)), 0, 0.1)
     env = _fade(n, 0.035, 0.14)
     out = _mul(out, env)
     _mix(out, _crack(rng, 0.002, 4000.0), 0, 0.4)
@@ -1323,31 +1329,32 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
         R[name] = (fn, bases, pitches)
 
     # -- small arms -------------------------------------------------------------
-    rifle = dict(crack=0.9, crack_fc=3200.0, body_fc=2600.0, body_tau=0.014, thump=0.55,
-                 thump_hz=170.0, thump_tau=0.025, dur=0.15, drive=2.4)
+    rifle = dict(crack=1.0, crack_fc=2500.0, body_fc=4200.0, body_tau=0.012, thump=0.35,
+                 thump_hz=180.0, thump_tau=0.02, dur=0.15, drive=2.4)
     add("rifle", lambda r: _burst(r, 3, 0.075, rifle, tail_tau=0.13, tail=0.32), 3, _P3)
-    add("pistol", lambda r: _burst(r, 1, 0.1, dict(crack=0.7, crack_fc=3800.0, body_fc=3000.0,
-                                                    body_tau=0.01, thump=0.4, thump_hz=240.0,
+    add("pistol", lambda r: _burst(r, 1, 0.1, dict(crack=0.8, crack_fc=3000.0, body_fc=4500.0,
+                                                    body_tau=0.008, thump=0.3, thump_hz=260.0,
                                                     thump_tau=0.018, dur=0.12, drive=2.0),
                                    tail_tau=0.09, tail=0.28, tail_fc=3200.0), 2, _P3)
-    mg = dict(crack=0.8, crack_fc=2600.0, body_fc=1900.0, body_tau=0.02, thump=0.8,
-              thump_hz=125.0, thump_tau=0.035, mech=0.12, dur=0.17, drive=2.6)
+    mg = dict(crack=0.9, crack_fc=2400.0, body_fc=3200.0, body_tau=0.016, thump=0.45,
+              thump_hz=130.0, thump_tau=0.03, mech=0.15, dur=0.17, drive=2.6)
     add("mg", lambda r: _burst(r, 1, 0.1, mg, tail_tau=0.09, tail=0.25), 3, _P4)
-    heli = dict(crack=0.9, crack_fc=3000.0, body_fc=2300.0, body_tau=0.012, thump=0.55,
-                thump_hz=150.0, thump_tau=0.022, dur=0.11, drive=2.4)
+    heli = dict(crack=0.9, crack_fc=2600.0, body_fc=3800.0, body_tau=0.01, thump=0.35,
+                thump_hz=160.0, thump_tau=0.022, dur=0.11, drive=2.4)
     add("heli_mg", lambda r: _burst(r, 2, 0.05, heli, jitter=0.05, tail_tau=0.07, tail=0.18,
                                     tail_fc=3500.0), 3, _P3)
-    auto = dict(crack=0.8, crack_fc=2200.0, body_fc=1500.0, body_tau=0.03, thump=1.0,
-                thump_hz=92.0, thump_tau=0.05, mech=0.25, mech_hz=2700.0, dur=0.25, drive=2.2)
+    auto = dict(crack=0.9, crack_fc=2200.0, body_fc=2400.0, body_tau=0.026, thump=0.8,
+                thump_hz=95.0, thump_tau=0.05, mech=0.25, mech_hz=2700.0, dur=0.25, drive=2.2)
     add("autocannon", lambda r: _burst(r, 1, 0.1, auto, tail_tau=0.14, tail=0.3), 2, _P3)
-    hq = dict(auto, thump_hz=78.0, body_fc=1300.0, body_tau=0.035, mech=0.3, mech_hz=2300.0)
+    hq = dict(auto, thump=0.85, thump_hz=80.0, body_fc=2000.0, body_tau=0.03, mech=0.3,
+              mech_hz=2300.0)
     add("hq_cannon", lambda r: _burst(r, 2, 0.11, hq, tail_tau=0.16, tail=0.32), 2, _P2)
-    flak = dict(crack=0.5, crack_fc=2000.0, body_fc=1200.0, body_tau=0.03, thump=1.0,
+    flak = dict(crack=0.7, crack_fc=2000.0, body_fc=1900.0, body_tau=0.028, thump=0.9,
                 thump_hz=100.0, thump_tau=0.05, dur=0.22, drive=2.0)
     add("flak", lambda r: _burst(r, 2, 0.11, flak, jitter=0.05, tail_tau=0.16, tail=0.3), 2,
         _P3)
-    add("sniper", lambda r: _burst(r, 1, 0.1, dict(crack=1.0, crack_fc=3500.0, body_fc=2600.0,
-                                                    body_tau=0.02, thump=0.9, thump_hz=120.0,
+    add("sniper", lambda r: _burst(r, 1, 0.1, dict(crack=1.0, crack_fc=2800.0, body_fc=3600.0,
+                                                    body_tau=0.018, thump=0.6, thump_hz=120.0,
                                                     thump_tau=0.04, dur=0.25, drive=2.8),
                                    tail_tau=0.35, tail=0.3, tail_fc=2000.0, echo=0.3,
                                    echo_delay=0.32), 2, _P2)
@@ -1570,23 +1577,33 @@ def _resample(samples: Sequence[int], src: int, dst: int) -> array:
 # ---------------------------------------------------------------------------
 
 class SoundBank:
-    """int16 mono PCM (``RATE`` Hz) of every variant plus a loudness estimate
-    per sound (RMS of its first 150 ms, used by the limiter)."""
+    """int16 mono PCM (``RATE`` Hz) of every variant plus, per sound, its peak
+    envelope (max |sample| of all variants per ``ENV_BLOCK``, used by the
+    limiter to predict the peak of the mix)."""
 
-    def __init__(self, pcm: Dict[str, List[array]], levels: Dict[str, float], source: str):
+    def __init__(self, pcm: Dict[str, List[array]], envs: Dict[str, List[float]], source: str):
         self.pcm = pcm
-        self.levels = levels
+        self.envs = envs
         self.source = source            # "cache" | "synth"
 
     @classmethod
     def from_floats(cls, variants: Dict[str, List[List[float]]]) -> "SoundBank":
         pcm: Dict[str, List[array]] = {}
-        levels: Dict[str, float] = {}
+        envs: Dict[str, List[float]] = {}
+        blk = _n(ENV_BLOCK)
         for name, vs in variants.items():
             pcm[name] = [array("h", [int(v * 32767.0) for v in x]) for x in vs]
-            head = vs[0][:_n(0.15)]
-            levels[name] = math.sqrt(sum(v * v for v in head) / max(1, len(head)))
-        return cls(pcm, levels, "synth")
+            env: List[float] = []
+            for x in vs:
+                for k, i in enumerate(range(0, len(x), blk)):
+                    seg = x[i:i + blk]
+                    p = max(max(seg), -min(seg))
+                    if k < len(env):
+                        env[k] = max(env[k], p)
+                    else:
+                        env.append(p)
+            envs[name] = [round(v, 4) for v in env]
+        return cls(pcm, envs, "synth")
 
 
 def cache_path() -> str:
@@ -1615,7 +1632,7 @@ def save_cache(bank: SoundBank, path: str) -> bool:
         if sys.byteorder != "little":
             blob.byteswap()
         raw = blob.tobytes()
-        header = json.dumps({"key": _cache_key(), "index": index, "levels": bank.levels,
+        header = json.dumps({"key": _cache_key(), "index": index, "envs": bank.envs,
                              "size": len(raw), "crc": zlib.crc32(raw)}).encode()
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "wb") as f:
@@ -1661,8 +1678,10 @@ def load_cache(path: str) -> Optional[SoundBank]:
             pcm[name] = vs
         if set(pcm) != set(sound_names()):
             return None
-        levels = {k: float(v) for k, v in head["levels"].items()}
-        return SoundBank(pcm, levels, "cache")
+        envs = {k: [float(e) for e in v] for k, v in head["envs"].items()}
+        if set(envs) != set(pcm):
+            return None
+        return SoundBank(pcm, envs, "cache")
     except (OSError, ValueError, KeyError, TypeError, struct.error, UnicodeDecodeError):
         return None
 
@@ -1753,17 +1772,18 @@ def sound_category(name: str) -> str:
 class _Voice:
     """One playing one-shot."""
     __slots__ = ("ch", "snd", "name", "cat", "prio", "start", "length", "vol", "l", "r",
-                 "level", "applied", "ack")
+                 "env", "applied", "ack", "key")
 
-    def __init__(self, ch, snd, name, start, length, vol, l, r, level, ack=False):
+    def __init__(self, ch, snd, name, start, length, vol, l, r, env, ack=False):
         self.ch, self.snd, self.name = ch, snd, name
         self.cat = sound_category(name)
         self.prio = _CAT_PRIO[self.cat]
         self.start, self.length = start, length
         self.vol, self.l, self.r = vol, l, r
-        self.level = level
+        self.env = env
         self.applied = -1.0
         self.ack = ack
+        self.key = 0                    # serial number (trace)
 
 
 class _Loop:
@@ -1809,7 +1829,7 @@ class SoundManager:
         self._last: Dict[str, float] = {}
         self._last_variant: Dict[str, int] = {}
         self._lengths: Dict[str, float] = {}
-        self._levels: Dict[str, float] = {}
+        self._envs: Dict[str, List[float]] = {}
         self._voices: List[_Voice] = []
         self._loops: Dict[str, _Loop] = {n: _Loop() for n in LOOP_NAMES}
         self._bus = 1.0
@@ -1818,6 +1838,7 @@ class SoundManager:
         self._ambient_t = 0.0
         self._heli_landed: Dict[int, bool] = {}
         self._ack_t = -1e9
+        self._seq = 0
         self._freq = RATE
         self._channels = 2
         #: sounds waiting for their time: [due, name, volume, x, y, tag]
@@ -1874,7 +1895,7 @@ class SoundManager:
             self.variants[name] = snds
             self.sounds[name] = snds[0]
             self._lengths[name] = max(len(m) for m in vs) / RATE
-            self._levels[name] = bank.levels.get(name, 0.2)
+            self._envs[name] = bank.envs.get(name) or [PEAK]
         for name, lp in self._loops.items():
             lp.snd = self.sounds.get(name)
 
@@ -1942,7 +1963,7 @@ class SoundManager:
                         continue
                 except Exception:
                     pass
-            self._trace("end", now, id(v))
+            self._trace("end", now, v.key)
         self._voices = keep
         return keep
 
@@ -1957,7 +1978,7 @@ class SoundManager:
             pass
         if v in self._voices:
             self._voices.remove(v)
-        self._trace("end", now, id(v))
+        self._trace("end", now, v.key)
 
     def play(self, name: str, volume: float = 1.0, x: Optional[float] = None,
              y: Optional[float] = None) -> bool:
@@ -2014,9 +2035,11 @@ class SoundManager:
         vol = min(1.0, vol * gain * (1.0 - 0.12 * self._rng.random()))
         l, r = pan_gains(self._pan(x))
         v = _Voice(ch, snd, name, now, self._lengths.get(name, 0.3), vol, l, r,
-                   self._levels.get(name, 0.2), ack)
+                   self._envs.get(name) or [PEAK], ack)
         if v.prio >= _CAT_PRIO["boom"]:
             self._duck_until = now + _DUCK_TIME
+        self._seq += 1
+        v.key = self._seq
         self._voices.append(v)
         self._limit(now, 0.0)
         g = self._voice_gain(v, now)
@@ -2028,7 +2051,7 @@ class SoundManager:
             return None
         v.applied = g
         self._last[name] = now
-        self._trace("start", now, id(v), name, i, vol * g * l, vol * g * r)
+        self._trace("start", now, v.key, name, i, vol * g * l, vol * g * r)
         return v
 
     def _voice_gain(self, v: _Voice, now: float) -> float:
@@ -2038,25 +2061,31 @@ class SoundManager:
         return g
 
     def bus_level(self, now: Optional[float] = None) -> float:
-        """Estimated summed level of everything playing (power sum of each
-        voice's loudness x volume, fading over its length), before the limiter."""
+        """Predicted peak of the mix before the limiter.  Each voice contributes
+        its volume x its peak envelope over the next ``ENV_BLOCK`` s; the
+        loudest one is assumed to add coherently, the rest as a power sum
+        (uncorrelated noise), plus ``_COHERENCE`` of their coherent excess."""
         now = self._clock() if now is None else now
-        s = 0.0
+        amps = []
         for v in self._voices:
-            f = 1.0 - max(0.0, now - v.start) / max(0.05, v.length)
-            if f > 0.0:
-                a = v.vol * v.level * (f ** 1.5)
-                s += a * a
-        for name, lp in self._loops.items():
+            k = int(max(0.0, now - v.start) / ENV_BLOCK)
+            env = v.env
+            if k < len(env):
+                amps.append(v.vol * max(env[k:k + 2]))
+        for lp in self._loops.values():
             if lp.ch is not None and lp.vol > 0.0:
-                a = lp.vol * self.volume * self._levels.get(name, 0.2)
-                s += a * a
-        return math.sqrt(s)
+                amps.append(lp.vol * self.volume * PEAK)
+        if not amps:
+            return 0.0
+        top = max(amps)
+        rest = sum(amps) - top
+        power = math.sqrt(max(0.0, sum(a * a for a in amps) - top * top))
+        return top + power + _COHERENCE * (rest - power)
 
     def _limit(self, now: float, dt: float) -> None:
         """Bus limiter: instant attack, slow release; re-applies the channel volumes."""
         level = self.bus_level(now)
-        target = 1.0 if level <= _LIMIT_LEVEL else (_LIMIT_LEVEL / level) ** 0.9
+        target = 1.0 if level <= _LIMIT_LEVEL else _LIMIT_LEVEL / level
         if target < self._bus:
             self._bus = target
         else:
@@ -2067,7 +2096,7 @@ class SoundManager:
                 try:
                     if v.ch.get_sound() is v.snd:
                         v.ch.set_volume(v.vol * g * v.l, v.vol * g * v.r)
-                        self._trace("vol", now, id(v), v.vol * g * v.l, v.vol * g * v.r)
+                        self._trace("vol", now, v.key, v.vol * g * v.l, v.vol * g * v.r)
                 except Exception:
                     pass
                 v.applied = g
