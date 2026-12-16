@@ -40,7 +40,25 @@ def _check_environment():
               .format(sys.executable, install, start, os.path.basename(sys.executable)))
 
 
+def _redirect_output_of_windowed_exe():
+    """A windowed .exe has no console (sys.stdout/stderr are None): send the
+    game's messages and error reports to a log file in the user folder."""
+    if sys.stderr is not None and sys.stdout is not None:
+        return
+    try:
+        from wasteland.settings import user_dir
+        log = open(os.path.join(user_dir(), "wasteland.log"), "w",
+                   encoding="utf-8", buffering=1)
+    except OSError:
+        return
+    if sys.stdout is None:
+        sys.stdout = log
+    if sys.stderr is None:
+        sys.stderr = log
+
+
 if __name__ == "__main__":
+    _redirect_output_of_windowed_exe()
     _check_environment()
     from wasteland.app import main
     main()

@@ -100,3 +100,68 @@ def test_scripts_exist_with_correct_line_endings():
 def test_shell_scripts_parse():
     for name in ("install.sh", "start.sh"):
         subprocess.run(["sh", "-n", os.path.join(ROOT, name)], check=True)
+
+
+# --- safety of the virtual-environment folder (review findings) -----------
+
+def test_venv_location_refuses_the_game_folder_and_its_parents():
+    for path in (install.ROOT, os.path.dirname(install.ROOT), os.path.expanduser("~")):
+        with pytest.raises(install.InstallError, match="cannot be used"):
+            install.check_venv_location(path)
+
+
+def test_venv_location_refuses_a_folder_that_is_not_a_venv(tmp_path):
+    (tmp_path / "thesis.txt").write_text("important")
+    with pytest.raises(install.InstallError, match="not a virtual environment"):
+        install.check_venv_location(str(tmp_path))
+    with pytest.raises(install.InstallError):
+        install.remove_venv(str(tmp_path))
+    assert (tmp_path / "thesis.txt").read_text() == "important"
+
+
+def test_venv_location_refuses_a_file(tmp_path):
+    f = tmp_path / "venv"
+    f.write_text("x")
+    with pytest.raises(install.InstallError, match="is a file"):
+        install.check_venv_location(str(f))
+
+
+def test_venv_location_accepts_new_empty_and_existing_venv(tmp_path):
+    install.check_venv_location(str(tmp_path / "new"))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    install.check_venv_location(str(empty))
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    install.check_venv_location(str(venv))
+    install.remove_venv(str(venv))
+    assert not venv.exists()
+
+
+def test_relative_venv_resolves_against_the_callers_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("WASTELAND_CALLER_CWD", str(tmp_path))
+    assert install.parse_args(["--venv", "myenv"]).venv == os.path.join(str(tmp_path), "myenv")
+
+
+def test_start_hint_uses_absolute_paths():
+    default = install.parse_args([])
+    assert install.start_hint(default, "py").startswith(
+        install.quote(os.path.join(install.ROOT, "start.bat" if install.IS_WINDOWS
+                                   else "start.sh")))
+    no_venv = install.parse_args(["--no-venv"])
+    hint = install.start_hint(no_venv, sys.executable)
+    assert install.quote(sys.executable) in hint and install.quote(install.ENTRY_SCRIPT) in hint
+
+
+def test_parentheses_in_path_block_linux_exe_builds_only():
+    assert install.unsafe_path_for_exe("/home/u/Strategy-main (1)", windows=False)
+    assert not install.unsafe_path_for_exe("/home/u/Strategy main", windows=False)
+    assert not install.unsafe_path_for_exe(r"C:\Games\Strategy (1)", windows=True)
+
+
+def test_start_scripts_require_the_install_marker():
+    with open(os.path.join(ROOT, "start.sh")) as fh:
+        assert install.INSTALLED_MARKER in fh.read()
+    with open(os.path.join(ROOT, "start.bat")) as fh:
+        assert install.INSTALLED_MARKER in fh.read()

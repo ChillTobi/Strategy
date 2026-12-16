@@ -2,7 +2,19 @@
 # Standard installation of Wasteland Command on Linux:
 # creates the virtual environment .venv and installs the dependencies into it.
 # Extra arguments are passed to install.py, e.g.  ./install.sh --exe   (see --help)
-cd "$(dirname "$0")" || exit 1
+
+# change into the game folder, also when started through a symlink
+SCRIPT=$0
+while [ -L "$SCRIPT" ]; do
+    LINK=$(readlink "$SCRIPT")
+    case $LINK in
+        /*) SCRIPT=$LINK ;;
+        *) SCRIPT=$(dirname "$SCRIPT")/$LINK ;;
+    esac
+done
+WASTELAND_CALLER_CWD=${WASTELAND_CALLER_CWD:-$PWD}
+export WASTELAND_CALLER_CWD
+cd "$(dirname "$SCRIPT")" || exit 1
 
 # newest suitable Python 3.10+ (python3 first, it is what most systems provide)
 PYTHON=""

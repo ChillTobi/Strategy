@@ -35,6 +35,7 @@ EXE_NAME = "WastelandCommand"
 PYINSTALLER_REQ = "pyinstaller>=6.0"
 ICON_SIZES = (256, 64, 48, 32, 16)
 IS_WINDOWS = os.name == "nt"
+INSTALLED_MARKER = ".wasteland-installed"
 
 
 class InstallError(Exception):
@@ -104,62 +105,123 @@ def exe_path(dist_dir, onefile=True, windows=IS_WINDOWS):
 # installation steps
 # ---------------------------------------------------------------------------
 
+def marker_path(venv_dir):
+    """File written into the venv once the installation fully succeeded; the
+    start scripts look for it (a venv whose pip step failed has no marker)."""
+    return os.path.join(venv_dir, INSTALLED_MARKER)
+
+
+def is_venv_dir(path):
+    return os.path.isfile(os.path.join(path, "pyvenv.cfg"))
+
+
+def check_venv_location(venv_dir):
+    """Refuse folders that must never be (re)built as a virtual environment."""
+    target = os.path.normcase(os.path.realpath(venv_dir))
+    protected = {os.path.normcase(os.path.realpath(p))
+                 for p in (os.path.expanduser("~"), os.path.abspath(os.sep))}
+    root = os.path.normcase(os.path.realpath(ROOT))
+    if target in protected or root == target or root.startswith(target.rstrip(os.sep) + os.sep):
+        raise InstallError(venv_dir + " cannot be used for the virtual environment - "
+                           "choose a new folder, e.g. the default .venv")
+    if os.path.exists(venv_dir) and not os.path.isdir(venv_dir):
+        raise InstallError(venv_dir + " is a file, not a folder - choose another --venv path")
+    if os.path.isdir(venv_dir) and os.listdir(venv_dir) and not is_venv_dir(venv_dir):
+        raise InstallError(venv_dir + " already exists and is not a virtual environment.\n"
+                           "Choose another folder with --venv (nothing was deleted).")
+
+
+def remove_venv(venv_dir):
+    """Delete a virtual environment folder (only ever one with pyvenv.cfg, or empty)."""
+    if not os.path.isdir(venv_dir):
+        return
+    if os.listdir(venv_dir) and not is_venv_dir(venv_dir):
+        raise InstallError("Refusing to delete " + venv_dir + ": it is not a virtual environment.")
+    try:
+        shutil.rmtree(venv_dir)
+    except OSError as exc:
+        raise InstallError("Could not delete " + venv_dir + ":\n    " + str(exc) + "\n"
+                           "Close the game and any window that uses the virtual environment, "
+                           "then run the installer again with --recreate.")
+
+
+def venv_hint():
+    if IS_WINDOWS:
+        return ""
+    return ("\nOn Debian/Ubuntu the venv module and its pip are a separate package: "
+            "sudo apt install python3-venv  (or python{}.{}-venv), then run the installer "
+            "again.".format(*sys.version_info[:2]))
+
+
 def create_venv(venv_dir, recreate=False):
-    """Create the virtual environment (or reuse a working one); return its python."""
+    """Create the virtual environment (or reuse a working one).
+
+    Returns ``(python, created)``.
+    """
+    check_venv_location(venv_dir)
     py = venv_python(venv_dir)
     if recreate and os.path.isdir(venv_dir):
         step("Removing the old virtual environment " + venv_dir)
-        shutil.rmtree(venv_dir)
-    if os.path.isfile(py) and run([py, "-c", "import sys"], quiet=True) == 0:
+        remove_venv(venv_dir)
+    if (os.path.isfile(py) and run([py, "-c", "import sys"], quiet=True) == 0
+            and run([py, "-m", "pip", "--version"], quiet=True) == 0):
         step("Using the existing virtual environment " + venv_dir)
-        return py
-    if os.path.exists(venv_dir):
-        # half-built or moved environment: start over
-        step("The virtual environment in " + venv_dir + " is broken - rebuilding it")
-        shutil.rmtree(venv_dir)
+        return py, False
+    if os.path.isdir(venv_dir) and os.listdir(venv_dir):
+        # half-built (no pip) or moved environment: start over
+        step("The virtual environment in " + venv_dir + " is incomplete - rebuilding it")
+        remove_venv(venv_dir)
     step("Creating the virtual environment " + venv_dir)
     if run([sys.executable, "-m", "venv", venv_dir], quiet=True) != 0 or not os.path.isfile(py):
-        hint = ""
-        if not IS_WINDOWS:
-            hint = ("\nOn Debian/Ubuntu the venv module is a separate package: "
-                    "sudo apt install python3-venv  (or python{}.{}-venv)".format(
-                        *sys.version_info[:2]))
-        raise InstallError("Could not create the virtual environment." + hint)
-    return py
+        try:
+            remove_venv(venv_dir)        # do not leave a half-built venv behind
+        except InstallError:
+            pass
+        raise InstallError("Could not create the virtual environment." + venv_hint())
+    return py, True
 
 
-def ensure_pip(python):
+def ensure_pip(python, in_venv=True):
     if run([python, "-m", "pip", "--version"], quiet=True) == 0:
         return
     step("Installing pip")
     if run([python, "-m", "ensurepip", "--upgrade"], quiet=True) != 0:
+        if in_venv:
+            raise InstallError("pip is not available in the virtual environment." + venv_hint())
         raise InstallError("pip is not available for " + python + ".\n"
                            "Linux: install it with your package manager "
                            "(e.g. 'sudo apt install python3-pip').")
 
 
 def pip_install(python, args, user=False, what="packages"):
-    cmd = [python, "-m", "pip", "install", "--disable-pip-version-check"]
+    cmd = [python, "-m", "pip", "install", "--disable-pip-version-check", "--prefer-binary"]
     if user:
         cmd.append("--user")
     if run(cmd + list(args)) != 0:
         hints = ["Check your internet connection (and proxy settings)."]
-        if not IS_WINDOWS:
+        if IS_WINDOWS:
             hints.append("If pip tried to compile pygame-ce from source, there is no "
-                         "ready-made package for this Python version: use Python 3.10-3.13, "
-                         "or install the SDL2 development packages first.")
+                         "ready-made package for this Python: install the 64-bit Python "
+                         "from python.org (a version listed on "
+                         "https://pypi.org/project/pygame-ce/#files).")
+        else:
+            hints.append("If pip tried to compile pygame-ce from source, there is no "
+                         "ready-made package for this Python version (see "
+                         "https://pypi.org/project/pygame-ce/#files): use another Python "
+                         "version, or install the SDL2 development packages first.")
         if user:
             hints.append("If pip reports an 'externally-managed-environment', run the "
                          "installer without --no-venv.")
         raise InstallError("Installing " + what + " failed.\n" + "\n".join(hints))
 
 
-def install_requirements(python, user=False):
+def install_requirements(python, user=False, in_venv=True, update_pip=False):
     step("Installing the game's dependencies (" + os.path.basename(REQUIREMENTS) + ")")
-    ensure_pip(python)
-    if not user:   # never touch a system-wide pip
-        run([python, "-m", "pip", "install", "--disable-pip-version-check",
-             "--upgrade", "pip"], quiet=True)
+    ensure_pip(python, in_venv=in_venv)
+    if update_pip:   # only in a freshly created venv; never a system-wide pip
+        info("Updating pip (skipped when offline)")
+        run([python, "-m", "pip", "install", "--disable-pip-version-check", "--retries", "1",
+             "--timeout", "10", "--upgrade", "pip"], quiet=True)
     pip_install(python, ["-r", REQUIREMENTS], user=user, what="the dependencies")
 
 
@@ -244,9 +306,37 @@ def pyinstaller_command(python, build_dir, dist_dir, onefile=True, icon=None,
     return cmd
 
 
-def build_exe(python, onefile=True):
+def unsafe_path_for_exe(path, windows=IS_WINDOWS):
+    """PyInstaller on Linux mis-parses library paths containing parentheses
+    and then silently leaves SDL out of the bundle."""
+    return not windows and ("(" in path or ")" in path)
+
+
+def smoke_test(target):
+    """Run the built program with --help; raise InstallError if it cannot start."""
+    env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+    try:
+        proc = subprocess.run([target, "--help"], cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, universal_newlines=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise InstallError("The built executable could not be started: " + str(exc))
+    if proc.returncode != 0:
+        print(proc.stdout.rstrip())
+        raise InstallError("The built executable does not start (see the output above).")
+
+
+def check_exe_paths(python):
+    if unsafe_path_for_exe(ROOT) or unsafe_path_for_exe(python):
+        raise InstallError("The executable cannot be built in a folder whose path contains "
+                           "parentheses:\n    " + ROOT + "\nRename or move the game folder "
+                           "(e.g. 'Strategy-main (1)' -> 'Strategy') and run the installer "
+                           "again.")
+
+
+def build_exe(python, onefile=True, user=False):
     step("Building the standalone executable with PyInstaller")
-    pip_install(python, [PYINSTALLER_REQ], what="PyInstaller")
+    check_exe_paths(python)
+    pip_install(python, [PYINSTALLER_REQ], user=user, what="PyInstaller")
     build_dir = os.path.join(ROOT, "build")
     dist_dir = os.path.join(ROOT, "dist")
     if not os.path.isdir(build_dir):
@@ -262,6 +352,7 @@ def build_exe(python, onefile=True):
     target = exe_path(dist_dir, onefile)
     if not os.path.isfile(target):
         raise InstallError("PyInstaller finished but " + target + " is missing.")
+    smoke_test(target)
     return target
 
 
@@ -293,31 +384,51 @@ def parse_args(argv=None):
         p.error("--recreate only applies to a virtual environment")
     if args.onedir and not args.exe:
         p.error("--onedir only applies together with --exe")
+    if not os.path.isabs(args.venv):
+        # install.sh / install.bat change into the game folder first; resolve a
+        # relative --venv against the folder the user started them from
+        base = os.environ.get("WASTELAND_CALLER_CWD") or os.getcwd()
+        args.venv = os.path.join(base, args.venv)
     args.venv = os.path.abspath(args.venv)
     return args
 
 
+def quote(path):
+    return '"{}"'.format(path) if " " in path else path
+
+
 def start_hint(args, python):
-    if args.no_venv:
-        return "python main.py"
-    if os.path.normcase(args.venv) == os.path.normcase(DEFAULT_VENV):
-        return "start.bat  (or double-click it)" if IS_WINDOWS else "./start.sh"
-    return '"{}" main.py'.format(python)
+    """How to start the game after this installation (absolute paths)."""
+    if not args.no_venv and os.path.normcase(args.venv) == os.path.normcase(DEFAULT_VENV):
+        script = os.path.join(ROOT, "start.bat" if IS_WINDOWS else "start.sh")
+        return quote(script) + ("  (or double-click it)" if IS_WINDOWS else "")
+    return quote(python) + " " + quote(ENTRY_SCRIPT)
 
 
 def install(args):
     check_python()
+    if args.exe:   # fail before spending minutes on the installation
+        check_exe_paths(sys.executable if args.no_venv else venv_python(args.venv))
+    user = args.no_venv and not in_virtualenv()
     if args.no_venv:
         python = sys.executable
-        install_requirements(python, user=not in_virtualenv())
+        install_requirements(python, user=user, in_venv=in_virtualenv())
     else:
-        python = create_venv(args.venv, recreate=args.recreate)
-        install_requirements(python)
+        python, created = create_venv(args.venv, recreate=args.recreate)
+        marker = marker_path(args.venv)
+        if os.path.exists(marker):
+            os.remove(marker)            # until this run has succeeded
+        install_requirements(python, update_pip=created)
     verify(python)
-    exe = build_exe(python, onefile=not args.onedir) if args.exe else None
+    if not args.no_venv:
+        with open(marker_path(args.venv), "w") as fh:
+            fh.write("installed\n")
+    exe = build_exe(python, onefile=not args.onedir, user=user) if args.exe else None
 
     step("Done - Wasteland Command is installed")
     info("Start the game with:  " + start_hint(args, python))
+    if not args.no_venv and os.path.normcase(args.venv) != os.path.normcase(DEFAULT_VENV):
+        info("(start.bat / start.sh only use the default .venv)")
     if exe:
         info("Standalone executable: " + exe)
         if args.onedir:
@@ -336,6 +447,9 @@ def main(argv=None):
     try:
         return install(args)
     except InstallError as exc:
+        print("\nERROR: " + str(exc), file=sys.stderr)
+        return 1
+    except OSError as exc:
         print("\nERROR: " + str(exc), file=sys.stderr)
         return 1
     except KeyboardInterrupt:

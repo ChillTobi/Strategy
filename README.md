@@ -92,6 +92,15 @@ takes these options (pass them to `install.bat` / `install.sh` or run
 | `--run` | Start the game when the installation is done |
 
 Notes:
+* `start.bat` / `start.sh` use the default `.venv`. After `--venv DIR` or
+  `--no-venv`, start the game with the command the installer prints at the end.
+* `install.bat` waits for a key press at the end only when it was
+  double-clicked or the installation failed (set `WASTELAND_NO_PAUSE=1` to
+  never wait).
+* The `.exe` has no console window: its messages and error reports go to
+  `wasteland.log` in the settings folder (`%USERPROFILE%\.wasteland_command`).
+* An executable can not be built in a folder whose path contains parentheses
+  (e.g. `Strategy-main (1)`) on Linux; rename the folder first.
 * On Debian/Ubuntu the virtual environment needs the `python3-venv` package
   (`sudo apt install python3-venv`).
 * The virtual environment stores absolute paths: after moving the game folder,
@@ -105,11 +114,14 @@ Manual installation without the scripts: `pip install -r requirements.txt`
 ## Running
 
 ```bash
-python main.py                          # main menu
-python main.py --quickstart coalition   # jump straight into a game
-python main.py --quickstart raiders --difficulty hard --map-size large --seed 1234
-python main.py --help                   # all options
+./start.sh                               # main menu (Windows: start.bat)
+./start.sh --quickstart coalition        # jump straight into a game
+./start.sh --quickstart raiders --difficulty hard --map-size large --seed 1234
+./start.sh --help                        # all options
 ```
+
+Without the start scripts, run `main.py` with the Python of the virtual
+environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`).
 
 | Option | Meaning |
 |---|---|
@@ -385,9 +397,12 @@ simulation and rendering together.
 ## Running the tests
 
 ```bash
-pip install pytest
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python -m pytest -q
+.venv/bin/python -m pip install pytest
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy .venv/bin/python -m pytest -q
 ```
+
+(Windows: `.venv\Scripts\python -m pip install pytest`, then
+`.venv\Scripts\python -m pytest -q`.)
 
 `tests/conftest.py` sets the dummy video and audio drivers and points
 `WASTELAND_HOME` at `tests/.wasteland_home`, so the tests never touch your
