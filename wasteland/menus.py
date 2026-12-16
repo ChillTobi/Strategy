@@ -1041,6 +1041,11 @@ TIPS = (
     "Double-click a unit to select all units of that type on screen.",
     "Right-click a production button to cancel and get a refund.",
     "Hold the middle mouse button to drag the map.",
+    "The minimap needs radar: build a com station and keep it powered.",
+    "Rocket trucks: press F, then click an area to fire a salvo of 8 rockets.",
+    "Heavy helicopters lift a vehicle in transport mode or bomb a line in bomber mode (G).",
+    "Right-click your repair station with damaged vehicles or helicopters selected.",
+    "Flak towers stop helicopters, cannon towers stop tanks - neither hits the other.",
 )
 
 

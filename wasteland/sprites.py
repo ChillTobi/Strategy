@@ -4,7 +4,7 @@ Every unit body, turret and shadow is rendered at ``ROTATIONS`` (32) yaw
 angles by the software renderer in :mod:`wasteland.render3d`; buildings are
 rendered once per look ("complete", "construct", "damaged"). Everything is
 rendered lazily on first use and cached; :meth:`SpriteBank.warmup`
-pre-renders it all (about 2-3 s for both factions).
+pre-renders it all (about 1.5-2 s for both factions).
 
 All sprite getters return ``(surface, (ax, ay))``: blit the surface at the
 entity's projected screen position plus the anchor offset. The projected
@@ -77,6 +77,7 @@ class SpriteBank:
         self._rotors: Dict[tuple, List[pygame.Surface]] = {}
         self._ghosts: Dict[tuple, Sprite] = {}
         self._wreck_models: Dict[tuple, Model] = {}
+        self._tops: Dict[tuple, float] = {}
         self._turret_roles = _turret_roles()
 
     # ------------------------------------------------------------------
@@ -106,16 +107,24 @@ class SpriteBank:
     # ------------------------------------------------------------------
     # units
     # ------------------------------------------------------------------
-    def unit_body(self, faction: str, role: str, angle: float, frame: int = 0) -> Sprite:
-        """Body sprite. ``frame`` 1/2 are infantry stride poses (0 = standing)."""
+    def unit_body(self, faction: str, role: str, angle: float, frame: int = 0,
+                  variant: str = "") -> Sprite:
+        """Body sprite. ``frame`` 1/2 are infantry stride poses (0 = standing);
+        ``variant`` picks an alternative body (``"empty"``: a heavy helicopter
+        without its bomb load); unknown variants give the normal body."""
         um = models.unit_model(faction, role)
         if frame and um.walk:
             model = um.walk[(frame - 1) % len(um.walk)]
         else:
             frame = 0
             model = um.body
+        if variant and frame == 0 and variant in um.variants:
+            model = um.variants[variant]
+        else:
+            variant = ""
         col = self.team_color(faction)
-        return self._cached_rot(("body", faction, role, frame), self.rot_index(angle),
+        key = ("body", faction, role, frame) if not variant else ("body", faction, role, variant)
+        return self._cached_rot(key, self.rot_index(angle),
                                 self.ROTATIONS, lambda a: outlined(render(model, a, col)))
 
     def unit_turret(self, faction: str, role: str, angle: float,
@@ -170,36 +179,45 @@ class SpriteBank:
             if um.rotor is None:
                 return render_shadow(m, a, alpha=self.SHADOW_ALPHA)
             return self._rotor_shadow(render_shadow(m, a, alpha=self.AIR_SHADOW_ALPHA),
-                                      um.rotor, a)
+                                      um.rotors, a)
         return self._cached_rot(("shadow", faction, role), self.rot_index(angle),
                                 self.ROTATIONS, make)
 
-    def _rotor_shadow(self, body: Sprite, rotor: tuple, a: float) -> Sprite:
-        """Add the soft disc shadow of a spinning rotor to a fuselage shadow."""
-        rx, ry, rz, radius, _blades = rotor
+    def _rotor_shadow(self, body: Sprite, rotors, a: float) -> Sprite:
+        """Add the soft disc shadows of spinning rotors to a fuselage shadow.
+
+        ``rotors`` is one ``(x, y, z, radius, blades)`` hub or a list of them;
+        overlapping discs (tandem rotors) do not darken each other.
+        """
+        if rotors and not isinstance(rotors[0], (tuple, list)):
+            rotors = [rotors]
         c, s = math.cos(a), math.sin(a)
         sx, sy = -LIGHT[0] / LIGHT[2], -LIGHT[1] / LIGHT[2]
-        # the disc is horizontal: its shadow is a circle at the projected hub
-        hx = rx * c - ry * s + rz * sx
-        hy = rx * s + ry * c + rz * sy
-        r = int(round(radius))
+        discs = []
+        for rx, ry, rz, radius, _blades in rotors:
+            # the disc is horizontal: its shadow is a circle at the projected hub
+            discs.append((rx * c - ry * s + rz * sx, rx * s + ry * c + rz * sy,
+                          int(round(radius))))
         bs, (bx, by) = body
-        x0 = min(bx, int(math.floor(hx)) - r - 2)
-        y0 = min(by, int(math.floor(hy)) - r - 2)
-        x1 = max(bx + bs.get_width(), int(math.ceil(hx)) + r + 2)
-        y1 = max(by + bs.get_height(), int(math.ceil(hy)) + r + 2)
-        out = pygame.Surface((x1 - x0, y1 - y0), pygame.SRCALPHA)
+        x0 = min([bx] + [int(math.floor(hx)) - r - 2 for hx, _hy, r in discs])
+        y0 = min([by] + [int(math.floor(hy)) - r - 2 for _hx, hy, r in discs])
+        x1 = max([bx + bs.get_width()] + [int(math.ceil(hx)) + r + 2 for hx, _hy, r in discs])
+        y1 = max([by + bs.get_height()] + [int(math.ceil(hy)) + r + 2 for _hx, hy, r in discs])
+        w, h = x1 - x0, y1 - y0
+        # union of the discs in one layer (BLEND_RGBA_MAX), blurred, then the body
+        layer = pygame.Surface((w, h), pygame.SRCALPHA)
+        for hx, hy, r in discs:
+            pygame.draw.circle(layer, (8, 10, 6, self.ROTOR_SHADOW_ALPHA),
+                               (int(round(hx)) - x0, int(round(hy)) - y0), r)
+        layer = pygame.transform.smoothscale(
+            pygame.transform.smoothscale(layer, (max(1, w // 2), max(1, h // 2))), (w, h))
+        out = pygame.Surface((w, h), pygame.SRCALPHA)
         out.blit(bs, (bx - x0, by - y0))
-        size = 2 * r + 4
-        disc = pygame.Surface((size, size), pygame.SRCALPHA)
-        pygame.draw.circle(disc, (8, 10, 6, self.ROTOR_SHADOW_ALPHA), (size // 2, size // 2), r)
-        disc = pygame.transform.smoothscale(
-            pygame.transform.smoothscale(disc, (size // 2, size // 2)), (size, size))
-        out.blit(disc, (int(round(hx)) - size // 2 - x0, int(round(hy)) - size // 2 - y0))
+        out.blit(layer, (0, 0))
         return out, (x0, y0)
 
     def rotor(self, faction: str, role: str, angle: float, phase: float) -> Optional[Sprite]:
-        """Animated translucent rotor disc + blurred blades.
+        """Animated translucent rotor disc + blurred blades (main rotor).
 
         ``phase`` is any increasing animation time (e.g. ``unit.anim``); the
         anchor is relative to the unit's projected screen position (already
@@ -208,14 +226,25 @@ class SpriteBank:
         um = models.unit_model(faction, role)
         if um.rotor is None:
             return None
-        rx, ry, rz, radius, blades = um.rotor
-        key = (faction, role)
+        return self._rotor_sprite(faction, role, um.rotor, angle, phase)
+
+    def rotors(self, faction: str, role: str, angle: float, phase: float) -> List[Sprite]:
+        """Every rotor of a helicopter (tandem rotors: rear one last, it is higher)."""
+        um = models.unit_model(faction, role)
+        return [self._rotor_sprite(faction, role, r, angle, phase) for r in um.rotors]
+
+    def _rotor_sprite(self, faction: str, role: str, rotor: tuple, angle: float,
+                      phase: float) -> Sprite:
+        rx, ry, rz, radius, blades = rotor
+        key = (faction, role, radius, abs(blades))
         frames = self._rotors.get(key)
         if frames is None:
-            frames = [_fin((self._make_rotor_frame(radius, blades, i), (0, 0)))[0]
+            frames = [_fin((self._make_rotor_frame(radius, abs(blades), i), (0, 0)))[0]
                       for i in range(self.ROTOR_FRAMES)]
             self._rotors[key] = frames
         idx = int(phase * 40.0) % self.ROTOR_FRAMES
+        if blades < 0:          # counter-rotating
+            idx = (self.ROTOR_FRAMES - 1 - idx + self.ROTOR_FRAMES // 2) % self.ROTOR_FRAMES
         surf = frames[idx]
         a = self.rot_index(angle) * _TWO_PI / self.ROTATIONS
         c, s = math.cos(a), math.sin(a)
@@ -223,6 +252,22 @@ class SpriteBank:
         hy = rx * s + ry * c - rz * HEIGHT_SCALE
         half = surf.get_width() // 2
         return surf, (int(round(hx)) - half, int(round(hy)) - half)
+
+    def unit_top(self, faction: str, role: str) -> float:
+        """Height (world px) of the top of a unit's body (cargo sling point)."""
+        key = ("top", faction, role)
+        top = self._tops.get(key)
+        if top is None:
+            top = models.unit_model(faction, role).body.bounds()[5]
+            self._tops[key] = top
+        return top
+
+    def hook_offset(self, faction: str, role: str, angle: float) -> Tuple[float, float, float]:
+        """Rotated (dx, dy, z) of the cargo hook below a transport helicopter."""
+        hx, hy, hz = models.unit_model(faction, role).hook
+        a = self.rot_index(angle) * _TWO_PI / self.ROTATIONS
+        c, s = math.cos(a), math.sin(a)
+        return (hx * c - hy * s, hx * s + hy * c, hz)
 
     def _make_rotor_frame(self, radius: float, blades: int, frame: int) -> pygame.Surface:
         r = int(radius)
@@ -314,6 +359,23 @@ class SpriteBank:
         mx, my = bm.turret_mount
         return surf, (ax + int(round(mx - w * TILE / 2)), ay + int(round(my - h * TILE / 2)))
 
+    def building_spinner(self, faction: str, role: str, angle: float) -> Optional[Sprite]:
+        """Turning radar antenna of a com station (None for other buildings);
+        anchor relative to the projected (ground) building centre."""
+        bm = models.building_model(faction, role)
+        if bm.spinner is None:
+            return None
+        col = self.team_color(faction)
+        surf, (ax, ay) = self._cached_rot(("spinner", faction, role), self.rot_index(angle),
+                                          self.ROTATIONS, lambda a: render(bm.spinner, a, col))
+        w, h = bm.footprint
+        mx, my = bm.spinner_mount
+        return surf, (ax + int(round(mx - w * TILE / 2)), ay + int(round(my - h * TILE / 2)))
+
+    def building_tool_points(self, faction: str, role: str) -> List[Tuple[float, float, float]]:
+        """(x, y, z) tips of the repair rigs in footprint coordinates."""
+        return list(models.building_model(faction, role).tool_points)
+
     def building_emitters(self, faction: str, role: str) -> List[Tuple[float, float, float, str]]:
         """Ambient (x, y, z, kind) emitters in footprint coordinates; kind is
         "smoke", "steam" or "flame"."""
@@ -361,6 +423,9 @@ class SpriteBank:
         if bm.turret is not None:
             mx, my = bm.turret_mount
             m.add(bm.turret.rot_z(2.3).move(mx, my))
+        if bm.spinner is not None:
+            mx, my = bm.spinner_mount
+            m.add(bm.spinner.rot_z(0.5).move(mx, my))
         return m, 0.0
 
     def _make_icon(self, faction: str, role: str, size: Tuple[int, int]) -> pygame.Surface:
@@ -420,20 +485,28 @@ class SpriteBank:
                     a = i * _TWO_PI / n
                     for fr in frames:
                         jobs.append(lambda f=f, r=role, a=a, fr=fr: self.unit_body(f, r, a, fr))
+                    for var in um.variants:
+                        jobs.append(lambda f=f, r=role, a=a, v=var:
+                                    self.unit_body(f, r, a, 0, v))
                     jobs.append(lambda f=f, r=role, a=a: self.unit_shadow(f, r, a))
                     if um.turret is not None:
                         jobs.append(lambda f=f, r=role, a=a: self.unit_turret(f, r, a))
                 if um.rotor is not None:
-                    jobs.append(lambda f=f, r=role: self.rotor(f, r, 0.0, 0.0))
+                    jobs.append(lambda f=f, r=role: self.rotors(f, r, 0.0, 0.0))
                 jobs.append(lambda f=f, r=role: self.icon(f, r, self.ICON_SIZE))
             for role in data.BUILDING_ROLES:
                 for st in BUILDING_STATES:
                     jobs.append(lambda f=f, r=role, st=st: self.building(f, r, st))
                     jobs.append(lambda f=f, r=role, st=st: self.building_shadow(f, r, st))
-                if models.building_model(f, role).turret is not None:
+                bm = models.building_model(f, role)
+                if bm.turret is not None:
                     for i in range(n):
                         a = i * _TWO_PI / n
                         jobs.append(lambda f=f, r=role, a=a: self.building_turret(f, r, a))
+                if bm.spinner is not None:
+                    for i in range(n):
+                        a = i * _TWO_PI / n
+                        jobs.append(lambda f=f, r=role, a=a: self.building_spinner(f, r, a))
                 jobs.append(lambda f=f, r=role: self.icon(f, r, self.ICON_SIZE))
         total = len(jobs)
         step = max(1, total // 100)

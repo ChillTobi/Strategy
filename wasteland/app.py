@@ -151,6 +151,7 @@ class GameScene(Scene):
     def open_pause_menu(self) -> None:
         if self.app.top is self:
             self.input.cancel_placement()
+            self.input.cancel_target_mode()
             self.app.push(PauseScene(self.app))      # -> on_cover() resets the pointer
 
     def reset_pointer_state(self) -> None:
@@ -197,10 +198,11 @@ class GameScene(Scene):
         if ev.type == pygame.KEYDOWN:
             if ev.key == pygame.K_ESCAPE:
                 inp = self.input
-                if inp.placement_role or inp._press is not None:
-                    # Esc first cancels a box drag / building placement
+                if inp.placement_role or inp.target_mode or inp._press is not None:
+                    # Esc first cancels a box drag / building placement / targeting
                     inp.cancel_drag()
                     inp.cancel_placement()
+                    inp.cancel_target_mode()
                 else:
                     self.open_pause_menu()
                 return
@@ -328,7 +330,8 @@ class GameScene(Scene):
         if self.edge_dir != (0, 0):
             return SCROLL_CURSORS.get(tuple(self.edge_dir), "arrow")
         if self.hud.rect.collidepoint(pos):
-            if self.hud.minimap_rect.collidepoint(pos) and self.input.own_units():
+            if self.hud.minimap_rect.collidepoint(pos) and self.input.own_units() \
+                    and self.hud.radar_online():
                 return "move"
             return "arrow"
         return self.input.cursor_kind(pos)

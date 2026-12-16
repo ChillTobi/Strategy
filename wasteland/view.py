@@ -3,8 +3,13 @@
 Draw order (all clipped to ``camera.view_rect``)::
 
     terrain -> decals -> ruins -> building + ground-unit shadows
-    -> buildings and ground units (y-sorted together; construction progress)
-    -> projectiles -> air-unit shadows -> air units (+ animated rotors)
+    -> buildings and ground units (y-sorted together; construction progress;
+       buildings with a drivable pad sort by their back row, so units parked
+       on the pad are drawn on top of it)
+    -> projectiles (shells, rockets, falling bombs)
+    -> air-unit shadows -> air units (+ animated rotors, a carried vehicle
+       hanging on its cable below a transport helicopter)
+    -> repair arcs between a repair station's rigs and the unit on its pad
     -> effects -> fog of war
     -> overlays: selection markers, health bars, harvester cargo pips,
        rally point of a selected producer, placement ghost, drag rectangle
@@ -40,6 +45,9 @@ _OWN_SEL = (120, 255, 140)
 _ENEMY_SEL = (255, 96, 72)
 _HOVER = (230, 230, 210)
 _OIL = (236, 176, 48)
+_BOMB = (226, 96, 58)
+_SALVO = (250, 150, 60)
+_CARGO = (230, 190, 90)
 
 
 def _hp_color(r: float) -> Tuple[int, int, int]:
@@ -287,7 +295,7 @@ class WorldRenderer:
             surf.blit(s, (u.x + ox + ax, u.y + oy + ay))
 
         # ---- buildings + ground units, y-sorted ------------------------
-        items = [((b.ty + b.h) * TILE - 0.5, 0, b) for b in buildings + ghosts]
+        items = [(self._sort_y(b), 0, b) for b in buildings + ghosts]
         items += [(u.y, 1, u) for u in ground]
         items.sort(key=lambda it: (it[0], it[1], it[2].id))
         for _, kind, e in items:
@@ -311,8 +319,16 @@ class WorldRenderer:
             s, (ax, ay) = sp.unit_shadow(u.faction, u.role, u.angle)
             gx, gy = self.air_shadow_offset(z)
             surf.blit(s, (u.x + gx + ox + ax, u.y + gy + oy + ay))
+            cargo = getattr(u, "carried", None)
+            if cargo is not None:
+                s, (ax, ay) = sp.unit_shadow(cargo.faction, cargo.role, u.angle)
+                gx, gy = self.air_shadow_offset(max(0.0, z - data.CARRY_HANG_Z))
+                surf.blit(s, (u.x + gx + ox + ax, u.y + gy + oy + ay))
         for u in air:
             drawn[u.id] = self._draw_unit(surf, u, ox, oy)
+
+        # ---- repair arcs (rig tips -> unit on the pad) ---------------------
+        self._draw_repairs(surf, buildings, ox, oy, amb_dt)
 
         # ---- ambient emitters (smoke, dust, fire on damaged things) -----
         if fx is not None and amb_dt > 0:
@@ -357,6 +373,17 @@ class WorldRenderer:
         return k * _SHADOW_DX, k * _SHADOW_DY
 
     @staticmethod
+    def _sort_y(b) -> float:
+        """Y-sort key of a building: its bottom edge, or, for buildings with
+        a drivable pad (repair station), the back edge of the pad so that
+        units parked on it are drawn on top."""
+        bdef = data.BUILDINGS.get((b.faction, b.role))
+        pad = getattr(bdef, "pad_tiles", ()) if bdef is not None else ()
+        if pad:
+            return (b.ty + min(t[1] for t in pad)) * TILE - 0.5
+        return (b.ty + b.h) * TILE - 0.5
+
+    @staticmethod
     def _bstate(b) -> str:
         if not getattr(b, "complete", True):
             return "construct"
@@ -384,13 +411,27 @@ class WorldRenderer:
                     surf.blit(cs, (bx + cax, by + cay + h - reveal), area)
                 rect.union_ip(pygame.Rect(bx + cax, by + cay, cs.get_width(), h))
         else:
+            cx = (b.tx + b.w / 2.0) * TILE + ox
+            cy = (b.ty + b.h / 2.0) * TILE + oy
             t = sp.building_turret(b.faction, b.role, getattr(b, "turret_angle", 0.0))
             if t is not None:
                 ts, (tax, tay) = t
-                cx = (b.tx + b.w / 2.0) * TILE + ox
-                cy = (b.ty + b.h / 2.0) * TILE + oy
+                surf.blit(ts, (cx + tax, cy + tay))
+            spin = (sp.building_spinner(b.faction, b.role, self._spinner_angle(b))
+                    if hasattr(sp, "building_spinner") else None)
+            if spin is not None:
+                ts, (tax, tay) = spin
                 surf.blit(ts, (cx + tax, cy + tay))
         return rect
+
+    SPIN_RATE = 1.4           # rad/s of a working radar antenna
+
+    def _spinner_angle(self, b) -> float:
+        """Radar antennas turn while the station has power (frozen otherwise)."""
+        base = (b.id * 0.7) % (2 * math.pi)
+        if isinstance(b, _Remembered) or not getattr(b, "powered", True):
+            return base
+        return base + self.anim_time * self.SPIN_RATE
 
     def _draw_unit(self, surf, u, ox, oy) -> pygame.Rect:
         sp = self.sprites
@@ -400,21 +441,64 @@ class WorldRenderer:
             z += math.sin(anim * 2.3 + u.id) * 1.2          # gentle hover bob
         sx = u.x + ox
         sy = u.y - z * K + oy
+        cargo = getattr(u, "carried", None)
+        if cargo is not None:
+            self._draw_cargo(surf, u, cargo, sx, sy, z)
         frame = 0
         if u.defn.category == "infantry" and getattr(u, "moving", False):
             frame = (0, 1, 0, 2)[int(anim * 7.0) % 4]
-        s, (ax, ay) = sp.unit_body(u.faction, u.role, u.angle, frame)
+        variant = ""
+        if getattr(u.defn, "bomb_load", None) is not None and getattr(u, "bombs", 1) <= 0:
+            variant = "empty"           # the bomb racks are bare until reloaded
+        if variant:
+            s, (ax, ay) = sp.unit_body(u.faction, u.role, u.angle, frame, variant)
+        else:
+            s, (ax, ay) = sp.unit_body(u.faction, u.role, u.angle, frame)
         surf.blit(s, (sx + ax, sy + ay))
         rect = pygame.Rect(int(sx + ax), int(sy + ay), s.get_width(), s.get_height())
         t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle)
         if t is not None:
             ts, (tax, tay) = t
             surf.blit(ts, (sx + tax, sy + tay))
-        rot = sp.rotor(u.faction, u.role, u.angle, anim) if hasattr(sp, "rotor") else None
-        if rot is not None:
-            rs, (rax, ray) = rot
+        if hasattr(sp, "rotors"):
+            rots = sp.rotors(u.faction, u.role, u.angle, anim)
+        else:
+            rot = sp.rotor(u.faction, u.role, u.angle, anim) if hasattr(sp, "rotor") else None
+            rots = [rot] if rot is not None else []
+        for rs, (rax, ray) in rots:
             surf.blit(rs, (sx + rax, sy + ray))
         return rect
+
+    def _draw_cargo(self, surf, heli, cargo, sx, sy, z) -> None:
+        """The vehicle hanging below a transport helicopter, on its cable.
+
+        ``(sx, sy)`` is the helicopter's projected screen position at its
+        (bobbing) altitude ``z``; the vehicle hangs ``CARRY_HANG_Z`` lower,
+        turned with the helicopter and swinging slightly.
+        """
+        sp = self.sprites
+        hang = min(float(data.CARRY_HANG_Z), max(0.0, z))
+        swing = math.sin(self.anim_time * 1.9 + heli.id) * 1.2
+        ang = heli.angle
+        vx = sx - math.sin(ang) * swing
+        vy = sy + hang * K + math.cos(ang) * swing
+        s, (ax, ay) = sp.unit_body(cargo.faction, cargo.role, ang)
+        surf.blit(s, (vx + ax, vy + ay))
+        t = sp.unit_turret(cargo.faction, cargo.role, ang, ang)
+        if t is not None:
+            ts, (tax, tay) = t
+            surf.blit(ts, (vx + tax, vy + tay))
+        # cable from the hook to the vehicle's roof (four slings meet there)
+        top = sp.unit_top(cargo.faction, cargo.role) if hasattr(sp, "unit_top") else 10.0
+        if hasattr(sp, "hook_offset"):
+            hx, hy, hz = sp.hook_offset(heli.faction, heli.role, ang)
+        else:
+            hx, hy, hz = 0.0, 0.0, 2.0
+        p0 = (sx + hx, sy + hy - hz * K)
+        p1 = (vx, vy - top * K)
+        pygame.draw.line(surf, (24, 22, 20), p0, p1, 2)
+        pygame.draw.line(surf, (120, 116, 104), (p0[0] - 1, p0[1]), (p1[0] - 1, p1[1]), 1)
+        pygame.draw.rect(surf, (40, 38, 34), (int(p1[0]) - 2, int(p1[1]) - 1, 4, 3))
 
     def _draw_projectiles(self, surf, projs, ox, oy, vr) -> None:
         fx = self.effects
@@ -431,7 +515,23 @@ class WorldRenderer:
                 continue
             a = getattr(p, "angle", 0.0)
             ca, sa = math.cos(a), math.sin(a)
-            if kind == "rocket":
+            if kind == "bomb":
+                self._draw_bomb(surf, p, sx, sy, ox, oy, ca, sa)
+            elif kind == "rocket" and getattr(p, "weapon_id", "") == "salvo_rocket":
+                # heavier artillery rocket: longer body, big exhaust flame
+                gx, gy = p.x + z * _SHADOW_DX + ox, p.y + z * _SHADOW_DY + oy
+                if z < 60:
+                    pygame.draw.line(surf, (60, 54, 44), (gx - ca * 4, gy - sa * 4),
+                                     (gx + ca * 4, gy + sa * 4), 2)
+                pygame.draw.line(surf, (58, 60, 56), (sx - ca * 5, sy - sa * 5),
+                                 (sx + ca * 4, sy + sa * 4), 3)
+                pygame.draw.line(surf, (214, 210, 196), (sx - ca * 2, sy - sa * 2),
+                                 (sx + ca * 4, sy + sa * 4), 1)
+                if fx is not None and hasattr(fx, "_glow"):
+                    g = fx._glow(6, "fire", 8)
+                    surf.blit(g, (sx - ca * 8 - 6, sy - sa * 8 - 6),
+                              special_flags=pygame.BLEND_RGB_ADD)
+            elif kind == "rocket":
                 # tiny shadow, body and exhaust flame
                 gx, gy = p.x + z * _SHADOW_DX + ox, p.y + z * _SHADOW_DY + oy
                 pygame.draw.line(surf, (60, 54, 44), (gx - ca * 3, gy - sa * 3),
@@ -450,6 +550,74 @@ class WorldRenderer:
                 pygame.draw.line(surf, (255, 170, 80), (sx - ca * 4, sy - sa * 4), (sx, sy), 2)
             else:
                 pygame.draw.circle(surf, (255, 230, 160), (int(sx), int(sy)), 1)
+
+    @staticmethod
+    def _draw_bomb(surf, p, sx, sy, ox, oy, ca, sa) -> None:
+        """A dark finned bomb falling (nose tipping down) + its small shadow."""
+        z = getattr(p, "z", 0.0)
+        ft = getattr(p, "fall_time", 0.0) or 1.0
+        f = max(0.0, min(1.0, getattr(p, "fall_t", 0.0) / ft))
+        gx, gy = WorldRenderer.air_shadow_offset(z)
+        r = max(1, 3 - int(z / 30))
+        pygame.draw.ellipse(surf, (30, 28, 24), (p.x + gx + ox - r, p.y + gy + oy - 1, 2 * r, 3))
+        ln = 4.0 * (1.0 - 0.6 * f)       # it pitches nose-down: shorter from above
+        nx, ny = sx + ca * ln * 0.5, sy + sa * ln * 0.5 + 1.5 * f
+        bx, by = sx - ca * ln * 0.5, sy - sa * ln * 0.5 - 1.5 * f
+        pygame.draw.line(surf, (34, 34, 30), (bx, by), (nx, ny), 4)
+        pygame.draw.line(surf, (96, 98, 88), (bx, by - 1), (nx, ny - 1), 1)
+        pygame.draw.line(surf, (24, 24, 22), (bx - sa * 2.5, by + ca * 2.5),
+                         (bx + sa * 2.5, by - ca * 2.5), 1)        # tail fins
+
+    # ------------------------------------------------------------------
+    # repair stations (welding arcs between rigs and the unit on the pad)
+    # ------------------------------------------------------------------
+    REPAIR_FLASH = 0.3        # s after the last repair tick the arcs keep burning
+
+    def _draw_repairs(self, surf, buildings, ox, oy, dt) -> None:
+        sp = self.sprites
+        if not hasattr(sp, "building_tool_points"):
+            return
+        world = self.world
+        now = float(getattr(world, "time", 0.0))
+        fx = self.effects
+        rng = self._rng
+        for b in buildings:
+            if not getattr(b.defn, "repair_rate", 0) or not getattr(b, "complete", True):
+                continue
+            uid = getattr(b, "docked_id", None)
+            if uid is None or now - getattr(b, "last_fire", -99.0) > self.REPAIR_FLASH:
+                continue
+            u = world.entities.get(uid) if hasattr(world, "entities") else None
+            if u is None:
+                continue
+            uz = getattr(u, "z", 0.0) + (6.0 if getattr(u, "z", 0.0) > 4 else 5.0)
+            x0, y0 = b.tx * TILE, b.ty * TILE
+            for i, (px, py, pz) in enumerate(sp.building_tool_points(b.faction, b.role)):
+                # each rig burns in short bursts
+                if math.sin(self.anim_time * 9.0 + i * 2.1 + b.id) < -0.35:
+                    continue
+                ex = u.x + rng.uniform(-4.0, 4.0) + (px - b.defn.pad_offset[0]) * 0.18
+                ey = u.y + rng.uniform(-3.0, 3.0)
+                a = (x0 + px + ox, y0 + py - pz * K + oy)
+                e = (ex + ox, ey - uz * K + oy)
+                self._arc(surf, a, e)
+                if fx is not None:
+                    if hasattr(fx, "_glow"):
+                        g = fx._glow(5, "spark", 8)
+                        surf.blit(g, (e[0] - 5, e[1] - 5), special_flags=pygame.BLEND_RGB_ADD)
+                    if dt > 0 and hasattr(fx, "repair_sparks") and rng.random() < dt * 14:
+                        fx.repair_sparks(ex, ey, uz)
+
+    def _arc(self, surf, a, e) -> None:
+        """Jagged bright welding arc from ``a`` to ``e`` (screen px)."""
+        rng = self._rng
+        pts = [a]
+        for k in (0.3, 0.55, 0.8):
+            pts.append((a[0] + (e[0] - a[0]) * k + rng.uniform(-2.0, 2.0),
+                        a[1] + (e[1] - a[1]) * k + rng.uniform(-2.0, 2.0)))
+        pts.append(e)
+        pygame.draw.lines(surf, (90, 150, 255), False, pts, 3)
+        pygame.draw.lines(surf, (230, 245, 255), False, pts, 1)
 
     # ------------------------------------------------------------------
     # ambient effects (purely visual)
@@ -505,8 +673,14 @@ class WorldRenderer:
                 if u.hp < u.max_hp * 0.2:
                     fx.emit_flame(u.x, u.y, 6.0, 1.8)
         for u in air:
+            z = getattr(u, "z", 0.0)
             if u.hp < u.max_hp * 0.4 and rng.random() < dt * 5.0:
-                fx.emit_smoke(u.x, u.y, getattr(u, "z", 0.0) + 6, 2.4, True, 1.4)
+                fx.emit_smoke(u.x, u.y, z + 6, 2.4, True, 1.4)
+            if z < data.HELI_ALTITUDE * 0.7 and rng.random() < dt * 10.0:
+                # rotor wash kicks up dust while hooking / landing on a pad
+                a = rng.uniform(0, 2 * math.pi)
+                r = u.defn.radius * rng.uniform(0.6, 1.2)
+                fx.emit_dust(u.x + math.cos(a) * r, u.y + math.sin(a) * r, 3.0)
         if len(self._dust_acc) > 512:
             self._dust_acc.clear()
         if len(self._amb_acc) > 512:
@@ -565,6 +739,8 @@ class WorldRenderer:
         if cap and own and (sel or hov):
             filled = int(round(5 * getattr(u, "cargo", 0.0) / cap))
             self._pips(surf, r.centerx - 10, r.bottom + 2, 5, filled, _OIL)
+        if own and (sel or hov):
+            self._ability_marks(surf, u, r)
         vet = getattr(u, "veterancy", 0) or 0
         if vet and (sel or hov):
             for i in range(min(3, vet)):
@@ -572,6 +748,45 @@ class WorldRenderer:
                 cy = by + 1 + i * 3
                 pygame.draw.lines(surf, (250, 220, 90), False,
                                   [(cx, cy), (cx + 2, cy + 2), (cx + 4, cy)], 1)
+
+    def _ability_marks(self, surf, u, r: pygame.Rect) -> None:
+        """Bomb pips / bomb reload bar (heavy helicopter in bomber mode) and
+        salvo reload bar (rocket truck) below a selected or hovered own unit;
+        a transport shows a cargo mark left of its health bar instead (the
+        space below belongs to the hanging vehicle)."""
+        load = getattr(u.defn, "bomb_load", None)
+        if getattr(u, "heli_mode", "") == "transport":
+            bw = max(14, min(30, r.w))
+            self._cargo_mark(surf, r.centerx - bw // 2 - 8, r.top - 9,
+                             getattr(u, "carried", None) is not None)
+        elif load is not None:
+            n = load.count
+            bombs = int(getattr(u, "bombs", n))
+            x = r.centerx - n * 2
+            if bombs <= 0 and getattr(u, "reload", 0.0) > 0.0:
+                self._bar(surf, x, r.bottom + 2, n * 4 - 1, 2, u.reload, _BOMB)
+            else:
+                self._pips(surf, x, r.bottom + 2, n, bombs, _BOMB)
+        salvo = getattr(u.defn, "salvo", None)
+        if salvo is not None:
+            cd = float(getattr(u, "salvo_cooldown", 0.0))
+            if cd > 0.0:
+                self._bar(surf, r.centerx - 10, r.bottom + 2, 20, 2,
+                          1.0 - cd / max(0.1, salvo.reload), _SALVO)
+
+    @staticmethod
+    def _cargo_mark(surf, cx: int, y: int, loaded: bool) -> None:
+        """Small hook + crate below a transport helicopter: filled when a
+        vehicle hangs on the hook, an empty outline otherwise."""
+        pygame.draw.line(surf, (20, 18, 16), (cx, y - 1), (cx, y + 2), 3)
+        pygame.draw.line(surf, _CARGO, (cx, y - 1), (cx, y + 2), 1)
+        box = pygame.Rect(cx - 5, y + 3, 11, 6)
+        pygame.draw.rect(surf, (20, 18, 16), box.inflate(2, 2))
+        if loaded:
+            pygame.draw.rect(surf, _CARGO, box)
+            pygame.draw.line(surf, (90, 70, 30), (box.x + 1, box.centery), (box.right - 2, box.centery))
+        else:
+            pygame.draw.rect(surf, (120, 116, 104), box, 1)
 
     def _building_overlay(self, surf, b, rect: pygame.Rect, ox, oy, pid, selection,
                           hover_id) -> None:

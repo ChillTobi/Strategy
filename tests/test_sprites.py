@@ -22,7 +22,9 @@ def bank():
     return SpriteBank()
 
 
-TURRET_ROLES = {"buggy", "cannon_truck", "aa_jeep", "heavy"}
+TURRET_ROLES = {"buggy", "cannon_truck", "aa_jeep", "heavy", "rocket_truck"}
+ROTOR_ROLES = {"light_heli", "heavy_heli"}
+TURRET_BUILDINGS = {"main_building", "light_tower", "cannon_tower", "flak_tower"}
 
 
 @pytest.mark.parametrize("faction", data.FACTION_IDS)
@@ -36,7 +38,7 @@ def test_unit_models_exist_and_fit_radius(faction, role):
     reach = max(abs(x0), abs(x1), abs(y0), abs(y1))
     assert r * 0.6 <= reach <= r * 2.0, (reach, r)
     assert (um.turret is not None) == (role in TURRET_ROLES)
-    assert (um.rotor is not None) == (role == "light_heli")
+    assert (um.rotor is not None) == (role in ROTOR_ROLES)
     if data.unit_def(faction, role).is_infantry:
         assert um.walk and len(um.walk) == 2
     # team colour must be present somewhere on every unit
@@ -59,7 +61,7 @@ def test_building_models_fit_footprint(faction, role):
     assert any(p.team for p in bm.complete.parts)
     # the construction site is lower than the finished building
     assert bm.construct.bounds()[5] < bm.complete.bounds()[5] + 0.01
-    assert (bm.turret is not None) == (role in ("main_building", "light_tower"))
+    assert (bm.turret is not None) == (role in TURRET_BUILDINGS)
 
 
 def test_factions_look_different():

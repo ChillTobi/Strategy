@@ -63,6 +63,9 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     "cannon":     dict(infantry=0.40, light=0.90, medium=1.00, heavy=0.90, building=0.90, air=0.00),
     "rocket":     dict(infantry=0.30, light=1.00, medium=1.00, heavy=1.00, building=0.70, air=1.00),
     "flak":       dict(infantry=0.50, light=0.60, medium=0.40, heavy=0.20, building=0.20, air=1.50),
+    # area weapons (salvo rockets, bombs): ground only, never hit aircraft
+    "he":         dict(infantry=1.00, light=0.90, medium=0.80, heavy=0.60, building=0.80, air=0.00),
+    "bomb":       dict(infantry=0.80, light=1.00, medium=1.00, heavy=1.00, building=1.00, air=0.00),
 }
 
 
@@ -82,13 +85,14 @@ class WeaponDef:
     range: float                 # tiles
     cooldown: float              # seconds between shots
     warhead: str                 # key of DAMAGE_TABLE
-    projectile: str              # 'bullet' | 'shell' | 'rocket' | 'flak'
-    projectile_speed: float      # px / s
+    projectile: str              # 'bullet' | 'shell' | 'rocket' | 'flak' | 'bomb'
+    projectile_speed: float      # px / s (bombs: unused, they fall in BOMB_FALL_TIME)
     targets_ground: bool = True
     targets_air: bool = False
     splash: float = 0.0          # splash radius in px (0 = single target)
     burst: int = 1               # projectiles per shot (spread slightly)
     turret: bool = False         # True: weapon on a rotating turret
+    arc: float = 0.0             # px apex of a ballistic arc (0: none; shells always arc)
 
     @property
     def range_px(self) -> float:
@@ -113,7 +117,53 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               targets_air=True, turret=True),
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
               targets_air=True, turret=True),
+    # -- content update: towers, rocket truck, heavy helicopter ------------
+    WeaponDef("tower_cannon", "Tower Cannon", 85, 7.5, 2.2, "cannon", "shell", 480,
+              splash=16, turret=True),
+    WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
+              targets_ground=False, targets_air=True, splash=16, burst=2, turret=True),
+    WeaponDef("guided_rocket", "Guided Rocket", 48, 8.0, 1.8, "rocket", "rocket", 300,
+              targets_air=True, turret=True),
+    # not auto-fired: used by the salvo ability (SalvoDef) and the bomb load (BombDef)
+    WeaponDef("salvo_rocket", "Salvo Rocket", 75, 12.0, 0.0, "he", "rocket", 420,
+              splash=28, arc=90.0),
+    WeaponDef("heavy_bomb", "Heavy Bomb", 110, 0.0, 0.0, "bomb", "bomb", 0,
+              splash=40),
 ]}
+
+
+@dataclass(frozen=True)
+class SalvoDef:
+    """Rocket salvo ability (rocket truck): ``count`` rockets of ``weapon``
+    fired ``interval`` s apart at a ground area, then ``reload`` s cooldown."""
+    weapon: str = "salvo_rocket"   # WEAPONS key of one rocket
+    count: int = 8
+    interval: float = 0.15         # s between two rockets of the salvo
+    range: float = 12.0            # tiles, max distance truck -> area centre
+    scatter: float = 1.6           # tiles, radius the rockets scatter over
+    reload: float = 28.0           # s cooldown, starts with the first rocket
+
+    @property
+    def range_px(self) -> float:
+        return self.range * TILE
+
+    @property
+    def scatter_px(self) -> float:
+        return self.scatter * TILE
+
+
+@dataclass(frozen=True)
+class BombDef:
+    """Bomb load (heavy helicopter): ``count`` bombs of ``weapon`` dropped
+    ``spacing`` tiles apart along the flight line, reloaded on a heliport pad."""
+    weapon: str = "heavy_bomb"     # WEAPONS key of one bomb
+    count: int = 6
+    spacing: float = 0.75          # tiles between two drop points
+    reload: float = 10.0           # s on the pad at full power
+
+    @property
+    def spacing_px(self) -> float:
+        return self.spacing * TILE
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +196,10 @@ class UnitDef:
     flying: bool = False
     damage_mult: float = 1.0     # faction weapon quality (multiplies weapon damage)
     description: str = ""
+    # -- content update -------------------------------------------------
+    abilities: Tuple[str, ...] = ()  # 'salvo' | 'transport' | 'bomb' (sidebar buttons)
+    salvo: Optional[SalvoDef] = None   # rocket salvo ability
+    bomb_load: Optional[BombDef] = None  # bomb load (heavy helicopter)
 
     @property
     def sight_px(self) -> float:
@@ -158,6 +212,29 @@ class UnitDef:
     @property
     def is_infantry(self) -> bool:
         return self.category == "infantry"
+
+    @property
+    def can_transport(self) -> bool:
+        """Can pick up and carry one ground vehicle (heavy helicopter)."""
+        return "transport" in self.abilities
+
+    @property
+    def can_bomb(self) -> bool:
+        return self.bomb_load is not None
+
+    @property
+    def can_salvo(self) -> bool:
+        return self.salvo is not None
+
+    @property
+    def carryable(self) -> bool:
+        """Can be lifted by a transport helicopter (ground vehicles only)."""
+        return self.category == "vehicle"
+
+    @property
+    def repairable(self) -> bool:
+        """Accepted by repair stations (vehicles and aircraft, not infantry)."""
+        return self.category in ("vehicle", "air")
 
 
 # Base (faction-neutral) stats. Faction modifiers are applied below.
@@ -203,6 +280,19 @@ _UNIT_BASE = {
                        sight=12, cost=900, build_time=18, produced_at=("heliport",),
                        weapons=("heli_mg",), radius=14, flying=True,
                        description="Very fast recon helicopter with a machine gun. Weak armour."),
+    # -- content update ------------------------------------------------------
+    "rocket_truck": dict(category="vehicle", armor="medium", hp=320, speed=72, turn_rate=2.6,
+                         sight=9, cost=1100, build_time=18, produced_at=("vehicle_factory",),
+                         prereqs=("com_station",), weapons=("guided_rocket",), radius=12,
+                         abilities=("salvo",), salvo=SalvoDef(),
+                         description="Guided rockets vs ground and air. Salvo: 8 rockets "
+                                     "on a ground area, long reload. Requires com station."),
+    "heavy_heli": dict(category="air", armor="air", hp=650, speed=120, turn_rate=2.4,
+                       sight=9, cost=1500, build_time=26, produced_at=("heliport",),
+                       radius=18, flying=True, abilities=("transport", "bomb"),
+                       bomb_load=BombDef(),
+                       description="Heavy helicopter. Transport: carries one vehicle. "
+                                   "Bomber: drops 6 bombs in a line, rearms at a heliport."),
 }
 
 UNIT_ROLES = tuple(_UNIT_BASE)
@@ -212,12 +302,14 @@ _UNIT_NAMES = {
                       rocket_soldier="Rocket Trooper", medic="Field Medic",
                       buggy="Scout Buggy", cannon_truck="Cannon Truck",
                       aa_jeep="Skyguard Jeep", heavy="Bastion Tank",
-                      light_heli="Hawk Helicopter"),
+                      light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Truck",
+                      heavy_heli="Atlas Heavy Copter"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
                     buggy="Dune Buggy", cannon_truck="Boomstick Truck",
                     aa_jeep="Flak Jeep", heavy="Scrap Crawler",
-                    light_heli="Vulture Copter"),
+                    light_heli="Vulture Copter", rocket_truck="Screamer Truck",
+                    heavy_heli="Scrap Condor"),
 }
 
 # faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
@@ -294,10 +386,30 @@ class BuildingDef:
     storage: int = 0               # oil rig: max stored oil
     armor: str = "building"
     description: str = ""
+    # -- content update -------------------------------------------------
+    provides_radar: bool = False   # completed + powered: the owner's minimap works
+    repair_rate: float = 0.0       # hp / s restored to the unit on the pad (0: no repair)
+    repair_cost: float = 0.0       # oil per repaired hp = unit cost / unit max hp * this
+    repairs: Tuple[str, ...] = ()  # unit categories accepted on the pad
+    pad_tiles: Tuple[Tuple[int, int], ...] = ()  # footprint tiles (dx, dy) ground units
+                                   # can drive on (not blocked); the pad centre is their middle
+    rearms_aircraft: bool = False  # heavy helicopters reload their bombs on it
 
     @property
     def sight_px(self) -> float:
         return self.sight * TILE
+
+    @property
+    def pad_offset(self) -> Tuple[float, float]:
+        """Pad centre relative to the footprint's top-left corner (px).
+
+        Buildings without ``pad_tiles`` use the footprint centre (heliport pad).
+        """
+        if not self.pad_tiles:
+            return (self.footprint[0] * TILE / 2.0, self.footprint[1] * TILE / 2.0)
+        xs = [t[0] for t in self.pad_tiles]
+        ys = [t[1] for t in self.pad_tiles]
+        return ((min(xs) + max(xs) + 1) * TILE / 2.0, (min(ys) + max(ys) + 1) * TILE / 2.0)
 
     @property
     def model(self) -> str:
@@ -327,28 +439,59 @@ _BUILDING_BASE = {
                                     "against ground and air. Needs power."),
     "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=1200, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
-                            produces=("buggy", "cannon_truck", "aa_jeep", "heavy", "harvester"),
+                            produces=("buggy", "cannon_truck", "aa_jeep", "rocket_truck",
+                                      "heavy", "harvester"),
                             description="Builds light and heavy armoured vehicles. "
                                         "Requires barracks."),
     "heliport": dict(footprint=(2, 2), hp=900, cost=1000, build_time=18, power=-30, sight=6,
-                     prereqs=("barracks",), produces=("light_heli",),
-                     description="Builds helicopters. Requires barracks."),
+                     prereqs=("barracks",), produces=("light_heli", "heavy_heli"),
+                     rearms_aircraft=True,
+                     description="Builds helicopters and reloads heavy helicopter bombs. "
+                                 "Requires barracks."),
+    # -- content update ------------------------------------------------------
+    "com_station": dict(footprint=(2, 2), hp=900, cost=800, build_time=16, power=-40, sight=10,
+                        prereqs=("barracks",), provides_radar=True,
+                        description="Radar and communications: the minimap works while it "
+                                    "has power. Unlocks the flak tower and the rocket truck. "
+                                    "Requires barracks."),
+    "repair_station": dict(footprint=(3, 3), hp=1000, cost=900, build_time=16, power=-30,
+                           sight=5, prereqs=("vehicle_factory",), repair_rate=30.0,
+                           repair_cost=0.25, repairs=("vehicle", "air"),
+                           pad_tiles=((0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (2, 2)),
+                           description="Repairs vehicles and helicopters on its pad for a "
+                                       "little oil. Requires vehicle factory."),
+    "cannon_tower": dict(footprint=(1, 1), hp=900, cost=700, build_time=14, power=-25, sight=8,
+                         prereqs=("vehicle_factory",), weapons=("tower_cannon",),
+                         needs_power_to_fire=True,
+                         description="Heavy cannon against ground targets, strong vs "
+                                     "vehicles. Cannot hit aircraft. Needs power. "
+                                     "Requires vehicle factory."),
+    "flak_tower": dict(footprint=(1, 1), hp=600, cost=600, build_time=12, power=-20, sight=10,
+                       prereqs=("com_station",), weapons=("tower_flak",),
+                       needs_power_to_fire=True,
+                       description="Long-range flak against aircraft only. Needs power. "
+                                   "Requires com station."),
 }
 
 BUILDING_ROLES = tuple(_BUILDING_BASE)
 # order in which the bulldozer build menu lists buildings
 CONSTRUCTION_MENU = ("power_plant", "refinery", "oil_rig", "barracks", "light_tower",
-                     "vehicle_factory", "heliport")
+                     "vehicle_factory", "heliport", "com_station", "repair_station",
+                     "cannon_tower", "flak_tower")
 
 _BUILDING_NAMES = {
     "coalition": dict(main_building="Command Center", power_plant="Power Plant",
                       refinery="Refinery", oil_rig="Oil Rig", barracks="Barracks",
                       light_tower="Light Tower", vehicle_factory="Vehicle Factory",
-                      heliport="Heliport"),
+                      heliport="Heliport", com_station="Com Station",
+                      repair_station="Repair Depot", cannon_tower="Cannon Tower",
+                      flak_tower="Flak Tower"),
     "raiders": dict(main_building="Stronghold", power_plant="Scrap Generator",
                     refinery="Crude Refinery", oil_rig="Oil Derrick", barracks="Raider Camp",
                     light_tower="Lamp Tower", vehicle_factory="Chop Shop",
-                    heliport="Rotor Pad"),
+                    heliport="Rotor Pad", com_station="Junk Radio",
+                    repair_station="Grease Pit", cannon_tower="Thumper Tower",
+                    flak_tower="Sky Shredder"),
 }
 
 _BUILDING_MODS = {  # (hp mult, cost mult)
@@ -389,6 +532,15 @@ HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
 LOW_POWER_PRODUCTION_FACTOR = 0.5  # production speed when consumption > production
 MAX_QUEUE = 5                    # production queue length per building
 HELI_ALTITUDE = 48               # px (world z) cruising altitude for aircraft
+
+# -- content update tuning -------------------------------------------------
+LOW_POWER_REPAIR_FACTOR = 0.5    # repair / bomb reload speed on low power
+PAD_ALTITUDE = 14                # px: helicopter height while reloading / repairing on a pad
+HOOK_ALTITUDE = 26               # px: heavy helicopter height while hooking / setting down
+CARRY_HANG_Z = 50                # px a carried vehicle hangs below its helicopter (draw z)
+CARRY_ALTITUDE = 62              # px: heavy helicopter height while carrying a vehicle
+BOMB_FALL_TIME = 0.7             # s from release to impact
+BOMB_LEAD_PX = 14.0              # bombs are released this far before their drop point
 
 # AI economy bonus per difficulty (multiplies oil delivered to AI refineries)
 AI_INCOME_MULT = {"easy": 0.75, "normal": 1.0, "hard": 1.3}

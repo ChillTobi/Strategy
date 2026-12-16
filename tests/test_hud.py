@@ -43,6 +43,9 @@ def game(bank, tmp_path, monkeypatch):
     g = app.top
     assert isinstance(g, GameScene)
     g.world.fog_of_war = False
+    # the minimap needs radar (a powered com station) even without fog; the
+    # radar rule itself is tested in test_content_ui / test_content_fixes_ui
+    g.world.has_radar = lambda pid: True
     yield g
     pygame.event.clear()
 

@@ -12,8 +12,13 @@ Mouse:
     * Shift + click - add / remove an own unit
     * double click - select all own on-screen units of that type
     * right click - ``cmd_smart`` for selected own units, rally point for a
-      selected own producing building; cancels placement mode
+      selected own producing building; cancels placement mode.
+      Ctrl + right click: plain move (e.g. a loaded bomber or a carrying
+      transport helicopter that should just fly somewhere)
     * middle drag - pan (handled together with the camera)
+    * salvo targeting (after the sidebar's SALVO button / ``F``): left click
+      fires the selected ready rocket trucks at the area, right click / Esc
+      cancels
 
 Keys: ``S`` stop, ``H`` / ``Space`` jump to the main building, ``Ctrl+1..9``
 store a control group, ``1..9`` recall it (twice quickly: centre on it),
@@ -34,6 +39,7 @@ import pygame
 from . import data
 from .mapgen import OIL
 from .settings import TILE
+from .ui_widgets import Theme, text
 
 #: edge-scroll cursor names by (dx, dy) direction
 SCROLL_CURSORS = {(0, -1): "scroll_n", (1, -1): "scroll_ne", (1, 0): "scroll_e",
@@ -42,7 +48,11 @@ SCROLL_CURSORS = {(0, -1): "scroll_n", (1, -1): "scroll_ne", (1, 0): "scroll_e",
 
 #: every cursor shape :func:`draw_cursor` knows
 CURSORS = ("arrow", "select", "move", "attack", "harvest", "build", "heal", "invalid",
-           "rally", "pan") + tuple(SCROLL_CURSORS.values())
+           "rally", "pan", "repair", "pickup", "unload", "bomb", "salvo") + \
+    tuple(SCROLL_CURSORS.values())
+
+#: ``World.smart_action`` results shown with their own cursor / command marker
+SMART_CURSORS = ("bomb", "pickup", "unload", "repair", "harvest", "build", "heal", "attack")
 
 DRAG_THRESHOLD = 5          # px before a left press becomes a box drag
 DOUBLE_CLICK_TIME = 0.35    # s
@@ -50,7 +60,9 @@ GROUP_DOUBLE_TAP = 0.45     # s: pressing a group key twice centres the camera
 MARKER_TIME = 0.7           # s a command marker stays visible
 
 _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242, 172, 52),
-                "harvest": (242, 172, 52), "build": (250, 210, 70), "heal": (120, 230, 255)}
+                "harvest": (242, 172, 52), "build": (250, 210, 70), "heal": (120, 230, 255),
+                "repair": (190, 230, 90), "pickup": (110, 210, 255), "unload": (110, 210, 255),
+                "bomb": (255, 120, 40), "salvo": (255, 90, 40)}
 
 
 # ---------------------------------------------------------------------------
@@ -178,6 +190,69 @@ def _make_cursor(kind: str) -> Tuple[pygame.Surface, Tuple[int, int]]:
         pygame.draw.circle(s, col, (c, c), 4)
         pygame.draw.circle(s, dark, (c, c), 4, 1)
         return s, (c, c)
+    if kind == "repair":
+        # a wrench
+        col = (190, 230, 90)
+        a, b = (c - 9, c + 9), (c + 5, c - 5)
+        pygame.draw.line(s, dark, a, b, 8)
+        pygame.draw.line(s, col, a, b, 4)
+        pygame.draw.circle(s, dark, (c + 7, c - 7), 8)
+        pygame.draw.circle(s, col, (c + 7, c - 7), 6)
+        pygame.draw.polygon(s, (0, 0, 0, 0), [(c + 7, c - 7), (c + 15, c - 11), (c + 11, c - 15)])
+        jaw = [(c + 7, c - 7), (c + 16, c - 10), (c + 10, c - 16)]
+        pygame.draw.polygon(s, (0, 0, 0, 0), jaw)
+        pygame.draw.line(s, dark, jaw[1], jaw[0], 1)
+        pygame.draw.line(s, dark, jaw[2], jaw[0], 1)
+        pygame.draw.circle(s, dark, (c - 9, c + 9), 3)
+        return s, (c, c)
+    if kind in ("pickup", "unload"):
+        # hook on a cable with an arrow (up = lift, down = set down)
+        col = (110, 210, 255)
+        pygame.draw.line(s, dark, (c - 5, 1), (c - 5, c + 2), 4)
+        pygame.draw.line(s, (220, 220, 225), (c - 5, 1), (c - 5, c + 2), 2)
+        hook = pygame.Rect(c - 12, c - 2, 13, 13)
+        pygame.draw.arc(s, dark, hook.inflate(2, 2), math.pi, 2 * math.pi, 5)
+        pygame.draw.arc(s, col, hook, math.pi, 2 * math.pi, 3)
+        ax = c + 9
+        if kind == "pickup":
+            pts = [(ax, c - 12), (ax - 6, c - 4), (ax - 2, c - 4), (ax - 2, c + 6), (ax + 2, c + 6),
+                   (ax + 2, c - 4), (ax + 6, c - 4)]
+        else:
+            pts = [(ax, c + 10), (ax - 6, c + 2), (ax - 2, c + 2), (ax - 2, c - 8), (ax + 2, c - 8),
+                   (ax + 2, c + 2), (ax + 6, c + 2)]
+            pygame.draw.line(s, dark, (c - 14, c + 14), (c + 14, c + 14), 4)
+            pygame.draw.line(s, col, (c - 13, c + 14), (c + 13, c + 14), 2)
+        _outlined_poly(s, pts, col, dark, 1)
+        return s, (c - 5, c + 8)
+    if kind == "bomb":
+        # target ring with a falling bomb
+        col = (255, 120, 40)
+        pygame.draw.ellipse(s, dark, (c - 14, c + 4, 28, 12), 4)
+        pygame.draw.ellipse(s, col, (c - 13, c + 5, 26, 10), 2)
+        body = pygame.Rect(c - 5, c - 14, 10, 16)
+        fins = [(c, c - 12), (c - 6, c - 17), (c + 6, c - 17)]
+        pygame.draw.polygon(s, dark, fins)
+        pygame.draw.ellipse(s, dark, body.inflate(2, 2))
+        pygame.draw.ellipse(s, (70, 70, 64), body)
+        pygame.draw.line(s, (170, 170, 160), (body.x + 3, body.y + 4), (body.x + 3, body.y + 10), 2)
+        pygame.draw.line(s, col, (c, c + 4), (c, c + 14), 2)
+        pygame.draw.line(s, col, (c - 5, c + 10), (c + 5, c + 10), 2)
+        return s, (c, c + 10)
+    if kind == "salvo":
+        # artillery crosshair with four inward arrows
+        col = (255, 90, 40)
+        pygame.draw.circle(s, dark, (c, c), 14, 4)
+        pygame.draw.circle(s, col, (c, c), 14, 2)
+        pygame.draw.circle(s, dark, (c, c), 6, 3)
+        pygame.draw.circle(s, (255, 220, 120), (c, c), 6, 1)
+        for ang in (45, 135, 225, 315):
+            a = math.radians(ang)
+            ux, uy = math.cos(a), math.sin(a)
+            p0, p1 = (c + ux * 9, c + uy * 9), (c + ux * 17, c + uy * 17)
+            pygame.draw.line(s, dark, p0, p1, 4)
+            pygame.draw.line(s, col, p0, p1, 2)
+        pygame.draw.circle(s, (255, 240, 200), (c, c), 1)
+        return s, (c, c)
     if kind.startswith("scroll_"):
         # a big arrow pointing in the scroll direction; the hotspot is its tip
         d = next((k for k, v in SCROLL_CURSORS.items() if v == kind), (1, 0))
@@ -210,12 +285,44 @@ def draw_cursor(surf: pygame.Surface, kind: str, pos, t: float = 0.0) -> None:
     Attack / invalid cursors pulse slightly (``t`` = seconds).
     """
     img, (hx, hy) = cursor_image(kind)
-    if kind in ("attack", "move") and t:
+    if kind in ("attack", "move", "bomb", "salvo") and t:
         k = 1.0 + 0.08 * math.sin(t * 9.0)
         w = int(img.get_width() * k)
         img = pygame.transform.smoothscale(img, (w, w))
         hx, hy = int(hx * k), int(hy * k)
     surf.blit(img, (int(pos[0]) - hx, int(pos[1]) - hy))
+
+
+def _dashed_circle(surf: pygame.Surface, col, center, radius: float, segments: int = 64) -> None:
+    """Dashed ring (``col`` may carry an alpha: drawn through a temporary layer)."""
+    cx, cy = center
+    vr = surf.get_clip()
+    box = pygame.Rect(int(cx - radius - 2), int(cy - radius - 2), int(2 * radius + 4),
+                      int(2 * radius + 4))
+    if not box.colliderect(vr):
+        return
+    layer = pygame.Surface(box.size, pygame.SRCALPHA)
+    ox, oy = cx - box.x, cy - box.y
+    for i in range(0, segments, 2):
+        a0 = 2 * math.pi * i / segments
+        a1 = 2 * math.pi * (i + 1) / segments
+        pygame.draw.line(layer, col, (ox + math.cos(a0) * radius, oy + math.sin(a0) * radius),
+                         (ox + math.cos(a1) * radius, oy + math.sin(a1) * radius), 2)
+    surf.blit(layer, box.topleft)
+
+
+def _dashed_line(surf: pygame.Surface, col, a, b, dash: int = 8) -> None:
+    ax, ay = a
+    bx, by = b
+    d = math.hypot(bx - ax, by - ay)
+    if d < 1:
+        return
+    ux, uy = (bx - ax) / d, (by - ay) / d
+    t = 0.0
+    while t < d:
+        t1 = min(d, t + dash)
+        pygame.draw.line(surf, col, (ax + ux * t, ay + uy * t), (ax + ux * t1, ay + uy * t1), 2)
+        t += dash * 2
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +343,8 @@ class InputController:
         self.groups: Dict[int, List[int]] = {}
         self.placement_role: Optional[str] = None
         self.placement_tile: Optional[Tuple[int, int]] = None
+        #: ability targeting in progress ("salvo"), or None
+        self.target_mode: Optional[str] = None
         self.hover_id: Optional[int] = None
         self.markers: List[list] = []        # [wx, wy, kind, age]
         self.time = 0.0
@@ -296,7 +405,10 @@ class InputController:
             self.selection.discard(i)
         if dead:
             for k in list(self.groups):
-                self.groups[k] = [i for i in self.groups[k] if w.get(i) is not None]
+                # a vehicle hanging under a helicopter is off the map for now,
+                # but it stays in its control groups
+                self.groups[k] = [i for i in self.groups[k]
+                                  if w.get(i) is not None or self._carried(i)]
         # enemies that disappeared into the fog cannot stay selected
         for e in self.entities():
             if e.owner != self.pid and not w.is_visible_to(e, self.pid):
@@ -304,6 +416,12 @@ class InputController:
         self.enforce_selection_rules()
         if self.placement_role and not self.selected_dozers():
             self.cancel_placement()
+        if self.target_mode == "salvo" and not self.salvo_trucks(ready_only=True):
+            self.cancel_target_mode()
+
+    def _carried(self, uid: int) -> bool:
+        carrier_of = getattr(self.world, "carrier_of", None)
+        return carrier_of is not None and carrier_of(uid) is not None
 
     def enforce_selection_rules(self) -> None:
         """Buildings and enemy entities are only ever selected on their own.
@@ -403,16 +521,31 @@ class InputController:
         if len(self.markers) > 12:
             self.markers.pop(0)
 
-    def command_at(self, wx: float, wy: float) -> bool:
-        """Right-click at world point: smart command / rally point."""
+    def command_at(self, wx: float, wy: float, force_move: bool = False,
+                   minimap: bool = False) -> bool:
+        """Right-click at world point: smart command / rally point.
+
+        ``force_move`` (Ctrl + right click) always issues a plain move.  A
+        ``minimap`` right-click (move cursor) never starts a bomb run: a
+        bomber selection just flies there.
+        """
         w = self.world
         ids = self.own_unit_ids()
         if ids:
+            if minimap and not force_move:
+                force_move = w.smart_action(ids, wx, wy) == "bomb"
+            if force_move:
+                w.cmd_move(ids, wx, wy)
+                self._add_marker(wx, wy, "move")
+                self._ui_sound()
+                return True
             target = w.entity_at(wx, wy, visible_to=self.pid)
             kind = self._command_kind(target, wx, wy)
             w.cmd_smart(ids, wx, wy)
-            if target is not None and kind in ("attack", "harvest", "build", "heal"):
+            if target is not None and kind in SMART_CURSORS and kind not in ("unload", "bomb"):
                 self._add_marker(target.x, target.y, kind)
+            elif kind in ("bomb", "unload", "pickup"):
+                self._add_marker(wx, wy, kind)
             else:
                 self._add_marker(wx, wy, "move")
             self._ui_sound()
@@ -429,6 +562,40 @@ class InputController:
         ids = self.own_unit_ids()
         if ids:
             self.world.cmd_stop(ids)
+
+    # ------------------------------------------------------------------
+    # ability targeting (rocket salvo)
+    # ------------------------------------------------------------------
+    def salvo_trucks(self, ready_only: bool = False) -> List[object]:
+        """Selected own rocket trucks (only those that can fire now)."""
+        w = self.world
+        trucks = [u for u in self.own_units() if u.defn.salvo is not None]
+        if ready_only:
+            trucks = [u for u in trucks if w.can_salvo(u.id)[0]]
+        return trucks
+
+    def begin_salvo(self) -> bool:
+        """Enter salvo targeting (needs a selected rocket truck that is ready)."""
+        if not self.salvo_trucks(ready_only=True):
+            return False
+        self.cancel_placement()
+        self.cancel_drag()
+        self.target_mode = "salvo"
+        return True
+
+    def cancel_target_mode(self) -> None:
+        self.target_mode = None
+
+    def fire_salvo(self, wx: float, wy: float) -> int:
+        """Left click in salvo targeting: the ready trucks fire at (wx, wy)."""
+        ids = [u.id for u in self.salvo_trucks(ready_only=True)]
+        n = self.world.cmd_salvo(ids, wx, wy) if ids else 0
+        if n:
+            self._add_marker(wx, wy, "salvo")
+            self._ui_sound()
+        else:
+            self.game.notify("No rocket truck ready", "warn")
+        return n
 
     def go_home(self) -> None:
         """Centre the camera on the main building (or any own building/unit)."""
@@ -498,6 +665,7 @@ class InputController:
                 snd.play("error")
             return False
         self.placement_role = role
+        self.target_mode = None
         self._update_placement_tile(self.game.app.mouse_pos)
         return True
 
@@ -613,6 +781,11 @@ class InputController:
                     self._update_placement_tile(ev.pos)
                     self.try_place()
                     return True
+                if self.target_mode == "salvo":
+                    self.fire_salvo(*self.camera.screen_to_world(*ev.pos))
+                    if not (app.shift_held() and self.salvo_trucks(ready_only=True)):
+                        self.cancel_target_mode()   # Shift: keep aiming with the rest
+                    return True
                 self._press = (int(ev.pos[0]), int(ev.pos[1]))
                 self._press_world = self.camera.screen_to_world(*ev.pos)
                 self._press_shift = app.shift_held()
@@ -622,8 +795,11 @@ class InputController:
                 if self.placement_role:
                     self.cancel_placement()
                     return True
+                if self.target_mode:
+                    self.cancel_target_mode()
+                    return True
                 wx, wy = self.camera.screen_to_world(*ev.pos)
-                self.command_at(wx, wy)
+                self.command_at(wx, wy, force_move=app.ctrl_held())
                 return True
             return False
         if ev.type == pygame.MOUSEMOTION:
@@ -727,10 +903,12 @@ class InputController:
         if k in (pygame.K_h, pygame.K_SPACE):
             self.go_home()
             return True
-        if k == pygame.K_ESCAPE and (self.placement_role or self._press is not None):
-            # Esc cancels a box drag / placement before it opens the menu
+        if k == pygame.K_ESCAPE and (self.placement_role or self.target_mode
+                                     or self._press is not None):
+            # Esc cancels a box drag / placement / targeting before it opens the menu
             self.cancel_drag()
             self.cancel_placement()
+            self.cancel_target_mode()
             return True
         return False
 
@@ -754,9 +932,19 @@ class InputController:
         self.markers = [m for m in self.markers if m[3] < MARKER_TIME]
 
     def _command_kind(self, target, wx: float, wy: float) -> str:
-        """What a right click at (wx, wy) on ``target`` would do."""
+        """What a right click at (wx, wy) on ``target`` would do.
+
+        The simulation decides (``World.smart_action``: bomb, pickup, unload,
+        repair, harvest, build, heal, attack or move); a plain move shows
+        "select" over own entities and "invalid" on terrain the selected
+        ground units cannot reach.
+        """
         units = self.own_units()
-        if target is None:
+        if units and not self.game.app.ctrl_held():
+            act = self.world.smart_action([u.id for u in units], wx, wy)
+            if act in SMART_CURSORS:
+                return act
+        if target is None or self.game.app.ctrl_held():
             if units and not any(u.is_air for u in units):
                 tx, ty = int(wx // TILE), int(wy // TILE)
                 m = self.world.map
@@ -766,20 +954,7 @@ class InputController:
                     return "invalid"
             return "move"
         if target.owner != self.pid:
-            return "attack" if any(u.can_attack(target) for u in units) else "move"
-        if target.kind == "building":
-            if target.role == "oil_rig" and target.complete and \
-                    any(u.defn.can_harvest for u in units):
-                return "harvest"
-            if target.role == "refinery" and target.complete and \
-                    any(u.defn.can_harvest and u.cargo > 0 for u in units):
-                return "harvest"
-            if not target.complete and any(u.defn.can_build for u in units):
-                return "build"
-            return "select"
-        if target.is_infantry and target.hp < target.max_hp and \
-                any(u.defn.can_heal and u.id != target.id for u in units):
-            return "heal"
+            return "move"
         return "select"
 
     def cursor_kind(self, pos) -> str:
@@ -791,6 +966,8 @@ class InputController:
         if self.placement_role:
             info = self.placement_info()
             return "build" if info and info["valid"] else "invalid"
+        if self.target_mode == "salvo":
+            return "salvo"
         if self._press is not None:
             return "arrow"
         wx, wy = self.camera.screen_to_world(*pos)
@@ -808,7 +985,9 @@ class InputController:
     # drawing
     # ------------------------------------------------------------------
     def draw_overlay(self, surf: pygame.Surface) -> None:
-        """Command markers (expanding rings / chevrons) in the map view."""
+        """Command markers (expanding rings / chevrons) and the salvo preview."""
+        if self.target_mode == "salvo":
+            self._draw_salvo_preview(surf)
         if not self.markers:
             return
         cam = self.camera
@@ -828,7 +1007,69 @@ class InputController:
                     tip = (sx + ux * d, sy + uy * d)
                     pygame.draw.line(surf, col, tip, (tip[0] + ux * 5 - uy * 4, tip[1] + uy * 5 + ux * 3), 2)
                     pygame.draw.line(surf, col, tip, (tip[0] + ux * 5 + uy * 4, tip[1] + uy * 5 - ux * 3), 2)
-            elif kind == "attack":
+            elif kind in ("attack", "bomb", "salvo"):
                 pygame.draw.line(surf, col, (sx - r, sy), (sx + r, sy), 1)
                 pygame.draw.line(surf, col, (sx, sy - r), (sx, sy + r), 1)
+            elif kind in ("pickup", "unload"):
+                up = 1 if kind == "pickup" else -1      # arrow: lift / set down
+                tip = (sx, sy - 6 * up)
+                pygame.draw.line(surf, col, (sx, sy - 6), (sx, sy + 6), 2)
+                pygame.draw.line(surf, col, tip, (sx - 4, tip[1] + 4 * up), 2)
+                pygame.draw.line(surf, col, tip, (sx + 4, tip[1] + 4 * up), 2)
+        surf.set_clip(old)
+
+    def _draw_salvo_preview(self, surf: pygame.Surface) -> None:
+        """Salvo targeting: the impact area at the mouse, range rings and aim lines."""
+        cam = self.camera
+        pos = self.game.app.mouse_pos
+        trucks = self.salvo_trucks(ready_only=True)
+        if not trucks or not cam.view_rect.collidepoint(pos):
+            return
+        sd = trucks[0].defn.salvo
+        wx, wy = cam.screen_to_world(*pos)
+        old = surf.get_clip()
+        surf.set_clip(cam.view_rect)
+        out = 0
+        rings: List[Tuple[float, float, bool]] = []
+        segs = max(24, int(math.pi * sd.range_px / 7) * 2)       # ~7 px dashes
+        for u in trucks:
+            ux, uy = cam.world_to_screen(u.x, u.y)
+            ok = math.hypot(u.x - wx, u.y - wy) <= sd.range_px
+            out += not ok
+            col = (120, 230, 110) if ok else (250, 190, 60)
+            # trucks standing together share one range ring
+            if not any(k == ok and math.hypot(ux - rx, uy - ry) < 2 * TILE for rx, ry, k in rings):
+                rings.append((ux, uy, ok))
+                _dashed_circle(surf, col + (90,), (ux, uy), sd.range_px, segs)
+            _dashed_line(surf, col, (ux, uy), pos, 9)
+        r = int(sd.scatter_px)
+        pulse = 0.5 + 0.5 * math.sin(self.time * 6.0)
+        area = pygame.Surface((2 * r + 6, 2 * r + 6), pygame.SRCALPHA)
+        c = (r + 3, r + 3)
+        pygame.draw.circle(area, (255, 80, 30, int(36 + 34 * pulse)), c, r)
+        pygame.draw.circle(area, (20, 8, 4, 200), c, r + 1, 3)
+        pygame.draw.circle(area, (255, 130, 50, 235), c, r, 2)
+        pygame.draw.circle(area, (255, 150, 60, 120), c, max(4, int(r * (0.35 + 0.6 * pulse))), 1)
+        # where the rockets may come down
+        for i in range(sd.count):
+            a = i * 2.399963 + self.time * 0.6
+            k = math.sqrt((i + 0.5) / sd.count) * (r - 3)
+            pygame.draw.circle(area, (255, 220, 140, 210),
+                               (int(c[0] + math.cos(a) * k), int(c[1] + math.sin(a) * k)), 2)
+        surf.blit(area, (pos[0] - c[0], pos[1] - c[1]))
+        n = len(trucks)
+        label = f"SALVO  {n} x {sd.count} rockets" if n > 1 else f"SALVO  {sd.count} rockets"
+        lines = [text(label, 13, (255, 170, 90), True)]
+        if out:
+            lines.append(text("out of range - trucks move in", 11, Theme.WARN))
+        bw = max(img.get_width() for img in lines) + 10
+        bh = sum(img.get_height() for img in lines) + 4
+        plate = pygame.Surface((bw, bh), pygame.SRCALPHA)
+        plate.fill((10, 8, 6, 160))
+        y = pos[1] + r + 6
+        surf.blit(plate, (pos[0] - bw // 2, y))
+        y += 2
+        for img in lines:
+            surf.blit(img, img.get_rect(midtop=(pos[0], y)))
+            y += img.get_height()
         surf.set_clip(old)
