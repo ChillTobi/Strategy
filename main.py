@@ -58,6 +58,10 @@ def _redirect_output_of_windowed_exe():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--compose-music"]:
+        # a music generator process of the packaged game (see wasteland/music.py)
+        from wasteland.music import compose_main
+        sys.exit(compose_main(sys.argv[2:]))
     _redirect_output_of_windowed_exe()
     _check_environment()
     from wasteland.app import main
