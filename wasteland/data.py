@@ -8,6 +8,14 @@ Everything here is plain data. Look-ups:
     upgrades_at(faction, role)   -> list of UpgradeDef researched there
     damage_multiplier(warhead, armor) -> float
 
+The factions are asymmetric since the faction update (ARCHITECTURE.md
+section 11): every def exists for both factions (so look-ups never fail and
+old saves load), but ``available`` says whether the faction can build /
+train / research it.  ``unit_available`` / ``building_available`` /
+``upgrade_available``, ``faction_units``, ``faction_buildings`` and
+``construction_menu(faction)`` answer per faction; ``BuildingDef.produces``
+and ``BuildingDef.researches`` already only list what the faction has.
+
 Distances in this module are in TILES unless the field name ends in ``_px``;
 the ``*_px`` properties convert using settings.TILE.
 """
@@ -70,6 +78,11 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     "bomb":       dict(infantry=0.80, light=1.00, medium=1.00, heavy=1.00, building=1.00, air=0.00),
     # feature update 3: precision rifle, deadly to infantry, useless vs armour
     "sniper":     dict(infantry=1.00, light=0.10, medium=0.05, heavy=0.03, building=0.02, air=0.00),
+    # faction update: flame stream (Raiders' flamethrower), burning oil barrel
+    # (catapult truck) and the Coalition's cruise missile
+    "flame":      dict(infantry=1.00, light=0.45, medium=0.25, heavy=0.12, building=0.90, air=0.00),
+    "fire":       dict(infantry=1.00, light=0.90, medium=0.60, heavy=0.35, building=0.80, air=0.00),
+    "missile":    dict(infantry=1.00, light=1.00, medium=0.90, heavy=0.75, building=1.00, air=0.00),
 }
 
 
@@ -80,6 +93,33 @@ def damage_multiplier(warhead: str, armor: str) -> float:
 # ---------------------------------------------------------------------------
 # Weapons
 # ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class FireDef:
+    """A burning field left behind by a weapon impact or a burning oil rig.
+
+    Everything on the ground inside ``radius`` tiles (own units too) takes
+    ``FIRE_DPS[armor] * intensity`` damage per second for ``duration`` s;
+    heavy armour is slowed (``FIRE_SLOW``).  The owner's ``napalm`` upgrade
+    multiplies intensity and duration (``UpgradeDef.fire_*_mult``).
+    """
+    kind: str = "patch"             # "patch" (flamethrower) | "barrel" | "rig"
+    radius: float = 0.75            # tiles
+    duration: float = 2.5           # s
+    intensity: float = 0.6          # x FIRE_DPS
+
+    @property
+    def radius_px(self) -> float:
+        return self.radius * TILE
+
+
+#: short burning patch where a flame stream hits
+FLAME_PATCH = FireDef(kind="patch", radius=0.75, duration=2.5, intensity=0.6)
+#: burning field of a catapult's oil barrel
+BARREL_FIRE = FireDef(kind="barrel", radius=2.0, duration=8.0, intensity=1.0)
+#: a burning oil rig is a burning field for everything next to it
+RIG_FIRE = FireDef(kind="rig", radius=2.0, duration=8.0, intensity=1.0)
+
 
 @dataclass(frozen=True)
 class WeaponDef:
@@ -97,10 +137,21 @@ class WeaponDef:
     burst: int = 1               # projectiles per shot (spread slightly)
     turret: bool = False         # True: weapon on a rotating turret
     arc: float = 0.0             # px apex of a ballistic arc (0: none; shells always arc)
+    # -- faction update -------------------------------------------------------
+    min_range: float = 0.0       # tiles: targets closer than this cannot be hit (lobbed)
+    homing: bool = True          # False: flies to the target's position at launch (lobbed
+                                 # barrel, cruise missile) and only does splash damage
+    fire: Optional[FireDef] = None  # burning field left where it hits
+    ignites: bool = False        # sets an enemy oil rig it hits on fire
+    splash_falloff: float = 1.0  # splash factor = 1 - falloff * d / splash (1: down to 0)
 
     @property
     def range_px(self) -> float:
         return self.range * TILE
+
+    @property
+    def min_range_px(self) -> float:
+        return self.min_range * TILE
 
 
 WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
@@ -139,6 +190,20 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("sniper_rifle", "Sniper Rifle", 70, 9.0, 3.0, "sniper", "bullet", 1400),
     # medic / engineer: 40 % of the soldier's rifle (damage per shot and per second)
     WeaponDef("sidearm", "Sidearm", 3.2, 4.0, 0.7, "mg", "bullet", 900),
+    # -- faction update ---------------------------------------------------------
+    # Raiders: short flame stream (40 dps vs infantry / buildings), small fires
+    WeaponDef("flamethrower", "Flamethrower", 12, 2.5, 0.3, "flame", "flame", 360,
+              fire=FLAME_PATCH, ignites=True),
+    # Raiders: lobbed burning barrel - long range with a minimum range, slow
+    # reload, area damage and a burning field (ground only, not homing)
+    WeaponDef("fire_barrel", "Burning Oil Barrel", 70, 11.0, 5.5, "fire", "barrel", 240,
+              splash=48, turret=True, arc=110.0, min_range=3.0, homing=False,
+              fire=BARREL_FIRE, ignites=True),
+    # Coalition: cruise missile (not auto-fired: MissileDef); 1300 at the
+    # centre destroys a power plant / heliport / repair station, not the main
+    # building; cannot be intercepted (projectile kind "missile")
+    WeaponDef("cruise_missile", "Cruise Missile", 1300, 0.0, 0.0, "missile", "missile", 1100,
+              splash=80, arc=160.0, homing=False, splash_falloff=0.6),
 ]}
 
 
@@ -285,6 +350,20 @@ class ReconDef:
         return self.radius * TILE
 
 
+@dataclass(frozen=True)
+class MissileDef:
+    """Cruise missile launcher (faction update): buy a missile for ``cost``
+    oil, it loads ``load_time`` s (paused while the launcher is disabled or
+    unpowered), then it can be launched at any VISIBLE map point."""
+    weapon: str = "cruise_missile"  # WEAPONS key (damage, blast radius, speed)
+    cost: int = 3000
+    load_time: float = 300.0        # s
+
+    @property
+    def radius_px(self) -> float:
+        return WEAPONS[self.weapon].splash
+
+
 # ---------------------------------------------------------------------------
 # Units
 # ---------------------------------------------------------------------------
@@ -333,6 +412,8 @@ class UnitDef:
     trophy: Optional[TrophyDef] = None      # rocket interception (needs its upgrade)
     scanner: Optional[ScannerDef] = None    # recon drop (needs its upgrade)
     lifetime: float = 0.0          # s until the unit expires by itself (0 = never)
+    # -- faction update --------------------------------------------------------
+    available: bool = True         # this faction can train it (``factions`` of the base)
 
     @property
     def sight_px(self) -> float:
@@ -471,7 +552,7 @@ _UNIT_BASE = {
     "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
                    sight=10, cost=400, build_time=12, produced_at=("barracks",),
                    weapons=("sniper_rifle",), radius=5, abilities=("mark",),
-                   stealth=StealthDef(), mark=MarkDef(),
+                   stealth=StealthDef(), mark=MarkDef(), factions=("coalition",),
                    description="Long-range rifle that kills infantry with a single shot; "
                                "useless vs vehicles, buildings and aircraft. Hidden while "
                                "standing still. Mark: target area for fortified cannon "
@@ -489,6 +570,20 @@ _UNIT_BASE = {
                           sight=7, cost=0, build_time=0, produced_at=(), radius=6,
                           lifetime=120.0,
                           description="Recon scanner: reveals the area around it for 2 min."),
+    # -- faction update (Raiders only) ------------------------------------------
+    "flamethrower": dict(category="infantry", armor="infantry", hp=70, speed=34, turn_rate=8.0,
+                         sight=5, cost=300, build_time=8, produced_at=("barracks",),
+                         weapons=("flamethrower",), radius=5, factions=("raiders",),
+                         description="Short-range flame stream: devastating vs infantry and "
+                                     "buildings, weak vs vehicles, cannot hit aircraft. Leaves "
+                                     "small fires and sets oil rigs ablaze."),
+    "catapult_truck": dict(category="vehicle", armor="medium", hp=300, speed=58, turn_rate=2.4,
+                           sight=8, cost=1000, build_time=18, produced_at=("vehicle_factory",),
+                           weapons=("fire_barrel",), radius=12, crushes=True,
+                           factions=("raiders",),
+                           description="Hurls burning oil barrels far (not at close range): "
+                                       "area damage and a burning field that hurts everyone "
+                                       "and slows heavy armour. Ground targets only."),
 }
 
 #: every unit role the simulation knows (incl. roles still waiting for models)
@@ -501,14 +596,16 @@ _UNIT_NAMES = {
                       aa_jeep="Skyguard Jeep", heavy="Bastion Tank",
                       light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Truck",
                       heavy_heli="Atlas Heavy Copter", sniper="Sniper",
-                      engineer="Combat Engineer", recon_scanner="Recon Scanner"),
+                      engineer="Combat Engineer", recon_scanner="Recon Scanner",
+                      flamethrower="Flame Trooper", catapult_truck="Catapult Truck"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
                     buggy="Dune Buggy", cannon_truck="Boomstick Truck",
                     aa_jeep="Flak Jeep", heavy="Scrap Crawler",
                     light_heli="Vulture Copter", rocket_truck="Screamer Truck",
                     heavy_heli="Scrap Condor", sniper="Deadeye", engineer="Wrecker",
-                    recon_scanner="Junk Scanner"),
+                    recon_scanner="Junk Scanner", flamethrower="Torcher",
+                    catapult_truck="Barrel Slinger"),
 }
 
 # faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
@@ -545,6 +642,7 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
             if role not in _FLAT_COST_UNITS:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
             kw["damage_mult"] = dmg_m
+            kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             if role == "heavy":
                 kw["weapons"] = _HEAVY_WEAPONS[fid]
                 kw["description"] = _HEAVY_DESC[fid]
@@ -608,6 +706,9 @@ class BuildingDef:
     researches: Tuple[str, ...] = ()  # upgrade ids bought here (UPGRADES)
     abilities: Tuple[str, ...] = ()   # 'recon' (sidebar buttons)
     recon: Optional[ReconDef] = None  # com station recon ability
+    # -- faction update --------------------------------------------------------
+    missile: Optional[MissileDef] = None  # cruise missile launcher ability ('missile')
+    available: bool = True         # this faction can build it (``factions`` of the base)
 
     @property
     def sight_px(self) -> float:
@@ -708,10 +809,18 @@ _BUILDING_BASE = {
     "science_center": dict(footprint=(3, 3), hp=1200, cost=1500, build_time=24, power=-50,
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
-                                       "trophy_system"),
+                                       "trophy_system", "napalm"),
                            description="Researches upgrades. Research halts while it is "
                                        "disabled or the base is low on power. "
                                        "Requires {vehicle_factory}."),
+    # -- faction update (Coalition only) ----------------------------------------
+    "missile_launcher": dict(footprint=(2, 2), hp=900, cost=2000, build_time=30, power=-60,
+                             sight=5, prereqs=("science_center",), abilities=("missile",),
+                             missile=MissileDef(), factions=("coalition",),
+                             description="Cruise missile: buy one for 3000 oil, it loads for "
+                                         "5 min, then strike any spot you can see. Destroys a "
+                                         "{power_plant}, {heliport} or {repair_station} in one "
+                                         "hit. Requires {science_center}."),
 }
 
 #: every building role the simulation knows (incl. roles still waiting for models)
@@ -720,16 +829,19 @@ ALL_BUILDING_ROLES = tuple(_BUILDING_BASE)
 # PENDING_MODEL_ROLES filter below)
 _CONSTRUCTION_ORDER = ("power_plant", "refinery", "oil_rig", "barracks", "light_tower",
                        "vehicle_factory", "heliport", "com_station", "repair_station",
-                       "cannon_tower", "flak_tower", "science_center", "concrete_wall")
+                       "cannon_tower", "flak_tower", "science_center", "missile_launcher",
+                       "concrete_wall")
 
 #: Roles whose 3D models / icons the GFX owner still has to add
 #: (``models.py``).  Such roles are fully defined (``unit_def`` /
 #: ``building_def`` work, the simulation builds, trains and runs them), but are
 #: kept out of the role tuples the renderer pre-renders and the HUD shows
 #: (``UNIT_ROLES``, ``BUILDING_ROLES``, ``CONSTRUCTION_MENU``,
-#: ``BuildingDef.produces``).  Empty: every role of feature update 3 (sniper,
-#: engineer, recon_scanner, concrete_wall, science_center) has its models.
-PENDING_MODEL_ROLES: Tuple[str, ...] = ()
+#: ``BuildingDef.produces``).  Every role of feature update 3 has its models;
+#: the faction update's roles wait for theirs (GFX: add the models for the
+#: faction that has them - see ``unit_available`` / ``building_available`` -
+#: then clear this tuple).
+PENDING_MODEL_ROLES: Tuple[str, ...] = ("flamethrower", "catapult_truck", "missile_launcher")
 
 UNIT_ROLES = tuple(r for r in ALL_UNIT_ROLES if r not in PENDING_MODEL_ROLES)
 BUILDING_ROLES = tuple(r for r in ALL_BUILDING_ROLES if r not in PENDING_MODEL_ROLES)
@@ -742,14 +854,15 @@ _BUILDING_NAMES = {
                       heliport="Heliport", com_station="Com Station",
                       repair_station="Repair Depot", cannon_tower="Cannon Tower",
                       flak_tower="Flak Tower", concrete_wall="Concrete Wall",
-                      science_center="Science Center"),
+                      science_center="Science Center",
+                      missile_launcher="Cruise Missile Launcher"),
     "raiders": dict(main_building="Stronghold", power_plant="Scrap Generator",
                     refinery="Crude Refinery", oil_rig="Oil Derrick", barracks="Raider Camp",
                     light_tower="Lamp Tower", vehicle_factory="Chop Shop",
                     heliport="Rotor Pad", com_station="Junk Radio",
                     repair_station="Grease Pit", cannon_tower="Thumper Tower",
                     flak_tower="Sky Shredder", concrete_wall="Scrap Wall",
-                    science_center="Tinker Lab"),
+                    science_center="Tinker Lab", missile_launcher="Scrap Missile Rack"),
 }
 
 _BUILDING_MODS = {  # (hp mult, cost mult)
@@ -768,16 +881,16 @@ def _build_buildings() -> Dict[Tuple[str, str], BuildingDef]:
             if role not in _FLAT_COST_BUILDINGS:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
                 kw["repair_value"] = _round_cost(kw.get("repair_value", 0) * cost_m)
+            kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             kw["produces"] = tuple(r for r in kw.get("produces", ())
-                                   if r not in PENDING_MODEL_ROLES)
+                                   if r not in PENDING_MODEL_ROLES
+                                   and fid in _UNIT_BASE[r].get("factions", FACTION_IDS))
+            kw["researches"] = tuple(u for u in kw.get("researches", ())
+                                     if fid in _UPGRADE_BASE[u].get("factions", FACTION_IDS))
             kw["description"] = _faction_text(fid, kw.get("description", ""))
             out[(fid, role)] = BuildingDef(role=role, faction=fid,
                                            name=_BUILDING_NAMES[fid][role], **kw)
     return out
-
-
-BUILDINGS: Dict[Tuple[str, str], BuildingDef] = _build_buildings()
-UNITS: Dict[Tuple[str, str], UnitDef] = _build_units()
 
 
 def building_def(faction: str, role: str) -> BuildingDef:
@@ -822,6 +935,21 @@ CRUSH_REACH = 0.8                # crush when centres are closer than (r_vehicle
 LAND_HOVER_TILES = 2.5           # helicopters waiting for a busy pad hover this far from it
 SELL_CONFIRM_TIME = 3.0          # s the UI's SELL button waits for the confirming click
 
+# -- faction update tuning (ARCHITECTURE.md section 11) ----------------------
+#: damage per second of a burning field of intensity 1 by armour class (own
+#: units burn too): infantry heavy, light vehicles severe, medium moderate,
+#: heavy armour little (but slowed), buildings small, aircraft none
+FIRE_DPS: Dict[str, float] = dict(infantry=30.0, light=24.0, medium=10.0, heavy=3.0,
+                                  building=6.0, air=0.0)
+#: speed factor of ground units of these armour classes while in a fire
+FIRE_SLOW: Dict[str, float] = dict(heavy=0.5)
+FIRE_STACK_CAP = 1.5             # overlapping fields add up to at most this intensity
+FIRE_PATH_COST = 8.0             # extra A* cost of a burning tile (detour of up to 8 tiles)
+FIRE_REPATH_MIN = 4.0            # s: fields burning at least this long re-path units
+FIRE_MAX_FIELDS = 160            # cap of simultaneous fields (oldest patches go first)
+FIRE_ESCAPE_TILES = 5            # idle units look this far for a spot out of the fire
+RIG_BURN_DPS = 40.0              # damage per second a burning oil rig takes itself
+
 
 # ---------------------------------------------------------------------------
 # Upgrades (science center / barracks research)
@@ -850,6 +978,10 @@ class UpgradeDef:
     heal_speed_mult: float = 1.0   # heal ticks per second (medics)
     pump_mult: float = 1.0         # oil pumped by rigs of ``roles`` on deep fields
     unlocks: Tuple[str, ...] = ()  # abilities of ``roles`` it unlocks
+    # -- faction update --------------------------------------------------------
+    fire_damage_mult: float = 1.0  # damage of every burning field the owner starts
+    fire_duration_mult: float = 1.0  # burn time of those fields and of burning rigs
+    available: bool = True         # this faction can research it (``factions`` of the base)
 
 
 _UPGRADE_BASE = {
@@ -876,6 +1008,13 @@ _UPGRADE_BASE = {
                           roles=("heavy", "cannon_truck"), unlocks=("trophy",),
                           description="Fortified heavy tanks and cannon trucks shoot down "
                                       "an incoming rocket, then reload for 3 s."),
+    # -- faction update (Raiders only) ------------------------------------------
+    "napalm": dict(cost=1200, time=45.0, researched_at="science_center",
+                   roles=("flamethrower", "catapult_truck"), fire_damage_mult=1.4,
+                   fire_duration_mult=1.5, factions=("raiders",),
+                   description="Sticky fuel: fires started by flamethrowers, barrel "
+                               "catapults and burning oil rigs do 40 % more damage and burn "
+                               "50 % longer."),
 }
 
 #: upgrade ids in menu order
@@ -884,10 +1023,10 @@ UPGRADE_IDS = tuple(_UPGRADE_BASE)
 _UPGRADE_NAMES = {
     "coalition": dict(cannon_150mm="150mm Cannon", drill_improvement="Drill Improvement",
                       recon_drop="Recon Drop", medic_training="Advanced Medic Training",
-                      trophy_system="Trophy System"),
+                      trophy_system="Trophy System", napalm="Napalm"),
     "raiders": dict(cannon_150mm="Big Bore Barrels", drill_improvement="Deep Drill Bits",
                     recon_drop="Junk Scanner Drop", medic_training="Field Surgery",
-                    trophy_system="Rocket Swatter"),
+                    trophy_system="Rocket Swatter", napalm="Napalm"),
 }
 
 
@@ -896,12 +1035,15 @@ def _build_upgrades() -> Dict[Tuple[str, str], UpgradeDef]:
     for fid in FACTION_IDS:
         for uid, base in _UPGRADE_BASE.items():
             kw = dict(base)
+            kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             kw["description"] = _faction_text(fid, kw.get("description", ""))
             out[(fid, uid)] = UpgradeDef(id=uid, name=_UPGRADE_NAMES[fid][uid], **kw)
     return out
 
 
 UPGRADES: Dict[Tuple[str, str], UpgradeDef] = _build_upgrades()
+BUILDINGS: Dict[Tuple[str, str], BuildingDef] = _build_buildings()
+UNITS: Dict[Tuple[str, str], UnitDef] = _build_units()
 
 
 def upgrade_def(faction: str, uid: str) -> UpgradeDef:
@@ -911,3 +1053,50 @@ def upgrade_def(faction: str, uid: str) -> UpgradeDef:
 def upgrades_at(faction: str, role: str) -> List[UpgradeDef]:
     """Upgrades offered by building ``role`` (in ``researches`` order)."""
     return [UPGRADES[(faction, u)] for u in BUILDINGS[(faction, role)].researches]
+
+
+# ---------------------------------------------------------------------------
+# Faction availability (faction update, ARCHITECTURE.md section 11)
+# ---------------------------------------------------------------------------
+
+#: roles a faction can no longer train that may still exist in old saves
+#: (they keep working and must stay renderable): the Raiders' snipers
+LEGACY_UNIT_ROLES: Dict[str, Tuple[str, ...]] = {"coalition": (), "raiders": ("sniper",)}
+
+
+def unit_available(faction: str, role: str) -> bool:
+    """Can ``faction`` train unit ``role`` at all (ignoring prerequisites)?"""
+    d = UNITS.get((faction, role))
+    return d is not None and d.available
+
+
+def building_available(faction: str, role: str) -> bool:
+    """Can ``faction`` construct / own building ``role`` at all?"""
+    d = BUILDINGS.get((faction, role))
+    return d is not None and d.available
+
+
+def upgrade_available(faction: str, uid: str) -> bool:
+    """Can ``faction`` research upgrade ``uid`` at all?"""
+    d = UPGRADES.get((faction, uid))
+    return d is not None and d.available
+
+
+def faction_units(faction: str) -> Tuple[str, ...]:
+    """``UNIT_ROLES`` (roles with models) that ``faction`` has."""
+    return tuple(r for r in UNIT_ROLES if UNITS[(faction, r)].available)
+
+
+def faction_buildings(faction: str) -> Tuple[str, ...]:
+    """``BUILDING_ROLES`` (roles with models) that ``faction`` has."""
+    return tuple(r for r in BUILDING_ROLES if BUILDINGS[(faction, r)].available)
+
+
+def construction_menu(faction: str) -> Tuple[str, ...]:
+    """The bulldozer's build menu of ``faction`` (``CONSTRUCTION_MENU`` order)."""
+    return tuple(r for r in CONSTRUCTION_MENU if BUILDINGS[(faction, r)].available)
+
+
+def faction_upgrades(faction: str) -> Tuple[str, ...]:
+    """``UPGRADE_IDS`` that ``faction`` can research."""
+    return tuple(u for u in UPGRADE_IDS if UPGRADES[(faction, u)].available)

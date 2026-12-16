@@ -99,7 +99,8 @@ def test_new_roles_are_fully_defined_for_both_factions(faction):
         u = data.upgrade_def(faction, uid)
         assert u.name and u.cost > 0 and u.time > 0 and u.description
         assert "{" not in u.description
-        assert uid in data.building_def(faction, u.researched_at).researches
+        # the faction update made upgrades faction specific (napalm: Raiders only)
+        assert (uid in data.building_def(faction, u.researched_at).researches) == u.available
         assert all(r in data.ALL_BUILDING_ROLES for r in u.requires)
         assert all(r in data.ALL_UNIT_ROLES or r in data.ALL_BUILDING_ROLES for r in u.roles)
     # descriptions name the faction's buildings

@@ -78,6 +78,9 @@ AUTO_REARM_ORDERS = ("idle", "guard", "attack", "attack_move")
 STEALTH_SETTLE = 1.0
 #: reason of the ``cannot_move`` event of fortified / deploying units
 FORTIFIED_REASON = "Fortified - undeploy first"
+#: a ground unit counts as standing in a fire this long after the last burn
+#: pass found it there (the World burns every FIRE_EVERY ticks, < this)
+FIRE_HOLD = 0.3
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +162,8 @@ class Entity:
         self.last_fire = -100.0
         self.weapons: List[data.WeaponDef] = [data.WEAPONS[w] for w in defn.weapons]
         self.cooldowns: List[float] = [0.0] * len(self.weapons)
+        #: some weapon has a minimum range (lobbed barrel); derived, not saved
+        self.has_min_range = any(w.min_range > 0.0 for w in self.weapons)
         # stagger target scans so not every entity scans on the same tick
         self.acquire_t = (eid % 12) * SIM_DT
         self.last_attacker: Optional[int] = None
@@ -243,6 +248,20 @@ class Entity:
     def max_range(self) -> float:
         return max((w.range_px for w in self.weapons), default=0.0) * self.range_mult
 
+    def min_range_vs(self, target: "Entity") -> float:
+        """Minimum range (px) against ``target``: closer than this none of
+        the weapons that can hit it may fire (0: no minimum)."""
+        if not self.has_min_range:
+            return 0.0
+        air = target.is_air
+        best = None
+        for w in self.weapons:
+            if w.targets_air if air else w.targets_ground:
+                m = w.min_range_px
+                if best is None or m < best:
+                    best = m
+        return best or 0.0
+
     def weapon_reach(self, world, w: data.WeaponDef, target: "Entity") -> float:
         """Range (px) of weapon ``w`` against ``target`` (units: sniper marks)."""
         return self.weapon_range(w)
@@ -290,7 +309,8 @@ class Entity:
         magazine = self.ammo_max
         for i, w in enumerate(self.weapons):
             if (cds[i] > 0.0 or not self.weapon_hits(w, target)
-                    or dist > self.weapon_reach(world, w, target)):
+                    or dist > self.weapon_reach(world, w, target)
+                    or dist < w.min_range_px):
                 continue
             if magazine > 0 and self.ammo <= 0:
                 break           # out of ammunition: rearm on a heliport
@@ -435,6 +455,8 @@ class Unit(Entity):
         self.sabotage_id: Optional[int] = None
         self.sabotage_t = 0.0       # s the charge has been planted so far
         self.life_t = d.lifetime    # s until a unit with a lifetime expires (0: never)
+        # faction update: world.time when the burn pass last found it in a fire
+        self.fire_t = -1e9
 
     _FIELDS = ("order", "path", "moving", "anim", "cargo", "harvest_state", "goal",
                "path_pending", "move_queue", "guard_pos", "stuck_t", "repaths", "last_pos",
@@ -450,7 +472,9 @@ class Unit(Entity):
                "repair_park", "build_queue", "fix_id", "fix_state", "ammo", "attack_pos",
                "rearm_return", "scanners", "scanner_target", "fortify_state", "fortify_t",
                "trophy_cd", "hidden", "reveal_t", "still_pos", "sabotage_id", "sabotage_t",
-               "life_t", "still_t")
+               "life_t", "still_t",
+               # faction update
+               "fire_t")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos")
@@ -543,6 +567,10 @@ class Unit(Entity):
         if sd is None or not world.ability_unlocked(self.owner, self.role, "scanner"):
             return 0
         return sd.count
+
+    def in_fire(self, world) -> bool:
+        """Standing in a burning field (found there by the last burn pass)?"""
+        return world.time - self.fire_t <= FIRE_HOLD
 
     @property
     def parked(self) -> bool:
@@ -729,6 +757,8 @@ class Unit(Entity):
         air = self.is_air
         if not air:
             speed *= world.speed_mult_at(self.x, self.y)
+            if world.time - self.fire_t <= FIRE_HOLD:
+                speed *= data.FIRE_SLOW.get(self.defn.armor, 1.0)   # heavy armour in fire
         budget = speed * dt
         moved_any = False
         expected = 0.0
@@ -1033,6 +1063,9 @@ class Unit(Entity):
         """
         rng = self.reach_vs(world, target)
         dist = gap(self, target)
+        if self.has_min_range and dist <= rng and dist < self.min_range_vs(target):
+            self._back_off(world, target, dt)
+            return
         if dist <= rng:
             if self.goal is not None:
                 self.stop_moving()
@@ -1058,6 +1091,27 @@ class Unit(Entity):
                     self.set_goal(world, gx, gy)
                 return
         self._chase(world, target, rng, dt)
+
+    def _back_off(self, world, target: Entity, dt: float) -> None:
+        """Too close for a lobbed weapon: drive away from ``target`` until it
+        is beyond the minimum range (fortified units cannot: they wait)."""
+        if self.fortify_state or self.is_air:
+            return
+        self.chase_t -= dt
+        if (self.goal is None and not self.path_pending) or self.chase_t <= 0.0:
+            self.chase_t = CHASE_REPATH * 2
+            dx, dy = self.x - target.x, self.y - target.y
+            d = math.hypot(dx, dy)
+            if d < 1e-3:
+                ang = (self.id * 2.399) % TAU
+                dx, dy, d = math.cos(ang), math.sin(ang), 1.0
+            # moving straight away widens the gap by as much as the distance
+            extra = max(TILE, self.min_range_vs(target) + TILE - gap(self, target))
+            self.set_goal(world, target.x + dx / d * (d + extra),
+                          target.y + dy / d * (d + extra))
+            self.chase_pos = (target.x, target.y)
+        if self.goal is not None:
+            self.step_move(world, dt)
 
     def _chase(self, world, target: Entity, rng: float, dt: float) -> None:
         self.chase_t -= dt
@@ -2205,10 +2259,18 @@ class Building(Entity):
         self.research: Optional[dict] = None
         self.recon_cd = 0.0         # com station: s until the recon ability is ready
         self.pad_queue: List[int] = []   # heliport: helicopters waiting to land, in order
+        # -- faction update (ARCHITECTURE.md section 11) -------------------------
+        self.burn_t = 0.0           # oil rig: s it keeps burning (0 = not on fire)
+        self.burn_by: Optional[int] = None   # player who set it on fire
+        self.missile_state = ""     # missile launcher: "" | "loading" | "ready"
+        self.missile_progress = 0.0  # 0..1 loading progress
+        self.missile_paid = 0.0     # oil paid for the missile in the launcher
 
     _FIELDS = ("tx", "ty", "w", "h", "complete", "build_progress", "queue", "rally",
                "powered", "stored_oil", "field_id", "dock", "docked_id", "free_unit_given",
-               "scan_t", "enabled", "paid", "research", "recon_cd", "pad_queue")
+               "scan_t", "enabled", "paid", "research", "recon_cd", "pad_queue",
+               # faction update
+               "burn_t", "burn_by", "missile_state", "missile_progress", "missile_paid")
     _TUPLE_FIELDS = ("rally", "dock")
 
     @classmethod
@@ -2258,6 +2320,11 @@ class Building(Entity):
         return self.complete and self.enabled and (self.powered or self.defn.power >= 0)
 
     @property
+    def burning(self) -> bool:
+        """An oil rig on fire (no pumping, damage over time, a fire around it)."""
+        return self.burn_t > 0.0
+
+    @property
     def researching(self) -> Optional[str]:
         """Upgrade id currently being researched here, if any."""
         return self.research["id"] if self.research else None
@@ -2274,8 +2341,15 @@ class Building(Entity):
     def status_text(self) -> str:
         if not self.complete:
             return f"Under construction {int(self.build_progress * 100)}%"
+        if self.burn_t > 0.0:
+            return f"On fire! ({int(math.ceil(self.burn_t))} s)"
         if not self.enabled:
             return "Disabled"
+        if self.missile_state == "loading":
+            halted = "" if self.operational else " (halted)"
+            return f"Loading missile {int(self.missile_progress * 100)}%{halted}"
+        if self.missile_state == "ready":
+            return "Missile ready"
         if self.role == "oil_rig":
             return f"Stored oil {int(self.stored_oil)}/{self.defn.storage}"
         if self.research:
@@ -2301,6 +2375,10 @@ class Building(Entity):
             return
         if self.recon_cd > 0.0:
             self.recon_cd = max(0.0, self.recon_cd - dt)    # reloads even when disabled
+        if self.burn_t > 0.0:
+            world.burn_rig(self, dt)        # a burning oil rig (also when disabled)
+            if not self.alive:
+                return
         if not self.enabled:
             # switched off: no energy, no pumping, production, repairs or firing
             self.target_id = None
@@ -2308,7 +2386,9 @@ class Building(Entity):
         d = self.defn
         if self.research:
             world.advance_research(self, dt)
-        if d.pump_rate > 0:
+        if self.missile_state == "loading":
+            world.advance_missile(self, dt)
+        if d.pump_rate > 0 and self.burn_t <= 0.0:
             world.pump_rig(self, dt)
         if self.queue:
             world.advance_production(self, dt)

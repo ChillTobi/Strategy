@@ -9,7 +9,8 @@ app consumes the event dicts returned by :meth:`World.drain_events`.
 Order of one tick (``update``)::
 
     spatial buckets -> power -> path requests (budgeted) -> buildings
-    -> units -> separation / push-out -> projectiles -> clean-up
+    -> units -> crushing -> separation / push-out -> fires (burn pass every
+    FIRE_EVERY ticks) -> reveals / marks -> trophy -> projectiles
     -> fog of war (every FOG_EVERY ticks) -> victory check
 """
 from __future__ import annotations
@@ -20,7 +21,7 @@ import random
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
-from .entities import (FORTIFIED_REASON, Building, Entity, Projectile, Unit, gap,
+from .entities import (FIRE_HOLD, FORTIFIED_REASON, Building, Entity, Projectile, Unit, gap,
                        point_rect_dist)
 from .mapgen import OIL, GameMap
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
@@ -49,6 +50,9 @@ SIDESTEP = 0.8
 SAVE_VERSION = 1
 #: tiles around a drop point searched for a free spot to set a vehicle down
 UNLOAD_SEARCH_TILES = 8
+#: burning fields damage / slow what stands in them every this many ticks
+FIRE_EVERY = 6
+assert FIRE_EVERY * SIM_DT < FIRE_HOLD
 
 #: armed building role -> (muzzle distance from the centre, muzzle height) of
 #: its gun in world px, so projectiles leave the barrel the sprite shows
@@ -212,7 +216,16 @@ class World:
         #: sniper artillery marks: dicts with "pid", "sniper" (unit id), "x", "y",
         #: "radius" (px), "until" (world time)
         self.marks: List[dict] = []
+        #: burning fields (faction update, section 11): dicts with "id", "pid"
+        #: (who started it), "x", "y", "radius" (px), "start", "until" (world
+        #: time), "duration" (s), "intensity" (x data.FIRE_DPS, napalm included),
+        #: "kind" ("patch" | "barrel" | "rig"), "source" (burning rig id or None)
+        self.fires: List[dict] = []
+        self.next_fire_id = 1
+        #: fire id -> tiles it adds to the path finder's cost overlay (derived)
+        self._fire_cells: Dict[int, List[Tuple[int, int]]] = {}
         self.pf = PathFinder(W, H, m.ground_passable)
+        self.pf.fire_cost = data.FIRE_PATH_COST
         self._speed = [m.speed_mult(tx, ty) for ty in range(H) for tx in range(W)]
         self._ones = b"\x01" * W
         self._zero = bytes(W * H)
@@ -669,6 +682,8 @@ class World:
             return False, "Unknown building"
         p = self.players[pid]
         defn = data.building_def(p.faction, role)
+        if not defn.available:
+            return False, f"Not available to the {p.name}"
         if not defn.buildable:
             return False, f"{defn.name} cannot be built"
         if not self.has_building(pid, "main_building"):
@@ -685,6 +700,8 @@ class World:
             return False, "Unknown unit"
         p = self.players[pid]
         udef = data.unit_def(p.faction, unit_role)
+        if not udef.available:
+            return False, f"Not available to the {p.name}"
         if not any(e.kind == "building" and e.owner == pid and e.complete
                    and e.role in udef.produced_at and unit_role in e.defn.produces
                    for e in self.entities.values()):
@@ -1322,6 +1339,8 @@ class World:
         if b is None or b.kind != "building":
             return False, "No building"
         p = self.players[b.owner]
+        if (p.faction, uid) in data.UPGRADES and not data.upgrade_available(p.faction, uid):
+            return False, f"Not available to the {p.name}"
         if uid not in b.defn.researches or (p.faction, uid) not in data.UPGRADES:
             return False, "Not available here"
         up = data.upgrade_def(p.faction, uid)
@@ -1714,15 +1733,18 @@ class World:
                 if e.kind == "unit" and e is not dozer and e.owner == dozer.owner
                 and e.order == "build" and e.build_id is not None}
 
-    def _repath_through(self, tiles: set) -> None:
+    def _repath_through(self, tiles: set, skip_goals_inside: bool = False) -> None:
         """Ground units whose path crosses newly blocked ``tiles`` re-path
-        (same order and goal)."""
+        (same order and goal).  ``skip_goals_inside``: units whose goal lies
+        on one of the tiles keep their path (a new fire on their way there)."""
         if not tiles:
             return
         step = TILE * 0.5
         for e in self.entities.values():
             if (e.kind != "unit" or not e.alive or e.is_air or e.goal is None
                     or e.path_pending or not e.path):
+                continue
+            if skip_goals_inside and (int(e.goal[0] // TILE), int(e.goal[1] // TILE)) in tiles:
                 continue
             px, py = e.x, e.y
             hit = False
@@ -2572,6 +2594,392 @@ class World:
         self.emit("sabotage", pid=eng.owner, id=eng.id, building=b.id, role=b.role,
                   owner=b.owner, x=b.x, y=b.y, destroyed=not b.alive)
 
+    # -- faction update: fire (ARCHITECTURE.md section 11) -------------------
+    def fire_factor(self, pid: Optional[int], attr: str) -> float:
+        """Product of the ``UpgradeDef`` fire multiplier ``attr``
+        (``"fire_damage_mult"`` / ``"fire_duration_mult"``) over ``pid``'s
+        researched upgrades (napalm)."""
+        f = 1.0
+        if pid is None:
+            return f
+        for u in self._researched(pid):
+            f *= getattr(u, attr)
+        return f
+
+    def fire_cells(self, x: float, y: float, radius: float) -> List[Tuple[int, int]]:
+        """Tiles a burning field at (x, y) of ``radius`` px covers (centre
+        within the radius, plus the tile under its centre)."""
+        m = self.map
+        cx, cy = int(x // TILE), int(y // TILE)
+        out = [(cx, cy)] if m.in_bounds(cx, cy) else []
+        n = int(radius // TILE) + 1
+        r2 = radius * radius
+        for ty in range(cy - n, cy + n + 1):
+            for tx in range(cx - n, cx + n + 1):
+                if (tx, ty) == (cx, cy) or not m.in_bounds(tx, ty):
+                    continue
+                if ((tx + 0.5) * TILE - x) ** 2 + ((ty + 0.5) * TILE - y) ** 2 <= r2:
+                    out.append((tx, ty))
+        return out
+
+    def _mark_fire(self, f: dict) -> List[Tuple[int, int]]:
+        """Put field ``f`` on the path finder's cost overlay."""
+        cells = self.fire_cells(f["x"], f["y"], f["radius"])
+        self._fire_cells[f["id"]] = cells
+        for (tx, ty) in cells:
+            self.pf.add_fire(tx, ty, 1)
+        return cells
+
+    def _unmark_fire(self, f: dict) -> None:
+        for (tx, ty) in self._fire_cells.pop(f["id"], ()):
+            self.pf.add_fire(tx, ty, -1)
+
+    def add_fire(self, pid: int, x: float, y: float, fdef: data.FireDef,
+                 source: Optional[int] = None) -> Optional[dict]:
+        """Start a burning field of ``fdef`` at (x, y) for player ``pid``.
+
+        The owner's napalm upgrade scales its intensity and duration.  A
+        flame patch close to another patch of the same player only refreshes
+        that one; a field of the same ``source`` (a burning rig) is extended.
+        New fields that burn ``FIRE_REPATH_MIN`` s or longer re-path the
+        ground units whose path crosses them.  Returns the field.
+        """
+        x, y = self.clamp_point(x, y)
+        dur = fdef.duration * self.fire_factor(pid, "fire_duration_mult")
+        inten = fdef.intensity * self.fire_factor(pid, "fire_damage_mult")
+        until = self.time + dur
+        r = fdef.radius_px
+        for f in self.fires:
+            same = (source is not None and f.get("source") == source) or (
+                source is None and fdef.kind == "patch" and f["kind"] == "patch"
+                and f["pid"] == pid and math.hypot(f["x"] - x, f["y"] - y) < r * 0.75)
+            if same:
+                if until > f["until"]:
+                    f["start"], f["until"], f["duration"] = self.time, until, dur
+                f["intensity"] = max(f["intensity"], inten)
+                return f
+        if len(self.fires) >= data.FIRE_MAX_FIELDS:
+            # make room: the oldest patch goes first, else the field burning out first
+            patches = [f for f in self.fires if f["kind"] == "patch"]
+            old = min(patches or self.fires, key=lambda f: (f["until"], f["id"]))
+            self.fires.remove(old)
+            self._unmark_fire(old)
+        f = {"id": self.next_fire_id, "pid": pid, "x": x, "y": y, "radius": r,
+             "start": self.time, "until": until, "duration": dur, "intensity": inten,
+             "kind": fdef.kind, "source": source}
+        self.next_fire_id += 1
+        self.fires.append(f)
+        cells = self._mark_fire(f)
+        self.emit("ignite", pid=pid, id=f["id"], x=x, y=y, radius=r, duration=dur,
+                  kind=fdef.kind)
+        if dur >= data.FIRE_REPATH_MIN:
+            self._repath_through(set(cells), skip_goals_inside=True)
+        return f
+
+    def _impact_fire(self, p: Projectile, w: data.WeaponDef, target: Optional[Entity]) -> None:
+        """Fire effects of a projectile that arrived: rig ignition and the
+        burning field (a flame on a building burns at its edge facing the
+        shooter, not in the middle of the footprint)."""
+        fx, fy = p.x, p.y
+        if target is not None and target.kind == "building":
+            x0, y0, x1, y1 = target.rect_px()
+            fx = min(max(p.sx, x0 + 4.0), x1 - 4.0)
+            fy = min(max(p.sy, y0 + 4.0), y1 - 4.0)
+        if w.ignites:
+            rig = target if (target is not None and target.kind == "building") else None
+            if rig is None:
+                tx, ty = int(p.x // TILE), int(p.y // TILE)
+                if self.map.in_bounds(tx, ty):
+                    rig = self.get(self.building_grid[ty * self.map.width + tx])
+            if (rig is not None and rig.alive and rig.owner != p.owner
+                    and rig.defn.requires_oil_field):
+                self.ignite_rig(rig, p.owner)
+        if w.fire is not None:
+            self.add_fire(p.owner, fx, fy, w.fire)
+
+    def ignite_rig(self, rig: Building, pid: int) -> bool:
+        """Set a completed oil rig on fire (``data.RIG_FIRE``, napalm of ``pid``
+        included): it stops pumping, takes ``RIG_BURN_DPS`` and is a burning
+        field for everything next to it.  Burning again extends it."""
+        if (rig is None or not rig.alive or rig.kind != "building" or not rig.complete
+                or not rig.defn.requires_oil_field):
+            return False
+        dur = data.RIG_FIRE.duration * self.fire_factor(pid, "fire_duration_mult")
+        new = rig.burn_t <= 0.0
+        rig.burn_t = max(rig.burn_t, dur)
+        rig.burn_by = pid
+        self.add_fire(pid, rig.x, rig.y, data.RIG_FIRE, source=rig.id)
+        if new:
+            self.emit("rig_burning", pid=rig.owner, id=rig.id, x=rig.x, y=rig.y, by=pid,
+                      duration=dur)
+        return True
+
+    def burn_rig(self, rig: Building, dt: float) -> None:
+        """One step of a burning oil rig (called by ``Building.update``)."""
+        by = rig.burn_by
+        dps = data.RIG_BURN_DPS * self.fire_factor(by, "fire_damage_mult")
+        rig.burn_t = max(0.0, rig.burn_t - dt)
+        self.damage(rig, dps * dt, by if by is not None and by != rig.owner else None)
+        if rig.alive and rig.burn_t <= 0.0:
+            rig.burn_by = None
+            self.emit("rig_extinguished", pid=rig.owner, id=rig.id, x=rig.x, y=rig.y)
+
+    def _update_fires(self, dt: float) -> None:
+        """Expire burnt-out fields; every ``FIRE_EVERY`` ticks burn what is in them."""
+        t = self.time
+        if any(f["until"] <= t for f in self.fires):
+            keep = []
+            for f in self.fires:
+                if f["until"] <= t:
+                    self._unmark_fire(f)
+                else:
+                    keep.append(f)
+            self.fires = keep
+        if self.fires and self.tick % FIRE_EVERY == 0:
+            self._burn(FIRE_EVERY * dt)
+
+    def _burn(self, dt: float) -> None:
+        """Damage everything on the ground inside burning fields (own units
+        too), mark units as standing in fire (heavy armour is slowed) and
+        send idle units out of it.  Overlapping fields add up to
+        ``FIRE_STACK_CAP``; the strongest field's owner gets the credit."""
+        heat: Dict[int, list] = {}
+        for f in self.fires:
+            r = f["radius"]
+            fx, fy = f["x"], f["y"]
+            src = f.get("source")
+            k = f["intensity"]
+            for e in self._query(fx, fy, r + TILE):
+                if not e.alive or e.id == src:
+                    continue
+                if e.kind == "unit":
+                    if e.is_air:
+                        continue
+                    d = math.hypot(e.x - fx, e.y - fy) - e.radius * 0.5
+                else:
+                    d = point_rect_dist(fx, fy, *e.rect_px())
+                if d > r:
+                    continue
+                h = heat.get(e.id)
+                if h is None:
+                    heat[e.id] = [k, e, f["pid"], k]
+                else:
+                    h[0] += k
+                    if k > h[3]:
+                        h[2], h[3] = f["pid"], k
+        for k, e, pid, _ in heat.values():
+            if not e.alive:
+                continue
+            if e.kind == "unit":
+                e.fire_t = self.time
+            dmg = data.FIRE_DPS.get(e.armor, 0.0) * min(k, data.FIRE_STACK_CAP) * dt
+            if dmg > 0:
+                self.damage(e, dmg, pid if pid != e.owner else None)
+            if e.alive and e.kind == "unit":
+                self._flee_fire(e)
+
+    def _flee_fire(self, u: Unit) -> None:
+        """An idle ground unit standing in a fire steps out of it (to the
+        nearest passable tile that does not burn, if one is close)."""
+        if (u.order != "idle" or u.moving or u.path_pending or u.immobile
+                or u.defn.is_object or u.dock_id is not None or u.defn.speed <= 0):
+            return
+        spot = self.fire_escape(u)
+        if spot is not None:
+            u.clear_orders(self)
+            u.order = "move"
+            u.set_goal(self, *spot)
+
+    def fire_escape(self, u: Unit) -> Optional[Tuple[float, float]]:
+        """Centre of the nearest passable tile without fire within
+        ``FIRE_ESCAPE_TILES`` that ``u`` can reach (None if there is none)."""
+        pf = self.pf
+        cx, cy = int(u.x // TILE), int(u.y // TILE)
+        comp = pf.component(cx, cy)
+        best = None
+        bestd = 1e18
+        for r in range(1, data.FIRE_ESCAPE_TILES + 1):
+            for ty in range(cy - r, cy + r + 1):
+                edge = ty in (cy - r, cy + r)
+                for tx in (range(cx - r, cx + r + 1) if edge else (cx - r, cx + r)):
+                    if not pf.passable(tx, ty) or pf.burning(tx, ty):
+                        continue
+                    if comp and pf.component(tx, ty) != comp:
+                        continue
+                    px, py = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+                    d = (px - u.x) ** 2 + (py - u.y) ** 2
+                    if d < bestd:
+                        best, bestd = (px, py), d
+            if best is not None:
+                return best
+        return None
+
+    def is_burning(self, x: float, y: float) -> bool:
+        """Is world point (x, y) inside a burning field?"""
+        return any(math.hypot(f["x"] - x, f["y"] - y) <= f["radius"] for f in self.fires)
+
+    def fire_at(self, x: float, y: float) -> float:
+        """Fire intensity at (x, y): sum of the fields there, capped."""
+        k = sum(f["intensity"] for f in self.fires
+                if math.hypot(f["x"] - x, f["y"] - y) <= f["radius"])
+        return min(k, data.FIRE_STACK_CAP)
+
+    def fires_near(self, x: float, y: float, radius: float) -> List[dict]:
+        """Burning fields whose circle comes within ``radius`` px of (x, y)."""
+        return [f for f in self.fires
+                if math.hypot(f["x"] - x, f["y"] - y) <= f["radius"] + radius]
+
+    def fire_strength(self, f: dict) -> float:
+        """0..1: how much of field ``f``'s burn time is left (GFX fade-out)."""
+        dur = f.get("duration", 0.0)
+        if dur <= 0:
+            return 0.0
+        return max(0.0, min(1.0, (f["until"] - self.time) / dur))
+
+    # -- faction update: cruise missile (ARCHITECTURE.md section 11) -----------
+    def _launcher(self, bid) -> Optional[Building]:
+        b = self.get(bid)
+        if b is None or b.kind != "building" or b.defn.missile is None:
+            return None
+        return b
+
+    def can_buy_missile(self, bid) -> Tuple[bool, str]:
+        """Can launcher ``bid`` buy a missile now? (oil included)."""
+        b = self._launcher(bid)
+        if b is None:
+            return False, "No missile"
+        if not b.complete:
+            return False, "Under construction"
+        if b.missile_state == "loading":
+            return False, f"Loading {int(b.missile_progress * 100)}%"
+        if b.missile_state == "ready":
+            return False, "Missile ready"
+        cost = b.defn.missile.cost
+        if self.players[b.owner].oil < cost:
+            return False, f"Needs {cost} oil"
+        return True, ""
+
+    def cmd_buy_missile(self, bid) -> bool:
+        """Pay ``MissileDef.cost`` and start loading a missile (``load_time``)."""
+        b = self._launcher(bid)
+        if b is None:
+            return False
+        ok, reason = self.can_buy_missile(bid)
+        if not ok:
+            if reason.startswith("Needs"):
+                self.emit("insufficient_oil", pid=b.owner)
+            else:
+                self.emit("cannot_build", pid=b.owner, reason=reason)
+            return False
+        cost = b.defn.missile.cost
+        self.players[b.owner].oil -= cost
+        b.missile_state = "loading"
+        b.missile_progress = 0.0
+        b.missile_paid = float(cost)
+        self.emit("missile_bought", pid=b.owner, id=b.id, cost=cost)
+        return True
+
+    def cmd_cancel_missile(self, bid) -> int:
+        """Stop loading the missile of launcher ``bid`` and refund its price."""
+        b = self._launcher(bid)
+        if b is None or b.missile_state != "loading":
+            return 0
+        amount = int(round(b.missile_paid))
+        self.players[b.owner].oil += amount
+        b.missile_state = ""
+        b.missile_progress = 0.0
+        b.missile_paid = 0.0
+        self.emit("missile_cancelled", pid=b.owner, id=b.id, amount=amount)
+        return amount
+
+    def advance_missile(self, b: Building, dt: float) -> None:
+        """Load ``b``'s missile (halted while disabled or unpowered)."""
+        md = b.defn.missile
+        if md is None or b.missile_state != "loading" or not b.operational:
+            return
+        b.missile_progress = min(1.0, b.missile_progress + dt / max(0.1, md.load_time))
+        if b.missile_progress >= 1.0:
+            b.missile_state = "ready"
+            self.emit("missile_ready", pid=b.owner, id=b.id, x=b.x, y=b.y)
+
+    def can_launch_missile(self, bid) -> Tuple[bool, str]:
+        """Can launcher ``bid`` fire now (target not checked)?"""
+        b = self._launcher(bid)
+        if b is None:
+            return False, "No missile"
+        if not b.complete:
+            return False, "Under construction"
+        if not b.enabled:
+            return False, "Disabled"
+        if b.missile_state == "loading":
+            return False, f"Loading {int(b.missile_progress * 100)}%"
+        if b.missile_state != "ready":
+            return False, "Buy a missile first"
+        return True, ""
+
+    def can_target_missile(self, pid: int, x: float, y: float) -> bool:
+        """May ``pid`` aim a cruise missile at (x, y)?  Only a point on the
+        map that the player can see right now (no fog, not just explored)."""
+        m = self.map
+        if not (0 <= x < m.width * TILE and 0 <= y < m.height * TILE):
+            return False
+        return self.tile_visible(pid, int(x // TILE), int(y // TILE))
+
+    def cmd_launch_missile(self, bid, x: float, y: float) -> bool:
+        """Launch the ready missile of ``bid`` at the VISIBLE point (x, y).
+
+        The missile flies fast and cannot be intercepted; the enemy gets a
+        ``missile_warning``.  Refused (``cannot_build`` with the reason) when
+        not ready or the target is not visible.
+        """
+        b = self._launcher(bid)
+        if b is None:
+            return False
+        ok, reason = self.can_launch_missile(bid)
+        if ok and not self.can_target_missile(b.owner, x, y):
+            ok, reason = False, "Target not visible"
+        if not ok:
+            self.emit("cannot_build", pid=b.owner, reason=reason)
+            return False
+        w = data.WEAPONS[b.defn.missile.weapon]
+        p = Projectile(b.x, b.y, 24.0, w, b.owner, None, float(x), float(y), 0.0,
+                       w.damage, b.id)
+        self.projectiles.append(p)
+        b.missile_state = ""
+        b.missile_progress = 0.0
+        b.missile_paid = 0.0
+        eta = math.hypot(x - b.x, y - b.y) / max(1.0, w.projectile_speed)
+        self.emit("missile_launched", pid=b.owner, id=b.id, x=b.x, y=b.y, tx=float(x),
+                  ty=float(y), eta=eta)
+        for o in self.players:
+            if o.id != b.owner:
+                self.emit("missile_warning", pid=o.id, by=b.owner, id=b.id, eta=eta)
+        return True
+
+    def missiles_in_flight(self, pid: Optional[int] = None) -> List[Projectile]:
+        """Cruise missiles on their way (of ``pid``, or everyone's)."""
+        return [p for p in self.projectiles if p.alive and p.kind == "missile"
+                and (pid is None or p.owner == pid)]
+
+    def missile_state(self, bid) -> dict:
+        """Missile panel of launcher ``bid`` for the HUD ({} for other buildings)."""
+        b = self._launcher(bid)
+        if b is None:
+            return {}
+        md = b.defn.missile
+        w = data.WEAPONS[md.weapon]
+        can_buy, buy_reason = self.can_buy_missile(bid)
+        can_launch, launch_reason = self.can_launch_missile(bid)
+        loading = b.missile_state == "loading"
+        prog = 1.0 if b.missile_state == "ready" else float(b.missile_progress)
+        return {"state": b.missile_state, "progress": prog,
+                "left": md.load_time * (1.0 - prog) if loading else 0.0,
+                "load_time": md.load_time, "cost": md.cost, "loading": loading,
+                "ready": b.missile_state == "ready", "halted": loading and not b.operational,
+                "can_buy": can_buy, "buy_reason": buy_reason, "can_launch": can_launch,
+                "launch_reason": launch_reason, "radius": w.splash, "damage": w.damage,
+                "in_flight": len(self.missiles_in_flight(b.owner))}
+
     def has_radar(self, pid: int) -> bool:
         """Does ``pid`` own a completed, powered radar building (com station)?
 
@@ -2707,6 +3115,10 @@ class World:
                             "radius": rd.radius_px, "duration": rd.duration, "reason": reason}
         if b.defn.rearms_aircraft:
             out["pad"] = {"landed": b.docked_id, "queue": list(self.pad_queue_clean(b))}
+        if b.defn.missile is not None:
+            out["missile"] = self.missile_state(b.id)
+        if b.burn_t > 0.0:
+            out["burning"] = {"left": b.burn_t, "by": b.burn_by}
         return out
 
     def smart_action(self, ids, x: float, y: float) -> str:
@@ -3075,6 +3487,8 @@ class World:
             d = gap(ent, e)
             if d > rng:
                 continue
+            if ent.has_min_range and d < ent.min_range_vs(e):
+                continue        # too close for a lobbed shot
             if not self.is_visible_to(e, owner):
                 continue
             score = d
@@ -3117,11 +3531,15 @@ class World:
         my = shooter.y + math.sin(ang) * r
         tz = target.z + (4.0 if target.kind == "unit" else 10.0)
         dmg = weapon.damage * shooter.damage_mult
+        # lobbed weapons fly to where the target was (splash only, no homing)
+        aim = target if weapon.homing else None
+        if aim is None:
+            tz = 0.0
         for k in range(max(1, weapon.burst)):
             off = (k - (weapon.burst - 1) / 2.0) * 5.0
             px = mx - math.sin(ang) * off
             py = my + math.cos(ang) * off
-            self.projectiles.append(Projectile(px, py, z0, weapon, shooter.owner, target,
+            self.projectiles.append(Projectile(px, py, z0, weapon, shooter.owner, aim,
                                                target.x, target.y, tz, dmg, shooter.id))
         self.emit("shot", x=shooter.x, y=shooter.y, tx=target.x, ty=target.y,
                   weapon=weapon.id, owner=shooter.owner, z=shooter.z, tz=tz, id=shooter.id)
@@ -3146,13 +3564,21 @@ class World:
                     d = math.hypot(e.x - p.x, e.y - p.y)
                 else:
                     d = point_rect_dist(p.x, p.y, *e.rect_px())
-                f = max(0.0, 1.0 - d / w.splash)
+                f = max(0.0, 1.0 - w.splash_falloff * d / w.splash)
                 if f > 0:
                     self.damage(e, p.damage * f * self.warhead_factor(w.warhead, e),
                                 p.owner, p.shooter_id)
         self.emit("impact", x=p.x, y=p.y, z=p.z, warhead=w.warhead, splash=w.splash)
         if p.kind == "bomb":
             self.emit("bomb_explode", pid=p.owner, x=p.x, y=p.y, radius=w.splash)
+        if w.fire is not None or w.ignites:
+            self._impact_fire(p, w, target)
+        if p.kind == "barrel":
+            self.emit("barrel_impact", pid=p.owner, id=p.shooter_id, x=p.x, y=p.y,
+                      radius=w.splash, fire_radius=w.fire.radius_px if w.fire else 0.0)
+        elif p.kind == "missile":
+            self.emit("missile_impact", pid=p.owner, id=p.shooter_id, x=p.x, y=p.y,
+                      radius=w.splash)
 
     def damage(self, target: Entity, amount: float, by_pid: Optional[int] = None,
                by_id: Optional[int] = None) -> None:
@@ -3274,6 +3700,14 @@ class World:
             done = 0.0 if full else float(r.get("progress", 0.0))
             refund += float(r.get("cost", 0)) * (1.0 - done)
             b.research = None
+        if b.missile_state:
+            # a bought missile: the unloaded part (selling: all of it) comes back
+            done = 0.0 if full else (1.0 if b.missile_state == "ready"
+                                     else float(b.missile_progress))
+            refund += float(b.missile_paid) * (1.0 - done)
+            b.missile_state = ""
+            b.missile_progress = 0.0
+            b.missile_paid = 0.0
         if refund > 0:
             self.players[b.owner].oil += refund
             self.emit("production_refund", pid=b.owner, id=b.id, amount=round(refund, 1))
@@ -3535,6 +3969,8 @@ class World:
             self._crush(crushers)
             ground = [u for u in ground if u.alive]
         self._separate(ground, air, dt)
+        if self.fires:
+            self._update_fires(dt)
         if self.reveals:
             self.reveals = [r for r in self.reveals if r["until"] > self.time]
         if self.marks:
@@ -3801,6 +4237,8 @@ class World:
             "depleted_fields": list(self.depleted_fields),
             "reveals": [dict(r) for r in self.reveals],
             "marks": [dict(m) for m in self.marks],
+            "fires": [dict(f) for f in self.fires],
+            "next_fire_id": self.next_fire_id,
         }
 
     def _pending_path_ids(self) -> List[int]:
@@ -3839,6 +4277,11 @@ class World:
         w.depleted_fields = [int(i) for i in d.get("depleted_fields", [])]
         w.reveals = [dict(r) for r in d.get("reveals", [])]
         w.marks = [dict(m) for m in d.get("marks", [])]
+        w.next_fire_id = int(d.get("next_fire_id", 1))
+        for f in d.get("fires", []):
+            f = dict(f)
+            w.fires.append(f)
+            w._mark_fire(f)
         w._apply_all_upgrades()
         w._populated = bool(d.get("populated", bool(w.entities)))
         w._buckets_dirty = True
