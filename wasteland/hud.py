@@ -2705,7 +2705,13 @@ class Sidebar:
                     lines.append(("Damaged - right-click it with a bulldozer to repair",
                                   Theme.TEXT_DIM))
             lines.append((d.description, Theme.TEXT_DIM))
+        rows: List[Tuple[str, tuple]] = []
         for item, col in lines:
+            if item == "bar":
+                rows.append((item, col))
+            else:
+                rows.extend((ln, col) for ln in wrap_text(item, r.w - 22, 13))
+        for i, (item, col) in enumerate(rows):
             if item == "bar":
                 if y + 10 > bottom:
                     break
@@ -2713,11 +2719,13 @@ class Sidebar:
                 pygame.draw.rect(surf, Theme.AMBER_DIM, (x + 1, y + 2, int((r.w - 26) * max(0.0, min(1.0, col))), 6))
                 y += 14
                 continue
-            for ln in wrap_text(item, r.w - 22, 13):
-                if y + 16 > bottom:
-                    return
-                blit_text(surf, ln, (x, y), 13, col, shadow=False)
-                y += 17
+            if y + 16 > bottom:
+                return
+            if i + 1 < len(rows) and y + 17 + 16 > bottom:
+                # the text goes on below the panel: end the last line visibly
+                item = fit_text(item.rstrip(" .,") + " ...", r.w - 22, 13)
+            blit_text(surf, item, (x, y), 13, col, shadow=False)
+            y += 17
 
     def _ability_lines(self, u) -> List[Tuple[str, object]]:
         """Selection-info lines for a unit's abilities and special states."""
@@ -3061,9 +3069,16 @@ class Sidebar:
             elif r.h >= 44:
                 blit_text(surf, "PLACING", (r.centerx, r.centery - 1), 13, Theme.AMBER_GLOW,
                           bold=True, anchor="center")
-            else:                                # short button: keep the cost readable
-                blit_text(surf, "PLACING", (r.x + (r.w - 34) // 2, r.y + 10), 11,
-                          Theme.AMBER_GLOW, bold=True, anchor="center")
+            else:
+                # short button: between the hotkey badge and the cost badge
+                left = r.x + (21 if b.hotkey_name else 4)
+                right = r.right - 13 - text(str(b.cost), 12, Theme.AMBER, True).get_width()
+                size = next((sz for sz in (11, 10, 9)
+                             if text("PLACING", sz, Theme.AMBER_GLOW, True).get_width()
+                             <= right - left), 0)
+                if size:                         # (no room: the pulsing frame says it)
+                    blit_text(surf, "PLACING", ((left + right) // 2, r.y + 10), size,
+                              Theme.AMBER_GLOW, bold=True, anchor="center")
         elif hovered and b.enabled:
             pygame.draw.rect(surf, Theme.AMBER, r, 2)
         else:

@@ -277,10 +277,12 @@ OUTMATCHED_TILES = 12
 OUTMATCHED_HOME_TILES = 18
 OUTMATCHED_BASE_TILES = 20
 #: broke without bulldozer / refinery: buildings sold first to restart
-EMERGENCY_SELL_ORDER = ("science_center", "com_station", "repair_station", "heliport",
-                        "concrete_wall", "flak_tower", "cannon_tower", "light_tower", "barracks",
-                        "vehicle_factory")
+EMERGENCY_SELL_ORDER = ("missile_launcher", "science_center", "com_station", "repair_station",
+                        "heliport", "concrete_wall", "flak_tower", "cannon_tower", "light_tower",
+                        "barracks", "vehicle_factory")
 EMERGENCY_SELL_AFTER = 240.0
+#: s between two emergency sales (the refund must reach the bulldozer / refinery first)
+EMERGENCY_SELL_PAUSE = 10.0
 POWER_SAVE_ORDER = ("science_center", "missile_launcher", "repair_station", "com_station")
 #: siege: fortified cannon trucks stand this far (tiles) from the defence they
 #: shell (the first distance outside every known defence wins) ...
@@ -551,6 +553,8 @@ class AIController:
         self._missile_check_t = -1e9
         self._missile_recon = False                  # a ready missile wants the recon
         self.missile_save = 0.0                      # oil production keeps for a missile
+        self.emergency_need = 0                      # oil kept to restart the economy
+        self.emergency_t = -1e9                      # last emergency sale (world time)
 
     # ------------------------------------------------------------------
     # main entry
@@ -1662,6 +1666,9 @@ class AIController:
         # --- an upgrade the AI saves up for (after the heavy helicopters) ---
         if self.research_save > 0 and not defending and self._army_ready():
             reserve = max(reserve, int(self.research_save))
+        # --- broke without a bulldozer / refinery: keep the oil to restart ---
+        if self.emergency_need > 0 and not defending:
+            reserve = max(reserve, int(self.emergency_need))
         # --- the next cruise missile (faction update) ---
         if self.missile_save > 0 and not defending and self._army_ready():
             reserve = max(reserve, int(self.missile_save))
@@ -3110,7 +3117,8 @@ class AIController:
         v = min(cands, key=lambda u: FERRY_ROLES.index(u.role))
         h = min(helis, key=lambda h: _dist(h.x, h.y, v.x, v.y))
         # the transport mode is switched on a heliport pad: land first
-        if not h.landed and not w.cmd_land([h.id]):
+        if not h.landed and (w.nearest_rearm_pad(self.pid, h.x, h.y, h) is None
+                             or not w.cmd_land([h.id])):
             return
         self.ferry = {"heli": h.id, "unit": v.id, "dest": [dest[0], dest[1]],
                       "state": "land", "t": self.time}
@@ -3347,9 +3355,12 @@ class AIController:
 
     def _emergency_sell(self, own_b, dozers) -> None:
         """Broke without a bulldozer or a refinery: the economy cannot restart
-        on its own - sell the least useful building (one per economy tick)."""
+        on its own - buy the bulldozer first, else sell the least useful
+        building (one every ``EMERGENCY_SELL_PAUSE`` s).  Sets
+        ``emergency_need``: the oil production keeps for the restart."""
         w = self.world
         hq = self._hq()
+        self.emergency_need = 0
         if hq is None or self.time < EMERGENCY_SELL_AFTER:
             return
         need = 0
@@ -3357,7 +3368,20 @@ class AIController:
             need += data.unit_def(self.faction, "bulldozer").cost
         if not any(b.role == "refinery" for b in own_b):
             need += data.building_def(self.faction, "refinery").cost
-        if need == 0 or w.players[self.pid].oil >= need:
+        # production keeps this oil (else the refunds of the sold buildings are
+        # spent on the army at once and the base is sold off building by building)
+        self.emergency_need = need
+        if need == 0:
+            return
+        oil = w.players[self.pid].oil
+        dozer_cost = data.unit_def(self.faction, "bulldozer").cost
+        if not dozers and oil >= dozer_cost and len(hq.queue) < self.prof["queue_depth"] \
+                and not any(q.get("role") == "bulldozer" for q in hq.queue):
+            # the bulldozer first, even while the base is under attack
+            if w.cmd_train(hq.id, "bulldozer"):
+                self.emergency_need = need - dozer_cost
+                return
+        if oil >= need or self.time - self.emergency_t < EMERGENCY_SELL_PAUSE:
             return
         rank = {r: i for i, r in enumerate(EMERGENCY_SELL_ORDER)}
         spare = [b for b in own_b if b.role in rank and w.can_sell(b.id)[0]]
@@ -3366,6 +3390,7 @@ class AIController:
         b = min(spare, key=lambda b: (rank[b.role], -b.paid))
         if w.cmd_sell(b.id):
             self.sold += 1
+            self.emergency_t = self.time
 
     # -- walls (hard) ----------------------------------------------------------
     def _build_wall(self, dozer, own_b) -> bool:

@@ -17,8 +17,8 @@ from collections import Counter
 import pytest
 
 from wasteland import data
-from wasteland.ai import (AIController, COUNTERS, FERRY_MIN_TILES, PROFILES, ROCKET_ROLES,
-                          SIEGE_TIMEOUT, siege_power)
+from wasteland.ai import (AIController, COUNTERS, EMERGENCY_SELL_PAUSE, FERRY_MIN_TILES,
+                          PROFILES, ROCKET_ROLES, SIEGE_TIMEOUT, siege_power)
 from wasteland.settings import SIM_DT, TILE
 from wasteland.world import World
 
@@ -886,9 +886,52 @@ def test_broke_ai_sells_buildings_to_restart_its_economy():
         w.kill(d)
     w.players[1].oil = 100.0
     ai._emergency_sell(w.buildings_of(1), [])
+    assert bar.alive and ai.sold == 1          # one sale at a time: the refund comes first
+    w.time += EMERGENCY_SELL_PAUSE
+    ai._emergency_sell(w.buildings_of(1), [])
     assert not bar.alive and ai.sold == 2 and w.players[1].oil > 100.0
+    w.time += EMERGENCY_SELL_PAUSE
     ai._emergency_sell(w.buildings_of(1), [])      # nothing left that it would sell
     assert ai.sold == 2
+
+
+def test_broke_ai_without_a_bulldozer_buys_one_before_selling_more():
+    w, ai, hq = _setup()
+    w.time = 600.0
+    _place(w, 1, "refinery", hq.tx - 5, hq.ty + 5)
+    com = _place(w, 1, "com_station", hq.tx - 6, hq.ty)
+    for d in [u for u in w.units_of(1) if u.role == "bulldozer"]:
+        w.kill(d)
+    cost = data.unit_def(w.players[1].faction, "bulldozer").cost
+    w.players[1].oil = cost + 50.0
+    ai._emergency_sell(w.buildings_of(1), [])
+    assert [q.get("role") for q in hq.queue] == ["bulldozer"]
+    assert com.alive and ai.sold == 0 and ai.emergency_need == 0
+
+
+def test_broke_ai_keeps_the_refunds_for_its_economy():
+    """The refund of a sold building goes to the bulldozer / refinery, not to
+    the army (else the base is sold off building by building)."""
+    w, ai, hq = _setup()
+    w.time = 600.0
+    bar = _place(w, 1, "barracks", hq.tx + 6, hq.ty + 5)
+    sc = _place(w, 1, "science_center", hq.tx - 7, hq.ty + 5)
+    _place(w, 1, "power_plant", hq.tx, hq.ty + 7)
+    w.players[1].oil = 100.0
+    dozers = [u for u in w.units_of(1) if u.role == "bulldozer"]
+    ai._emergency_sell(w.buildings_of(1), dozers)  # no refinery
+    assert not sc.alive and ai.sold == 1
+    ref_cost = data.building_def(w.players[1].faction, "refinery").cost
+    assert ai.emergency_need == ref_cost
+    oil = w.players[1].oil
+    assert oil < ref_cost + 600
+    ai._think_production()
+    assert not bar.queue and w.players[1].oil == oil    # no soldiers from the refund
+    w.players[1].oil = ref_cost + 2000.0
+    ai._emergency_sell(w.buildings_of(1), dozers)
+    assert ai.sold == 1                             # enough oil: nothing more is sold
+    ai._think_production()
+    assert w.players[1].oil >= ref_cost             # the refinery's price stays put
 
 
 def test_repairing_bulldozer_backs_off_from_a_fight():
