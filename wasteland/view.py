@@ -155,6 +155,9 @@ class WorldRenderer:
         self._landed_fx: Dict[int, float] = {}    # scanner box id -> landing dust done
         self._mark_fill: Dict[tuple, pygame.Surface] = {}
         self._repairing: set = set()              # buildings a bulldozer repairs now
+        #: recent world positions (x, y, z) of barrels / cruise missiles for
+        #: their smoke trails: id(projectile) -> [last seen, [(x, y, z), ...]]
+        self._trails: Dict[int, list] = {}
         self._font: Optional[pygame.font.Font] = None
         #: world position of the mouse (set by the game scene before ``draw``;
         #: hovered sniper marks show their ring labels)
@@ -883,35 +886,76 @@ class WorldRenderer:
             else:
                 pygame.draw.circle(surf, (255, 230, 160), (int(sx), int(sy)), 1)
 
+    TRAIL_LEN = {"barrel": 14, "missile": 26}
+
+    def _trail(self, p, kind: str) -> list:
+        """Record this frame's position of a barrel / missile and return its
+        recent positions (oldest first).  Stale trails are dropped."""
+        now = self.anim_time
+        rec = self._trails.get(id(p))
+        if rec is None or rec[2] is not p:
+            rec = self._trails[id(p)] = [now, [], p]
+        z = float(getattr(p, "z", 0.0))
+        pts = rec[1]
+        if not pts or (pts[-1][0] - p.x) ** 2 + (pts[-1][1] - p.y) ** 2 + (pts[-1][2] - z) ** 2 > 9.0:
+            pts.append((p.x, p.y, z))
+            del pts[:-self.TRAIL_LEN[kind]]
+        rec[0] = now
+        if len(self._trails) > 64 or self._rng.random() < 0.05:
+            for k in [k for k, r in self._trails.items() if now - r[0] > 0.5]:
+                del self._trails[k]
+        return pts
+
+    def _draw_trail(self, surf, pts, ox, oy, col, width, fade_to_fire=False) -> None:
+        """Fading smoke puffs along recorded positions (oldest = faintest)."""
+        n = len(pts)
+        for i, (x, y, z) in enumerate(pts[:-1]):
+            f = (i + 1) / n                       # 0 = oldest .. 1 = newest
+            r = max(1, int(width * (1.6 - 0.8 * f)))
+            sx, sy = x + ox, y - z * K + oy
+            if fade_to_fire and f > 0.75:
+                c = (255, int(150 + 60 * f), 60)
+            else:
+                g = int(col[0] * (0.55 + 0.45 * f))
+                c = (g, int(col[1] * (0.55 + 0.45 * f)), int(col[2] * (0.55 + 0.45 * f)))
+            pygame.draw.circle(surf, c, (int(sx), int(sy)), r)
+
     def _draw_barrel(self, surf, p, sx, sy, ox, oy) -> None:
-        """A burning oil barrel tumbling on its arc, with its ground shadow."""
+        """A burning oil barrel tumbling on its arc, with its ground shadow and
+        a trail of black smoke; it looks bigger the higher it flies."""
         z = getattr(p, "z", 0.0)
-        r = max(2, 4 - int(z / 40))
-        pygame.draw.ellipse(surf, (34, 30, 26), (p.x + ox - r, p.y + oy - 1, 2 * r, 3))
+        scale = 1.0 + min(0.6, z / 160.0)          # nearer the camera at the apex
+        r = max(3, 6 - int(z / 40))
+        pygame.draw.ellipse(surf, (34, 30, 26), (p.x + ox - r, p.y + oy - 2, 2 * r, 4))
+        self._draw_trail(surf, self._trail(p, "barrel"), ox, oy, (70, 62, 56), 3.0 * scale,
+                         fade_to_fire=True)
         spin = self.anim_time * 11.0 + id(p) % 7
         c, s_ = math.cos(spin), math.sin(spin)
-        hl, hw = 3.6, 2.4                  # half length / half width on screen
+        hl, hw = 6.5 * scale, 4.5 * scale          # half length / half width on screen
         pts = [(sx + c * hl * a - s_ * hw * b, sy + s_ * hl * a + c * hw * b)
                for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
         pygame.draw.polygon(surf, (24, 20, 18), pts, 0)
-        inner = [(sx + (x - sx) * 0.8, sy + (y - sy) * 0.8) for x, y in pts]
+        inner = [(sx + (x - sx) * 0.82, sy + (y - sy) * 0.82) for x, y in pts]
         pygame.draw.polygon(surf, (150, 46, 30), inner, 0)
-        pygame.draw.line(surf, (40, 30, 26), (sx - s_ * hw * 0.8, sy + c * hw * 0.8),
-                         (sx + s_ * hw * 0.8, sy - c * hw * 0.8), 1)
+        for k in (-0.45, 0.45):                    # the barrel's two hoops
+            pygame.draw.line(surf, (40, 30, 26),
+                             (sx + c * hl * k - s_ * hw * 0.82, sy + s_ * hl * k + c * hw * 0.82),
+                             (sx + c * hl * k + s_ * hw * 0.82, sy + s_ * hl * k - c * hw * 0.82), 2)
         fx = self.effects
         if fx is not None and hasattr(fx, "flame_tongue"):
-            img = fx.flame_tongue(8, int(self.anim_time * 12.0))
-            surf.blit(img, (sx - img.get_width() // 2 + 1, sy - 10))
-            g = fx._glow(6, "fire", 7)
-            surf.blit(g, (sx - 6, sy - 8), special_flags=pygame.BLEND_RGB_ADD)
+            img = fx.flame_tongue(14, int(self.anim_time * 12.0))
+            surf.blit(img, (sx - img.get_width() // 2 + 1, sy - img.get_height() + 2))
+            g = fx._glow(10, "fire", 7)
+            surf.blit(g, (sx - 10, sy - 12), special_flags=pygame.BLEND_RGB_ADD)
 
     def _draw_missile(self, surf, p, sx, sy, ox, oy, ca, sa) -> None:
-        """A cruise missile: white body pitched along its climb / dive, a big
-        exhaust flame and its shadow on the ground."""
+        """A cruise missile: a long white body pitched along its climb / dive,
+        a big exhaust flame, a long smoke trail and its shadow on the ground."""
         z = getattr(p, "z", 0.0)
         gx, gy = p.x + z * _SHADOW_DX * 0.5 + ox, p.y + z * _SHADOW_DY * 0.5 + oy
-        pygame.draw.line(surf, (40, 36, 30), (gx - ca * 10, gy - sa * 10), (gx + ca * 10, gy + sa * 10),
-                         3)
+        pygame.draw.line(surf, (40, 36, 30), (gx - ca * 16, gy - sa * 16), (gx + ca * 16, gy + sa * 16),
+                         4)
+        self._draw_trail(surf, self._trail(p, "missile"), ox, oy, (196, 194, 188), 3.5)
         # climb rate on its arc (Projectile.update): z ~ sin(frac * pi) * apex
         total = max(1.0, float(getattr(p, "total", 1.0)))
         frac = min(1.0, float(getattr(p, "travelled", 0.0)) / total)
@@ -921,19 +965,27 @@ class WorldRenderer:
         dx, dy = ca, sa - dz * K
         n = math.hypot(dx, dy) or 1.0
         dx, dy = dx / n, dy / n
+        L = 17.0                                    # half length on screen
         fx = self.effects
         if fx is not None and hasattr(fx, "_glow"):
-            g = fx._glow(14, "exhaust", 8)
-            surf.blit(g, (sx - dx * 13 - 14, sy - dy * 13 - 14), special_flags=pygame.BLEND_RGB_ADD)
-        tail = (sx - dx * 10, sy - dy * 10)
-        nose = (sx + dx * 10, sy + dy * 10)
-        pygame.draw.line(surf, (30, 30, 30), tail, nose, 6)
-        pygame.draw.line(surf, _MISSILE, tail, nose, 4)
-        pygame.draw.line(surf, (60, 64, 60), (sx + dx * 6, sy + dy * 6), nose, 4)
-        pygame.draw.line(surf, (30, 30, 30), (tail[0] - dy * 4, tail[1] + dx * 4),
-                         (tail[0] + dy * 4, tail[1] - dx * 4), 2)               # fins
-        pygame.draw.line(surf, (255, 236, 180), (tail[0] - dx * 7, tail[1] - dy * 7), tail, 4)
-        pygame.draw.line(surf, (255, 255, 240), (tail[0] - dx * 4, tail[1] - dy * 4), tail, 2)
+            g = fx._glow(20, "exhaust", 8)
+            surf.blit(g, (sx - dx * (L + 6) - 20, sy - dy * (L + 6) - 20),
+                      special_flags=pygame.BLEND_RGB_ADD)
+        tail = (sx - dx * L, sy - dy * L)
+        nose = (sx + dx * L, sy + dy * L)
+        pygame.draw.line(surf, (30, 30, 30), tail, nose, 9)
+        pygame.draw.line(surf, _MISSILE, tail, nose, 6)
+        pygame.draw.line(surf, (255, 255, 255), (tail[0] - dy * 1.5, tail[1] + dx * 1.5),
+                         (nose[0] - dy * 1.5, nose[1] + dx * 1.5), 1)            # highlight
+        pygame.draw.line(surf, (60, 64, 60), (sx + dx * (L - 6), sy + dy * (L - 6)), nose, 6)
+        pygame.draw.circle(surf, (190, 40, 30), (int(sx + dx * (L - 9)), int(sy + dy * (L - 9))), 2)
+        for k in (0.0, -5.0):                       # tail fins + mid wings
+            bx, by = tail[0] + dx * (6 - k * 2.4), tail[1] + dy * (6 - k * 2.4)
+            span = 7 if k == 0.0 else 9
+            pygame.draw.line(surf, (30, 30, 30), (bx - dy * span, by + dx * span),
+                             (bx + dy * span, by - dx * span), 3)
+        pygame.draw.line(surf, (255, 236, 180), (tail[0] - dx * 12, tail[1] - dy * 12), tail, 6)
+        pygame.draw.line(surf, (255, 255, 240), (tail[0] - dx * 7, tail[1] - dy * 7), tail, 3)
 
     @staticmethod
     def _draw_bomb(surf, p, sx, sy, ox, oy, ca, sa) -> None:
