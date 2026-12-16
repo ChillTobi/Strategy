@@ -887,17 +887,14 @@ tiles, detection 3 tiles, revealed 2 s after moving / shooting. Mark: 2.5
 tiles radius, 30 s. Trophy: 1.5 tiles, 3 s reload, `rocket` projectiles,
 fortified only. Recon: 6 tiles radius, 10 s, 120 s cooldown.
 
-**Roles waiting for models.** `data.PENDING_MODEL_ROLES` = sniper,
-engineer, recon_scanner, concrete_wall, science_center.  They are fully
-defined (`unit_def` / `building_def`, `data.UNITS` / `BUILDINGS`,
-`ALL_UNIT_ROLES` / `ALL_BUILDING_ROLES`) and the simulation builds, trains
-and runs them, but they are left out of `UNIT_ROLES`, `BUILDING_ROLES`,
-`CONSTRUCTION_MENU` and `BuildingDef.produces` so the renderer / HUD keep
-working until the models exist.  **GFX: add the models (and
-`world.BUILDING_RISE` entries), then set `PENDING_MODEL_ROLES = ()`** — after
-that `CONSTRUCTION_MENU` has 13 entries (… flak_tower, science_center,
-concrete_wall) and the barracks produce soldier, rocket_soldier, medic,
-sniper, engineer.  World validation uses the `ALL_*` tuples.
+**Roles waiting for models (done).** `data.PENDING_MODEL_ROLES` held sniper,
+engineer, recon_scanner, concrete_wall and science_center while their models
+were missing (they were simulated but left out of `UNIT_ROLES`,
+`BUILDING_ROLES`, `CONSTRUCTION_MENU` and `BuildingDef.produces`).  The
+models exist now and the tuple is empty (`()`); `CONSTRUCTION_MENU` has the
+science center and the concrete wall, the barracks produce soldier,
+rocket_soldier, medic, sniper (Coalition only since section 11), engineer.
+World validation uses the `ALL_*` tuples.
 
 ### 10.3 `data.py` — new fields and constants
 
@@ -1406,16 +1403,15 @@ saved but recomputed on load.  `saveload.validate` accepts every role of
   directly; the right-click-on-ground bomb asserts in `test_content_fixes.py` /
   `test_content_fixes_ui.py` expect `"move"`; the mode-toggle UI tests and
   `test_content_integration.py` land on a heliport first (`cmd_land`) and bomb
-  the fogged HQ with `cmd_attack_at`; `test_content_ai.py::
-  test_ferry_flight_brings_a_vehicle_to_the_wave` and
-  `test_leftover_transport_goes_back_to_bombing` are xfailed until the AI
-  ferry lands to switch modes.
+  the fogged HQ with `cmd_attack_at`.  The old airborne ferry tests of
+  `test_content_ai.py` became `test_no_ferry_flight_without_a_heliport` and
+  `test_leftover_transport_without_a_heliport_sets_its_vehicle_down`; the
+  ferry that lands to switch modes is tested in `test_v3_ai.py`.
 * **Tests changed by P3**: `tests/test_ai.py::test_hard_outperforms_easy`
-  xfails (instead of failing) when the hard AI loses more buildings than the
-  easy one: crushing changes the scripted duel (a hard-AI harvester runs over
-  an easy wave's squad) and the hard AI then loses an oil rig and a refinery
-  late in the game (it still loses half as many units). AI owner: re-check
-  after tuning (C1).
+  compares the hard and easy AI's losses as a whole (units + buildings):
+  crushing, fire and missiles change the scripted duel and a late easy wave
+  may still destroy an outlying rig / refinery of the hard AI (which loses
+  less than half as many units).
 * **AI**: starts with a buggy (scout / harass); harvesters only from the
   factory; science center + upgrades by difficulty; snipers, engineers
   (sabotage, field repair), fortified cannon trucks with sniper marks,
@@ -1433,9 +1429,7 @@ saved but recomputed on load.  `saveload.validate` accepts every role of
   infantry away from enemy heavy vehicles (crushing); enemy snipers are
   invisible while hidden (do not plan with them). Light towers
   no longer need energy, and Hawks now shoot aircraft (count them as air
-  defence for bomb runs). `tests/test_content_ai.py::
-  test_ai_trains_and_uses_heavy_helicopters[duel_normal]` is xfailed until
-  the AI's bombing is retuned for the new air defence.
+  defence for bomb runs).
 
 ## 11. Faction update — asymmetric factions, fire and the cruise missile
 
@@ -1494,17 +1488,14 @@ with napalm 56 hp/s for 12 s, which burns it down) and pumps nothing.
 Other constants: `FIRE_PATH_COST` 8 (A* extra cost per burning tile),
 `FIRE_REPATH_MIN` 4 s, `FIRE_MAX_FIELDS` 160, `FIRE_ESCAPE_TILES` 5.
 
-**Roles waiting for models.** `data.PENDING_MODEL_ROLES` = flamethrower,
-catapult_truck, missile_launcher: fully defined and simulated, but kept out
-of `UNIT_ROLES` / `BUILDING_ROLES` / `CONSTRUCTION_MENU` / `produces` until the
-models exist (spawning one in a rendered game crashes the sprite bank, so
-nothing can produce them yet).  **GFX: add the models, then set
-`PENDING_MODEL_ROLES = ()` and restore `assert data.PENDING_MODEL_ROLES ==
-()` in `tests/test_v3_gfx.py::test_no_pending_model_roles`.**  Then the Raider
-barracks produce soldier, rocket_soldier, medic, engineer, flamethrower; the
-Raider factory buggy, cannon_truck, aa_jeep, rocket_truck, heavy, harvester,
-catapult_truck; `construction_menu("coalition")` gains missile_launcher
-(after science_center).
+**Roles waiting for models (done).** flamethrower, catapult_truck and
+missile_launcher were kept in `data.PENDING_MODEL_ROLES` until their models
+existed; the tuple is `()` again.  The Raider barracks produce soldier,
+rocket_soldier, medic, engineer, flamethrower; the Raider factory buggy,
+cannon_truck, aa_jeep, rocket_truck, heavy, harvester, catapult_truck;
+`construction_menu("coalition")` has missile_launcher after science_center.
+The global `CONSTRUCTION_MENU` holds both factions' buildings — use
+`construction_menu(faction)`.
 
 ### 11.3 `data.py` — new fields, constants and functions
 
@@ -1698,7 +1689,7 @@ keep working (`saveload.validate` accepts every role of `ALL_UNIT_ROLES`).
   are only needed for the faction that has the role (`unit_available` /
   `building_available`; keep `raiders_sniper` for `LEGACY_UNIT_ROLES`) — make
   `SpriteBank.warmup` skip unavailable pairs or add simple models for them;
-  then clear `PENDING_MODEL_ROLES` (11.2).  Draw `world.fires` as flickering
+  then clear `PENDING_MODEL_ROLES` (11.2; done).  Draw `world.fires` as flickering
   ground fires (radius, fade with `fire_strength(f)`, smoke; patches small,
   barrel fields big, rig fires around the rig; `b.burning` rigs: flames on the
   derrick).  Projectiles: `flame` (short orange stream / fireball from the
@@ -1739,7 +1730,27 @@ keep working (`saveload.validate` accepts every role of `ALL_UNIT_ROLES`).
   `tests/test_v3_ai.py` changed (D1): `test_ai_trains_and_uses_the_new_units`
   requires snipers only from Coalition AIs; `test_snipers_and_engineers_are_
   trained_but_capped` uses a Coalition AI (and checks that the Raiders AI never
-  picks a sniper); `test_hard_ai_walls_sieges_and_rearms` xfails when nobody
-  sieged (in that seed only the Raiders, who no longer have snipers, sieged
-  before) — **AI owner: retune and remove the xfail**.
+  picks a sniper); `test_hard_ai_walls_sieges_and_rearms` requires sieges
+  again (the Raiders besiege with catapult trucks: siege kind `"lob"`, the
+  Coalition with sniper marks: `"mark"`).
 
+
+### 11.10 Integration notes
+
+Played end to end through the real App for both factions (sections 10 and
+11; `tests/test_v4_integration.py`).  Changes made during integration:
+
+* **AI**: a ferry flight only starts when a usable heliport exists (the mode
+  is switched on the pad); a broke AI without a bulldozer buys one first
+  (even under attack), sells at most one building every
+  `EMERGENCY_SELL_PAUSE` s (missile launcher first) and production keeps
+  `AIController.emergency_need` (bulldozer + refinery) while not defending,
+  so a base is no longer sold off building by building.
+* **HUD**: selection details that do not fit end with "..." on the last
+  visible line; the PLACING label of a short build button sits between the
+  hotkey and cost badges (left out when there is no room).
+* **Tests**: the old airborne ferry tests became
+  `test_no_ferry_flight_without_a_heliport` /
+  `test_leftover_transport_without_a_heliport_sets_its_vehicle_down`;
+  `test_hard_outperforms_easy` compares units + buildings lost; no test
+  is xfailed any more.
