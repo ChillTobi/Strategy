@@ -591,6 +591,8 @@ class Unit(Entity):
             u.carry_state = "to_unit" if u.carry_state == "hooking" else "to_drop"
             if u.carry_state == "to_drop" and u.land_pos is None:
                 u.land_pos = u.unload_pos
+        if u.heli_mode == "transport":
+            u.bombs = 0                 # a transport never carries bombs (older saves did)
         return u
 
     # -- properties --------------------------------------------------------
