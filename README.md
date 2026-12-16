@@ -60,22 +60,68 @@ mountains are extruded, and everything casts shadows.
 
 ## Installation
 
-Python 3.10 or newer is required.
+Python 3.10 or newer is required. The installer creates a virtual environment
+in `.venv` inside the game folder and installs the only dependency,
+`pygame-ce`, into it, so nothing is installed system-wide.
+
+**Windows:** double-click `install.bat`, then start the game with `start.bat`.
+
+**Linux:**
 
 ```bash
-pip install -r requirements.txt     # installs pygame-ce
+./install.sh      # standard installation into .venv
+./start.sh        # start the game
 ```
 
-The only dependency is `pygame-ce`. Plain `pygame` 2.x also works.
+`start.bat` / `start.sh` run the standard installation automatically if the game
+is not installed yet, and pass extra arguments to the game (for example
+`./start.sh --quickstart raiders`).
+
+The install scripts only find a suitable Python and run `install.py`, which
+takes these options (pass them to `install.bat` / `install.sh` or run
+`python install.py` directly):
+
+| Option | Meaning |
+|---|---|
+| *(none)* | Standard installation: create `.venv` and install the dependencies |
+| `--exe` | Also build a standalone executable with PyInstaller: `dist\WastelandCommand.exe` on Windows (no Python needed to run it), a native binary on Linux |
+| `--onedir` | With `--exe`: build a folder instead of a single file (starts faster) |
+| `--recreate` | Delete and rebuild the virtual environment |
+| `--venv DIR` | Use another folder for the virtual environment |
+| `--no-venv` | Install into the running Python instead of a virtual environment |
+| `--run` | Start the game when the installation is done |
+
+Notes:
+* `start.bat` / `start.sh` use the default `.venv`. After `--venv DIR` or
+  `--no-venv`, start the game with the command the installer prints at the end.
+* `install.bat` waits for a key press at the end only when it was
+  double-clicked or the installation failed (set `WASTELAND_NO_PAUSE=1` to
+  never wait).
+* The `.exe` has no console window: its messages and error reports go to
+  `wasteland.log` in the settings folder (`%USERPROFILE%\.wasteland_command`).
+* An executable can not be built in a folder whose path contains parentheses
+  (e.g. `Strategy-main (1)`) on Linux; rename the folder first.
+* On Debian/Ubuntu the virtual environment needs the `python3-venv` package
+  (`sudo apt install python3-venv`).
+* The virtual environment stores absolute paths: after moving the game folder,
+  run the installer with `--recreate`.
+* Settings and save games live in your home folder (`~/.wasteland_command`),
+  so reinstalling or using the `.exe` keeps them.
+
+Manual installation without the scripts: `pip install -r requirements.txt`
+(plain `pygame` 2.x also works instead of `pygame-ce`).
 
 ## Running
 
 ```bash
-python main.py                          # main menu
-python main.py --quickstart coalition   # jump straight into a game
-python main.py --quickstart raiders --difficulty hard --map-size large --seed 1234
-python main.py --help                   # all options
+./start.sh                               # main menu (Windows: start.bat)
+./start.sh --quickstart coalition        # jump straight into a game
+./start.sh --quickstart raiders --difficulty hard --map-size large --seed 1234
+./start.sh --help                        # all options
 ```
+
+Without the start scripts, run `main.py` with the Python of the virtual
+environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`).
 
 | Option | Meaning |
 |---|---|
@@ -312,6 +358,9 @@ hard. Otherwise it plays by the same rules and only sees what its units see
 ```
 main.py                   entry point (python main.py)
 requirements.txt
+install.py                installer: venv (default) or --exe build with PyInstaller
+install.sh / install.bat  standard installation (Linux / Windows)
+start.sh / start.bat      start the game from .venv (installs first if needed)
 docs/ARCHITECTURE.md      the module contract (APIs between the modules)
 wasteland/
   settings.py             constants (tile size, sidebar, projection, light) + UserSettings
@@ -348,9 +397,12 @@ simulation and rendering together.
 ## Running the tests
 
 ```bash
-pip install pytest
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python -m pytest -q
+.venv/bin/python -m pip install pytest
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy .venv/bin/python -m pytest -q
 ```
+
+(Windows: `.venv\Scripts\python -m pip install pytest`, then
+`.venv\Scripts\python -m pytest -q`.)
 
 `tests/conftest.py` sets the dummy video and audio drivers and points
 `WASTELAND_HOME` at `tests/.wasteland_home`, so the tests never touch your
