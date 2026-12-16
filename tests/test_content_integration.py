@@ -291,6 +291,7 @@ def test_new_content_through_the_real_app(game):
     assert gm.menu_button("flak_tower").enabled
     for p in plants:
         w.kill(p)
+    gm.place("refinery", (hx - 4, hy + 6))     # barracks need no energy since update 3
     gm.ff(0.5)
     assert not gm.g.hud.radar_online()                         # no power -> no signal
     gm.app.draw()
@@ -395,6 +396,8 @@ def test_new_content_through_the_real_app(game):
     hh = w.spawn_unit(0, "heavy_heli", cargo.x + 3 * TILE * ux, cargo.y + 3 * TILE * uy)
     gm.ff(1.0)
     gm.select(hh)
+    assert w.cmd_land([hh.id]) == 1         # modes are switched on a heliport (10.1)
+    assert gm.until(lambda: hh.landed, 40)
     gm.key(pygame.K_g)
     assert hh.heli_mode == "transport"
     gm.look(cargo.x, cargo.y)
@@ -419,11 +422,16 @@ def test_new_content_through_the_real_app(game):
 
     # ---- heavy helicopter: bomber, a run on the enemy HQ, reload at the heliport -
     gm.select(hh)
+    assert w.cmd_land([hh.id]) == 1
+    assert gm.until(lambda: hh.landed, 40)
     gm.key(pygame.K_g)
-    assert hh.heli_mode == "bomber" and hh.bombs == hh.bombs_max
+    assert hh.heli_mode == "bomber"
+    assert gm.until(lambda: hh.bombs == hh.bombs_max, 20)   # loaded on the pad
     ehq = gm.own("main_building", pid=1)[0]
-    assert w.smart_action([hh.id], ehq.x, ehq.y) == "bomb"
-    gm.right_click(ehq.x, ehq.y)
+    # the HQ is hidden in the fog: a right-click there is a plain move since
+    # update 3 (10.1); the ATTACK command bombs the spot
+    assert w.attack_action([hh.id], ehq.x, ehq.y) == "bomb"
+    assert w.cmd_attack_at([hh.id], ehq.x, ehq.y) == "bomb"
     assert hh.order == "bomb"
     e0 = ehq.hp
     assert gm.until(lambda: hh.bomb_phase == "run" and hh.bomb_i >= 2, 60, chunk=0.1)

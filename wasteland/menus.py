@@ -1031,10 +1031,11 @@ class GameOverScene(OverlayMenu):
 
 TIPS = (
     "Plant oil rigs on oil fields - harvesters carry the oil to your refinery.",
-    "Every refinery comes with a free harvester.",
-    "Low power halves production speed and switches off light towers.",
+    "Every refinery comes with a free harvester; more are built in the factory.",
+    "Low power halves production and repair speed and silences powered towers.",
+    "The main building, barracks and light towers need no energy.",
     "The main building's machine cannon defends against ground and air attacks.",
-    "Barracks unlock the vehicle factory and the heliport.",
+    "Barracks unlock the factory, the heliport and the com station.",
     "Skyguard / Flak jeeps shred helicopters and still hurt ground units.",
     "Medics heal nearby infantry automatically.",
     "Ctrl+1..9 stores a control group, 1..9 recalls it.",
@@ -1043,9 +1044,22 @@ TIPS = (
     "Hold the middle mouse button to drag the map.",
     "The minimap needs radar: build a com station and keep it powered.",
     "Rocket trucks: press F, then click an area to fire a salvo of 8 rockets.",
-    "Heavy helicopters lift a vehicle in transport mode or bomb a line in bomber mode (G).",
+    "Heavy helicopters switch between transport and bomber mode only on a heliport (G).",
     "Right-click your repair station with damaged vehicles or helicopters selected.",
     "Flak towers stop helicopters, cannon towers stop tanks - neither hits the other.",
+    "Press A, then click: attack a target or attack-move to a spot.",
+    "Helicopters land on a heliport with L to rearm - one at a time per pad.",
+    "A bulldozer repairs damaged buildings for oil: right-click them.",
+    "Switch off buildings you do not need (O) to save energy.",
+    "Sell a building for 80% of its price - click SELL twice.",
+    "Park a vehicle on the repair pad to sell it for 80% of its price.",
+    "Com station RECON (R) reveals any spot of the map for 10 seconds.",
+    "Concrete walls: pick the wall, then press and drag a line on the map.",
+    "The science center sells upgrades: bigger cannons, deeper drills and more.",
+    "Snipers stay hidden while they stand still - and mark targets with M.",
+    "Fortified cannon trucks (F) shell sniper marks from three times their range.",
+    "Engineers repair vehicles in the field and sabotage enemy buildings.",
+    "Heavy vehicles crush enemy infantry - keep your troopers out of their way.",
 )
 
 

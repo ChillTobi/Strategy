@@ -22,6 +22,11 @@ Features
 * Paths are smoothed by "string pulling": collinear tiles are dropped and
   corners that can see each other (with a clearance margin for the unit's
   width) are joined, leaving a short list of world-pixel waypoints.
+* A soft cost overlay (burning fields, see :meth:`PathFinder.add_fire`):
+  burning tiles stay passable but cost ``fire_cost`` extra, so A* routes
+  around a fire when a reasonable detour exists and goes through it
+  otherwise (a unit is never trapped); smoothing never cuts a corner
+  through a burning tile.
 
 Everything is deterministic and pure Python.
 """
@@ -94,6 +99,14 @@ class PathFinder:
         #: running count of line-of-sight samples (smoothing, shared paths);
         #: lets callers budget that work deterministically
         self.work = 0
+        #: soft cost overlay: number of burning fields per tile (padded) and
+        #: the extra A* cost of stepping onto each tile
+        self.fire = bytearray(self.size)
+        self.extra = [0.0] * self.size
+        #: tiles that currently burn (0: the overlay is empty)
+        self.fire_tiles = 0
+        #: extra cost of one burning tile (World sets data.FIRE_PATH_COST)
+        self.fire_cost = 8.0
 
     # ------------------------------------------------------------------
     # grid access
@@ -131,6 +144,39 @@ class PathFinder:
         if new != self.grid[i]:
             self.grid[i] = new
             self._comp_dirty = True
+
+    def add_fire(self, tx: int, ty: int, delta: int) -> None:
+        """Add (``delta`` > 0) or remove (< 0) burning fields on a tile.
+
+        Burning tiles stay passable; they only cost ``fire_cost`` extra.
+        """
+        if not (0 <= tx < self.width and 0 <= ty < self.height):
+            return
+        i = (ty + 1) * self.pw + tx + 1
+        old = self.fire[i]
+        new = min(255, max(0, old + delta))
+        if new == old:
+            return
+        self.fire[i] = new
+        if old == 0:
+            self.fire_tiles += 1
+            self.extra[i] = self.fire_cost
+        elif new == 0:
+            self.fire_tiles -= 1
+            self.extra[i] = 0.0
+
+    def clear_fire(self) -> None:
+        """Remove the whole cost overlay."""
+        if self.fire_tiles:
+            self.fire = bytearray(self.size)
+            self.extra = [0.0] * self.size
+            self.fire_tiles = 0
+
+    def burning(self, tx: int, ty: int) -> bool:
+        """Is tile (tx, ty) inside a burning field?"""
+        if 0 <= tx < self.width and 0 <= ty < self.height:
+            return self.fire[(ty + 1) * self.pw + tx + 1] > 0
+        return False
 
     def reset_static(self, terrain_passable: Callable[[int, int], bool]) -> None:
         """Recompute the terrain layer (e.g. after editing map tiles in tests)."""
@@ -293,9 +339,12 @@ class PathFinder:
     # smoothing
     # ------------------------------------------------------------------
     def line_clear(self, x0: float, y0: float, x1: float, y1: float,
-                   clearance: float = 10.0) -> bool:
+                   clearance: float = 10.0, avoid_fire: bool = True) -> bool:
         """True if a unit of half-width ``clearance`` (px) can drive straight
-        from (x0, y0) to (x1, y1) without touching a blocked tile."""
+        from (x0, y0) to (x1, y1) without touching a blocked tile (nor, with
+        ``avoid_fire``, a burning one: the line's centre must stay out of
+        the cost overlay)."""
+        fire = self.fire if (avoid_fire and self.fire_tiles) else None
         dx = x1 - x0
         dy = y1 - y0
         length = math.hypot(dx, dy)
@@ -319,6 +368,11 @@ class PathFinder:
                 tx = int((cx + ox) // TILE)
                 ty = int((cy + oy) // TILE)
                 if tx < 0 or ty < 0 or tx >= w or ty >= h or not grid[(ty + 1) * pw + tx + 1]:
+                    return False
+            if fire is not None:
+                tx = int(cx // TILE)
+                ty = int(cy // TILE)
+                if fire[(ty + 1) * pw + tx + 1]:
                     return False
         return True
 
@@ -456,6 +510,7 @@ class _AStar:
         gs = sc.g
         parent = sc.parent
         nbrs = pf._nbrs
+        extra = pf.extra
         w = HEURISTIC_WEIGHT
         k = (SQRT2 - 2.0)
         xs = pf._xs
@@ -502,7 +557,7 @@ class _AStar:
                     continue
                 if oa and not (grid[cur + oa] and grid[cur + ob]):
                     continue
-                ng = gc + cost
+                ng = gc + cost + extra[n]
                 if seen[n] == stamp and ng >= gs[n]:
                     continue
                 seen[n] = stamp

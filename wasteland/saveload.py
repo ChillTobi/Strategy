@@ -270,8 +270,9 @@ def validate_world(world) -> None:
             if e.id != eid or isinstance(e.owner, bool) or not isinstance(e.owner, int) \
                     or not 0 <= e.owner < n:
                 raise bad("entity owner")
-            roles = data.UNIT_ROLES if e.kind == "unit" else (
-                data.BUILDING_ROLES if e.kind == "building" else ())
+            # ALL_*: roles still waiting for their models are valid content too
+            roles = data.ALL_UNIT_ROLES if e.kind == "unit" else (
+                data.ALL_BUILDING_ROLES if e.kind == "building" else ())
             if e.role not in roles or e.faction not in data.FACTIONS:
                 raise bad("entity type")
             if not all(_finite(v) for v in (e.x, e.y, e.hp, e.max_hp)):

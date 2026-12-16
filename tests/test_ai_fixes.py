@@ -136,19 +136,20 @@ def test_stalled_wave_goes_direct_then_is_called_off():
 
 
 def test_wave_ignores_enemies_it_cannot_shoot():
-    # helicopters cannot hit aircraft: two heli waves must not freeze facing
-    # each other (the "fight" never starts and the watchdog never fires)
+    # cannon trucks cannot hit aircraft: a wave must not freeze facing enemy
+    # helicopters (the "fight" never starts and the watchdog never fires).
+    # (Since feature update 3 the helicopters' own guns hit aircraft.)
     w = arena()
     target = w.spawn_building(0, "power_plant", 50, 50)
     ai = AIController(w, 1, "normal")
-    helis = [w.spawn_unit(1, "light_heli", T(20), T(20 + k)) for k in range(3)]
+    trucks = [w.spawn_unit(1, "cannon_truck", T(20), T(20 + k)) for k in range(3)]
     for k in range(3):
         w.spawn_unit(0, "light_heli", T(23), T(20 + k))
-    launch(ai, helis, target)
+    launch(ai, trucks, target)
     ai.staging = (T(5), T(5))
     ai._drive_wave()
     assert ai.wave_leg is not None
-    assert all(u.order == "move" for u in helis)
+    assert all(u.order == "move" for u in trucks)
 
 
 def test_guessed_target_is_replaced_by_a_known_building():
@@ -226,8 +227,11 @@ def test_side_without_buildings_or_armed_units_is_defeated():
     assert not w.players[0].defeated and w.winner is None      # a soldier still fights
     w.kill(soldier)
     w.update(SIM_DT)
+    # feature update 3: the medic carries a sidearm and still counts as armed
+    assert not w.players[0].defeated and medic.armed
+    w.kill(medic)
+    w.update(SIM_DT)
     assert w.players[0].defeated and w.winner == 1 and w.game_over
-    assert medic.alive
 
 
 # ---------------------------------------------------------------------------

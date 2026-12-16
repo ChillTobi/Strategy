@@ -40,7 +40,8 @@ import pygame
 from . import data, saveload
 from .camera import Camera
 from .hud import Sidebar, sidebar_metrics
-from .input import SCROLL_CURSORS, InputController, draw_cursor
+from .input import (MINIMAP_TARGET_MODES, SCROLL_CURSORS, TARGET_CURSORS, InputController,
+                    draw_cursor)
 from .menus import (TIPS, Backdrop, GameOverScene, MainMenuScene, MessageScene, NewGameScene,
                     PauseScene, draw_loading)
 from .settings import DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, SIM_DT, TILE, UserSettings
@@ -197,12 +198,9 @@ class GameScene(Scene):
             return
         if ev.type == pygame.KEYDOWN:
             if ev.key == pygame.K_ESCAPE:
-                inp = self.input
-                if inp.placement_role or inp.target_mode or inp._press is not None:
+                if self.input.cancelable():
                     # Esc first cancels a box drag / building placement / targeting
-                    inp.cancel_drag()
-                    inp.cancel_placement()
-                    inp.cancel_target_mode()
+                    self.input.cancel_all()
                 else:
                     self.open_pause_menu()
                 return
@@ -224,8 +222,7 @@ class GameScene(Scene):
             self.input.handle_event(ev)
             return
         if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
-            input_busy = self.input._press is not None or self.camera.dragging
-            if not input_busy and self.hud.wants_event(ev):
+            if not self.input.pointer_busy() and self.hud.wants_event(ev):
                 self.hud.handle_event(ev)
             else:
                 self.input.handle_event(ev)
@@ -290,7 +287,8 @@ class GameScene(Scene):
         app = self.app
         self.edge_dir = self.camera.update(dt, app.settings, app.mouse_pos, app.screen.get_size(),
                                            app.mouse_focused(), app.keys_down,
-                                           s_scrolls=not self.input.own_units())
+                                           s_scrolls=not self.input.own_units(),
+                                           a_scrolls=not self.input.target_actors("attack"))
         if self.sound is not None:
             self.sound.listener = self.camera.world_rect()
         self.input.update(dt)
@@ -330,9 +328,12 @@ class GameScene(Scene):
         if self.edge_dir != (0, 0):
             return SCROLL_CURSORS.get(tuple(self.edge_dir), "arrow")
         if self.hud.rect.collidepoint(pos):
-            if self.hud.minimap_rect.collidepoint(pos) and self.input.own_units() \
-                    and self.hud.radar_online():
-                return "move"
+            if self.hud.minimap_rect.collidepoint(pos) and self.hud.radar_online():
+                mode = self.input.target_mode
+                if mode in MINIMAP_TARGET_MODES:
+                    return TARGET_CURSORS[mode]
+                if self.input.own_units():
+                    return "move"
             return "arrow"
         return self.input.cursor_kind(pos)
 

@@ -74,7 +74,8 @@ def test_start_state(world):
     for p in world.players:
         assert p.oil == data.STARTING_OIL
         roles = sorted(e.role for e in world.entities.values() if e.owner == p.id)
-        assert roles == ["bulldozer", "main_building"]
+        # feature update 3: every player also starts with a buggy
+        assert roles == ["buggy", "bulldozer", "main_building"]
         hq = hq_of(world, p.id)
         assert (hq.tx, hq.ty) == tuple(world.map.start_positions[p.id]) and hq.complete
     assert world.players[0].faction == "coalition" and not world.players[0].is_ai
@@ -215,10 +216,13 @@ def test_dozer_stops_when_ordered_away_and_resumes(world):
 
 
 def test_low_power_event_and_flags(world):
-    build(world, "barracks")              # 40 - 20
+    build(world, "barracks")              # 40 - 0 (needs no energy since update 3)
     p = world.players[0]
     assert not p.low_power
-    world.spawn_building(0, "vehicle_factory", *find_spot(world, "vehicle_factory"))
+    world.spawn_building(0, "vehicle_factory", *find_spot(world, "vehicle_factory"))  # -40
+    world.update(SIM_DT)
+    assert not p.low_power
+    world.spawn_building(0, "heliport", *find_spot(world, "heliport"))    # -30
     world.drain_events()
     world.update(SIM_DT)
     assert p.low_power and p.power_ratio < 1.0
@@ -280,6 +284,7 @@ def test_low_power_halves_production_speed(world):
     normal = bar.queue[0]["progress"]
     world.cmd_cancel_train(bar.id)
     world.spawn_building(0, "vehicle_factory", *find_spot(world, "vehicle_factory"))
+    world.spawn_building(0, "heliport", *find_spot(world, "heliport"))
     world.update(SIM_DT)
     assert p.low_power
     world.cmd_train(bar.id, "soldier")
@@ -312,11 +317,12 @@ def test_vehicle_factory_builds_vehicles(world):
     build(world, "power_plant")
     build(world, "barracks")
     fac = build(world, "vehicle_factory")
-    for role in ("buggy", "cannon_truck", "aa_jeep"):
+    before = {u.id for u in world.units_of(0)}       # bulldozer + start buggy
+    for role in ("buggy", "cannon_truck", "aa_jeep", "harvester"):
         assert world.cmd_train(fac.id, role)
-    assert run_until(world, lambda: not fac.queue, 60)
-    roles = sorted(u.role for u in world.units_of(0) if u.role != "bulldozer")
-    assert roles == ["aa_jeep", "buggy", "cannon_truck"]
+    assert run_until(world, lambda: not fac.queue, 80)
+    roles = sorted(u.role for u in world.units_of(0) if u.id not in before)
+    assert roles == ["aa_jeep", "buggy", "cannon_truck", "harvester"]
     for u in world.units_of(0):
         assert world.ground_passable(int(u.x // TILE), int(u.y // TILE))
 

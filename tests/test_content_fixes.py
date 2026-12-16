@@ -53,8 +53,9 @@ def test_mixed_group_with_a_bomber_moves_instead_of_bombing_the_ground():
     assert heli.order == "move" and all(t.order == "move" for t in tanks)
     evs = collect(w, 25)
     assert not of(evs, "bomb_drop") and heli.bombs == 6
-    # nothing but bombers: the ground spot is a bomb target
-    assert w.smart_action([heli.id], T(10), T(25)) == "bomb"
+    # feature update 3: a right-click on ground never bombs, not even for a
+    # group of nothing but bombers (the ATTACK command bombs a spot)
+    assert w.smart_action([heli.id], T(10), T(25)) == "move"
     # a mixed group on an enemy: the bomber bombs it, the tanks attack it
     plant = w.spawn_building(1, "power_plant", 40, 10)
     assert w.smart_action(ids, plant.x, plant.y) == "bomb"

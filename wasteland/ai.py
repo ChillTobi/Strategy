@@ -25,6 +25,7 @@ import os
 import random
 import sys
 import traceback
+from collections import Counter
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
@@ -70,9 +71,28 @@ PROFILES: Dict[str, dict] = {
         bomb_danger=45.0,       # air defence a bomber accepts (flight path included)
         bomb_pause=120.0,       # least time between two bomb runs
         ferry=False,            # heavy helicopters fly vehicles to the front
+        # -- feature update 3: science, infantry specialists, artillery, recon
+        science_after=900.0,    # earliest science center
+        upgrades=2,             # upgrades researched at most
+        research_pause=240.0,   # least time between two research starts
+        research_slots=1,       # researches running at once
+        snipers=1,              # snipers kept alive
+        engineers=1,            # engineers kept alive
+        specialist_gap=300.0,   # least time between two sniper / engineer orders
+        wave_engineers=1,       # engineers that go with an attack wave
+        raids=False,            # engineers sabotage exposed buildings on their own
+        artillery=0,            # cannon trucks fortified at the front of the base
+        siege=False,            # waves siege defenses (fortified trucks + sniper marks)
+        recon_pause=240.0,      # least time between two com station recons
+        dozer_repair_hp=0.5,    # bulldozers repair buildings below this hp ratio
+        manage_power=False,     # disable idle energy consumers on low power
+        dodge=False,            # infantry steps aside of enemy crushing vehicles
+        crush_hunt=False,       # heavy vehicles run over enemy infantry on purpose
+        walls=0,                # wall lines in front of the base
+        sell_spent=False,       # sell oil rigs on dry fields
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
-                     rocket_truck=0.8),
+                     rocket_truck=0.8, sniper=0.4, engineer=0.3),
     ),
     "normal": dict(
         think=0.8, first_attack=270.0, attack_interval=135.0, wave_min=6, wave_growth=2,
@@ -83,9 +103,13 @@ PROFILES: Dict[str, dict] = {
         repair_rebuild=240.0, flak_towers=2, repair_hp=0.5,
         salvo_min=3.0, heavy_helis=2, heavy_after=600.0, heavy_gap=240.0, bomb_danger=80.0, bomb_pause=45.0,
         ferry=True,
+        science_after=600.0, upgrades=4, research_pause=90.0, research_slots=1,
+        snipers=2, engineers=2, specialist_gap=150.0, wave_engineers=1, raids=False, artillery=1, siege=True,
+        recon_pause=0.0, dozer_repair_hp=0.65, manage_power=True, dodge=True,
+        crush_hunt=False, walls=0, sell_spent=True,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
-                     rocket_truck=2.0),
+                     rocket_truck=2.0, sniper=0.9, engineer=0.6),
     ),
     "hard": dict(
         think=0.5, first_attack=180.0, attack_interval=110.0, wave_min=6, wave_growth=3,
@@ -96,15 +120,19 @@ PROFILES: Dict[str, dict] = {
         repair_rebuild=180.0, flak_towers=3, repair_hp=0.6,
         salvo_min=2.5, heavy_helis=3, heavy_after=480.0, heavy_gap=150.0, bomb_danger=110.0, bomb_pause=20.0,
         ferry=True,
+        science_after=450.0, upgrades=5, research_pause=30.0, research_slots=2,
+        snipers=3, engineers=3, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
+        recon_pause=0.0, dozer_repair_hp=0.75, manage_power=True, dodge=True,
+        crush_hunt=True, walls=1, sell_spent=True,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
-                     rocket_truck=2.5),
+                     rocket_truck=2.5, sniper=1.0, engineer=0.8),
     ),
 }
 
 #: unit roles trained for the army (everything except economy units)
 ARMY_ROLES = ("soldier", "rocket_soldier", "medic", "buggy", "cannon_truck", "aa_jeep",
-              "heavy", "light_heli", "rocket_truck")
+              "heavy", "light_heli", "rocket_truck", "sniper", "engineer")
 
 #: hard AI target preference (multiplies the distance-based target score)
 SMART_TARGET_WEIGHT = {"harvester": 0.35, "oil_rig": 0.5, "power_plant": 0.55,
@@ -112,7 +140,8 @@ SMART_TARGET_WEIGHT = {"harvester": 0.35, "oil_rig": 0.5, "power_plant": 0.55,
                        "barracks": 0.9, "heliport": 0.9, "light_tower": 1.1,
                        "main_building": 1.15, "com_station": 0.7, "repair_station": 0.8,
                        "cannon_tower": 1.1, "flak_tower": 1.0, "rocket_truck": 0.8,
-                       "heavy_heli": 0.8}
+                       "heavy_heli": 0.8, "science_center": 0.7, "sniper": 0.6,
+                       "engineer": 0.5}
 
 #: oil fields further away than this (tiles) are only claimed after 5 minutes
 NEAR_EXPANSION_TILES = 34
@@ -126,7 +155,10 @@ DEFENSE_VALUE = {"main_building": (150.0, 10.0), "light_tower": (60.0, 8.0),
 
 # -- content update (ARCHITECTURE.md section 9) -------------------------------
 #: orders given by abilities: the army code leaves such units alone until done
-ABILITY_ORDERS = frozenset(("salvo", "repair", "bomb", "rearm", "pickup", "unload"))
+ABILITY_ORDERS = frozenset(("salvo", "repair", "bomb", "rearm", "pickup", "unload",
+                            # feature update 3
+                            "land", "drop_scanner", "repair_building", "field_repair",
+                            "sabotage"))
 #: below this much oil, repairs that are not running (no oil / queued) are called off
 REPAIR_GIVE_UP_OIL = 40.0
 #: a queued / approaching unit at least this healthy leaves the repair to defend the base
@@ -140,12 +172,13 @@ BOMB_PATIENCE = 300.0
 AIR_DEFENSE_VALUE = {"main_building": (40.0, 7.5), "light_tower": (35.0, 7.5),
                      "flak_tower": (110.0, 9.5)}
 #: air defence of recently seen enemy units near a bomb target
-AIR_DEFENSE_UNITS = {"aa_jeep": 45.0, "rocket_soldier": 14.0, "rocket_truck": 25.0}
+AIR_DEFENSE_UNITS = {"aa_jeep": 45.0, "rocket_soldier": 14.0, "rocket_truck": 25.0,
+                     "light_heli": 15.0}     # feature update 3: Hawks shoot aircraft
 #: worth of enemy buildings as bomb-run targets (high-value economy first)
 BOMB_TARGET_VALUE = {"refinery": 10.0, "power_plant": 9.0, "vehicle_factory": 9.0,
                      "heliport": 7.0, "com_station": 7.0, "oil_rig": 6.0, "barracks": 6.0,
                      "repair_station": 6.0, "cannon_tower": 5.0, "flak_tower": 6.0,
-                     "light_tower": 4.0, "main_building": 5.0}
+                     "light_tower": 4.0, "main_building": 5.0, "science_center": 8.0}
 #: vehicles a heavy helicopter ferries to the front (most valuable first)
 FERRY_ROLES = ("heavy", "rocket_truck", "cannon_truck", "aa_jeep")
 #: a wave at least this far (tiles) from the staging point gets ferried reinforcements
@@ -187,6 +220,87 @@ ESCORT_MAX = 4
 #: unit roles that fly (ignored when hunting last-seen enemy positions)
 FLYING_ROLES = frozenset(r for (_f, r), d in data.UNITS.items() if d.flying)
 
+# -- feature update 3 (ARCHITECTURE.md section 10) ----------------------------
+#: own roles the "150mm cannon" upgrade improves
+CANNON_ROLES = ("heavy", "cannon_truck", "cannon_tower")
+#: own roles the trophy system protects
+TROPHY_ROLES = ("heavy", "cannon_truck")
+#: enemy unit roles that fire rockets / missiles (the trophy system's prey)
+ROCKET_ROLES = frozenset(r for (_f, r), d in data.UNITS.items()
+                         if any(data.WEAPONS[w].projectile == "rocket" for w in d.weapons)
+                         or d.salvo is not None)
+#: how much a bulldozer repair of an own building is worth (missing hp x this)
+REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
+                     "vehicle_factory": 2.0, "oil_rig": 1.6, "barracks": 1.5,
+                     "cannon_tower": 1.5, "flak_tower": 1.3, "light_tower": 1.3,
+                     "concrete_wall": 0.3}
+#: with this much oil the AI also buys upgrades it has no special use for
+#: (in this order)
+SPARE_OIL = 4000.0
+SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "medic_training", "recon_drop")
+#: least oil kept when a bulldozer starts a building repair
+BUILDING_REPAIR_MIN_OIL = 250.0
+#: energy consumers the AI switches off on low power (first to last); they
+#: are switched on again in the reverse order once the power is back
+#: the science center waits this long (after ``science_after``) for the first heavy helicopter
+SCIENCE_HELI_WAIT = 420.0
+#: enemy engineers this close to an own building are hunted by this many defenders
+SABOTEUR_ALERT_TILES = 4
+SABOTEUR_HUNTERS = 3
+#: a wave meeting a field army this much stronger (within the tiles) falls back
+OUTMATCHED_RATIO = 1.5
+OUTMATCHED_TILES = 12
+OUTMATCHED_HOME_TILES = 18
+OUTMATCHED_BASE_TILES = 20
+#: broke without bulldozer / refinery: buildings sold first to restart
+EMERGENCY_SELL_ORDER = ("science_center", "com_station", "repair_station", "heliport",
+                        "concrete_wall", "flak_tower", "cannon_tower", "light_tower", "barracks",
+                        "vehicle_factory")
+EMERGENCY_SELL_AFTER = 240.0
+POWER_SAVE_ORDER = ("science_center", "repair_station", "com_station")
+#: siege: fortified cannon trucks stand this far (tiles) from the defence they
+#: shell (the first distance outside every known defence wins) ...
+SIEGE_TRUCK_TILES = (12.0, 13.5, 15.0, 16.5)
+#: ... the spotting sniper this far from the defence's footprint (inside its
+#: sight, outside the range of light / cannon towers and main buildings)
+SIEGE_SNIPER_TILES = 9.5
+#: a siege is given up after this long (s); the same defence is not besieged
+#: again for SIEGE_RETRY s
+SIEGE_TIMEOUT = 150.0
+SIEGE_RETRY = 240.0
+#: a siege-capable wave (cannon truck + sniper) takes on this much more defence
+SIEGE_POWER_MULT = 3.0
+#: a siege-capable wave besieges every known defence within this many tiles
+SIEGE_NEAR_TILES = 16.0
+#: least time between two artillery marks of one sniper (s)
+MARK_PAUSE = 4.0
+#: engineer sabotage raids: given up after this long, pause between two (s)
+RAID_TIMEOUT = 150.0
+RAID_PAUSE = 150.0
+#: least time between two scanner drops (s)
+SCANNER_PAUSE = 45.0
+#: defensive artillery: not before this time (s), only with this many other
+#: fighters at home; re-positioned at most every ARTILLERY_MOVE s
+ARTILLERY_AFTER = 300.0
+ARTILLERY_MIN_HOME = 4
+ARTILLERY_MOVE = 120.0
+#: the picket sniper stands this far (tiles) beyond the staging point
+PICKET_TILES = 5.0
+#: own infantry this close (tiles) in front of a moving enemy crusher steps aside
+DODGE_TILES = 2.5
+#: hard AIs drive heavy vehicles over enemy infantry this close (tiles)
+CRUSH_HUNT_TILES = 3.5
+#: walls: earliest time, least oil, retry pause; distance (tiles) from the main
+#: building, segments per side and half the width of the gap in the middle
+WALL_AFTER = 600.0
+WALL_MIN_OIL = 1500.0
+WALL_RETRY = 120.0
+WALL_TILES = 12
+WALL_HALF = 4
+WALL_GAP = 2
+#: walls must not cut paths: checked by a flood fill this far (tiles) around the HQ
+WALL_CHECK_TILES = 30
+
 #: brains run in this order, one per think slot
 BRAINS = ("intel", "economy", "production", "military")
 
@@ -220,6 +334,14 @@ def siege_power(unit) -> float:
         if w.targets_ground:
             dps = max(dps, w.damage * w.burst * data.damage_multiplier(w.warhead, "building")
                       / max(0.05, w.cooldown))
+    return unit.hp / 100.0 * (dps + 5.0)
+
+
+def field_power(unit) -> float:
+    """Rough strength of a unit in a field battle (durability x firepower)."""
+    dps = 0.0
+    for w in unit.weapons:
+        dps = max(dps, w.damage * w.burst / max(0.05, w.cooldown))
     return unit.hp / 100.0 * (dps + 5.0)
 
 
@@ -323,6 +445,41 @@ class AIController:
         self.bomb_runs = 0
         self.repairs = 0
         self.ferries = 0
+        # --- feature update 3 ---
+        self.research_t = -1e9                       # last research started
+        self.recon_t = -1e9                          # last com station recon
+        self.scanner_t = -1e9                        # last scanner drop
+        self.wall_t = -1e9                           # last wall attempt
+        self.raid_t = -1e9                           # last sabotage raid launched
+        self.artillery_t = -1e9                      # last artillery re-positioning
+        self.sniper_t = -1e9                         # last sniper ordered
+        self.engineer_t = -1e9                       # last engineer ordered
+        self.switched_off: List[int] = []            # buildings the AI disabled (low power)
+        #: home cannon trucks fortified at the front: id -> [x, y] of their spot
+        self.artillery: Dict[int, list] = {}
+        self.picket_id: Optional[int] = None         # sniper spotting for the artillery
+        #: siege of a defence by the wave: {"target", "x", "y", "spot": [x, y],
+        #: "sspot": [x, y], "trucks": [ids], "snipers": [ids], "t"}
+        self.siege: Optional[dict] = None
+        self.siege_failed: Dict[int, float] = {}     # building id -> time a siege gave up
+        #: engineer sabotage raid: {"eng": id, "escort": [ids], "target": id, "t"}
+        self.raid: Optional[dict] = None
+        #: counters (statistics / tests)
+        self.building_repairs = 0
+        self.researches = 0
+        self.sabotages = 0
+        self.marks = 0
+        self.recons = 0
+        self.sieges = 0
+        self.scanner_drops = 0
+        self.sold = 0
+        self.walls = 0
+        self.field_repairs = 0
+        # transient (recomputed): oil to save for the next upgrade, visible
+        # enemy crushers, last mark per sniper
+        self.research_save = 0.0
+        self._crushers: List[int] = []
+        self._mark_t: Dict[int, float] = {}
 
     # ------------------------------------------------------------------
     # main entry
@@ -487,9 +644,33 @@ class AIController:
                 dozers.append(u)
             elif d.can_harvest:
                 harvesters.append(u)
-            elif u.weapons or d.can_heal:
+            elif (u.weapons or d.can_heal) and not d.is_object:
                 combat.append(u)
         return dozers, harvesters, combat
+
+    @staticmethod
+    def _is_engineer(u) -> bool:
+        return u.defn.sabotage is not None or u.defn.field_repair_rate > 0
+
+    @staticmethod
+    def _is_sniper(u) -> bool:
+        return u.defn.stealth is not None
+
+    @classmethod
+    def _is_support(cls, u) -> bool:
+        """Medics and engineers: armed, but they heal / repair / sabotage first."""
+        return bool(u.defn.can_heal) or cls._is_engineer(u)
+
+    @classmethod
+    def _is_fighter(cls, u) -> bool:
+        """Armed units that fight (everything in the army but the support)."""
+        return bool(u.weapons) and not cls._is_support(u)
+
+    @staticmethod
+    def _is_artillery_truck(u) -> bool:
+        """A unit that may shell sniper marks once fortified (cannon truck)."""
+        f = u.defn.fortify
+        return f is not None and f.mark_range_mult > 0.0
 
     # ==================================================================
     # INTEL
@@ -500,13 +681,18 @@ class AIController:
         enemies = set(self._enemy_pids())
         visible_enemies = []
         seen_now = set()
+        crushers = []
         for e in list(w.entities.values()):
             if not e.alive or e.owner not in enemies:
                 continue
+            # (stealth: an enemy's hidden sniper is invisible here, also with
+            # the fog off - the AI never plans with it)
             if not w.is_visible_to(e, self.pid):
                 continue
             visible_enemies.append(e)
             if e.kind == "building":
+                if e.defn.wall:
+                    continue        # walls are no targets (and never win a game)
                 self.known_buildings[e.id] = [e.role, e.x, e.y, e.tx, e.ty, e.w, e.h, now]
             else:
                 # [role, last seen, last x, last y]
@@ -514,6 +700,9 @@ class AIController:
                 seen_now.add(e.id)
                 if e.is_air:
                     self.air_seen_t = now
+                elif e.defn.crushes:
+                    crushers.append(e.id)
+        self._crushers = crushers
         # forget buildings we can see are gone (and search the area around them)
         for bid in list(self.known_buildings):
             ent = w.get(bid)
@@ -546,6 +735,7 @@ class AIController:
         if not self.known_buildings and self._tile_visible(int(gx // TILE), int(gy // TILE)):
             self._advance_guess()
         self._detect_threats(visible_enemies)
+        self._manage_recon()
 
     def _forget_building(self, bid: int) -> None:
         """Drop a destroyed known building and plan a search around it.
@@ -628,6 +818,7 @@ class AIController:
         own_b = w.buildings_of(self.pid)
         hq = self._hq()
         threats: Dict[int, object] = {}
+        blind: Optional[Tuple[float, float]] = None
         # 1) property that lost hp: the attacker is a threat (seen or not)
         new_mem: Dict[int, float] = {}
         for e in list(own_b) + [u for u in w.units_of(self.pid)
@@ -638,7 +829,12 @@ class AIController:
                 att = w.get(getattr(e, "last_attacker", None))
                 if att is not None and att.alive and att.owner != self.pid and \
                         _dist(att.x, att.y, e.x, e.y) < 11 * TILE and self._in_zone(att):
-                    threats[att.id] = att
+                    if att.kind == "unit" and att.hidden:
+                        # a camouflaged sniper: its position is unknown, the
+                        # army can only go where the damage happened
+                        blind = (e.x, e.y)
+                    else:
+                        threats[att.id] = att
         self.hp_memory = new_mem
         # 2) visible enemies inside the base / next to outlying buildings
         if own_b:
@@ -669,6 +865,9 @@ class AIController:
             bx, by = self._base_centre()
             t = min(threats.values(), key=lambda e: _dist(e.x, e.y, bx, by))
             self.threat_pos = (t.x, t.y)
+        elif blind is not None:
+            self.threat_t = self.time
+            self.threat_pos = blind
 
     # ==================================================================
     # ECONOMY
@@ -677,6 +876,15 @@ class AIController:
         w = self.world
         dozers, harvesters, _ = self._classify_units()
         self._manage_harvesters(harvesters)
+        own_b = w.buildings_of(self.pid)
+        self._manage_power(own_b)
+        self._manage_research(own_b)
+        self._sell_spent_rigs(own_b)
+        self._emergency_sell(own_b, dozers)
+        for d in dozers:
+            # a repair is not worth a bulldozer: back off when a fight comes
+            if d.order == "repair_building" and self._enemy_armed_near(d.x, d.y, 7 * TILE):
+                w.cmd_stop([d.id])
         hq = self._hq()
         if hq is None or not dozers:
             self.planned = None
@@ -718,6 +926,10 @@ class AIController:
             if role is not None and self._try_build(d, role, own_b):
                 own_b = w.buildings_of(self.pid)
                 self.planned = self._next_build(own_b)
+                continue
+            # 2b) repair a damaged building, or (hard) wall off the front
+            if self._repair_building(d, own_b) or self._build_wall(d, own_b):
+                own_b = w.buildings_of(self.pid)
                 continue
             # 3) help with the biggest site
             if sites:
@@ -846,6 +1058,14 @@ class AIController:
             cannon_target += max(0, rigs - 3)
         if c["vehicle_factory"] and c["cannon_tower"] < cannon_target:
             want.append(("cannon_tower", False))
+        # feature update 3: the science center sells upgrades (saved for a
+        # while after it became due, so that it is not postponed forever)
+        # (a heavy helicopter of a profile that keeps some comes first)
+        heli_first = c["heliport"] and p["heavy_helis"] > 0 and not self._heavies() and \
+            t < p["science_after"] + SCIENCE_HELI_WAIT
+        if c["science_center"] == 0 and c["vehicle_factory"] and rigs >= 2 and \
+                t >= p["science_after"] and not heli_first:
+            want.append(("science_center", t >= p["science_after"] + 180 and not under_fire))
         if c["vehicle_factory"] < 2 and t >= p["factory2_after"]:
             want.append(("vehicle_factory", False))
         if c["barracks"] < 2 and t > 480 and self.difficulty != "easy" and \
@@ -889,7 +1109,7 @@ class AIController:
     def _army_ready(self) -> bool:
         """True when a basic defense force exists, so buildings may take the oil."""
         _, _, combat = self._classify_units()
-        n = sum(1 for u in combat if u.weapons)
+        n = sum(1 for u in combat if self._is_fighter(u))
         return n >= min(self._wave_size(), self.prof["wave_min"] + 2) or \
             n >= self.prof["army_cap"] * 0.7
 
@@ -1083,6 +1303,10 @@ class AIController:
             # behind the base core, out of the line of fire
             return (hx - fx * 5 * TILE - px * side * 2 * TILE,
                     hy - fy * 5 * TILE - py * side * 2 * TILE, 14)
+        if role == "science_center":
+            # deep inside the base, behind the core
+            return (hx - fx * 7 * TILE + px * side * 1 * TILE,
+                    hy - fy * 7 * TILE + py * side * 1 * TILE, 14)
         if role == "repair_station":
             # on the far side of the base from the enemy (the heliport takes
             # the other back corner), out of reach of the first raids
@@ -1297,7 +1521,7 @@ class AIController:
             return best
 
         # --- economy units first (unless the base is overrun) ---
-        overrun = defending and sum(1 for u in combat if u.weapons) < 4 and \
+        overrun = defending and sum(1 for u in combat if self._is_fighter(u)) < 4 and \
             any(w.can_produce(self.pid, r)[0] for r in ARMY_ROLES)
         if not overrun:
             if self._train_economy_units(dozers, harvesters, own_b, producers, reserve,
@@ -1311,6 +1535,9 @@ class AIController:
         # --- heavy helicopters (bombers / transports) from spare oil ---
         if self._train_heavy_heli(reserve, defending, queued, free_producer):
             return
+        # --- an upgrade the AI saves up for (after the heavy helicopters) ---
+        if self.research_save > 0 and not defending and self._army_ready():
+            reserve = max(reserve, int(self.research_save))
         # --- army ---
         n_army = len(combat) + sum(queued(r) for r in ARMY_ROLES)
         if n_army >= self.prof["army_cap"]:
@@ -1331,6 +1558,8 @@ class AIController:
                 self.next_unit = None
                 return
             self.next_unit = None
+            if role in ("sniper", "engineer"):
+                setattr(self, role + "_t", self.time)
             n_army += 1
             if n_army >= self.prof["army_cap"]:
                 return
@@ -1462,9 +1691,23 @@ class AIController:
             1 + 1.5 * mix["air"] + 0.5 * mix["armored"])
         if trucks >= max(2, len(combat) // 4):
             weights["rocket_truck"] = 0.0
-        inf = sum(1 for u in combat if u.is_infantry and not u.defn.can_heal)
+        inf = sum(1 for u in combat if u.is_infantry and not self._is_support(u))
         medics = sum(1 for u in combat if u.defn.can_heal)
         weights["medic"] = weights["medic"] * 2 if inf >= 4 and medics * 4 < inf else 0.0
+        # feature update 3: a few snipers (vs infantry, spotters for the
+        # artillery) and engineers (field repair, sabotage); losses are
+        # replaced only after ``specialist_gap``
+        queued = Counter(q.get("role") for b in producers for q in b.queue)
+        gap = self.prof["specialist_gap"]
+        snipers = sum(1 for u in combat if self._is_sniper(u)) + queued["sniper"]
+        weights["sniper"] = weights.get("sniper", 0.0) * (1 + 2 * mix["infantry"]) * (
+            2.0 if snipers == 0 else 1.0) \
+            if snipers < self.prof["snipers"] and self.time > 200.0 and \
+            self.time - self.sniper_t >= gap else 0.0
+        engineers = sum(1 for u in combat if self._is_engineer(u)) + queued["engineer"]
+        weights["engineer"] = weights.get("engineer", 0.0) * (4.0 if engineers == 0 else 2.0) \
+            if engineers < self.prof["engineers"] and self.time > 300.0 and \
+            self.time - self.engineer_t >= gap else 0.0
         # once vehicles are available, infantry becomes the cheap filler;
         # before that, cheap riflemen make up the numbers
         if "cannon_truck" in avail:
@@ -1507,16 +1750,27 @@ class AIController:
         self.escort = [i for i in self.escort if i in alive and i not in self.wave]
         if self.scout_id not in alive:
             self.scout_id = None
+        self.artillery = {i: s for i, s in self.artillery.items() if i in alive}
+        if self.picket_id not in alive:
+            self.picket_id = None
         self.staging = self._compute_staging()
-        busy = set(self.wave) | set(self.retreating) | set(self.escort)
+        busy = set(self.wave) | set(self.retreating) | set(self.escort) | set(self.artillery)
         if self.scout_id is not None:
             busy.add(self.scout_id)
+        if self.picket_id is not None:
+            busy.add(self.picket_id)
         if self.ferry is not None:
             busy.add(self.ferry["unit"])
+        if self.raid is not None:
+            busy.add(self.raid["eng"])
+            busy.update(self.raid["escort"])
+        self._undeploy_strays(combat, busy)
         threatened = bool(self.threats) or self.time - self.threat_t < 5.0
         self._release_repairs(threatened)
-        # units busy with an ability (salvo, repair) rejoin once it is done
-        home = [u for u in combat if u.id not in busy and u.order not in ABILITY_ORDERS]
+        # units busy with an ability (salvo, repair) rejoin once it is done;
+        # fortified units cannot move (a siege's trucks are wave units)
+        home = [u for u in combat if u.id not in busy and u.order not in ABILITY_ORDERS
+                and not u.immobile]
         # retreating units become home units once back
         sx, sy = self.staging
         for uid in list(self.retreating):
@@ -1535,6 +1789,10 @@ class AIController:
         else:
             self._gather_home(home)
         home = self._manage_escort(home, threatened)
+        # feature update 3: defensive artillery, its spotter, sabotage raids
+        home = self._manage_artillery(home, threatened)
+        home = self._manage_snipers(home, combat)
+        home = self._manage_raid(home, threatened)
         self._manage_wave(home)
         self._manage_scout(home)
         # content update: abilities
@@ -1542,15 +1800,21 @@ class AIController:
         self._manage_salvos(combat)
         self._manage_ferry()
         self._manage_bombers(threatened)
+        # feature update 3: abilities
+        self._home_engineers(home)
+        self._manage_hawks(combat)
+        self._dodge_crushers()
 
     # -- commands (units busy with an ability are left alone) ----------------
     def _free_ids(self, ids) -> List[int]:
-        """``ids`` without units in the middle of an ability (salvo, repair, ...)."""
+        """``ids`` without units in the middle of an ability (salvo, repair, ...)
+        and without fortified units (they refuse to move)."""
         w = self.world
         out = []
         for i in ids:
             u = w.get(i)
-            if u is not None and u.kind == "unit" and u.order not in ABILITY_ORDERS:
+            if u is not None and u.kind == "unit" and u.order not in ABILITY_ORDERS \
+                    and not u.immobile:
                 out.append(i)
         return out
 
@@ -1598,7 +1862,7 @@ class AIController:
         d = _dist(rig.x, rig.y, bx, by)
         k = min(1.0, 3 * TILE / d) if d > 1 else 0.0
         gx, gy = self._snap(rig.x + (bx - rig.x) * k, rig.y + (by - rig.y) * k)
-        fighters = [u for u in home if u.weapons]
+        fighters = [u for u in home if self._is_fighter(u)]
         want = min(ESCORT_MAX, len(fighters) // 3)
         if len(self.escort) < want and not threatened:
             fighters.sort(key=lambda u: _dist(u.x, u.y, gx, gy))
@@ -1654,7 +1918,12 @@ class AIController:
         w = self.world
         self.defending = True
         threats = [w.get(i) for i in self.threats]
-        threats = [t for t in threats if t is not None and t.alive and self._in_zone(t)]
+        threats = [t for t in threats if t is not None and t.alive]
+        # an engineer next to our buildings is about to blow one up (also at
+        # outlying buildings): it comes first for the closest defenders
+        hunters = self._hunt_saboteurs(home, [t for t in threats if w.is_visible_to(t, self.pid)])
+        home = [u for u in home if u.id not in hunters]
+        threats = [t for t in threats if self._in_zone(t)]
         visible = [t for t in threats if w.is_visible_to(t, self.pid)]
         # never chase out of the defense zone (into the enemy's guns)
         sx, sy = self.staging
@@ -1684,8 +1953,8 @@ class AIController:
             return
         medics = []
         for u in home:
-            if u.defn.can_heal:
-                medics.append(u.id)
+            if self._is_support(u):
+                medics.append(u.id)       # medics / engineers stay behind the fight
                 continue
             cur = w.get(u.target_id) if u.order == "attack" else None
             if cur is not None and cur.alive and w.is_visible_to(cur, self.pid):
@@ -1705,14 +1974,36 @@ class AIController:
             if lag:
                 self._move(lag, mx, my)
 
+    def _hunt_saboteurs(self, home, visible) -> set:
+        """Send the closest defenders after enemy engineers at our buildings.
+        Returns the ids of the units sent."""
+        w = self.world
+        sent: set = set()
+        for t in visible:
+            if t.kind != "unit" or t.defn.sabotage is None or not any(
+                    e.kind == "building" and e.owner == self.pid
+                    for e in w.entities_in_radius(t.x, t.y, SABOTEUR_ALERT_TILES * TILE)):
+                continue
+            cands = sorted((u for u in home if u.id not in sent and not self._is_support(u)
+                            and u.can_attack(t) and _dist(u.x, u.y, t.x, t.y) < 18 * TILE),
+                           key=lambda u: _dist(u.x, u.y, t.x, t.y))[:SABOTEUR_HUNTERS]
+            for u in cands:
+                if not (u.order == "attack" and u.target_id == t.id):
+                    self._attack([u.id], t.id)
+                sent.add(u.id)
+        return sent
+
     def _best_target(self, u, cands: Iterable, max_d: float = 26 * TILE):
         """Most attractive enemy for unit ``u`` (distance, threat, effectiveness)."""
         best = None
         bests = 1e18
         smart = self.prof["smart_targets"]
+        sniper = self._is_sniper(u)
         for e in cands:
             if not u.can_attack(e):
                 continue
+            if sniper and not (e.kind == "unit" and e.is_infantry):
+                continue        # a sniper's rifle only kills infantry (and shots reveal it)
             d = _dist(u.x, u.y, e.x, e.y)
             if d > max_d:
                 continue
@@ -1750,7 +2041,7 @@ class AIController:
     def _maybe_launch(self, home) -> None:
         if self.defending or self.time < self.next_attack_t:
             return
-        fighters = [u for u in home if u.weapons]
+        fighters = [u for u in home if self._is_fighter(u)]
         need = self._wave_size()
         overdue = self.time > self.next_attack_t + 120.0
         full = len(fighters) >= self.prof["army_cap"] * 0.8
@@ -1769,6 +2060,9 @@ class AIController:
         medics = [u for u in home if u.defn.can_heal]
         inf = sum(1 for u in send if u.is_infantry)
         send += medics[:max(0, inf // 3)]
+        # engineers go along: field repairs, sabotage of what the wave reaches
+        engineers = [u for u in home if self._is_engineer(u)]
+        send += engineers[:self.prof["wave_engineers"]]
         # the first wave and overdue waves go anyway as a probing raid: they
         # only engage what lies outside the enemy defenses (see _drive_wave)
         force = full or overdue or self.wave_no == 0
@@ -1782,8 +2076,10 @@ class AIController:
         self._choose_wave_target(force=force)
 
     def _wave_units(self):
+        """Alive wave units (helicopters away rearming do not count)."""
         w = self.world
-        return [u for u in (w.get(i) for i in self.wave) if u is not None and u.alive]
+        return [u for u in (w.get(i) for i in self.wave)
+                if u is not None and u.alive and u.order not in ("rearm", "land")]
 
     def _danger_at(self, x: float, y: float) -> float:
         """Known static defense covering world point (x, y)."""
@@ -1808,6 +2104,8 @@ class AIController:
         cx = sum(u.x for u in units) / len(units)
         cy = sum(u.y for u in units) / len(units)
         power = sum(siege_power(u) for u in units)
+        if self._siege_capable(units):
+            power *= SIEGE_POWER_MULT     # fortified trucks + sniper marks crack defences
         careful = self.difficulty != "easy"
         best = None
         bests = 1e18
@@ -1934,6 +2232,21 @@ class AIController:
             j += 1
         return ((r[j][0] + 0.5) * TILE, (r[j][1] + 0.5) * TILE)
 
+    def _outmatched(self, units, cx: float, cy: float) -> bool:
+        """Does the wave meet a clearly stronger enemy army in the open field
+        (visible to us; not at the enemy base, which is a siege's business)?"""
+        if self.staging is None or _dist(cx, cy, self.staging[0], self.staging[1]) < \
+                OUTMATCHED_HOME_TILES * TILE:
+            return False
+        r = OUTMATCHED_BASE_TILES * TILE
+        if any(abs(v[1] - cx) < r and abs(v[2] - cy) < r for v in self.known_buildings.values()):
+            return False
+        foe = 0.0
+        for e in self.world.visible_enemies(self.pid, cx, cy, OUTMATCHED_TILES * TILE):
+            if e.kind == "unit" and e.weapons and not e.immobile:
+                foe += field_power(e)
+        return foe > OUTMATCHED_RATIO * sum(field_power(u) for u in units)
+
     def _drive_wave(self) -> None:
         w = self.world
         units = self._wave_units()
@@ -1943,13 +2256,21 @@ class AIController:
         n = len(units)
         cx = sum(u.x for u in units) / n
         cy = sum(u.y for u in units) / n
-        # recall a beaten wave
-        if self.prof["wave_retreat"] > 0 and self.wave_size0 >= 4 and \
-                n < self.wave_size0 * self.prof["wave_retreat"]:
+        # recall a beaten wave, or one that meets a much stronger army in
+        # the field (it fights it at home, under the towers)
+        if self.prof["wave_retreat"] > 0 and self.wave_size0 >= 4 and (
+                n < self.wave_size0 * self.prof["wave_retreat"] or self._outmatched(units, cx, cy)):
             sx, sy = self.staging
             self._move([u.id for u in units], sx, sy)
             self.retreating.extend(u.id for u in units)
             self.wave = []
+            self._end_siege()
+            return
+        # a siege in progress (fortified trucks shelling a defence); a wave
+        # that can siege does so with every defence it comes close to
+        if self.siege is not None and self._drive_siege(units):
+            return
+        if self.siege is None and self._start_siege(units, cx, cy, SIEGE_NEAR_TILES * TILE):
             return
         # fight whatever is visible around the wave
         spread = max(_dist(u.x, u.y, cx, cy) for u in units)
@@ -1973,6 +2294,8 @@ class AIController:
                         _dist(e.x, e.y, u.x, u.y) < 5 * TILE for u in units)):
                     ok.append(e)
             if not ok:
+                if self._start_siege(units, cx, cy):
+                    return
                 if self.wave_target is not None and \
                         self._danger_at(self.wave_target[0], self.wave_target[1]) > power:
                     self._choose_wave_target()
@@ -2032,7 +2355,9 @@ class AIController:
                 if ent is None or not w.is_visible_to(ent, self.pid):
                     self._forget_building(eid)     # it is gone
                 else:
-                    # still standing but too well defended: back home
+                    # still standing but too well defended: siege it, or back home
+                    if self._start_siege(units, cx, cy):
+                        return
                     self._end_wave(units, self.prof["attack_interval"] * 0.5)
                     return
             self._reset_wave_nav()
@@ -2103,11 +2428,25 @@ class AIController:
 
     def _wave_fight(self, units, near, cx: float, cy: float) -> None:
         w = self.world
+        self._wave_sabotage(units, near)
+        hunt = self.prof["crush_hunt"]
+        prey = [e for e in near if e.kind == "unit" and e.is_infantry] if hunt else []
         medics = []
         for u in units:
-            if u.defn.can_heal:
-                medics.append(u)
+            if self._is_support(u):
+                if u.order not in ABILITY_ORDERS:
+                    medics.append(u)
                 continue
+            if u.immobile or u.order in ABILITY_ORDERS:
+                continue
+            if prey and u.defn.crushes and not u.is_air:
+                # run the infantry over (it cannot hurt a heavy vehicle much)
+                p = min(prey, key=lambda e: _dist(e.x, e.y, u.x, u.y))
+                if _dist(p.x, p.y, u.x, u.y) < CRUSH_HUNT_TILES * TILE and not any(
+                        e.kind == "unit" and not e.is_infantry and e.weapons
+                        and _dist(e.x, e.y, u.x, u.y) < 6 * TILE for e in near):
+                    self._move([u.id], p.x, p.y)
+                    continue
             cur = w.get(u.target_id) if u.order == "attack" else None
             if cur is not None and cur.alive and w.is_visible_to(cur, self.pid) and cur in near:
                 # keep shooting, unless a building target is chosen while armed units attack us
@@ -2119,17 +2458,21 @@ class AIController:
             if t is not None:
                 if t.id != u.target_id or u.order != "attack":
                     self._attack([u.id], t.id)
-            elif u.order == "idle":
+            elif u.order == "idle" and (not self._is_sniper(u)
+                                        or _dist(u.x, u.y, cx, cy) > 6 * TILE):
+                # (a sniper without infantry to shoot stays put: hidden)
                 self._move([u.id], cx, cy)
         if medics:
-            inf = [u for u in units if u.is_infantry and not u.defn.can_heal]
+            inf = [u for u in units if u.is_infantry and not self._is_support(u)]
             if inf:
                 mx = sum(u.x for u in inf) / len(inf)
                 my = sum(u.y for u in inf) / len(inf)
-                lag = [m.id for m in medics if m.order != "heal"
-                       and _dist(m.x, m.y, mx, my) > 4 * TILE]
-                if lag:
-                    self._move(lag, mx, my)
+            else:
+                mx, my = cx, cy
+            lag = [m.id for m in medics if m.order != "heal"
+                   and _dist(m.x, m.y, mx, my) > 4 * TILE]
+            if lag:
+                self._move(lag, mx, my)
 
     # -- scouting --------------------------------------------------------
     def _manage_scout(self, home) -> None:
@@ -2142,8 +2485,7 @@ class AIController:
                 self.scout_id = None
             return
         if self.scout_id is None:
-            if self.time < 45.0:
-                return
+            # the starting buggy (feature update 3) sets off at once
             cands = [u for u in home if u.role in ("light_heli", "buggy")]
             if not cands and self.time > (200.0 if self.difficulty == "easy" else 120.0):
                 cands = [u for u in home if u.weapons and u.is_infantry]
@@ -2202,6 +2544,7 @@ class AIController:
         bx, by = self._base_centre()
         for u in list(combat) + self._heavies():
             if (u.id in busy or not u.defn.repairable or u.order in ABILITY_ORDERS
+                    or u.immobile or u.id in self.artillery
                     or u.hp >= u.max_hp * lim
                     or _dist(u.x, u.y, bx, by) > DEFENSE_ZONE_TILES * TILE):
                 continue
@@ -2431,19 +2774,26 @@ class AIController:
             if h.id == ferry_heli:
                 continue
             if h.heli_mode != "bomber":
-                # a leftover transport (e.g. a loaded save): back to bombing
-                if h.carried is None and h.order in ("idle", "move"):
+                # a leftover transport (a finished ferry, a loaded save): back
+                # to bombing - the mode is switched on a heliport pad
+                if h.carried is not None:
+                    if h.order != "unload":
+                        sx, sy = self.staging or self._compute_staging()
+                        w.cmd_unload([h.id], sx, sy)
+                elif h.landed:
                     w.cmd_set_heli_mode([h.id], "bomber")
-                elif h.carried is not None and h.order not in ("unload",):
-                    sx, sy = self.staging or self._compute_staging()
-                    w.cmd_unload([h.id], sx, sy)
+                elif h.order in ("idle", "move", "guard") and \
+                        w.nearest_rearm_pad(self.pid, h.x, h.y, h) is not None:
+                    w.cmd_land([h.id])
                 continue
             if h.order == "bomb" and h.bomb_phase == "approach" and h.hp < 0.45 * h.max_hp:
                 # shot up on the way in: turn back (the repair station fixes it)
                 bx, by = self._base_centre()
                 w.cmd_move([h.id], bx, by)
                 continue
-            if h.carried is None and h.bombs >= h.bombs_max and h.order in ("idle", "move"):
+            if h.carried is None and h.bombs >= h.bombs_max and (
+                    h.order in ("idle", "move")
+                    or (h.order == "land" and h.landed and h.rearm_state == "landed")):
                 ready.append(h)
         if not ready:
             self.bomb_wait_t = None
@@ -2495,7 +2845,8 @@ class AIController:
             return
         w = self.world
         helis = [h for h in self._heavies() if h.heli_mode == "bomber" and h.carried is None
-                 and h.order == "idle" and h.bombs >= h.bombs_max and h.hp > 0.6 * h.max_hp]
+                 and (h.order == "idle" or (h.order == "land" and h.landed))
+                 and h.bombs >= h.bombs_max and h.hp > 0.6 * h.max_hp]
         if not helis:
             return
         if len(helis) == 1 and self.time - self.bomb_t >= self.prof["bomb_pause"] and \
@@ -2505,25 +2856,42 @@ class AIController:
         busy = set(self.wave) | set(self.escort) | set(self.retreating)
         cands = [u for u in self.world.units_of(self.pid)
                  if u.role in FERRY_ROLES and u.id not in busy and u.id != self.scout_id
+                 and u.id not in self.artillery and not u.immobile
                  and u.order == "idle" and not u.moving and u.hp >= 0.7 * u.max_hp
                  and _dist(u.x, u.y, sx, sy) < 8 * TILE]
         if not cands:
             return
         v = min(cands, key=lambda u: FERRY_ROLES.index(u.role))
         h = min(helis, key=lambda h: _dist(h.x, h.y, v.x, v.y))
-        w.cmd_set_heli_mode([h.id], "transport")
-        if not w.cmd_pickup([h.id], v.id):
-            w.cmd_set_heli_mode([h.id], "bomber")
+        # the transport mode is switched on a heliport pad: land first
+        if not h.landed and not w.cmd_land([h.id]):
             return
         self.ferry = {"heli": h.id, "unit": v.id, "dest": [dest[0], dest[1]],
-                      "state": "pickup", "t": self.time}
+                      "state": "land", "t": self.time}
         self.ferries += 1
+        self._drive_ferry(self.ferry)
 
     def _drive_ferry(self, f: dict) -> None:
         w = self.world
         h = w.get(f["heli"])
         if h is None or not h.alive:
             self.ferry = None   # (a vehicle it carried went down with it)
+            return
+        if f["state"] == "land":
+            v = w.get(f["unit"])
+            if v is None or not v.alive or self.time - f["t"] > FERRY_TIMEOUT * 0.5:
+                self._end_ferry(h)
+            elif h.landed:
+                # on the pad: switch to transport and fetch the vehicle
+                w.cmd_set_heli_mode([h.id], "transport")
+                if h.heli_mode != "transport" or not w.cmd_pickup([h.id], v.id):
+                    self._end_ferry(h)
+                    return
+                f["state"] = "pickup"
+                f["t"] = self.time
+            elif h.order != "land":
+                if not w.cmd_land([h.id]):  # displaced / interrupted: try again
+                    self._end_ferry(h)
             return
         if f["state"] == "pickup":
             if h.carried is not None and h.carried.id == f["unit"]:
@@ -2554,13 +2922,861 @@ class AIController:
             w.cmd_unload([h.id], dest[0], dest[1])
 
     def _end_ferry(self, h) -> None:
-        """Ferry flight over: the helicopter goes back to bombing."""
+        """Ferry flight over: the helicopter goes back to bombing (it lands on
+        a heliport to switch modes, see :meth:`_manage_bombers`)."""
         self.ferry = None
         w = self.world
         if h is not None and h.alive and h.carried is None:
             if h.order == "pickup":
                 w.cmd_stop([h.id])
-            w.cmd_set_heli_mode([h.id], "bomber")
+            if h.heli_mode != "bomber":
+                if h.landed:
+                    w.cmd_set_heli_mode([h.id], "bomber")
+                elif w.nearest_rearm_pad(self.pid, h.x, h.y, h) is not None:
+                    w.cmd_land([h.id])
+
+    # ==================================================================
+    # FEATURE UPDATE 3 (ARCHITECTURE.md section 10): upgrades, power,
+    # building repairs, walls, artillery, snipers, engineers, recon, hawks
+    # ==================================================================
+    def _enemy_armed_near(self, x: float, y: float, radius: float) -> bool:
+        """Is a visible armed enemy unit within ``radius`` px of (x, y)?"""
+        for e in self.world.visible_enemies(self.pid, x, y, radius):
+            if e.kind == "unit" and e.weapons:
+                return True
+        return False
+
+    # -- bulldozer repairs -------------------------------------------------
+    def _repair_building(self, dozer, own_b) -> bool:
+        """Send an idle bulldozer to repair the most important damaged building.
+
+        Only from spare oil (an essential building being saved for comes
+        first) and never into a fight.  Returns True if it was sent.
+        """
+        w = self.world
+        oil = w.players[self.pid].oil
+        if oil < BUILDING_REPAIR_MIN_OIL:
+            return False
+        if self.planned is not None and self.planned_essential and \
+                oil < data.building_def(self.faction, self.planned).cost + BUILDING_REPAIR_MIN_OIL:
+            return False
+        lim = self.prof["dozer_repair_hp"]
+        crews: Dict[int, int] = {}
+        for u in w.units_of(self.pid):
+            if u.order == "repair_building" and u.fix_id is not None:
+                crews[u.fix_id] = crews.get(u.fix_id, 0) + 1
+        best, bests = None, 0.0
+        for b in own_b:
+            if not b.complete or b.hp >= b.max_hp * lim or \
+                    crews.get(b.id, 0) >= (2 if b.role == "main_building" else 1):
+                continue
+            if not w.building_repairable(b, dozer) or self._enemy_armed_near(b.x, b.y, 8 * TILE):
+                continue
+            score = REPAIR_IMPORTANCE.get(b.role, 1.0) * (1.0 - b.hp / b.max_hp) / (
+                1.0 + _dist(b.x, b.y, dozer.x, dozer.y) / (20 * TILE))
+            if score > bests:
+                best, bests = b, score
+        if best is None or not w.cmd_repair_building([dozer.id], best.id):
+            return False
+        self.building_repairs += 1
+        return True
+
+    # -- power ---------------------------------------------------------------
+    def _manage_power(self, own_b) -> None:
+        """On low power switch idle energy consumers off (science center,
+        an unused repair station, the com station); on again once the power
+        is back.  Towers and the economy always keep their energy."""
+        if not self.prof["manage_power"]:
+            return
+        w = self.world
+        p = w.players[self.pid]
+        surplus = p.power_produced - p.power_consumed
+        off = [w.get(i) for i in self.switched_off]
+        self.switched_off = [b.id for b in off if b is not None and b.alive
+                             and b.owner == self.pid and not b.enabled]
+        if surplus < 0:
+            using = {u.repair_id for u in w.units_of(self.pid) if u.order == "repair"}
+            for role in POWER_SAVE_ORDER:
+                for b in own_b:
+                    if b.role != role or not b.complete or not b.enabled or \
+                            not w.can_disable(b.id) or b.id in using:
+                        continue
+                    if w.cmd_set_enabled(b.id, False):
+                        self.switched_off.append(b.id)
+                        surplus -= b.defn.power        # (power < 0: frees energy)
+                    if surplus >= 0:
+                        return
+            return
+        # power is back: most important first (the reverse of the save order)
+        order = {r: i for i, r in enumerate(POWER_SAVE_ORDER)}
+        for bid in sorted(self.switched_off, key=lambda i: -order.get(w.get(i).role, 0)):
+            b = w.get(bid)
+            need = -b.defn.power
+            if surplus >= need and w.cmd_set_enabled(bid, True):
+                surplus -= need
+                self.switched_off.remove(bid)
+
+    # -- research ------------------------------------------------------------
+    def _wanted_upgrades(self) -> List[str]:
+        """Upgrade ids worth buying now, best first (by what the AI owns)."""
+        w = self.world
+        own_u = w.units_of(self.pid)
+        roles = Counter(u.role for u in own_u)
+        cannons = sum(roles[r] for r in CANNON_ROLES) + sum(
+            1 for b in w.buildings_of(self.pid) if b.role in CANNON_ROLES)
+        trophies = sum(roles[r] for r in TROPHY_ROLES)
+        fields = w.map.oil_fields
+        deep = sum(1 for b in w.buildings_of(self.pid)
+                   if b.role == "oil_rig" and b.complete and b.field_id is not None
+                   and getattr(fields[b.field_id], "deep", False) and not self._rig_spent(b)
+                   and fields[b.field_id].reserve > 2000)
+        rockets = sum(1 for v in self.seen_units.values() if v[0] in ROCKET_ROLES)
+        scored = []
+        if deep:
+            scored.append((5.0 + deep, "drill_improvement"))
+        if cannons >= 2:
+            scored.append((3.0 + 0.4 * cannons, "cannon_150mm"))
+        if trophies >= 2 and (rockets or self.artillery or self.siege is not None):
+            scored.append((2.0 + 0.3 * trophies + 0.2 * min(rockets, 10), "trophy_system"))
+        if roles["medic"] >= 1:
+            scored.append((1.5 + 0.4 * roles["medic"], "medic_training"))
+        if roles["light_heli"] >= 1:
+            scored.append((1.2 + 0.4 * roles["light_heli"], "recon_drop"))
+        scored.sort(key=lambda t: -t[0])
+        return [uid for _, uid in scored]
+
+    def _manage_research(self, own_b) -> None:
+        """Buy upgrades at the science center / barracks from spare oil."""
+        w = self.world
+        p = w.players[self.pid]
+        self.research_save = 0.0
+        labs = [b for b in own_b if b.complete and b.defn.researches]
+        if not labs or len(p.upgrades) >= self.prof["upgrades"]:
+            return
+        running = sum(1 for b in labs if b.research)
+        if running >= self.prof["research_slots"]:
+            return
+        if self.time - self.research_t < self.prof["research_pause"] or \
+                self.time - self.threat_t < 10.0:
+            return
+        reserve = 400.0
+        if self.planned is not None and self.planned_essential:
+            reserve += data.building_def(self.faction, self.planned).cost
+        wanted = self._wanted_upgrades()
+        if p.oil > SPARE_OIL:
+            # rich: anything left is better than idle oil
+            wanted += [u for u in SPARE_UPGRADES if u not in wanted]
+        for uid in wanted:
+            for b in labs:
+                if uid not in b.defn.researches or not w.can_research(b.id, uid)[0]:
+                    continue
+                if not b.enabled:
+                    if b.id in self.switched_off:
+                        continue            # off for lack of power
+                    w.cmd_set_enabled(b.id, True)
+                cost = data.upgrade_def(self.faction, uid).cost
+                if p.oil < cost + reserve:
+                    # save up for the best one (the production brain keeps
+                    # the oil once a basic army stands)
+                    self.research_save = float(cost)
+                    return
+                if w.cmd_research(b.id, uid):
+                    self.research_t = self.time
+                    self.researches += 1
+                return
+
+    # -- selling ---------------------------------------------------------------
+    def _sell_spent_rigs(self, own_b) -> None:
+        """Rigs on dry fields are worthless: sell them (80 % back)."""
+        if not self.prof["sell_spent"]:
+            return
+        w = self.world
+        for b in own_b:
+            if self._rig_spent(b) and w.can_sell(b.id)[0] and w.cmd_sell(b.id):
+                self.sold += 1
+
+    def _emergency_sell(self, own_b, dozers) -> None:
+        """Broke without a bulldozer or a refinery: the economy cannot restart
+        on its own - sell the least useful building (one per economy tick)."""
+        w = self.world
+        hq = self._hq()
+        if hq is None or self.time < EMERGENCY_SELL_AFTER:
+            return
+        need = 0
+        if not dozers and not any(q.get("role") == "bulldozer" for q in hq.queue):
+            need += data.unit_def(self.faction, "bulldozer").cost
+        if not any(b.role == "refinery" for b in own_b):
+            need += data.building_def(self.faction, "refinery").cost
+        if need == 0 or w.players[self.pid].oil >= need:
+            return
+        rank = {r: i for i, r in enumerate(EMERGENCY_SELL_ORDER)}
+        spare = [b for b in own_b if b.role in rank and w.can_sell(b.id)[0]]
+        if not spare:
+            return
+        b = min(spare, key=lambda b: (rank[b.role], -b.paid))
+        if w.cmd_sell(b.id):
+            self.sold += 1
+
+    # -- walls (hard) ----------------------------------------------------------
+    def _build_wall(self, dozer, own_b) -> bool:
+        """Two short wall lines across the front of the base, a gap between
+        them (the enemy is funnelled into the towers).  Never cuts a path."""
+        p = self.prof
+        w = self.world
+        if self.walls >= p["walls"] or self.time < WALL_AFTER or \
+                self.time - self.wall_t < WALL_RETRY or self.planned_essential or \
+                w.players[self.pid].oil < WALL_MIN_OIL or self.time - self.threat_t < 30.0:
+            return False
+        self.wall_t = self.time
+        cells = self._wall_cells(own_b, dozer)
+        if len(cells) < 3:
+            return False
+        if w.cmd_build_wall([dozer.id], cells) <= 0:
+            return False
+        self.walls += 1
+        return True
+
+    def _wall_cells(self, own_b, dozer=None) -> List[Tuple[int, int]]:
+        """Valid wall segments in front of the base (empty: none / unsafe)."""
+        hq = self._hq()
+        if hq is None:
+            return []
+        w = self.world
+        m = w.map
+        fx, fy = self._front_dir()
+        px, py = -fy, fx
+        cx, cy = hq.x + fx * WALL_TILES * TILE, hq.y + fy * WALL_TILES * TILE
+        reserved = self._reserved_tiles(own_b)
+        grid = w.building_grid
+        cells: List[Tuple[int, int]] = []
+        for side in (1.0, -1.0):
+            a = (cx + px * side * WALL_GAP * TILE, cy + py * side * WALL_GAP * TILE)
+            b = (cx + px * side * (WALL_GAP + WALL_HALF) * TILE,
+                 cy + py * side * (WALL_GAP + WALL_HALF) * TILE)
+            line = w.wall_line(int(a[0] // TILE), int(a[1] // TILE),
+                               int(b[0] // TILE), int(b[1] // TILE), max_len=WALL_HALF)
+            for tx, ty, prob in w.wall_plan(self.pid, line, dozer):
+                if prob or (tx, ty) in reserved or m.tile(tx, ty) == OIL:
+                    continue
+                # keep one tile of space to own buildings (lanes, docks)
+                if any(m.in_bounds(tx + dx, ty + dy) and grid[(ty + dy) * m.width + tx + dx]
+                       for dx in (-1, 0, 1) for dy in (-1, 0, 1)):
+                    continue
+                cells.append((tx, ty))
+        if not cells or not self._walls_keep_paths(cells, own_b):
+            return []
+        return cells
+
+    def _walls_keep_paths(self, cells, own_b) -> bool:
+        """Would walls on ``cells`` keep every exit, the staging point and the
+        way out of the base reachable?  (flood fill around the main building)"""
+        hq = self._hq()
+        start = self._exit_tile(hq) if hq is not None else None
+        if start is None:
+            return False
+        w = self.world
+        R = WALL_CHECK_TILES
+        x0, y0 = hq.tx + 1 - R, hq.ty + 1 - R
+        x1, y1 = hq.tx + 1 + R, hq.ty + 1 + R
+        targets = set()
+        sx, sy = self.staging or self._compute_staging()
+        targets.add((int(sx // TILE), int(sy // TILE)))
+        for b in own_b:
+            if b.defn.produces or b.role in ("refinery", "repair_station"):
+                t = self._exit_tile(b)
+                if t is not None:
+                    targets.add(t)
+            elif b.role == "oil_rig":
+                t = self._ring_passable(b.tx, b.ty, b.w, b.h)
+                if t is not None:
+                    targets.add(t)
+
+        def fill(blocked) -> Tuple[set, int]:
+            seen = {start}
+            todo = [start]
+            edge = 0
+            while todo:
+                x, y = todo.pop()
+                if x in (x0, x1) or y in (y0, y1):
+                    edge += 1
+                for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    if not (x0 <= nx <= x1 and y0 <= ny <= y1) or (nx, ny) in seen or \
+                            (nx, ny) in blocked or not w.ground_passable(nx, ny):
+                        continue
+                    seen.add((nx, ny))
+                    todo.append((nx, ny))
+            return seen, edge
+
+        before, edge0 = fill(set())
+        after, edge1 = fill(set(cells))
+        if any(t in before and t not in after for t in targets):
+            return False
+        return edge1 >= edge0 * 0.8 and (edge1 > 0 or edge0 == 0)
+
+    # -- recon (com station) -------------------------------------------------
+    def _recon_spot(self) -> Optional[Tuple[float, float]]:
+        """Where a com station recon helps most (None: keep the charge).
+
+        The wave's target while it is still in the fog (see the defences
+        before arriving), the best guess while no enemy building is known,
+        else the part of the enemy base not seen for the longest time.
+        """
+        if self.wave and self.wave_target is not None:
+            tx, ty = self.wave_target[0], self.wave_target[1]
+            units = self._wave_units()
+            if units and not self._tile_visible(int(tx // TILE), int(ty // TILE)):
+                cx = sum(u.x for u in units) / len(units)
+                cy = sum(u.y for u in units) / len(units)
+                if _dist(cx, cy, tx, ty) < 30 * TILE:
+                    return (tx, ty)
+        if not self.known_buildings:
+            bx, by = self._base_centre()
+            gx, gy = self._search_target(bx, by)
+            if not self._tile_visible(int(gx // TILE), int(gy // TILE)):
+                return (gx, gy)
+            return None
+        now = self.time
+        old = [v for v in self.known_buildings.values() if now - v[7] >= 90.0
+               and not self._tile_visible(int(v[1] // TILE), int(v[2] // TILE))]
+        if not old:
+            return None
+        # the stalest one, preferring the base core (main building first)
+        v = min(old, key=lambda v: (v[0] != "main_building", v[7]))
+        return (v[1], v[2])
+
+    def _manage_recon(self) -> None:
+        if self.time - self.recon_t < self.prof["recon_pause"]:
+            return
+        w = self.world
+        st = None
+        for b in w.buildings_of(self.pid):
+            if b.defn.recon is not None and w.can_recon(b.id)[0]:
+                st = b
+                break
+        if st is None:
+            return
+        spot = self._recon_spot()
+        if spot is not None and w.cmd_recon(st.id, spot[0], spot[1]):
+            self.recon_t = self.time
+            self.recons += 1
+
+    # -- helicopters: ammunition and scanner boxes ----------------------------
+    def _manage_hawks(self, combat) -> None:
+        """Empty Hawks go rearming (the simulation does it for idle ones; this
+        also catches those the army keeps moving); scanner boxes are dropped
+        where the AI needs eyes."""
+        w = self.world
+        for u in combat:
+            if u.ammo_max > 0 and u.ammo <= 0 and u.order not in ("rearm", "land") and \
+                    u.carried_by is None and \
+                    w.nearest_rearm_pad(self.pid, u.x, u.y, u) is not None:
+                w.cmd_rearm([u.id])
+        self._manage_scanners(combat)
+
+    def _scanner_spot(self) -> Optional[Tuple[float, float]]:
+        """Where a recon scanner box helps: the fogged wave target, the
+        guessed enemy base, or the way to a contested rig."""
+        if self.wave and self.wave_target is not None:
+            tx, ty = self.wave_target[0], self.wave_target[1]
+            units = self._wave_units()
+            if units and not self._tile_visible(int(tx // TILE), int(ty // TILE)):
+                cx = sum(u.x for u in units) / len(units)
+                cy = sum(u.y for u in units) / len(units)
+                if _dist(cx, cy, tx, ty) < 30 * TILE:
+                    return (tx, ty)
+        if not self.known_buildings:
+            bx, by = self._base_centre()
+            return self._search_target(bx, by)
+        rig = self._contested_rig()
+        if rig is not None:
+            ex, ey = self._enemy_base()
+            d = _dist(rig.x, rig.y, ex, ey)
+            if d > 1.0:
+                k = min(1.0, 8 * TILE / d)
+                return (rig.x + (ex - rig.x) * k, rig.y + (ey - rig.y) * k)
+        return None
+
+    def _manage_scanners(self, combat) -> None:
+        if self.time - self.scanner_t < SCANNER_PAUSE:
+            return
+        hawks = [u for u in combat if u.scanners > 0 and u.carried_by is None
+                 and u.order in ("idle", "move", "attack_move") and u.hp > 0.5 * u.max_hp]
+        if not hawks:
+            return
+        spot = self._scanner_spot()
+        if spot is None:
+            return
+        h = min(hawks, key=lambda u: _dist(u.x, u.y, spot[0], spot[1]))
+        # drop it short of the spot (the box sees 7 tiles), away from the guns
+        d = _dist(h.x, h.y, spot[0], spot[1])
+        if d > 5 * TILE:
+            k = (d - 4 * TILE) / d
+            spot = (h.x + (spot[0] - h.x) * k, h.y + (spot[1] - h.y) * k)
+        if self._air_danger(spot[0], spot[1], h.x, h.y) > self.prof["bomb_danger"] * 0.6:
+            return
+        self.scanner_t = self.time
+        if self.world.cmd_drop_scanner([h.id], spot[0], spot[1]):
+            self.scanner_drops += 1
+
+    # -- fortified artillery at home -----------------------------------------
+    def _undeploy_strays(self, combat, busy) -> None:
+        """Fortified units that are neither home artillery nor besieging (a
+        finished siege, a loaded save) become mobile again."""
+        sg = self.siege
+        keep = set(self.artillery) | (set(sg["trucks"]) if sg is not None else set())
+        stray = [u.id for u in combat if u.fortify_state in ("deploying", "fortified")
+                 and u.id not in keep]
+        if stray:
+            self.world.cmd_fortify(stray, False)
+
+    def _artillery_spot(self, slot: int) -> Optional[Tuple[float, float]]:
+        """Defensive spot of home artillery truck number ``slot``: a little in
+        front of the base core, spread sideways, off lanes and away from
+        buildings (None: no such spot)."""
+        bx, by = self._base_centre()
+        fx, fy = self._front_dir()
+        px, py = -fy, fx
+        s = (1.0, -1.0, 2.0, -2.0)[slot % 4]
+        for fwd in (5, 7, 9, 11):
+            spot = self._open_spot_near(bx + fx * fwd * TILE + px * s * 3 * TILE,
+                                        by + fy * fwd * TILE + py * s * 3 * TILE)
+            if spot is not None:
+                return spot
+        return None
+
+    def _open_spot_near(self, x: float, y: float) -> Optional[Tuple[float, float]]:
+        """Tile centre near (x, y) where a fortified truck blocks nobody: open
+        ground, two tiles away from buildings, off lanes and the staging way."""
+        bx, by = self._base_centre()
+        w = self.world
+        m = w.map
+        reserved = self._reserved_tiles(w.buildings_of(self.pid))
+        grid = w.building_grid
+        sx, sy = self.staging or self._compute_staging()
+        hq = self._hq()
+        et = self._exit_tile(hq) if hq is not None else None
+        comp = self._component(*et) if et is not None else 0
+        tx0, ty0 = int(x // TILE), int(y // TILE)
+        for dx, dy in _offsets(4):
+            tx, ty = tx0 + dx, ty0 + dy
+            if (tx, ty) in reserved:
+                continue
+            cx, cy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+            # a fortified truck is an obstacle: keep it off the way to the
+            # staging point, away from buildings and on open ground (traffic
+            # can drive around it)
+            if _seg_dist(cx, cy, bx, by, sx, sy) < 2.5 * TILE:
+                continue
+            if not all(w.ground_passable(tx + ax, ty + ay)
+                       for ax in (-1, 0, 1) for ay in (-1, 0, 1)):
+                continue
+            if any(m.in_bounds(tx + ax, ty + ay) and grid[(ty + ay) * m.width + tx + ax]
+                   for ax in range(-2, 3) for ay in range(-2, 3)):
+                continue
+            if m.tile(tx, ty) == OIL or (comp and self._component(tx, ty) != comp):
+                continue
+            return (cx, cy)
+        return None
+
+    def _manage_artillery(self, home, threatened: bool):
+        """Keep ``artillery`` cannon trucks fortified at the front of the base
+        (1.5x range; with the picket sniper's marks up to 3x).  Returns the
+        home units that are still free."""
+        w = self.world
+        want = self.prof["artillery"]
+        if want > len(self.artillery) and not threatened and self.time >= ARTILLERY_AFTER:
+            fighters = [u for u in home if self._is_fighter(u)]
+            trucks = [u for u in fighters if self._is_artillery_truck(u)
+                      and u.hp >= 0.6 * u.max_hp and u.order in ("idle", "move", "guard")]
+            spot = self._artillery_spot(len(self.artillery)) \
+                if trucks and len(fighters) - 1 >= ARTILLERY_MIN_HOME else None
+            if spot is not None:
+                u = min(trucks, key=lambda u: _dist(u.x, u.y, spot[0], spot[1]))
+                self.artillery[u.id] = [spot[0], spot[1]]
+                home = [h for h in home if h.id != u.id]
+        if self.artillery and self.time - self.artillery_t >= ARTILLERY_MOVE:
+            # the front moved (enemy base found): re-position
+            self.artillery_t = self.time
+            for slot, uid in enumerate(sorted(self.artillery)):
+                spot = self._artillery_spot(slot)
+                old = self.artillery[uid]
+                if spot is not None and _dist(old[0], old[1], spot[0], spot[1]) > 8 * TILE:
+                    self.artillery[uid] = [spot[0], spot[1]]
+                    w.cmd_fortify([uid], False)
+        for uid, spot in self.artillery.items():
+            u = w.get(uid)
+            if u is None or u.fortify_state:
+                continue            # fortified / switching (an undeploy finishes first)
+            if u.order in ABILITY_ORDERS:
+                continue
+            if _dist(u.x, u.y, spot[0], spot[1]) > 1.5 * TILE:
+                if u.order == "idle" or not u.moving:
+                    w.cmd_move([u.id], spot[0], spot[1])
+            elif not u.moving:
+                w.cmd_fortify([u.id], True)
+        return home
+
+    # -- snipers: picket and artillery marks ---------------------------------
+    def _manage_snipers(self, home, combat):
+        """A picket sniper hides in front of the base as the artillery's
+        spotter; every sniper marks targets for fortified cannon trucks.
+        Returns the home units that are still free."""
+        w = self.world
+        if self.picket_id is None and self.artillery:
+            cands = [u for u in home if self._is_sniper(u)]
+            if cands:
+                sx, sy = self.staging
+                p = min(cands, key=lambda u: _dist(u.x, u.y, sx, sy))
+                self.picket_id = p.id
+                home = [u for u in home if u.id != p.id]
+        if self.picket_id is not None:
+            p = w.get(self.picket_id)
+            sx, sy = self.staging
+            fx, fy = self._front_dir()
+            gx, gy = self._snap(sx + fx * PICKET_TILES * TILE, sy + fy * PICKET_TILES * TILE)
+            if p is not None and p.order not in ABILITY_ORDERS and \
+                    _dist(p.x, p.y, gx, gy) > 3 * TILE and (p.order == "idle" or not p.moving):
+                w.cmd_move([p.id], gx, gy)
+        arty = [u for u in w.units_of(self.pid) if u.marks_artillery]
+        if arty:
+            sg = self.siege
+            skip = set(sg["snipers"]) if sg is not None else set()
+            for s in combat:
+                if self._is_sniper(s) and s.id not in skip:
+                    self._mark_for(s, arty)
+        return home
+
+    def _mark_for(self, sniper, arty) -> bool:
+        """Mark the best target in the sniper's sight that a fortified cannon
+        truck can shell from its mark range (keeps a mark that still holds an
+        enemy).  Returns True if a new mark was placed."""
+        w = self.world
+        m = w.mark_of(sniper.id)
+        if m is not None and any(not e.is_air for e in w.visible_enemies(
+                self.pid, m["x"], m["y"], m["radius"])):
+            return False
+        if self.time - self._mark_t.get(sniper.id, -1e9) < MARK_PAUSE:
+            return False
+        cands = [e for e in w.visible_enemies(self.pid, sniper.x, sniper.y, sniper.sight_px)
+                 if not e.is_air and not (e.kind == "building" and e.defn.wall)]
+        if not cands:
+            return False
+        radius = sniper.defn.mark.radius_px
+        best, bests = None, 0.7
+        for c in cands:
+            if not any(_dist(a.x, a.y, c.x, c.y) <= a.max_mark_range() for a in arty):
+                continue
+            val, _pts = self._cluster(cands, c.x, c.y, radius)
+            if val > bests:
+                best, bests = c, val
+        if best is None or not w.can_mark(sniper.id, best.x, best.y)[0]:
+            return False
+        if not w.cmd_mark(sniper.id, best.x, best.y):
+            return False
+        self._mark_t[sniper.id] = self.time
+        self.marks += 1
+        return True
+
+    # -- sieges: fortified cannon trucks + a spotting sniper -----------------
+    def _siege_capable(self, units) -> bool:
+        return bool(self.prof["siege"]) and any(
+            self._is_artillery_truck(u) for u in units) and any(
+            self._is_sniper(u) for u in units)
+
+    def _start_siege(self, units, cx: float, cy: float, max_d: float = 30 * TILE) -> bool:
+        """The wave meets a defence: its cannon trucks fortify out of the
+        defence's reach and shell it inside a sniper's mark (the nearest
+        known defence within ``max_d`` px of the wave centre (cx, cy))."""
+        if self.siege is not None or not self._siege_capable(units):
+            return False
+        w = self.world
+        now = self.time
+        best, bestd = None, max_d
+        for bid, v in self.known_buildings.items():
+            if v[0] not in DEFENSE_VALUE or now - self.siege_failed.get(bid, -1e9) < SIEGE_RETRY:
+                continue
+            d = _dist(v[1], v[2], cx, cy)
+            if d < bestd:
+                best, bestd = (bid, v[1], v[2]), d
+        if best is None:
+            return False
+        bid, tx, ty = best
+        trucks = [u for u in units if self._is_artillery_truck(u)]
+        snipers = [u for u in units if self._is_sniper(u)]
+        wpn = next((wp for wp in trucks[0].weapons if wp.targets_ground), None)
+        if wpn is None:
+            return False
+        reach = wpn.range_px * trucks[0].upgrade_range * trucks[0].defn.fortify.mark_range_mult
+        d = max(1.0, bestd)
+        dx, dy = (cx - tx) / d, (cy - ty) / d
+        spot = None
+        for k in SIEGE_TRUCK_TILES:
+            if k * TILE > reach - TILE:
+                break
+            px, py = self._snap(tx + dx * k * TILE, ty + dy * k * TILE)
+            if _dist(px, py, tx, ty) <= reach - 0.5 * TILE and self._danger_at(px, py) <= 0.0:
+                spot = (px, py)
+                break
+        if spot is None:
+            self.siege_failed[bid] = now
+            return False
+        # the sniper sees the footprint's near edge from just inside its
+        # sight (out of the defence's range); it marks a point in between
+        v = self.known_buildings[bid]
+        half = max(v[5], v[6]) * TILE / 2.0
+        sd = min(SIEGE_SNIPER_TILES * TILE, snipers[0].sight_px - TILE * 0.5)
+        ssx, ssy = self._snap(tx + dx * (half + sd), ty + dy * (half + sd))
+        self.siege = {"target": bid, "x": tx, "y": ty, "spot": [spot[0], spot[1]],
+                      "sspot": [ssx, ssy], "trucks": [u.id for u in trucks],
+                      "snipers": [u.id for u in snipers[:1]], "t": now}
+        self.sieges += 1
+        others = [u.id for u in units if u.id not in self.siege["snipers"]]
+        self._move(others, spot[0], spot[1])
+        self._move(self.siege["snipers"], ssx, ssy)
+        self.wave_prog_t = now
+        return True
+
+    @staticmethod
+    def _siege_mark_point(tgt, sniper) -> Tuple[float, float]:
+        """Mark centre that covers ``tgt`` (its footprint edge lies inside the
+        mark) and lies as close to the sniper as possible."""
+        dx, dy = sniper.x - tgt.x, sniper.y - tgt.y
+        d = max(1.0, math.hypot(dx, dy))
+        half = max(tgt.w, tgt.h) * TILE / 2.0 if tgt.kind == "building" else 0.0
+        k = min(d, half + sniper.defn.mark.radius_px * 0.8)
+        return tgt.x + dx / d * k, tgt.y + dy / d * k
+
+    def _end_siege(self) -> None:
+        sg = self.siege
+        if sg is None:
+            return
+        self.siege = None
+        w = self.world
+        tgt = w.get(sg["target"])
+        if tgt is not None and tgt.alive:
+            self.siege_failed[sg["target"]] = self.time
+        trucks = [i for i in sg["trucks"] if w.get(i) is not None]
+        if trucks:
+            w.cmd_fortify(trucks, False)
+
+    def _drive_siege(self, units) -> bool:
+        """One step of the siege; False once it is over (the wave moves on)."""
+        sg = self.siege
+        w = self.world
+        tgt = w.get(sg["target"])
+        alive = {u.id for u in units}
+        trucks = [w.get(i) for i in sg["trucks"] if i in alive]
+        snipers = [w.get(i) for i in sg["snipers"] if i in alive]
+        if (tgt is None or not tgt.alive or sg["target"] not in self.known_buildings
+                or not trucks or not snipers or self.time - sg["t"] > SIEGE_TIMEOUT):
+            self._end_siege()
+            return False
+        sx, sy = sg["spot"]
+        fx, fy = sx - sg["x"], sy - sg["y"]
+        fl = max(1.0, math.hypot(fx, fy))
+        px, py = -fy / fl, fx / fl
+        for k, t in enumerate(trucks):
+            if t.fortify_state in ("deploying", "fortified"):
+                continue
+            if t.fortify_state == "undeploying":
+                w.cmd_fortify([t.id], True)
+                continue
+            off = ((k + 1) // 2) * (1 if k % 2 else -1) * 1.3 * TILE
+            gx, gy = sx + px * off, sy + py * off
+            if _dist(t.x, t.y, gx, gy) > 1.5 * TILE:
+                if t.order not in ABILITY_ORDERS and (t.order == "idle" or not t.moving):
+                    w.cmd_move([t.id], gx, gy)
+            elif not t.moving:
+                w.cmd_fortify([t.id], True)
+        ready = any(t.marks_artillery for t in trucks)
+        for s in snipers:
+            ssx, ssy = sg["sspot"]
+            if _dist(s.x, s.y, ssx, ssy) > 1.5 * TILE:
+                if s.order not in ABILITY_ORDERS and (s.order == "idle" or not s.moving):
+                    w.cmd_move([s.id], ssx, ssy)
+            elif ready:
+                m = w.mark_of(s.id)
+                if m is None or not w.in_mark(self.pid, tgt):
+                    mx, my = self._siege_mark_point(tgt, s)
+                    if w.can_mark(s.id, mx, my)[0] and w.cmd_mark(s.id, mx, my):
+                        self.marks += 1
+        # the rest of the wave guards the artillery and fights what comes close
+        busy = set(sg["trucks"]) | set(sg["snipers"])
+        others = [u for u in units if u.id not in busy]
+        enemies = [e for e in w.visible_enemies(self.pid, sx, sy, 10 * TILE)
+                   if e.kind == "unit" and e.alive]
+        if enemies and others:
+            self._wave_fight(others, enemies, sx, sy)
+        else:
+            stray = [u.id for u in others if u.order == "idle" and not u.moving
+                     and _dist(u.x, u.y, sx, sy) > 4 * TILE]
+            if stray:
+                self._move(stray, sx, sy)
+        self.wave_prog_t = self.time        # a siege is progress
+        return True
+
+    # -- engineers -------------------------------------------------------------
+    def _sabotage_target(self, eng, blds, power: float):
+        """Best building of ``blds`` (visible enemy buildings) for ``eng``."""
+        best, bests = None, 0.0
+        for b in blds:
+            if b.defn.wall:
+                continue
+            d = _dist(b.x, b.y, eng.x, eng.y)
+            if d > 12 * TILE or self._danger_at(b.x, b.y) > power:
+                continue
+            score = BOMB_TARGET_VALUE.get(b.role, 3.0) / (1.0 + d / (4 * TILE))
+            if score > bests:
+                best, bests = b, score
+        return best
+
+    def _wave_sabotage(self, units, near) -> None:
+        """Engineers of a fighting wave plant charges on the enemy buildings
+        it reached (the wave is their escort)."""
+        engs = [u for u in units if self._is_engineer(u)
+                and u.order not in ("sabotage", "field_repair") and not u.immobile]
+        if not engs:
+            return
+        w = self.world
+        blds = [e for e in near if e.kind == "building" and w.is_visible_to(e, self.pid)]
+        if not blds:
+            return
+        taken = {u.sabotage_id for u in units if u.order == "sabotage"}
+        power = sum(siege_power(u) for u in units)
+        for eng in engs:
+            b = self._sabotage_target(eng, [b for b in blds if b.id not in taken], power)
+            if b is not None and w.cmd_sabotage([eng.id], b.id):
+                taken.add(b.id)
+                self.sabotages += 1
+
+    def _home_engineers(self, home) -> None:
+        """Idle engineers at home repair damaged vehicles of the home army
+        (the simulation only looks within their sight)."""
+        w = self.world
+        engs = [u for u in home if self._is_engineer(u) and u.order == "idle" and not u.moving]
+        if not engs:
+            return
+        bx, by = self._base_centre()
+        fixing = {u.fix_id for u in w.units_of(self.pid) if u.order == "field_repair"}
+        for v in w.units_of(self.pid):
+            if not engs:
+                return
+            if v.id in fixing or v.order == "repair" or v.hp >= 0.85 * v.max_hp or \
+                    not w.field_repairable(v) or \
+                    _dist(v.x, v.y, bx, by) > DEFENSE_ZONE_TILES * TILE:
+                continue
+            e = min(engs, key=lambda e: _dist(e.x, e.y, v.x, v.y))
+            if w.cmd_field_repair([e.id], v.id):
+                engs.remove(e)
+                self.field_repairs += 1
+
+    def _raid_target(self, eng) -> Optional[int]:
+        """An exposed enemy building for a sabotage raid (no known defence
+        covers it, not the main building), most valuable / nearest first."""
+        bx, by = self._base_centre()
+        best, bests = None, 0.0
+        for bid, v in self.known_buildings.items():
+            role = v[0]
+            if role == "main_building" or role in DEFENSE_VALUE or role in AIR_DEFENSE_VALUE:
+                continue
+            if self._danger_at(v[1], v[2]) > 0.0 or self.time - v[7] > 300.0:
+                continue
+            d = _dist(v[1], v[2], bx, by)
+            if d > 50 * TILE:
+                continue
+            score = BOMB_TARGET_VALUE.get(role, 3.0) / (1.0 + d / (20 * TILE))
+            if score > bests:
+                best, bests = bid, score
+        return best
+
+    def _manage_raid(self, home, threatened: bool):
+        """Hard AIs send an engineer with a small escort to blow up an exposed
+        enemy building (oil rigs, power plants ...).  Returns free home units."""
+        if self.raid is not None:
+            self._drive_raid()
+            return home
+        if not self.prof["raids"] or threatened or self.time < 420.0 or \
+                self.time - self.raid_t < RAID_PAUSE:
+            return home
+        engs = [u for u in home if self._is_engineer(u) and u.hp >= 0.8 * u.max_hp
+                and u.order == "idle"]
+        fighters = [u for u in home if self._is_fighter(u) and not u.is_air
+                    and not self._is_sniper(u)]
+        if not engs or len(fighters) < 5:
+            return home
+        eng = engs[0]
+        bid = self._raid_target(eng)
+        if bid is None:
+            return home
+        fighters.sort(key=lambda u: -u.defn.speed)
+        escort = [u.id for u in fighters[:2]]
+        self.raid = {"eng": eng.id, "escort": escort, "target": bid, "t": self.time}
+        self.raid_t = self.time
+        self._drive_raid()
+        busy = set(escort) | {eng.id}
+        return [u for u in home if u.id not in busy]
+
+    def _drive_raid(self) -> None:
+        r = self.raid
+        w = self.world
+        eng = w.get(r["eng"])
+        tgt = w.get(r["target"])
+        escort = [u for u in (w.get(i) for i in r["escort"]) if u is not None and u.alive]
+        r["escort"] = [u.id for u in escort]
+        if (eng is None or not eng.alive or r["target"] not in self.known_buildings
+                or tgt is None or not tgt.alive or self.time - r["t"] > RAID_TIMEOUT):
+            self.raid = None
+            sx, sy = self.staging or self._compute_staging()
+            ids = [u.id for u in escort] + ([eng.id] if eng is not None and eng.alive else [])
+            self._move(ids, sx, sy)
+            return
+        if eng.order == "sabotage":
+            gx, gy = eng.x, eng.y
+        elif w.is_visible_to(tgt, self.pid):
+            if w.cmd_sabotage([eng.id], tgt.id):
+                self.sabotages += 1
+            gx, gy = eng.x, eng.y
+        else:
+            v = self.known_buildings[r["target"]]
+            gx, gy = self._snap(v[1], v[2])
+            if eng.order == "idle" or not eng.moving:
+                self._move([eng.id], gx, gy)
+        # the escort keeps close and shoots what shows up
+        near = [e for e in w.visible_enemies(self.pid, eng.x, eng.y, 8 * TILE)
+                if e.kind == "unit"]
+        for u in escort:
+            if near:
+                t = self._best_target(u, near)
+                if t is not None and (u.order != "attack" or u.target_id != t.id):
+                    self._attack([u.id], t.id)
+                    continue
+            if _dist(u.x, u.y, eng.x, eng.y) > 3 * TILE and (u.order == "idle" or not u.moving):
+                self._move([u.id], eng.x, eng.y)
+
+    # -- crushing --------------------------------------------------------------
+    def _dodge_crushers(self) -> None:
+        """Own infantry in front of a moving enemy heavy vehicle steps aside
+        (it would be run over)."""
+        if not self.prof["dodge"] or not self._crushers:
+            return
+        w = self.world
+        for cid in self._crushers:
+            c = w.get(cid)
+            if c is None or not c.alive or not c.moving or not w.is_visible_to(c, self.pid):
+                continue
+            hx, hy = math.cos(c.angle), math.sin(c.angle)
+            for u in w.entities_in_radius(c.x, c.y, DODGE_TILES * TILE):
+                if u.owner != self.pid or u.kind != "unit" or not u.is_infantry or \
+                        u.immobile or u.order in ("sabotage", "field_repair"):
+                    continue
+                rx, ry = u.x - c.x, u.y - c.y
+                if rx * hx + ry * hy < -0.5 * TILE:
+                    continue            # behind it
+                side = 1.0 if rx * -hy + ry * hx >= 0.0 else -1.0
+                nx = u.x - hy * side * 2 * TILE + hx * TILE * 0.5
+                ny = u.y + hx * side * 2 * TILE + hy * TILE * 0.5
+                if w.ground_passable(int(nx // TILE), int(ny // TILE)):
+                    w.cmd_move([u.id], nx, ny)
 
     # ==================================================================
     # persistence
@@ -2623,6 +3839,22 @@ class AIController:
             "bomb_runs": self.bomb_runs,
             "repairs": self.repairs,
             "ferries": self.ferries,
+            # feature update 3
+            "research_t": self.research_t,
+            "recon_t": self.recon_t,
+            "scanner_t": self.scanner_t,
+            "wall_t": self.wall_t,
+            "raid_t": self.raid_t,
+            "artillery_t": self.artillery_t,
+            "sniper_t": self.sniper_t,
+            "engineer_t": self.engineer_t,
+            "switched_off": list(self.switched_off),
+            "artillery": [[int(k), float(v[0]), float(v[1])] for k, v in self.artillery.items()],
+            "picket_id": self.picket_id,
+            "siege": _copy_job(self.siege),
+            "siege_failed": [[int(k), float(v)] for k, v in self.siege_failed.items()],
+            "raid": _copy_job(self.raid),
+            "counters": {k: getattr(self, k) for k in COUNTERS},
         }
 
     @classmethod
@@ -2699,6 +3931,24 @@ class AIController:
         ai.bomb_runs = int(d.get("bomb_runs", 0))
         ai.repairs = int(d.get("repairs", 0))
         ai.ferries = int(d.get("ferries", 0))
+        # feature update 3 (older saves have none of these)
+        for k in ("research_t", "recon_t", "scanner_t", "wall_t", "raid_t", "artillery_t",
+                  "sniper_t", "engineer_t"):
+            setattr(ai, k, float(d.get(k, -1e9)))
+        ai.switched_off = [int(i) for i in d.get("switched_off", [])]
+        try:
+            ai.artillery = {int(r[0]): [float(r[1]), float(r[2])]
+                            for r in d.get("artillery", [])}
+        except (TypeError, ValueError, IndexError):
+            ai.artillery = {}
+        pk = d.get("picket_id")
+        ai.picket_id = None if pk is None else int(pk)
+        ai.siege = _load_siege(d.get("siege"))
+        ai.siege_failed = {int(k): float(v) for k, v in d.get("siege_failed", [])}
+        ai.raid = _load_raid(d.get("raid"))
+        counters = d.get("counters") or {}
+        for k in COUNTERS:
+            setattr(ai, k, int(counters.get(k, 0)))
         return ai
 
 
@@ -2709,7 +3959,45 @@ def _load_ferry(f) -> Optional[dict]:
     try:
         return {"heli": int(f["heli"]), "unit": int(f["unit"]),
                 "dest": [float(f["dest"][0]), float(f["dest"][1])],
-                "state": "carry" if f.get("state") == "carry" else "pickup",
+                "state": f.get("state") if f.get("state") in ("land", "carry") else "pickup",
                 "t": float(f.get("t", 0.0))}
     except (KeyError, TypeError, ValueError, IndexError):
+        return None
+
+
+#: statistics counters of feature update 3 (saved under "counters")
+COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "sieges",
+            "scanner_drops", "sold", "walls", "field_repairs")
+
+
+def _copy_job(job: Optional[dict]) -> Optional[dict]:
+    """JSON-safe copy of a siege / raid job (lists copied)."""
+    if job is None:
+        return None
+    return {k: (list(v) if isinstance(v, list) else v) for k, v in job.items()}
+
+
+def _load_siege(g) -> Optional[dict]:
+    """Validated siege job from save data (None if missing or malformed)."""
+    if not isinstance(g, dict):
+        return None
+    try:
+        return {"target": int(g["target"]), "x": float(g["x"]), "y": float(g["y"]),
+                "spot": [float(g["spot"][0]), float(g["spot"][1])],
+                "sspot": [float(g["sspot"][0]), float(g["sspot"][1])],
+                "trucks": [int(i) for i in g["trucks"]],
+                "snipers": [int(i) for i in g["snipers"]],
+                "t": float(g.get("t", 0.0))}
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+
+
+def _load_raid(r) -> Optional[dict]:
+    """Validated sabotage raid from save data (None if missing or malformed)."""
+    if not isinstance(r, dict):
+        return None
+    try:
+        return {"eng": int(r["eng"]), "escort": [int(i) for i in r["escort"]],
+                "target": int(r["target"]), "t": float(r.get("t", 0.0))}
+    except (KeyError, TypeError, ValueError):
         return None

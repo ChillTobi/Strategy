@@ -27,11 +27,13 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "autocannon": 0.07, "flak": 0.08, "cannon
             "placed": 0.2, "alert": 2.0, "error": 0.6, "power_down": 2.0, "heal": 0.5,
             "impact": 0.05, "salvo": 0.5, "bomb_whistle": 0.25, "bomb": 0.12, "winch": 0.6,
             "clunk": 0.3, "repair": 0.8, "repaired": 0.6, "reloaded": 0.6, "radar_on": 1.0,
-            "radar_off": 1.0}
+            "radar_off": 1.0, "cash": 0.3, "switch_on": 0.2, "switch_off": 0.2,
+            "research": 1.0, "sonar": 1.0, "beacon": 0.5, "mark": 0.4, "hydraulic": 0.5,
+            "alarm": 3.0, "tick": 1.0, "crush": 0.12, "zap": 0.1, "dry_fire": 1.0}
 #: maximum simultaneous instances of one sound
 _MAX_VOICES = {"mg": 4, "rifle": 4, "autocannon": 3, "flak": 3, "cannon": 3, "rocket": 3,
                "explosion_small": 3, "explosion_medium": 3, "explosion_large": 3, "impact": 3,
-               "bomb": 4, "bomb_whistle": 3}
+               "bomb": 4, "bomb_whistle": 3, "crush": 3, "zap": 3}
 _DEFAULT_GAP = 0.08
 _DEFAULT_VOICES = 2
 #: per-sound base loudness
@@ -40,7 +42,10 @@ _GAIN = {"mg": 0.45, "rifle": 0.4, "autocannon": 0.55, "flak": 0.55, "cannon": 0
          "explosion_large": 1.0, "click": 0.5, "unit_ready": 0.55, "complete": 0.6,
          "placed": 0.6, "alert": 0.6, "error": 0.5, "power_down": 0.6, "impact": 0.4,
          "salvo": 0.8, "bomb_whistle": 0.35, "bomb": 1.0, "winch": 0.5, "clunk": 0.6,
-         "repair": 0.45, "repaired": 0.55, "reloaded": 0.5, "radar_on": 0.5, "radar_off": 0.5}
+         "repair": 0.45, "repaired": 0.55, "reloaded": 0.5, "radar_on": 0.5, "radar_off": 0.5,
+         "cash": 0.55, "switch_on": 0.45, "switch_off": 0.45, "research": 0.6, "sonar": 0.5,
+         "beacon": 0.45, "mark": 0.45, "hydraulic": 0.55, "alarm": 0.55, "tick": 0.4,
+         "crush": 0.7, "zap": 0.5, "dry_fire": 0.5}
 
 _WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
                   "rocket": "rocket", "flak": "flak", "he": "rocket"}
@@ -257,6 +262,58 @@ def synthesize_all(seed: int = 99) -> Dict[str, List[float]]:
     s["radar_off"] = _normalize(_concat(_mul(_tone(660, n1, "square"), _env(n1, 0.005, 0.8)),
                                         _silence(0.03),
                                         _mul(_tone(330, n2, "square"), _env(n2, 0.005, 1.4))), 0.3)
+    # -- feature update 3 --------------------------------------------------
+    # cash register: a drawer knock and two bright bell tones
+    bell = _chime([(1568.0, 0.06), (2093.0, 0.2)], "tri")
+    s["cash"] = _normalize(_add(bell, knock, 0.6), 0.6)
+    # power switch: a relay click and a short rising / falling blip
+    n = int(0.18 * RATE)
+    for name, f0, f1 in (("switch_on", 300, 700), ("switch_off", 650, 220)):
+        ph, blip = 0.0, []
+        for i in range(n):
+            ph += 2 * math.pi * (f0 + (f1 - f0) * i / n) / RATE
+            blip.append(math.sin(ph))
+        s[name] = _normalize(_concat(knock, _mul(blip, _env(n, 0.01, 1.5))), 0.5)
+    s["research"] = _chime([(392.0, 0.09), (523.3, 0.09), (659.3, 0.09), (784.0, 0.09),
+                            (1046.5, 0.35)], "tri")
+    # sonar ping with an echo (recon)
+    n = int(0.9 * RATE)
+    ping = _mul(_tone(1250, n), _env(n, 0.002, 4.0))
+    s["sonar"] = _normalize(_add(ping, _silence(0.28) + ping[:n - int(0.28 * RATE)], 0.35), 0.5)
+    # scanner beacon: two short beeps
+    n = int(0.07 * RATE)
+    beep = _mul(_tone(1760, n, "tri"), _env(n, 0.003, 1.0))
+    s["beacon"] = _normalize(_concat(knock, _silence(0.05), beep, _silence(0.06), beep), 0.5)
+    # artillery mark: a quick rising double chirp
+    s["mark"] = _chime([(1318.5, 0.05), (1760.0, 0.05), (1318.5, 0.05), (1760.0, 0.1)], "tri")
+    # hydraulics (fortify): a hissing noise sweep over a low motor
+    n = int(0.6 * RATE)
+    hiss = _sweep_lowpass(_noise(rng, n), 0.4, 0.08)
+    motor = _mul(_tone(70, n, "square"), [0.3] * n)
+    s["hydraulic"] = _normalize(_mul(_add(hiss, _lowpass(motor, 0.15), 0.8),
+                                     _env(n, 0.05, 0.9)), 0.55)
+    # sabotage alarm: a two-tone siren
+    part = []
+    for f in (950, 700, 950, 700):
+        m = int(0.14 * RATE)
+        part = _concat(part, _mul(_tone(f, m, "square"), _env(m, 0.005, 0.4)))
+    s["alarm"] = _normalize(part, 0.35)
+    # charge timer: soft ticks
+    m = int(0.02 * RATE)
+    tk = _mul(_tone(2400, m), _env(m, 0.001, 2.0))
+    s["tick"] = _normalize(_concat(tk, _silence(0.2), tk, _silence(0.2), tk), 0.4)
+    # crush: a dull crunch
+    n = int(0.25 * RATE)
+    crunch = _mul(_lowpass(_noise(rng, n), 0.25), _env(n, 0.002, 2.5))
+    s["crush"] = _normalize(_add(crunch, _boom(rng, 0.25, 0.3, 60, 0.1), 0.6), 0.7)
+    # trophy intercept: an electric zap and a small pop
+    n = int(0.12 * RATE)
+    zap = _mul(_mul(_tone(3200, n, "square"), _noise(rng, n)), _env(n, 0.001, 2.0))
+    s["zap"] = _normalize(_concat(zap, _boom(rng, 0.18, 0.35, 120, 0.3)), 0.5)
+    # out of ammo: two dry trigger clicks
+    m = int(0.025 * RATE)
+    dry = _mul(_lowpass(_noise(rng, m), 0.6), _env(m, 0.001, 3.0))
+    s["dry_fire"] = _normalize(_concat(dry, _silence(0.12), dry), 0.5)
     return s
 
 
@@ -424,6 +481,15 @@ class SoundManager:
                 self.play("winch", 1.0, event.get("x"), event.get("y"))
             elif t == "unload":
                 self.play("clunk", 1.0, event.get("x"), event.get("y"))
+            elif t == "crush":
+                self.play("crush", 1.0, event.get("x"), event.get("y"))
+            elif t == "intercept":
+                self.play("zap", 1.0, event.get("x"), event.get("y"))
+            elif t == "sabotage_started":
+                if event.get("owner") == self.human_pid:
+                    self.play("alarm")                  # an enemy plants a charge
+                elif event.get("pid") == self.human_pid:
+                    self.play("tick", 1.0, event.get("x"), event.get("y"))
             elif event.get("pid") != self.human_pid:
                 return
             elif t == "repair_started":
@@ -437,7 +503,8 @@ class SoundManager:
             elif t == "unit_ready":
                 self.play("unit_ready")
             elif t == "building_complete":
-                self.play("complete")
+                if event.get("role") != data.WALL_ROLE:     # wall segments stay quiet
+                    self.play("complete")
             elif t == "building_placed":
                 self.play("placed")
             elif t == "under_attack":
@@ -447,6 +514,33 @@ class SoundManager:
                 self.play("error")
             elif t == "low_power":
                 self.play("power_down")
+            elif t == "sold":
+                self.play("cash")
+            elif t == "building_toggled":
+                self.play("switch_on" if event.get("enabled") else "switch_off")
+            elif t == "research_complete":
+                self.play("research")
+            elif t in ("research_started", "research_cancelled"):
+                self.play("click")
+            elif t == "recon":
+                self.play("sonar")
+            elif t == "scanner_drop":
+                self.play("beacon", 1.0, event.get("x"), event.get("y"))
+            elif t == "mark":
+                self.play("mark")
+            elif t == "fortify":
+                if event.get("state") in ("deploying", "undeploying"):
+                    self.play("hydraulic", 1.0, event.get("x"), event.get("y"))
+            elif t == "ammo_empty":
+                self.play("dry_fire")
+            elif t == "heli_mode":
+                self.play("clunk")
+            elif t == "wall_placed":
+                self.play("placed")
+            elif t in ("building_repaired", "field_repaired"):
+                self.play("repaired")
+            elif t == "cannot_move":
+                self.play("error")
         except (TypeError, ValueError, KeyError):
             pass
 

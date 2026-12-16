@@ -65,6 +65,9 @@ class OilField:
         self.cy = cy
         self.tiles: List[Tuple[int, int]] = sorted(tiles)
         self.reserve = float(reserve)
+        #: deep field: rigs pump more after the "drill_improvement" upgrade
+        #: (decided by :func:`mark_deep_fields`, not part of the generation)
+        self.deep = False
         tile_set = set(self.tiles)
         #: top-left tiles where a 2x2 oil rig fits entirely on this field
         self.rig_spots: List[Tuple[int, int]] = [
@@ -285,7 +288,40 @@ class GameMap:
         m = cls(size, size, seed)
         m.num_players = num_players
         _Generator(m, random.Random(seed), num_players).run()
+        mark_deep_fields(m)
         return m
+
+
+def mark_deep_fields(m: GameMap) -> None:
+    """Decide which oil fields are "deep" (``OilField.deep``).
+
+    Deterministic per map, and independent of the generator's random stream
+    (each field draws from its own string-seeded ``random.Random``), so the
+    map itself is exactly the same as before the flag existed.  Fair: of the
+    two fields nearest to every start, exactly one is deep; of the remaining
+    fields ``data.DEEP_FIELD_SHARE`` (rounded) are.
+    """
+    fields = list(m.oil_fields)
+    for f in fields:
+        f.deep = False
+    if not fields:
+        return
+    key = {f.id: random.Random(f"wasteland-deep:{m.seed}:{m.width}:{f.id}:{f.cx}:{f.cy}")
+           .random() for f in fields}
+    left = {f.id: f for f in fields}
+    for (sx, sy) in m.start_positions:
+        cx, cy = sx + 1.5, sy + 1.5
+        home = sorted(left.values(), key=lambda f: ((f.cx + 0.5 - cx) ** 2
+                                                    + (f.cy + 0.5 - cy) ** 2, f.id))[:2]
+        if len(home) == 2:
+            min(home, key=lambda f: (key[f.id], f.id)).deep = True
+        elif home:
+            home[0].deep = key[home[0].id] < data.DEEP_FIELD_SHARE
+        for f in home:
+            left.pop(f.id, None)
+    rest = sorted(left.values(), key=lambda f: (key[f.id], f.id))
+    for f in rest[:int(round(len(rest) * data.DEEP_FIELD_SHARE))]:
+        f.deep = True
 
 
 # ---------------------------------------------------------------------------

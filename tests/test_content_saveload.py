@@ -56,7 +56,7 @@ def busy_content_world():
     fac = w.spawn_building(1, "vehicle_factory", 30, 10)
     # transport: lifted and on the way to the drop zone
     lifter = w.spawn_unit(0, "heavy_heli", T(6), T(12))
-    w.cmd_set_heli_mode([lifter.id], "transport")
+    lifter.heli_mode = "transport"  # switching needs a heliport (10.1)
     buggy = w.spawn_unit(0, "buggy", T(12), T(12))
     buggy.hp = 99.0
     w.cmd_pickup([lifter.id], buggy.id)

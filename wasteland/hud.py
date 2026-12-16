@@ -8,8 +8,12 @@ Top to bottom (see ARCHITECTURE.md section 8):
 2. **oil counter** - oil-drum icon and an animated count.
 3. **energy bar** - produced vs consumed, colour coded, flashing when low.
 4. **context panel** - selection info (name, owner, hp, state) and build /
-   production buttons with icons, cost, hotkey, queue count, progress wipe,
-   greyed-out state with the reason in the tooltip.
+   production / research buttons with icons, cost, hotkey, queue count,
+   progress wipe, greyed-out state with the reason in the tooltip, and a
+   row (or two) of **command buttons** at the bottom: unit abilities (attack,
+   salvo, fortify, mark, heli mode, unload, rearm, land, scanner, repair,
+   sabotage, sell on a repair pad) and building commands (attack, recon,
+   disable, sell with a confirming second click).
 5. game clock and the **Menu** button.
 
 The panel is drawn as a riveted, rusty metal plate with amber accents. Static
@@ -24,28 +28,48 @@ from typing import Dict, List, Optional, Tuple
 import pygame
 
 from . import data
+from .input import MINIMAP_TARGET_MODES
 from .settings import MINIMAP_SIZE, SIDEBAR_W, TILE
 from .ui_widgets import (Button, Theme, blit_text, draw_rivet, draw_tooltip, fit_text,
                          inset_panel, metal_panel, text, wrap_text)
 
 #: hotkeys of the context buttons, by grid position (row-major)
 BUTTON_KEYS = (pygame.K_z, pygame.K_x, pygame.K_c, pygame.K_v, pygame.K_b, pygame.K_n, pygame.K_m,
-               pygame.K_q, pygame.K_e, pygame.K_r, pygame.K_t)
-BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T")
+               pygame.K_q, pygame.K_e, pygame.K_r, pygame.K_t, pygame.K_y, pygame.K_i)
+BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", "I")
 
-#: unit abilities shown as a row of buttons below the selection info, with
-#: their hotkeys (see ARCHITECTURE.md section 9)
-ABILITY_KEYS = {"salvo": pygame.K_f, "mode": pygame.K_g, "unload": pygame.K_u,
-                "rearm": pygame.K_r}
-ABILITY_KEY_NAMES = {"salvo": "F", "mode": "G", "unload": "U", "rearm": "R"}
-#: height of the ability button row
+#: command buttons (unit abilities and building commands) shown in a row
+#: below the selection info, in display order, with their hotkeys (see
+#: ARCHITECTURE.md sections 9 and 10).  Command keys win over the grid keys
+#: above; they never share a panel with grid buttons using the same key
+#: (units have no grid hotkeys, buildings only use Z..N).  F is salvo when
+#: rocket trucks are selected, otherwise fortify; R is rearm for helicopters
+#: and recon for a com station.
+ABILITY_ORDER = ("attack", "salvo", "fortify", "mark", "mode", "unload", "rearm", "land",
+                 "scanner", "repair", "sabotage", "sell_unit", "recon", "power", "sell")
+ABILITY_KEYS = {"attack": pygame.K_a, "salvo": pygame.K_f, "fortify": pygame.K_f,
+                "mark": pygame.K_m, "mode": pygame.K_g, "unload": pygame.K_u,
+                "rearm": pygame.K_r, "land": pygame.K_l, "scanner": pygame.K_c,
+                "repair": pygame.K_k, "sabotage": pygame.K_j, "sell_unit": pygame.K_DELETE,
+                "recon": pygame.K_r, "power": pygame.K_o, "sell": pygame.K_DELETE}
+ABILITY_KEY_NAMES = {"attack": "A", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G",
+                     "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
+                     "sabotage": "J", "sell_unit": "Del", "recon": "R", "power": "O",
+                     "sell": "Del"}
+#: command buttons that start a target mode of the InputController
+TARGET_ABILITIES = ("attack", "salvo", "mark", "scanner", "repair", "sabotage", "recon")
+#: height of one command button row, and the most buttons per row
 ABILITY_H = 46
+ABILITY_SLIM_H = 34          # command buttons when two rows share a small panel
+ABILITY_PER_ROW = 4
 #: context header height: full (picture, name, owner, hp, status) and compact
 #: (small picture, name, hp - used by the construction menu when space is short)
 HEADER_H = 78
 HEADER_COMPACT_H = 40
 #: the construction menu shrinks the header below this button height
 BUILD_MIN_BUTTON_H = 52
+#: height of the strip under the production / research buttons (queue, research)
+PRODUCE_STRIP_H = 44
 
 _MSG_COLORS = {"info": Theme.TEXT, "good": Theme.GOOD, "warn": Theme.WARN, "bad": Theme.BAD}
 MSG_LIFETIME = 5.0
@@ -162,6 +186,7 @@ class ActionButton:
         self.status_col = Theme.TEXT_DIM
         self.glyph = ""             # abilities: picture drawn on the button
         self.pips: Optional[Tuple[int, int]] = None   # abilities: (filled, total) bomb pips
+        self.state = ""             # research: "available" | "active" | "done" | "locked"
 
     @property
     def hotkey_name(self) -> str:
@@ -310,6 +335,199 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
         pygame.draw.line(surf, dark, (cx - 10, cy + 8), (cx + 10, cy + 8), 4)
         pygame.draw.line(surf, (200, 190, 170), (cx - 10, cy + 8), (cx + 10, cy + 8), 2)
         return
+    if kind == "attack":
+        pygame.draw.circle(surf, dark, (cx, cy), 9, 4)
+        pygame.draw.circle(surf, col, (cx, cy), 9, 2)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            a, b = (cx + dx * 4, cy + dy * 4), (cx + dx * 12, cy + dy * 12)
+            pygame.draw.line(surf, dark, a, b, 4)
+            pygame.draw.line(surf, col, a, b, 2)
+        pygame.draw.circle(surf, (255, 90, 60), (cx, cy), 2)
+        return
+    if kind == "fortify":
+        # a wedge of sandbags / a shield
+        pts = [(cx - 9, cy - 8), (cx + 9, cy - 8), (cx + 9, cy), (cx, cy + 10), (cx - 9, cy)]
+        pygame.draw.polygon(surf, dark, [(x + 1, y + 1) for x, y in pts])
+        pygame.draw.polygon(surf, col, pts, 2)
+        pygame.draw.line(surf, col, (cx, cy - 8), (cx, cy + 9), 2)
+        pygame.draw.line(surf, col, (cx - 9, cy - 3), (cx + 9, cy - 3), 2)
+        return
+    if kind == "mark":
+        dia = [(cx, cy - 9), (cx + 9, cy), (cx, cy + 9), (cx - 9, cy)]
+        pygame.draw.polygon(surf, dark, dia, 4)
+        pygame.draw.polygon(surf, col, dia, 2)
+        pygame.draw.circle(surf, (255, 90, 40), (cx, cy), 3)
+        return
+    if kind == "land":
+        pygame.draw.circle(surf, dark, (cx, cy), 10, 4)
+        pygame.draw.circle(surf, col, (cx, cy), 10, 2)
+        for x in (cx - 4, cx + 4):
+            pygame.draw.line(surf, col, (x, cy - 5), (x, cy + 5), 2)
+        pygame.draw.line(surf, col, (cx - 4, cy), (cx + 4, cy), 2)
+        return
+    if kind == "scanner":
+        box = pygame.Rect(cx - 7, cy - 1, 14, 10)
+        pygame.draw.rect(surf, dark, box.inflate(2, 2))
+        pygame.draw.rect(surf, col, box, 2)
+        pygame.draw.line(surf, col, (cx + 3, cy - 1), (cx + 6, cy - 10), 2)
+        pygame.draw.circle(surf, (255, 80, 60), (cx + 6, cy - 10), 2)
+        return
+    if kind == "repair":
+        a, b = (cx - 8, cy + 8), (cx + 4, cy - 4)
+        pygame.draw.line(surf, dark, a, b, 7)
+        pygame.draw.line(surf, col, a, b, 3)
+        pygame.draw.circle(surf, dark, (cx + 6, cy - 6), 7)
+        pygame.draw.circle(surf, col, (cx + 6, cy - 6), 5, 2)
+        pygame.draw.line(surf, dark, (cx + 6, cy - 6), (cx + 12, cy - 12), 4)
+        return
+    if kind == "sabotage":
+        for i, x in enumerate((cx - 7, cx - 2, cx + 3)):
+            r = pygame.Rect(x, cy - 4, 5, 13)
+            pygame.draw.rect(surf, dark, r.inflate(2, 2))
+            pygame.draw.rect(surf, (220, 60, 40) if i != 1 else col, r)
+        pygame.draw.lines(surf, (230, 220, 200), False, [(cx, cy - 5), (cx + 3, cy - 9),
+                                                          (cx + 8, cy - 9)], 2)
+        pygame.draw.circle(surf, (255, 220, 80), (cx + 9, cy - 10), 2)
+        return
+    if kind == "sell":
+        pygame.draw.circle(surf, dark, (cx, cy), 10)
+        pygame.draw.circle(surf, col, (cx, cy), 9, 2)
+        img = text("$", 14, col, True)
+        surf.blit(img, img.get_rect(center=(cx, cy + 1)))
+        return
+    if kind == "power":
+        box = pygame.Rect(cx - 9, cy - 9, 18, 18)
+        pygame.draw.arc(surf, dark, box.inflate(2, 2), math.radians(115), math.radians(425), 5)
+        pygame.draw.arc(surf, col, box, math.radians(115), math.radians(425), 2)
+        pygame.draw.line(surf, dark, (cx, cy - 11), (cx, cy - 1), 5)
+        pygame.draw.line(surf, col, (cx, cy - 11), (cx, cy - 1), 2)
+        return
+    if kind == "recon":
+        for rr in (4, 8, 12):
+            box = pygame.Rect(cx - rr, cy - rr + 4, 2 * rr, 2 * rr)
+            pygame.draw.arc(surf, dark, box.inflate(2, 2), math.radians(40), math.radians(140), 4)
+            pygame.draw.arc(surf, col, box, math.radians(40), math.radians(140), 2)
+        pygame.draw.circle(surf, col, (cx, cy + 4), 2)
+        return
+
+
+#: (glyph, colour) of the research buttons' pictures
+_UPGRADE_GLYPHS = {"cannon_150mm": "shell", "drill_improvement": "drill",
+                   "recon_drop": "scanner", "medic_training": "medic",
+                   "trophy_system": "trophy"}
+_upgrade_icons: Dict[tuple, pygame.Surface] = {}
+
+
+def upgrade_icon(uid: str, faction: str, size: Tuple[int, int]) -> pygame.Surface:
+    """Picture of a research button: a gradient plate with a big symbol."""
+    size = (int(size[0]), int(size[1]))
+    key = (uid, faction, size)
+    img = _upgrade_icons.get(key)
+    if img is not None:
+        return img
+    w, h = size
+    img = pygame.Surface(size, pygame.SRCALPHA)
+    fc = data.FACTIONS[faction].color if faction in data.FACTIONS else Theme.AMBER
+    for y in range(h):
+        t = y / max(1, h - 1)
+        c = tuple(int(a + (b - a) * t) for a, b in zip((62, 58, 50), (20, 19, 18)))
+        pygame.draw.line(img, c, (0, y), (w - 1, y))
+    cx, cy = w // 2, max(10, (h - 16) // 2 + 2)
+    k = max(0.7, min(1.6, (h - 18) / 30.0))
+    dark = (12, 10, 8)
+    col = (236, 196, 110)
+    kind = _UPGRADE_GLYPHS.get(uid, "")
+    pygame.draw.circle(img, (255, 236, 200, 28), (cx, cy), int(20 * k))
+    if kind == "shell":
+        body = pygame.Rect(0, 0, int(10 * k), int(26 * k))
+        body.center = (cx, cy + int(2 * k))
+        tip = [(body.x, body.y + int(6 * k)), (body.centerx, body.y - int(5 * k)),
+               (body.right, body.y + int(6 * k))]
+        pygame.draw.rect(img, dark, body.inflate(4, 4))
+        pygame.draw.polygon(img, dark, tip, 0)
+        pygame.draw.rect(img, (200, 160, 70), body)
+        pygame.draw.polygon(img, (230, 220, 200), tip)
+        pygame.draw.line(img, (120, 80, 30), (body.x, body.bottom - int(6 * k)),
+                         (body.right - 1, body.bottom - int(6 * k)), 2)
+        blit_text(img, "150", (cx, body.bottom + 1), max(9, int(9 * k)), col, bold=True,
+                  anchor="midtop", shadow=False)
+    elif kind == "drill":
+        top, bot = cy - int(13 * k), cy + int(12 * k)
+        for dx in (-1, 1):
+            pygame.draw.line(img, dark, (cx, top), (cx + dx * int(9 * k), bot), 4)
+            pygame.draw.line(img, col, (cx, top), (cx + dx * int(9 * k), bot), 2)
+        for i in range(1, 4):
+            yy = top + (bot - top) * i // 4
+            hw = int(9 * k) * i // 4
+            pygame.draw.line(img, col, (cx - hw, yy), (cx + hw, yy), 1)
+        pygame.draw.ellipse(img, (20, 16, 12), (cx - int(12 * k), bot, int(24 * k), int(6 * k)))
+        pygame.draw.polygon(img, (250, 200, 70), [(cx + int(10 * k), cy - int(4 * k)),
+                                                   (cx + int(16 * k), cy - int(10 * k)),
+                                                   (cx + int(16 * k), cy + int(2 * k))])
+    elif kind == "scanner":
+        box = pygame.Rect(0, 0, int(20 * k), int(14 * k))
+        box.center = (cx - int(2 * k), cy + int(5 * k))
+        pygame.draw.rect(img, dark, box.inflate(4, 4))
+        pygame.draw.rect(img, (150, 140, 110), box)
+        pygame.draw.line(img, (230, 230, 220), (box.right - 4, box.y),
+                         (box.right + int(4 * k), cy - int(13 * k)), 2)
+        pygame.draw.circle(img, (255, 80, 60), (box.right + int(4 * k), cy - int(13 * k)), 3)
+        for rr in (6, 10):
+            arc = pygame.Rect(0, 0, int(2 * rr * k), int(2 * rr * k))
+            arc.center = (box.right + int(4 * k), cy - int(13 * k))
+            pygame.draw.arc(img, (120, 230, 255), arc, math.radians(-40), math.radians(40), 2)
+    elif kind == "medic":
+        r = int(11 * k)
+        pygame.draw.circle(img, dark, (cx, cy), r + 2)
+        pygame.draw.circle(img, (70, 170, 90), (cx, cy), r)
+        bar = max(3, int(5 * k))
+        pygame.draw.rect(img, (240, 240, 240), (cx - bar // 2, cy - r + 3, bar, 2 * r - 6))
+        pygame.draw.rect(img, (240, 240, 240), (cx - r + 3, cy - bar // 2, 2 * r - 6, bar))
+        blit_text(img, "+", (cx + r + 3, cy - r), max(10, int(12 * k)), col, bold=True,
+                  shadow=False)
+    elif kind == "trophy":
+        pts = [(cx - int(11 * k), cy - int(10 * k)), (cx + int(11 * k), cy - int(10 * k)),
+               (cx + int(11 * k), cy), (cx, cy + int(13 * k)), (cx - int(11 * k), cy)]
+        pygame.draw.polygon(img, dark, [(x + 1, y + 2) for x, y in pts])
+        pygame.draw.polygon(img, (110, 120, 100), pts)
+        pygame.draw.polygon(img, col, pts, 2)
+        # an intercepted rocket above it
+        rx, ry = cx + int(10 * k), cy - int(15 * k)
+        pygame.draw.line(img, (230, 230, 220), (rx - int(8 * k), ry + int(5 * k)), (rx, ry), 2)
+        pygame.draw.circle(img, (255, 190, 60), (rx + 2, ry - 1), max(3, int(4 * k)))
+        pygame.draw.circle(img, (255, 240, 200), (rx + 2, ry - 1), 1)
+    pygame.draw.line(img, (96, 90, 80), (0, 0), (w - 1, 0))
+    pygame.draw.line(img, (96, 90, 80), (0, 0), (0, h - 1))
+    pygame.draw.line(img, (10, 10, 10), (0, h - 1), (w - 1, h - 1))
+    pygame.draw.line(img, (10, 10, 10), (w - 1, 0), (w - 1, h - 1))
+    pygame.draw.line(img, fc, (1, h - 2), (w // 4, h - 2))
+    if len(_upgrade_icons) > 96:
+        _upgrade_icons.clear()
+    _upgrade_icons[key] = img
+    return img
+
+
+_fallback_icons: Dict[tuple, pygame.Surface] = {}
+
+
+def safe_icon(sprites, faction: str, role: str, size: Tuple[int, int]) -> pygame.Surface:
+    """``SpriteBank.icon`` - or, for a role whose 3D model does not exist yet,
+    a plain plate with the role's initials (the HUD must never crash on it)."""
+    try:
+        return sprites.icon(faction, role, size)
+    except Exception:
+        key = (faction, role, tuple(size))
+        img = _fallback_icons.get(key)
+        if img is None:
+            w, h = int(size[0]), int(size[1])
+            img = pygame.Surface((w, h), pygame.SRCALPHA)
+            img.fill((40, 37, 33))
+            pygame.draw.rect(img, (90, 84, 74), img.get_rect(), 1)
+            ini = "".join(p[0] for p in role.split("_")[:2]).upper()
+            blit_text(img, ini, (w // 2, h // 2 - 2), max(10, min(22, h // 2)), Theme.AMBER_DIM,
+                      bold=True, anchor="center", shadow=False)
+            _fallback_icons[key] = img
+        return img
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +557,7 @@ class Sidebar:
         self.mm_size = MINIMAP_SIZE
         self._type_names = True
         self._multi_compact = False     # multi selection: compact header (many types)
+        self._produce_compact = False   # production menu: compact header (small window)
         self.buttons: List[ActionButton] = []
         self.ability_buttons: List[ActionButton] = []
         self._ctx_key = None
@@ -348,6 +567,10 @@ class Sidebar:
         self.hover_area: Optional[str] = None
         self._pressed: Optional[ActionButton] = None
         self._mode, self._subj = "none", None
+        #: SELL waiting for its confirming click: (role, entity ids, deadline)
+        self._confirm: Optional[Tuple[str, tuple, float]] = None
+        self._build_abilities = 1      # command rows under the construction menu
+        self._ability_top = 0
         self.menu_button = Button((0, 0, 10, 10), "MENU", self.game.open_pause_menu, size=16)
         self.layout(rect)
 
@@ -368,6 +591,7 @@ class Sidebar:
         y = self.energy_rect.bottom + 8
         bottom_h = 34
         self.ctx_rect = pygame.Rect(x, y, w, self.rect.bottom - y - bottom_h - 14)
+        self._ability_top = self.ctx_rect.bottom - 4
         self.clock_rect = pygame.Rect(x, self.rect.bottom - bottom_h - 8, 104, bottom_h)
         self.menu_button.rect = pygame.Rect(self.clock_rect.right + 8, self.clock_rect.y,
                                             x + w - self.clock_rect.right - 8, bottom_h)
@@ -480,6 +704,24 @@ class Sidebar:
             return f"{name} under construction"
         return f"Build a {name}"
 
+    def _bname(self, pid: int, role: str, default: str = "Building") -> str:
+        """Faction name of building ``role`` for player ``pid``."""
+        try:
+            return data.building_def(self.game.world.players[pid].faction, role).name
+        except (KeyError, IndexError, TypeError):
+            return default
+
+    def _uname(self, pid: int, role: str, default: str = "Unit") -> str:
+        """Faction name of unit ``role`` for player ``pid``."""
+        try:
+            return data.unit_def(self.game.world.players[pid].faction, role).name
+        except (KeyError, IndexError, TypeError):
+            return default
+
+    def _is_wall(self, role: str) -> bool:
+        b = data.BUILDINGS.get(("coalition", role))
+        return bool(b is not None and getattr(b, "wall", False))
+
     def handle_world_event(self, ev: dict) -> None:
         """Turn a world event into a ticker message / minimap ping."""
         pid = self.game.pid
@@ -489,12 +731,12 @@ class Sidebar:
         if t == "destroyed":
             role = ev.get("role", "")
             if ev.get("kind") == "building":
+                if self._is_wall(role):
+                    return              # wall segments are not worth a message
                 if ev.get("pid") == pid:
-                    name = data.building_def(faction, role).name if role in data.BUILDING_ROLES else "Building"
-                    self.notify(f"{name} destroyed", "bad")
+                    self.notify(f"{self._bname(pid, role)} destroyed", "bad")
                 elif ev.get("by") == pid:
-                    ef = world.players[ev.get("pid", 1)].faction
-                    name = data.building_def(ef, role).name if role in data.BUILDING_ROLES else "building"
+                    name = self._bname(ev.get("pid", 1), role, "building")
                     self.notify(f"Enemy {name} destroyed", "good")
             elif ev.get("pid") == pid and role in ("harvester", "bulldozer"):
                 self.notify(f"{data.unit_def(faction, role).name} lost", "bad")
@@ -502,20 +744,38 @@ class Sidebar:
         if t == "field_depleted":
             self.notify("An oil field has run dry", "info")
             return
+        # events about the player's things caused by the enemy ("owner" = victim)
+        if t in ("sabotage_started", "sabotage", "crush") and ev.get("owner") == pid \
+                and ev.get("pid") != pid:
+            if t == "sabotage_started":
+                self.notify(f"Base under sabotage! ({self._bname(pid, ev.get('role', ''))})",
+                            "bad")
+                if "x" in ev and "y" in ev:
+                    self.ping(float(ev["x"]), float(ev["y"]))
+            elif t == "sabotage":
+                name = self._bname(pid, ev.get("role", ""))
+                self.notify(f"{name} sabotaged!" if ev.get("destroyed")
+                            else f"{name} damaged by sabotage", "bad")
+            else:
+                self.notify(f"{self._uname(pid, ev.get('role', ''), 'Infantry')} crushed",
+                            "bad")
+            return
         if ev.get("pid") != pid:
             return
         if t == "building_complete":
             role = ev.get("role", "")
-            self.notify(f"Construction complete: {data.building_def(faction, role).name}", "good")
+            if not self._is_wall(role):     # walls: one message per line (wall_placed)
+                self.notify(f"Construction complete: {self._bname(pid, role)}", "good")
         elif t == "unit_ready":
             role = ev.get("role", "")
-            self.notify(f"Unit ready: {data.unit_def(faction, role).name}", "good")
+            self.notify(f"Unit ready: {self._uname(pid, role)}", "good")
         elif t == "insufficient_oil":
             self.notify("Insufficient oil", "warn")
         elif t == "low_power":
             self.notify("Low power - build more power plants", "warn")
-        elif t == "cannot_build":
-            self.notify(str(ev.get("reason", "Cannot build")), "warn")
+        elif t in ("cannot_build", "cannot_move"):
+            self.notify(str(ev.get("reason", "Cannot build" if t == "cannot_build"
+                                   else "Cannot move")), "warn")
         elif t == "radar":
             if ev.get("online"):
                 self.notify("Radar online", "good")
@@ -523,10 +783,9 @@ class Sidebar:
                 low = world.players[pid].low_power
                 self.notify("Radar offline - low power" if low else "Radar offline", "warn")
         elif t == "reloaded":
-            if ev.get("ability") == "salvo":
-                self.notify("Rocket salvo ready", "info")
-            else:
-                self.notify("Bombs reloaded", "info")
+            self.notify({"salvo": "Rocket salvo ready", "ammo": "Ammunition reloaded",
+                         "scanner": "Scanner box loaded"}.get(ev.get("ability"),
+                                                              "Bombs reloaded"), "info")
         elif t == "repair_finished":
             u = world.get(ev.get("id"))
             name = u.defn.name if u is not None else "Unit"
@@ -537,6 +796,53 @@ class Sidebar:
             self.notify("No heliport to rearm", "warn")
         elif t == "unload_failed":
             self.notify("No room to set down", "warn")
+        elif t == "sold":
+            name = (self._bname(pid, ev.get("role", "")) if ev.get("kind") == "building"
+                    else self._uname(pid, ev.get("role", "")))
+            self.notify(f"{name} sold: +{int(ev.get('amount', 0))} oil", "good")
+        elif t == "building_toggled":
+            name = self._bname(pid, ev.get("role", ""))
+            self.notify(f"{name} enabled" if ev.get("enabled") else f"{name} disabled",
+                        "info")
+        elif t == "building_repaired":
+            self.notify(f"Repair complete: {self._bname(pid, ev.get('role', ''))}", "good")
+        elif t == "wall_placed":
+            n = int(ev.get("count", 0))
+            self.notify(f"Wall: {n} segment{'s' if n != 1 else ''} placed "
+                        f"({int(ev.get('cost', 0))} oil)", "info")
+        elif t == "research_started":
+            self.notify(f"Research started: {self._upgrade_name(ev.get('upgrade'))}", "info")
+        elif t == "research_complete":
+            name = ev.get("name") or self._upgrade_name(ev.get("upgrade"))
+            self.notify(f"Upgrade complete: {name}", "good")
+        elif t == "research_cancelled":
+            self.notify(f"Research cancelled: +{int(ev.get('amount', 0))} oil", "info")
+        elif t == "ammo_empty":
+            u = world.get(ev.get("id"))
+            name = u.defn.name if u is not None else "Helicopter"
+            self.notify(f"{name} out of ammo - rearming", "warn")
+        elif t == "heli_mode":
+            self.notify("Bomber mode" if ev.get("mode") == "bomber" else "Transport mode",
+                        "info")
+        elif t == "recon":
+            self.notify(f"Recon: area revealed for {float(ev.get('duration', 10)):g} s",
+                        "info")
+        elif t == "scanner_drop":
+            self.notify("Recon scanner dropped", "info")
+        elif t == "expired":
+            self.notify("Recon scanner expired", "info")
+        elif t == "mark":
+            self.notify("Artillery mark set", "info")
+        elif t == "sabotage_started":
+            self.notify("Engineer is planting a charge", "info")
+        elif t == "sabotage":
+            name = self._bname(int(ev.get("owner", 1)), ev.get("role", ""), "building")
+            self.notify(f"Sabotage: enemy {name} destroyed" if ev.get("destroyed")
+                        else f"Sabotage: enemy {name} badly damaged", "good")
+        elif t == "field_repaired":
+            self.notify("Vehicle repaired in the field", "good")
+        elif t == "crush":
+            self.notify("Enemy infantry crushed", "good")
         elif t == "under_attack":
             e = world.get(ev.get("id"))
             is_base = e is not None and e.kind == "building"
@@ -544,14 +850,22 @@ class Sidebar:
             if "x" in ev and "y" in ev:
                 self.ping(float(ev["x"]), float(ev["y"]))
 
+    def _upgrade_name(self, uid) -> str:
+        faction = self.game.world.players[self.game.pid].faction
+        try:
+            return data.upgrade_def(faction, str(uid)).name
+        except KeyError:
+            return str(uid)
+
     # ------------------------------------------------------------------
     # context buttons
     # ------------------------------------------------------------------
     def _context(self):
         """(mode, subject) for the context panel.
 
-        mode: "none" | "build" (dozers) | "produce" (own complete producer) |
-        "building" | "unit" | "multi".
+        mode: "none" | "build" (dozers) | "produce" (own complete building
+        that produces units or researches upgrades) | "building" | "unit" |
+        "multi".
         """
         inp = self.game.input
         ents = inp.entities()
@@ -578,7 +892,8 @@ class Sidebar:
         pid = self.game.pid
         if e.owner == pid and e.kind == "unit" and e.defn.can_build:
             return "build", [e]
-        if e.owner == pid and e.kind == "building" and e.complete and e.defn.produces:
+        if (e.owner == pid and e.kind == "building" and e.complete
+                and (e.defn.produces or e.defn.researches)):
             return "produce", e
         return ("building" if e.kind == "building" else "unit"), e
 
@@ -601,6 +916,8 @@ class Sidebar:
             return HEADER_COMPACT_H
         if mode == "multi" and self._multi_compact:
             return HEADER_COMPACT_H
+        if mode == "produce" and self._produce_compact:
+            return HEADER_COMPACT_H
         return HEADER_H
 
     def _multi_layout(self, n: int, bottom: int) -> Tuple[bool, int, int]:
@@ -622,36 +939,96 @@ class Sidebar:
         rows = max(1, (n + 3) // 4)
         return True, 4, max(18, (bottom - top - gap * (rows - 1)) // rows)
 
+    def _ability_h(self, rows: int) -> int:
+        """Height of one command button: slim when several rows share a small panel."""
+        return ABILITY_SLIM_H if rows > 2 or (rows > 1 and self.ctx_rect.h < 280) else ABILITY_H
+
+    def _ability_area_h(self, n: int) -> int:
+        """Height of ``n`` command buttons (in rows of ABILITY_PER_ROW) + gaps."""
+        if n <= 0:
+            return 0
+        rows = (n + ABILITY_PER_ROW - 1) // ABILITY_PER_ROW
+        return rows * (self._ability_h(rows) + 6)
+
+    def _build_layout(self, n_abilities: Optional[int] = None) -> Tuple[bool, int]:
+        """(compact header, columns) of the construction menu.
+
+        Two columns under the full header while the buttons stay at least
+        ``BUILD_MIN_BUTTON_H`` high, then the compact header, then (13 entries
+        in a small window) three columns.
+        """
+        if n_abilities is None:
+            n_abilities = self._build_abilities
+        n = len(data.CONSTRUCTION_MENU)
+        gap = 6
+        for compact, cols, need in ((False, 2, BUILD_MIN_BUTTON_H), (True, 2, 34)):
+            top = self.ctx_rect.y + (HEADER_COMPACT_H if compact else HEADER_H) + 4
+            # the compact header carries the bulldozer's commands itself
+            bottom = self.ctx_rect.bottom - 6 - (0 if compact else self._ability_area_h(n_abilities))
+            rows = max(1, (n + cols - 1) // cols)
+            if (bottom - top - gap * (rows - 1)) / rows >= need:
+                return compact, cols
+        return True, 3
+
+    @staticmethod
+    def _produce_cols(n: int, top: int, bottom: int) -> int:
+        """Two columns (whole names) while the buttons stay 38 px high, else three."""
+        rows = max(1, (n + 1) // 2)
+        if rows == max(1, (n + 2) // 3):
+            return 2                          # a third column would not save a row
+        return 2 if (bottom - top - 6 * (rows - 1)) / rows >= 38 else 3
+
     def _compact_build(self) -> bool:
         """True if the construction menu needs the compact header so that its
-        two columns of buttons stay tall enough (small windows)."""
-        rows = (len(data.CONSTRUCTION_MENU) + 1) // 2
-        avail = self.ctx_rect.h - HEADER_H - 4 - 6
-        return (avail - 6 * (rows - 1)) / rows < BUILD_MIN_BUTTON_H
+        buttons stay tall enough (small windows)."""
+        return self._build_layout()[0]
 
     def _rebuild_buttons(self, mode, subj) -> None:
         r = self.ctx_rect
         faction = self.game.world.players[self.game.pid].faction
         self.buttons = []
         abilities = self._abilities(mode, subj)
-        bottom = r.bottom - 6 - (ABILITY_H + 6 if abilities else 0)
+        inline = False                       # commands inside the compact build header
+        if mode == "build":
+            self._build_abilities = len(abilities)
+            inline = bool(abilities) and self._build_layout()[0]
+        bottom = r.bottom - 6 - (0 if inline else self._ability_area_h(len(abilities)))
         self._multi_compact = False
+        self._produce_compact = False
         multi_cols, multi_min_h = 2, 34
+        if mode == "produce":
+            # a small window: the compact header keeps the buttons clickable
+            n = len(subj.defn.produces) + len(subj.defn.researches)
+            top = r.y + HEADER_H + 4
+            cols = self._produce_cols(n, top, bottom - PRODUCE_STRIP_H)
+            rows = max(1, (n + cols - 1) // cols)
+            self._produce_compact = (bottom - PRODUCE_STRIP_H - top - 6 * (rows - 1)) / rows < 34
         if mode == "multi":
             n_types = len({e.role for e in subj})
             self._multi_compact, multi_cols, multi_min_h = self._multi_layout(n_types, bottom)
         top = r.y + self._header_h(mode) + 4
         if mode == "build":
             roles = list(data.CONSTRUCTION_MENU)
-            rects = self._grid(len(roles), top, bottom, min_h=34)
+            cols = self._build_layout()[1]
+            rows = (len(roles) + cols - 1) // cols
+            # tiny windows: shorter buttons rather than buttons outside the panel
+            min_h = max(24, min(34, (bottom - top - 6 * (rows - 1)) // rows))
+            rects = self._grid(len(roles), top, bottom, min_h=min_h, cols=cols)
             self.buttons = [ActionButton(rc, "build", ro, faction, i)
                             for i, (rc, ro) in enumerate(zip(rects, roles))]
         elif mode == "produce":
             roles = list(subj.defn.produces)
-            queue_h = 44
-            rects = self._grid(len(roles), top, r.bottom - 6 - queue_h)
+            ups = list(subj.defn.researches)
+            n = len(roles) + len(ups)
+            cols = self._produce_cols(n, top, bottom - PRODUCE_STRIP_H)
+            rows = max(1, (n + cols - 1) // cols)
+            fit = (bottom - PRODUCE_STRIP_H - top - 6 * (rows - 1)) // rows
+            rects = self._grid(n, top, bottom - PRODUCE_STRIP_H, cols=cols,
+                               min_h=max(24, min(40, fit)))
             self.buttons = [ActionButton(rc, "train", ro, subj.faction, i)
                             for i, (rc, ro) in enumerate(zip(rects, roles))]
+            self.buttons += [ActionButton(rc, "research", uid, subj.faction, len(roles) + i)
+                             for i, (rc, uid) in enumerate(zip(rects[len(roles):], ups))]
         elif mode == "multi":
             roles = []
             for e in subj:
@@ -662,35 +1039,92 @@ class Sidebar:
             self.buttons = [ActionButton(rc, "type", ro, subj[0].faction, 99)
                             for rc, ro in zip(rects, roles)]
         self.ability_buttons = []
-        if abilities:
-            n = len(abilities)
-            gap = 6
-            y = r.bottom - 6 - ABILITY_H
-            w = (r.w - 12 - gap * (n - 1)) // n
+        self._ability_top = r.bottom - 4
+        if inline:
+            # slim buttons at the right end of the compact header
+            n, gap = len(abilities), 4
+            w = min(96, (r.w // 2 - 6) // n)
+            h = HEADER_COMPACT_H - 6
+            x0 = r.right - 6 - n * w - (n - 1) * gap
             for i, ab in enumerate(abilities):
-                rc = pygame.Rect(r.x + 6 + i * (w + gap), y, w, ABILITY_H)
+                rc = pygame.Rect(x0 + i * (w + gap), r.y + 3, w, h)
                 self.ability_buttons.append(ActionButton(rc, "ability", ab, faction, 99,
                                                          ABILITY_KEY_NAMES[ab]))
+        elif abilities:
+            n = len(abilities)
+            rows = (n + ABILITY_PER_ROW - 1) // ABILITY_PER_ROW
+            per = (n + rows - 1) // rows          # balanced rows
+            gap = 6
+            bh = self._ability_h(rows)
+            y0 = r.bottom - 6 - rows * bh - (rows - 1) * gap
+            self._ability_top = y0
+            used = set()
+            for i, ab in enumerate(abilities):
+                row, col = divmod(i, per)
+                cnt = min(per, n - row * per)
+                w = (r.w - 12 - gap * (cnt - 1)) // cnt
+                rc = pygame.Rect(r.x + 6 + col * (w + gap), y0 + row * (bh + gap), w, bh)
+                # a key shared by two buttons (F: salvo / fortify) belongs to the first
+                key = ABILITY_KEY_NAMES[ab]
+                self.ability_buttons.append(ActionButton(rc, "ability", ab, faction, 99,
+                                                         "" if key in used else key))
+                used.add(key)
 
     def _abilities(self, mode, subj) -> List[str]:
-        """Ability buttons for the selected own units (in display order)."""
+        """Command buttons for the selection (in :data:`ABILITY_ORDER`)."""
         pid = self.game.pid
+        world = self.game.world
+        out = set()
+        if mode in ("produce", "building"):
+            b = subj
+            if b is None or b.owner != pid:
+                return []
+            if b.complete and b.weapons:
+                out.add("attack")
+            if b.complete and getattr(b.defn, "recon", None) is not None:
+                out.add("recon")
+            if b.complete and getattr(b.defn, "can_disable", False):
+                out.add("power")
+            if getattr(b.defn, "sellable", False):
+                out.add("sell")
+            return [a for a in ABILITY_ORDER if a in out]
         if mode == "unit":
-            units = [subj] if subj.owner == pid else []
-        elif mode == "multi":
+            units = [subj] if subj.owner == pid and subj.kind == "unit" else []
+        elif mode in ("multi", "build"):
             units = subj
         else:
             return []
-        out = []
-        if any(u.defn.salvo is not None for u in units):
-            out.append("salvo")
+        inp = self.game.input
+        for u in units:
+            d = u.defn
+            if d.is_object:
+                continue
+            if inp.can_attack_now(u):
+                out.add("attack")
+            if d.salvo is not None:
+                out.add("salvo")
+            if d.can_fortify:
+                out.add("fortify")
+            if d.can_mark:
+                out.add("mark")
+            if "land" in d.abilities and u.is_air:
+                out.add("land")
+            if d.scanner is not None and world.ability_unlocked(pid, u.role, "scanner"):
+                out.add("scanner")
+            if d.can_repair_buildings or d.can_field_repair:
+                out.add("repair")
+            if d.can_sabotage:
+                out.add("sabotage")
+            if d.repairable and getattr(u, "parked", False):
+                out.add("sell_unit")
         helis = [u for u in units if u.defn.can_transport or u.defn.can_bomb]
         if helis:
-            out.append("mode")
+            # transports (or any heli carrying a vehicle) get UNLOAD, bombers REARM
+            out.add("mode")
             transport = (any(h.carried is not None for h in helis)
                          or all(h.heli_mode == "transport" for h in helis))
-            out.append("unload" if transport else "rearm")
-        return out
+            out.add("unload" if transport else "rearm")
+        return [a for a in ABILITY_ORDER if a in out]
 
     def _refresh_buttons(self) -> None:
         mode, subj = self._context()
@@ -705,6 +1139,7 @@ class Sidebar:
         world = self.game.world
         pid = self.game.pid
         player = world.players[pid]
+        research = None
         for b in self.buttons:
             if b.kind == "build":
                 d = data.building_def(b.faction, b.role)
@@ -723,8 +1158,22 @@ class Sidebar:
                 b.affordable = player.oil >= d.cost
                 b.count = sum(1 for it in q if it.get("role") == b.role)
                 b.progress = float(q[0].get("progress", 0.0)) if q and q[0].get("role") == b.role else None
+            elif b.kind == "research":
+                if research is None:
+                    research = world.research_state(subj.id) or {"options": []}
+                opt = next((o for o in research.get("options", ()) if o["id"] == b.role), None)
+                up = data.upgrade_def(b.faction, b.role)
+                b.name, b.cost = up.name, up.cost
+                b.state = opt["state"] if opt else "locked"
+                b.reason = opt.get("reason", "") if opt else "Not available"
+                b.enabled = b.state in ("available", "active")
+                b.affordable = player.oil >= up.cost or b.state != "available"
+                b.count = 0
+                b.active = False
+                b.progress = float(research.get("progress", 0.0)) if b.state == "active" \
+                    else None
             else:
-                d = (data.unit_def(b.faction, b.role) if b.role in data.UNIT_ROLES
+                d = (data.unit_def(b.faction, b.role) if b.role in data.ALL_UNIT_ROLES
                      else data.building_def(b.faction, b.role))
                 b.name, b.cost = d.name, 0
                 b.count = sum(1 for e in subj if e.role == b.role)
@@ -734,37 +1183,54 @@ class Sidebar:
 
     # -- abilities ----------------------------------------------------------
     def _ability_units(self, ability: str) -> list:
-        """Selected own units an ability button acts on."""
-        units = self.game.input.own_units()
+        """Selected own entities a command button acts on."""
+        inp = self.game.input
+        world = self.game.world
+        units = inp.own_units()
+        if ability in ("recon", "power", "sell"):
+            b = inp.selected_building()
+            return [b] if b is not None and b.owner == self.game.pid else []
+        if ability == "attack":
+            return inp.target_actors("attack")
         if ability == "salvo":
             return [u for u in units if u.defn.salvo is not None]
+        if ability == "fortify":
+            return [u for u in units if u.defn.can_fortify]
+        if ability == "mark":
+            return [u for u in units if u.defn.can_mark]
+        if ability == "land":
+            return [u for u in units if "land" in u.defn.abilities and u.is_air]
+        if ability == "scanner":
+            return [u for u in units if u.defn.scanner is not None
+                    and world.ability_unlocked(u.owner, u.role, "scanner")]
+        if ability == "repair":
+            return [u for u in units if u.defn.can_repair_buildings or u.defn.can_field_repair]
+        if ability == "sabotage":
+            return [u for u in units if u.defn.can_sabotage]
+        if ability == "sell_unit":
+            return [u for u in units if u.defn.repairable and getattr(u, "parked", False)]
         return [u for u in units if u.defn.can_transport or u.defn.can_bomb]
 
+    def _confirming(self, role: str, units) -> bool:
+        """Is the SELL button of ``role`` waiting for its confirming click?"""
+        c = self._confirm
+        return (c is not None and c[0] == role and c[1] == tuple(sorted(u.id for u in units))
+                and self.time < c[2])
+
     def _refresh_ability(self, b: ActionButton) -> None:
-        """Label, state line, cooldown and enabled state of an ability button."""
+        """Label, state line, cooldown and enabled state of a command button."""
         world = self.game.world
+        inp = self.game.input
         units = self._ability_units(b.role)
         b.count, b.progress, b.pips, b.cost, b.status = 0, None, None, 0, ""
         b.enabled, b.affordable, b.reason = bool(units), True, ""
         b.status_col = Theme.TEXT_DIM
         b.active = False
-        if b.role == "salvo":
-            st = [world.ability_state(u.id).get("salvo", {}) for u in units]
-            ready = sum(1 for x in st if x.get("ready"))
-            b.name, b.glyph, b.count = "SALVO", "salvo", ready
-            b.active = self.game.input.target_mode == "salvo"
-            if ready:
-                b.status = "READY" if ready == len(st) else f"{ready}/{len(st)} READY"
-                b.status_col = Theme.GOOD
-            elif any(x.get("firing") for x in st):
-                b.status, b.status_col = "FIRING", Theme.AMBER_GLOW
-            elif any(x.get("moving") for x in st):
-                b.status, b.status_col = "MOVING IN", Theme.AMBER
-            else:
-                cds = [x.get("cooldown", 0.0) for x in st] or [0.0]
-                b.status = f"RELOAD {int(math.ceil(min(cds)))} s"
-                b.progress = max((x.get("progress", 0.0) for x in st), default=0.0)
-                b.reason = f"Salvo reloading ({int(math.ceil(min(cds)))} s)"
+        if b.role in TARGET_ABILITIES and b.role != "salvo":
+            b.active = inp.target_mode == b.role
+        handler = getattr(self, f"_refresh_{b.role}", None)
+        if handler is not None:
+            handler(b, units)
             return
         hs = [world.ability_state(u.id).get("heli", {}) for u in units]
         modes = {h.get("mode") for h in hs}
@@ -787,6 +1253,12 @@ class Sidebar:
                 b.pips = (bombs, total)
                 b.status = f"BOMBS {bombs}/{total}"
                 b.status_col = Theme.AMBER if bombs else Theme.BAD
+            # the mode is switched on a heliport pad only (greyed while airborne)
+            new = "bomber" if transport else "transport"
+            checks = [world.can_set_heli_mode(u.id, new) for u in units if u.heli_mode != new]
+            if units and checks and not any(ok for ok, _ in checks):
+                b.enabled = False
+                b.reason = b.reason or checks[0][1] or "Land on a Heliport to switch mode"
             return
         if b.role == "unload":
             b.name, b.glyph = "UNLOAD", "unload"
@@ -804,12 +1276,13 @@ class Sidebar:
             b.progress = prog
         elif any(u.order == "rearm" for u in units):
             b.status, b.status_col = "RETURNING", Theme.AMBER
-        need = [u for u in bombers if u.bombs < u.bombs_max and u.order != "rearm"]
+        need = [u for u in bombers if u.bombs < u.bombs_max and u.order != "rearm"
+                and not u.landed]
         b.enabled = bool(need)
         if not need:
             if not bombers:
                 b.reason = "Only bombers carry bombs"
-            elif any(u.order == "rearm" for u in bombers):
+            elif any(u.order == "rearm" or u.landed for u in bombers):
                 b.reason = "Rearming"
             else:
                 b.reason = "Bombs fully loaded"
@@ -818,24 +1291,231 @@ class Sidebar:
         elif not b.status:
             b.status, b.status_col = "TO HELIPORT", Theme.TEXT_DIM
 
+    def _refresh_salvo(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        st = [world.ability_state(u.id).get("salvo", {}) for u in units]
+        ready = sum(1 for x in st if x.get("ready"))
+        b.name, b.glyph, b.count = "SALVO", "salvo", ready
+        b.active = self.game.input.target_mode == "salvo"
+        if ready:
+            b.status = "READY" if ready == len(st) else f"{ready}/{len(st)} READY"
+            b.status_col = Theme.GOOD
+        elif any(x.get("firing") for x in st):
+            b.status, b.status_col = "FIRING", Theme.AMBER_GLOW
+        elif any(x.get("moving") for x in st):
+            b.status, b.status_col = "MOVING IN", Theme.AMBER
+        else:
+            cds = [x.get("cooldown", 0.0) for x in st] or [0.0]
+            b.status = f"RELOAD {int(math.ceil(min(cds)))} s"
+            b.progress = max((x.get("progress", 0.0) for x in st), default=0.0)
+            b.reason = f"Salvo reloading ({int(math.ceil(min(cds)))} s)"
+
+    def _refresh_attack(self, b: ActionButton, units) -> None:
+        b.name, b.glyph = "ATTACK", "attack"
+        mobile = [u for u in units if u.kind == "unit"]
+        if not units:
+            b.reason = "Nothing armed selected"
+            return
+        if not mobile:
+            b.status = "IN RANGE"
+            return
+        bombers = [u for u in mobile if not u.defn.weapons]
+        ammo = [u for u in mobile if u.ammo_max > 0]
+        if len(bombers) == len(mobile):
+            bombs = sum(u.bombs for u in bombers)
+            b.status = "BOMB RUN" if bombs else "NO BOMBS"
+            b.status_col = Theme.AMBER if bombs else Theme.BAD
+        elif ammo and len(ammo) == len(mobile):
+            a, m = sum(u.ammo for u in ammo), sum(u.ammo_max for u in ammo)
+            b.status = f"AMMO {a}/{m}"
+            b.status_col = Theme.GOOD if a > m * 0.4 else (Theme.WARN if a else Theme.BAD)
+        else:
+            b.status = "TARGET"
+
+    def _refresh_fortify(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        b.glyph = "fortify"
+        states = [u.fortify_state for u in units]
+        deployed = bool(states) and all(s in ("deploying", "fortified") for s in states)
+        b.name = "UNDEPLOY" if deployed else "FORTIFY"
+        switching = [world.ability_state(u.id).get("fortify", {}) for u in units
+                     if u.fortify_state in ("deploying", "undeploying")]
+        if switching:
+            prog = min(s.get("progress", 0.0) for s in switching)
+            what = "DEPLOY" if any(s.get("state") == "deploying" for s in switching) \
+                else "UNDEPLOY"
+            b.status, b.status_col = f"{what} {int(prog * 100)}%", Theme.AMBER
+            b.progress = prog
+        elif deployed:
+            b.status, b.status_col = "FORTIFIED", Theme.GOOD
+        elif any(s == "fortified" for s in states):
+            b.status, b.status_col = "MIXED", Theme.AMBER
+        else:
+            b.status = "MOBILE"
+
+    def _refresh_mark(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        b.name, b.glyph = "MARK", "mark"
+        marks = [world.ability_state(u.id).get("mark", {}) for u in units]
+        live = [m for m in marks if m.get("active")]
+        if live:
+            left = max(m.get("left", 0.0) for m in live)
+            b.status, b.status_col = f"MARKED {int(math.ceil(left))} s", Theme.AMBER
+        else:
+            b.status, b.status_col = "READY", Theme.GOOD
+
+    def _refresh_land(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        b.name, b.glyph = "LAND", "land"
+        st = [world.ability_state(u.id).get("land", {}) for u in units]
+        states = [s.get("state", "") for s in st]
+        if st and all(s.get("landed") for s in st) and "reloading" not in states:
+            b.status, b.status_col = "LANDED", Theme.GOOD
+        elif "reloading" in states:
+            prog = max(u.reload for u in units if u.rearm_state == "reloading")
+            b.status, b.status_col = f"RELOAD {int(prog * 100)}%", Theme.AMBER
+            b.progress = prog
+        elif "waiting" in states:
+            qs = [s.get("queue_pos") for s in st if s.get("queue_pos") is not None]
+            b.status = f"QUEUE #{min(qs) + 1}" if qs else "WAITING"
+            b.status_col = Theme.AMBER
+        elif "to_pad" in states:
+            b.status, b.status_col = "TO PAD", Theme.AMBER
+        elif "no_pad" in states:
+            b.status, b.status_col = "NO PAD", Theme.BAD
+        else:
+            b.status = "RETURN"
+        pads = [x for x in world.buildings_of(self.game.pid)
+                if getattr(x.defn, "rearms_aircraft", False) and x.complete]
+        if not pads:
+            b.status, b.status_col = "NO PAD", Theme.BAD
+            b.enabled = False
+            b.reason = f"Build a {self._bname(self.game.pid, 'heliport', 'Heliport')}"
+
+    def _refresh_scanner(self, b: ActionButton, units) -> None:
+        b.name, b.glyph = "SCANNER", "scanner"
+        count = sum(u.scanners for u in units)
+        total = sum(u.scanner_max(self.game.world) for u in units)
+        b.active = self.game.input.target_mode == "scanner"
+        if any(u.order == "drop_scanner" for u in units):
+            b.status, b.status_col = "DROPPING", Theme.AMBER
+        elif count:
+            b.status, b.status_col = f"BOX {count}/{total}", Theme.GOOD
+        else:
+            b.status, b.status_col = "EMPTY", Theme.BAD
+        if not count:
+            b.enabled = False
+            b.reason = "Land on a Heliport to load a scanner box"
+
+    def _refresh_repair(self, b: ActionButton, units) -> None:
+        b.name, b.glyph = "REPAIR", "repair"
+        busy = [u for u in units if u.order in ("repair_building", "field_repair")]
+        if any(u.fix_state == "repairing" for u in busy):
+            b.status, b.status_col = "REPAIRING", Theme.GOOD
+        elif busy:
+            b.status, b.status_col = "MOVING", Theme.AMBER
+        else:
+            b.status = "TARGET"
+
+    def _refresh_sabotage(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        b.name, b.glyph = "SABOTAGE", "sabotage"
+        st = [world.ability_state(u.id).get("sabotage", {}) for u in units]
+        planting = [s for s in st if s.get("planting")]
+        if planting:
+            prog = max(s.get("progress", 0.0) for s in planting)
+            b.status, b.status_col = f"PLANT {int(prog * 100)}%", Theme.WARN
+            b.progress = prog
+        elif any(s.get("target") is not None for s in st):
+            b.status, b.status_col = "MOVING", Theme.AMBER
+        else:
+            b.status = "TARGET"
+
+    def _refresh_sell_unit(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        b.glyph = "sell"
+        ok = [u for u in units if world.can_sell_unit(u.id)[0]]
+        value = sum(world.unit_sell_value(u.id) for u in ok)
+        confirm = bool(ok) and self._confirming("sell_unit", ok)
+        b.name = "CONFIRM?" if confirm else "SELL"
+        b.active = confirm
+        b.status, b.status_col = f"+{value} OIL", Theme.GOOD
+        b.enabled = bool(ok)
+        if not ok:
+            b.reason = world.can_sell_unit(units[0].id)[1] if units else "Nothing to sell"
+
+    def _refresh_sell(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        b.glyph = "sell"
+        if not units:
+            b.name = "SELL"
+            return
+        st = world.ability_state(units[0].id).get("sell", {})
+        confirm = bool(st.get("can")) and self._confirming("sell", units)
+        b.name = "CONFIRM?" if confirm else "SELL"
+        b.active = confirm
+        b.status, b.status_col = f"+{int(st.get('value', 0))} OIL", Theme.GOOD
+        b.enabled = bool(st.get("can"))
+        b.reason = st.get("reason", "")
+
+    def _refresh_power(self, b: ActionButton, units) -> None:
+        b.glyph = "power"
+        if not units:
+            b.name = "DISABLE"
+            return
+        bld = units[0]
+        if bld.enabled:
+            b.name = "DISABLE"
+            b.status, b.status_col = f"ON  {bld.defn.power} EN", Theme.TEXT_DIM
+        else:
+            b.name = "ENABLE"
+            b.status, b.status_col = "OFF", Theme.BAD
+
+    def _refresh_recon(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        b.name, b.glyph = "RECON", "recon"
+        if not units:
+            return
+        st = world.ability_state(units[0].id).get("recon", {})
+        b.enabled = bool(st.get("ready"))
+        b.reason = st.get("reason", "")
+        cd, total = float(st.get("cooldown", 0.0)), float(st.get("total", 0.0)) or 1.0
+        if b.enabled:
+            b.status, b.status_col = "READY", Theme.GOOD
+        elif cd > 0:
+            b.status, b.status_col = f"{int(math.ceil(cd))} s", Theme.AMBER
+            b.progress = max(0.0, min(1.0, 1.0 - cd / total))
+        else:
+            b.status, b.status_col = (b.reason or "OFFLINE").upper(), Theme.BAD
+
     def _click_ability(self, b: ActionButton, button: int) -> None:
         game = self.game
         world = game.world
+        inp = game.input
         snd = getattr(game, "sound", None)
         units = self._ability_units(b.role)
         self._refresh_ability(b)
         if button == 3:
-            if b.role == "salvo" and game.input.target_mode == "salvo":
-                game.input.cancel_target_mode()
+            if b.role in TARGET_ABILITIES and inp.target_mode == b.role:
+                inp.cancel_target_mode()
+            elif b.role in ("sell", "sell_unit"):
+                self._confirm = None
             return
         if not units:
             return
-        if b.role == "salvo":
-            if game.input.target_mode == "salvo":
-                game.input.cancel_target_mode()
-            elif not game.input.begin_salvo():
-                self.notify(b.reason or "Salvo not ready", "warn")
-                if snd:
+
+        def refuse(msg: str) -> None:
+            self.notify(msg, "warn")
+            if snd:
+                snd.play("error")
+
+        if b.role in TARGET_ABILITIES:
+            if inp.target_mode == b.role:
+                inp.cancel_target_mode()
+            elif not inp.begin_target(b.role):
+                if b.role != "recon":       # recon explains itself (begin_target)
+                    refuse(b.reason or {"salvo": "Salvo not ready"}.get(b.role, "Not available"))
+                elif snd:
                     snd.play("error")
                 return
         elif b.role == "mode":
@@ -843,27 +1523,49 @@ class Sidebar:
             new = "bomber" if all(u.heli_mode == "transport" for u in units) else "transport"
             ok = [i for i in ids if world.can_set_heli_mode(i, new)[0]]
             if not ok:
-                reason = world.can_set_heli_mode(ids[0], new)[1]
-                self.notify(reason or "Cannot switch mode", "warn")
-                if snd:
-                    snd.play("error")
+                refuse(world.can_set_heli_mode(ids[0], new)[1] or "Cannot switch mode")
                 return
             world.cmd_set_heli_mode(ok, new)
-            self.notify(f"{'Bomber' if new == 'bomber' else 'Transport'} mode", "info")
         elif b.role == "unload":
             carrying = [u for u in units if u.carried is not None]
             if not carrying:
-                self.notify(b.reason or "Not carrying a vehicle", "warn")
+                refuse(b.reason or "Not carrying a vehicle")
                 return
             for u in carrying:
                 world.cmd_unload([u.id], u.x, u.y)
-        else:
+        elif b.role == "rearm":
             if not b.enabled:
-                self.notify(b.reason or "Not available", "warn")
-                if snd:
-                    snd.play("error")
+                refuse(b.reason or "Not available")
                 return
             world.cmd_rearm([u.id for u in units])
+        elif b.role == "land":
+            if not b.enabled or not world.cmd_land([u.id for u in units]):
+                refuse(b.reason or "Cannot land")
+                return
+        elif b.role == "fortify":
+            deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
+            world.cmd_fortify([u.id for u in units], not deployed)
+        elif b.role == "power":
+            bld = units[0]
+            world.cmd_set_enabled(bld.id, not bld.enabled)
+        elif b.role in ("sell", "sell_unit"):
+            if not b.enabled:
+                refuse(b.reason or "Cannot sell")
+                return
+            sellable = units if b.role == "sell" else \
+                [u for u in units if world.can_sell_unit(u.id)[0]]
+            if not self._confirming(b.role, sellable):
+                # first click: the button asks for a confirming second click
+                self._confirm = (b.role, tuple(sorted(u.id for u in sellable)),
+                                 self.time + data.SELL_CONFIRM_TIME)
+            else:
+                self._confirm = None
+                for u in sellable:
+                    if b.role == "sell":
+                        world.cmd_sell(u.id)
+                    else:
+                        world.cmd_sell_unit(u.id)
+            self._refresh_ability(b)
         if snd:
             snd.play("click", 0.6)
 
@@ -879,6 +1581,26 @@ class Sidebar:
                 game.input.selection = ids
             if snd:
                 snd.play("click", 0.6)
+            return
+        if b.kind == "research":
+            bld = self._subj
+            if button == 3:
+                if b.state == "active":
+                    world.cmd_cancel_research(bld.id)
+                    if snd:
+                        snd.play("click", 0.6)
+                return
+            if b.state == "available":
+                world.cmd_research(bld.id, b.role)      # refusals come as events
+                if snd:
+                    snd.play("click", 0.6)
+            else:
+                self.notify({"active": "Researching - right-click to cancel",
+                             "done": "Already researched"}.get(b.state, b.reason
+                                                               or "Not available"),
+                            "info" if b.state in ("active", "done") else "warn")
+                if snd and b.state == "locked":
+                    snd.play("error")
             return
         if button == 3:
             if b.kind == "train":
@@ -969,12 +1691,17 @@ class Sidebar:
                 if not self.radar_online():
                     return True         # "no signal": the minimap does nothing
                 wx, wy = self._minimap_world(ev.pos)
-                if ev.button == 1:
+                inp = self.game.input
+                if ev.button == 1 and inp.target_mode in MINIMAP_TARGET_MODES:
+                    # area targets (recon, attack-move, mark, scanner, salvo)
+                    inp.apply_target(wx, wy, minimap=True, keep=shift)
+                elif ev.button == 1:
                     self._minimap_drag = True
                     self.game.camera.center_on(wx, wy)
+                elif ev.button == 3 and inp.target_mode:
+                    inp.cancel_target_mode()
                 elif ev.button == 3:
-                    self.game.input.command_at(wx, wy, force_move=self.game.app.ctrl_held(),
-                                               minimap=True)
+                    inp.command_at(wx, wy, force_move=self.game.app.ctrl_held(), minimap=True)
                 return True
             self._refresh_buttons()
             for b in self.buttons + self.ability_buttons:
@@ -1062,7 +1789,9 @@ class Sidebar:
             lines: List[Tuple[str, tuple]] = []
             if b.kind == "build":
                 d = data.building_def(b.faction, b.role)
-                lines.append((f"Cost: {d.cost} oil", Theme.AMBER if b.affordable else Theme.BAD))
+                cost = f"Cost: {d.cost} oil" + (" per segment" if getattr(d, "wall", False)
+                                                 else "")
+                lines.append((cost, Theme.AMBER if b.affordable else Theme.BAD))
                 pw = f"+{d.power}" if d.power > 0 else str(d.power)
                 lines.append((f"Energy: {pw}  |  Size: {d.footprint[0]}x{d.footprint[1]}", Theme.TEXT_DIM))
                 lines.append((d.description, Theme.TEXT))
@@ -1070,6 +1799,9 @@ class Sidebar:
                     lines.append((b.reason, Theme.BAD))
                 elif not b.affordable:
                     lines.append(("Insufficient oil", Theme.BAD))
+                elif getattr(d, "wall", False):
+                    lines.append((f"Click or [{b.hotkey_name}], then press and drag a line on "
+                                  "the map (Shift: keep drawing)", Theme.TEXT_DIM))
                 else:
                     lines.append((f"Click or [{b.hotkey_name}], then place on the map", Theme.TEXT_DIM))
             elif b.kind == "train":
@@ -1085,9 +1817,27 @@ class Sidebar:
                     lines.append((f"Left-click [{b.hotkey_name}]: queue one", Theme.TEXT_DIM))
                     lines.append((f"Shift-click: queue {data.MAX_QUEUE}", Theme.TEXT_DIM))
                     lines.append(("Right-click: cancel (refund)", Theme.TEXT_DIM))
+            elif b.kind == "research":
+                up = data.upgrade_def(b.faction, b.role)
+                lines.append((f"Cost: {up.cost} oil  |  Time: {up.time:.0f}s",
+                              Theme.AMBER if b.affordable else Theme.BAD))
+                lines.append((up.description, Theme.TEXT))
+                if b.state == "done":
+                    lines.append(("Researched", Theme.GOOD))
+                elif b.state == "active":
+                    lines.append((f"Researching {int((b.progress or 0.0) * 100)}%", Theme.AMBER))
+                    lines.append(("Right-click: cancel (full refund)", Theme.TEXT_DIM))
+                elif b.state == "locked":
+                    lines.append((b.reason or "Not available", Theme.BAD))
+                else:
+                    if not b.affordable:
+                        lines.append(("Insufficient oil", Theme.BAD))
+                    lines.append((f"Click [{b.hotkey_name}]: research (one at a time)",
+                                  Theme.TEXT_DIM))
             elif b.kind == "ability":
                 title = self._ability_tooltip(b, lines)
-                draw_tooltip(surf, (self.rect.x, b.rect.centery), lines, 280, title)
+                draw_tooltip(surf, (self.rect.x, b.rect.centery), [ln for ln in lines if ln[0]],
+                             280, title)
                 return
             else:
                 lines.append((f"{b.count} selected", Theme.TEXT))
@@ -1096,9 +1846,15 @@ class Sidebar:
         elif self.hover_area == "energy":
             pr, co = player.power_produced, player.power_consumed
             lines = [(f"Produced: {pr}", Theme.GOOD), (f"Consumed: {co}", Theme.WARN)]
+            off = [x for x in world.buildings_of(self.game.pid)
+                   if x.complete and not getattr(x, "enabled", True)]
+            if off:
+                lines.append((f"{len(off)} building{'s' if len(off) != 1 else ''} disabled "
+                              "(no energy used)", Theme.TEXT_DIM))
             if player.low_power:
-                lines.append(("LOW POWER: production at half speed, light towers offline. "
-                              "Build power plants!", Theme.BAD))
+                lines.append(("LOW POWER: production, research and repairs at half speed, "
+                              "towers that need energy offline. Build power plants or "
+                              "disable buildings!", Theme.BAD))
             draw_tooltip(surf, (self.rect.x, self.energy_rect.centery), lines, 260, "Energy")
         elif self.hover_area == "minimap":
             lines = [(f"The minimap needs radar: a completed, powered {self._radar_name()}.",
@@ -1113,8 +1869,10 @@ class Sidebar:
                          f"Oil: {int(player.oil)}")
 
     def _ability_tooltip(self, b: ActionButton, lines: list) -> str:
-        """Tooltip lines of an ability button; returns the title."""
-        key = b.hotkey_name
+        """Tooltip lines of a command button; returns the title."""
+        key = f"[{b.hotkey_name}] " if b.hotkey_name else ""
+        T, D = Theme.TEXT, Theme.TEXT_DIM
+        cancel = "Right-click or Esc cancels."
         if b.role == "salvo":
             sd = data.SalvoDef()
             units = self._ability_units("salvo")
@@ -1122,31 +1880,121 @@ class Sidebar:
                 sd = units[0].defn.salvo
             w = data.WEAPONS[sd.weapon]
             lines.append((f"{sd.count} rockets on a ground area: {w.damage} damage each, "
-                          f"heavy splash. Ground targets only.", Theme.TEXT))
+                          f"heavy splash. Ground targets only.", T))
             lines.append((f"Range {sd.range:g} tiles (drives closer if needed), "
-                          f"reload {sd.reload:g} s", Theme.TEXT_DIM))
-            lines.append((f"[{key}] then left-click the target area. "
-                          "Right-click or Esc cancels.", Theme.TEXT_DIM))
+                          f"reload {sd.reload:g} s", D))
+            lines.append((f"{key}then left-click the target area. {cancel}", D))
             if not b.count and b.reason:
                 lines.append((b.reason, Theme.BAD))
             return "Rocket Salvo"
+        if b.role == "attack":
+            units = self._ability_units("attack")
+            if units and units[0].kind == "building":
+                lines.append(("Left-click an enemy in range: the tower fires at it.", T))
+            else:
+                lines.append(("Left-click an enemy: attack it. Left-click the ground: "
+                              "attack-move (fight everything met on the way).", T))
+                if any(not u.defn.weapons for u in units):
+                    lines.append(("Bombers fly a bomb run on the target / spot.", T))
+                if any(u.ammo_max > 0 for u in units):
+                    lines.append(("Helicopters with limited ammo rearm at a heliport on "
+                                  "their own.", D))
+            lines.append((f"{key}{cancel} Shift keeps the mode.", D))
+            if b.reason:
+                lines.append((b.reason, Theme.WARN))
+            return "Attack"
         if b.role == "mode":
-            lines.append(("Bomber: right-click an enemy or the ground for a bomb run "
-                          "(6 bombs in a line), then rearm at a heliport.", Theme.TEXT))
+            lines.append(("Bomber: right-click an enemy, or ATTACK [A] + click a spot, for a "
+                          "bomb run (6 bombs in a line), then rearm at a heliport.", T))
             lines.append(("Transport: right-click an own vehicle to lift it, then "
-                          "right-click the ground to set it down.", Theme.TEXT))
-            lines.append((f"[{key}] switches the mode. Ctrl + right-click: move only.",
-                          Theme.TEXT_DIM))
+                          "right-click the ground to set it down.", T))
+            lines.append(("The mode is switched while landed on a heliport (LAND [L]).", D))
+            lines.append((f"{key}switches the mode.", D))
             if b.reason:
                 lines.append((b.reason, Theme.WARN))
             return f"Mode: {b.name.title()}"
         if b.role == "unload":
             lines.append(("Set the carried vehicle down right here. Right-click the "
-                          "ground to set it down elsewhere.", Theme.TEXT))
-            lines.append((f"[{key}]", Theme.TEXT_DIM))
+                          "ground to set it down elsewhere.", T))
+            lines.append((key.strip(), D))
             return "Unload"
-        lines.append(("Fly to the nearest heliport and reload the bombs now.", Theme.TEXT))
-        lines.append((f"[{key}]", Theme.TEXT_DIM))
+        if b.role == "land":
+            lines.append(("Fly to the best own heliport and land on its pad: rearms "
+                          "ammunition, bombs and the scanner box. One helicopter at a time "
+                          "lands per heliport; others wait in a queue.", T))
+            lines.append((f"{key}Right-click a heliport to land on that one.", D))
+            if b.reason:
+                lines.append((b.reason, Theme.WARN))
+            return "Land"
+        if b.role == "fortify":
+            lines.append(("Deploy / undeploy (3 s each way). Fortified: cannot move, 1.5x "
+                          "range, half damage from machine guns.", T))
+            units = self._ability_units("fortify")
+            if any(getattr(u.defn.fortify, "mark_range_mult", 0) > 0 for u in units):
+                lines.append(("Cannon trucks shell targets in a sniper's mark from up to 3x "
+                              "range.", T))
+            lines.append((key.strip(), D))
+            return "Fortify"
+        if b.role == "mark":
+            lines.append(("Mark a spot within the sniper's sight for 30 s: fortified cannon "
+                          "trucks shell targets in it from up to 3x their range. Marking "
+                          "does not reveal the sniper.", T))
+            lines.append((f"{key}then left-click the spot. {cancel}", D))
+            return "Artillery Mark"
+        if b.role == "scanner":
+            lines.append(("Fly to a spot and drop a recon scanner box: it reveals the area "
+                          "for 2 minutes. One box per helicopter, reloaded on a heliport.", T))
+            lines.append((f"{key}then left-click the spot. {cancel}", D))
+            if b.reason:
+                lines.append((b.reason, Theme.WARN))
+            return "Drop Scanner"
+        if b.role == "repair":
+            units = self._ability_units("repair")
+            if any(u.defn.can_repair_buildings for u in units):
+                lines.append(("Bulldozers: left-click a damaged own building - repaired for "
+                              "a little oil (a full repair costs 35% of the price).", T))
+            if any(u.defn.can_field_repair for u in units):
+                lines.append(("Engineers: left-click a damaged own vehicle - repaired for "
+                              "free, slower than a repair station.", T))
+            lines.append((f"{key}Also: right-click the target. {cancel}", D))
+            return "Repair"
+        if b.role == "sabotage":
+            lines.append(("Left-click an enemy building: the engineer walks there and plants "
+                          "a charge (5 s next to it) that destroys it. The main building "
+                          "only loses 40% of its health.", T))
+            lines.append((f"{key}Also: right-click the building. {cancel}", D))
+            return "Sabotage"
+        if b.role in ("sell", "sell_unit"):
+            if b.role == "sell":
+                lines.append((f"Sell this building for {int(data.SELL_RATIO * 100)}% of the "
+                              "price paid. Its production queue is refunded.", T))
+            else:
+                lines.append((f"Sell the unit on the repair pad for "
+                              f"{int(data.UNIT_SELL_RATIO * 100)}% of its price.", T))
+            if b.active:
+                lines.append((f"Click again to sell ({b.status.lower()}).", Theme.AMBER_GLOW))
+            else:
+                lines.append((f"{key}Click twice to confirm.", D))
+            if b.reason:
+                lines.append((b.reason, Theme.WARN))
+            return "Sell"
+        if b.role == "power":
+            lines.append(("Switch the building off: it uses no energy but does nothing "
+                          "(no production, research, firing, radar or repairs).", T))
+            lines.append((key.strip(), D))
+            return "Disable" if b.name == "DISABLE" else "Enable"
+        if b.role == "recon":
+            units = self._ability_units("recon")
+            rd = getattr(units[0].defn, "recon", None) if units else None
+            if rd is not None:
+                lines.append((f"Reveal any spot of the map ({rd.radius:g} tiles) for "
+                              f"{rd.duration:g} s. Reload {rd.cooldown / 60:g} min.", T))
+            lines.append((f"{key}then left-click the map or the minimap. {cancel}", D))
+            if b.reason:
+                lines.append((b.reason, Theme.WARN))
+            return "Recon"
+        lines.append(("Fly to the nearest heliport and reload the bombs now.", T))
+        lines.append((key.strip(), D))
         if not b.enabled and b.reason:
             lines.append((b.reason, Theme.WARN))
         return "Rearm"
@@ -1408,20 +2256,27 @@ class Sidebar:
                 y += 20
             return
         if (mode == "build" and self._compact_build()) or (mode == "multi"
-                                                           and self._multi_compact):
-            ents = subj
+                                                           and self._multi_compact) \
+                or (mode == "produce" and self._produce_compact):
+            ents = subj if isinstance(subj, list) else [subj]
             e = ents[0]
-            surf.blit(sp.icon(e.faction, e.role, (50, 33)), (r.x + 6, r.y + 4))
-            x, w = r.x + 62, r.right - r.x - 70
+            surf.blit(safe_icon(sp, e.faction, e.role, (50, 33)), (r.x + 6, r.y + 4))
+            right = r.right - 8
+            if self.ability_buttons and self.ability_buttons[0].rect.y < r.y + HEADER_COMPACT_H:
+                right = self.ability_buttons[0].rect.x - 6    # commands share the header
+            x, w = r.x + 62, right - r.x - 62
             name = e.defn.name if len(ents) == 1 else f"{len(ents)} units selected"
-            blit_text(surf, fit_text(name, w, 15, True), (x, r.y + 3), 15, Theme.AMBER, bold=True)
+            size = next((sz for sz in (15, 13, 12)
+                         if text(name, sz, Theme.AMBER, True).get_width() <= w), 12)
+            blit_text(surf, fit_text(name, w, size, True), (x, r.y + 3 + (15 - size) // 2), size,
+                      Theme.AMBER, bold=True)
             hp = sum(u.hp for u in ents) / max(1.0, sum(u.max_hp for u in ents))
             self._draw_hp(surf, x, r.y + 24, w, hp)
             return
         if mode in ("build", "multi"):
             ents = subj
             e = ents[0]
-            icon = sp.icon(e.faction, e.role, (76, 50))
+            icon = safe_icon(sp, e.faction, e.role, (76, 50))
             surf.blit(icon, (r.x + 6, r.y + 6))
             if len(ents) == 1:
                 self._entity_lines(surf, e, r.x + 88, r.y + 6, r.right - 8)
@@ -1434,7 +2289,7 @@ class Sidebar:
                 blit_text(surf, hint, (r.x + 8, r.y + 60), 13, Theme.TEXT_DIM, shadow=False)
             return
         e = subj
-        icon = sp.icon(e.faction, e.role, (76, 50))
+        icon = safe_icon(sp, e.faction, e.role, (76, 50))
         surf.blit(icon, (r.x + 6, r.y + 6))
         self._entity_lines(surf, e, r.x + 88, r.y + 6, r.right - 8)
         if mode in ("building", "unit"):
@@ -1466,13 +2321,14 @@ class Sidebar:
         r = self.ctx_rect
         bottom = r.bottom - 4
         if self.ability_buttons:
-            bottom = min(bottom, self.ability_buttons[0].rect.y - 4)
+            bottom = min(bottom, self._ability_top - 4)
         world = self.game.world
         lines: List[Tuple[str, tuple]] = []
         if e.kind == "unit":
             d = e.defn
-            lines.append((f"Weapon: {weapon_text(d)}", Theme.TEXT))
-            lines.append((f"Armour: {d.armor}  |  Speed: {int(d.speed)}", Theme.TEXT_DIM))
+            if not d.is_object:
+                lines.append((f"Weapon: {weapon_text(d)}", Theme.TEXT))
+                lines.append((f"Armour: {d.armor}  |  Speed: {int(d.speed)}", Theme.TEXT_DIM))
             lines.extend(self._ability_lines(e))
             if d.can_harvest:
                 frac = e.cargo / max(1, d.cargo_capacity)
@@ -1488,26 +2344,44 @@ class Sidebar:
                 lines.append((f"Construction: {int(e.build_progress * 100)}%", Theme.AMBER))
                 lines.append(("bar", e.build_progress))
                 dozers = [u for u in world.units_of(e.owner) if u.defn.can_build and
-                          getattr(u, "build_id", None) == e.id]
+                          (getattr(u, "build_id", None) == e.id
+                           or e.id in getattr(u, "build_queue", ()))]
                 if e.owner == self.game.pid and not dozers:
                     lines.append(("Paused - right-click it with a bulldozer to resume", Theme.WARN))
             else:
                 pw = f"+{d.power}" if d.power > 0 else str(d.power)
-                lines.append((f"Energy: {pw}", Theme.GOOD if d.power > 0 else Theme.TEXT_DIM))
+                if not getattr(e, "enabled", True):
+                    lines.append(("DISABLED - uses no energy, does nothing", Theme.BAD))
+                else:
+                    lines.append((f"Energy: {pw}", Theme.GOOD if d.power > 0 else Theme.TEXT_DIM))
                 if e.role == "oil_rig" and e.field_id is not None:
                     try:
                         f = world.map.oil_fields[e.field_id]
                         lines.append((f"Field reserve: {int(f.reserve)}", Theme.AMBER))
+                        if getattr(f, "deep", False):
+                            lines.append(("Deep field", Theme.AMBER_GLOW))
                     except (IndexError, AttributeError):
                         pass
                     lines.append(("bar", e.stored_oil / max(1, d.storage)))
+                    if e.owner == self.game.pid and hasattr(world, "pump_rate"):
+                        lines.append((f"Pumps {world.pump_rate(e):g} oil/s", Theme.TEXT_DIM))
                 if d.weapons:
                     wpn = ", ".join(data.WEAPONS[w].name for w in d.weapons)
                     targets = _target_kinds(d.weapons)
                     lines.append((f"Weapon: {wpn}{targets}", Theme.TEXT))
-                    if d.needs_power_to_fire and not e.powered:
+                    if d.needs_power_to_fire and not e.powered and e.enabled:
                         lines.append(("OFFLINE - not enough energy", Theme.BAD))
                 lines.extend(self._building_lines(e))
+            if e.hp < e.max_hp - 1e-6 and e.owner == self.game.pid and e.complete \
+                    and any(u.defn.can_repair_buildings for u in world.units_of(e.owner)):
+                fixers = [u for u in world.units_of(e.owner)
+                          if u.order == "repair_building" and u.fix_id == e.id]
+                if fixers:
+                    lines.append((f"Being repaired ({len(fixers)} bulldozer"
+                                  f"{'s' if len(fixers) != 1 else ''})", Theme.GOOD))
+                else:
+                    lines.append(("Damaged - right-click it with a bulldozer to repair",
+                                  Theme.TEXT_DIM))
             lines.append((d.description, Theme.TEXT_DIM))
         for item, col in lines:
             if item == "bar":
@@ -1524,10 +2398,20 @@ class Sidebar:
                 y += 17
 
     def _ability_lines(self, u) -> List[Tuple[str, object]]:
-        """Selection-info lines for a unit's abilities (salvo, bombs, cargo)."""
+        """Selection-info lines for a unit's abilities and special states."""
         world = self.game.world
         st = world.ability_state(u.id) if hasattr(world, "ability_state") else {}
         lines: List[Tuple[str, object]] = []
+        lt = st.get("lifetime")
+        if lt:
+            lines.append((f"Scanning: {int(math.ceil(lt.get('left', 0.0)))} s left", Theme.AMBER))
+            lines.append(("bar", lt.get("left", 0.0) / max(1.0, lt.get("total", 1.0))))
+        am = st.get("ammo")
+        if am:
+            a, m = am.get("ammo", 0), am.get("max", 0)
+            lines.append((f"Ammo {a}/{m}", Theme.TEXT if a > m * 0.25 else
+                          (Theme.WARN if a else Theme.BAD)))
+            lines.append(("bar", a / max(1, m)))
         sv = st.get("salvo")
         if sv:
             if sv.get("ready"):
@@ -1560,53 +2444,176 @@ class Sidebar:
                 lines.append(("bar", hs.get("reload", 0.0)))
             elif hs.get("rearm_state") == "no_pad":
                 lines.append(("No heliport to rearm", Theme.BAD))
+            if "can_switch" in hs and not hs.get("landed"):
+                lines.append((hs.get("switch_reason") or "Land on a Heliport to switch mode",
+                               Theme.TEXT_DIM))
+            elif hs.get("landed"):
+                lines.append(("Landed - mode switch possible (G)", Theme.GOOD))
+        ld = st.get("land")
+        if ld:
+            if ld.get("landed") and not hs:
+                lines.append(("Landed on the heliport", Theme.GOOD))
+            elif ld.get("queue_pos") is not None:
+                lines.append((f"Landing queue #{ld['queue_pos'] + 1}", Theme.AMBER))
+            elif ld.get("state") == "to_pad":
+                lines.append(("Flying to the heliport", Theme.AMBER))
+            elif ld.get("state") == "no_pad" and not hs:
+                lines.append(("No heliport to land on", Theme.BAD))
+            if am and am.get("state") == "reloading" and not hs:
+                lines.append((f"Rearming {int(am.get('reload', 0.0) * 100)}%", Theme.AMBER))
+                lines.append(("bar", am.get("reload", 0.0)))
+        sc = st.get("scanner")
+        if sc and sc.get("unlocked"):
+            if sc.get("count"):
+                lines.append((f"Scanner box: {sc['count']}/{sc.get('max', 1)} (C)", Theme.GOOD))
+            else:
+                lines.append(("Scanner box: empty - reload on a heliport", Theme.WARN))
+        ft = st.get("fortify")
+        if ft:
+            state = ft.get("state", "")
+            if state in ("deploying", "undeploying"):
+                word = "Deploying" if state == "deploying" else "Undeploying"
+                lines.append((f"{word} {int(ft.get('progress', 0.0) * 100)}%", Theme.AMBER))
+                lines.append(("bar", ft.get("progress", 0.0)))
+            elif ft.get("fortified"):
+                extra = " - shells sniper marks" if ft.get("mark_range") else ""
+                lines.append((f"Fortified: 1.5x range, cannot move{extra}", Theme.GOOD))
+            else:
+                lines.append(("Mobile - F to fortify", Theme.TEXT_DIM))
+        tr = st.get("trophy")
+        if tr and tr.get("unlocked"):
+            if tr.get("ready"):
+                lines.append(("Trophy system ready", Theme.GOOD))
+            elif tr.get("cooldown", 0.0) > 0:
+                lines.append((f"Trophy reloading {tr['cooldown']:.1f} s", Theme.AMBER))
+            else:
+                lines.append(("Trophy system: fortify to arm", Theme.TEXT_DIM))
+        sl = st.get("stealth")
+        if sl:
+            if sl.get("hidden"):
+                lines.append(("Hidden from the enemy", Theme.GOOD))
+            else:
+                rv = sl.get("reveal", 0.0)
+                lines.append((f"Revealed ({rv:.0f} s)" if rv > 0 else "Revealed - moving",
+                              Theme.WARN))
+        mk = st.get("mark")
+        if mk:
+            if mk.get("active"):
+                lines.append((f"Artillery mark: {int(math.ceil(mk.get('left', 0.0)))} s",
+                              Theme.AMBER))
+            else:
+                lines.append(("No artillery mark (M)", Theme.TEXT_DIM))
+        sb = st.get("sabotage")
+        if sb and sb.get("target") is not None:
+            if sb.get("planting"):
+                lines.append((f"Planting charge {int(sb.get('progress', 0.0) * 100)}%",
+                              Theme.WARN))
+                lines.append(("bar", sb.get("progress", 0.0)))
+            else:
+                lines.append(("Moving to sabotage", Theme.AMBER))
+        fr = st.get("field_repair")
+        if fr and fr.get("target") is not None:
+            v = world.get(fr["target"])
+            if fr.get("state") == "repairing" and v is not None:
+                lines.append((f"Repairing {v.defn.name}: {int(v.hp_ratio() * 100)}%",
+                              Theme.GOOD))
+                lines.append(("bar", v.hp_ratio()))
+            else:
+                lines.append(("Moving to repair", Theme.AMBER))
+        dz = st.get("dozer")
+        if dz:
+            b = world.get(dz.get("fix_id")) if dz.get("fix_id") is not None else None
+            if dz.get("state") == "repair_building" and b is not None:
+                if dz.get("fix_state") == "repairing":
+                    lines.append((f"Repairing {b.defn.name}: {int(b.hp_ratio() * 100)}%",
+                                  Theme.GOOD))
+                    lines.append(("bar", b.hp_ratio()))
+                else:
+                    lines.append((f"Driving to repair the {b.defn.name}", Theme.AMBER))
+            if dz.get("queued"):
+                lines.append((f"Segments queued: {dz['queued']}", Theme.AMBER))
         rp = st.get("repair")
         if rp and rp.get("state") == "repairing":
             lines.append((f"Repairing: {int(u.hp_ratio() * 100)}%", Theme.GOOD))
             lines.append(("bar", u.hp_ratio()))
+        elif rp and rp.get("state") == "parked":
+            lines.append(("Parked on the repair pad", Theme.GOOD))
         elif rp and rp.get("state"):
             text_, col = {"waiting": ("Waiting for the repair pad", Theme.AMBER),
                           "no_oil": ("Repair paused - no oil", Theme.BAD)}.get(
                 rp["state"], ("Heading to repair", Theme.AMBER))
             lines.append((text_, col))
+        sl_ = st.get("sell")
+        if sl_ and sl_.get("can"):
+            lines.append((f"Can be sold here: +{sl_.get('value', 0)} oil (Del)", Theme.GOOD))
         return lines
 
     def _building_lines(self, b) -> List[Tuple[str, object]]:
         """Selection-info lines of the content-update buildings."""
         world = self.game.world
         d = b.defn
+        own = b.owner == self.game.pid
+        st = world.ability_state(b.id) if own and hasattr(world, "ability_state") else {}
         lines: List[Tuple[str, object]] = []
         if getattr(d, "provides_radar", False):
-            if b.owner == self.game.pid:
+            if own:
                 on = world.has_radar(b.owner)
                 lines.append(("Radar online - minimap active" if on else
-                              "Radar offline - not enough energy",
+                              "Radar offline" + (" - disabled" if not b.enabled
+                                                 else " - not enough energy"),
                               Theme.GOOD if on else Theme.BAD))
+        rc = st.get("recon")
+        if rc:
+            if rc.get("ready"):
+                lines.append(("Recon ready (R)", Theme.GOOD))
+            elif rc.get("cooldown", 0.0) > 0:
+                lines.append((f"Recon reloading {int(math.ceil(rc['cooldown']))} s",
+                              Theme.AMBER))
+                lines.append(("bar", 1.0 - rc["cooldown"] / max(1.0, rc.get("total", 1.0))))
         if getattr(d, "repair_rate", 0) > 0:
             lines.append((f"Repairs {d.repair_rate:g} hp/s (vehicles, helicopters)",
                           Theme.TEXT))
             u = world.get(b.docked_id) if b.docked_id is not None else None
-            if u is not None:
+            if u is not None and getattr(u, "repair_state", "") == "parked":
+                lines.append((f"Parked: {u.defn.name} - select it to sell", Theme.AMBER))
+            elif u is not None:
                 lines.append((f"Repairing: {u.defn.name} {int(u.hp_ratio() * 100)}%",
                               Theme.AMBER))
                 lines.append(("bar", u.hp_ratio()))
-            elif b.owner == self.game.pid:
+            elif own:
                 lines.append(("Right-click it with damaged vehicles", Theme.TEXT_DIM))
         if getattr(d, "rearms_aircraft", False):
             u = world.get(b.docked_id) if b.docked_id is not None else None
             if u is not None and getattr(u, "rearm_state", "") == "reloading":
                 lines.append((f"Rearming: {u.defn.name} {int(u.reload * 100)}%", Theme.AMBER))
                 lines.append(("bar", u.reload))
+            elif u is not None:
+                lines.append((f"Landed: {u.defn.name}", Theme.AMBER))
+            pad = st.get("pad")
+            if pad and pad.get("queue"):
+                n = len(pad["queue"])
+                lines.append((f"Landing queue: {n} helicopter{'s' if n != 1 else ''}",
+                              Theme.AMBER))
+        rs = st.get("research")
+        if rs and rs.get("active"):
+            name = self._upgrade_name(rs["active"])
+            halted = " - halted" if rs.get("halted") else ""
+            lines.append((f"Research: {name} {int(rs.get('progress', 0.0) * 100)}%{halted}",
+                          Theme.WARN if halted else Theme.AMBER))
+            lines.append(("bar", rs.get("progress", 0.0)))
         return lines
 
     def _draw_button(self, surf, b: ActionButton) -> None:
         r = b.rect
         sp = self.game.sprites
-        icon = sp.icon(b.faction, b.role, (r.w, r.h))
+        if b.kind == "research":
+            icon = upgrade_icon(b.role, b.faction, (r.w, r.h))
+        else:
+            icon = safe_icon(sp, b.faction, b.role, (r.w, r.h))
         hovered = b is self.hover_button
         off = 1 if b is self._pressed else 0
         surf.blit(icon, (r.x, r.y + off))
-        if not b.enabled:
+        if not b.enabled and b.state != "done":
             alpha = 100 if b.reason == "Queue is full" else 170
             surf.blit(_overlay(r.size, (20, 20, 20, alpha)), r.topleft)
         if b.progress is not None:
@@ -1628,6 +2635,25 @@ class Sidebar:
             pos, anchor = ((r.right - 4, r.bottom - 8), "midright") if name else \
                 ((r.centerx, r.bottom - 8), "center")
             blit_text(surf, cnt, pos, 13, Theme.AMBER_GLOW, bold=True, anchor=anchor, shadow=False)
+        elif r.h < 32 and b.kind in ("build", "train", "research"):
+            # tiny window: name and cost share the strip (locked: no cost);
+            # the hotkey is in the tooltip
+            cost_col = Theme.AMBER if b.affordable else Theme.BAD
+            cw = 0
+            if b.enabled:
+                cimg = text(str(b.cost), 11, cost_col, True)
+                cw = cimg.get_width() + 6
+                surf.blit(cimg, cimg.get_rect(midright=(r.right - 3, r.bottom - 8)))
+            name = _label_fit(b.name, r.w - 8 - cw)
+            if name:
+                blit_text(surf, name[0], (r.x + 4, r.bottom - 8), name[1], name_col,
+                          anchor="midleft", shadow=False)
+            else:
+                img = _squeezed_label(b.name, r.w - 8 - cw, name_col)
+                surf.blit(img, img.get_rect(midleft=(r.x + 4, r.bottom - 8)))
+            if b.count:
+                blit_text(surf, str(b.count), (r.right - 4, r.y), 13, Theme.AMBER_GLOW,
+                          bold=True, anchor="topright")
         else:
             # the name gets the whole strip; the cost sits in a badge top-right
             cost_col = (Theme.AMBER if b.affordable else Theme.BAD) if b.enabled else Theme.TEXT_DISABLED
@@ -1639,7 +2665,9 @@ class Sidebar:
                 img = _squeezed_label(b.name, r.w - 8, name_col)
                 surf.blit(img, img.get_rect(midleft=(r.x + 4, r.bottom - 8)))
             short = r.h < 48            # compact menu: the lock replaces the cost badge
-            if short and not b.enabled and b.kind == "build":
+            if b.kind == "research" and b.state == "done":
+                cost_img = text("DONE", 11, Theme.GOOD, True)
+            elif short and not b.enabled and b.kind in ("build", "research"):
                 cost_img = text("LOCKED", 11, (200, 190, 170), True)
             else:
                 cost_img = text(str(b.cost), 12, cost_col, True)
@@ -1657,14 +2685,30 @@ class Sidebar:
             if b.count:
                 blit_text(surf, str(b.count), (r.right - 6, cr.bottom + 1), 20, Theme.AMBER_GLOW,
                           bold=True, anchor="topright")
-        if not b.enabled and b.kind == "build" and r.h >= 48:
+        if not b.enabled and b.kind in ("build", "research") and r.h >= 48 \
+                and b.state != "done":
             blit_text(surf, "LOCKED", (r.centerx, r.centery - 1), 13, (200, 190, 170), bold=True,
                       anchor="center")
+        if b.kind == "research" and b.state == "done":
+            # researched: a green check mark over the picture
+            c = (r.right - 14, r.bottom - 30)
+            pts = [(c[0] - 7, c[1]), (c[0] - 2, c[1] + 5), (c[0] + 7, c[1] - 6)]
+            pygame.draw.lines(surf, (10, 20, 8), False, pts, 6)
+            pygame.draw.lines(surf, Theme.GOOD, False, pts, 3)
+        if b.kind == "research" and b.state == "active" and b.progress is not None:
+            blit_text(surf, f"{int(b.progress * 100)}%", (r.centerx, r.centery - 4), 14,
+                      Theme.AMBER_GLOW, bold=True, anchor="center")
         if b.active:
             pulse = int(160 + 90 * math.sin(self.time * 8))
             pygame.draw.rect(surf, (pulse, int(pulse * 0.75), 40), r, 2)
-            blit_text(surf, "PLACING", (r.centerx, r.centery - 1), 13, Theme.AMBER_GLOW, bold=True,
-                      anchor="center")
+            if r.h < 32:
+                pass                             # the pulsing frame says it
+            elif r.h >= 44:
+                blit_text(surf, "PLACING", (r.centerx, r.centery - 1), 13, Theme.AMBER_GLOW,
+                          bold=True, anchor="center")
+            else:                                # short button: keep the cost readable
+                blit_text(surf, "PLACING", (r.x + (r.w - 34) // 2, r.y + 10), 11,
+                          Theme.AMBER_GLOW, bold=True, anchor="center")
         elif hovered and b.enabled:
             pygame.draw.rect(surf, Theme.AMBER, r, 2)
         else:
@@ -1682,7 +2726,27 @@ class Sidebar:
         dim = not b.enabled
         col = Theme.TEXT_DISABLED if dim else (Theme.AMBER_GLOW if b.active else Theme.AMBER)
         wide = r.w >= 100
-        if wide:
+        if r.h < 40 and not wide and r.w < 90:
+            # slim and narrow (several rows in a small window): glyph over the name,
+            # the state is in the tooltip
+            _draw_glyph(surf, b.glyph, (rr.centerx, rr.y + 11), col)
+            blit_text(surf, fit_text(b.name, r.w - 6, 10, True), (rr.centerx, rr.y + 26), 10,
+                      Theme.TEXT if not dim else Theme.TEXT_DISABLED, bold=True,
+                      anchor="center", shadow=False)
+        elif r.h < 40:
+            # slim header button: glyph left, name and state stacked beside it
+            _draw_glyph(surf, b.glyph, (rr.x + 13, rr.centery + 1), col)
+            x = rr.x + 26
+            avail = rr.right - x - 3
+            key_w = 0
+            if b.hotkey_name:
+                key_w = max(14, text(b.hotkey_name, 9, Theme.AMBER, True).get_width() + 5)
+            blit_text(surf, fit_text(b.name, avail - key_w - 2, 11, True), (x, rr.y + 3), 11,
+                      Theme.TEXT if not dim else Theme.TEXT_DISABLED, bold=True, shadow=False)
+            st, sz = _fit_status(b.status, avail)
+            blit_text(surf, st, (x, rr.y + 18), min(sz, 10), b.status_col, bold=True, shadow=False)
+            wide = False
+        elif wide:
             _draw_glyph(surf, b.glyph, (rr.x + 16, rr.centery + 5), col)   # below the key badge
             x = rr.x + 31
             avail = rr.right - x - 4
@@ -1704,9 +2768,12 @@ class Sidebar:
                 st, sz = _fit_status(b.status, rr.right - x - 4)
                 blit_text(surf, st, (x, rr.y + 27), sz, b.status_col, bold=True, shadow=False)
         else:
-            _draw_glyph(surf, b.glyph, (rr.centerx, rr.y + 14), col)
-            name = fit_text(b.name, r.w - 6, 11, True)
-            blit_text(surf, name, (rr.centerx, rr.y + 29), 11,
+            gx = rr.centerx - (5 if b.hotkey_name and r.w < 76 else 0)    # clear of the key
+            _draw_glyph(surf, b.glyph, (gx, rr.y + 14), col)
+            size = next((sz for sz in (11, 10, 9)
+                         if text(b.name, sz, Theme.TEXT, True).get_width() <= r.w - 6), 9)
+            name = fit_text(b.name, r.w - 6, size, True)
+            blit_text(surf, name, (rr.centerx, rr.y + 29), size,
                       Theme.TEXT if not dim else Theme.TEXT_DISABLED, bold=True,
                       anchor="center", shadow=False)
             st, sz = _fit_status(b.status, r.w - 6)
@@ -1714,11 +2781,12 @@ class Sidebar:
                       anchor="center", shadow=False)
         key = b.hotkey_name
         if key:
-            kr = pygame.Rect((rr.x + 3) if wide else (rr.right - 17), rr.y + 3, 14, 14)
+            kw = max(14, text(key, 9 if len(key) > 1 else 10, Theme.AMBER, True).get_width() + 5)
+            kr = pygame.Rect((rr.x + 3) if wide else (rr.right - 3 - kw), rr.y + 3, kw, 14)
             pygame.draw.rect(surf, (10, 9, 8), kr)
             pygame.draw.rect(surf, Theme.AMBER_DIM, kr, 1)
-            blit_text(surf, key, kr.center, 10, Theme.AMBER, bold=True, anchor="center",
-                      shadow=False)
+            blit_text(surf, key, kr.center, 9 if len(key) > 1 else 10, Theme.AMBER, bold=True,
+                      anchor="center", shadow=False)
         if b.active:
             pulse = int(160 + 90 * math.sin(self.time * 8))
             pygame.draw.rect(surf, (pulse, int(pulse * 0.75), 40), rr, 2)
@@ -1727,17 +2795,53 @@ class Sidebar:
         else:
             pygame.draw.rect(surf, (6, 6, 5), rr, 1)
 
+    def _strip_y(self) -> int:
+        """Top of the queue / research strip under the production buttons."""
+        bottom = (self._ability_top - 6) if self.ability_buttons else self.ctx_rect.bottom - 6
+        return bottom - PRODUCE_STRIP_H + 6
+
+    def _draw_research_strip(self, surf, bld) -> None:
+        """Research progress of a building that only researches (science center)."""
+        r = self.ctx_rect
+        world = self.game.world
+        st = world.research_state(bld.id) or {}
+        y = self._strip_y()
+        blit_text(surf, "RESEARCH", (r.x + 8, y + 2), 10, Theme.AMBER_DIM, bold=True, shadow=False)
+        opts = st.get("options", [])
+        done = sum(1 for o in opts if o.get("state") == "done")
+        blit_text(surf, f"{done}/{len(opts)} done", (r.right - 8, y + 2), 10, Theme.TEXT_DIM,
+                  anchor="topright", shadow=False)
+        bar = pygame.Rect(r.x + 8, y + 28, r.w - 16, 9)
+        if st.get("active"):
+            prog = float(st.get("progress", 0.0))
+            halted = st.get("halted")
+            name = self._upgrade_name(st["active"])
+            label = f"{name}  {int(prog * 100)}%"
+            if halted:
+                label += "  HALTED" if not bld.enabled else "  HALTED - LOW POWER"
+            blit_text(surf, fit_text(label, r.w - 16, 12, True), (r.x + 8, y + 13), 12,
+                      Theme.BAD if halted else Theme.AMBER, bold=True, shadow=False)
+            pygame.draw.rect(surf, (8, 8, 7), bar)
+            pygame.draw.rect(surf, Theme.AMBER if not halted else (150, 60, 50),
+                             (bar.x + 1, bar.y + 1, int((bar.w - 2) * prog), bar.h - 2))
+            pygame.draw.rect(surf, (90, 84, 74), bar, 1)
+        else:
+            idle = "All upgrades researched" if opts and done == len(opts) else \
+                "Idle - click an upgrade to research it"
+            blit_text(surf, fit_text(idle, r.w - 16, 12), (r.x + 8, y + 15), 12, Theme.TEXT_DIM,
+                      shadow=False)
+
     def _draw_queue(self, surf, bld) -> None:
         r = self.ctx_rect
         q = bld.queue
-        y = r.bottom - 44
+        y = self._strip_y()
         blit_text(surf, "QUEUE", (r.x + 8, y + 2), 10, Theme.AMBER_DIM, bold=True, shadow=False)
         x = r.x + 8
         sz = (40, 26)
         for i in range(data.MAX_QUEUE):
             cell = pygame.Rect(x + i * (sz[0] + 4), y + 14, sz[0], sz[1])
             if i < len(q):
-                surf.blit(self.game.sprites.icon(bld.faction, q[i]["role"], sz), cell)
+                surf.blit(safe_icon(self.game.sprites, bld.faction, q[i]["role"], sz), cell)
                 if i == 0:
                     pr = float(q[0].get("progress", 0.0))
                     pygame.draw.rect(surf, (0, 0, 0), (cell.x, cell.bottom - 3, cell.w, 3))
@@ -1768,7 +2872,10 @@ class Sidebar:
         for b in self.ability_buttons:
             self._draw_ability(surf, b)
         if mode == "produce":
-            self._draw_queue(surf, subj)
+            if subj.defn.produces:
+                self._draw_queue(surf, subj)
+            else:
+                self._draw_research_strip(surf, subj)
         surf.set_clip(old_clip)
 
     def _draw_bottom(self, surf: pygame.Surface) -> None:
@@ -1782,35 +2889,42 @@ class Sidebar:
         """Pre-render the icon sizes the panel uses (call during loading)."""
         faction = self.game.world.players[self.game.pid].faction
         sizes = set()
-        top = self.ctx_rect.y + self._header_h("build") + 4
-        rects = self._grid(len(data.CONSTRUCTION_MENU), top, self.ctx_rect.bottom - 6, min_h=34)
+        compact, cols = self._build_layout(1)
+        top = self.ctx_rect.y + (HEADER_COMPACT_H if compact else HEADER_H) + 4
+        rects = self._grid(len(data.CONSTRUCTION_MENU), top,
+                           self.ctx_rect.bottom - 6 - (0 if compact else self._ability_area_h(1)),
+                           min_h=34, cols=cols)
         if rects:
             sizes.add(rects[0].size)
-        producers = {len(d.produces) for d in data.BUILDINGS.values() if d.produces}
-        for n in sorted(producers | {2, 3, 5}):
-            rects = self._grid(n, top, self.ctx_rect.bottom - 6 - 44)
+        top = self.ctx_rect.y + HEADER_H + 4
+        producers = {(len(d.produces) + len(d.researches), d.can_disable or d.sellable)
+                     for d in data.BUILDINGS.values() if d.produces}
+        for n, row in sorted(producers):
+            bottom = self.ctx_rect.bottom - 6 - (self._ability_area_h(1) if row else 0)
+            cols = self._produce_cols(n, top, bottom - PRODUCE_STRIP_H)
+            rects = self._grid(n, top, bottom - PRODUCE_STRIP_H, cols=cols)
             if rects:
                 sizes.add(rects[0].size)
         sp = self.game.sprites
         for size in sizes:
             for role in data.CONSTRUCTION_MENU:
-                sp.icon(faction, role, size)
+                safe_icon(sp, faction, role, size)
             for role in data.UNIT_ROLES:
-                sp.icon(faction, role, size)
+                safe_icon(sp, faction, role, size)
         # multi-selection type buttons (2 or 3 columns, smaller cells)
         top = self.ctx_rect.y + self._header_h() + 4
         for n, cols in ((2, 2), (4, 2), (6, 3), (9, 3)):
             rects = self._grid(n, top, self.ctx_rect.bottom - 6, max_h=62, cols=cols, min_h=34)
             for role in data.UNIT_ROLES:
-                sp.icon(faction, role, rects[0].size)
+                safe_icon(sp, faction, role, rects[0].size)
         for role in data.UNIT_ROLES:
-            sp.icon(faction, role, (40, 26))
+            safe_icon(sp, faction, role, (40, 26))
         # header pictures for anything that can be selected, enemies included
         for fid in data.FACTION_IDS:
             for role in data.UNIT_ROLES:
-                sp.icon(fid, role, (76, 50))
+                safe_icon(sp, fid, role, (76, 50))
             for role in data.BUILDING_ROLES:
-                sp.icon(fid, role, (76, 50))
+                safe_icon(sp, fid, role, (76, 50))
 
 
 _MM_FOG_TABLE = bytes([255, 120, 0, 0] + [0] * 252)  # unexplored, explored, -, visible
