@@ -1373,7 +1373,7 @@ class MusicPlayer:
     #: per-piece playback level (the combat layer sits on the calm bed)
     LEVEL = {"menu": 1.0, "calm": 0.9, "combat": 0.8}
     #: CPU share of the generator thread in the menu / in a game
-    DUTY_MENU = 0.6
+    DUTY_MENU = 0.75
     DUTY_GAME = 0.35
 
     def __init__(self, volume: float = 0.4, cache_dir: Optional[str] = None,
@@ -1611,7 +1611,9 @@ class MusicPlayer:
     def _update_layer(self, dt: float) -> None:
         want = self._layer_wanted()
         target = 1.0 if want and self.mood == "combat" else 0.0
-        if self._combat_gain < target:
+        if self.stream != "calm":
+            self._combat_gain = 0.0          # it faded out together with the calm bed
+        elif self._combat_gain < target:
             self._combat_gain = min(target, self._combat_gain + dt / self.COMBAT_IN)
         elif self._combat_gain > target:
             self._combat_gain = max(target, self._combat_gain - dt / self.COMBAT_OUT)
