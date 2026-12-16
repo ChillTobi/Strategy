@@ -1755,3 +1755,89 @@ Played end to end through the real App for both factions (sections 10 and
   `test_leftover_transport_without_a_heliport_sets_its_vehicle_down`;
   `test_hard_outperforms_easy` compares units + buildings lost; no test
   is xfailed any more.
+
+
+## 12. Build queue — bulldozers queue construction sites (Ctrl + click)
+
+Binding for SIM, APP, GFX and AI (implemented in `world.py`, `entities.py`,
+`input.py`, `hud.py`; tests in `tests/test_v5_queue.py`).  Sections 2–11
+stay valid; the bulldozer queue reuses the wall line's `Unit.build_queue`
+(section 10), so wall building, resume-by-right-click, AI construction and
+save games work as before.  Also part of this update: the production queue of
+every producing building holds **`data.MAX_QUEUE` = 10** units (section 5).
+
+### 12.1 World commands and queries
+
+```python
+cmd_build(dozer_id, role, tx, ty, queue=False) -> bool
+    # queue=False: as before (a busy bulldozer is redirected; the earlier
+    #   unfinished site stays placed; its build queue is cleared).
+    # queue=True: the site is placed and paid exactly the same way (foundation,
+    #   blocks its tiles, event building_placed), but a bulldozer that is
+    #   constructing (build_plan non-empty) keeps its job and appends the site
+    #   to its build_queue (event build_queued).  An idle / otherwise busy
+    #   bulldozer starts at once (no build_queued).
+cmd_build_wall(dozer_ids, cells, queue=False) -> int
+    # queue=True: constructing bulldozers append their share of the line to
+    #   build_queue; the others start on it as before.  wall_placed gets
+    #   "queued": bool (True if at least one bulldozer queued it).
+build_plan(dozer_id) -> list[int]
+    # [current site] + queued sites, unfinished own live sites only, in the
+    # order they will be built (duplicates dropped); [] when not constructing.
+sell_value(bid)      # a site with build_progress == 0 refunds 100 % of paid
+                     # (started sites keep the 80 % rule of section 10)
+```
+
+### 12.2 Rules
+
+* When the current site is finished, destroyed, sold or lost to another
+  owner, the bulldozer takes the next valid site of `build_queue` (sites no
+  other own bulldozer works on first — groups on a wall line spread out; for
+  a single bulldozer simply the queue order) and drives there.  Sites that
+  are gone or complete are dropped from the queue.
+* A site the bulldozer cannot reach (`MAX_BUILD_TRIES` failed approaches,
+  event `cannot_build` "Construction site unreachable") is skipped when more
+  sites are queued; it stays as a foundation.
+* `clear_orders` empties the queue: STOP, any new non-queued order (move,
+  repair, a plain `cmd_build`, `cmd_resume_build` ...) clears it; the queued
+  sites stay as foundations (resume them by right-click).  Losing the main
+  building gives the whole job up as before.
+* A dead bulldozer leaves its sites as foundations.
+* Saved and restored with the unit (`build_queue`; old saves: `[]`).
+
+### 12.3 Event
+
+```python
+{"type": "build_queued", "pid", "id" (site), "dozer", "role", "pos"}
+    # pos: 1-based place of the site in build_plan (2 = right after the current one)
+```
+
+### 12.4 APP / GFX
+
+* **Input** (`InputController`): a left-click in placement mode with Ctrl
+  held (`KMOD_CTRL` on the event or `app.ctrl_held()`) calls
+  `try_place(queue=True)` → `cmd_build(..., queue=True)` for the selected
+  bulldozer with the shortest `build_plan` (then the one whose plan ends
+  nearest, `queue_dozer`).  Placement stays active
+  (`InputController.queue_placing`) while Ctrl is held; choosing another type
+  in the menu keeps queueing; releasing Ctrl ends placement mode (checked in
+  `update`, never in the middle of a wall drag), as do right-click / Esc.
+  Ctrl + drag in wall mode → `cmd_build_wall(..., queue=True)` and the wall
+  tool stays active while Ctrl is held.  Ctrl + 1..9 and Ctrl + right-click
+  (force move) are unchanged.
+* **Overlay** (`InputController.draw_overlay` → `_draw_build_queue`): for
+  every selected own bulldozer with a plan (`build_queue_routes()` →
+  `[(dozer, [sites])]`) a thin dashed route from the bulldozer through its
+  sites and a numbered badge on each site (1 = current, green; 2, 3 ...
+  amber); a site shared by several selected bulldozers is numbered once.
+  While placing with Ctrl held, a "Build queue #n" plate follows the mouse.
+* **HUD**: `Hud.build_status(unit)` → `(site name, queued count)` or None;
+  the status line of a selected constructing bulldozer reads
+  "Building X - Queue: n" (in the compact construction-menu header of small
+  windows it replaces the icon: "Building X" / "Queue: n" + health bar).
+  Build-menu tooltips add "Ctrl+click: add to build queue" (walls:
+  "Ctrl+drag: add to build queue").  Messages: `build_queued` → "X added to
+  the build queue (#n)", `wall_placed` with `queued` → "Wall: n segments
+  queued (... oil)".
+* **AI**: may use `queue=True` but does not have to; production respects
+  `data.MAX_QUEUE` (= 10) through `cmd_train`.

@@ -942,8 +942,12 @@ class Sidebar:
             self.notify(f"Repair complete: {self._bname(pid, ev.get('role', ''))}", "good")
         elif t == "wall_placed":
             n = int(ev.get("count", 0))
-            self.notify(f"Wall: {n} segment{'s' if n != 1 else ''} placed "
+            self.notify(f"Wall: {n} segment{'s' if n != 1 else ''} "
+                        f"{'queued' if ev.get('queued') else 'placed'} "
                         f"({int(ev.get('cost', 0))} oil)", "info")
+        elif t == "build_queued":
+            self.notify(f"{self._bname(pid, ev.get('role', ''))} added to the build queue "
+                        f"(#{int(ev.get('pos', 0))})", "info")
         elif t == "research_started":
             self.notify(f"Research started: {self._upgrade_name(ev.get('upgrade'))}", "info")
         elif t == "research_complete":
@@ -2045,8 +2049,10 @@ class Sidebar:
                 elif getattr(d, "wall", False):
                     lines.append((f"Click or [{b.hotkey_name}], then press and drag a line on "
                                   "the map (Shift: keep drawing)", Theme.TEXT_DIM))
+                    lines.append(("Ctrl+drag: add to build queue", Theme.TEXT_DIM))
                 else:
                     lines.append((f"Click or [{b.hotkey_name}], then place on the map", Theme.TEXT_DIM))
+                    lines.append(("Ctrl+click: add to build queue", Theme.TEXT_DIM))
             elif b.kind == "train":
                 d = data.unit_def(b.faction, b.role)
                 lines.append((f"Cost: {d.cost} oil  |  Time: {d.build_time:.0f}s",
@@ -2581,10 +2587,12 @@ class Sidebar:
                 or (mode == "produce" and self._produce_compact):
             ents = subj if isinstance(subj, list) else [subj]
             e = ents[0]
-            surf.blit(safe_icon(sp, e.faction, e.role, (50, 33)), (r.x + 6, r.y + 4))
             right = r.right - 8
             if self.ability_buttons and self.ability_buttons[0].rect.y < r.y + HEADER_COMPACT_H:
                 right = self.ability_buttons[0].rect.x - 6    # commands share the header
+            if mode == "build" and len(ents) == 1 and self._draw_compact_queue(surf, e, right):
+                return
+            surf.blit(safe_icon(sp, e.faction, e.role, (50, 33)), (r.x + 6, r.y + 4))
             x, w = r.x + 62, right - r.x - 62
             name = e.defn.name if len(ents) == 1 else f"{len(ents)} units selected"
             size = next((sz for sz in (15, 13, 12)
@@ -2616,6 +2624,36 @@ class Sidebar:
         if mode in ("building", "unit"):
             self._draw_details(surf, e, r.x + 10, r.y + self._header_h() + 8)
 
+    def build_status(self, e) -> Optional[Tuple[str, int]]:
+        """(site name, queued sites) of an own bulldozer that is constructing
+        (section 12), else None."""
+        world = self.game.world
+        if e.kind != "unit" or e.owner != self.game.pid or not hasattr(world, "build_plan"):
+            return None
+        plan = world.build_plan(e.id)
+        site = world.get(plan[0]) if plan else None
+        return (site.defn.name, len(plan) - 1) if site is not None else None
+
+    def _draw_compact_queue(self, surf, e, right) -> bool:
+        """Compact construction-menu header of a constructing bulldozer: the
+        status "Building X" and "Queue: n" take the place of the icon (small
+        windows have no status line)."""
+        st = self.build_status(e)
+        if st is None:
+            return False
+        r = self.ctx_rect
+        x, w = r.x + 8, right - r.x - 8
+        label = f"Building {st[0]}"
+        size, bold = next(((sz, b) for sz, b in ((12, True), (11, True), (11, False), (10, False))
+                           if text(label, sz, Theme.AMBER, b).get_width() <= w), (10, False))
+        blit_text(surf, fit_text(label, w, size, bold), (x, r.y + 4 + (12 - size)), size,
+                  Theme.AMBER, bold=bold)
+        q = f"Queue: {st[1]}"
+        blit_text(surf, q, (x, r.y + 21), 11, Theme.TEXT, shadow=False)
+        qx = x + text(q, 11, Theme.TEXT).get_width() + 8
+        self._draw_hp(surf, qx, r.y + 25, max(10, right - qx), e.hp_ratio())
+        return True
+
     def _entity_lines(self, surf, e, x, y, right) -> None:
         world = self.game.world
         pid = self.game.pid
@@ -2631,6 +2669,9 @@ class Sidebar:
         blit_text(surf, f"{int(math.ceil(e.hp))}/{int(e.max_hp)}", (right, y + 43), 10,
                   Theme.TEXT_DIM, anchor="topright", shadow=False)
         status = e.status_text() if hasattr(e, "status_text") else ""
+        st = self.build_status(e)
+        if st is not None:              # section 12: the bulldozer's build queue
+            status = f"Building {st[0]} - Queue: {st[1]}"
         if e.owner != pid:
             status = "Enemy structure" if e.kind == "building" else "Enemy unit"
         r = self.ctx_rect

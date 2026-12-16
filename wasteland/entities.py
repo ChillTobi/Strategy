@@ -1223,6 +1223,12 @@ class Unit(Entity):
                 # cannot reach the site: give up (right-click it again to retry)
                 world.emit("cannot_build", pid=self.owner,
                            reason="Construction site unreachable")
+                if self.build_queue:
+                    # skip it: go on with the next queued site (section 12)
+                    self.build_id = None
+                    self.tries = 0
+                    self.stop_moving()
+                    return
                 self._give_up_build()
                 return
             sx, sy = world.build_spot(site, self, self.tries)

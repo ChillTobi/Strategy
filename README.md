@@ -202,7 +202,8 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
 | Flamethrowers on an oil rig | The cursor turns into a flame (**Ignite**): a right-click sets the rig on fire |
 | Hover a fire | After a moment a plate shows "Burning ground" or "Burning oil rig" and the seconds left |
 | Target modes | After **ATTACK** (A), **REPAIR** (K), **SABOTAGE** (J), **MARK** (M), **DROP SCANNER** (C), **RECON** (R) or **LAUNCH** (N) the cursor changes and the area or target is previewed (range circles, red when out of reach). Left-click gives the order, Shift + left-click keeps the mode, right-click or Esc cancels. ATTACK: left-click an enemy to attack it, the ground to attack-move (move and fight everything met on the way); bombers fly a bomb run there. ATTACK, MARK, DROP SCANNER, RECON and LAUNCH also take a left-click on the minimap |
-| Concrete wall | Pick the wall in the construction menu, then press the left button on the first tile, drag and release: a straight line (horizontal, vertical or diagonal, up to 24 segments) is previewed with every segment green or red and the total cost; the selected bulldozers build the valid segments one after another. Shift keeps the wall tool, right-click or Esc cancels |
+| Concrete wall | Pick the wall in the construction menu, then press the left button on the first tile, drag and release: a straight line (horizontal, vertical or diagonal, up to 24 segments) is previewed with every segment green or red and the total cost; the selected bulldozers build the valid segments one after another. Shift keeps the wall tool, Ctrl + drag adds the line to the bulldozer's build queue, right-click or Esc cancels |
+| Ctrl + left-click (placing a building) | **Build queue**: the site is placed and paid at once, but a bulldozer that is already constructing finishes its current job first and then drives to the queued sites in order. Placement stays active while Ctrl is held, so you can queue several buildings in a row (pick another type in the menu with Ctrl still held to keep queueing); releasing Ctrl, right-click or Esc ends it. With the bulldozer selected its sites show their order (1, 2, 3 ...) and a dashed route, and the panel reads "Building X - Queue: n". A plain click (no Ctrl) or STOP clears the queue; the queued sites stay as foundations |
 | Hover an oil field | After a moment a plate shows whether it is a **deep field** and how much oil is left |
 
 ### Sidebar (navigation panel)
@@ -227,6 +228,8 @@ The context panel shows:
 * **Bulldozer selected**: the construction menu. Click a building, move the
   ghost (green = OK, red = blocked) and left-click to place it. Right-click or
   Esc cancels. The nearest selected bulldozer drives there and builds it.
+  Ctrl + click adds the building to the bulldozer's build queue instead
+  (see Controls); the header then shows "Building X - Queue: n".
   The oil rig ghost snaps to the nearest free spot of the oil field under
   the mouse.
 * **Barracks, factory, heliport or main building selected**: its
@@ -385,6 +388,9 @@ destroyed, the oil for its unfinished queue is refunded.
   soldier with medics selected to send them there.
 * A bulldozer that was pulled away from a construction site can finish it
   later: select it and right-click the site.
+* Hold Ctrl while placing to plan a whole base at once: the bulldozer works
+  through its build queue on its own (queued sites that were destroyed or
+  sold are skipped).
 * Helicopters have the longest sight in the game (12 tiles). Use them to
   scout the fog.
 * Units gain veterancy (+12% damage per level) at 3, 7 and 12 kills.
@@ -492,7 +498,8 @@ Raiders simply cannot train new ones.
 | missile launcher (Coalition only) | Cruise Missile Launcher | - | 2x2 | 2000 / - | 900 / - | -60 | science center | BUY MISSILE (3000 oil, loads 5 min, paused while disabled or on low power), then LAUNCH at any visible spot: Cruise Missile (1300 dmg at the centre, blast 2.5 tiles with falloff, 1100 px/s, cannot be intercepted); destroys a power plant, heliport or repair station in one hit, the main building only loses about 40% |
 
 Every building except the main building can be sold for 80% of the price
-paid (a site under construction: 80% of what was spent so far). Buildings
+paid (a site under construction: 80% of what was spent so far; a foundation
+whose construction has not started yet, e.g. a queued one, refunds 100%). Buildings
 with negative power can be disabled. A bulldozer repair from 0 to full costs
 35% of the building's price.
 
