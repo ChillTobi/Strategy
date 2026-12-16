@@ -87,6 +87,7 @@ DRAG_THRESHOLD = 5          # px before a left press becomes a box drag
 DOUBLE_CLICK_TIME = 0.35    # s
 GROUP_DOUBLE_TAP = 0.45     # s: pressing a group key twice centres the camera
 MARKER_TIME = 0.7           # s a command marker stays visible
+QUEUE_ROUTE_COLOR = (242, 196, 84)    # bulldozer build queue: route line and order badges
 
 _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242, 172, 52),
                 "harvest": (242, 172, 52), "build": (250, 210, 70), "heal": (120, 230, 255),
@@ -476,7 +477,7 @@ def _dashed_circle(surf: pygame.Surface, col, center, radius: float, segments: i
     surf.blit(layer, box.topleft)
 
 
-def _dashed_line(surf: pygame.Surface, col, a, b, dash: int = 8) -> None:
+def _dashed_line(surf: pygame.Surface, col, a, b, dash: int = 8, width: int = 2) -> None:
     ax, ay = a
     bx, by = b
     d = math.hypot(bx - ax, by - ay)
@@ -486,7 +487,8 @@ def _dashed_line(surf: pygame.Surface, col, a, b, dash: int = 8) -> None:
     t = 0.0
     while t < d:
         t1 = min(d, t + dash)
-        pygame.draw.line(surf, col, (ax + ux * t, ay + uy * t), (ax + ux * t1, ay + uy * t1), 2)
+        pygame.draw.line(surf, col, (ax + ux * t, ay + uy * t), (ax + ux * t1, ay + uy * t1),
+                         width)
         t += dash * 2
 
 
@@ -513,6 +515,9 @@ class InputController:
         #: wall placement: first tile of the line being dragged (None: no drag)
         self.wall_start: Optional[Tuple[int, int]] = None
         self._wall_shift = False
+        self._wall_ctrl = False
+        #: a Ctrl + click queued a building: placement ends when Ctrl is released
+        self.queue_placing = False
         self._hover_still = 0.0            # s the mouse rested on the same map tile
         self._hover_tile: Optional[Tuple[int, int]] = None
         self.hover_id: Optional[int] = None
@@ -1233,6 +1238,11 @@ class InputController:
         self.placement_role = None
         self.placement_tile = None
         self.wall_start = None
+        self.queue_placing = False
+
+    def _ctrl(self, ev=None) -> bool:
+        """Is Ctrl held (on the event's modifiers or the keyboard state)?"""
+        return bool(getattr(ev, "mod", 0) & pygame.KMOD_CTRL) or self.game.app.ctrl_held()
 
     # -- wall lines (press, drag, release) ----------------------------------
     def wall_mode(self) -> bool:
@@ -1270,16 +1280,18 @@ class InputController:
                 "cost": cost, "total": valid * cost, "valid": valid,
                 "affordable": min(valid, afford), "dragging": self.wall_start is not None}
 
-    def start_wall(self, pos, shift: bool = False) -> None:
+    def start_wall(self, pos, shift: bool = False, ctrl: bool = False) -> None:
         """Left press in wall placement: the line starts at the tile under ``pos``."""
         self._update_placement_tile(pos)
         if self.placement_tile is not None:
             self.wall_start = self.placement_tile
             self._wall_shift = shift
+            self._wall_ctrl = ctrl
 
-    def finish_wall(self, pos, shift: bool = False) -> int:
-        """Left release: queue the dragged line for the selected bulldozers.
-        Returns the number of segments placed."""
+    def finish_wall(self, pos, shift: bool = False, ctrl: bool = False) -> int:
+        """Left release: queue the dragged line for the selected bulldozers
+        (Ctrl: append it to their build queue).  Returns the number of
+        segments placed."""
         self._update_placement_tile(pos)
         cells = self.wall_cells()
         self.wall_start = None
@@ -1287,12 +1299,16 @@ class InputController:
         if not cells or not dozers:
             self.cancel_placement()
             return 0
-        n = self.world.cmd_build_wall([u.id for u in dozers], cells)
+        queue = ctrl or self._wall_ctrl
+        self._wall_ctrl = False
+        n = self.world.cmd_build_wall([u.id for u in dozers], cells, queue=queue)
         if n:
             mx, my = cells[len(cells) // 2]
             self._add_marker((mx + 0.5) * TILE, (my + 0.5) * TILE, "build")
             self._ui_sound()
-            if not (shift or self._wall_shift):
+            if queue:
+                self.queue_placing = True     # Ctrl: keep queueing until it is released
+            elif not (shift or self._wall_shift):
                 self.cancel_placement()   # Shift: keep drawing walls
         return n
 
@@ -1371,8 +1387,26 @@ class InputController:
         return {"faction": faction, "role": role, "tx": tx, "ty": ty, "valid": valid,
                 "tiles": tiles}
 
-    def try_place(self) -> bool:
-        """Left click in placement mode: build with the nearest selected dozer."""
+    def queue_dozer(self, cx: float, cy: float):
+        """Selected bulldozer a Ctrl + click at world (cx, cy) queues for: the
+        one with the shortest build plan, then the one whose plan (or itself)
+        ends nearest."""
+        w = self.world
+        best, best_key = None, None
+        for u in self.selected_dozers():
+            plan = w.build_plan(u.id)
+            last = w.get(plan[-1]) if plan else u
+            key = (len(plan), (last.x - cx) ** 2 + (last.y - cy) ** 2)
+            if best_key is None or key < best_key:
+                best, best_key = u, key
+        return best
+
+    def try_place(self, queue: bool = False) -> bool:
+        """Left click in placement mode: build with the nearest selected dozer.
+
+        ``queue`` (Ctrl held): add the site to a bulldozer's build queue
+        (section 12) and stay in placement mode until Ctrl is released.
+        """
         if not self.placement_role or self.placement_tile is None:
             return False
         dozers = self.selected_dozers()
@@ -1382,11 +1416,17 @@ class InputController:
         tx, ty = self.placement_tile
         fw, fh = self._footprint(self.placement_role)
         cx, cy = (tx + fw / 2.0) * TILE, (ty + fh / 2.0) * TILE
-        dozer = min(dozers, key=lambda u: (u.x - cx) ** 2 + (u.y - cy) ** 2)
-        ok = self.world.cmd_build(dozer.id, self.placement_role, tx, ty)
+        if queue:
+            dozer = self.queue_dozer(cx, cy)
+        else:
+            dozer = min(dozers, key=lambda u: (u.x - cx) ** 2 + (u.y - cy) ** 2)
+        ok = self.world.cmd_build(dozer.id, self.placement_role, tx, ty, queue=queue)
         if ok:
             self._add_marker(cx, cy, "build")
-            self.cancel_placement()
+            if queue:
+                self.queue_placing = True     # Ctrl: keep queueing until it is released
+            else:
+                self.cancel_placement()
         return ok
 
     # ------------------------------------------------------------------
@@ -1403,10 +1443,10 @@ class InputController:
             if ev.button == 1 and vr.collidepoint(ev.pos):
                 if self.placement_role:
                     if self.wall_mode():
-                        self.start_wall(ev.pos, app.shift_held())
+                        self.start_wall(ev.pos, app.shift_held(), self._ctrl(ev))
                         return True
                     self._update_placement_tile(ev.pos)
-                    self.try_place()
+                    self.try_place(queue=self._ctrl(ev))
                     return True
                 if self.target_mode:
                     # Shift: keep the mode (e.g. aim with the remaining trucks)
@@ -1440,7 +1480,7 @@ class InputController:
                 self.camera.end_drag()
                 return True
             if ev.button == 1 and self.wall_start is not None:
-                self.finish_wall(ev.pos, app.shift_held())
+                self.finish_wall(ev.pos, app.shift_held(), self._ctrl(ev))
                 return True
             if ev.button == 1 and self._press is not None:
                 shift = self._press_shift or app.shift_held()
@@ -1586,6 +1626,8 @@ class InputController:
             self.hover_id = None
             self._hover_tile, self._hover_still = None, 0.0
         self._update_drag(pos)
+        if self.queue_placing and self.wall_start is None and not self.game.app.ctrl_held():
+            self.cancel_placement()           # Ctrl released after queueing: done
         self._update_placement_tile(pos)
         for m in self.markers:
             m[3] += dt
@@ -1678,6 +1720,7 @@ class InputController:
             self._draw_target_preview(surf)
         if not self.placement_role and self.target_mode in (None, "attack"):
             self._draw_min_range(surf)
+        self._draw_build_queue(surf)
         if self.wall_mode():
             self._draw_wall_ghost(surf)
         elif self.placement_role == "oil_rig" or (
@@ -1715,6 +1758,57 @@ class InputController:
                 pygame.draw.line(surf, col, tip, (sx - 4, tip[1] + 4 * up), 2)
                 pygame.draw.line(surf, col, tip, (sx + 4, tip[1] + 4 * up), 2)
         surf.set_clip(old)
+
+    # -- bulldozer build queue (section 12) ----------------------------------
+    def build_queue_routes(self) -> List[Tuple[object, List[object]]]:
+        """``[(dozer, [site, ...])]`` for the selected own bulldozers that are
+        constructing: the current site first, then the queued ones in order."""
+        w = self.world
+        out = []
+        for u in self.selected_dozers():
+            sites = [w.get(i) for i in w.build_plan(u.id)]
+            sites = [b for b in sites if b is not None]
+            if sites:
+                out.append((u, sites))
+        return out
+
+    def _draw_build_queue(self, surf: pygame.Surface) -> None:
+        """Dashed route from each selected bulldozer through its construction
+        sites, every site tagged with its place in the order (1, 2, 3 ...);
+        while placing with Ctrl held, a "queue #n" label at the cursor."""
+        cam = self.camera
+        routes = self.build_queue_routes()
+        if routes:
+            old = surf.get_clip()
+            surf.set_clip(cam.view_rect)
+            labelled = {}
+            for u, sites in routes:
+                pts = [cam.world_to_screen(u.x, u.y)]
+                pts += [cam.world_to_screen(b.x, b.y) for b in sites]
+                for a, b in zip(pts, pts[1:]):
+                    _dashed_line(surf, (20, 16, 10), (a[0] + 1, a[1] + 1),
+                                 (b[0] + 1, b[1] + 1), 6, 1)
+                    _dashed_line(surf, QUEUE_ROUTE_COLOR, a, b, 6, 1)
+                for n, b in enumerate(sites, 1):
+                    labelled.setdefault(b.id, (n, pts[n]))
+            for n, (sx, sy) in labelled.values():
+                img = text(str(n), 13, (20, 16, 10), True)
+                r = max(9, img.get_width() // 2 + 5)
+                pygame.draw.circle(surf, (20, 16, 10), (int(sx), int(sy)), r + 1)
+                pygame.draw.circle(surf, QUEUE_ROUTE_COLOR if n > 1 else Theme.GOOD,
+                                   (int(sx), int(sy)), r)
+                surf.blit(img, img.get_rect(center=(int(sx), int(sy) + 1)))
+            surf.set_clip(old)
+        if (self.placement_role and not self.wall_mode() and self.placement_tile is not None
+                and self.game.app.ctrl_held() and self.selected_dozers()):
+            pos = self.game.app.mouse_pos
+            if cam.view_rect.collidepoint(pos):
+                tx, ty = self.placement_tile
+                fw, fh = self._footprint(self.placement_role)
+                dz = self.queue_dozer((tx + fw / 2.0) * TILE, (ty + fh / 2.0) * TILE)
+                n = len(self.world.build_plan(dz.id)) + 1 if dz is not None else 1
+                self._plate(surf, pos, [(f"Build queue #{n}", 12, QUEUE_ROUTE_COLOR, True)],
+                            below=26)
 
     # -- target previews ------------------------------------------------------
     def _plate(self, surf: pygame.Surface, pos, lines, below: int = 18) -> None:

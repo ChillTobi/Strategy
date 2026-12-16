@@ -1154,8 +1154,14 @@ class World:
             else:
                 self.cmd_move(ids_of("move"), x, y)
 
-    def cmd_build(self, dozer_id: int, role: str, tx: int, ty: int) -> bool:
-        """Place a construction site, pay for it and send the bulldozer."""
+    def cmd_build(self, dozer_id: int, role: str, tx: int, ty: int,
+                  queue: bool = False) -> bool:
+        """Place a construction site, pay for it and send the bulldozer.
+
+        ``queue`` (Ctrl + click, section 12): a bulldozer that is already
+        constructing keeps its job and builds the new site afterwards (event
+        ``build_queued``); an idle / otherwise busy bulldozer starts at once.
+        """
         dozer = self.get(dozer_id)
         if dozer is None or dozer.kind != "unit" or not dozer.defn.can_build:
             return False
@@ -1179,8 +1185,32 @@ class World:
         self.emit("building_placed", pid=pid, id=b.id, role=role)
         self._nudge_units_from(b)
         self._repath_through(set(b.blocked_tiles()))
-        self.cmd_resume_build([dozer.id], b.id)
+        if queue and self._building_now(dozer):
+            dozer.build_queue.append(b.id)
+            self.emit("build_queued", pid=pid, id=b.id, dozer=dozer.id, role=role,
+                      pos=len(self.build_plan(dozer.id)))
+        else:
+            self.cmd_resume_build([dozer.id], b.id)
         return True
+
+    def _building_now(self, dozer: Unit) -> bool:
+        """Is ``dozer`` on a construction job (current site or queued ones)?"""
+        return dozer.order == "build" and bool(self.build_plan(dozer.id))
+
+    def build_plan(self, dozer_id: int) -> List[int]:
+        """Construction order of bulldozer ``dozer_id``: the site it builds now
+        followed by its queued sites (unfinished own sites only, in order);
+        ``[]`` when it is not constructing."""
+        u = self.get(dozer_id)
+        if u is None or u.kind != "unit" or u.order != "build":
+            return []
+        out = []
+        for sid in [u.build_id] + list(u.build_queue):
+            s = self.get(sid) if sid is not None else None
+            if (s is not None and s.kind == "building" and s.alive and not s.complete
+                    and s.owner == u.owner and s.id not in out):
+                out.append(s.id)
+        return out
 
     def _nudge_units_from(self, b: Building) -> None:
         """Get the owner's ground units off a new footprint without losing orders.
@@ -1471,10 +1501,13 @@ class World:
         return True
 
     def sell_value(self, bid) -> int:
-        """Oil a sale of building ``bid`` refunds (``SELL_RATIO`` of the price paid)."""
+        """Oil a sale of building ``bid`` refunds (``SELL_RATIO`` of the price paid;
+        all of it for a site whose construction never started)."""
         b = self.get(bid)
         if b is None or b.kind != "building" or not b.defn.sellable:
             return 0
+        if not b.complete and b.build_progress <= 0.0:
+            return int(round(b.paid))       # construction never started: full refund
         return int(round(b.paid * data.SELL_RATIO))
 
     def can_sell(self, bid) -> Tuple[bool, str]:
@@ -1651,12 +1684,14 @@ class World:
             out.append((tx, ty, self.placement_problem(pid, data.WALL_ROLE, tx, ty, builder)))
         return out
 
-    def cmd_build_wall(self, dozer_ids, cells) -> int:
+    def cmd_build_wall(self, dozer_ids, cells, queue: bool = False) -> int:
         """Place a line of wall segments (paid each) for the bulldozers to build.
 
         Invalid segments are skipped; placement stops when the oil runs out.
         The bulldozers then build the segments one after another (a group
-        spreads over the line).  Returns the number of segments placed.
+        spreads over the line).  ``queue`` (Ctrl + drag): bulldozers that are
+        constructing append the line to their build queue instead.  Returns
+        the number of segments placed.
         """
         dozers = [u for u in self._units(dozer_ids) if u.defn.can_build]
         if not dozers:
@@ -1698,16 +1733,21 @@ class World:
             return 0
         self._repath_through({t for b in placed for t in b.blocked_tiles()})
         ids = [b.id for b in placed]
-        self.emit("wall_placed", pid=pid, ids=list(ids), count=len(ids),
-                  cost=cost * len(ids))
         n = len(dozers)
+        queued = False
         for k, u in enumerate(dozers):
             start = (k * len(ids)) // n
+            if queue and self._building_now(u):
+                u.build_queue.extend(ids[start:] + ids[:start])
+                queued = True
+                continue
             u.clear_orders(self)
             u.order = "build"
             u.build_id = ids[start]
             u.build_queue = ids[start + 1:] + ids[:start]
             u.tries = 0
+        self.emit("wall_placed", pid=pid, ids=list(ids), count=len(ids),
+                  cost=cost * len(ids), queued=queued)
         return len(ids)
 
     def wall_links(self, b: Building) -> List[Tuple[int, int]]:
