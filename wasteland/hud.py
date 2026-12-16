@@ -3058,7 +3058,7 @@ class Sidebar:
                                            else "Landed - loading"),
                                "unloading": "Landed - unloading"}.get(cs, ""),
                               Theme.AMBER))
-            if hs.get("mode") == "bomber" or hs.get("bombs", 0):
+            if hs.get("mode") == "bomber":
                 bombs, mx = hs.get("bombs", 0), hs.get("max_bombs", 0)
                 lines.append((f"Bombs: {bombs}/{mx}", Theme.TEXT if bombs else Theme.WARN))
             if hs.get("rearm_state") == "reloading":
