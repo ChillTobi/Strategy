@@ -60,13 +60,47 @@ mountains are extruded, and everything casts shadows.
 
 ## Installation
 
-Python 3.10 or newer is required.
+Python 3.10 or newer is required. The installer creates a virtual environment
+in `.venv` inside the game folder and installs the only dependency,
+`pygame-ce`, into it, so nothing is installed system-wide.
+
+**Windows:** double-click `install.bat`, then start the game with `start.bat`.
+
+**Linux:**
 
 ```bash
-pip install -r requirements.txt     # installs pygame-ce
+./install.sh      # standard installation into .venv
+./start.sh        # start the game
 ```
 
-The only dependency is `pygame-ce`. Plain `pygame` 2.x also works.
+`start.bat` / `start.sh` run the standard installation automatically if the game
+is not installed yet, and pass extra arguments to the game (for example
+`./start.sh --quickstart raiders`).
+
+The install scripts only find a suitable Python and run `install.py`, which
+takes these options (pass them to `install.bat` / `install.sh` or run
+`python install.py` directly):
+
+| Option | Meaning |
+|---|---|
+| *(none)* | Standard installation: create `.venv` and install the dependencies |
+| `--exe` | Also build a standalone executable with PyInstaller: `dist\WastelandCommand.exe` on Windows (no Python needed to run it), a native binary on Linux |
+| `--onedir` | With `--exe`: build a folder instead of a single file (starts faster) |
+| `--recreate` | Delete and rebuild the virtual environment |
+| `--venv DIR` | Use another folder for the virtual environment |
+| `--no-venv` | Install into the running Python instead of a virtual environment |
+| `--run` | Start the game when the installation is done |
+
+Notes:
+* On Debian/Ubuntu the virtual environment needs the `python3-venv` package
+  (`sudo apt install python3-venv`).
+* The virtual environment stores absolute paths: after moving the game folder,
+  run the installer with `--recreate`.
+* Settings and save games live in your home folder (`~/.wasteland_command`),
+  so reinstalling or using the `.exe` keeps them.
+
+Manual installation without the scripts: `pip install -r requirements.txt`
+(plain `pygame` 2.x also works instead of `pygame-ce`).
 
 ## Running
 
@@ -312,6 +346,9 @@ hard. Otherwise it plays by the same rules and only sees what its units see
 ```
 main.py                   entry point (python main.py)
 requirements.txt
+install.py                installer: venv (default) or --exe build with PyInstaller
+install.sh / install.bat  standard installation (Linux / Windows)
+start.sh / start.bat      start the game from .venv (installs first if needed)
 docs/ARCHITECTURE.md      the module contract (APIs between the modules)
 wasteland/
   settings.py             constants (tile size, sidebar, projection, light) + UserSettings
