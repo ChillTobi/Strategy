@@ -33,7 +33,7 @@ import random
 import sys
 import time
 import traceback
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Tuple
 
 import pygame
 
@@ -45,6 +45,7 @@ from .input import (MINIMAP_TARGET_MODES, SCROLL_CURSORS, TARGET_CURSORS, InputC
 from .menus import (TIPS, Backdrop, GameOverScene, MainMenuScene, MessageScene, NewGameScene,
                     PauseScene, draw_loading)
 from .settings import DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, SIM_DT, TILE, UserSettings
+from .music import CombatMeter, MusicPlayer
 from .sound import SoundManager
 from .ui_widgets import Scene, Theme, Widget, blit_text
 
@@ -52,6 +53,10 @@ from .ui_widgets import Scene, Theme, Widget, blit_text
 MAX_SIM_STEPS = 5
 #: delay between the game_over event and the victory / defeat screen
 GAME_OVER_DELAY = 2.5
+#: seconds between two looks for visible fires (crackling ambience)
+FIRE_SOUND_EVERY = 0.5
+#: input events after which the sound acknowledges new selections / orders
+_ACK_EVENTS = (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)
 
 
 def _finite(v) -> Optional[float]:
@@ -137,7 +142,10 @@ class GameScene(Scene):
         self.game_over_t: Optional[float] = None
         self.game_over_shown = False
         self.edge_dir = (0, 0)
+        self._fire_sound_t = 0.0
         self._ai_failed: set = set()
+        #: calm / combat decision for the background music (see App.update_music)
+        self.music_meter = CombatMeter()
         if world.winner is not None or getattr(world, "game_over", False):
             # a save of a finished battle: show the victory / defeat screen
             # right away instead of resuming a decided game
@@ -148,6 +156,17 @@ class GameScene(Scene):
     # ------------------------------------------------------------------
     def notify(self, msg: str, kind: str = "info") -> None:
         self.hud.notify(msg, kind)
+
+    def visible_fires(self) -> List[Tuple[float, float]]:
+        """Centres of the burning fields the human player can see (sound)."""
+        world = self.world
+        m = world.map
+        out = []
+        for f in getattr(world, "fires", ()):
+            tx, ty = int(f["x"] // TILE), int(f["y"] // TILE)
+            if m.in_bounds(tx, ty) and world.tile_visible(self.pid, tx, ty):
+                out.append((f["x"], f["y"]))
+        return out
 
     def open_pause_menu(self) -> None:
         if self.app.top is self:
@@ -171,6 +190,8 @@ class GameScene(Scene):
 
     def on_cover(self) -> None:
         self.reset_pointer_state()
+        if self.sound is not None:
+            self.sound.silence_loops()      # sound hook: no engines under a menu
 
     def on_exit(self) -> None:
         self.reset_pointer_state()
@@ -193,6 +214,16 @@ class GameScene(Scene):
     # events
     # ------------------------------------------------------------------
     def handle_event(self, ev) -> None:
+        snd = self.sound
+        if snd is None or ev.type not in _ACK_EVENTS:
+            self._handle_event(ev)
+            return
+        # sound hook: a radio voice / engine rev answers orders and selections
+        before = snd.order_snapshot(self.world, self.input.selection, self.pid)
+        self._handle_event(ev)
+        snd.acknowledge(self.world, before, self.input.selection, self.pid)
+
+    def _handle_event(self, ev) -> None:
         if ev.type == getattr(pygame, "WINDOWFOCUSLOST", -1):
             self.reset_pointer_state()
             return
@@ -254,6 +285,8 @@ class GameScene(Scene):
 
     def process_world_events(self) -> List[dict]:
         events = self.world.drain_events()
+        self.hud.scan_events(events)
+        self.music_meter.observe(events, self.world, self.pid, self.camera.world_rect())
         for ev in events:
             self.effects.handle(ev)
             if self.sound is not None:
@@ -283,6 +316,7 @@ class GameScene(Scene):
         if steps >= MAX_SIM_STEPS:
             self.acc = 0.0          # drop the backlog instead of spiralling
         self.process_world_events()
+        self.music_meter.update(dt)
         self.effects.update(dt)
         app = self.app
         self.edge_dir = self.camera.update(dt, app.settings, app.mouse_pos, app.screen.get_size(),
@@ -291,6 +325,12 @@ class GameScene(Scene):
                                            a_scrolls=not self.input.target_actors("attack"))
         if self.sound is not None:
             self.sound.listener = self.camera.world_rect()
+            self._fire_sound_t -= dt
+            if self._fire_sound_t <= 0.0:
+                self._fire_sound_t = FIRE_SOUND_EVERY
+                self.sound.fire_ambience(self.visible_fires())
+            self.sound.update_world(self.world, self.pid, dt)    # engine / rotor loops
+            self.sound.update()
         self.input.update(dt)
         self.hud.update(dt)
         if self.game_over_t is not None and not self.game_over_shown:
@@ -304,6 +344,9 @@ class GameScene(Scene):
     # ------------------------------------------------------------------
     def draw(self, surf: pygame.Surface) -> None:
         inp = self.input
+        mp = self.app.mouse_pos
+        self.renderer.mouse_world = (self.camera.screen_to_world(*mp)
+                                     if self.camera.view_rect.collidepoint(mp) else None)
         self.renderer.draw(surf, self.camera, self.pid, inp.selection, inp.hover_id,
                            inp.placement_info(), inp.drag_rect)
         inp.draw_overlay(surf)
@@ -330,6 +373,9 @@ class GameScene(Scene):
         if self.hud.rect.collidepoint(pos):
             if self.hud.minimap_rect.collidepoint(pos) and self.hud.radar_online():
                 mode = self.input.target_mode
+                if mode == "launch":
+                    ok = self.input.missile_target_ok(*self.hud._minimap_world(pos))
+                    return "missile" if ok else "missile_off"
                 if mode in MINIMAP_TARGET_MODES:
                     return TARGET_CURSORS[mode]
                 if self.input.own_units():
@@ -472,10 +518,15 @@ class App:
         self.clock = pygame.time.Clock()
         self.sound: Optional[SoundManager] = None
         if enable_sound and not self.args.no_sound:
-            self.sound = SoundManager(self.settings.sfx_volume)
+            # the effects load from the cache / synthesise in a background thread
+            self.sound = SoundManager(self.settings.sfx_volume, background=True)
             if not self.sound.enabled:
                 self.sound = None
         Widget.click_hook = (lambda: self.sound.play("click", 0.7)) if self.sound else None
+        # background music: needs the mixer the effects opened (see music.py)
+        self.music: Optional[MusicPlayer] = None
+        if self.sound is not None:
+            self.music = MusicPlayer(self.settings.music_volume)
         self.backdrop = Backdrop()
         self.scenes: List[Scene] = []
         self.running = True
@@ -694,6 +745,7 @@ class App:
             self.running = False
             return False
         top.update(dt)
+        self.update_music(dt)
         self.draw()
         pygame.display.flip()
         return self.running
@@ -713,6 +765,28 @@ class App:
         while self.running:
             self.step()
         self.settings.save()
+        if self.music is not None:
+            self.music.shutdown()
+
+    # ------------------------------------------------------------------
+    # background music
+    # ------------------------------------------------------------------
+    def update_music(self, dt: float) -> None:
+        """Pick the music for the current scene: the title theme in the
+        menus, calm / combat (from the game's CombatMeter) in a game - the
+        loading screen already leads into it - and quieter while a menu or
+        result screen covers the battlefield."""
+        m = self.music
+        if m is None:
+            return
+        game = self.game
+        if game is None:
+            m.set_mood("calm" if isinstance(self.top, LoadingScene) else "menu")
+            m.set_duck(1.0)
+        else:
+            m.set_mood(game.music_meter.mood)
+            m.set_duck(1.0 if self.top is game else 0.55)
+        m.update(dt)
 
 
 # ---------------------------------------------------------------------------

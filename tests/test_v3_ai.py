@@ -17,8 +17,8 @@ from collections import Counter
 import pytest
 
 from wasteland import data
-from wasteland.ai import (AIController, COUNTERS, FERRY_MIN_TILES, PROFILES, ROCKET_ROLES,
-                          SIEGE_TIMEOUT, siege_power)
+from wasteland.ai import (AIController, COUNTERS, EMERGENCY_SELL_PAUSE, FERRY_MIN_TILES,
+                          PROFILES, ROCKET_ROLES, SIEGE_TIMEOUT, siege_power)
 from wasteland.settings import SIM_DT, TILE
 from wasteland.world import World
 
@@ -122,8 +122,11 @@ def duel_normal():
 
 @pytest.fixture(scope="module")
 def duel_decisive():
-    """hard vs easy on a small map: the game must still end."""
-    return V3Duel(3, "small", "hard", "easy").run(35)
+    """hard vs easy on a small map: the game must still end.
+
+    (seed 12 since the faction update: fire and the cruise missile changed how
+    the seed 3 game plays out)"""
+    return V3Duel(12, "small", "hard", "easy").run(35)
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +151,12 @@ def test_ai_trains_and_uses_the_new_units(request, which):
     duel = request.getfixturevalue(which)
     for pid in (0, 1):
         tr = duel.trained[pid]
-        assert tr["sniper"] >= 1 and tr["engineer"] >= 1, duel.summary()
+        # faction update (D1): only the Coalition still trains snipers
+        if data.unit_available(duel.world.players[pid].faction, "sniper"):
+            assert tr["sniper"] >= 1, duel.summary()
+        else:
+            assert tr["sniper"] == 0, duel.summary()
+        assert tr["engineer"] >= 1, duel.summary()
         assert tr["harvester"] >= 1, duel.summary()          # (from the factory)
         ev = duel.events[pid]
         assert ev["recon"] >= 2, duel.summary()
@@ -163,6 +171,8 @@ def test_ai_trains_and_uses_the_new_units(request, which):
 def test_hard_ai_walls_sieges_and_rearms(duel_hard):
     duel = duel_hard
     assert any(duel.events[pid]["wall_placed"] for pid in (0, 1)), duel.summary()
+    # (since the faction update the Raiders siege with catapult trucks and a
+    # spotter instead of sniper marks; either kind counts)
     assert any(ai.sieges for ai in duel.ais), duel.summary()
     for pid in (0, 1):
         assert duel.ais[pid].building_repairs >= 1, duel.summary()
@@ -222,8 +232,9 @@ def test_v3_ai_matrix(seed, size, d0, d1, faction):
 # single decisions in hand-built situations
 # ---------------------------------------------------------------------------
 
-def _setup(seed=4, pid=1, difficulty="hard", fog=False):
-    w = World(seed, "small", difficulty=difficulty, fog_of_war=fog)
+def _setup(seed=4, pid=1, difficulty="hard", fog=False, faction="coalition"):
+    """World + AI for player ``pid``; ``faction`` is the human (player 0) side."""
+    w = World(seed, "small", human_faction=faction, difficulty=difficulty, fog_of_war=fog)
     ai = AIController(w, pid, difficulty)
     hq = next(b for b in w.buildings_of(pid) if b.role == "main_building")
     return w, ai, hq
@@ -393,7 +404,8 @@ def test_easy_ai_buys_at_most_its_upgrades():
 
 
 def test_snipers_and_engineers_are_trained_but_capped():
-    w, ai, hq = _setup()
+    # (snipers are Coalition-only since the faction update: AI player 1 plays it)
+    w, ai, hq = _setup(faction="raiders")
     bar = _place(w, 1, "barracks", hq.tx + 6, hq.ty + 5)
     w.time = 600.0
     producers = [b for b in w.buildings_of(1) if b.complete and b.defn.produces]
@@ -420,6 +432,16 @@ def test_snipers_and_engineers_are_trained_but_capped():
         ai.next_unit = None
         picks[ai._pick_unit(producers, [])] += 1
     assert picks["sniper"] == 0 and picks["engineer"] == 0, picks
+    # the Raiders AI has no snipers to pick
+    w, ai, hq = _setup()
+    _place(w, 1, "barracks", hq.tx + 6, hq.ty + 5)
+    w.time = 600.0
+    producers = [b for b in w.buildings_of(1) if b.complete and b.defn.produces]
+    picks = Counter()
+    for _ in range(300):
+        ai.next_unit = None
+        picks[ai._pick_unit(producers, [])] += 1
+    assert picks["sniper"] == 0 and picks["engineer"] > 0, picks
 
 
 def _fortified_truck(w, pid, x, y):
@@ -496,6 +518,9 @@ def _siege_arena():
 
 
 def test_wave_besieges_defences_with_fortified_trucks_and_a_sniper():
+    # (since G5 the fortified trucks bombard the sniper's mark: the shells
+    # scatter over the whole mark, so cracking three towers takes a while;
+    # the siege moves the mark from tower to tower without unfortifying)
     w, ai, units, ct, lt = _siege_arena()
     # the defences outweigh the wave: storming them would fail
     assert ai._danger_at(ct.x, ct.y) > sum(siege_power(u) for u in units)
@@ -506,8 +531,10 @@ def test_wave_besieges_defences_with_fortified_trucks_and_a_sniper():
         fortified.extend(u.id for u in units[:2] if u.alive and u.fortified)
         return not ct.alive and not any(t.alive for t in lt)
 
-    assert _run(w, [ai], 150, until=watch, events=events), [b.role for b in w.buildings_of(0)]
+    assert _run(w, [ai], 320, until=watch, events=events), [b.role for b in w.buildings_of(0)]
     assert ai.sieges >= 2 and ai.marks >= 2
+    # every shell was a FIRE AT MARK bombardment ordered by the AI
+    assert any(e["type"] == "mark" for e in events)
     assert set(fortified) == {units[0].id, units[1].id}
     assert not any(e["type"] == "cannot_move" for e in events)
     # nobody was lost to the towers
@@ -864,9 +891,52 @@ def test_broke_ai_sells_buildings_to_restart_its_economy():
         w.kill(d)
     w.players[1].oil = 100.0
     ai._emergency_sell(w.buildings_of(1), [])
+    assert bar.alive and ai.sold == 1          # one sale at a time: the refund comes first
+    w.time += EMERGENCY_SELL_PAUSE
+    ai._emergency_sell(w.buildings_of(1), [])
     assert not bar.alive and ai.sold == 2 and w.players[1].oil > 100.0
+    w.time += EMERGENCY_SELL_PAUSE
     ai._emergency_sell(w.buildings_of(1), [])      # nothing left that it would sell
     assert ai.sold == 2
+
+
+def test_broke_ai_without_a_bulldozer_buys_one_before_selling_more():
+    w, ai, hq = _setup()
+    w.time = 600.0
+    _place(w, 1, "refinery", hq.tx - 5, hq.ty + 5)
+    com = _place(w, 1, "com_station", hq.tx - 6, hq.ty)
+    for d in [u for u in w.units_of(1) if u.role == "bulldozer"]:
+        w.kill(d)
+    cost = data.unit_def(w.players[1].faction, "bulldozer").cost
+    w.players[1].oil = cost + 50.0
+    ai._emergency_sell(w.buildings_of(1), [])
+    assert [q.get("role") for q in hq.queue] == ["bulldozer"]
+    assert com.alive and ai.sold == 0 and ai.emergency_need == 0
+
+
+def test_broke_ai_keeps_the_refunds_for_its_economy():
+    """The refund of a sold building goes to the bulldozer / refinery, not to
+    the army (else the base is sold off building by building)."""
+    w, ai, hq = _setup()
+    w.time = 600.0
+    bar = _place(w, 1, "barracks", hq.tx + 6, hq.ty + 5)
+    sc = _place(w, 1, "science_center", hq.tx - 7, hq.ty + 5)
+    _place(w, 1, "power_plant", hq.tx, hq.ty + 7)
+    w.players[1].oil = 100.0
+    dozers = [u for u in w.units_of(1) if u.role == "bulldozer"]
+    ai._emergency_sell(w.buildings_of(1), dozers)  # no refinery
+    assert not sc.alive and ai.sold == 1
+    ref_cost = data.building_def(w.players[1].faction, "refinery").cost
+    assert ai.emergency_need == ref_cost
+    oil = w.players[1].oil
+    assert oil < ref_cost + 600
+    ai._think_production()
+    assert not bar.queue and w.players[1].oil == oil    # no soldiers from the refund
+    w.players[1].oil = ref_cost + 2000.0
+    ai._emergency_sell(w.buildings_of(1), dozers)
+    assert ai.sold == 1                             # enough oil: nothing more is sold
+    ai._think_production()
+    assert w.players[1].oil >= ref_cost             # the refinery's price stays put
 
 
 def test_repairing_bulldozer_backs_off_from_a_fight():

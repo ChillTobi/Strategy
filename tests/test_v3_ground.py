@@ -233,6 +233,8 @@ def test_fortified_units_cannot_be_lifted_or_sent_to_repair_and_block_placement(
 # ---------------------------------------------------------------------------
 
 def test_fortified_cannon_trucks_shell_sniper_marks_from_three_times_their_range():
+    # section 13 (artillery rework): marks are bombarded on order only
+    # (FIRE AT MARK), no longer automatically
     w = arena()
     keep_alive(w)
     truck = fortified(w, "cannon_truck", T(10), T(20))
@@ -249,24 +251,29 @@ def test_fortified_cannon_trucks_shell_sniper_marks_from_three_times_their_range
     w.drain_events()
     assert w.cmd_mark(sniper.id, target.x, target.y)
     ev = of(w.drain_events(), "mark")[0]
-    assert ev["radius"] == pytest.approx(2.5 * TILE) and ev["duration"] == 30.0
+    assert ev["radius"] == pytest.approx(2.5 * TILE)
+    assert ev["duration"] == data.MARK_PERMANENT
     assert [m["sniper"] for m in w.marks_of(0)] == [sniper.id] and w.marks_of(1) == []
     assert w.in_mark(0, target) and not w.in_mark(0, other) and not w.in_mark(1, target)
     st = w.ability_state(truck.id)["fortify"]
     assert st["mark_range"] == pytest.approx(truck.mark_range(truck.weapons[0]))
+    run(w, 4.0)
+    assert target.hp == hp0                 # no automatic strike into the mark
+    assert w.cmd_fire_at_mark([truck.id]) == 1
     assert run_until(w, lambda: target.hp < hp0, 6.0)
-    assert truck.target_id == target.id
-    assert other.hp == other.max_hp                           # outside the mark: too far
+    assert truck.order == "bombard" and truck.target_id is None
+    assert other.hp == other.max_hp                           # outside the mark
     assert w.ability_state(sniper.id)["mark"]["active"]
     # the heavy tank never strikes marks
     assert tank.max_mark_range() == 0.0 and tank.target_id is None
+    assert w.cmd_fire_at_mark([tank.id]) == 0
     # undeployed, the truck loses the artillery reach
     w.cmd_fortify([truck.id], False)
     assert truck.max_mark_range() == 0.0
     assert truck.reach_vs(w, target) < dist
 
 
-def test_marks_need_sight_replace_the_old_one_expire_and_do_not_reveal():
+def test_marks_need_sight_replace_the_old_one_stay_and_do_not_reveal():
     w = arena()
     keep_alive(w)
     sniper = w.spawn_unit(0, "sniper", T(20), T(20))
@@ -283,9 +290,12 @@ def test_marks_need_sight_replace_the_old_one_expire_and_do_not_reveal():
     run(w, 0.5)
     assert sniper.hidden and sniper.order == "idle"
     assert not w.can_mark(w.spawn_unit(0, "soldier", T(5), T(5)).id, T(5), T(6))[0]
-    run(w, 30.0)
-    assert w.marks == [] and w.marks_of(0) == []
-    assert not w.ability_state(sniper.id)["mark"]["active"]
+    run(w, 40.0)
+    # section 13: a mark no longer expires
+    assert len(w.marks_of(0)) == 1
+    assert w.ability_state(sniper.id)["mark"]["active"]
+    assert w.cmd_clear_mark(sniper.id)
+    assert w.marks == [] and not w.ability_state(sniper.id)["mark"]["active"]
 
 
 # ---------------------------------------------------------------------------

@@ -248,6 +248,7 @@ def test_science_center_model(faction):
 
 
 def test_no_pending_model_roles():
+    # every role (feature update 3 and the faction update) has its models
     assert data.PENDING_MODEL_ROLES == ()
 
 

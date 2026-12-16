@@ -71,6 +71,10 @@ tests/test_*.py                 each owner adds tests for their modules
 Model key for any def: `defn.model == f"{faction}_{role}"`.
 The content update (com station, repair station, cannon / flak tower, rocket
 truck, heavy helicopter) added roles and fields: see **section 9**.
+Feature update 3 (economy, air, infantry, armour): **section 10**.  The
+faction update made the factions asymmetric (`UnitDef` / `BuildingDef` /
+`UpgradeDef.available`, `construction_menu(faction)`, flamethrower, catapult
+truck, napalm, cruise missile launcher, burning fields): **section 11**.
 
 ## 3. MAP — `mapgen.py`
 
@@ -230,7 +234,7 @@ Otherwise → move. Air units ignore terrain.
 {"type":"building_placed", "pid", "id", "role"}
 {"type":"building_complete", "pid", "id", "role"}
 {"type":"destroyed", "pid", "id", "kind": "unit"|"building", "role", "x","y", "by": pid|None}
-{"type":"under_attack", "pid", "id", "x","y"}            # throttled: max 1 per 8 s per player
+{"type":"under_attack", "pid", "id", "x","y", "kind"}    # throttled: max 1 per 8 s per player; kind "unit"|"building"
 {"type":"insufficient_oil", "pid"}
 {"type":"low_power", "pid"}                              # when it starts
 {"type":"cannot_build", "pid", "reason": str}
@@ -300,10 +304,12 @@ class Projectile:
   gives up with `cannot_build` "Construction site unreachable". A site has
   no sight until work on it has started. Completed refinery spawns its
   free harvester which auto-harvests the nearest own rig.
-* **Production**: buildings with `produces` hold a queue (max `MAX_QUEUE`).
+* **Production**: buildings with `produces` hold a queue (max `MAX_QUEUE` = 10;
+  a Shift-click in the HUD queues `QUEUE_BATCH` = 5).
   `cmd_train` checks `can_produce` (completed producer building owned,
   prereqs, main building **not** required for training) and oil, pays, enqueues.
-  Progress `dt / build_time` × (`LOW_POWER_PRODUCTION_FACTOR` if low power).
+  Progress `dt / build_time` × (`LOW_POWER_PRODUCTION_FACTOR` if low power and the
+  producer consumes energy, `power < 0`; the main building and barracks run at full speed).
   Finished units spawn at a free tile next to the building's exit and move to
   the rally point if set. Helicopters spawn on the pad at `HELI_ALTITUDE`.
 * **Power**: completed buildings add `defn.power` (+produce / -consume).
@@ -883,17 +889,14 @@ tiles, detection 3 tiles, revealed 2 s after moving / shooting. Mark: 2.5
 tiles radius, 30 s. Trophy: 1.5 tiles, 3 s reload, `rocket` projectiles,
 fortified only. Recon: 6 tiles radius, 10 s, 120 s cooldown.
 
-**Roles waiting for models.** `data.PENDING_MODEL_ROLES` = sniper,
-engineer, recon_scanner, concrete_wall, science_center.  They are fully
-defined (`unit_def` / `building_def`, `data.UNITS` / `BUILDINGS`,
-`ALL_UNIT_ROLES` / `ALL_BUILDING_ROLES`) and the simulation builds, trains
-and runs them, but they are left out of `UNIT_ROLES`, `BUILDING_ROLES`,
-`CONSTRUCTION_MENU` and `BuildingDef.produces` so the renderer / HUD keep
-working until the models exist.  **GFX: add the models (and
-`world.BUILDING_RISE` entries), then set `PENDING_MODEL_ROLES = ()`** — after
-that `CONSTRUCTION_MENU` has 13 entries (… flak_tower, science_center,
-concrete_wall) and the barracks produce soldier, rocket_soldier, medic,
-sniper, engineer.  World validation uses the `ALL_*` tuples.
+**Roles waiting for models (done).** `data.PENDING_MODEL_ROLES` held sniper,
+engineer, recon_scanner, concrete_wall and science_center while their models
+were missing (they were simulated but left out of `UNIT_ROLES`,
+`BUILDING_ROLES`, `CONSTRUCTION_MENU` and `BuildingDef.produces`).  The
+models exist now and the tuple is empty (`()`); `CONSTRUCTION_MENU` has the
+science center and the concrete wall, the barracks produce soldier,
+rocket_soldier, medic, sniper (Coalition only since section 11), engineer.
+World validation uses the `ALL_*` tuples.
 
 ### 10.3 `data.py` — new fields and constants
 
@@ -1015,10 +1018,15 @@ can_disable(bid) -> bool
 cmd_sell(bid) -> int        # refund sell_value + production queue / research in full (event
                             # production_refund) and remove; main building refused. Returns
                             # the building's refund (0 = refused, cannot_build event)
-can_sell(bid) -> (bool, reason); sell_value(bid) -> int     # round(paid * SELL_RATIO)
-cmd_sell_unit(uid) -> int   # unit parked on an own repair pad: round(cost * UNIT_SELL_RATIO)
+can_sell(bid) -> (bool, reason); sell_value(bid) -> int     # round(paid * SELL_RATIO), minus
+                            # the free unit's cost * SELL_RATIO while Building.free_unit_id
+                            # (the refinery's harvester) lives (never below 0)
+cmd_sell_unit(uid) -> int   # unit parked on an own repair pad: round(paid * UNIT_SELL_RATIO);
+                            # Unit.paid = the queue entry's cost, 0 for a free unit, None
+                            # (older saves, spawn_unit) = its list price
 can_sell_unit(uid) -> (bool, reason)   # "Park it on a <Repair Depot> to sell it",
-                            # "Unload the vehicle first", "Only vehicles and helicopters ..."
+                            # "Unload the vehicle first", "Unload the passengers first",
+                            # "Only vehicles and helicopters ..."
 unit_sell_value(uid) -> int
 cmd_repair(ids, station_id, park=False) -> int   # park=True: undamaged units drive onto the
                             # pad and stay ("parked") until ordered away or another unit waits
@@ -1038,7 +1046,9 @@ can_research(bid, upgrade_id) -> (bool, reason)   # oil not checked; reasons: "A
                             # "Requires Science Center", "Under construction", ...
 research_state(bid) -> {"active": id|None, "progress", "halted": bool, "options": [{"id",
                             "name", "cost", "time", "description", "state": "done"|"active"|
-                            "available"|"locked", "reason"}]}   # {} without researches
+                            "available"|"busy"|"locked", "reason"}]}   # {} without researches
+    # "busy": only waits for the building's running research ("Busy researching X")
+    # or the same upgrade elsewhere; "locked": a missing prerequisite (reason)
 has_upgrade(pid, id) -> bool; upgrade_factor(pid, role, attr) -> float
 ability_unlocked(pid, role, ability) -> bool   # "scanner" / "trophy" gate
 apply_upgrades(entity); complete_research(pid, id, b=None)  # completion hook (tests use it)
@@ -1168,7 +1178,8 @@ damaged completed building) and `"repair"` for a single undamaged
 vehicle / helicopter on an own repair station (it parks: `cmd_repair(...,
 park=True)`); groups of undamaged units still gather beside the station.
 `ability_state(eid)` (P1) now also answers for **buildings**: `{"sell":
-{"can","value","reason"}, "power": {"can_disable","enabled"}, "research":
+{"can","value","reason","refund"}` ("refund": oil the sale also returns from the
+queue / research / bought missile), "power": {"can_disable","enabled"}, "research":
 research_state}` (research only where `researches`); units: `"sell":
 {"can","value","reason"}` (vehicles / aircraft), `"dozer": {"state","fix_id",
 "fix_state","build_id","queued"}` (bulldozers).
@@ -1331,6 +1342,8 @@ research_state}` (research only where `researches`); units: `"sell":
 
 ```
 {"type":"sold", "pid", "id", "kind": "building"|"unit", "role", "x","y", "amount"}    # P1
+    # buildings: "amount" = everything credited, "refund" = the part of it from the
+    # refunded queue / research / bought missile (cmd_sell returns the building part)
 {"type":"building_toggled", "pid", "id", "role", "enabled": bool}                      # P1
 {"type":"building_repaired", "pid", "id", "role", "x","y"}    # dozer repair finished  P1
 {"type":"wall_placed", "pid", "ids": [...], "count", "cost"}                           # P1
@@ -1402,16 +1415,15 @@ saved but recomputed on load.  `saveload.validate` accepts every role of
   directly; the right-click-on-ground bomb asserts in `test_content_fixes.py` /
   `test_content_fixes_ui.py` expect `"move"`; the mode-toggle UI tests and
   `test_content_integration.py` land on a heliport first (`cmd_land`) and bomb
-  the fogged HQ with `cmd_attack_at`; `test_content_ai.py::
-  test_ferry_flight_brings_a_vehicle_to_the_wave` and
-  `test_leftover_transport_goes_back_to_bombing` are xfailed until the AI
-  ferry lands to switch modes.
+  the fogged HQ with `cmd_attack_at`.  The old airborne ferry tests of
+  `test_content_ai.py` became `test_no_ferry_flight_without_a_heliport` and
+  `test_leftover_transport_without_a_heliport_sets_its_vehicle_down`; the
+  ferry that lands to switch modes is tested in `test_v3_ai.py`.
 * **Tests changed by P3**: `tests/test_ai.py::test_hard_outperforms_easy`
-  xfails (instead of failing) when the hard AI loses more buildings than the
-  easy one: crushing changes the scripted duel (a hard-AI harvester runs over
-  an easy wave's squad) and the hard AI then loses an oil rig and a refinery
-  late in the game (it still loses half as many units). AI owner: re-check
-  after tuning (C1).
+  compares the hard and easy AI's losses as a whole (units + buildings):
+  crushing, fire and missiles change the scripted duel and a late easy wave
+  may still destroy an outlying rig / refinery of the hard AI (which loses
+  less than half as many units).
 * **AI**: starts with a buggy (scout / harass); harvesters only from the
   factory; science center + upgrades by difficulty; snipers, engineers
   (sabotage, field repair), fortified cannon trucks with sniper marks,
@@ -1429,6 +1441,731 @@ saved but recomputed on load.  `saveload.validate` accepts every role of
   infantry away from enemy heavy vehicles (crushing); enemy snipers are
   invisible while hidden (do not plan with them). Light towers
   no longer need energy, and Hawks now shoot aircraft (count them as air
-  defence for bomb runs). `tests/test_content_ai.py::
-  test_ai_trains_and_uses_heavy_helicopters[duel_normal]` is xfailed until
-  the AI's bombing is retuned for the new air defence.
+  defence for bomb runs).
+
+## 11. Faction update — asymmetric factions, fire and the cruise missile
+
+This section is **binding** for the GFX, APP and AI owners after the
+simulation part (implemented: `data.py`, `world.py`, `entities.py`,
+`pathfinding.py`; tests in `tests/test_v4_factions.py`).  Sections 2–10 stay
+valid unless this section changes them.  Every new field has a default.
+
+### 11.1 What changed
+
+| What | Before | Now |
+|---|---|---|
+| Raiders `sniper` (Deadeye) | barracks unit of both factions | **Coalition only**. Raider barracks no longer list it, `can_produce` refuses it ("Not available to the Rust Raiders"); Raider snipers in old saves stay as **legacy** units (same def, model and rules — `data.LEGACY_UNIT_ROLES`). Raider fortified cannon trucks keep the generic mark code (they simply have no marks). |
+| `flamethrower` | – | Raiders barracks unit (**Torcher**) |
+| `catapult_truck` | – | Raiders factory vehicle (**Barrel Slinger**) |
+| `napalm` | – | Raiders science-center upgrade (Coalition never sees it) |
+| `missile_launcher` | – | Coalition building (**Cruise Missile Launcher**), needs a science center |
+| Ground movement | A* on passability | + a **fire cost overlay** (burning tiles cost extra, never block) |
+
+### 11.2 New content and balance (all numbers in `data.py`)
+
+| Role | Faction (name) | Kind | Cost | HP | Notes |
+|---|---|---|---|---|---|
+| `flamethrower` | Raiders (Torcher) | infantry, barracks | 270 | 60 | speed 38, sight 5, build 8 s, radius 5. `flamethrower`: 12 dmg every 0.3 s (x0.92 faction) = ~37 dps, **2.5 tiles**, warhead `flame`, projectile `flame` (360 px/s, homing), ground only. Each hit leaves a `FLAME_PATCH`; hitting an enemy oil rig sets it **on fire** (`ignites`). |
+| `catapult_truck` | Raiders (Barrel Slinger) | vehicle, medium armour, factory | 900 | 255 | speed 65, sight 8, build 18 s, radius 12, turret (the throwing arm), `crushes`. `fire_barrel`: 70 dmg warhead `fire`, **11 tiles, minimum range 3 tiles**, reload 5.5 s, splash 48 px (1.5 tiles), projectile `barrel` (240 px/s, arc apex 110 px, **not homing**: flies to where the target was), ground only (buildings too), leaves a `BARREL_FIRE`; ignites a rig it lands on. |
+| `missile_launcher` | Coalition (Cruise Missile Launcher) | building 2x2 | 2000 | 900 | power -60, sight 5, build 30 s, needs **science_center**, ability `missile` (`MissileDef`): missile 3000 oil, loads 300 s. `cruise_missile`: 1300 dmg warhead `missile`, splash 80 px (2.5 tiles) with falloff 0.6 (the edge still takes 40 %), projectile `missile` (1100 px/s, arc apex 160 px, not homing, **never intercepted**). |
+
+Upgrade `napalm` (Raiders "Napalm", science center, 1200 oil, 45 s):
+`fire_damage_mult` 1.4 and `fire_duration_mult` 1.5 for every burning field
+the owner starts (patches, barrels, burning rigs) and the burn time / burn
+damage of the rigs it ignites.  Raiders research `cannon_150mm,
+drill_improvement, recon_drop, trophy_system, napalm` (+ `medic_training` in
+the barracks); the Coalition the old five.
+
+New warheads: `flame` (inf 1.0, light 0.45, medium 0.25, heavy 0.12,
+building 0.9, air 0), `fire` (1.0 / 0.9 / 0.6 / 0.35 / 0.8 / 0), `missile`
+(1.0 / 1.0 / 0.9 / 0.75 / 1.0 / 0).  One missile on the centre: power plant
+(700 / 630), heliport (900 / 810), repair station (1000 / 900) are destroyed;
+the main building (3000 / 2700) survives with 1300 damage (~43 % / 48 %); a
+heavy tank (800) at the centre dies, units further out are crippled.
+
+Burning fields (`FireDef(kind, radius, duration, intensity)`):
+
+| Field | Radius | Duration | Intensity | Started by |
+|---|---|---|---|---|
+| `FLAME_PATCH` (`"patch"`) | 0.75 tiles | 2.5 s | 0.6 | every flamethrower hit (at the target; on a building at its edge facing the shooter; pushed along the line of fire so it never reaches the shooter itself) |
+| `BARREL_FIRE` (`"barrel"`) | 2 tiles | 8 s | 1.0 | every barrel impact |
+| `RIG_FIRE` (`"rig"`) | 2 tiles around the rig centre | 8 s | 1.0 | a burning oil rig (the rig itself is not hurt by its own field) |
+
+Damage per second inside a field = `FIRE_DPS[armor] * intensity`:
+infantry 30, light 24, medium 10, heavy 3, building 6, **air 0** — **own
+units burn too**.  Overlapping fields add up to at most `FIRE_STACK_CAP` =
+1.5.  Heavy armour (`FIRE_SLOW`: heavy x0.5) drives at half speed while in a
+fire.  A burning rig takes `RIG_BURN_DPS` = 40 hp/s for 8 s (320 of 600 hp;
+with napalm 56 hp/s for 12 s, which burns it down) and pumps nothing.
+Other constants: `FIRE_PATH_COST` 8 (A* extra cost per burning tile),
+`FIRE_REPATH_MIN` 4 s, `FIRE_MAX_FIELDS` 160, `FIRE_ESCAPE_TILES` 5.
+
+**Roles waiting for models (done).** flamethrower, catapult_truck and
+missile_launcher were kept in `data.PENDING_MODEL_ROLES` until their models
+existed; the tuple is `()` again.  The Raider barracks produce soldier,
+rocket_soldier, medic, engineer, flamethrower; the Raider factory buggy,
+cannon_truck, aa_jeep, rocket_truck, heavy, harvester, catapult_truck;
+`construction_menu("coalition")` has missile_launcher after science_center.
+The global `CONSTRUCTION_MENU` holds both factions' buildings — use
+`construction_menu(faction)`.
+
+### 11.3 `data.py` — new fields, constants and functions
+
+```python
+class FireDef:   kind="patch"|"barrel"|"rig"; radius (tiles); duration (s); intensity; radius_px
+FLAME_PATCH, BARREL_FIRE, RIG_FIRE                       # the three FireDefs above
+class WeaponDef: min_range=0.0 (tiles; min_range_px); homing=True; fire=None (FireDef);
+                 ignites=False; splash_falloff=1.0     # splash f = 1 - falloff * d / splash
+                 projectile: + 'flame' | 'barrel' | 'missile'
+class MissileDef: weapon="cruise_missile"; cost=3000; load_time=300.0; radius_px
+class UnitDef:     available: bool = True   # this faction may train it
+class BuildingDef: available: bool = True; missile: MissileDef|None; abilities += 'missile'
+class UpgradeDef:  available: bool = True; fire_damage_mult=1.0; fire_duration_mult=1.0
+# base dicts take "factions": (fid, ...) (default: all) -> available per faction def.
+# Every def exists for BOTH factions (look-ups never fail, legacy units load).
+BuildingDef.produces / .researches  # only roles / upgrades available to that faction
+unit_available(f, role); building_available(f, role); upgrade_available(f, uid)
+faction_units(f) -> UNIT_ROLES the faction has; faction_buildings(f) -> BUILDING_ROLES it has
+construction_menu(f) -> CONSTRUCTION_MENU filtered by availability (use this, not
+                        CONSTRUCTION_MENU, for the bulldozer's menu)
+faction_upgrades(f) -> UPGRADE_IDS it can research
+LEGACY_UNIT_ROLES = {"coalition": (), "raiders": ("sniper",)}   # still in old saves
+FIRE_DPS, FIRE_SLOW, FIRE_STACK_CAP, FIRE_PATH_COST, FIRE_REPATH_MIN, FIRE_MAX_FIELDS,
+FIRE_ESCAPE_TILES, RIG_BURN_DPS
+CONSTRUCTION_MENU / UNIT_ROLES / BUILDING_ROLES stay the union of both factions.
+```
+
+### 11.4 Entity attributes (read-only for GFX / APP / AI)
+
+```python
+class Entity:
+    has_min_range: bool          # some weapon has a minimum range (derived, not saved)
+    min_range_vs(target) -> px   # 0 unless every weapon that can hit target has a minimum
+class Unit:
+    fire_t: float                # world.time the burn pass last found it in a fire
+    in_fire(world) -> bool       # standing in a fire now (heavy armour is slowed)
+class Building:
+    burn_t: float; burn_by: pid|None; burning -> bool   # oil rig on fire (s left, igniter)
+    missile_state: ""|"loading"|"ready"; missile_progress: 0..1; missile_paid: float
+    status_text: "On fire! (n s)", "Loading missile n%[ (halted)]", "Missile ready"
+class Projectile:
+    kind: + 'flame' (short homing stream), 'barrel' (lobbed: target_id None, arcs to
+          (tx, ty)), 'missile' (target_id None, shooter_id = launcher id, arcs high)
+```
+
+World state: `world.fires` — list of dicts `{"id", "pid" (who started it),
+"x", "y" (world px), "radius" (px), "start", "until" (world time), "duration"
+(s, napalm included), "intensity" (x FIRE_DPS, napalm included, before the
+stack cap), "kind" ("patch"|"barrel"|"rig"), "source" (burning rig id or
+None)}`; `world.next_fire_id`.  Both saved.  The path finder's overlay
+(`pf.fire`, `pf.extra`, `pf.fire_tiles`, `pf.burning(tx, ty)`) is derived.
+
+### 11.5 World commands and queries
+
+```python
+# fire
+add_fire(pid, x, y, fdef, source=None) -> dict   # start a field (napalm of pid applied);
+                     # a "patch" within 0.75 r of another patch of pid only refreshes it, a
+                     # field of the same source is extended; >= FIRE_REPATH_MIN s re-paths
+                     # ground units whose path crosses it (not those whose goal is inside)
+ignite_rig(rig, pid) -> bool   # completed rig: burn_t = max(burn_t, 8 s * napalm), field
+                     # RIG_FIRE (source rig.id), event rig_burning when it starts burning
+burn_rig(rig, dt)    # (Building.update) damage + countdown, event rig_extinguished
+fire_factor(pid, attr) -> float          # "fire_damage_mult" / "fire_duration_mult"
+is_burning(x, y) -> bool; fire_at(x, y) -> intensity (capped); fires_near(x, y, r) -> [dict]
+fire_strength(f) -> 0..1                 # burn time left / duration (GFX fade-out)
+fire_cells(x, y, r) -> [(tx, ty)]        # tiles a field covers (path overlay)
+fire_escape(u) -> (x, y)|None            # nearest reachable non-burning tile (<= 5 tiles)
+# cruise missile (launcher id = bid)
+can_buy_missile(bid) -> (bool, reason)   # "No missile", "Under construction", "Loading n%",
+                                         # "Missile ready", "Needs 3000 oil"
+cmd_buy_missile(bid) -> bool             # pays, missile_state "loading" (event missile_bought;
+                                         # short of oil: insufficient_oil, else cannot_build)
+cmd_cancel_missile(bid) -> int           # while loading: full refund (event missile_cancelled)
+advance_missile(b, dt)                   # (Building.update) only while operational: paused
+                                         # when disabled or on low power; done -> "ready"
+can_launch_missile(bid) -> (bool, reason)  # "Disabled", "Loading n%", "Buy a missile first",
+                                         # "Under construction" (power is not needed to launch)
+can_target_missile(pid, x, y) -> bool    # on the map and the tile VISIBLE to pid right now
+                                         # (fog off: always; explored-but-dark: no; a recon
+                                         # reveal / scanner box makes it visible)
+cmd_launch_missile(bid, x, y) -> bool    # ready + target visible, else cannot_build with the
+                                         # reason ("Target not visible"); missile from the
+                                         # launcher centre (z 24) to (x, y, 0); state "" again
+missiles_in_flight(pid=None) -> [Projectile]
+missile_state(bid) -> {"state", "progress" 0..1 (1 when ready), "left" s, "load_time", "cost",
+    "loading", "ready", "halted" (loading but not operational), "can_buy", "buy_reason",
+    "can_launch", "launch_reason", "radius" px, "damage", "in_flight"}   # {} otherwise
+ability_state(bid) buildings: + "missile": missile_state(bid) (launchers),
+    "burning": {"left" s, "by" pid} (a burning rig)
+can_build_role / can_produce / can_research: "Not available to the <faction name>" for the
+    other faction's content (checked first).
+```
+
+### 11.6 Simulation rules
+
+* **Lobbed weapons**: a weapon with `homing False` fires at the target's
+  position at the moment of the shot (`Projectile.target_id` None, `tz` 0);
+  the impact only does splash (own units are not hit by splash, as before).
+  `min_range`: `update_weapons` never fires that weapon at a target closer
+  than it, `find_target` skips such targets, and a unit told to attack one
+  (or retaliating) **backs off** straight away from it until it is beyond the
+  minimum range + 1 tile, then fires (fortified units cannot back off).
+* **Flame / barrel impacts** (`projectile_impact` → `_impact_fire`): with
+  `ignites`, an enemy completed oil rig that is the direct target or under the
+  impact point is set on fire (`ignite_rig`); with `fire`, `add_fire` at the
+  impact point (a flame on a building: at its edge facing the shooter). A
+  field that would reach the ground unit that fired it is moved along the
+  line of fire until it does not (`_fire_clear_of_shooter`: a Torcher next
+  to its target never sets itself on fire).
+  Events `barrel_impact` (barrels) / `missile_impact` (missiles) after the
+  usual `impact`.
+* **Burning fields** (`World._update_fires`, after the separation step): expired
+  fields are removed every tick (overlay too); every `FIRE_EVERY` = 6 ticks
+  (0.2 s) the burn pass damages every alive ground entity whose shape is
+  inside a field (units: centre distance minus half their radius; buildings:
+  footprint distance) — own and enemy alike, walls and scanner boxes
+  included, aircraft never, carried vehicles never — with `FIRE_DPS[armor] *
+  min(sum of intensities, FIRE_STACK_CAP) * 0.2 s`.  Credit: the owner of the
+  strongest field there (`damage(..., by_pid)`: under_attack, stats, `destroyed
+  by`); own fire credits nobody; no retaliation (no attacker id).  Units found
+  in fire get `fire_t = time` (`in_fire` for `FIRE_HOLD` 0.3 s → heavy armour
+  x0.5 speed).  **Idle** ground units (order "idle", not moving / waiting for a
+  path / fortified / docked) found in a fire step out: order "move" to
+  `fire_escape(u)`, then idle there.  Busy units (attacking, guarding,
+  harvesting, building, fortified) stay.
+* **Fire avoidance** (D5): every field puts its `fire_cells` on the path
+  finder's overlay; A* adds `FIRE_PATH_COST` per burning tile (so it detours up
+  to ~8 tiles per burning tile and goes through when there is no other way —
+  a unit is never trapped); path smoothing and the shared-path shortcut never
+  draw a straight line through a burning tile.  New fields burning
+  `FIRE_REPATH_MIN` s or longer (barrels, rigs) re-path the ground units whose
+  remaining path crosses them, once (`_repath_through(..., skip_goals_inside)`);
+  flame patches (2.5 s) only affect new searches (no A* storms).  This applies
+  to every ground unit of both players, human and AI alike.
+* **Burning rig**: `burn_t` counts down in `Building.update` (also while
+  disabled; before production / pumping), `RIG_BURN_DPS * napalm` damage per s
+  credited to `burn_by`, no pumping while `burning`, harvesters may still load
+  its stored oil (they burn a little, heavy armour); re-igniting extends it.
+  At 0: `rig_extinguished`.  Its field keeps burning to its own end (8 s, or
+  longer when re-ignited) even if the rig is destroyed meanwhile.
+* **Patches** merge (same owner, within 0.75 x radius → refresh `start` /
+  `until` / `duration`), so a flame stream on one spot keeps one patch.
+  Beyond `FIRE_MAX_FIELDS` the oldest patch (else the field closest to its
+  end) is dropped.
+* **Cruise missile**: one per launcher.  `cmd_buy_missile` pays 3000;
+  `missile_progress` += dt / 300 while the launcher is `operational` (complete,
+  enabled, powered); `missile_ready` event at 1.  Launch needs a ready missile,
+  an enabled launcher and a currently visible target point.  The projectile
+  (kind `missile`) flies at 1100 px/s (a medium map diagonal in ~3–4 s); the
+  trophy system only takes `rocket` projectiles and flak never shoots
+  projectiles, so it cannot be intercepted.  Impact: splash 80 px, `f = 1 -
+  0.6 * d / 80` (buildings: footprint distance, 0 when hit inside), x
+  `damage_multiplier("missile", armour)`, never own entities, never aircraft.
+  Selling the launcher refunds a bought missile in full (with the 80 % of the
+  building); destruction refunds the unloaded part (`production_refund`).
+* **Raider snipers** (legacy): unchanged section 10 rules.
+
+### 11.7 New events
+
+```
+{"type":"ignite", "pid", "id" (fire id), "x","y", "radius", "duration", "kind"}   # new field
+{"type":"rig_burning", "pid" (rig owner), "id" (rig), "x","y", "by" (igniter), "duration"}
+{"type":"rig_extinguished", "pid", "id", "x","y"}
+{"type":"barrel_impact", "pid", "id" (shooter), "x","y", "radius" (splash px), "fire_radius"}
+    # + the usual "impact" (warhead "fire", splash 48)
+{"type":"missile_bought", "pid", "id" (launcher), "cost"}
+{"type":"missile_cancelled", "pid", "id", "amount"}
+{"type":"missile_ready", "pid", "id", "x","y"}
+{"type":"missile_launched", "pid", "id", "x","y" (launcher), "tx","ty", "eta" (s)}
+{"type":"missile_warning", "pid" (the WARNED player), "by" (launching player), "id", "eta"}
+    # APP: "Missile launch detected!" (no target position is given away)
+{"type":"missile_impact", "pid", "id" (launcher), "x","y", "radius"}
+    # + the usual "impact" (warhead "missile", splash 80)
+"shot" events now also carry weapon "flamethrower" / "fire_barrel" (no shot for missiles)
+```
+
+### 11.8 Save games
+
+`SAVE_VERSION` stays 1.  World dicts gain `fires` / `next_fire_id` (default
+`[]` / 1; the path overlay is rebuilt on load), unit dicts `fire_t`, building
+dicts `burn_t`, `burn_by`, `missile_state`, `missile_progress`,
+`missile_paid` (all default when missing).  Missiles / barrels / flames in
+flight are ordinary projectile dicts.  Raider snipers in old saves load and
+keep working (`saveload.validate` accepts every role of `ALL_UNIT_ROLES`).
+
+### 11.9 Notes for the other owners
+
+* **GFX**: models for `raiders_flamethrower` (crouched trooper with fuel tanks
+  and a nozzle), `raiders_catapult_truck` (scrap truck with a throwing arm on a
+  turret base: `turret_angle`; a barrel in the cup), `coalition_missile_launcher`
+  (2x2 pad with an erector / silo; show `missile_state` "loading" / "ready",
+  e.g. the missile rising with `missile_progress`), plus `BUILDING_RISE`; models
+  are only needed for the faction that has the role (`unit_available` /
+  `building_available`; keep `raiders_sniper` for `LEGACY_UNIT_ROLES`) — make
+  `SpriteBank.warmup` skip unavailable pairs or add simple models for them;
+  then clear `PENDING_MODEL_ROLES` (11.2; done).  Draw `world.fires` as flickering
+  ground fires (radius, fade with `fire_strength(f)`, smoke; patches small,
+  barrel fields big, rig fires around the rig; `b.burning` rigs: flames on the
+  derrick).  Projectiles: `flame` (short orange stream / fireball from the
+  nozzle), `barrel` (tumbling burning barrel on its arc, shadow on the ground),
+  `missile` (big missile with a long smoke trail, climbing from the launcher;
+  the viewer's OWN missiles are drawn after the fog so a strike over unseen
+  ground stays visible to the player who ordered it).
+  Effects: `ignite`, `barrel_impact` (splash of burning oil), `missile_impact`
+  (large blast, screen shake), `missile_launched` (launch plume), heavy
+  vehicles in fire may show heat shimmer.  Fires are visible through the fog
+  only where the viewer sees (`tile_visible`).
+* **APP**: use `data.construction_menu(faction)` for the bulldozer menu (the
+  global `CONSTRUCTION_MENU` holds both factions' buildings) and
+  `defn.produces` / `defn.researches` as before (already per faction).
+  Launcher panel from `ability_state(bid)["missile"]`: BUY MISSILE (3000,
+  `can_buy` / `buy_reason`, right-click cancels while loading →
+  `cmd_cancel_missile`), progress bar + time left (+ "halted" when unpowered /
+  disabled), LAUNCH (hotkey e.g. `N`, enabled when `can_launch`) → target mode:
+  cursor green where `can_target_missile(pid, x, y)`, red elsewhere (main view
+  and minimap), left-click `cmd_launch_missile`, right-click / Esc cancels.
+  Messages / voice: `missile_warning` for the warned player ("Missile launch
+  detected!"), `missile_ready` ("Missile ready"), `rig_burning` for the rig
+  owner ("Oil rig on fire!").  Sounds for flame shots, barrel throws /
+  impacts, missile launch / impact, fire crackle.  Tooltips: "On fire" for
+  burning rigs; the HUD unit info of the catapult can show its minimum range.
+* **AI**: Raiders — train flamethrowers (vs infantry / buildings, escort them;
+  order them onto enemy oil rigs: `cmd_attack(ids, rig)` sets the rig on
+  fire), catapult trucks behind the wave vs clusters / defences / base
+  buildings (they back off by themselves when enemies come within 3 tiles;
+  keep own infantry out of the barrel fields — the fire hurts own units), and
+  research `napalm`; never plan snipers / marks for the Raiders (no snipers;
+  legacy ones may still be used).  Coalition — build the launcher when rich
+  (needs a science center, 2000 + 3000 per missile), `cmd_buy_missile`, then
+  fire at high-value **visible** targets (`can_target_missile`): power plants
+  (low power cripples the base), refineries, factories, heliports, science
+  centers, clustered units; never the main building expecting to kill it
+  (1300 < 3000).  Both: pathing around fire is automatic (A*); keep waves out
+  of `world.fires` when choosing gather / siege spots (`is_burning`,
+  `fires_near`); expect the burn pass to move idle units out of fires.
+  `tests/test_v3_ai.py` changed (D1): `test_ai_trains_and_uses_the_new_units`
+  requires snipers only from Coalition AIs; `test_snipers_and_engineers_are_
+  trained_but_capped` uses a Coalition AI (and checks that the Raiders AI never
+  picks a sniper); `test_hard_ai_walls_sieges_and_rearms` requires sieges
+  again (the Raiders besiege with catapult trucks: siege kind `"lob"`, the
+  Coalition with sniper marks: `"mark"`).
+
+
+### 11.10 Integration notes
+
+Played end to end through the real App for both factions (sections 10 and
+11; `tests/test_v4_integration.py`).  Changes made during integration:
+
+* **AI**: a ferry flight only starts when a usable heliport exists (the mode
+  is switched on the pad); a broke AI without a bulldozer buys one first
+  (even under attack), sells at most one building every
+  `EMERGENCY_SELL_PAUSE` s (missile launcher first) and production keeps
+  `AIController.emergency_need` (bulldozer + refinery) while not defending,
+  so a base is no longer sold off building by building.
+* **HUD**: selection details that do not fit end with "..." on the last
+  visible line; the PLACING label of a short build button sits between the
+  hotkey and cost badges (left out when there is no room).
+* **Tests**: the old airborne ferry tests became
+  `test_no_ferry_flight_without_a_heliport` /
+  `test_leftover_transport_without_a_heliport_sets_its_vehicle_down`;
+  `test_hard_outperforms_easy` compares units + buildings lost; no test
+  is xfailed any more.
+
+
+## 12. Build queue — bulldozers queue construction sites (Ctrl + click)
+
+Binding for SIM, APP, GFX and AI (implemented in `world.py`, `entities.py`,
+`input.py`, `hud.py`; tests in `tests/test_v5_queue.py`).  Sections 2–11
+stay valid; the bulldozer queue reuses the wall line's `Unit.build_queue`
+(section 10), so wall building, resume-by-right-click, AI construction and
+save games work as before.  Also part of this update: the production queue of
+every producing building holds **`data.MAX_QUEUE` = 10** units (section 5).
+
+### 12.1 World commands and queries
+
+```python
+cmd_build(dozer_id, role, tx, ty, queue=False) -> bool
+    # queue=False: as before (a busy bulldozer is redirected; the earlier
+    #   unfinished site stays placed; its build queue is cleared).
+    # queue=True: the site is placed and paid exactly the same way (foundation,
+    #   blocks its tiles, event building_placed), but a bulldozer that is
+    #   constructing (build_plan non-empty) keeps its job and appends the site
+    #   to its build_queue (event build_queued).  An idle / otherwise busy
+    #   bulldozer starts at once (no build_queued).
+cmd_build_wall(dozer_ids, cells, queue=False) -> int
+    # queue=True: constructing bulldozers append their share of the line to
+    #   build_queue; the others start on it as before.  wall_placed gets
+    #   "queued": bool (True if at least one bulldozer queued it).
+build_plan(dozer_id) -> list[int]
+    # [current site] + queued sites, unfinished own live sites only, in the
+    # order they will be built (duplicates dropped); [] when not constructing.
+sell_value(bid)      # a site with build_progress == 0 refunds 100 % of paid
+                     # (started sites keep the 80 % rule of section 10)
+```
+
+### 12.2 Rules
+
+* When the current site is finished, destroyed, sold or lost to another
+  owner, the bulldozer takes the next valid site of `build_queue` (sites no
+  other own bulldozer works on first — groups on a wall line spread out; for
+  a single bulldozer simply the queue order) and drives there.  Sites that
+  are gone or complete are dropped from the queue.
+* A site the bulldozer cannot reach (`MAX_BUILD_TRIES` failed approaches,
+  event `cannot_build` "Construction site unreachable") is skipped when more
+  sites are queued; it stays as a foundation.
+* `clear_orders` empties the queue: STOP, any new non-queued order (move,
+  repair, a plain `cmd_build`, `cmd_resume_build` ...) clears it; the queued
+  sites stay as foundations (resume them by right-click).  Losing the main
+  building gives the whole job up as before.
+* A dead bulldozer leaves its sites as foundations.
+* Saved and restored with the unit (`build_queue`; old saves: `[]`).
+
+### 12.3 Event
+
+```python
+{"type": "build_queued", "pid", "id" (site), "dozer", "role", "pos"}
+    # pos: 1-based place of the site in build_plan (2 = right after the current one)
+```
+
+### 12.4 APP / GFX
+
+* **Input** (`InputController`): a left-click in placement mode with Ctrl
+  held (`KMOD_CTRL` on the event or `app.ctrl_held()`) calls
+  `try_place(queue=True)` → `cmd_build(..., queue=True)` for the selected
+  bulldozer with the shortest `build_plan` (then the one whose plan ends
+  nearest, `queue_dozer`).  Placement stays active
+  (`InputController.queue_placing`) while Ctrl is held; choosing another type
+  in the menu keeps queueing; releasing Ctrl ends placement mode (checked in
+  `update`, never in the middle of a wall drag), as do right-click / Esc.
+  Ctrl + drag in wall mode → `cmd_build_wall(..., queue=True)` and the wall
+  tool stays active while Ctrl is held.  Ctrl + 1..9 and Ctrl + right-click
+  (force move) are unchanged.
+* **Overlay** (`InputController.draw_overlay` → `_draw_build_queue`): for
+  every selected own bulldozer with a plan (`build_queue_routes()` →
+  `[(dozer, [sites])]`) a thin dashed route from the bulldozer through its
+  sites and a numbered badge on each site (1 = current, green; 2, 3 ...
+  amber); a site shared by several selected bulldozers is numbered once.
+  While placing with Ctrl held, a "Build queue #n" plate follows the mouse.
+* **HUD**: `Hud.build_status(unit)` → `(site name, queued count)` or None;
+  the status line of a selected constructing bulldozer reads
+  "Building X - Queue: n" (in the compact construction-menu header of small
+  windows it replaces the icon: "Building X" / "Queue: n" + health bar).
+  Build-menu tooltips add "Ctrl+click: add to build queue" (walls:
+  "Ctrl+drag: add to build queue").  Messages: `build_queued` → "X added to
+  the build queue (#n)", `wall_placed` with `queued` → "Wall: n segments
+  queued (... oil)".
+* **AI**: may use `queue=True` but does not have to; production respects
+  `data.MAX_QUEUE` (= 10) through `cmd_train`.
+
+## 13. Artillery and transport rework
+
+Binding for the UI (APP), GFX, sound and AI owners after the simulation part
+(implemented: `data.py`, `world.py`, `entities.py`; tests in
+`tests/test_v7_artillery.py`, `tests/test_v7_transport.py`,
+`tests/test_v7_misc.py`).  Sections 2–12 stay valid unless this section
+changes them.  Every new field has a default, old saves load.  **No new event
+types** were added (the sound test voices every event type): the new
+situations reuse `landed`, `pickup`, `unload`, `impact`, `explosion`, `shot`,
+`mark` and `cannot_move` with extra keys (13.7).
+
+### 13.1 What changed
+
+| What | Before | Now |
+|---|---|---|
+| Coalition `cannon_truck` | "Cannon Truck", needs a factory | **"Artillery"** (role id unchanged; Raiders keep "Boomstick Truck", described as artillery), prereqs `("com_station",)` → lock reason "Requires Com Station" (Raiders: their com station's name) |
+| `heavy` (both factions) | needs a power plant | prereqs `("science_center", "power_plant")` → "Requires Science Center" |
+| Sniper rifle | 9 tiles, sight 10 | **13.5 tiles** (x1.5), sight **14** (MARK reaches as far as the sniper sees) |
+| Sniper marks | 30 s, auto-shelled by fortified trucks | **stay** until replaced / cleared / the sniper dies; shelled **only on order** (FIRE AT MARK), imprecisely |
+| Fortified artillery | 1.5x range | 1.5x range **and a 4-tile dead zone** (`FortifyDef.min_range`); the heavy tank's fortify is unchanged |
+| ATTACK (A) | enemy = attack, ground = attack-move | **force attack**: any entity (enemy, own, neutral) or a ground point; ground = fire at that point (`cmd_attack_move` still exists for scripts / the AI, no key) |
+| Atlas mode switch | only landed on the pad | landed on an own pad **or hovering idle within 2.5 tiles of a free own pad** (it then lands there); bombs loaded never block it |
+| Atlas transport | hooks one vehicle while hovering | **one vehicle XOR up to 8 infantry**; loading and unloading need a **landing** on a clear spot; landed it is a ground target; passengers die with it |
+| Harvester | dies | with oil on board it **explodes** (area damage to everyone + a short fire) |
+| Bulldozer | builds / repairs | also **rams buildings** on order (I2); Raiders upgrade **Scrap Plating** (`heavy_armor`) |
+
+### 13.2 `data.py`
+
+```python
+FortifyDef.min_range = 0.0 (tiles; cannon_truck 4.0), .min_range_px
+FortifyDef.mark_splash = 32.0      # px: splash of a shell fired into a mark (at least)
+FortifyDef.mark_scatter = 0.35     # the mark circle grows by this at full mark reach
+MARK_PERMANENT = 1e9; MarkDef.duration = MARK_PERMANENT      # marks stay
+RamDef(dps=25, reach=1.05 tiles, warhead="ram", unlock="ram_light", event_every=0.5)
+BlastDef(radius=2.5 tiles, damage=250, warhead="blast", min_radius=1.0, fire, min_fire=0.75,
+         chain=2.2)   # loaded harvesters in it: + chain x falloff x own load x max hp
+BLAST_FIRE = FireDef(kind="blast", radius=1.75, duration=5, intensity=1)
+HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
+DAMAGE_TABLE["ram"]   = infantry 0, light 1.0, medium 0, heavy 0, building 1.0, air 0
+DAMAGE_TABLE["blast"] = 1.0 / 1.0 / 0.85 / 0.65 / building 0.8 / air 0
+UnitDef.troop_capacity (heavy_heli 8), .ram (bulldozer RamDef()), .blast (harvester)
+UnitDef.can_ram, .can_carry_troops; can_attack_cmd now includes the ram (bulldozers
+    get the ATTACK button)
+UpgradeDef.armor_mult (damage taken), .ram_mult (ram damage)
+"heavy_armor": Raiders only ("Scrap Plating"; Coalition name "Heavy Armor" is never
+    shown), science center, 1000 oil, 40 s, roles ("bulldozer",), armor_mult 0.6,
+    ram_mult 1.5, unlocks ("ram_light",)
+LANDED_ALTITUDE = 3 (z of a transport landed in the field), BOARD_REACH = 0.9 tiles,
+BOARD_PATIENCE = 20 s (a landed transport waits that long for its infantry),
+CARGO_DWELL = 0.5 s (on the ground before lifting / setting down)
+```
+
+### 13.3 Entity attributes (read-only for GFX / APP / AI)
+
+```python
+Entity.air_layer        # True for aircraft that are NOT landed in the field: the hit
+                        # layer (weapons, splash, fire, bombs use it).  Unit.is_air stays
+                        # "is a flying type" (movement, drawing height, separation).
+Entity.ground_range() / ground_min_range() / weapon_min_range(w, air=False)
+Unit.touchdown          # transport landed in the field to load / unload (ground target)
+Unit.passengers         # [Unit] infantry on board (NOT in world.entities; carried_by =
+                        # heli id; saved nested like Unit.carried)
+Unit.cargo_count, .cargo_room (0 while a vehicle hangs below), .has_cargo
+Unit.load_ids           # pickup order: ids still to load (vehicle or infantry)
+Unit.land_pos           # where it lands (pickup / unload), Unit.cargo_t (s on the ground)
+Unit.carry_state        # pickup: "to_unit" -> "landing" -> "loading";
+                        # unload: "to_drop" -> "landing" -> "unloading"
+                        # (old saves: "hooking" -> "to_unit", "lowering" -> "to_drop")
+Unit.board_id           # infantry with order "board": the transport it walks to
+Unit.fire_pos           # order "attack_ground": the point it fires at
+Unit.mark_id            # order "bombard": the mark it shells
+Unit.attack_force       # the current attack / ram is a force attack (own targets allowed)
+Unit.upgrade_armor, .upgrade_ram   # cached upgrade factors (1.0)
+Unit.plated             # upgrade_armor < 1 (Scrap Plating): DRAW EXTRA ARMOUR PLATES
+Unit.has_min_range      # also True for a fortified artillery (dead zone)
+Projectile.force        # impact hurts the shooter's side too (never the shooter)
+Projectile.splash       # px override of the weapon's splash (mark shells) or None
+New orders: "attack_ground", "bombard", "ram", "board" (all count as busy for the AI's
+    ABILITY_ORDERS where it matters: "bombard", "board" should be added there).
+```
+
+### 13.4 World commands and queries
+
+```python
+# -- force attack (J1) ---------------------------------------------------------
+cmd_attack(ids, target_id, force=False) -> int
+    # force=True (ATTACK): own / neutral targets allowed (friendly fire); units
+    # that cannot hit the target ignore it (one cannot_move "Cannot attack that
+    # target"); without force (right-click) own targets are ignored and unarmed
+    # units move toward the enemy as before.  Bomber Atlas: bomb run (own target:
+    # on its spot); bulldozers: order "ram" (can_ram); fortified units refuse
+    # targets beyond their range (FORTIFIED_REASON) or inside the dead zone
+    # (MIN_RANGE_REASON "Too close - inside the minimum range").  Towers in ids
+    # take the target in range.  Returns units / towers given the target.
+cmd_attack_ground(ids, x, y) -> int
+    # order "attack_ground": close in until (x, y) is within a ground weapon's
+    # range (backing off out of a minimum range), then fire at the point until
+    # STOP / a new order; splash hits whatever stands there (own too); MGs just
+    # hit the ground.  Bombers: bomb run on the point.  No ground weapon (and
+    # bulldozers): refused, one cannot_move "Cannot attack the ground".
+attack_action(ids, x, y) -> "bombard" | "attack" | "force_attack" | "bomb" | "ram"
+                           | "attack_ground" | ""      ("": nobody can - invalid cursor)
+    # "bombard" only if some selected artillery may fire at that mark
+    # (artillery_can_fire_at_mark); immobile (fortified / switching) units only
+    # count for targets / points between their minimum range and their range.
+cmd_attack_at(ids, x, y) -> same string; fortified artillery + a click inside an own
+    mark -> cmd_fire_at_mark; else entity under the cursor (any owner) ->
+    cmd_attack(force=True); else cmd_attack_ground.  "" emits one cannot_move
+    with the reason (MARK_RANGE_REASON / FORTIFY_FIRST_REASON, FORTIFIED_REASON,
+    MIN_RANGE_REASON, else "Cannot attack that").
+    # attack_ground on a ground unit: it paths to World.fire_spot(u, x, y, rng,
+    # min_rng) - the nearest reachable tile with the point between min_rng and
+    # ~90 % of rng; none (a point in a wide lake) or still out of range after
+    # MAX_BUILD_TRIES approaches: cannot_move "Target out of reach", idle.
+# -- sniper marks and the artillery (G2-G5) -----------------------------------
+marks: dicts {"id", "pid", "sniper", "x", "y", "radius" px, "placed", "until"}
+    ("until" = placed + MARK_PERMANENT; GFX: age = time - placed, no expiry blink)
+cmd_mark(sniper_id, x, y) -> bool        # replaces the sniper's mark (new id)
+cmd_clear_mark(sniper_id) -> bool        # CLEAR MARK (no event)
+mark_of(sniper_id), marks_of(pid), mark_by_id(mark_id), mark_at(pid, x, y) -> dict|None
+mark_rings(mark) -> {"inner": px, "outer": px}
+    # outer = 3 x the artillery's normal range (150mm included; 18 tiles base);
+    # inner = the distance from which no scattered shell can land in the
+    # fortified dead zone: (min_range + R) / (1 - R x mark_scatter / outer)
+    # for a mark of radius R (~6.8 tiles for the 4-tile dead zone and a
+    # 2.5-tile mark).  fire_at_point also pushes any shell that would land in
+    # the shooter's dead zone out to its edge.  An artillery whose centre is
+    # between the rings (distance to the mark centre) AND that is fortified can
+    # bombard it.  Draw both rings for the owner when a sniper / an artillery is
+    # selected or the mark is hovered (faintly otherwise is fine).
+is_artillery(u) -> bool                  # fortify.mark_range_mult > 0 (cannon_truck)
+artillery_can_fire_at_mark(uid, mark_id=None) -> (bool, reason)
+    # reasons: "Not artillery", "No mark", "Fortify first",
+    #          "Out of range - place between the rings and fortify"
+    # mark_id None: the nearest own mark between its rings
+mark_for(uid, mark_id=None) -> dict|None # the mark it would shell
+cmd_fire_at_mark(ids, mark_id=None) -> int
+    # order "bombard" for each artillery that may; others: one cannot_move with
+    # the reason.  Shells (normal reload) land at a random point inside the mark
+    # (radius x (1 + 0.35 x distance / mark reach)), splash >= 32 px, hurt
+    # everyone there (own units too).  Ends on STOP / new order / undeploying /
+    # the mark gone (replaced, cleared, sniper dead).  Right-click (cmd_smart)
+    # into an own mark with fortified artillery selected = the same.
+fire_at_point(shooter, weapon, x, y, mark=None)   # (update_weapons) one ground shot
+find_target: no longer extends into marks; skips targets inside min ranges.
+# -- Atlas (H1 / H2) ------------------------------------------------------------
+can_set_heli_mode(eid, mode) -> (bool, reason)
+    # True when landed on an own pad OR idle / holding within PAD_SWITCH_TILES
+    # (2.5) of an own usable pad whose slot is free.  Reasons: "Land on a Heliport
+    # to switch mode", "Unload the vehicle first", "Unload the passengers first".
+cmd_set_heli_mode(ids, mode) -> int      # hovering beside the pad: lands there
+    # (order "land"); bombs -> 0 (transport) / reloaded on the pad (bomber)
+can_load(heli, e) -> bool                # own vehicle (can_lift) or own infantry with room
+can_lift(heli, v)                        # + the transport must be empty (no passengers)
+landing_spot(x, y, heli) -> (x, y)|None  # passable, no building, no ground unit
+cmd_load(heli_ids, target_ids) -> int    # vehicles: nearest empty heli each; infantry
+    # fill the rest (8 each, nearest first; their order "board").  Returns helis ordered.
+cmd_pickup(heli_ids, vehicle_id) -> bool # = cmd_load(heli_ids, [vehicle_id]) > 0
+cmd_board(inf_ids, heli_id) -> int       # infantry board an own transport (joins a
+    # landing in progress); refusals: cannot_move "No room on board" /
+    # "Switch to transport mode".  Returns infantry ordered.
+board(heli, inf)                         # (entities) infantry gets in: leaves entities
+unload_cargo(heli) -> bool               # (entities) vehicle set down / passengers out
+cmd_unload(heli_ids, x, y)               # any cargo: fly, land on landing_spot, unload,
+    # take off; no spot -> unload_failed (as before)
+carrier_of(uid)                          # also finds passengers (keeps control groups)
+carried_units(pid)                       # vehicles only (as before)
+# -- bulldozer and harvester (I1 / I2 / K3) -------------------------------------
+can_ram(u, t, force=False) -> bool       # enemy buildings (walls, sites too); light
+    # ground vehicles with "ram_light" (heavy_armor); own targets only with force;
+    # never infantry / aircraft.  Bulldozers never ram on their own.
+harvester_blast(h, by_pid)               # (kill) loaded harvester fireball
+kill(e, by_pid, by_id, blast=True)       # blast=False: cargo dying with its Atlas
+damage(): units take amount x upgrade_armor
+# -- right-click (cmd_smart / smart_action) ---------------------------------------
+# bulldozer on an enemy building (or light vehicle with Scrap Plating) -> ram
+#   (smart_action "attack"); infantry on an own transport with room -> board
+#   (smart_action "pickup"); transport on own infantry / vehicle -> load
+#   ("pickup"); transport with cargo on ground -> unload; fortified artillery
+#   into an own mark -> bombard ("attack").
+```
+
+`ability_state(uid)` additions:
+
+```python
+"attack": {"ground": bool (has a ground weapon), "ram": bool, "order": "attack" |
+           "attack_ground" | "bombard" | "ram" | "", "point": (x, y) | None}
+"fortify": + "min_range" px
+"bombard": {"can", "reason", "marks" (own marks), "mark" (id being shelled | None),
+            "inner", "outer"}                      # artillery only
+"mark": + "id", "permanent": True, "age" s, "rings": mark_rings | None
+           ("left" is huge now: do not show a countdown)
+"heli": + "passengers", "capacity", "passenger_roles", "carry_state", "touchdown",
+          "boarding" (ids still expected)
+"dozer": + "ram" (target id | None), "plated", "ram_light"
+```
+
+### 13.5 Simulation rules
+
+* **Marks** have ids (`World.next_mark_id`, saved); a sniper keeps one mark;
+  marking does not reveal it.
+* **Fortified artillery**: auto-targets visible enemies within 1.5x range but
+  never inside the dead zone (also not via `cmd_attack`, `cmd_attack_ground`,
+  retaliation); a target that drifts into the dead zone is dropped.  Mobile
+  artillery has no minimum range.  The bullet resistance stays.
+* **Bombardment** is manual only (B1's automatic fire into marks is gone).
+* **Force attack** targets stay attacked until destroyed / replaced / STOP;
+  a ground point forever until STOP.  Friendly fire credits nobody.
+* **Transport**: the Atlas flies to the cargo, chooses `landing_spot` next to
+  it (a vehicle: next to the vehicle; infantry: their centroid), lands
+  (`LANDED_ALTITUDE`, a vehicle sling at `CARRY_HANG_Z + 2`), emits
+  `landed` (`field: True`), and is a ground target until it lifts again.
+  A vehicle is lifted after `CARGO_DWELL`; infantry walk over and board one
+  by one (`pickup` with `infantry: True`); it takes off when full, when every
+  expected passenger is in, or after `BOARD_PATIENCE`.  Unloading: lands at
+  the drop point, vehicle set down / passengers placed around it (`unload`
+  with `infantry`, `count`), takes off.  If the transport dies, passengers
+  die (`destroyed` each); a harvester on the sling does not explode.
+* **Harvester blast**: radius `max(1, 2.5 x load)` tiles, centre damage
+  `250 x load`, linear falloff to 0 at the edge, warhead `blast`, every ground
+  unit / building (own too, aircraft not), credited to the killer; a
+  `BLAST_FIRE` field (radius `max(0.75, 1.75 x load)` tiles, 5 s).  A loaded
+  harvester caught in it also takes `chain x falloff x its load x its max hp`
+  (tank rupture, `BlastDef.chain = 2.2`): one right beside it (about 1.6
+  tiles, full load) explodes in turn, one further out only loses hp.
+* **Muzzle flash** (`data.MUZZLE_FLASH`, counter-play against the 13.5-tile
+  sniper and 18-tile bombardment): a hit by a unit at least 7 tiles away that
+  the victim's owner cannot see adds a `World.reveals` entry `{"kind":
+  "flash", "src": shooter id, ...}` for that player (1 tile, 3 s; refreshed
+  per shooter, saved).  A sniper is seen only during its own shot reveal.
+  GFX draws it as a pulsing red ring with ticks (`View._draw_reveals`).  The
+  AI remembers glimpses (`AIController.flash_seen`) and hunts stand-off
+  shooters (stealth or fortified) that shell its base area with
+  `counter_hunters` home units, vehicles first against snipers
+  (`_manage_counterfire`, job `AIController.counter`, saved).
+* **Ram**: within `reach` of the footprint / vehicle edge it deals
+  `dps x upgrade_ram x warhead factor` per second; buildings are approached via
+  `build_spot` (4 tries, then cannot_build "Target unreachable").
+* **Scrap Plating** applies to existing and new Raider bulldozers
+  (`apply_upgrades`), carried units and passengers too.
+
+### 13.6 Save games
+
+New unit fields (`fire_pos`, `mark_id`, `ram_t`, `passengers`, `load_ids`,
+`land_pos`, `cargo_t`, `board_id`, `attack_force`), projectile fields
+(`force`, `splash`) and `World.next_mark_id`; old marks get ids and become
+permanent; old hooking / lowering transports land instead.
+
+### 13.7 Events (existing types, new keys)
+
+```python
+{"type": "landed", "pid", "id", "x", "y", "pad": None, "field": True, "loading": bool}
+{"type": "pickup", ..., "infantry": True, "passengers": n}      # a soldier boarded
+{"type": "unload", ..., "infantry": True, "count": n}           # passengers got out
+{"type": "impact", "x", "y", "z", "warhead": "ram", "splash": 0, "ram": True,
+ "pid", "id", "target"}                                          # blade hit (every 0.5 s)
+{"type": "explosion", "x", "y", "z": 0, "size": "large", "air": False, "blast": True,
+ "radius" px}                                                    # harvester fireball
+{"type": "shot", ..., "ground": True, "mark": id | None}         # force fire at a point
+{"type": "mark", ..., "mark": id, "duration": MARK_PERMANENT}
+{"type": "cannot_move", "pid", "id", "ids", "reason"}            # refusals (attack,
+    # fire at mark, board / load "No place to land there")
+```
+
+### 13.8 Notes for the other owners
+
+* **APP (input / HUD)**: `attack_cursor` must map the new `attack_action`
+  results — a distinct force-attack cursor for `"force_attack"` and
+  `"attack_ground"`, `"ram"` → attack cursor, `"bombard"` → artillery cursor,
+  `""` → invalid; the ATTACK tooltip / README controls describe the force
+  attack.  New buttons: **FIRE AT MARK** on a selected artillery whenever own
+  marks exist (hotkey suggestion: the next free key, e.g. `B`; disabled with
+  `ability_state["bombard"]["reason"]`; click = `cmd_fire_at_mark(ids)` on
+  the nearest mark, or target mode + click on a mark = that `mark_id`),
+  **CLEAR MARK** on a sniper with a mark (`cmd_clear_mark`), and the MARK
+  button status must not show a countdown any more.  UNLOAD must use
+  `has_cargo` (passengers too); sidebar "Passengers n/8" or "Carrying: X".
+  Right-click with infantry on an own Atlas = board (`smart_action` says
+  "pickup"); the `cannon_truck` is "Artillery" in all texts; README tables:
+  artillery needs a Com Station, the heavy tank a Science Center, sniper
+  range 13.5, Scrap Plating, harvester explosion, bulldozer ram.
+* **GFX**: draw the mark rings (13.4), marks without the expiry blink (use
+  `placed`), the Atlas on the ground while `touchdown` (z ≈ 3; rotor wash on
+  `landed` with `field`), boarding infantry, the harvester fireball
+  (`explosion` with `blast`), ram sparks (`impact` warhead `ram`), plated
+  bulldozers (`Unit.plated`), shells landing scattered in a mark.
+* **Music** (`music.py`): every piece is synthesised in a low-priority child
+  process (`compose_main`, started as `python -c ...` or, in the packaged
+  game, as `<exe> --compose-music <piece> <cache dir> <fallback wav>` -
+  `main.py` hands that over before anything else); the generator thread only
+  waits for it, so the game loop never competes with the synthesis for the
+  GIL.  Without a working child process it falls back to the paced
+  in-thread synthesis (`Pacer`).
+* **Sound**: optional — `impact` warhead `ram` (metal scrape), `explosion`
+  with `blast` (big fireball), `pickup` / `unload` with `infantry` (boots
+  instead of the winch / clunk).
+* **AI**: (1) sieges: the trucks must now be ordered to bombard —
+  `cmd_fire_at_mark([truck ids], mark_id)` once fortified between the rings
+  (`mark_rings`); marks stay, so clear / move them (`cmd_mark`) when the
+  target is gone; three AI tests are marked `xfail` until then
+  (`test_v3_ai.py::test_hard_ai_walls_sieges_and_rearms`,
+  `::test_wave_besieges_defences_with_fortified_trucks_and_a_sniper`,
+  `test_v4_ai.py::test_coalition_ai_fires_cruise_missiles_at_what_it_sees`).
+  (2) Build order: the artillery needs a com station and the heavy tank a
+  science center (`can_produce` explains) — do not stall waiting for them.
+  (3) Research `heavy_armor` (Raiders) when bulldozers ram; bulldozers may
+  ram walls in the way (`cmd_attack(dozers, wall_id)`).  (4) Ferrying still
+  works through `cmd_pickup` / `cmd_unload` (now with landings; `carry_state`
+  values changed); troop transport via `cmd_load` / `cmd_board` is optional.
+  (5) Add "bombard", "board", "attack_ground" and "ram" to `ABILITY_ORDERS`
+  where the AI must not re-task such units.

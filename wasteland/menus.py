@@ -432,6 +432,24 @@ class MainMenuScene(MenuScene):
 # new game
 # ---------------------------------------------------------------------------
 
+def faction_specials(fid: str) -> List[Tuple[str, str]]:
+    """``(name, kind)`` of the units, buildings and upgrades only faction
+    ``fid`` has (the factions are asymmetric, ARCHITECTURE.md section 11)."""
+    other = data.other_faction(fid)
+    out: List[Tuple[str, str]] = []
+    for role in data.UNIT_ROLES:
+        if data.unit_available(fid, role) and not data.unit_available(other, role):
+            d = data.unit_def(fid, role)
+            out.append((d.name, "infantry" if d.category == "infantry" else "vehicle"))
+    for role in data.BUILDING_ROLES:
+        if data.building_available(fid, role) and not data.building_available(other, role):
+            out.append((data.building_def(fid, role).name, "building"))
+    for uid in data.UPGRADE_IDS:
+        if data.upgrade_available(fid, uid) and not data.upgrade_available(other, uid):
+            out.append((data.upgrade_def(fid, uid).name, "upgrade"))
+    return out
+
+
 class NewGameScene(OverlayMenu):
     """Faction choice, difficulty, map size, seed, fog of war, Start."""
 
@@ -541,9 +559,13 @@ class NewGameScene(OverlayMenu):
             for ln in wrap_text(fac.blurb, rc.right - tx - 12, 14):
                 blit_text(surf, ln, (tx, y), 14, Theme.TEXT if sel else Theme.TEXT_DIM)
                 y += 19
-            y += 8
-            for role in ("soldier", "buggy", "heavy", "light_heli"):
-                blit_text(surf, "- " + data.unit_def(fid, role).name, (tx, y), 13, Theme.TEXT_DIM)
+            y += 6
+            blit_text(surf, "ONLY HERE:", (tx, y), 12, Theme.AMBER_DIM if not sel else Theme.AMBER,
+                      bold=True)
+            y += 17
+            for name, what in faction_specials(fid)[:4]:
+                blit_text(surf, fit_text(f"- {name} ({what})", rc.right - tx - 10, 13),
+                          (tx, y), 13, Theme.TEXT if sel else Theme.TEXT_DIM)
                 y += 17
             if sel:
                 blit_text(surf, "SELECTED", (rc.right - 12, rc.bottom - 10), 13, Theme.AMBER,
@@ -862,7 +884,8 @@ class SaveLoadScene(OverlayMenu):
 # ---------------------------------------------------------------------------
 
 class SettingsScene(OverlayMenu):
-    """Resolution, fullscreen, scroll speed, edge scroll, sfx volume, FPS."""
+    """Resolution, fullscreen, scroll speed, edge scroll, effects and music
+    volume, FPS."""
 
     title = "Settings"
     window_size = (640, 480)
@@ -889,6 +912,10 @@ class SettingsScene(OverlayMenu):
         y += rows
         self.ui.add(Slider((c.x, y, c.w, 36), "Effects volume", s.sfx_volume, 0.0, 1.0, 0.05,
                            lambda v: f"{int(round(v * 100))}%", self._set_vol))
+        y += rows
+        self.ui.add(Slider((c.x, y, c.w, 36), "Music volume", s.music_volume, 0.0, 1.0, 0.05,
+                           lambda v: f"{int(round(v * 100))}%" if v > 0 else "Off",
+                           self._set_music, tooltip="Background music (0 = off)"))
         y += rows
         self.ui.add(Toggle((c.x, y, c.w, 36), "Show FPS", s.show_fps, self._set_fps))
         r = self.window_rect()
@@ -922,6 +949,12 @@ class SettingsScene(OverlayMenu):
         self.app.settings.sfx_volume = round(float(v), 2)
         if self.app.sound:
             self.app.sound.set_volume(v)
+        self._changed()
+
+    def _set_music(self, v) -> None:
+        self.app.settings.music_volume = round(float(v), 2)
+        if getattr(self.app, "music", None) is not None:
+            self.app.music.set_volume(v)
         self._changed()
 
     def _set_fps(self, v) -> None:
@@ -1047,7 +1080,7 @@ TIPS = (
     "Heavy helicopters switch between transport and bomber mode only on a heliport (G).",
     "Right-click your repair station with damaged vehicles or helicopters selected.",
     "Flak towers stop helicopters, cannon towers stop tanks - neither hits the other.",
-    "Press A, then click: attack a target or attack-move to a spot.",
+    "Press A, then click anything - even the ground or your own units - to force-attack it.",
     "Helicopters land on a heliport with L to rearm - one at a time per pad.",
     "A bulldozer repairs damaged buildings for oil: right-click them.",
     "Switch off buildings you do not need (O) to save energy.",
@@ -1056,8 +1089,13 @@ TIPS = (
     "Com station RECON (R) reveals any spot of the map for 10 seconds.",
     "Concrete walls: pick the wall, then press and drag a line on the map.",
     "The science center sells upgrades: bigger cannons, deeper drills and more.",
-    "Snipers stay hidden while they stand still - and mark targets with M.",
-    "Fortified cannon trucks (F) shell sniper marks from three times their range.",
+    "Coalition snipers stay hidden while they stand still - and mark targets with M.",
+    "Fortified Artillery between a sniper mark's rings bombards it with FIRE AT MARK (T).",
+    "Raider flamethrowers burn infantry and buildings - and set oil rigs on fire.",
+    "Barrel Slingers lob burning oil far away, but cannot hit anything close by.",
+    "Fire hurts everyone on the ground, your own troops too - units steer around it.",
+    "The Raiders' Napalm upgrade makes every fire burn longer and hotter.",
+    "Coalition cruise missiles hit any spot you can see - scout the target first.",
     "Engineers repair vehicles in the field and sabotage enemy buildings.",
     "Heavy vehicles crush enemy infantry - keep your troopers out of their way.",
 )

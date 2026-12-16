@@ -110,12 +110,6 @@ def test_ai_trains_and_uses_heavy_helicopters(request, which):
         assert duel.trained[pid]["heavy_heli"] >= 1, duel.summary()
     bombers = [pid for pid in (0, 1)
                if duel.ais[pid].bomb_runs >= 1 and duel.events[pid]["bomb_drop"] >= 1]
-    if which == "duel_normal" and len(bombers) < 2:
-        # Feature update 3 (start buggy, light towers without power, Hawk guns
-        # that hit aircraft) changed how this scripted game plays out: the
-        # bombers find no target below their air-defence limit / are shot
-        # down.  The AI owner retunes bombing for the new air defence (C1).
-        pytest.xfail("normal AI bombing needs retuning for feature update 3 (C1)")
     assert len(bombers) == 2, duel.summary()
 
 
@@ -293,38 +287,27 @@ def test_empty_bomber_is_left_to_rearm():
     assert heli.order != "bomb"
 
 
-@pytest.mark.xfail(reason="feature update 3: heavy helicopters switch modes only when landed "
-                          "on a heliport (10.1) - the AI ferry must land first (AI owner)",
-                   strict=False)
-def test_ferry_flight_brings_a_vehicle_to_the_wave():
+def test_no_ferry_flight_without_a_heliport():
+    """Feature update 3: the transport mode is switched only on a heliport pad
+    (the full ferry flight is tested in test_v3_ai.py) - without a heliport
+    the AI starts no ferry and never switches modes in the air."""
     w, ai, hq = _setup()
     ai.staging = sx, sy = ai._compute_staging()
-    # a wave far out on the map
     ehq = next(b for b in w.buildings_of(0) if b.role == "main_building")
     wx, wy = _open_spot(w, (sx + ehq.x) / 2, (sy + ehq.y) / 2)
     assert abs(wx - sx) + abs(wy - sy) > FERRY_MIN_TILES * TILE
     wave = [w.spawn_unit(1, "heavy", wx + i * 24, wy) for i in range(3)]
     ai.wave = [u.id for u in wave]
     vx, vy = _open_spot(w, sx, sy)
-    truck = w.spawn_unit(1, "cannon_truck", vx, vy)
+    w.spawn_unit(1, "cannon_truck", vx, vy)
     hx, hy = _open_spot(w, sx + 2 * TILE, sy)
     heli = w.spawn_unit(1, "heavy_heli", hx, hy)
-    ai._manage_ferry()
-    assert ai.ferry is not None and ai.ferries == 1
-    assert heli.heli_mode == "transport" and heli.order == "pickup"
-    carried = False
-    for _ in range(int(120 / SIM_DT)):
+    for _ in range(int(20 / SIM_DT)):
+        ai._manage_ferry()
         w.update(SIM_DT)
         w.drain_events()
-        ai._manage_ferry()
-        carried = carried or heli.carried is truck
-        if ai.ferry is None:
-            break
-    assert carried and ai.ferry is None
-    assert truck.id in w.entities and truck.alive
-    assert abs(truck.x - wx) < 12 * TILE and abs(truck.y - wy) < 12 * TILE
-    assert truck.id in ai.wave
-    assert heli.heli_mode == "bomber"                # back to bombing
+    assert ai.ferry is None and ai.ferries == 0
+    assert heli.heli_mode == "bomber" and heli.carried is None
 
 
 def test_ferry_is_dropped_when_the_helicopter_dies():
@@ -339,16 +322,16 @@ def test_ferry_is_dropped_when_the_helicopter_dies():
     assert ai.ferry is None
 
 
-@pytest.mark.xfail(reason="feature update 3: heavy helicopters switch modes only when landed "
-                          "on a heliport (10.1) - the AI ferry must land first (AI owner)",
-                   strict=False)
-def test_leftover_transport_goes_back_to_bombing():
-    """A loaded save / an interrupted ferry may leave a transport around."""
+def test_leftover_transport_without_a_heliport_sets_its_vehicle_down():
+    """A loaded save / an interrupted ferry may leave a transport around: it
+    unloads; with no heliport to land on it stays a transport (modes are
+    switched only on a pad - the switch back is tested in test_v3_ai.py)."""
     w, ai, hq = _setup()
     hx, hy = _open_spot(w, hq.x, hq.y + 3 * TILE)
     heli = w.spawn_unit(1, "heavy_heli", hx, hy)
     truck = w.spawn_unit(1, "cannon_truck", hx + TILE, hy)
-    w.cmd_set_heli_mode([heli.id], "transport")
+    heli.heli_mode = "transport"
+    heli.bombs = 0
     assert w.cmd_pickup([heli.id], truck.id)
     for _ in range(int(30 / SIM_DT)):
         w.update(SIM_DT)
@@ -359,10 +342,10 @@ def test_leftover_transport_goes_back_to_bombing():
     assert heli.order == "unload"
     for _ in range(int(60 / SIM_DT)):
         w.update(SIM_DT)
+        w.drain_events()
         ai._manage_bombers(False)
-        if heli.heli_mode == "bomber":
-            break
-    assert heli.heli_mode == "bomber" and truck.id in w.entities
+    assert heli.carried is None and truck.id in w.entities and truck.alive
+    assert heli.heli_mode == "transport"
 
 
 def test_old_ai_saves_load_without_the_new_fields():

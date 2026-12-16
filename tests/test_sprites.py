@@ -22,7 +22,7 @@ def bank():
     return SpriteBank()
 
 
-TURRET_ROLES = {"buggy", "cannon_truck", "aa_jeep", "heavy", "rocket_truck"}
+TURRET_ROLES = {"buggy", "cannon_truck", "aa_jeep", "heavy", "rocket_truck", "catapult_truck"}
 ROTOR_ROLES = {"light_heli", "heavy_heli"}
 TURRET_BUILDINGS = {"main_building", "light_tower", "cannon_tower", "flak_tower"}
 

@@ -218,6 +218,10 @@ def _tanks_and_enemy(app):
     return tanks, enemy
 
 
+def w_attack_action(g, units, wx, wy):
+    return g.world.attack_action([u.id for u in units], wx, wy)
+
+
 def test_attack_hotkey_cursor_and_enemy_click(app):
     g = app.top
     tanks, enemy = _tanks_and_enemy(app)
@@ -229,7 +233,12 @@ def test_attack_hotkey_cursor_and_enemy_click(app):
     motion(app, pe)
     assert g.cursor_kind(pe) == "attack"
     ground = (pe[0] - 260, pe[1] - 200)
-    assert g.cursor_kind(ground) == "attack_move"
+    # section 13 (J1): ATTACK on the ground is a force attack on the point
+    # (the UI picks its force-attack cursor for it)
+    gx, gy = g.camera.screen_to_world(*ground)
+    under = g.world.entity_at(gx, gy, visible_to=0)
+    assert w_attack_action(g, tanks, gx, gy) == (
+        "attack_ground" if under is None else "force_attack")
     app.draw()
     click(app, pe)
     assert g.input.target_mode is None
@@ -253,7 +262,8 @@ def test_attack_move_on_ground_and_cancel(app):
     assert all(t.order != "attack_move" for t in tanks)
     press(app, pygame.K_a)
     click(app, spot)
-    assert all(t.order == "attack_move" for t in tanks)
+    # section 13 (J1): ATTACK on the ground fires at that point
+    assert all(t.order == "attack_ground" for t in tanks)
     # Esc leaves the mode without opening the pause menu
     press(app, pygame.K_a)
     press(app, pygame.K_ESCAPE)
@@ -266,7 +276,12 @@ def test_a_key_scrolls_only_without_attackers(app):
     w = g.world
     cam = g.camera
     cam.center_on(cam.map_px_w / 2, cam.map_px_h / 2)
-    select(app, own(w, "bulldozer"))                  # cannot attack
+    # (bulldozers ram buildings since section 13: they have ATTACK - a
+    # harvester cannot attack)
+    dz = own(w, "bulldozer")[0]
+    hv = own(w, "harvester")[0] if own(w, "harvester") else \
+        w.spawn_unit(g.pid, "harvester", dz.x + 40, dz.y)
+    select(app, [hv])
     x0 = cam.x
     post(pygame.KEYDOWN, key=pygame.K_a, mod=0, unicode="a", scancode=0)
     for _ in range(10):
@@ -608,7 +623,7 @@ def test_science_center_panel_research_and_cancel(app):
     assert sc.research and sc.research["id"] == res[0].role
     assert w.players[0].oil == oil0 - data.upgrade_def("coalition", res[0].role).cost
     g.hud._refresh_buttons()
-    assert res[0].state == "active" and res[1].state == "locked"
+    assert res[0].state == "active" and res[1].state == "busy" and "Busy researching" in res[1].reason
     motion(app, res[1].rect.center)
     app.draw()                                           # tooltip with the lock reason
     fast_forward(app, 3)
@@ -752,7 +767,7 @@ def test_sniper_hidden_state_and_mark_mode(app):
     assert g.input.target_mode == "mark"
     p = screen_of(g, sn)
     near = (p[0] + 120, p[1] - 40)
-    far = (p[0] - 13 * TILE, p[1])                    # in view, beyond its sight
+    far = (p[0] - 15 * TILE, p[1])                    # in view, beyond its sight (14)
     assert g.cursor_kind(near) == "mark"
     assert g.cursor_kind(far) == "invalid"
     app.draw()                                          # range circle + area preview

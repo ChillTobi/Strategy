@@ -19,11 +19,21 @@ Draw order (all clipped to ``camera.view_rect``)::
 
 Feature update 3 (ARCHITECTURE.md section 10): concrete walls are drawn
 joined toward their neighbours (``World.wall_links``), switched-off
-buildings dark with a power-off icon, fortified cannon trucks / heavies
+buildings dark with a power-off icon, fortified artillery / heavies
 with their outriggers (and the trophy launcher once researched), an own
 hidden sniper semi-transparent (enemy hidden snipers are never drawn), a
 dropped scanner box under its parachute and with a blinking beacon, and deep
 oil fields with a subtle marker.
+
+Faction update (ARCHITECTURE.md section 11): burning fields
+(``world.fires``) as a glowing, charred bed under flickering flame tongues
+with smoke, fading out with ``fire_strength`` (napalm burns hotter); burning
+oil rigs with big flames on the derrick and a black smoke column; units
+standing in fire lick flames; flame blobs, tumbling burning barrels with
+their ground shadow and cruise missiles climbing on their arc; the
+catapult's throwing arm (turret variants after each throw) and the missile
+launcher's erector rising with the load (building overlays); the camera
+shakes near big blasts (``Effects.shake_offset``).
 
 The renderer never mutates the world. It is written against the documented
 entity attributes with duck typing (see ARCHITECTURE.md, section 5), so it
@@ -62,8 +72,16 @@ _CARGO = (230, 190, 90)
 _AMMO = (250, 214, 90)
 _MARK = (255, 70, 50)
 _SCAN = (110, 230, 255)
+#: a long-range shooter glimpsed by its muzzle flash (data.MUZZLE_FLASH)
+_FLASH = (255, 90, 50)
 _FORTIFY = (200, 200, 120)
 _CHARGE = (255, 60, 40)
+_THROW = (240, 120, 50)
+_MISSILE = (235, 235, 225)
+
+# base intensity of each kind of burning field (napalm burns hotter)
+_FIRE_BASE = {"patch": data.FLAME_PATCH.intensity, "barrel": data.BARREL_FIRE.intensity,
+              "rig": data.RIG_FIRE.intensity}
 
 
 def _hp_color(r: float) -> Tuple[int, int, int]:
@@ -83,7 +101,7 @@ class _Remembered:
 
     __slots__ = ("id", "owner", "faction", "role", "tx", "ty", "w", "h", "complete",
                  "build_progress", "hp", "max_hp", "turret_angle", "kind", "x", "y",
-                 "enabled", "wall_mask", "defn")
+                 "enabled", "wall_mask", "defn", "missile_state", "missile_progress")
 
     def __init__(self, b):
         self.id = b.id
@@ -101,6 +119,8 @@ class _Remembered:
         self.turret_angle = getattr(b, "turret_angle", 0.0)
         self.enabled = getattr(b, "enabled", True)
         self.defn = getattr(b, "defn", None)
+        self.missile_state = getattr(b, "missile_state", "")
+        self.missile_progress = getattr(b, "missile_progress", 0.0)
 
 
 class WorldRenderer:
@@ -136,6 +156,12 @@ class WorldRenderer:
         self._mark_fill: Dict[tuple, pygame.Surface] = {}
         self._repairing: set = set()              # buildings a bulldozer repairs now
         self._font: Optional[pygame.font.Font] = None
+        #: world position of the mouse (set by the game scene before ``draw``;
+        #: hovered sniper marks show their ring labels)
+        self.mouse_world: Optional[Tuple[float, float]] = None
+        self._fires_vis: list = []                # burning fields drawn this frame
+        self._fire_layout: Dict[tuple, list] = {} # (fire id, n) -> flame tongue spots
+        self._fire_acc: Dict[object, float] = {}  # smoke emission accumulators
 
     def set_world(self, world) -> None:
         """Switch to another world (e.g. after loading a save)."""
@@ -258,11 +284,16 @@ class WorldRenderer:
         ox = vr.x - cam_x
         oy = vr.y - cam_y
         selection = selection or set()
+        fx = self.effects
+        if fx is not None and hasattr(fx, "shake_offset"):
+            dx, dy = fx.shake_offset(cam_x + vr.w / 2.0, cam_y + vr.h / 2.0)
+            cam_x += dx
+            cam_y += dy
+            ox, oy = vr.x - cam_x, vr.y - cam_y
         now = time.perf_counter()
         dt = 0.0 if self._last_t is None else max(0.0, min(0.1, now - self._last_t))
         self._last_t = now
         self.anim_time += dt
-        fx = self.effects
         # ambient emitters follow the effects clock, so nothing piles up while
         # the game (and Effects.update) is paused
         fx_time = getattr(fx, "time", None)
@@ -281,6 +312,7 @@ class WorldRenderer:
         if fx is not None and hasattr(fx, "draw_decals"):
             fx.draw_decals(surf, cam_x, cam_y, vr)
         self._draw_deep_fields(surf, viewer_pid, ox, oy, vr)
+        self._draw_fire_beds(surf, viewer_pid, cam_x, cam_y, ox, oy, vr)
         if hasattr(self.terrain, "draw_ruins"):
             self.terrain.draw_ruins(surf, cam_x, cam_y, vr)
 
@@ -324,6 +356,12 @@ class WorldRenderer:
             else:
                 s, (ax, ay) = sp.building_shadow(b.faction, b.role, self._bstate(b))
             surf.blit(s, (b.tx * TILE + ox + ax, b.ty * TILE + oy + ay))
+            ov = self._overlay_stage(b)
+            if ov and hasattr(sp, "building_overlay_shadow"):
+                osh = sp.building_overlay_shadow(b.faction, b.role, ov)
+                if osh is not None:
+                    s, (ax, ay) = osh
+                    surf.blit(s, (b.tx * TILE + ox + ax, b.ty * TILE + oy + ay))
         for u in ground:
             s, (ax, ay) = sp.unit_shadow(u.faction, u.role, u.angle)
             surf.blit(s, (u.x + ox + ax, u.y + oy + ay))
@@ -344,7 +382,15 @@ class WorldRenderer:
         projs = getattr(world, "projectiles", ())
         if fx is not None and hasattr(fx, "track_projectiles"):
             fx.track_projectiles(projs)
-        self._draw_projectiles(surf, projs, ox, oy, vr)
+        # the viewer's own cruise missiles fly above the fog (drawn after it):
+        # the player follows the strike they ordered over unseen ground too
+        own_missiles = [p for p in projs if getattr(p, "kind", "") == "missile"
+                        and getattr(p, "owner", None) == viewer_pid]
+        self._draw_projectiles(surf, [p for p in projs if p not in own_missiles]
+                               if own_missiles else projs, ox, oy, vr)
+
+        # ---- flames of burning fields and burning rigs ----------------------
+        self._draw_fire_flames(surf, buildings, ox, oy, amb_dt)
 
         # ---- aircraft ----------------------------------------------------
         air.sort(key=lambda u: u.y)
@@ -380,10 +426,13 @@ class WorldRenderer:
                 player = None
             if player is not None:
                 self.terrain.draw_fog(surf, cam_x, cam_y, vr, player)
+        if own_missiles:
+            self._draw_projectiles(surf, own_missiles, ox, oy, vr)
 
         # ---- overlays ------------------------------------------------------
         self._draw_reveals(surf, viewer_pid, ox, oy, vr)
-        self._draw_marks(surf, viewer_pid, ox, oy, vr)
+        self._draw_marks(surf, viewer_pid, ox, oy, vr, selection)
+        self._draw_dead_zones(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_scanner_rings(surf, ground, viewer_pid, ox, oy)
         for e in buildings:
             r = drawn.get(e.id)
@@ -488,6 +537,18 @@ class WorldRenderer:
                     surf.blit(cs, (bx + cax, by + cay + h - reveal), area)
                 rect.union_ip(pygame.Rect(bx + cax, by + cay, cs.get_width(), h))
         else:
+            ov = self._overlay_stage(b)
+            if ov:
+                o = sp.building_overlay(b.faction, b.role, ov)
+                if o is not None:
+                    if off:
+                        o = sp.dimmed(o, self.DISABLED_DIM)
+                    elif state == "damaged" and hasattr(sp, "dimmed"):
+                        o = sp.dimmed(o, 0.68)
+                    os_, (oax, oay) = o
+                    surf.blit(os_, (bx + oax, by + oay))
+                    rect.union_ip(pygame.Rect(bx + oax, by + oay, os_.get_width(),
+                                              os_.get_height()))
             cx = (b.tx + b.w / 2.0) * TILE + ox
             cy = (b.ty + b.h / 2.0) * TILE + oy
             t = sp.building_turret(b.faction, b.role, getattr(b, "turret_angle", 0.0))
@@ -503,6 +564,19 @@ class WorldRenderer:
 
     #: brightness of a switched-off building (DISABLE button)
     DISABLED_DIM = 0.52
+
+    def _overlay_stage(self, b) -> str:
+        """Overlay stage of a completed building with a moving part (the
+        missile launcher's erector), "" for every other building."""
+        if not getattr(b, "complete", True) or not hasattr(self.sprites, "building_overlay"):
+            return ""
+        try:
+            if not models.building_model(b.faction, b.role).overlays:
+                return ""
+        except KeyError:
+            return ""
+        return models.launcher_stage(getattr(b, "missile_state", "") or "",
+                                     float(getattr(b, "missile_progress", 0.0) or 0.0))
 
     SPIN_RATE = 1.4           # rad/s of a working radar antenna
 
@@ -535,6 +609,8 @@ class WorldRenderer:
             extras.append("trophy")
         if getattr(u, "scanners", 0) > 0:
             extras.append("scanner")
+        if getattr(u, "plated", False):
+            extras.append("plates")         # the Raiders' heavy armor (section 13)
         if extras:
             variant += "+" + "+".join(extras)
         return variant
@@ -567,7 +643,8 @@ class WorldRenderer:
         z = getattr(u, "z", 0.0)
         anim = getattr(u, "anim", 0.0)
         flying = getattr(u.defn, "flying", False)
-        if z > 0 and flying:
+        grounded = bool(getattr(u, "touchdown", False))
+        if z > 0 and flying and not grounded:
             z += math.sin(anim * 2.3 + u.id) * 1.2          # gentle hover bob
         falling = self._scanner_fall(u)
         if falling > 0.0:
@@ -591,13 +668,19 @@ class WorldRenderer:
         s, (ax, ay) = spr
         surf.blit(s, (sx + ax, sy + ay))
         rect = pygame.Rect(int(sx + ax), int(sy + ay), s.get_width(), s.get_height())
-        t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle)
+        tv = self._turret_variant(u)
+        if tv:
+            t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle,
+                               variant=tv)
+        else:
+            t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle)
         if t is not None:
             ts, (tax, tay) = t
             surf.blit(ts, (sx + tax, sy + tay))
         if hasattr(sp, "rotors"):
             # a helicopter sitting on a pad idles its rotor
-            phase = anim * (0.45 if getattr(u, "landed", False) else 1.0)
+            # (also a transport landed in the field to load / unload)
+            phase = anim * (0.45 if getattr(u, "landed", False) or grounded else 1.0)
             rots = sp.rotors(u.faction, u.role, u.angle, phase)
         else:
             rot = sp.rotor(u.faction, u.role, u.angle, anim) if hasattr(sp, "rotor") else None
@@ -609,6 +692,37 @@ class WorldRenderer:
         if getattr(u, "fortify_state", "") == "fortified" and self._trophy_ready(u):
             self._trophy_light(surf, u, sx, sy)
         return rect
+
+    #: s after a throw the catapult arm is shown slammed forward / swinging
+    #: back; the barrel is loaded when this much reload time is left
+    THROW_FIRED = 0.3
+    THROW_RETURN = 1.0
+    THROW_LOADED = 1.2
+
+    def _turret_variant(self, u) -> str:
+        """The catapult truck's arm pose from its weapon cooldown: slammed
+        forward right after the throw, swinging back, cocked empty while
+        reloading, cocked with a lit barrel when ready ("")."""
+        try:
+            um = models.unit_model(u.faction, u.role)
+        except KeyError:
+            return ""
+        if not um.turret_variants:
+            return ""
+        cds = getattr(u, "cooldowns", None)
+        weapons = getattr(u.defn, "weapons", ())
+        if not cds or not weapons:
+            return ""
+        cd = float(cds[0])
+        if cd <= self.THROW_LOADED:
+            return ""
+        w = data.WEAPONS.get(weapons[0])
+        since = (w.cooldown if w is not None else cd) - cd
+        if since < self.THROW_FIRED:
+            return "fired"
+        if since < self.THROW_RETURN:
+            return "return"
+        return "empty"
 
     # -- scanner box (dropped by a Hawk) -----------------------------------
     def _scanner_age(self, u) -> float:
@@ -751,6 +865,16 @@ class WorldRenderer:
                     g = fx._glow(4, "fire", 7)
                     surf.blit(g, (sx - ca * 6 - 4, sy - sa * 6 - 4),
                               special_flags=pygame.BLEND_RGB_ADD)
+            elif kind == "barrel":
+                self._draw_barrel(surf, p, sx, sy, ox, oy)
+            elif kind == "missile":
+                self._draw_missile(surf, p, sx, sy, ox, oy, ca, sa)
+            elif kind == "flame":
+                if fx is not None and hasattr(fx, "_glow"):
+                    g = fx._glow(5, "fire", 8)
+                    surf.blit(g, (sx - 5, sy - 5), special_flags=pygame.BLEND_RGB_ADD)
+                pygame.draw.circle(surf, (255, 170, 60), (int(sx), int(sy)), 2)
+                pygame.draw.circle(surf, (255, 240, 190), (int(sx), int(sy)), 1)
             elif kind == "shell":
                 pygame.draw.line(surf, (255, 200, 110), (sx - ca * 5, sy - sa * 5), (sx, sy), 2)
                 pygame.draw.circle(surf, (255, 240, 190), (int(sx), int(sy)), 1)
@@ -758,6 +882,58 @@ class WorldRenderer:
                 pygame.draw.line(surf, (255, 170, 80), (sx - ca * 4, sy - sa * 4), (sx, sy), 2)
             else:
                 pygame.draw.circle(surf, (255, 230, 160), (int(sx), int(sy)), 1)
+
+    def _draw_barrel(self, surf, p, sx, sy, ox, oy) -> None:
+        """A burning oil barrel tumbling on its arc, with its ground shadow."""
+        z = getattr(p, "z", 0.0)
+        r = max(2, 4 - int(z / 40))
+        pygame.draw.ellipse(surf, (34, 30, 26), (p.x + ox - r, p.y + oy - 1, 2 * r, 3))
+        spin = self.anim_time * 11.0 + id(p) % 7
+        c, s_ = math.cos(spin), math.sin(spin)
+        hl, hw = 3.6, 2.4                  # half length / half width on screen
+        pts = [(sx + c * hl * a - s_ * hw * b, sy + s_ * hl * a + c * hw * b)
+               for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        pygame.draw.polygon(surf, (24, 20, 18), pts, 0)
+        inner = [(sx + (x - sx) * 0.8, sy + (y - sy) * 0.8) for x, y in pts]
+        pygame.draw.polygon(surf, (150, 46, 30), inner, 0)
+        pygame.draw.line(surf, (40, 30, 26), (sx - s_ * hw * 0.8, sy + c * hw * 0.8),
+                         (sx + s_ * hw * 0.8, sy - c * hw * 0.8), 1)
+        fx = self.effects
+        if fx is not None and hasattr(fx, "flame_tongue"):
+            img = fx.flame_tongue(8, int(self.anim_time * 12.0))
+            surf.blit(img, (sx - img.get_width() // 2 + 1, sy - 10))
+            g = fx._glow(6, "fire", 7)
+            surf.blit(g, (sx - 6, sy - 8), special_flags=pygame.BLEND_RGB_ADD)
+
+    def _draw_missile(self, surf, p, sx, sy, ox, oy, ca, sa) -> None:
+        """A cruise missile: white body pitched along its climb / dive, a big
+        exhaust flame and its shadow on the ground."""
+        z = getattr(p, "z", 0.0)
+        gx, gy = p.x + z * _SHADOW_DX * 0.5 + ox, p.y + z * _SHADOW_DY * 0.5 + oy
+        pygame.draw.line(surf, (40, 36, 30), (gx - ca * 10, gy - sa * 10), (gx + ca * 10, gy + sa * 10),
+                         3)
+        # climb rate on its arc (Projectile.update): z ~ sin(frac * pi) * apex
+        total = max(1.0, float(getattr(p, "total", 1.0)))
+        frac = min(1.0, float(getattr(p, "travelled", 0.0)) / total)
+        w = data.WEAPONS.get(getattr(p, "weapon_id", ""), None)
+        apex = min(getattr(w, "arc", 0.0) or 0.0, total * 0.25)
+        dz = math.cos(frac * math.pi) * math.pi * apex / total
+        dx, dy = ca, sa - dz * K
+        n = math.hypot(dx, dy) or 1.0
+        dx, dy = dx / n, dy / n
+        fx = self.effects
+        if fx is not None and hasattr(fx, "_glow"):
+            g = fx._glow(14, "exhaust", 8)
+            surf.blit(g, (sx - dx * 13 - 14, sy - dy * 13 - 14), special_flags=pygame.BLEND_RGB_ADD)
+        tail = (sx - dx * 10, sy - dy * 10)
+        nose = (sx + dx * 10, sy + dy * 10)
+        pygame.draw.line(surf, (30, 30, 30), tail, nose, 6)
+        pygame.draw.line(surf, _MISSILE, tail, nose, 4)
+        pygame.draw.line(surf, (60, 64, 60), (sx + dx * 6, sy + dy * 6), nose, 4)
+        pygame.draw.line(surf, (30, 30, 30), (tail[0] - dy * 4, tail[1] + dx * 4),
+                         (tail[0] + dy * 4, tail[1] - dx * 4), 2)               # fins
+        pygame.draw.line(surf, (255, 236, 180), (tail[0] - dx * 7, tail[1] - dy * 7), tail, 4)
+        pygame.draw.line(surf, (255, 255, 240), (tail[0] - dx * 4, tail[1] - dy * 4), tail, 2)
 
     @staticmethod
     def _draw_bomb(surf, p, sx, sy, ox, oy, ca, sa) -> None:
@@ -922,6 +1098,178 @@ class WorldRenderer:
         pygame.draw.lines(surf, (230, 245, 255), False, pts, 1)
 
     # ------------------------------------------------------------------
+    # burning fields (world.fires) and burning oil rigs
+    # ------------------------------------------------------------------
+    #: about one flame tongue per this many px² of a field (capped)
+    TONGUE_AREA = 300.0
+    MAX_TONGUES = 30
+    #: tongue height (px) per kind of field, at full strength
+    TONGUE_H = {"patch": 11, "barrel": 18, "rig": 18}
+    #: s a new field takes to flare up to its full size
+    FIRE_GROW = 0.35
+    #: flame tongue height (px) on a burning rig's fire points
+    RIG_TONGUE_H = 22
+
+    def _fire_seen(self, f, pid: int) -> bool:
+        """Is any part of field ``f`` currently visible to ``pid``?"""
+        fn = getattr(self.world, "tile_visible", None)
+        if fn is None:
+            return True
+        x, y, r = f["x"], f["y"], f["radius"] * 0.7
+        try:
+            for px, py in ((x, y), (x - r, y), (x + r, y), (x, y - r), (x, y + r)):
+                if fn(pid, int(px // TILE), int(py // TILE)):
+                    return True
+        except (AttributeError, IndexError, KeyError, TypeError):
+            return True
+        return False
+
+    def _fire_strength(self, f) -> float:
+        fn = getattr(self.world, "fire_strength", None)
+        if fn is not None:
+            try:
+                return float(fn(f))
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                pass
+        dur = float(f.get("duration", 0.0) or 0.0)
+        now = float(getattr(self.world, "time", 0.0))
+        return max(0.0, min(1.0, (f.get("until", now) - now) / dur)) if dur > 0 else 0.0
+
+    @staticmethod
+    def _fire_hot(f) -> bool:
+        """Napalm field (its intensity is above the kind's base)?"""
+        base = _FIRE_BASE.get(f.get("kind", "patch"), 1.0)
+        return float(f.get("intensity", base)) > base * 1.2
+
+    def _draw_fire_beds(self, surf, pid, cam_x, cam_y, ox, oy, vr) -> None:
+        """Charred, glowing ground under every visible burning field (and
+        remember those fields for the flame pass)."""
+        self._fires_vis = []
+        fires = getattr(self.world, "fires", None)
+        fx = self.effects
+        if not fires or fx is None or not hasattr(fx, "fire_bed"):
+            return
+        x0, y0 = cam_x - 40, cam_y - 40
+        x1, y1 = cam_x + vr.w + 40, cam_y + vr.h + 60
+        now = float(getattr(self.world, "time", 0.0))
+        add = pygame.BLEND_RGB_ADD
+        for f in fires:
+            x, y, r = f["x"], f["y"], f["radius"]
+            if x + r < x0 or x - r > x1 or y + r < y0 or y - r > y1:
+                continue
+            if not self._fire_seen(f, pid):
+                continue
+            st = self._fire_strength(f)
+            if st <= 0.0:
+                continue
+            grow = min(1.0, max(0.0, now - f.get("start", now)) / self.FIRE_GROW)
+            hot = self._fire_hot(f)
+            self._fires_vis.append((f, st, grow, hot))
+            sx, sy = x + ox, y + oy
+            rc = r * (0.55 + 0.45 * grow)
+            char = fx.char_bed(int(rc))
+            cw = char.get_width() // 2
+            surf.blit(char, (sx - cw, sy - cw))
+            flick = 0.75 + 0.25 * math.sin(self.anim_time * 11.0 + f.get("id", 0) * 1.7)
+            level = int(round(4 * min(1.0, st * 1.6) * flick * grow))
+            if level > 0:
+                bed = fx.fire_bed(int(r * (0.7 + 0.3 * st)), hot, level)
+                bw = bed.get_width() // 2
+                surf.blit(bed, (sx - bw, sy - bw), special_flags=add)
+
+    def _tongue_spots(self, f, n: int) -> list:
+        """Deterministic flame spots of a field: (dx, dy, size factor, phase,
+        rank); a fading field keeps the spots of the lowest ranks."""
+        key = (f.get("id", 0), n, int(f["radius"]))
+        spots = self._fire_layout.get(key)
+        if spots is None:
+            if len(self._fire_layout) > 400:
+                self._fire_layout.clear()
+            rng = random.Random(f.get("id", 0) * 7919 + n)
+            r = f["radius"] * 0.82
+            ranks = list(range(n))
+            rng.shuffle(ranks)
+            spots = []
+            for i in range(n):
+                a = rng.uniform(0.0, 2 * math.pi)
+                d = r * ((i + rng.random()) / n) ** 0.65         # denser in the middle
+                k = 1.45 - 0.9 * d / max(1.0, r)                 # tall core, low edge
+                spots.append((math.cos(a) * d, math.sin(a) * d, k * rng.uniform(0.75, 1.25),
+                              rng.uniform(0.0, 6.0), ranks[i]))
+            spots.sort(key=lambda sp_: sp_[1])                   # back to front
+            self._fire_layout[key] = spots
+        return spots
+
+    def _draw_fire_flames(self, surf, buildings, ox, oy, dt) -> None:
+        """Flame tongues of the visible fields (after the ground units, which
+        stand in them) and the flames of burning oil rigs; smoke rises."""
+        fx = self.effects
+        if fx is None or not hasattr(fx, "flame_tongue"):
+            return
+        rng = self._rng
+        anim = self.anim_time * 9.0
+        blit = surf.blit
+        for f, st, grow, hot in self._fires_vis:
+            r = f["radius"]
+            n = max(2, min(self.MAX_TONGUES, int(math.pi * r * r / self.TONGUE_AREA)))
+            shown = max(1, int(math.ceil(n * min(1.0, st * 2.5))))
+            hk = self.TONGUE_H.get(f.get("kind", "patch"), 12) * (1.25 if hot else 1.0)
+            size = (0.35 + 0.65 * min(1.0, st * 1.8)) * (0.3 + 0.7 * grow)
+            sx0, sy0 = f["x"] + ox, f["y"] + oy
+            for dx, dy, k, ph, rank in self._tongue_spots(f, n):
+                if rank >= shown:
+                    continue
+                h = int(hk * k * size) // 2 * 2
+                if h < 4:
+                    continue
+                img = fx.flame_tongue(h, int(anim + ph * 6.0), hot)
+                blit(img, (sx0 + dx - img.get_width() // 2, sy0 + dy - h + 2))
+            if dt > 0:
+                key = ("f", f.get("id", 0))
+                acc = self._fire_acc.get(key, 0.0) + dt * (0.5 + r / 40.0) * st
+                while acc >= 1.0:
+                    acc -= 1.0
+                    a = rng.uniform(0, 2 * math.pi)
+                    d = rng.uniform(0, r * 0.6)
+                    fx.emit_smoke(f["x"] + math.cos(a) * d, f["y"] + math.sin(a) * d,
+                                  hk * 0.7, 2.5 + r / 24.0, True, 2.2)
+                    if rng.random() < 0.3:
+                        fx.sparks(f["x"] + math.cos(a) * d, f["y"] + math.sin(a) * d,
+                                  hk * 0.5, 2, 30, 0.6)
+                self._fire_acc[key] = acc
+        sp = self.sprites
+        for b in buildings:
+            if not getattr(b, "burning", False) or not hasattr(sp, "building_fire_points"):
+                continue
+            pts = sp.building_fire_points(b.faction, b.role)
+            if not pts:
+                pts = [(b.w * TILE / 2.0, b.h * TILE / 2.0, 8.0)]
+            x0, y0 = b.tx * TILE, b.ty * TILE
+            glow = fx._glow(14, "fire", 7) if hasattr(fx, "_glow") else None
+            for i, (px, py, pz) in enumerate(pts):
+                gx, gy = x0 + px + ox, y0 + py - pz * K + oy
+                if glow is not None:
+                    blit(glow, (gx - 14, gy - 18), special_flags=pygame.BLEND_RGB_ADD)
+                for j, (ddx, scale) in enumerate(((-3, 0.8), (3, 0.9), (0, 1.0))):
+                    h = int(self.RIG_TONGUE_H * scale * (0.85 + 0.15 * math.sin(
+                        self.anim_time * 7.0 + i * 1.3 + j))) // 2 * 2
+                    img = fx.flame_tongue(h, int(anim + i * 2 + j * 3))
+                    blit(img, (gx + ddx - img.get_width() // 2, gy - h + 3))
+            if dt > 0:
+                key = ("r", b.id)
+                acc = self._fire_acc.get(key, 0.0) + dt * 7.0
+                top = max(p[2] for p in pts)
+                while acc >= 1.0:          # the black smoke column + licking flames
+                    acc -= 1.0
+                    px, py, pz = pts[rng.randrange(len(pts))]
+                    if hasattr(fx, "smoke_column"):
+                        fx.smoke_column(x0 + px + rng.uniform(-4, 4), y0 + py, top + 8.0)
+                    fx.emit_flame(x0 + px, y0 + py, pz + 4.0, 3.6)
+                self._fire_acc[key] = acc
+        if len(self._fire_acc) > 512:
+            self._fire_acc.clear()
+
+    # ------------------------------------------------------------------
     # ambient effects (purely visual)
     # ------------------------------------------------------------------
     def _ambient(self, buildings, ground, air, dt) -> None:
@@ -963,8 +1311,15 @@ class WorldRenderer:
                         fx.emit_flame(px, py, pz - 3, 2.6)
             elif not complete and rng.random() < 0.35:
                 fx.emit_dust(x0 + rng.uniform(0.1, 0.9) * b.w * TILE, y0 + b.h * TILE - 4, 3.0)
+        now = float(getattr(self.world, "time", 0.0))
         for u in ground:
             cat = u.defn.category
+            if now - float(getattr(u, "fire_t", -99.0)) < 0.4 and rng.random() < dt * (
+                    10.0 if cat == "infantry" else 6.0):
+                # standing in a burning field: flames lick at it
+                r = u.defn.radius * 0.6
+                fx.emit_flame(u.x + rng.uniform(-r, r), u.y + rng.uniform(-r, r) * 0.6,
+                              rng.uniform(2.0, 7.0), 2.0 if cat == "infantry" else 2.6)
             if cat == "infantry":
                 continue
             if getattr(u, "moving", False):
@@ -1030,10 +1385,14 @@ class WorldRenderer:
         hov = u.id == hover_id
         ratio = u.hp / u.max_hp if u.max_hp else 1.0
         damaged = ratio < 0.999
+        own = u.owner == pid
+        passengers = len(getattr(u, "passengers", ()) or ())
+        if passengers and own:
+            # troops on board: a small count badge on the transport
+            self._passenger_badge(surf, rect.right - 2, rect.centery - 4, passengers)
         if not (sel or hov or damaged):
             return
         r = rect.inflate(-2, -2)
-        own = u.owner == pid
         if sel:
             self._brackets(surf, r, _OWN_SEL if own else _ENEMY_SEL, 5)
         elif hov:
@@ -1065,7 +1424,8 @@ class WorldRenderer:
         if getattr(u, "heli_mode", "") == "transport":
             bw = max(14, min(30, r.w))
             self._cargo_mark(surf, r.centerx - bw // 2 - 8, r.top - 9,
-                             getattr(u, "carried", None) is not None)
+                             bool(getattr(u, "has_cargo", getattr(u, "carried", None)
+                                          is not None)))
         elif load is not None:
             n = load.count
             bombs = int(getattr(u, "bombs", n))
@@ -1074,6 +1434,13 @@ class WorldRenderer:
                 self._bar(surf, x, r.bottom + 2, n * 4 - 1, 2, u.reload, _BOMB)
             else:
                 self._pips(surf, x, r.bottom + 2, n, bombs, _BOMB)
+        if any(getattr(data.WEAPONS.get(w), "min_range", 0.0) > 0 for w in u.defn.weapons):
+            # lobbing weapon (catapult): reload bar while the arm is re-cocked
+            cds = getattr(u, "cooldowns", None)
+            w = data.WEAPONS.get(u.defn.weapons[0]) if u.defn.weapons else None
+            if cds and w is not None and cds[0] > 0.0:
+                self._bar(surf, r.centerx - 10, r.bottom + 2, 20, 2,
+                          1.0 - cds[0] / max(0.1, w.cooldown), _THROW)
         salvo = getattr(u.defn, "salvo", None)
         if salvo is not None:
             cd = float(getattr(u, "salvo_cooldown", 0.0))
@@ -1104,6 +1471,19 @@ class WorldRenderer:
         if sd is not None and getattr(u, "sabotage_t", 0.0) > 0.0:
             self._bar(surf, r.centerx - 10, r.bottom + 2, 20, 2,
                       u.sabotage_t / max(0.1, sd.plant_time), _CHARGE)
+
+    def _passenger_badge(self, surf, cx: int, cy: int, n: int) -> None:
+        """A round amber badge with the number of passengers on board."""
+        pygame.draw.circle(surf, (16, 14, 12), (cx, cy), 8)
+        pygame.draw.circle(surf, _CARGO, (cx, cy), 7)
+        pygame.draw.circle(surf, (90, 64, 24), (cx, cy), 7, 1)
+        if pygame.font.get_init():
+            if self._font is None:
+                self._font = pygame.font.Font(None, 18)
+            img = self._font.render(str(n), True, (24, 18, 10))
+            surf.blit(img, img.get_rect(center=(cx, cy + 1)))
+        else:
+            self._digit(surf, cx - 3, cy - 5, n)
 
     @staticmethod
     def _fort_mark(surf, x: int, y: int) -> None:
@@ -1160,6 +1540,10 @@ class WorldRenderer:
             self._wrench_icon(surf, int(fx0 + fw / 2), max(rect.top + 8, int(fy0 - 2)))
         if own and complete and getattr(b.defn, "rearms_aircraft", False):
             self._pad_lamp(surf, b, ox, oy)
+        if own and complete and (sel or hov) and getattr(b, "missile_state", "") == "loading":
+            bw = max(24, int(fw * 0.7))
+            self._bar(surf, int(fx0 + (fw - bw) / 2), int(fy0 + fh + 2), bw, 2,
+                      float(getattr(b, "missile_progress", 0.0)), _MISSILE)
         if own and complete and sel:
             q = getattr(b, "queue", None)
             if q:
@@ -1334,6 +1718,17 @@ class WorldRenderer:
             c = (x + ox, y + oy)
             if not vr.inflate(2 * rad, 2 * rad).collidepoint(c):
                 continue
+            if rv.get("kind") == "flash":
+                # a long-range shooter glimpsed by its muzzle flash: a pulsing
+                # red ring with corner ticks where the fire came from
+                k = (self.anim_time * 2.5) % 1.0
+                pr = rad * (0.45 + 0.35 * k)
+                self._ring(surf, c, pr, (255, int(120 * (1.0 - k)) + 40, 40), 2)
+                for a in (0.785, 2.356, 3.927, 5.498):
+                    ca, sa = math.cos(a), math.sin(a)
+                    pygame.draw.line(surf, _FLASH, (c[0] + ca * rad * 0.9, c[1] + sa * rad * 0.9),
+                                     (c[0] + ca * rad * 1.3, c[1] + sa * rad * 1.3), 2)
+                continue
             age = max(0.0, dur - (until - now))
             left = until - now
             if left < 2.0 and int(self.anim_time * 4.0) % 2:
@@ -1365,27 +1760,81 @@ class WorldRenderer:
             self._mark_fill[r] = s
         return s
 
-    def _draw_marks(self, surf, pid, ox, oy, vr) -> None:
-        """The viewer's sniper artillery marks (owner only): a pulsing red
-        target circle with crosshair ticks, blinking when about to expire."""
+    def _label(self, surf, msg: str, pos, col, anchor: str = "midbottom") -> None:
+        """Small text with a dark backing plate (world overlays)."""
+        if not pygame.font.get_init():
+            return
+        if self._font is None:
+            self._font = pygame.font.Font(None, 18)
+        img = self._font.render(msg, True, col)
+        r = img.get_rect(**{anchor: (int(pos[0]), int(pos[1]))})
+        back = pygame.Surface((r.w + 6, r.h + 2), pygame.SRCALPHA)
+        back.fill((10, 8, 6, 170))
+        surf.blit(back, (r.x - 3, r.y - 1))
+        surf.blit(img, r)
+
+    def _mark_focus(self, selection, pid) -> bool:
+        """Is an own sniper or artillery selected (the mark rings show bright)?"""
+        is_arty = getattr(self.world, "is_artillery", None)
+        for i in selection or ():
+            e = self.world.entities.get(i)
+            if e is None or e.kind != "unit" or e.owner != pid:
+                continue
+            if getattr(e.defn, "mark", None) is not None:
+                return True
+            if is_arty is not None and is_arty(e):
+                return True
+        return False
+
+    def _draw_marks(self, surf, pid, ox, oy, vr, selection=()) -> None:
+        """The viewer's sniper artillery marks (owner only, section 13): a
+        pulsing red target circle with crosshair ticks - marks stay until
+        they are replaced or cleared - and around it the artillery's range
+        rings: the outer ring is the farthest a fortified artillery can
+        bombard the mark from, the inner (red) ring its minimum range.
+        Faint normally, bright while a sniper / an artillery is selected,
+        labelled while the mouse rests on the mark."""
         marks = self._query("marks_of", pid)
         if not marks:
             return
         now = float(getattr(self.world, "time", 0.0))
-        dur = data.MarkDef().duration
+        focus = self._mark_focus(selection, pid)
+        mw = self.mouse_world
         for mk in marks:
             try:
-                x, y, rad, until = (float(mk["x"]), float(mk["y"]), float(mk["radius"]),
-                                    float(mk["until"]))
+                x, y, rad = float(mk["x"]), float(mk["y"]), float(mk["radius"])
             except (KeyError, TypeError, ValueError):
                 continue
+            placed = float(mk.get("placed", now)) if isinstance(mk, dict) else now
+            age = max(0.0, now - placed)
+            rings = self._query("mark_rings", mk) or {}
+            inner = float(rings.get("inner", 0.0) or 0.0)
+            outer = float(rings.get("outer", 0.0) or 0.0)
             c = (x + ox, y + oy)
-            if not vr.inflate(2 * rad + 20, 2 * rad + 20).collidepoint(c):
+            reach = max(rad + 20, outer + 4)
+            if not vr.inflate(2 * reach, 2 * reach).collidepoint(c):
                 continue
-            left = until - now
-            age = dur - left
-            if left < 5.0 and int(self.anim_time * 5.0) % 2:
-                continue
+            hovered = mw is not None and math.hypot(mw[0] - x, mw[1] - y) <= rad + 6
+            if outer > 0:
+                bright = focus or hovered
+                oc = (255, 170, 80) if bright else (150, 96, 52)
+                ic = (255, 80, 60) if bright else (140, 54, 40)
+                if bright:
+                    self._ring(surf, c, outer, (30, 20, 10), 3, 72, self.anim_time * 0.05)
+                self._ring(surf, c, outer, oc, 1, 72, self.anim_time * 0.05)
+                if inner > 0:
+                    dashes = max(32, int(inner / 4))        # ~25 px dashes
+                    if bright:
+                        self._ring(surf, c, inner, (30, 10, 8), 3, dashes, -self.anim_time * 0.1)
+                    self._ring(surf, c, inner, ic, 1, dashes, -self.anim_time * 0.1)
+                if hovered:
+                    self._label(surf, f"ARTILLERY RANGE {outer / TILE:.0f} tiles",
+                                (c[0], c[1] - outer - 3), oc)
+                    if inner > 0:
+                        self._label(surf, f"MIN RANGE {inner / TILE:.1f}",
+                                    (c[0], c[1] - inner - 3), ic)
+                    self._label(surf, "fortify artillery between the rings",
+                                (c[0], c[1] + outer + 3), (230, 220, 200), "midtop")
             r = int(rad)
             surf.blit(self._mark_disc(r), (c[0] - r - 1, c[1] - r - 1))
             pulse = 0.5 + 0.5 * math.sin(self.anim_time * 4.0)
@@ -1404,6 +1853,42 @@ class WorldRenderer:
             if age < 0.6:                                   # new mark: ring closes in
                 k = age / 0.6
                 self._ring(surf, c, rad * (2.2 - 1.2 * k), (255, int(200 * (1 - k)) + 40, 60), 2)
+            if hovered:
+                self._label(surf, "ARTILLERY MARK", (c[0], c[1] - rad - 6), (255, 214, 90))
+
+    def _draw_dead_zones(self, surf, selection, pid, ox, oy, vr) -> None:
+        """Selected own fortified artillery: its minimum-range dead zone (a
+        red hatched ring it cannot fire into) and its fortified range."""
+        for i in selection or ():
+            u = self.world.entities.get(i)
+            if (u is None or u.kind != "unit" or u.owner != pid
+                    or getattr(u, "fortify_state", "") != "fortified"):
+                continue
+            fd = getattr(u.defn, "fortify", None)
+            mn = float(getattr(fd, "min_range_px", 0.0) or 0.0)
+            if mn <= 0:
+                continue
+            c = (u.x + ox, u.y + oy)
+            rng = u.ground_range() if hasattr(u, "ground_range") else 0.0
+            if not vr.inflate(2 * rng + 8, 2 * rng + 8).collidepoint(c):
+                continue
+            if rng > mn:
+                self._ring(surf, c, rng, (210, 170, 90), 1, 56, self.anim_time * 0.08)
+            r = int(mn)
+            key = ("dead", r)
+            disc = self._mark_fill.get(key)
+            if disc is None:
+                disc = pygame.Surface((2 * r + 2, 2 * r + 2), pygame.SRCALPHA)
+                pygame.draw.circle(disc, (255, 50, 30, 26), (r + 1, r + 1), r)
+                for k in range(-2 * r, 2 * r, 10):         # diagonal hatching
+                    pygame.draw.line(disc, (255, 70, 40, 34), (k, 0), (k + 2 * r + 2, 2 * r + 2))
+                mask = pygame.Surface(disc.get_size(), pygame.SRCALPHA)
+                pygame.draw.circle(mask, (255, 255, 255, 255), (r + 1, r + 1), r)
+                disc.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+                self._mark_fill[key] = disc
+            surf.blit(disc, (c[0] - r - 1, c[1] - r - 1))
+            self._ring(surf, c, mn, (40, 10, 8), 3, 40, -self.anim_time * 0.2)
+            self._ring(surf, c, mn, (255, 80, 60), 1, 40, -self.anim_time * 0.2)
 
     SCAN_PERIOD = 2.4
 

@@ -231,7 +231,8 @@ def test_smart_right_click_attacks_enemy():
     enemy = w.spawn_building(1, "barracks", 20, 10)
     w.cmd_smart([t.id for t in tanks] + [dozer.id], enemy.x, enemy.y)
     assert all(t.order == "attack" and t.target_id == enemy.id for t in tanks)
-    assert dozer.order == "move"
+    # section 13 (I2): a bulldozer rams an enemy building it is sent at
+    assert dozer.order == "ram" and dozer.target_id == enemy.id
     assert run_until(w, lambda: not enemy.alive, 60.0)
     ev = w.drain_events()
     assert any(e["type"] == "destroyed" and e["kind"] == "building" for e in ev)

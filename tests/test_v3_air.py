@@ -255,20 +255,21 @@ def test_attack_action_and_cmd_attack_at():
     disarm(foe, air)
     assert w.attack_action([dozer.id], T(20), T(10)) == ""       # unarmed only
     assert w.attack_action([tank.id], foe.x, foe.y) == "attack"
-    assert w.attack_action([tank.id], T(30), T(30)) == "attack_move"
+    # section 13 (J1): ATTACK on the ground fires at the point (no attack-move)
+    assert w.attack_action([tank.id], T(30), T(30)) == "attack_ground"
     ax, ay = air.x, air.y - air.z * HEIGHT_SCALE
     assert w.entity_at(ax, ay, visible_to=0) is air
-    assert w.attack_action([tank.id], ax, ay) == "attack_move"     # cannot hit aircraft
+    assert w.attack_action([tank.id], ax, ay) == ""     # cannot hit aircraft
     assert w.cmd_attack_at([tank.id, dozer.id], foe.x, foe.y) == "attack"
     assert tank.order == "attack" and tank.target_id == foe.id
-    assert dozer.order == "move"                       # cannot attack: moves toward it
-    assert w.cmd_attack_at([tank.id, dozer.id], T(30), T(30)) == "attack_move"
-    assert tank.order == "attack_move" and dozer.order == "move"
-    assert w.ability_state(tank.id)["attack"] == {}
-    assert "attack" not in w.ability_state(dozer.id)
-    # a bomber cannot hit aircraft: in ATTACK mode it bombs the spot instead
+    assert dozer.order == "idle"                       # cannot attack it: ignores the order
+    assert w.cmd_attack_at([tank.id, dozer.id], T(30), T(30)) == "attack_ground"
+    assert tank.order == "attack_ground" and dozer.order == "idle"
+    assert w.ability_state(tank.id)["attack"]["ground"]
+    assert w.ability_state(dozer.id)["attack"]["ram"]   # the blade (I2)
+    # a bomber cannot hit aircraft: the ATTACK click on one is refused
     atlas = w.spawn_unit(0, "heavy_heli", T(5), T(5))
-    assert w.attack_action([atlas.id], ax, ay) == "bomb"
+    assert w.attack_action([atlas.id], ax, ay) == ""
     assert w.attack_action([atlas.id], foe.x, foe.y) == "bomb"
     assert w.cmd_attack_at([atlas.id], foe.x, foe.y) == "bomb"
     assert atlas.order == "bomb" and atlas.bomb_target_id == foe.id
@@ -581,7 +582,7 @@ def test_recon_reveal_lets_units_target_what_they_see():
     run(w, 1.0)
     assert not w.is_visible_to(foe, 0)
     assert w.entity_at(foe.x, foe.y, visible_to=0) is None
-    assert w.attack_action([tank.id], foe.x, foe.y) == "attack_move"
+    assert w.attack_action([tank.id], foe.x, foe.y) == "attack_ground"   # unseen: ground
     w.cmd_recon(st.id, foe.x, foe.y)
     assert w.entity_at(foe.x, foe.y, visible_to=0) is foe
     assert w.cmd_attack_at([tank.id], foe.x, foe.y) == "attack"

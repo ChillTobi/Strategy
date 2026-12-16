@@ -275,22 +275,37 @@ def test_unit_trained_spawns_and_goes_to_rally(world):
     assert p.stats["units_built"] == 1
 
 
-def test_low_power_halves_production_speed(world):
+def test_low_power_halves_production_speed_of_energy_consumers_only(world):
     p = world.players[0]
     bar = build(world, "barracks")
-    p.oil = 5000
-    world.cmd_train(bar.id, "soldier")
-    run(world, 1.0)
-    normal = bar.queue[0]["progress"]
-    world.cmd_cancel_train(bar.id)
-    world.spawn_building(0, "vehicle_factory", *find_spot(world, "vehicle_factory"))
+    fac = world.spawn_building(0, "vehicle_factory", *find_spot(world, "vehicle_factory"))
+    hq = hq_of(world)
+    world.update(SIM_DT)
+    assert not p.low_power
+    p.oil = 50000
+
+    def progress():
+        world.cmd_train(bar.id, "soldier")
+        world.cmd_train(fac.id, "buggy")
+        world.cmd_train(hq.id, "bulldozer")
+        run(world, 1.0)
+        out = (bar.queue[0]["progress"], fac.queue[0]["progress"], hq.queue[0]["progress"])
+        world.cmd_cancel_train(bar.id)
+        world.cmd_cancel_train(fac.id)
+        world.cmd_cancel_train(hq.id)
+        return out
+
+    normal = progress()
     world.spawn_building(0, "heliport", *find_spot(world, "heliport"))
+    world.spawn_building(0, "science_center", *find_spot(world, "science_center"))
     world.update(SIM_DT)
     assert p.low_power
-    world.cmd_train(bar.id, "soldier")
-    run(world, 1.0)
-    low = bar.queue[0]["progress"]
-    assert low == pytest.approx(normal * data.LOW_POWER_PRODUCTION_FACTOR, rel=0.05)
+    low = progress()
+    # the factory consumes energy: half speed
+    assert low[1] == pytest.approx(normal[1] * data.LOW_POWER_PRODUCTION_FACTOR, rel=0.05)
+    # the barracks and the main building need no energy (A10): full speed
+    assert low[0] == pytest.approx(normal[0], rel=0.05)
+    assert low[2] == pytest.approx(normal[2], rel=0.05)
 
 
 def test_training_does_not_need_main_building(world):
@@ -317,6 +332,7 @@ def test_vehicle_factory_builds_vehicles(world):
     build(world, "power_plant")
     build(world, "barracks")
     fac = build(world, "vehicle_factory")
+    build(world, "com_station")                      # the artillery needs it (G1)
     before = {u.id for u in world.units_of(0)}       # bulldozer + start buggy
     for role in ("buggy", "cannon_truck", "aa_jeep", "harvester"):
         assert world.cmd_train(fac.id, role)
