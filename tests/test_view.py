@@ -246,6 +246,39 @@ def test_air_units_drawn_above_ground_with_shadow(bank):
     assert heli.alive
 
 
+def _dark_bbox(surf, top, bg=(168, 148, 108)):
+    box = None
+    for y in range(top, surf.get_height()):
+        for x in range(surf.get_width()):
+            c = tuple(surf.get_at((x, y)))[:3]
+            if sum(c) < sum(bg) - 30:
+                r = pygame.Rect(x, y, 1, 1)
+                box = r if box is None else box.union(r)
+    return box
+
+
+def test_air_shadow_stays_close_to_the_aircraft(bank):
+    """UI-9: the heli shadow must read as *its* shadow: clearly visible (rotor
+    disc included) and near the aircraft, not ~75 px away."""
+    from wasteland import view
+    z = 48
+    gx, gy = WorldRenderer.air_shadow_offset(z)
+    full = (z * view._SHADOW_DX, z * view._SHADOW_DY)
+    assert 0 < gx < 0.5 * full[0] and 0 < gy < 0.5 * full[1]     # same direction, shorter
+    world = make_world()
+    world.add_unit(0, "coalition", "light_heli", 200, 300, z=z)
+    screen = pygame.Surface((640, 480))
+    WorldRenderer(world, bank, StubTerrain(), None).draw(screen, camera(), 0, set())
+    sprite_y = 300 - z * 0.75
+    box = _dark_bbox(screen, 300 - 4)            # below the ground point: only the shadow
+    assert box is not None and box.w > 30 and box.h > 20     # fuselage + rotor disc
+    cx, cy = box.center
+    assert abs(cx - 200) < 25
+    assert cy - sprite_y < 65                    # was ~85 px with the full light offset
+    # nothing where the full-length shadow used to fall
+    assert _changed(screen, pygame.Rect(222, 346, 22, 14)) == 0
+
+
 def test_construction_site_and_damaged_states(bank):
     world = make_world()
     site = world.add_building(0, "raiders", "barracks", 3, 3, complete=False, progress=0.1)

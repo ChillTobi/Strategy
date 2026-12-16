@@ -37,6 +37,8 @@ DOCK_CLAIM_PX = 2.0 * TILE
 DOCK_EPS = 6.0
 #: px from a construction site (footprint edge) a bulldozer works from
 BUILD_REACH_PX = TILE * 1.05
+#: failed approaches in a row before a bulldozer gives up on a site
+MAX_BUILD_TRIES = 4
 #: turret rotation speed (rad/s) for buildings
 BUILDING_TURRET_RATE = 4.5
 #: veterancy thresholds (kills) and damage bonus per level
@@ -46,6 +48,20 @@ VETERANCY_BONUS = 0.12
 HARVESTER_IDLE_SEEK = 1.5
 #: altitude change rate (px/s) for aircraft
 CLIMB_RATE = 60.0
+#: px from a repair station's / heliport's pad at which a unit claims it or
+#: waits for its turn
+PAD_CLAIM_PX = 3.0 * TILE
+#: px from the unit to be lifted at which a heavy helicopter starts hooking
+HOOK_RANGE_PX = 6.0
+#: seconds an unloading helicopter waits for a free drop spot before giving up
+UNLOAD_PATIENCE = 4.0
+#: s a repair waits with the owner out of oil before the unit gives up
+REPAIR_NO_OIL_PATIENCE = 20.0
+#: px beyond the last drop point a bomber keeps flying before it turns home
+BOMB_OVERSHOOT_PX = 2.0 * TILE
+#: a bomber commits to its line when it is at most this much further out than
+#: the first drop point (the line is fixed from then on)
+BOMB_COMMIT_PX = 3.0 * TILE
 
 
 # ---------------------------------------------------------------------------
@@ -161,7 +177,8 @@ class Entity:
 
     @property
     def damage_mult(self) -> float:
-        return 1.0 + VETERANCY_BONUS * self.veterancy
+        """Weapon damage factor: faction weapon quality and veterancy."""
+        return getattr(self.defn, "damage_mult", 1.0) * (1.0 + VETERANCY_BONUS * self.veterancy)
 
     def hp_ratio(self) -> float:
         return self.hp / self.max_hp if self.max_hp > 0 else 0.0
@@ -305,12 +322,52 @@ class Unit(Entity):
         self.delivered = 0.0
         self.healing = False
         self.tries = 0              # approach attempts (bulldozer -> site)
+        # -- abilities (content update, see ARCHITECTURE.md section 9) ----------
+        d = self.defn
+        # heavy helicopter: "bomber" | "transport" ("" for every other unit)
+        self.heli_mode = "bomber" if d.can_bomb else ""
+        self.bombs = d.bomb_load.count if d.bomb_load is not None else 0
+        self.reload = 0.0           # bomb reload progress on a heliport pad, 0..1
+        self.rearm_id: Optional[int] = None
+        self.rearm_state = ""       # "to_pad" | "waiting" | "reloading" | "no_pad" | ""
+        self.bomb_target: Optional[Tuple[float, float]] = None   # centre of the bomb line
+        self.bomb_target_id: Optional[int] = None
+        self.bomb_dir = 0.0         # flight direction of the committed bomb run
+        self.bomb_phase = ""        # "approach" | "run" | ""
+        self.bomb_n = 0             # bombs in the committed line
+        self.bomb_i = 0             # bombs of that line dropped so far
+        self.bomb_origin: Optional[Tuple[float, float]] = None   # where the run was ordered
+        self.carried: Optional["Unit"] = None   # vehicle hanging under this helicopter
+        self.carried_by: Optional[int] = None   # helicopter carrying this unit
+        self.carry_target_id: Optional[int] = None   # vehicle to pick up
+        self.unload_pos: Optional[Tuple[float, float]] = None
+        self.carry_state = ""       # "to_unit" | "hooking" | "to_drop" | "lowering" | ""
+        self.salvo_cooldown = 0.0   # s until the salvo is ready again
+        self.salvo_target: Optional[Tuple[float, float]] = None
+        self.salvo_left = 0         # rockets of the running salvo still to fire
+        self.salvo_t = 0.0          # s until the next rocket of the salvo
+        self.repair_id: Optional[int] = None
+        self.repair_state = ""      # "to_station" | "waiting" | "repairing" | "no_oil" | ""
+        self.repair_return: Optional[Tuple[float, float]] = None
 
     _FIELDS = ("order", "path", "moving", "anim", "cargo", "harvest_state", "goal",
                "path_pending", "move_queue", "guard_pos", "stuck_t", "repaths", "last_pos",
                "chase_t", "chase_pos", "lost_t", "build_id", "heal_id", "rig_id",
-               "refinery_id", "dock_id", "wait_t", "idle_t", "delivered", "healing", "tries")
-    _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos")
+               "refinery_id", "dock_id", "wait_t", "idle_t", "delivered", "healing", "tries",
+               "heli_mode", "bombs", "reload", "rearm_id", "rearm_state", "bomb_target",
+               "bomb_target_id", "bomb_dir", "bomb_phase", "bomb_n", "bomb_i", "bomb_origin",
+               "carried_by",
+               "carry_target_id", "unload_pos", "carry_state", "salvo_cooldown",
+               "salvo_target", "salvo_left", "salvo_t", "repair_id", "repair_state",
+               "repair_return")
+    _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
+                     "salvo_target", "repair_return", "bomb_origin")
+
+    def to_dict(self) -> dict:
+        d = super().to_dict()
+        # the carried vehicle is not in world.entities: it is saved inside us
+        d["carried"] = self.carried.to_dict() if self.carried is not None else None
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "Unit":
@@ -318,6 +375,9 @@ class Unit(Entity):
         u._load_fields(d)
         u.path = [_tup(p) for p in u.path]
         u.move_queue = [_tup(p) for p in u.move_queue]
+        if d.get("carried"):
+            u.carried = cls.from_dict(d["carried"])
+            u.carried.carried_by = u.id
         return u
 
     # -- properties --------------------------------------------------------
@@ -337,6 +397,40 @@ class Unit(Entity):
     def is_infantry(self) -> bool:
         return self.defn.category == "infantry"
 
+    @property
+    def armed(self) -> bool:
+        """Can fight: has weapons or a bomb load (heavy helicopter)."""
+        return bool(self.weapons) or self.defn.bomb_load is not None
+
+    @property
+    def carried_id(self) -> Optional[int]:
+        """Id of the vehicle this helicopter carries (None if empty)."""
+        return self.carried.id if self.carried is not None else None
+
+    @property
+    def salvo_ready(self) -> bool:
+        return self.defn.salvo is not None and self.salvo_cooldown <= 0.0
+
+    @property
+    def bombs_max(self) -> int:
+        return self.defn.bomb_load.count if self.defn.bomb_load is not None else 0
+
+    def target_altitude(self) -> float:
+        """Height (world z) an aircraft climbs / sinks to in its current state."""
+        if not self.is_air:
+            return 0.0
+        if self.dock_id is not None and (self.rearm_state == "reloading"
+                                         or self.repair_state in ("repairing", "no_oil")):
+            # with a vehicle hanging below, stay high enough to keep it off the pad
+            return float(data.CARRY_HANG_Z + 2 if self.carried is not None
+                         else data.PAD_ALTITUDE)
+        if self.carry_state in ("hooking", "lowering"):
+            return float(data.HOOK_ALTITUDE)
+        if self.carried is not None:
+            # higher with a vehicle on the long sling, so it can be seen below
+            return float(data.CARRY_ALTITUDE)
+        return float(data.HELI_ALTITUDE)
+
     def tile(self) -> Tuple[int, int]:
         return int(self.x // TILE), int(self.y // TILE)
 
@@ -352,9 +446,34 @@ class Unit(Entity):
         self.healing = False
         self.harvest_state = ""
         self.move_queue = []
+        self._clear_ability_orders()
         self.stop_moving()
         self.guard_pos = (self.x, self.y)
         self.idle_t = 0.0
+
+    def _clear_ability_orders(self) -> None:
+        """Forget repair / transport / bomb / rearm / salvo order state.
+
+        Ammunition, the carried vehicle, the mode and the salvo cooldown stay.
+        """
+        self.repair_id = None
+        self.repair_state = ""
+        self.repair_return = None
+        self.carry_target_id = None
+        self.unload_pos = None
+        self.carry_state = ""
+        self.bomb_target = None
+        self.bomb_target_id = None
+        self.bomb_phase = ""
+        self.bomb_n = 0
+        self.bomb_i = 0
+        self.bomb_origin = None
+        self.rearm_id = None
+        self.rearm_state = ""
+        self.reload = 0.0
+        self.salvo_target = None
+        self.salvo_left = 0
+        self.salvo_t = 0.0
 
     def release_dock(self, world) -> None:
         if self.dock_id is not None:
@@ -485,8 +604,19 @@ class Unit(Entity):
     # -- main update -----------------------------------------------------------
     def update(self, world, dt: float) -> None:
         """Run one simulation step for this unit."""
-        if self.is_air and self.z < data.HELI_ALTITUDE:
-            self.z = min(float(data.HELI_ALTITUDE), self.z + CLIMB_RATE * dt)
+        if self.is_air:
+            alt = self.target_altitude()
+            if self.z < alt:
+                self.z = min(alt, self.z + CLIMB_RATE * dt)
+            elif self.z > alt:
+                self.z = max(alt, self.z - CLIMB_RATE * dt)
+        self._tick_salvo(world, dt)
+        v = self.carried
+        if v is not None:
+            # the vehicle hanging below is not in world.entities: keep its
+            # position and its reload timers running from here
+            v.x, v.y = self.x, self.y
+            v.tick_carried(world, dt)
         self.acquire_t -= dt
         scan = False
         if self.acquire_t <= 0.0:
@@ -503,13 +633,53 @@ class Unit(Entity):
             self._update_build(world, dt)
         elif order == "heal":
             self._update_heal(world, dt)
+        elif order == "repair":
+            self._update_repair(world, dt, scan)
+        elif order == "salvo":
+            self._update_salvo(world, dt, scan)
+        elif order == "bomb":
+            self._update_bomb(world, dt)
+        elif order == "rearm":
+            self._update_rearm(world, dt)
+        elif order == "pickup":
+            self._update_pickup(world, dt)
+        elif order == "unload":
+            self._update_unload(world, dt)
         else:
             self._update_idle(world, dt, scan)
-        if self.weapons:
+        if self.weapons and not self.salvo_launching():
             self.update_weapons(world, dt)
         if self.moving or self.is_air:
             self.anim += dt
         self.last_pos = (self.x, self.y)
+
+    def _tick_salvo(self, world, dt: float) -> None:
+        if self.salvo_cooldown > 0.0:
+            self.salvo_cooldown = max(0.0, self.salvo_cooldown - dt)
+            if self.salvo_cooldown <= 0.0:
+                world.emit("reloaded", pid=self.owner, id=self.id, ability="salvo",
+                           x=self.x, y=self.y)
+
+    def tick_carried(self, world, dt: float) -> None:
+        """Run the reload timers of a vehicle hanging under a helicopter."""
+        self._tick_salvo(world, dt)
+        cds = self.cooldowns
+        for i in range(len(cds)):
+            if cds[i] > 0.0:
+                cds[i] = max(0.0, cds[i] - dt)
+
+    def salvo_launching(self) -> bool:
+        """Is a salvo being aimed / fired right now (the launcher is busy)?
+
+        While driving into range the truck's normal weapon keeps working.
+        """
+        sd = self.defn.salvo
+        if self.order != "salvo" or sd is None or self.salvo_target is None:
+            return False
+        if self.salvo_left < sd.count:
+            return True
+        tx, ty = self.salvo_target
+        return math.hypot(tx - self.x, ty - self.y) <= sd.range_px
 
     # -- idle / guard --------------------------------------------------------
     def _update_idle(self, world, dt: float, scan: bool) -> None:
@@ -552,6 +722,13 @@ class Unit(Entity):
                 self.heal_id = t.id
                 self.guard_pos = (self.x, self.y)
                 return
+        if (scan and d.bomb_load is not None and self.heli_mode == "bomber"
+                and self.bombs < d.bomb_load.count and self.carried is None):
+            # an empty bomber flies home to reload on its own (with no
+            # heliport it waits in the "no_pad" state, which says why)
+            if not world.start_rearm(self):
+                world.hold_no_pad(self, None)
+            return
         if d.can_harvest and self.idle_t > HARVESTER_IDLE_SEEK and scan:
             self.idle_t = 0.0
             world.harvester_seek_work(self)
@@ -611,8 +788,16 @@ class Unit(Entity):
 
     # -- move ------------------------------------------------------------------
     def _update_move(self, world, dt: float, scan: bool) -> None:
+        self._turret_targets(world, scan)
+        if self.goal is None and not self.path_pending:
+            self._next_queued_or_idle(world)
+            return
+        if self.step_move(world, dt):
+            self._next_queued_or_idle(world)
+
+    def _turret_targets(self, world, scan: bool) -> None:
+        """Turreted units shoot at enemies in range while busy with something else."""
         if self.weapons and self.has_turret:
-            # turreted units shoot at things in range while driving
             t = world.get(self.target_id) if self.target_id is not None else None
             if t is not None and (not world.is_visible_to(t, self.owner)
                                   or gap(self, t) > self.range_vs(t)):
@@ -624,11 +809,6 @@ class Unit(Entity):
                 self.auto_target = t is not None
         else:
             self.target_id = None
-        if self.goal is None and not self.path_pending:
-            self._next_queued_or_idle(world)
-            return
-        if self.step_move(world, dt):
-            self._next_queued_or_idle(world)
 
     def _next_queued_or_idle(self, world) -> None:
         if self.move_queue:
@@ -667,26 +847,40 @@ class Unit(Entity):
             self.stop_moving()
             self.become_idle()
             return
+        problem = world.construction_problem(self.owner)
+        if problem:
+            # the main building is gone: no construction is possible any more
+            world.emit("cannot_build", pid=self.owner, reason=problem)
+            self._give_up_build()
+            return
         dist = point_rect_dist(self.x, self.y, *site.rect_px())
         if dist <= BUILD_REACH_PX:
             if self.goal is not None:
                 self.stop_moving()
+            self.tries = 0          # in reach: later approaches start afresh
             desired = math.atan2(site.y - self.y, site.x - self.x)
             self.angle = turn_toward(self.angle, desired, self.defn.turn_rate * dt)
             self.anim += dt
             world.advance_construction(site, dt)
             return
         if self.goal is None and not self.path_pending:
-            if self.tries >= 4:
+            if self.tries >= MAX_BUILD_TRIES:
                 # cannot reach the site: give up (right-click it again to retry)
-                self.build_id = None
-                self.become_idle()
+                world.emit("cannot_build", pid=self.owner,
+                           reason="Construction site unreachable")
+                self._give_up_build()
                 return
-            sx, sy = world.adjacent_spot(site, self.x, self.y)
+            sx, sy = world.build_spot(site, self, self.tries)
             self.set_goal(world, sx, sy)
             self.tries += 1
             return
         self.step_move(world, dt)
+
+    def _give_up_build(self) -> None:
+        self.build_id = None
+        self.tries = 0
+        self.stop_moving()
+        self.become_idle()
 
     # -- medic -------------------------------------------------------------------
     def _update_heal(self, world, dt: float) -> None:
@@ -896,6 +1090,377 @@ class Unit(Entity):
         self.wait_t = 0.0
         self.set_goal(world, *refinery.dock)
 
+    # -- pads (repair station, heliport) ---------------------------------------
+    def _dock_on(self, world, b, dt: float) -> str:
+        """Claim ``b``'s pad (one unit at a time) and move onto its centre.
+
+        Returns ``"docked"`` once on the pad centre, ``"waiting"`` while
+        another unit holds the pad (we wait within ``PAD_CLAIM_PX``) and
+        ``"moving"`` otherwise.
+        """
+        px, py = b.pad_point()
+        dist = math.hypot(px - self.x, py - self.y)
+        air = self.is_air
+        if self.dock_id == b.id:
+            if dist <= DOCK_EPS:
+                if self.goal is not None or self.path_pending:
+                    self.stop_moving()
+                self.x, self.y = px, py
+                return "docked"
+            if self.goal is None and not self.path_pending:
+                if air or dist < TILE * 1.5:
+                    self.goal = (px, py)
+                    self.path = [(px, py)]
+                    self.moving = True
+                else:
+                    self.set_goal(world, px, py)
+            if self.step_move(world, dt) and math.hypot(px - self.x, py - self.y) > DOCK_EPS:
+                if math.hypot(px - self.x, py - self.y) < TILE:
+                    self.x, self.y = px, py
+            return "moving"
+        if dist <= PAD_CLAIM_PX:
+            if world.dock_free(b, self):
+                b.docked_id = self.id
+                self.dock_id = b.id
+                if not air:
+                    world.clear_pad(b, self)
+                self.goal = (px, py)
+                self.path = [(px, py)]
+                self.moving = True
+                self.path_pending = False
+                return "moving"
+            if self.goal is not None or self.path_pending:
+                self.stop_moving()
+            return "waiting"
+        if self.goal is None and not self.path_pending:
+            self.set_goal(world, px, py)
+        self.step_move(world, dt)
+        return "moving"
+
+    def _leave_pad(self, world, b, back: Optional[Tuple[float, float]]) -> None:
+        """Done on a pad: drive back to ``back`` or just off the pad."""
+        self.release_dock(world)
+        self._clear_ability_orders()
+        if back is None:
+            back = world.pad_exit(b, self)
+        self.order = "move"
+        self.set_goal(world, *back)
+
+    # -- repair station --------------------------------------------------------
+    def _update_repair(self, world, dt: float, scan: bool) -> None:
+        st = world.get(self.repair_id) if self.repair_id is not None else None
+        if not world.repair_usable(st, self):
+            self.release_dock(world)
+            self._clear_ability_orders()
+            self.stop_moving()
+            self.become_idle()
+            return
+        if self.hp >= self.max_hp - 1e-6:
+            self._finish_repair(world, st)
+            return
+        # out of oil for a while: give up instead of blocking the pad / queue
+        if world.players[self.owner].oil > 1e-9:
+            self.wait_t = 0.0
+        else:
+            self.wait_t += dt
+            if self.wait_t > REPAIR_NO_OIL_PATIENCE:
+                self.wait_t = 0.0
+                world.emit("repair_aborted", pid=self.owner, id=self.id, station=st.id,
+                           x=self.x, y=self.y)
+                back = self.repair_return
+                if self.dock_id != st.id and back is None:
+                    # not on the pad: just stay where we are
+                    self.release_dock(world)
+                    self._clear_ability_orders()
+                    self.stop_moving()
+                    self.become_idle()
+                else:
+                    self._leave_pad(world, st, back)
+                return
+        res = self._dock_on(world, st, dt)
+        if res != "docked":
+            self.repair_state = "waiting" if res == "waiting" else "to_station"
+            self._turret_targets(world, scan)
+            return
+        if self.repair_state not in ("repairing", "no_oil"):
+            world.emit("repair_started", pid=self.owner, id=self.id, station=st.id,
+                       x=self.x, y=self.y)
+        if world.repair_step(st, self, dt):
+            self.repair_state = "repairing"
+        else:
+            if self.repair_state != "no_oil":
+                world.emit("insufficient_oil", pid=self.owner)
+            self.repair_state = "no_oil"
+        self._turret_targets(world, scan)
+        if self.hp >= self.max_hp - 1e-6:
+            self._finish_repair(world, st)
+
+    def _finish_repair(self, world, st) -> None:
+        self.hp = self.max_hp
+        world.emit("repair_finished", pid=self.owner, id=self.id, station=st.id,
+                   x=self.x, y=self.y)
+        self._leave_pad(world, st, self.repair_return)
+
+    # -- rocket truck salvo ----------------------------------------------------
+    def _update_salvo(self, world, dt: float, scan: bool = False) -> None:
+        sd = self.defn.salvo
+        if sd is None or self.salvo_target is None or (
+                self.salvo_left <= 0 or (self.salvo_left >= sd.count
+                                         and self.salvo_cooldown > 0.0)):
+            self._clear_ability_orders()
+            self.stop_moving()
+            self.become_idle()
+            return
+        tx, ty = self.salvo_target
+        dist = math.hypot(tx - self.x, ty - self.y)
+        if dist > sd.range_px:
+            # out of range: drive toward the area until it is in range
+            if self.goal is None and not self.path_pending:
+                if self.tries >= MAX_REPATHS:
+                    self._clear_ability_orders()
+                    self.tries = 0
+                    self.become_idle()
+                    return
+                self.tries += 1
+                self.set_goal(world, tx, ty)
+            self.step_move(world, dt)
+            self._turret_targets(world, scan)    # the guided rockets fire on the way
+            return
+        if self.goal is not None or self.path_pending:
+            self.stop_moving()
+        self.tries = 0
+        self.target_id = None
+        desired = math.atan2(ty - self.y, tx - self.x)
+        if self.has_turret:
+            rate = max(4.0, self.defn.turn_rate * 1.6)
+            self.turret_angle = turn_toward(self.turret_angle, desired, rate * dt)
+            aligned = abs(angdiff(self.turret_angle, desired)) < 0.15
+        else:
+            self.angle = turn_toward(self.angle, desired, self.defn.turn_rate * dt)
+            aligned = abs(angdiff(self.angle, desired)) < 0.15
+        self.salvo_t -= dt
+        if not aligned or self.salvo_t > 0.0:
+            return
+        if self.salvo_left >= sd.count:
+            # the first rocket starts the reload: an interrupted salvo is spent
+            self.salvo_cooldown = sd.reload
+            world.emit("salvo", pid=self.owner, id=self.id, x=self.x, y=self.y, tx=tx, ty=ty,
+                       count=sd.count, radius=sd.scatter_px)
+        world.fire_salvo_rocket(self, tx, ty)
+        self.salvo_left -= 1
+        self.salvo_t = sd.interval
+        self.last_fire = world.time
+        if self.salvo_left <= 0:
+            self._clear_ability_orders()
+            self.become_idle()
+
+    # -- heavy helicopter: bomber --------------------------------------------
+    def _update_bomb(self, world, dt: float) -> None:
+        bd = self.defn.bomb_load
+        if (bd is None or self.heli_mode != "bomber" or self.carried is not None
+                or self.bomb_target is None):
+            self._clear_ability_orders()
+            self.stop_moving()
+            self.become_idle()
+            return
+        if self.bomb_phase != "run":
+            if self.bombs <= 0:
+                self._go_rearm(world)
+                return
+            if self.bomb_target_id is not None and world.get(self.bomb_target_id) is None:
+                # the target was destroyed before the run started: keep the bombs
+                self._clear_ability_orders()
+                self.stop_moving()
+                self.become_idle()
+                return
+            self._bomb_approach(world, bd)
+            if self.bomb_phase != "run":
+                self.step_move(world, dt)
+                return
+        self._bomb_run(world, bd, dt)
+
+    def _bomb_approach(self, world, bd) -> None:
+        """Fly toward the target; commit to the line once far enough out."""
+        t = world.get(self.bomb_target_id) if self.bomb_target_id is not None else None
+        if t is not None and world.is_visible_to(t, self.owner):
+            self.bomb_target = (t.x, t.y)
+        px, py = self.bomb_target
+        n = self.bombs
+        half = (n - 1) / 2.0 * bd.spacing_px
+        lead = half + data.BOMB_LEAD_PX + TILE * 0.5
+        dx, dy = px - self.x, py - self.y
+        dist = math.hypot(dx, dy)
+        if dist > lead + BOMB_COMMIT_PX:
+            # still far out: home in on the (possibly moving) target
+            self.bomb_dir = math.atan2(dy, dx)
+            if self.goal is None or math.hypot(self.goal[0] - px, self.goal[1] - py) > 8.0:
+                self.set_goal(world, px, py)
+            return
+        if dist >= lead:
+            # on the line toward the target, behind the first drop point: go
+            self.bomb_dir = math.atan2(dy, dx)
+            self.bomb_phase = "run"
+            self.bomb_n = n
+            self.bomb_i = 0
+            cx, cy = math.cos(self.bomb_dir), math.sin(self.bomb_dir)
+            # near the map edge the line slides back so that every bomb lands
+            # on its own point inside the map
+            px, py = world.fit_bomb_line(px, py, self.bomb_dir, half, BOMB_OVERSHOOT_PX)
+            self.bomb_target = (px, py)
+            ex, ey = world.clamp_point(px + cx * (half + BOMB_OVERSHOOT_PX),
+                                       py + cy * (half + BOMB_OVERSHOOT_PX))
+            self.goal = (ex, ey)
+            self.path = [(ex, ey)]
+            self.moving = True
+            self.path_pending = False
+            return
+        # too close to line up: fly out to an entry point behind the target
+        cx, cy = math.cos(self.bomb_dir), math.sin(self.bomb_dir)
+        ex, ey = world.clamp_point(px - cx * (lead + TILE), py - cy * (lead + TILE))
+        if self.goal is None or math.hypot(self.goal[0] - ex, self.goal[1] - ey) > 4.0:
+            self.set_goal(world, ex, ey)
+
+    def _bomb_run(self, world, bd, dt: float) -> None:
+        px, py = self.bomb_target
+        cx, cy = math.cos(self.bomb_dir), math.sin(self.bomb_dir)
+        sp = bd.spacing_px
+        n = self.bomb_n
+        half = (n - 1) / 2.0 * sp
+        done = self.step_move(world, dt)
+        s = (self.x - px) * cx + (self.y - py) * cy     # progress along the line
+        while self.bomb_i < n and self.bombs > 0:
+            si = -half + self.bomb_i * sp
+            if s < si - data.BOMB_LEAD_PX and not done:
+                break
+            world.drop_bomb(self, px + cx * si, py + cy * si, self.bomb_i, n)
+            self.bomb_i += 1
+            self.bombs -= 1
+        if self.bomb_i >= n or self.bombs <= 0:
+            # load spent: fly home to reload
+            self._go_rearm(world)
+
+    def _go_rearm(self, world) -> None:
+        """Load spent: reload at the nearest heliport, or - with none left -
+        fly back to where the run was ordered from and wait there."""
+        home = self.bomb_origin or world.base_point(self.owner, self.x, self.y)
+        self._clear_ability_orders()
+        if not world.start_rearm(self):
+            world.hold_no_pad(self, home, notify=True)
+
+    # -- heavy helicopter: rearm on a heliport -----------------------------------
+    def _update_rearm(self, world, dt: float) -> None:
+        bd = self.defn.bomb_load
+        if bd is None or self.bombs >= bd.count:
+            self.release_dock(world)
+            self._clear_ability_orders()
+            self.stop_moving()
+            self.become_idle()
+            return
+        pad = world.get(self.rearm_id) if self.rearm_id is not None else None
+        if not world.rearm_pad_usable(pad, self.owner):
+            self.release_dock(world)
+            self.reload = 0.0
+            self.rearm_id = None
+            no_pad = self.rearm_state == "no_pad"
+            if no_pad and (self.goal is not None or self.path_pending):
+                self.step_move(world, dt)       # flying back home to wait there
+            elif not no_pad and self.goal is not None:
+                self.stop_moving()
+            self.wait_t -= dt
+            if self.wait_t > 0.0 and no_pad:
+                return
+            self.wait_t = 1.0
+            pad = world.nearest_rearm_pad(self.owner, self.x, self.y)
+            if pad is None:
+                # no heliport: wait (hover) and look again every second
+                self.rearm_state = "no_pad"
+                return
+            self.stop_moving()
+            self.rearm_id = pad.id
+        res = self._dock_on(world, pad, dt)
+        if res != "docked":
+            self.rearm_state = "waiting" if res == "waiting" else "to_pad"
+            return
+        self.rearm_state = "reloading"
+        if self.z > self.target_altitude() + 0.5:
+            return      # still sinking onto the pad
+        f = data.LOW_POWER_REPAIR_FACTOR if world.players[self.owner].low_power else 1.0
+        self.reload = min(1.0, self.reload + dt / max(0.1, bd.reload) * f)
+        if self.reload >= 1.0:
+            self.bombs = bd.count
+            world.emit("reloaded", pid=self.owner, id=self.id, ability="bomb",
+                       x=self.x, y=self.y)
+            self._leave_pad(world, pad, None)
+
+    # -- heavy helicopter: transport ---------------------------------------------
+    def _update_pickup(self, world, dt: float) -> None:
+        v = world.get(self.carry_target_id) if self.carry_target_id is not None else None
+        if not world.can_lift(self, v):
+            self._clear_ability_orders()
+            self.stop_moving()
+            self.become_idle()
+            return
+        dist = math.hypot(v.x - self.x, v.y - self.y)
+        if self.carry_state == "hooking":
+            if dist > HOOK_RANGE_PX * 2:
+                self.carry_state = "to_unit"
+            else:
+                self.x, self.y = v.x, v.y
+                if self.z <= data.HOOK_ALTITUDE + 0.5:
+                    world.lift(self, v)
+                    self._clear_ability_orders()
+                    self.become_idle()
+                return
+        self.carry_state = "to_unit"
+        if dist <= HOOK_RANGE_PX:
+            self.stop_moving()
+            self.x, self.y = v.x, v.y
+            self.carry_state = "hooking"
+            return
+        if self.goal is None or math.hypot(self.goal[0] - v.x, self.goal[1] - v.y) > 8.0:
+            self.set_goal(world, v.x, v.y)
+        self.step_move(world, dt)
+
+    def _update_unload(self, world, dt: float) -> None:
+        v = self.carried
+        if v is None or self.unload_pos is None:
+            self._clear_ability_orders()
+            self.stop_moving()
+            self.become_idle()
+            return
+        ux, uy = self.unload_pos
+        if self.carry_state == "lowering":
+            if self.z > data.HOOK_ALTITUDE + 0.5:
+                return
+            spot = world.drop_spot(self.x, self.y, v)
+            if spot is None:
+                self.wait_t += dt
+                if self.wait_t > UNLOAD_PATIENCE:
+                    # nowhere to set it down: keep carrying and hover
+                    world.emit("unload_failed", pid=self.owner, id=self.id, x=self.x,
+                               y=self.y)
+                    self._clear_ability_orders()
+                    self.become_idle()
+                return
+            if math.hypot(spot[0] - self.x, spot[1] - self.y) > HOOK_RANGE_PX:
+                self.unload_pos = spot
+                self.carry_state = "to_drop"
+                self.set_goal(world, *spot)
+                return
+            world.set_down(self, spot)
+            self._clear_ability_orders()
+            self.become_idle()
+            return
+        self.carry_state = "to_drop"
+        if math.hypot(ux - self.x, uy - self.y) <= 4.0:
+            self.stop_moving()
+            self.carry_state = "lowering"
+            self.wait_t = 0.0
+            return
+        if self.goal is None:
+            self.set_goal(world, ux, uy)
+        self.step_move(world, dt)
+
     def status_text(self) -> str:
         """Short human readable state for the HUD."""
         if self.defn.can_harvest:
@@ -904,6 +1469,23 @@ class Unit(Entity):
                    "to_refinery": "Returning to refinery", "unloading": "Unloading oil",
                    "waiting": "Waiting"}.get(self.harvest_state, "Idle")
             return f"{txt} {int(self.cargo)}/{cap}"
+        if self.order == "repair":
+            return {"to_station": "Driving to repair", "waiting": "Waiting for repair",
+                    "repairing": f"Repairing {int(self.hp_ratio() * 100)}%",
+                    "no_oil": "Repair halted - no oil"}.get(self.repair_state, "Repair")
+        if self.order == "salvo":
+            return "Firing salvo" if self.salvo_left < (
+                self.defn.salvo.count if self.defn.salvo else 0) else "Salvo: moving into range"
+        if self.order == "bomb":
+            return "Bombing run" if self.bomb_phase == "run" else "Approaching target"
+        if self.order == "rearm":
+            return {"to_pad": "Returning to rearm", "waiting": "Waiting for the pad",
+                    "reloading": f"Reloading bombs {int(self.reload * 100)}%",
+                    "no_pad": "No heliport to rearm"}.get(self.rearm_state, "Rearming")
+        if self.order == "pickup":
+            return "Hooking vehicle" if self.carry_state == "hooking" else "Flying to pick up"
+        if self.order == "unload":
+            return "Setting down" if self.carry_state == "lowering" else "Flying to drop zone"
         if self.order == "build":
             return "Constructing"
         if self.order == "heal":
@@ -911,7 +1493,9 @@ class Unit(Entity):
         if self.order == "attack":
             return "Attacking"
         if self.order == "move":
-            return "Moving"
+            return "Moving (carrying)" if self.carried is not None else "Moving"
+        if self.carried is not None:
+            return "Hovering with cargo"
         return "Idle"
 
 
@@ -946,9 +1530,11 @@ class Building(Entity):
         self.dock: Tuple[float, float] = (self.x, (ty + h) * TILE + TILE / 2.0)
         self.docked_id: Optional[int] = None
         self.free_unit_given = False
+        self.scan_t = (eid % 12) * SIM_DT   # repair station: next look for idle units on the pad
 
     _FIELDS = ("tx", "ty", "w", "h", "complete", "build_progress", "queue", "rally",
-               "powered", "stored_oil", "field_id", "dock", "docked_id", "free_unit_given")
+               "powered", "stored_oil", "field_id", "dock", "docked_id", "free_unit_given",
+               "scan_t")
     _TUPLE_FIELDS = ("rally", "dock")
 
     @classmethod
@@ -971,6 +1557,23 @@ class Building(Entity):
         return [(x, y) for y in range(self.ty, self.ty + self.h)
                 for x in range(self.tx, self.tx + self.w)]
 
+    def blocked_tiles(self) -> List[Tuple[int, int]]:
+        """Footprint tiles that block ground movement (all but the pad tiles)."""
+        pad = self.defn.pad_tiles
+        if not pad:
+            return self.tiles()
+        return [(x, y) for (x, y) in self.tiles() if (x - self.tx, y - self.ty) not in pad]
+
+    def pad_point(self) -> Tuple[float, float]:
+        """World px of the pad centre (repair station apron, heliport pad)."""
+        ox, oy = self.defn.pad_offset
+        return (self.tx * TILE + ox, self.ty * TILE + oy)
+
+    @property
+    def radar_active(self) -> bool:
+        """A completed, powered radar building (com station)."""
+        return self.defn.provides_radar and self.complete and self.alive and self.powered
+
     def contains_px(self, x: float, y: float) -> bool:
         x0, y0, x1, y1 = self.rect_px()
         return x0 <= x < x1 and y0 <= y < y1
@@ -991,6 +1594,10 @@ class Building(Entity):
             return f"Producing {name} {int(q['progress'] * 100)}%"
         if self.defn.needs_power_to_fire and not self.powered:
             return "Offline - low power"
+        if self.defn.provides_radar:
+            return "Radar online" if self.powered else "Radar offline - low power"
+        if self.defn.repair_rate > 0 and self.docked_id is not None:
+            return "Repairing"
         return "Ready"
 
     def update(self, world, dt: float) -> None:
@@ -1002,6 +1609,11 @@ class Building(Entity):
             world.pump_rig(self, dt)
         if self.queue:
             world.advance_production(self, dt)
+        if d.repair_rate > 0:
+            self.scan_t -= dt
+            if self.scan_t <= 0.0:
+                self.scan_t += ACQUIRE_INTERVAL
+                world.repair_scan(self)
         if self.weapons:
             can_fire = self.powered or not d.needs_power_to_fire
             self.acquire_t -= dt
@@ -1032,7 +1644,9 @@ class Projectile:
 
     _FIELDS = ("x", "y", "z", "angle", "kind", "owner", "alive", "weapon_id", "target_id",
                "tx", "ty", "tz", "speed", "damage", "shooter_id", "sx", "sy", "sz", "air",
-               "travelled", "total")
+               "travelled", "total", "fall_t", "fall_time")
+    #: fields added after the first release: (name, default) for old saves
+    _DEFAULTS = {"fall_t": 0.0, "fall_time": 0.0}
 
     def __init__(self, x: float, y: float, z: float, weapon: data.WeaponDef, owner: int,
                  target: Optional[Entity], tx: float, ty: float, tz: float,
@@ -1054,6 +1668,9 @@ class Projectile:
         self.angle = math.atan2(ty - y, tx - x)
         self.travelled = 0.0
         self.total = max(1.0, math.hypot(tx - x, ty - y))
+        # bombs fall for ``fall_time`` s (``fall_t`` = seconds fallen so far)
+        self.fall_t = 0.0
+        self.fall_time = data.BOMB_FALL_TIME if self.kind == "bomb" else 0.0
 
     @property
     def weapon(self) -> data.WeaponDef:
@@ -1061,6 +1678,9 @@ class Projectile:
 
     def update(self, world, dt: float) -> None:
         """Fly toward the (homing) target; impact when it is reached."""
+        if self.fall_time > 0.0:
+            self._fall(world, dt)
+            return
         t = world.get(self.target_id) if self.target_id is not None else None
         if t is not None:
             self.tx, self.ty = t.x, t.y
@@ -1083,9 +1703,25 @@ class Projectile:
         base = self.sz + (self.tz - self.sz) * frac
         if self.kind == "shell":
             base += math.sin(frac * math.pi) * min(40.0, (self.travelled + dist) * 0.12)
+        else:
+            arc = data.WEAPONS[self.weapon_id].arc
+            if arc > 0.0:
+                base += math.sin(frac * math.pi) * min(arc, (self.travelled + dist) * 0.25)
         self.z = base
         if self.travelled > 4000:       # safety net
             self.alive = False
+
+    def _fall(self, world, dt: float) -> None:
+        """A dropped bomb: accelerating fall from (sx, sy, sz) onto (tx, ty, tz)."""
+        self.fall_t += dt
+        f = min(1.0, self.fall_t / self.fall_time)
+        self.x = self.sx + (self.tx - self.sx) * f
+        self.y = self.sy + (self.ty - self.sy) * f
+        self.z = self.sz + (self.tz - self.sz) * f * f
+        self.travelled = math.hypot(self.x - self.sx, self.y - self.sy)
+        if f >= 1.0:
+            self.alive = False
+            world.projectile_impact(self, None)
 
     def to_dict(self) -> dict:
         return {k: getattr(self, k) for k in self._FIELDS}
@@ -1094,5 +1730,5 @@ class Projectile:
     def from_dict(cls, d: dict) -> "Projectile":
         p = cls.__new__(cls)
         for k in cls._FIELDS:
-            setattr(p, k, d[k])
+            setattr(p, k, d[k] if k in d else cls._DEFAULTS[k])
         return p

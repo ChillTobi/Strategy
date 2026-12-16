@@ -28,6 +28,7 @@ callbacks so the window stays responsive.
 from __future__ import annotations
 
 import argparse
+import math
 import random
 import sys
 import time
@@ -38,12 +39,11 @@ import pygame
 
 from . import data, saveload
 from .camera import Camera
-from .hud import Sidebar
-from .input import InputController, draw_cursor
+from .hud import Sidebar, sidebar_metrics
+from .input import SCROLL_CURSORS, InputController, draw_cursor
 from .menus import (TIPS, Backdrop, GameOverScene, MainMenuScene, MessageScene, NewGameScene,
                     PauseScene, draw_loading)
-from .settings import (DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, MINIMAP_SIZE, SIDEBAR_W,
-                       SIM_DT, TILE, UserSettings)
+from .settings import DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, SIM_DT, TILE, UserSettings
 from .sound import SoundManager
 from .ui_widgets import Scene, Theme, Widget, blit_text
 
@@ -51,6 +51,39 @@ from .ui_widgets import Scene, Theme, Widget, blit_text
 MAX_SIM_STEPS = 5
 #: delay between the game_over event and the victory / defeat screen
 GAME_OVER_DELAY = 2.5
+
+
+def _finite(v) -> Optional[float]:
+    """``float(v)`` if ``v`` is a finite real number (not a bool), else None."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    v = float(v)
+    return v if math.isfinite(v) else None
+
+
+def sanitize_meta(meta, world) -> dict:
+    """Validated copy of a save's / new game's ``meta`` block.
+
+    ``human_pid`` becomes an int index into ``world.players`` (else 0),
+    ``camera`` a pair of finite floats (else None) and ``game_time`` a float.
+    Hand-edited saves therefore cannot crash the game scene.
+    """
+    m = dict(meta) if isinstance(meta, dict) else {}
+    n = len(getattr(world, "players", []) or [])
+    pid = m.get("human_pid", 0)
+    if isinstance(pid, bool) or not isinstance(pid, int) or not 0 <= pid < max(1, n):
+        pid = 0
+    m["human_pid"] = pid
+    cam = m.get("camera")
+    pt = None
+    if isinstance(cam, (list, tuple)) and len(cam) == 2:
+        x, y = _finite(cam[0]), _finite(cam[1])
+        if x is not None and y is not None:
+            pt = (x, y)
+    m["camera"] = pt
+    gt = _finite(m.get("game_time"))
+    m["game_time"] = gt if gt is not None else float(getattr(world, "time", 0.0) or 0.0)
+    return m
 
 
 def make_ai(world, pid: int, difficulty: str):
@@ -74,11 +107,11 @@ class GameScene(Scene):
         super().__init__(app)
         from .effects import Effects
         from .view import WorldRenderer
-        meta = dict(meta or {})
+        meta = sanitize_meta(meta, world)
         self.world = world
         self.ais = [a for a in (ais or []) if a is not None]
         self.terrain = terrain
-        self.pid = int(meta.get("human_pid", 0))
+        self.pid = meta["human_pid"]
         self.meta = meta
         self.sprites = app.sprites
         self.sound = app.sound
@@ -87,14 +120,15 @@ class GameScene(Scene):
         self.effects = Effects(seed=world.seed)
         self.renderer = WorldRenderer(world, self.sprites, terrain, self.effects)
         W, H = app.screen.get_size()
+        sw = sidebar_metrics(H)[0]
         m = world.map
-        self.camera = Camera(0, 0, pygame.Rect(0, 0, W - SIDEBAR_W, H), m.width * TILE,
+        self.camera = Camera(0, 0, pygame.Rect(0, 0, W - sw, H), m.width * TILE,
                              m.height * TILE)
         self.input = InputController(self)
-        self.hud = Sidebar(self, pygame.Rect(W - SIDEBAR_W, 0, SIDEBAR_W, H))
+        self.hud = Sidebar(self, pygame.Rect(W - sw, 0, sw, H))
         cam = meta.get("camera")
-        if cam and len(cam) == 2:
-            self.camera.center_on(float(cam[0]), float(cam[1]))
+        if cam is not None:
+            self.camera.center_on(cam[0], cam[1])
         else:
             self.input.go_home()
         self.acc = 0.0
@@ -103,8 +137,10 @@ class GameScene(Scene):
         self.game_over_shown = False
         self.edge_dir = (0, 0)
         self._ai_failed: set = set()
-        if world.winner is not None:
-            self.game_over_shown = True
+        if world.winner is not None or getattr(world, "game_over", False):
+            # a save of a finished battle: show the victory / defeat screen
+            # right away instead of resuming a decided game
+            self.game_over_t = 0.0
 
     # ------------------------------------------------------------------
     # helpers used by the HUD / input
@@ -115,7 +151,28 @@ class GameScene(Scene):
     def open_pause_menu(self) -> None:
         if self.app.top is self:
             self.input.cancel_placement()
-            self.app.push(PauseScene(self.app))
+            self.input.cancel_target_mode()
+            self.app.push(PauseScene(self.app))      # -> on_cover() resets the pointer
+
+    def reset_pointer_state(self) -> None:
+        """Drop half-finished mouse interactions (box drag, middle-drag pan,
+        minimap drag, pressed sidebar buttons).
+
+        Called whenever the scene loses the mouse: another scene is pushed on
+        top (pause menu, game over, message box), the scene is removed, or
+        the window loses focus. The matching button release would otherwise
+        never arrive and the camera would keep panning / the next click
+        would be swallowed.
+        """
+        self.input.reset_pointer()
+        self.hud.reset_pointer()
+        self.edge_dir = (0, 0)
+
+    def on_cover(self) -> None:
+        self.reset_pointer_state()
+
+    def on_exit(self) -> None:
+        self.reset_pointer_state()
 
     def save_meta(self) -> dict:
         """HUD-independent state stored in a save game."""
@@ -127,17 +184,25 @@ class GameScene(Scene):
 
     def on_resize(self) -> None:
         W, H = self.app.screen.get_size()
-        self.camera.set_view_rect(pygame.Rect(0, 0, W - SIDEBAR_W, H))
-        self.hud.layout(pygame.Rect(W - SIDEBAR_W, 0, SIDEBAR_W, H))
+        sw = sidebar_metrics(H)[0]
+        self.camera.set_view_rect(pygame.Rect(0, 0, W - sw, H))
+        self.hud.layout(pygame.Rect(W - sw, 0, sw, H))
 
     # ------------------------------------------------------------------
     # events
     # ------------------------------------------------------------------
     def handle_event(self, ev) -> None:
+        if ev.type == getattr(pygame, "WINDOWFOCUSLOST", -1):
+            self.reset_pointer_state()
+            return
         if ev.type == pygame.KEYDOWN:
             if ev.key == pygame.K_ESCAPE:
-                if self.input.placement_role:
-                    self.input.cancel_placement()
+                inp = self.input
+                if inp.placement_role or inp.target_mode or inp._press is not None:
+                    # Esc first cancels a box drag / building placement / targeting
+                    inp.cancel_drag()
+                    inp.cancel_placement()
+                    inp.cancel_target_mode()
                 else:
                     self.open_pause_menu()
                 return
@@ -262,8 +327,11 @@ class GameScene(Scene):
     def cursor_kind(self, pos) -> str:
         if self.camera.dragging:
             return "pan"
+        if self.edge_dir != (0, 0):
+            return SCROLL_CURSORS.get(tuple(self.edge_dir), "arrow")
         if self.hud.rect.collidepoint(pos):
-            if self.hud.minimap_rect.collidepoint(pos) and self.input.own_units():
+            if self.hud.minimap_rect.collidepoint(pos) and self.input.own_units() \
+                    and self.hud.radar_online():
                 return "move"
             return "arrow"
         return self.input.cursor_kind(pos)
@@ -326,7 +394,7 @@ class LoadingScene(Scene):
         self._set("Rendering terrain", 0.14)
         yield
         terrain.prerender_all(self._cb(0.14, 0.5))
-        terrain.minimap_base(MINIMAP_SIZE)
+        terrain.minimap_base(sidebar_metrics(app.screen.get_height())[1])
         if not app.sprites_ready:
             self._set("Building 3D models", 0.5)
             yield
@@ -354,6 +422,14 @@ class LoadingScene(Scene):
             next(self._job)
         except StopIteration:
             self.done = True
+        except Exception as exc:       # damaged save / failed generation: back to the menu
+            traceback.print_exc()
+            self.done = True
+            what = "load the saved game" if self.loaded is not None else "start the game"
+            self.app.go_main_menu()
+            self.app.push(MessageScene(self.app, "Cannot load game" if self.loaded is not None
+                                       else "Cannot start game",
+                                       f"Could not {what} ({exc.__class__.__name__})."))
 
     def draw(self, surf) -> None:
         draw_loading(surf, self.app.backdrop, self.stage, self.progress, self.tip)
@@ -488,6 +564,8 @@ class App:
         return None
 
     def push(self, scene: Scene) -> None:
+        if self.top is not None:
+            self.top.on_cover()
         self.scenes.append(scene)
         scene.on_enter()
 
@@ -550,6 +628,8 @@ class App:
         game = self.game
         if game is None:
             return False, "No game in progress"
+        if game.world.winner is not None or getattr(game.world, "game_over", False):
+            return False, "The battle is over - nothing to save"
         meta = game.save_meta()
         if name:
             meta["name"] = name

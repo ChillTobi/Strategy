@@ -25,20 +25,28 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "autocannon": 0.07, "flak": 0.08, "cannon
             "rocket": 0.1, "explosion_small": 0.06, "explosion_medium": 0.1,
             "explosion_large": 0.15, "click": 0.03, "unit_ready": 0.4, "complete": 0.5,
             "placed": 0.2, "alert": 2.0, "error": 0.6, "power_down": 2.0, "heal": 0.5,
-            "impact": 0.05}
+            "impact": 0.05, "salvo": 0.5, "bomb_whistle": 0.25, "bomb": 0.12, "winch": 0.6,
+            "clunk": 0.3, "repair": 0.8, "repaired": 0.6, "reloaded": 0.6, "radar_on": 1.0,
+            "radar_off": 1.0}
 #: maximum simultaneous instances of one sound
 _MAX_VOICES = {"mg": 4, "rifle": 4, "autocannon": 3, "flak": 3, "cannon": 3, "rocket": 3,
-               "explosion_small": 3, "explosion_medium": 3, "explosion_large": 3, "impact": 3}
+               "explosion_small": 3, "explosion_medium": 3, "explosion_large": 3, "impact": 3,
+               "bomb": 4, "bomb_whistle": 3}
 _DEFAULT_GAP = 0.08
 _DEFAULT_VOICES = 2
 #: per-sound base loudness
 _GAIN = {"mg": 0.45, "rifle": 0.4, "autocannon": 0.55, "flak": 0.55, "cannon": 0.8,
          "rocket": 0.6, "explosion_small": 0.6, "explosion_medium": 0.8,
          "explosion_large": 1.0, "click": 0.5, "unit_ready": 0.55, "complete": 0.6,
-         "placed": 0.6, "alert": 0.6, "error": 0.5, "power_down": 0.6, "impact": 0.4}
+         "placed": 0.6, "alert": 0.6, "error": 0.5, "power_down": 0.6, "impact": 0.4,
+         "salvo": 0.8, "bomb_whistle": 0.35, "bomb": 1.0, "winch": 0.5, "clunk": 0.6,
+         "repair": 0.45, "repaired": 0.55, "reloaded": 0.5, "radar_on": 0.5, "radar_off": 0.5}
 
 _WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
-                  "rocket": "rocket", "flak": "flak"}
+                  "rocket": "rocket", "flak": "flak", "he": "rocket"}
+#: impact sounds by warhead (bombs have their own "bomb_explode" event)
+_IMPACT_SOUND = {"cannon": ("impact", 0.7), "rocket": ("impact", 0.7),
+                 "he": ("explosion_small", 0.8)}
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +210,53 @@ def synthesize_all(seed: int = 99) -> Dict[str, List[float]]:
         down.append(math.sin(ph))
     s["power_down"] = _normalize(_mul(down, _env(n, 0.01, 1.2)), 0.45)
     s["heal"] = _chime([(880.0, 0.08), (1174.7, 0.12)], "tri")
+    # -- content update ----------------------------------------------------
+    # salvo: eight rocket launches in quick succession
+    one = s["rocket"][:int(0.35 * RATE)]
+    salvo: List[float] = []
+    for i in range(8):
+        salvo = _add(salvo, _silence(0.07 * i) + one, 0.8)
+    s["salvo"] = _normalize(salvo)
+    # falling bomb: a descending whistle
+    n = int(0.65 * RATE)
+    ph = 0.0
+    whistle = []
+    for i in range(n):
+        ph += 2 * math.pi * (1500 - 900 * i / n) / RATE
+        whistle.append(math.sin(ph))
+    env = [min(1.0, i / (0.15 * RATE)) * (1.0 - 0.4 * i / n) for i in range(n)]
+    s["bomb_whistle"] = _normalize(_add(_mul(whistle, env),
+                                        _mul(_lowpass(_noise(rng, n), 0.3), env), 0.15), 0.5)
+    # heavy bomb: a deep, long boom with a sharp crack
+    s["bomb"] = _boom(rng, 1.6, 0.1, 38, 0.55)
+    # winch: ratchet clicks over a motor hum
+    n = int(0.55 * RATE)
+    hum = _mul(_tone(95, n, "square"), [0.25] * n)
+    clicks = [0.0] * n
+    step = int(RATE / 28)
+    for k in range(0, n - 200, step):
+        burst = _mul(_noise(rng, 180), _env(180, 0.0005, 6.0))
+        for j, v in enumerate(burst):
+            clicks[k + j] += v
+    s["winch"] = _normalize(_mul(_add(_lowpass(hum, 0.2), clicks, 0.7), _env(n, 0.02, 0.6)), 0.6)
+    # clunk: a vehicle set down on the ground
+    s["clunk"] = _normalize(_add(_boom(rng, 0.3, 0.3, 80, 0.2),
+                                 _mul(_add(_tone(620, int(0.3 * RATE)), _tone(910, int(0.3 * RATE))),
+                                      _env(int(0.3 * RATE), 0.001, 5.0)), 0.25), 0.7)
+    # repair: three metallic wrench clanks
+    ting = _mul(_add(_tone(2100, int(0.12 * RATE)), _tone(3150, int(0.12 * RATE)), 0.5),
+                _env(int(0.12 * RATE), 0.001, 4.0))
+    knock = _mul(_lowpass(_noise(rng, int(0.04 * RATE)), 0.4), _env(int(0.04 * RATE), 0.001, 3.0))
+    s["repair"] = _normalize(_concat(_add(ting, knock, 0.8), _silence(0.06), ting, _silence(0.08),
+                                     _add(ting, knock, 0.6)), 0.6)
+    s["repaired"] = _chime([(659.3, 0.08), (880.0, 0.08), (1318.5, 0.18)], "tri")
+    s["reloaded"] = _normalize(_concat(knock, _silence(0.05), knock,
+                                       _chime([(987.8, 0.07), (1318.5, 0.12)])), 0.6)
+    s["radar_on"] = _chime([(523.3, 0.07), (784.0, 0.07), (1046.5, 0.07), (1568.0, 0.2)], "tri")
+    n1, n2 = int(0.14 * RATE), int(0.3 * RATE)
+    s["radar_off"] = _normalize(_concat(_mul(_tone(660, n1, "square"), _env(n1, 0.005, 0.8)),
+                                        _silence(0.03),
+                                        _mul(_tone(330, n2, "square"), _env(n2, 0.005, 1.4))), 0.3)
     return s
 
 
@@ -230,6 +285,15 @@ def _resample(samples: List[float], src: int, dst: int) -> List[float]:
 # manager
 # ---------------------------------------------------------------------------
 
+def _volume(v, default: float) -> float:
+    """``v`` clamped to 0..1; ``default`` for anything that is not a finite number."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    return max(0.0, min(1.0, v)) if math.isfinite(v) else default
+
+
 class SoundManager:
     """Plays synthesised effects for world events.
 
@@ -243,7 +307,7 @@ class SoundManager:
 
     def __init__(self, volume: float = 0.6, enabled: bool = True,
                  clock: Callable[[], float] = time.perf_counter):
-        self.volume = max(0.0, min(1.0, float(volume)))
+        self.volume = _volume(volume, 0.6)
         self.enabled = False
         self.sounds: Dict[str, "pygame.mixer.Sound"] = {}
         self.human_pid = 0
@@ -281,7 +345,7 @@ class SoundManager:
     # ------------------------------------------------------------------
     def set_volume(self, v: float) -> None:
         """Master effects volume 0..1."""
-        self.volume = max(0.0, min(1.0, float(v)))
+        self.volume = _volume(v, self.volume)
 
     def _attenuation(self, x: Optional[float], y: Optional[float]) -> float:
         lr = self.listener
@@ -347,10 +411,29 @@ class SoundManager:
                 size = event.get("size", "medium")
                 self.play(f"explosion_{size}", 1.0, event.get("x"), event.get("y"))
             elif t == "impact":
-                if event.get("warhead") in ("cannon", "rocket"):
-                    self.play("impact", 0.7, event.get("x"), event.get("y"))
+                snd = _IMPACT_SOUND.get(event.get("warhead"))
+                if snd is not None:
+                    self.play(snd[0], snd[1], event.get("x"), event.get("y"))
+            elif t == "salvo":
+                self.play("salvo", 1.0, event.get("x"), event.get("y"))
+            elif t == "bomb_drop":
+                self.play("bomb_whistle", 1.0, event.get("x"), event.get("y"))
+            elif t == "bomb_explode":
+                self.play("bomb", 1.0, event.get("x"), event.get("y"))
+            elif t == "pickup":
+                self.play("winch", 1.0, event.get("x"), event.get("y"))
+            elif t == "unload":
+                self.play("clunk", 1.0, event.get("x"), event.get("y"))
             elif event.get("pid") != self.human_pid:
                 return
+            elif t == "repair_started":
+                self.play("repair", 1.0, event.get("x"), event.get("y"))
+            elif t == "repair_finished":
+                self.play("repaired")
+            elif t == "reloaded":
+                self.play("reloaded")
+            elif t == "radar":
+                self.play("radar_on" if event.get("online") else "radar_off")
             elif t == "unit_ready":
                 self.play("unit_ready")
             elif t == "building_complete":
@@ -359,7 +442,8 @@ class SoundManager:
                 self.play("placed")
             elif t == "under_attack":
                 self.play("alert")
-            elif t in ("insufficient_oil", "cannot_build"):
+            elif t in ("insufficient_oil", "cannot_build", "unload_failed", "no_rearm_pad",
+                       "repair_aborted"):
                 self.play("error")
             elif t == "low_power":
                 self.play("power_down")

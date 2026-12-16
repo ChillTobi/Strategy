@@ -863,6 +863,14 @@ class Scene:
     def on_exit(self) -> None:
         """Called when the scene is removed from the stack."""
 
+    def on_cover(self) -> None:
+        """Called when another scene is pushed on top of this one.
+
+        The covered scene receives no more events until it is the top again,
+        so it should drop any half-finished mouse interaction (the button
+        release goes to the scene on top).
+        """
+
     def on_resize(self) -> None:
         """The window size changed: recompute the layout."""
 

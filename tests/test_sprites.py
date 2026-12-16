@@ -22,7 +22,9 @@ def bank():
     return SpriteBank()
 
 
-TURRET_ROLES = {"buggy", "cannon_truck", "aa_jeep", "heavy"}
+TURRET_ROLES = {"buggy", "cannon_truck", "aa_jeep", "heavy", "rocket_truck"}
+ROTOR_ROLES = {"light_heli", "heavy_heli"}
+TURRET_BUILDINGS = {"main_building", "light_tower", "cannon_tower", "flak_tower"}
 
 
 @pytest.mark.parametrize("faction", data.FACTION_IDS)
@@ -36,7 +38,7 @@ def test_unit_models_exist_and_fit_radius(faction, role):
     reach = max(abs(x0), abs(x1), abs(y0), abs(y1))
     assert r * 0.6 <= reach <= r * 2.0, (reach, r)
     assert (um.turret is not None) == (role in TURRET_ROLES)
-    assert (um.rotor is not None) == (role == "light_heli")
+    assert (um.rotor is not None) == (role in ROTOR_ROLES)
     if data.unit_def(faction, role).is_infantry:
         assert um.walk and len(um.walk) == 2
     # team colour must be present somewhere on every unit
@@ -59,7 +61,7 @@ def test_building_models_fit_footprint(faction, role):
     assert any(p.team for p in bm.complete.parts)
     # the construction site is lower than the finished building
     assert bm.construct.bounds()[5] < bm.complete.bounds()[5] + 0.01
-    assert (bm.turret is not None) == (role in ("main_building", "light_tower"))
+    assert (bm.turret is not None) == (role in TURRET_BUILDINGS)
 
 
 def test_factions_look_different():
@@ -89,6 +91,24 @@ def test_unit_sprites_and_caching(bank):
     assert walk is not stand
     sh, sa = bank.unit_shadow("raiders", "buggy", 0.3)
     assert sh.get_at(sh.get_bounding_rect(min_alpha=1).center).a < 200
+
+
+@pytest.mark.parametrize("faction", data.FACTION_IDS)
+def test_heli_shadow_has_rotor_disc_and_is_visible(bank, faction):
+    """UI-9: rotorcraft shadows are dark enough to see and include the disc
+    swept by the rotor, so they read as a helicopter's shadow."""
+    um = models.unit_model(faction, "light_heli")
+    radius = um.rotor[3]
+    sh, (ax, ay) = bank.unit_shadow(faction, "light_heli", 0.0)
+    rect = sh.get_bounding_rect(min_alpha=1)
+    assert rect.w >= 2 * radius - 2 and rect.h >= 2 * radius - 2
+    alphas = [sh.get_at((x, y)).a for y in range(sh.get_height()) for x in range(sh.get_width())]
+    assert max(alphas) >= 100                                   # fuselage
+    # the rotor disc: a soft, lighter shadow wider than the fuselage
+    assert sum(1 for a in alphas if 25 <= a <= 70) > radius * radius
+    ground, _ = bank.unit_shadow(faction, "buggy", 0.0)
+    assert max(alphas) > max(ground.get_at((x, y)).a for y in range(ground.get_height())
+                             for x in range(ground.get_width())) - 1
 
 
 def test_turrets(bank):

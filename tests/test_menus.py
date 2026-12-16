@@ -8,6 +8,7 @@ import pytest
 
 from wasteland import saveload
 from wasteland.app import App, GameScene, LoadingScene
+from wasteland.hud import sidebar_metrics
 from wasteland.menus import (Backdrop, ConfirmScene, GameOverScene, MainMenuScene, MessageScene,
                              NewGameScene, PauseScene, SaveLoadScene, SettingsScene, title_image)
 from wasteland.settings import UserSettings
@@ -224,8 +225,16 @@ def test_resize_in_game_relayouts(app):
     g = start_small_game(app)
     app.settings.resolution = [1600, 900]
     app.apply_display_settings()
-    assert g.camera.view_rect.size == (1600 - 260, 900)
-    assert g.hud.rect.x == 1600 - 260
+    # the sidebar grows with the window height (260 px at 720p, 340 at 1080p)
+    sw, mm = sidebar_metrics(900)
+    assert sw == 300 and mm == 276
+    assert g.camera.view_rect.size == (1600 - sw, 900)
+    assert g.hud.rect.x == 1600 - sw and g.hud.minimap_rect.size == (mm, mm)
+    app.step(1 / 30)
+    app.settings.resolution = [1920, 1080]
+    app.apply_display_settings()
+    assert g.hud.rect.w == 340 and g.hud.minimap_rect.w == 316
+    assert g.hud.ctx_rect.bottom < g.hud.clock_rect.top
     app.step(1 / 30)
 
 

@@ -562,25 +562,37 @@ class NewGameScene(OverlayMenu):
 # ---------------------------------------------------------------------------
 
 class PauseScene(OverlayMenu):
-    """In-game menu: Resume, Save, Load, Settings, Exit to Main Menu, Exit."""
+    """In-game menu: Resume, New Game, Save, Load, Settings, Exit to Main Menu,
+    Exit to Desktop."""
 
     title = "Paused"
-    window_size = (380, 480)
+    window_size = (380, 540)
 
     def build(self) -> None:
         self.ui.clear()
         c = self.content_rect()
         items = [("RESUME", self.back, "primary"),
+                 ("NEW GAME", self._new_game, "normal"),
                  ("SAVE GAME", lambda: self.app.push(SaveLoadScene(self.app, "save")), "normal"),
                  ("LOAD GAME", lambda: self.app.push(SaveLoadScene(self.app, "load")), "normal"),
                  ("SETTINGS", lambda: self.app.push(SettingsScene(self.app)), "normal"),
                  ("EXIT TO MAIN MENU", self._to_menu, "normal"),
                  ("EXIT TO DESKTOP", self._exit, "danger")]
+        # shrink the buttons on small windows so all of them fit
         bh, gap = 46, 10
+        room = c.h - 30
+        if len(items) * (bh + gap) > room:
+            bh = max(30, room // len(items) - 6)
+            gap = 6
         y = c.y + 6
         for label, cb, style in items:
             self.ui.add(Button((c.x + 10, y, c.w - 20, bh), label, cb, style=style, size=17))
             y += bh + gap
+
+    def _new_game(self) -> None:
+        self.app.push(ConfirmScene(self.app, "Start a new game?",
+                                   "Unsaved progress will be lost.",
+                                   self.app.open_new_game_from_game))
 
     def _to_menu(self) -> None:
         self.app.push(ConfirmScene(self.app, "Exit to main menu?",
@@ -939,22 +951,40 @@ class GameOverScene(OverlayMenu):
 
     def __init__(self, app, victory: bool):
         self.victory = victory
-        self.title = "Victory" if victory else "Defeat"
+        game = getattr(app, "game", None)
+        w = getattr(game, "world", None)
+        # both sides wiped out at the same moment: a draw, not a defeat
+        self.is_draw = bool(not victory and w is not None and getattr(w, "game_over", False)
+                         and w.winner is None)
+        self.title = "Victory" if victory else ("Draw" if self.is_draw else "Defeat")
         self.t = 0.0
         super().__init__(app)
 
     def build(self) -> None:
         self.ui.clear()
         r = self.window_rect()
-        self.ui.add(Button((r.x + 24, r.bottom - 70, 200, 46), "MAIN MENU", self.app.go_main_menu,
-                           style="primary"))
-        self.ui.add(Button((r.centerx - 100, r.bottom - 70, 200, 46), "NEW GAME",
-                           self.app.open_new_game_from_game))
-        self.ui.add(Button((r.right - 224, r.bottom - 70, 200, 46), "EXIT", self.app.quit,
-                           style="danger"))
+        items = [("MAIN MENU", self.app.go_main_menu, "primary"),
+                 ("NEW GAME", self.app.open_new_game_from_game, "normal"),
+                 ("LOAD GAME", lambda: self.app.push(SaveLoadScene(self.app, "load")), "normal"),
+                 ("EXIT", self.app.quit, "danger")]
+        gap = 10
+        bw = (r.w - 48 - gap * (len(items) - 1)) // len(items)
+        for i, (label, cb, style) in enumerate(items):
+            self.ui.add(Button((r.x + 24 + i * (bw + gap), r.bottom - 70, bw, 46), label, cb,
+                               style=style, size=16))
 
     def back(self) -> None:
-        pass
+        pass            # Esc does not dismiss the result screen
+
+    def handle_event(self, ev) -> None:
+        if ev.type == pygame.KEYDOWN and ev.key == pygame.K_F9:
+            # quick-load straight from the result screen
+            if saveload.QUICKSAVE in saveload.saves_by_slot():
+                self.app.load_saved_game(saveload.QUICKSAVE)
+            elif self.app.sound:
+                self.app.sound.play("error")
+            return
+        super().handle_event(ev)
 
     def update(self, dt: float) -> None:
         super().update(dt)
@@ -964,6 +994,8 @@ class GameOverScene(OverlayMenu):
         game = self.app.game
         col = Theme.GOOD if self.victory else Theme.BAD
         big = "THE WASTELAND IS YOURS" if self.victory else "YOUR BASE HAS FALLEN"
+        if self.is_draw:
+            col, big = Theme.WARN, "NO SIDE SURVIVED"
         k = min(1.0, self.t * 2.0)
         blit_text(surf, big, (c.centerx, c.y + 8), int(20 + 8 * k), col, bold=True, anchor="midtop",
                   title=True)
@@ -1009,6 +1041,11 @@ TIPS = (
     "Double-click a unit to select all units of that type on screen.",
     "Right-click a production button to cancel and get a refund.",
     "Hold the middle mouse button to drag the map.",
+    "The minimap needs radar: build a com station and keep it powered.",
+    "Rocket trucks: press F, then click an area to fire a salvo of 8 rockets.",
+    "Heavy helicopters lift a vehicle in transport mode or bomb a line in bomber mode (G).",
+    "Right-click your repair station with damaged vehicles or helicopters selected.",
+    "Flak towers stop helicopters, cannon towers stop tanks - neither hits the other.",
 )
 
 

@@ -9,6 +9,10 @@ Drawing is split in two passes:
 * :meth:`Effects.draw_decals` - right after the terrain (scorch marks, wrecks)
 * :meth:`Effects.draw`        - after the units (fire, smoke, flashes, tracers)
 
+Content-update events are handled too: rocket salvos (launch blast, artillery
+impacts), bomb lines (big blasts), repair sparks, helicopter rotor wash when
+a vehicle is picked up / set down, and downed transports whose cargo falls.
+
 All particle images (soft puffs, additive glows, rings, scorch blotches) are
 generated procedurally on demand and cached, so per-frame work is a handful
 of blits per particle.
@@ -39,6 +43,10 @@ _MUZZLE = {
     "heli_mg": (14.0, 1.0, 4),
     "hq_machine_cannon": (17.0, 31.0, 6),
     "tower_mg": (11.0, 49.0, 4),
+    "tower_cannon": (20.0, 23.5, 9),
+    "tower_flak": (13.0, 39.0, 5),
+    "guided_rocket": (4.0, 13.0, 5),
+    "salvo_rocket": (4.0, 14.0, 7),
 }
 
 _SIZE_SCALE = {"small": 1.0, "medium": 1.7, "large": 2.8}
@@ -61,6 +69,8 @@ _GLOW_COLORS = {
     "muzzle": (255, 210, 120),
     "flak": (255, 190, 110),
     "spark": (255, 220, 150),
+    "weld": (150, 200, 255),
+    "heal": (150, 255, 170),
 }
 
 # draw layers
@@ -72,7 +82,7 @@ class Particle:
 
     __slots__ = ("kind", "x", "y", "z", "vx", "vy", "vz", "age", "life", "size", "grow",
                  "color", "gravity", "drag", "alpha", "delay", "layer", "ex", "ey", "ez",
-                 "trail")
+                 "trail", "tag")
 
     def __init__(self, kind, x, y, z, life, size=3.0, color="smoke", layer=L_SMOKE,
                  vx=0.0, vy=0.0, vz=0.0, grow=0.0, gravity=0.0, drag=0.0, alpha=1.0,
@@ -92,6 +102,7 @@ class Particle:
         self.layer = layer
         self.ex = self.ey = self.ez = 0.0
         self.trail = 0.0
+        self.tag = ""
 
 
 class _Fire:
@@ -389,6 +400,78 @@ class Effects:
                                vz=rng.uniform(-2, 4), grow=5.0, drag=1.5, alpha=0.85))
         self.sparks(x, y, z, 5, 60, 0.35)
 
+    def bomb_blast(self, x: float, y: float) -> None:
+        """Heavy bomb hitting the ground: big fireball, tall smoke column,
+        dirt fountain and a wide scorch mark."""
+        rng = self.rng
+        self.explosion(x, y, "large", 0.0, scorch=False)
+        self.add_scorch(x, y, 56)
+        self._add(Particle("glow", x, y, 10.0, 0.5, 26, "fire", L_GLOW))
+        for _ in range(6):                 # dirt fountain
+            a = rng.uniform(0, math.tau)
+            sp = rng.uniform(6, 20)
+            self._add(Particle("puff", x + math.cos(a) * 3, y + math.sin(a) * 3, 2.0,
+                               rng.uniform(1.0, 1.6), rng.uniform(4.0, 6.0), "dust", L_LOW,
+                               vx=math.cos(a) * sp, vy=math.sin(a) * sp,
+                               vz=rng.uniform(40, 70), grow=7.0, gravity=40.0, drag=1.2,
+                               alpha=0.75))
+        for k in range(3):                 # rising smoke column
+            self._add(Particle("puff", x + rng.uniform(-3, 3), y + rng.uniform(-3, 3),
+                               8.0 + k * 10.0, rng.uniform(2.6, 3.6), 7.0, "smoke_dark",
+                               L_SMOKE, vx=rng.uniform(2, 6), vy=rng.uniform(-2, 2),
+                               vz=rng.uniform(16, 24), grow=6.0, drag=0.4, alpha=0.85,
+                               delay=0.2 + k * 0.12))
+        if rng.random() < 0.35:
+            self.add_fire(x, y, rng.uniform(3, 6), 3.0, spread=6)
+
+    def he_blast(self, x: float, y: float, z: float = 0.0) -> None:
+        """Artillery rocket (salvo) impact: sharp blast with a dust ring."""
+        rng = self.rng
+        self.explosion(x, y, "medium", z, scorch=z < 4)
+        if z < 4:
+            for _ in range(4):
+                a = rng.uniform(0, math.tau)
+                self._add(Particle("puff", x + math.cos(a) * 6, y + math.sin(a) * 6, 1.0,
+                                   rng.uniform(1.0, 1.5), 4.0, "dust", L_LOW,
+                                   vx=math.cos(a) * 40, vy=math.sin(a) * 40,
+                                   vz=rng.uniform(6, 14), grow=6.0, drag=2.2, alpha=0.6))
+
+    def launch_blast(self, x: float, y: float, angle: float, size: float = 1.0) -> None:
+        """Back-blast of a rocket launch: smoke and dust blown out behind."""
+        rng = self.rng
+        bx, by = x - math.cos(angle) * 8, y - math.sin(angle) * 8
+        for _ in range(int(3 * size)):
+            sp = rng.uniform(20, 45) * size
+            a = angle + math.pi + rng.uniform(-0.7, 0.7)
+            self._add(Particle("puff", bx, by, rng.uniform(4, 10), rng.uniform(1.2, 2.0),
+                               3.0 * size, "smoke", L_SMOKE, vx=math.cos(a) * sp,
+                               vy=math.sin(a) * sp, vz=rng.uniform(4, 12), grow=7.0 * size,
+                               drag=1.6, alpha=0.7))
+        self._add(Particle("puff", bx, by, 1.0, 1.4, 4.0 * size, "dust", L_LOW,
+                           vx=-math.cos(angle) * 20, vy=-math.sin(angle) * 20, vz=3,
+                           grow=8.0 * size, drag=2.0, alpha=0.55))
+
+    def rotor_wash(self, x: float, y: float, n: int = 10, radius: float = 14.0) -> None:
+        """Ring of dust blown out from under a low-hovering helicopter."""
+        rng = self.rng
+        for i in range(n):
+            a = math.tau * i / n + rng.uniform(-0.2, 0.2)
+            self._add(Particle("puff", x + math.cos(a) * radius * 0.4,
+                               y + math.sin(a) * radius * 0.4, 1.0, rng.uniform(0.8, 1.3),
+                               3.0, "dust", L_LOW, vx=math.cos(a) * 50, vy=math.sin(a) * 50,
+                               vz=rng.uniform(2, 6), grow=6.0, drag=2.4, alpha=0.6))
+
+    def repair_sparks(self, x: float, y: float, z: float = 6.0) -> None:
+        """Welding sparks and a blue-white flash where a repair arc touches."""
+        self._add(Particle("glow", x, y, z, 0.08, 6, "weld", L_GLOW))
+        self.sparks(x, y, z, 4, 55, 0.35)
+
+    def repair_done(self, x: float, y: float, z: float = 0.0) -> None:
+        """Short green sparkle when a unit leaves the pad fully repaired."""
+        self._add(Particle("glow", x, y, z + 6, 0.45, 14, "heal", L_GLOW))
+        self._add(Particle("ring", x, y, 0.5 + z, 0.4, 4.0, "white", L_GROUND, grow=50.0))
+        self.sparks(x, y, z + 8, 6, 45, 0.5)
+
     # ------------------------------------------------------------------
     # event handling
     # ------------------------------------------------------------------
@@ -406,6 +489,26 @@ class Effects:
                                event.get("size", "medium"), z, scorch=z < 4)
             elif t == "destroyed":
                 self._on_destroyed(event)
+            elif t == "salvo":
+                x, y = float(event["x"]), float(event["y"])
+                ang = math.atan2(float(event["ty"]) - y, float(event["tx"]) - x)
+                self.launch_blast(x, y, ang, 1.6)
+                self._add(Particle("glow", x + math.cos(ang) * 4, y + math.sin(ang) * 4,
+                                   14.0, 0.25, 14, "fire", L_GLOW))
+            elif t == "bomb_drop":
+                self._add(Particle("puff", float(event["x"]), float(event["y"]),
+                                   float(event.get("z", 30.0)), 0.5, 1.6, "smoke", L_SMOKE,
+                                   vz=-6, grow=3.0, drag=1.0, alpha=0.45))
+            elif t in ("pickup", "unload"):
+                self.rotor_wash(float(event["x"]), float(event["y"]), 12, 18.0)
+            elif t == "repair_started":
+                self.repair_sparks(float(event["x"]), float(event["y"]),
+                                   float(event.get("z", 6.0)))
+            elif t == "repair_finished":
+                self.repair_done(float(event["x"]), float(event["y"]))
+            elif t == "reloaded" and event.get("ability") == "bomb":
+                self.sparks(float(event["x"]), float(event["y"]), float(data.PAD_ALTITUDE),
+                            5, 40, 0.4)
         except (KeyError, TypeError, ValueError):
             pass     # malformed event: never crash the renderer
 
@@ -444,6 +547,8 @@ class Effects:
                         w.projectile_speed)
             if w.burst > 1 or wid in ("hq_machine_cannon",):
                 self.tracer(mx, my, mz, tx - jit, ty + jit * 0.5, tz + 3.0, w.projectile_speed)
+        elif wid == "salvo_rocket":
+            self.launch_blast(mx, my, ang, 0.8)
         elif w.projectile == "rocket":
             rng = self.rng
             bx, by = x - math.cos(ang) * fwd * 0.4, y - math.sin(ang) * fwd * 0.4
@@ -487,6 +592,12 @@ class Effects:
         if wh == "rocket":
             self.explosion(x, y, "small", z, scorch=z < 4)
             return
+        if wh == "he":
+            self.he_blast(x, y, z)
+            return
+        if wh == "bomb":
+            self.bomb_blast(x, y)
+            return
         self.sparks(x, y, z + 2, 3, 50, 0.25)
 
     def _on_destroyed(self, ev: dict) -> None:
@@ -521,14 +632,18 @@ class Effects:
                                drag=2, alpha=0.5))
             return
         faction = self.pid_factions.get(ev.get("pid"))
-        if udef is not None and udef.flying:
-            z = float(ev.get("z", data.HELI_ALTITUDE))
+        z = float(ev.get("z", data.HELI_ALTITUDE if udef is not None and udef.flying else 0.0))
+        if udef is not None and (udef.flying or z > 4):
+            # a downed helicopter (or the vehicle it carried) falls and crashes
             if not recent:
                 self.explosion(x, y, "medium", z, scorch=False)
-            p = Particle("faller", x, y, z, 3.0, 2.5, "smoke_dark", L_LOW,
-                         vx=rng.uniform(-20, 20), vy=rng.uniform(-10, 20), vz=10, gravity=120)
+            big = udef.radius >= 16 or not udef.flying
+            p = Particle("faller", x, y, z, 3.0, 3.5 if big else 2.5, "smoke_dark", L_LOW,
+                         vx=rng.uniform(-20, 20), vy=rng.uniform(-10, 20), vz=10,
+                         gravity=120)
             p.ex = 1.0 if faction else 0.0
             p.color = faction or ""
+            p.tag = role
             p.trail = 1.0
             self._add(p)
             return
@@ -564,7 +679,13 @@ class Effects:
             rec[3] = z
             if kind == "rocket":
                 d = math.hypot(p.x - rec_x, p.y - rec_y)
-                if d >= 5.0:
+                if getattr(p, "weapon_id", "") == "salvo_rocket":
+                    if d >= 7.0:       # thick, pale, long-lived artillery trail
+                        self._add(Particle("puff", p.x, p.y, z, self.rng.uniform(1.3, 1.9),
+                                           3.0, "steam", L_SMOKE, vz=self.rng.uniform(1, 4),
+                                           grow=8.0, drag=0.8, alpha=0.55))
+                        rec[1], rec[2] = p.x, p.y
+                elif d >= 5.0:
                     self._add(Particle("puff", p.x, p.y, z, self.rng.uniform(0.7, 1.1), 1.8,
                                        "smoke", L_SMOKE, vz=self.rng.uniform(2, 6), grow=5.0,
                                        drag=1.0, alpha=0.6))
@@ -668,10 +789,12 @@ class Effects:
             self._recent_blasts = [b for b in self._recent_blasts if now - b[2] < 0.5]
 
     def _land_faller(self, p: Particle) -> None:
-        self.explosion(p.x, p.y, "medium", 0.0)
-        if p.color and p.color in data.FACTIONS:
-            self.add_wreck(p.color, "light_heli", p.x, p.y, self.rng.uniform(0, math.tau))
-        self.add_fire(p.x, p.y, self.rng.uniform(6, 10), 3.0)
+        role = p.tag or "light_heli"
+        heavy = p.size >= 3.0
+        self.explosion(p.x, p.y, "large" if heavy else "medium", 0.0)
+        if p.color and p.color in data.FACTIONS and (p.color, role) in data.UNITS:
+            self.add_wreck(p.color, role, p.x, p.y, self.rng.uniform(0, math.tau))
+        self.add_fire(p.x, p.y, self.rng.uniform(6, 10), 3.6 if heavy else 3.0)
 
     def draw_decals(self, surf: pygame.Surface, cam_x: float, cam_y: float,
                     view_rect: pygame.Rect) -> None:
