@@ -45,6 +45,7 @@ from .input import (MINIMAP_TARGET_MODES, SCROLL_CURSORS, TARGET_CURSORS, InputC
 from .menus import (TIPS, Backdrop, GameOverScene, MainMenuScene, MessageScene, NewGameScene,
                     PauseScene, draw_loading)
 from .settings import DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, SIM_DT, TILE, UserSettings
+from .music import CombatMeter, MusicPlayer
 from .sound import SoundManager
 from .ui_widgets import Scene, Theme, Widget, blit_text
 
@@ -143,6 +144,8 @@ class GameScene(Scene):
         self.edge_dir = (0, 0)
         self._fire_sound_t = 0.0
         self._ai_failed: set = set()
+        #: calm / combat decision for the background music (see App.update_music)
+        self.music_meter = CombatMeter()
         if world.winner is not None or getattr(world, "game_over", False):
             # a save of a finished battle: show the victory / defeat screen
             # right away instead of resuming a decided game
@@ -281,6 +284,7 @@ class GameScene(Scene):
     def process_world_events(self) -> List[dict]:
         events = self.world.drain_events()
         self.hud.scan_events(events)
+        self.music_meter.observe(events, self.world, self.pid, self.camera.world_rect())
         for ev in events:
             self.effects.handle(ev)
             if self.sound is not None:
@@ -310,6 +314,7 @@ class GameScene(Scene):
         if steps >= MAX_SIM_STEPS:
             self.acc = 0.0          # drop the backlog instead of spiralling
         self.process_world_events()
+        self.music_meter.update(dt)
         self.effects.update(dt)
         app = self.app
         self.edge_dir = self.camera.update(dt, app.settings, app.mouse_pos, app.screen.get_size(),
@@ -513,6 +518,10 @@ class App:
             if not self.sound.enabled:
                 self.sound = None
         Widget.click_hook = (lambda: self.sound.play("click", 0.7)) if self.sound else None
+        # background music: needs the mixer the effects opened (see music.py)
+        self.music: Optional[MusicPlayer] = None
+        if self.sound is not None:
+            self.music = MusicPlayer(self.settings.music_volume)
         self.backdrop = Backdrop()
         self.scenes: List[Scene] = []
         self.running = True
@@ -731,6 +740,7 @@ class App:
             self.running = False
             return False
         top.update(dt)
+        self.update_music(dt)
         self.draw()
         pygame.display.flip()
         return self.running
@@ -750,6 +760,27 @@ class App:
         while self.running:
             self.step()
         self.settings.save()
+        if self.music is not None:
+            self.music.shutdown()
+
+    # ------------------------------------------------------------------
+    # background music
+    # ------------------------------------------------------------------
+    def update_music(self, dt: float) -> None:
+        """Pick the music for the current scene: the title theme outside a
+        game, calm / combat (from the game's CombatMeter) in a game, quieter
+        while a menu or result screen covers the battlefield."""
+        m = self.music
+        if m is None:
+            return
+        game = self.game
+        if game is None:
+            m.set_mood("menu")
+            m.set_duck(1.0)
+        else:
+            m.set_mood(game.music_meter.mood)
+            m.set_duck(1.0 if self.top is game else 0.55)
+        m.update(dt)
 
 
 # ---------------------------------------------------------------------------
