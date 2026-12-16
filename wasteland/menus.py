@@ -432,6 +432,24 @@ class MainMenuScene(MenuScene):
 # new game
 # ---------------------------------------------------------------------------
 
+def faction_specials(fid: str) -> List[Tuple[str, str]]:
+    """``(name, kind)`` of the units, buildings and upgrades only faction
+    ``fid`` has (the factions are asymmetric, ARCHITECTURE.md section 11)."""
+    other = data.other_faction(fid)
+    out: List[Tuple[str, str]] = []
+    for role in data.UNIT_ROLES:
+        if data.unit_available(fid, role) and not data.unit_available(other, role):
+            d = data.unit_def(fid, role)
+            out.append((d.name, "infantry" if d.category == "infantry" else "vehicle"))
+    for role in data.BUILDING_ROLES:
+        if data.building_available(fid, role) and not data.building_available(other, role):
+            out.append((data.building_def(fid, role).name, "building"))
+    for uid in data.UPGRADE_IDS:
+        if data.upgrade_available(fid, uid) and not data.upgrade_available(other, uid):
+            out.append((data.upgrade_def(fid, uid).name, "upgrade"))
+    return out
+
+
 class NewGameScene(OverlayMenu):
     """Faction choice, difficulty, map size, seed, fog of war, Start."""
 
@@ -541,9 +559,13 @@ class NewGameScene(OverlayMenu):
             for ln in wrap_text(fac.blurb, rc.right - tx - 12, 14):
                 blit_text(surf, ln, (tx, y), 14, Theme.TEXT if sel else Theme.TEXT_DIM)
                 y += 19
-            y += 8
-            for role in ("soldier", "buggy", "heavy", "light_heli"):
-                blit_text(surf, "- " + data.unit_def(fid, role).name, (tx, y), 13, Theme.TEXT_DIM)
+            y += 6
+            blit_text(surf, "ONLY HERE:", (tx, y), 12, Theme.AMBER_DIM if not sel else Theme.AMBER,
+                      bold=True)
+            y += 17
+            for name, what in faction_specials(fid)[:4]:
+                blit_text(surf, fit_text(f"- {name} ({what})", rc.right - tx - 10, 13),
+                          (tx, y), 13, Theme.TEXT if sel else Theme.TEXT_DIM)
                 y += 17
             if sel:
                 blit_text(surf, "SELECTED", (rc.right - 12, rc.bottom - 10), 13, Theme.AMBER,
@@ -1056,8 +1078,13 @@ TIPS = (
     "Com station RECON (R) reveals any spot of the map for 10 seconds.",
     "Concrete walls: pick the wall, then press and drag a line on the map.",
     "The science center sells upgrades: bigger cannons, deeper drills and more.",
-    "Snipers stay hidden while they stand still - and mark targets with M.",
+    "Coalition snipers stay hidden while they stand still - and mark targets with M.",
     "Fortified cannon trucks (F) shell sniper marks from three times their range.",
+    "Raider flamethrowers burn infantry and buildings - and set oil rigs on fire.",
+    "Barrel Slingers lob burning oil far away, but cannot hit anything close by.",
+    "Fire hurts everyone on the ground, your own troops too - units steer around it.",
+    "The Raiders' Napalm upgrade makes every fire burn longer and hotter.",
+    "Coalition cruise missiles hit any spot you can see - scout the target first.",
     "Engineers repair vehicles in the field and sabotage enemy buildings.",
     "Heavy vehicles crush enemy infantry - keep your troopers out of their way.",
 )

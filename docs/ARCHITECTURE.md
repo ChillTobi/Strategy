@@ -71,6 +71,10 @@ tests/test_*.py                 each owner adds tests for their modules
 Model key for any def: `defn.model == f"{faction}_{role}"`.
 The content update (com station, repair station, cannon / flak tower, rocket
 truck, heavy helicopter) added roles and fields: see **section 9**.
+Feature update 3 (economy, air, infantry, armour): **section 10**.  The
+faction update made the factions asymmetric (`UnitDef` / `BuildingDef` /
+`UpgradeDef.available`, `construction_menu(faction)`, flamethrower, catapult
+truck, napalm, cruise missile launcher, burning fields): **section 11**.
 
 ## 3. MAP — `mapgen.py`
 
@@ -1432,3 +1436,310 @@ saved but recomputed on load.  `saveload.validate` accepts every role of
   defence for bomb runs). `tests/test_content_ai.py::
   test_ai_trains_and_uses_heavy_helicopters[duel_normal]` is xfailed until
   the AI's bombing is retuned for the new air defence.
+
+## 11. Faction update — asymmetric factions, fire and the cruise missile
+
+This section is **binding** for the GFX, APP and AI owners after the
+simulation part (implemented: `data.py`, `world.py`, `entities.py`,
+`pathfinding.py`; tests in `tests/test_v4_factions.py`).  Sections 2–10 stay
+valid unless this section changes them.  Every new field has a default.
+
+### 11.1 What changed
+
+| What | Before | Now |
+|---|---|---|
+| Raiders `sniper` (Deadeye) | barracks unit of both factions | **Coalition only**. Raider barracks no longer list it, `can_produce` refuses it ("Not available to the Rust Raiders"); Raider snipers in old saves stay as **legacy** units (same def, model and rules — `data.LEGACY_UNIT_ROLES`). Raider fortified cannon trucks keep the generic mark code (they simply have no marks). |
+| `flamethrower` | – | Raiders barracks unit (**Torcher**) |
+| `catapult_truck` | – | Raiders factory vehicle (**Barrel Slinger**) |
+| `napalm` | – | Raiders science-center upgrade (Coalition never sees it) |
+| `missile_launcher` | – | Coalition building (**Cruise Missile Launcher**), needs a science center |
+| Ground movement | A* on passability | + a **fire cost overlay** (burning tiles cost extra, never block) |
+
+### 11.2 New content and balance (all numbers in `data.py`)
+
+| Role | Faction (name) | Kind | Cost | HP | Notes |
+|---|---|---|---|---|---|
+| `flamethrower` | Raiders (Torcher) | infantry, barracks | 270 | 60 | speed 38, sight 5, build 8 s, radius 5. `flamethrower`: 12 dmg every 0.3 s (x0.92 faction) = ~37 dps, **2.5 tiles**, warhead `flame`, projectile `flame` (360 px/s, homing), ground only. Each hit leaves a `FLAME_PATCH`; hitting an enemy oil rig sets it **on fire** (`ignites`). |
+| `catapult_truck` | Raiders (Barrel Slinger) | vehicle, medium armour, factory | 900 | 255 | speed 65, sight 8, build 18 s, radius 12, turret (the throwing arm), `crushes`. `fire_barrel`: 70 dmg warhead `fire`, **11 tiles, minimum range 3 tiles**, reload 5.5 s, splash 48 px (1.5 tiles), projectile `barrel` (240 px/s, arc apex 110 px, **not homing**: flies to where the target was), ground only (buildings too), leaves a `BARREL_FIRE`; ignites a rig it lands on. |
+| `missile_launcher` | Coalition (Cruise Missile Launcher) | building 2x2 | 2000 | 900 | power -60, sight 5, build 30 s, needs **science_center**, ability `missile` (`MissileDef`): missile 3000 oil, loads 300 s. `cruise_missile`: 1300 dmg warhead `missile`, splash 80 px (2.5 tiles) with falloff 0.6 (the edge still takes 40 %), projectile `missile` (1100 px/s, arc apex 160 px, not homing, **never intercepted**). |
+
+Upgrade `napalm` (Raiders "Napalm", science center, 1200 oil, 45 s):
+`fire_damage_mult` 1.4 and `fire_duration_mult` 1.5 for every burning field
+the owner starts (patches, barrels, burning rigs) and the burn time / burn
+damage of the rigs it ignites.  Raiders research `cannon_150mm,
+drill_improvement, recon_drop, trophy_system, napalm` (+ `medic_training` in
+the barracks); the Coalition the old five.
+
+New warheads: `flame` (inf 1.0, light 0.45, medium 0.25, heavy 0.12,
+building 0.9, air 0), `fire` (1.0 / 0.9 / 0.6 / 0.35 / 0.8 / 0), `missile`
+(1.0 / 1.0 / 0.9 / 0.75 / 1.0 / 0).  One missile on the centre: power plant
+(700 / 630), heliport (900 / 810), repair station (1000 / 900) are destroyed;
+the main building (3000 / 2700) survives with 1300 damage (~43 % / 48 %); a
+heavy tank (800) at the centre dies, units further out are crippled.
+
+Burning fields (`FireDef(kind, radius, duration, intensity)`):
+
+| Field | Radius | Duration | Intensity | Started by |
+|---|---|---|---|---|
+| `FLAME_PATCH` (`"patch"`) | 0.75 tiles | 2.5 s | 0.6 | every flamethrower hit (at the target; on a building at its edge facing the shooter) |
+| `BARREL_FIRE` (`"barrel"`) | 2 tiles | 8 s | 1.0 | every barrel impact |
+| `RIG_FIRE` (`"rig"`) | 2 tiles around the rig centre | 8 s | 1.0 | a burning oil rig (the rig itself is not hurt by its own field) |
+
+Damage per second inside a field = `FIRE_DPS[armor] * intensity`:
+infantry 30, light 24, medium 10, heavy 3, building 6, **air 0** — **own
+units burn too**.  Overlapping fields add up to at most `FIRE_STACK_CAP` =
+1.5.  Heavy armour (`FIRE_SLOW`: heavy x0.5) drives at half speed while in a
+fire.  A burning rig takes `RIG_BURN_DPS` = 40 hp/s for 8 s (320 of 600 hp;
+with napalm 56 hp/s for 12 s, which burns it down) and pumps nothing.
+Other constants: `FIRE_PATH_COST` 8 (A* extra cost per burning tile),
+`FIRE_REPATH_MIN` 4 s, `FIRE_MAX_FIELDS` 160, `FIRE_ESCAPE_TILES` 5.
+
+**Roles waiting for models.** `data.PENDING_MODEL_ROLES` = flamethrower,
+catapult_truck, missile_launcher: fully defined and simulated, but kept out
+of `UNIT_ROLES` / `BUILDING_ROLES` / `CONSTRUCTION_MENU` / `produces` until the
+models exist (spawning one in a rendered game crashes the sprite bank, so
+nothing can produce them yet).  **GFX: add the models, then set
+`PENDING_MODEL_ROLES = ()` and restore `assert data.PENDING_MODEL_ROLES ==
+()` in `tests/test_v3_gfx.py::test_no_pending_model_roles`.**  Then the Raider
+barracks produce soldier, rocket_soldier, medic, engineer, flamethrower; the
+Raider factory buggy, cannon_truck, aa_jeep, rocket_truck, heavy, harvester,
+catapult_truck; `construction_menu("coalition")` gains missile_launcher
+(after science_center).
+
+### 11.3 `data.py` — new fields, constants and functions
+
+```python
+class FireDef:   kind="patch"|"barrel"|"rig"; radius (tiles); duration (s); intensity; radius_px
+FLAME_PATCH, BARREL_FIRE, RIG_FIRE                       # the three FireDefs above
+class WeaponDef: min_range=0.0 (tiles; min_range_px); homing=True; fire=None (FireDef);
+                 ignites=False; splash_falloff=1.0     # splash f = 1 - falloff * d / splash
+                 projectile: + 'flame' | 'barrel' | 'missile'
+class MissileDef: weapon="cruise_missile"; cost=3000; load_time=300.0; radius_px
+class UnitDef:     available: bool = True   # this faction may train it
+class BuildingDef: available: bool = True; missile: MissileDef|None; abilities += 'missile'
+class UpgradeDef:  available: bool = True; fire_damage_mult=1.0; fire_duration_mult=1.0
+# base dicts take "factions": (fid, ...) (default: all) -> available per faction def.
+# Every def exists for BOTH factions (look-ups never fail, legacy units load).
+BuildingDef.produces / .researches  # only roles / upgrades available to that faction
+unit_available(f, role); building_available(f, role); upgrade_available(f, uid)
+faction_units(f) -> UNIT_ROLES the faction has; faction_buildings(f) -> BUILDING_ROLES it has
+construction_menu(f) -> CONSTRUCTION_MENU filtered by availability (use this, not
+                        CONSTRUCTION_MENU, for the bulldozer's menu)
+faction_upgrades(f) -> UPGRADE_IDS it can research
+LEGACY_UNIT_ROLES = {"coalition": (), "raiders": ("sniper",)}   # still in old saves
+FIRE_DPS, FIRE_SLOW, FIRE_STACK_CAP, FIRE_PATH_COST, FIRE_REPATH_MIN, FIRE_MAX_FIELDS,
+FIRE_ESCAPE_TILES, RIG_BURN_DPS
+CONSTRUCTION_MENU / UNIT_ROLES / BUILDING_ROLES stay the union of both factions.
+```
+
+### 11.4 Entity attributes (read-only for GFX / APP / AI)
+
+```python
+class Entity:
+    has_min_range: bool          # some weapon has a minimum range (derived, not saved)
+    min_range_vs(target) -> px   # 0 unless every weapon that can hit target has a minimum
+class Unit:
+    fire_t: float                # world.time the burn pass last found it in a fire
+    in_fire(world) -> bool       # standing in a fire now (heavy armour is slowed)
+class Building:
+    burn_t: float; burn_by: pid|None; burning -> bool   # oil rig on fire (s left, igniter)
+    missile_state: ""|"loading"|"ready"; missile_progress: 0..1; missile_paid: float
+    status_text: "On fire! (n s)", "Loading missile n%[ (halted)]", "Missile ready"
+class Projectile:
+    kind: + 'flame' (short homing stream), 'barrel' (lobbed: target_id None, arcs to
+          (tx, ty)), 'missile' (target_id None, shooter_id = launcher id, arcs high)
+```
+
+World state: `world.fires` — list of dicts `{"id", "pid" (who started it),
+"x", "y" (world px), "radius" (px), "start", "until" (world time), "duration"
+(s, napalm included), "intensity" (x FIRE_DPS, napalm included, before the
+stack cap), "kind" ("patch"|"barrel"|"rig"), "source" (burning rig id or
+None)}`; `world.next_fire_id`.  Both saved.  The path finder's overlay
+(`pf.fire`, `pf.extra`, `pf.fire_tiles`, `pf.burning(tx, ty)`) is derived.
+
+### 11.5 World commands and queries
+
+```python
+# fire
+add_fire(pid, x, y, fdef, source=None) -> dict   # start a field (napalm of pid applied);
+                     # a "patch" within 0.75 r of another patch of pid only refreshes it, a
+                     # field of the same source is extended; >= FIRE_REPATH_MIN s re-paths
+                     # ground units whose path crosses it (not those whose goal is inside)
+ignite_rig(rig, pid) -> bool   # completed rig: burn_t = max(burn_t, 8 s * napalm), field
+                     # RIG_FIRE (source rig.id), event rig_burning when it starts burning
+burn_rig(rig, dt)    # (Building.update) damage + countdown, event rig_extinguished
+fire_factor(pid, attr) -> float          # "fire_damage_mult" / "fire_duration_mult"
+is_burning(x, y) -> bool; fire_at(x, y) -> intensity (capped); fires_near(x, y, r) -> [dict]
+fire_strength(f) -> 0..1                 # burn time left / duration (GFX fade-out)
+fire_cells(x, y, r) -> [(tx, ty)]        # tiles a field covers (path overlay)
+fire_escape(u) -> (x, y)|None            # nearest reachable non-burning tile (<= 5 tiles)
+# cruise missile (launcher id = bid)
+can_buy_missile(bid) -> (bool, reason)   # "No missile", "Under construction", "Loading n%",
+                                         # "Missile ready", "Needs 3000 oil"
+cmd_buy_missile(bid) -> bool             # pays, missile_state "loading" (event missile_bought;
+                                         # short of oil: insufficient_oil, else cannot_build)
+cmd_cancel_missile(bid) -> int           # while loading: full refund (event missile_cancelled)
+advance_missile(b, dt)                   # (Building.update) only while operational: paused
+                                         # when disabled or on low power; done -> "ready"
+can_launch_missile(bid) -> (bool, reason)  # "Disabled", "Loading n%", "Buy a missile first",
+                                         # "Under construction" (power is not needed to launch)
+can_target_missile(pid, x, y) -> bool    # on the map and the tile VISIBLE to pid right now
+                                         # (fog off: always; explored-but-dark: no; a recon
+                                         # reveal / scanner box makes it visible)
+cmd_launch_missile(bid, x, y) -> bool    # ready + target visible, else cannot_build with the
+                                         # reason ("Target not visible"); missile from the
+                                         # launcher centre (z 24) to (x, y, 0); state "" again
+missiles_in_flight(pid=None) -> [Projectile]
+missile_state(bid) -> {"state", "progress" 0..1 (1 when ready), "left" s, "load_time", "cost",
+    "loading", "ready", "halted" (loading but not operational), "can_buy", "buy_reason",
+    "can_launch", "launch_reason", "radius" px, "damage", "in_flight"}   # {} otherwise
+ability_state(bid) buildings: + "missile": missile_state(bid) (launchers),
+    "burning": {"left" s, "by" pid} (a burning rig)
+can_build_role / can_produce / can_research: "Not available to the <faction name>" for the
+    other faction's content (checked first).
+```
+
+### 11.6 Simulation rules
+
+* **Lobbed weapons**: a weapon with `homing False` fires at the target's
+  position at the moment of the shot (`Projectile.target_id` None, `tz` 0);
+  the impact only does splash (own units are not hit by splash, as before).
+  `min_range`: `update_weapons` never fires that weapon at a target closer
+  than it, `find_target` skips such targets, and a unit told to attack one
+  (or retaliating) **backs off** straight away from it until it is beyond the
+  minimum range + 1 tile, then fires (fortified units cannot back off).
+* **Flame / barrel impacts** (`projectile_impact` → `_impact_fire`): with
+  `ignites`, an enemy completed oil rig that is the direct target or under the
+  impact point is set on fire (`ignite_rig`); with `fire`, `add_fire` at the
+  impact point (a flame on a building: at its edge facing the shooter).
+  Events `barrel_impact` (barrels) / `missile_impact` (missiles) after the
+  usual `impact`.
+* **Burning fields** (`World._update_fires`, after the separation step): expired
+  fields are removed every tick (overlay too); every `FIRE_EVERY` = 6 ticks
+  (0.2 s) the burn pass damages every alive ground entity whose shape is
+  inside a field (units: centre distance minus half their radius; buildings:
+  footprint distance) — own and enemy alike, walls and scanner boxes
+  included, aircraft never, carried vehicles never — with `FIRE_DPS[armor] *
+  min(sum of intensities, FIRE_STACK_CAP) * 0.2 s`.  Credit: the owner of the
+  strongest field there (`damage(..., by_pid)`: under_attack, stats, `destroyed
+  by`); own fire credits nobody; no retaliation (no attacker id).  Units found
+  in fire get `fire_t = time` (`in_fire` for `FIRE_HOLD` 0.3 s → heavy armour
+  x0.5 speed).  **Idle** ground units (order "idle", not moving / waiting for a
+  path / fortified / docked) found in a fire step out: order "move" to
+  `fire_escape(u)`, then idle there.  Busy units (attacking, guarding,
+  harvesting, building, fortified) stay.
+* **Fire avoidance** (D5): every field puts its `fire_cells` on the path
+  finder's overlay; A* adds `FIRE_PATH_COST` per burning tile (so it detours up
+  to ~8 tiles per burning tile and goes through when there is no other way —
+  a unit is never trapped); path smoothing and the shared-path shortcut never
+  draw a straight line through a burning tile.  New fields burning
+  `FIRE_REPATH_MIN` s or longer (barrels, rigs) re-path the ground units whose
+  remaining path crosses them, once (`_repath_through(..., skip_goals_inside)`);
+  flame patches (2.5 s) only affect new searches (no A* storms).  This applies
+  to every ground unit of both players, human and AI alike.
+* **Burning rig**: `burn_t` counts down in `Building.update` (also while
+  disabled; before production / pumping), `RIG_BURN_DPS * napalm` damage per s
+  credited to `burn_by`, no pumping while `burning`, harvesters may still load
+  its stored oil (they burn a little, heavy armour); re-igniting extends it.
+  At 0: `rig_extinguished`.  Its field keeps burning to its own end (8 s, or
+  longer when re-ignited) even if the rig is destroyed meanwhile.
+* **Patches** merge (same owner, within 0.75 x radius → refresh `start` /
+  `until` / `duration`), so a flame stream on one spot keeps one patch.
+  Beyond `FIRE_MAX_FIELDS` the oldest patch (else the field closest to its
+  end) is dropped.
+* **Cruise missile**: one per launcher.  `cmd_buy_missile` pays 3000;
+  `missile_progress` += dt / 300 while the launcher is `operational` (complete,
+  enabled, powered); `missile_ready` event at 1.  Launch needs a ready missile,
+  an enabled launcher and a currently visible target point.  The projectile
+  (kind `missile`) flies at 1100 px/s (a medium map diagonal in ~3–4 s); the
+  trophy system only takes `rocket` projectiles and flak never shoots
+  projectiles, so it cannot be intercepted.  Impact: splash 80 px, `f = 1 -
+  0.6 * d / 80` (buildings: footprint distance, 0 when hit inside), x
+  `damage_multiplier("missile", armour)`, never own entities, never aircraft.
+  Selling the launcher refunds a bought missile in full (with the 80 % of the
+  building); destruction refunds the unloaded part (`production_refund`).
+* **Raider snipers** (legacy): unchanged section 10 rules.
+
+### 11.7 New events
+
+```
+{"type":"ignite", "pid", "id" (fire id), "x","y", "radius", "duration", "kind"}   # new field
+{"type":"rig_burning", "pid" (rig owner), "id" (rig), "x","y", "by" (igniter), "duration"}
+{"type":"rig_extinguished", "pid", "id", "x","y"}
+{"type":"barrel_impact", "pid", "id" (shooter), "x","y", "radius" (splash px), "fire_radius"}
+    # + the usual "impact" (warhead "fire", splash 48)
+{"type":"missile_bought", "pid", "id" (launcher), "cost"}
+{"type":"missile_cancelled", "pid", "id", "amount"}
+{"type":"missile_ready", "pid", "id", "x","y"}
+{"type":"missile_launched", "pid", "id", "x","y" (launcher), "tx","ty", "eta" (s)}
+{"type":"missile_warning", "pid" (the WARNED player), "by" (launching player), "id", "eta"}
+    # APP: "Missile launch detected!" (no target position is given away)
+{"type":"missile_impact", "pid", "id" (launcher), "x","y", "radius"}
+    # + the usual "impact" (warhead "missile", splash 80)
+"shot" events now also carry weapon "flamethrower" / "fire_barrel" (no shot for missiles)
+```
+
+### 11.8 Save games
+
+`SAVE_VERSION` stays 1.  World dicts gain `fires` / `next_fire_id` (default
+`[]` / 1; the path overlay is rebuilt on load), unit dicts `fire_t`, building
+dicts `burn_t`, `burn_by`, `missile_state`, `missile_progress`,
+`missile_paid` (all default when missing).  Missiles / barrels / flames in
+flight are ordinary projectile dicts.  Raider snipers in old saves load and
+keep working (`saveload.validate` accepts every role of `ALL_UNIT_ROLES`).
+
+### 11.9 Notes for the other owners
+
+* **GFX**: models for `raiders_flamethrower` (crouched trooper with fuel tanks
+  and a nozzle), `raiders_catapult_truck` (scrap truck with a throwing arm on a
+  turret base: `turret_angle`; a barrel in the cup), `coalition_missile_launcher`
+  (2x2 pad with an erector / silo; show `missile_state` "loading" / "ready",
+  e.g. the missile rising with `missile_progress`), plus `BUILDING_RISE`; models
+  are only needed for the faction that has the role (`unit_available` /
+  `building_available`; keep `raiders_sniper` for `LEGACY_UNIT_ROLES`) — make
+  `SpriteBank.warmup` skip unavailable pairs or add simple models for them;
+  then clear `PENDING_MODEL_ROLES` (11.2).  Draw `world.fires` as flickering
+  ground fires (radius, fade with `fire_strength(f)`, smoke; patches small,
+  barrel fields big, rig fires around the rig; `b.burning` rigs: flames on the
+  derrick).  Projectiles: `flame` (short orange stream / fireball from the
+  nozzle), `barrel` (tumbling burning barrel on its arc, shadow on the ground),
+  `missile` (big missile with a long smoke trail, climbing from the launcher).
+  Effects: `ignite`, `barrel_impact` (splash of burning oil), `missile_impact`
+  (large blast, screen shake), `missile_launched` (launch plume), heavy
+  vehicles in fire may show heat shimmer.  Fires are visible through the fog
+  only where the viewer sees (`tile_visible`).
+* **APP**: use `data.construction_menu(faction)` for the bulldozer menu (the
+  global `CONSTRUCTION_MENU` holds both factions' buildings) and
+  `defn.produces` / `defn.researches` as before (already per faction).
+  Launcher panel from `ability_state(bid)["missile"]`: BUY MISSILE (3000,
+  `can_buy` / `buy_reason`, right-click cancels while loading →
+  `cmd_cancel_missile`), progress bar + time left (+ "halted" when unpowered /
+  disabled), LAUNCH (hotkey e.g. `N`, enabled when `can_launch`) → target mode:
+  cursor green where `can_target_missile(pid, x, y)`, red elsewhere (main view
+  and minimap), left-click `cmd_launch_missile`, right-click / Esc cancels.
+  Messages / voice: `missile_warning` for the warned player ("Missile launch
+  detected!"), `missile_ready` ("Missile ready"), `rig_burning` for the rig
+  owner ("Oil rig on fire!").  Sounds for flame shots, barrel throws /
+  impacts, missile launch / impact, fire crackle.  Tooltips: "On fire" for
+  burning rigs; the HUD unit info of the catapult can show its minimum range.
+* **AI**: Raiders — train flamethrowers (vs infantry / buildings, escort them;
+  order them onto enemy oil rigs: `cmd_attack(ids, rig)` sets the rig on
+  fire), catapult trucks behind the wave vs clusters / defences / base
+  buildings (they back off by themselves when enemies come within 3 tiles;
+  keep own infantry out of the barrel fields — the fire hurts own units), and
+  research `napalm`; never plan snipers / marks for the Raiders (no snipers;
+  legacy ones may still be used).  Coalition — build the launcher when rich
+  (needs a science center, 2000 + 3000 per missile), `cmd_buy_missile`, then
+  fire at high-value **visible** targets (`can_target_missile`): power plants
+  (low power cripples the base), refineries, factories, heliports, science
+  centers, clustered units; never the main building expecting to kill it
+  (1300 < 3000).  Both: pathing around fire is automatic (A*); keep waves out
+  of `world.fires` when choosing gather / siege spots (`is_burning`,
+  `fires_near`); expect the burn pass to move idle units out of fires.
+  `tests/test_v3_ai.py` changed (D1): `test_ai_trains_and_uses_the_new_units`
+  requires snipers only from Coalition AIs; `test_snipers_and_engineers_are_
+  trained_but_capped` uses a Coalition AI (and checks that the Raiders AI never
+  picks a sniper); `test_hard_ai_walls_sieges_and_rearms` xfails when nobody
+  sieged (in that seed only the Raiders, who no longer have snipers, sieged
+  before) — **AI owner: retune and remove the xfail**.
+

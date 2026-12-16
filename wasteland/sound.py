@@ -29,11 +29,14 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "autocannon": 0.07, "flak": 0.08, "cannon
             "clunk": 0.3, "repair": 0.8, "repaired": 0.6, "reloaded": 0.6, "radar_on": 1.0,
             "radar_off": 1.0, "cash": 0.3, "switch_on": 0.2, "switch_off": 0.2,
             "research": 1.0, "sonar": 1.0, "beacon": 0.5, "mark": 0.4, "hydraulic": 0.5,
-            "alarm": 3.0, "tick": 1.0, "crush": 0.12, "zap": 0.1, "dry_fire": 1.0}
+            "alarm": 3.0, "tick": 1.0, "crush": 0.12, "zap": 0.1, "dry_fire": 1.0,
+            "flame": 0.25, "barrel_throw": 0.3, "barrel_impact": 0.2, "crackle": 1.4,
+            "ignite": 0.8, "missile_launch": 1.0, "missile_incoming": 0.8,
+            "missile_blast": 0.5, "missile_alarm": 3.0, "missile_ready": 1.0, "lock": 0.15}
 #: maximum simultaneous instances of one sound
 _MAX_VOICES = {"mg": 4, "rifle": 4, "autocannon": 3, "flak": 3, "cannon": 3, "rocket": 3,
                "explosion_small": 3, "explosion_medium": 3, "explosion_large": 3, "impact": 3,
-               "bomb": 4, "bomb_whistle": 3, "crush": 3, "zap": 3}
+               "bomb": 4, "bomb_whistle": 3, "crush": 3, "zap": 3, "barrel_impact": 3}
 _DEFAULT_GAP = 0.08
 _DEFAULT_VOICES = 2
 #: per-sound base loudness
@@ -45,10 +48,16 @@ _GAIN = {"mg": 0.45, "rifle": 0.4, "autocannon": 0.55, "flak": 0.55, "cannon": 0
          "repair": 0.45, "repaired": 0.55, "reloaded": 0.5, "radar_on": 0.5, "radar_off": 0.5,
          "cash": 0.55, "switch_on": 0.45, "switch_off": 0.45, "research": 0.6, "sonar": 0.5,
          "beacon": 0.45, "mark": 0.45, "hydraulic": 0.55, "alarm": 0.55, "tick": 0.4,
-         "crush": 0.7, "zap": 0.5, "dry_fire": 0.5}
+         "crush": 0.7, "zap": 0.5, "dry_fire": 0.5, "flame": 0.5, "barrel_throw": 0.6,
+         "barrel_impact": 0.8, "crackle": 0.4, "ignite": 0.8, "missile_launch": 0.95,
+         "missile_incoming": 0.55, "missile_blast": 1.0, "missile_alarm": 0.55,
+         "missile_ready": 0.6, "lock": 0.45}
 
 _WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
-                  "rocket": "rocket", "flak": "flak", "he": "rocket"}
+                  "rocket": "rocket", "flak": "flak", "he": "rocket", "flame": "flame",
+                  "fire": "barrel_throw"}
+#: quietest a missile blast gets, however far from the camera (it shakes the map)
+_BLAST_MIN_VOLUME = 0.35
 #: impact sounds by warhead (bombs have their own "bomb_explode" event)
 _IMPACT_SOUND = {"cannon": ("impact", 0.7), "rocket": ("impact", 0.7),
                  "he": ("explosion_small", 0.8)}
@@ -314,6 +323,68 @@ def synthesize_all(seed: int = 99) -> Dict[str, List[float]]:
     m = int(0.025 * RATE)
     dry = _mul(_lowpass(_noise(rng, m), 0.6), _env(m, 0.001, 3.0))
     s["dry_fire"] = _normalize(_concat(dry, _silence(0.12), dry), 0.5)
+    # -- faction update: fire and the cruise missile ------------------------
+    # flame stream: a roaring, swelling burst of dark noise
+    n = int(0.4 * RATE)
+    roar = _sweep_lowpass(_noise(rng, n), 0.08, 0.2)
+    swell = [math.sin(math.pi * min(1.0, i / n * 1.1)) ** 0.8 for i in range(n)]
+    rumble = _mul(_tone(55, n, "tri"), [0.35] * n)
+    s["flame"] = _normalize(_mul(_add(roar, rumble, 0.5), swell), 0.7)
+    # catapult throw: the arm's clunk and a tumbling whoosh
+    n = int(0.45 * RATE)
+    whoosh = _mul(_sweep_lowpass(_noise(rng, n), 0.25, 0.05),
+                  [math.sin(math.pi * i / n) for i in range(n)])
+    s["barrel_throw"] = _normalize(_add(_boom(rng, 0.45, 0.35, 95, 0.3), whoosh, 0.8), 0.8)
+    # burning barrel / rig going up: a soft thump and a rush of flame
+    n = int(0.8 * RATE)
+    rush = _mul(_sweep_lowpass(_noise(rng, n), 0.05, 0.3), _env(n, 0.06, 1.6))
+    s["barrel_impact"] = _normalize(_add(_boom(rng, 0.8, 0.2, 60, 0.15), rush, 0.9))
+    n = int(1.1 * RATE)
+    rush = _mul(_sweep_lowpass(_noise(rng, n), 0.04, 0.25), _env(n, 0.15, 1.3))
+    s["ignite"] = _normalize(_add(_boom(rng, 1.1, 0.15, 48, 0.1), rush, 1.0))
+    # fire crackle: sparse pops over a low hiss
+    n = int(0.9 * RATE)
+    crackle = _mul(_lowpass(_noise(rng, n), 0.08), [0.25] * n)
+    for _ in range(26):
+        k = rng.randrange(0, n - 400)
+        m = rng.randrange(60, 300)
+        pop = _mul(_noise(rng, m), _env(m, 0.0003, 5.0))
+        g = 0.4 + rng.random() * 0.6
+        for j, v in enumerate(pop):
+            crackle[k + j] += v * g
+    fade = [min(1.0, i / (0.1 * RATE), (n - i) / (0.15 * RATE)) for i in range(n)]
+    s["crackle"] = _normalize(_mul(crackle, fade), 0.5)
+    # cruise missile launch: ignition bang, then a long rising roar
+    n = int(1.8 * RATE)
+    roar = _sweep_lowpass(_noise(rng, n), 0.12, 0.03)
+    env = [min(1.0, i / (0.05 * RATE)) * (1.0 - i / n) ** 1.2 for i in range(n)]
+    s["missile_launch"] = _normalize(_add(_boom(rng, 0.6, 0.2, 55, 0.5) + _silence(1.2),
+                                          _mul(roar, env), 1.0))
+    # incoming missile: a fast falling scream over rushing air
+    n = int(1.1 * RATE)
+    ph, scream = 0.0, []
+    for i in range(n):
+        ph += 2 * math.pi * (2100 - 1500 * (i / n) ** 1.5) / RATE
+        scream.append(math.sin(ph))
+    env = [min(1.0, i / (0.3 * RATE)) for i in range(n)]
+    s["missile_incoming"] = _normalize(_mul(_add(scream, _sweep_lowpass(_noise(rng, n), 0.1,
+                                                                        0.4), 0.6), env), 0.5)
+    # missile blast: the biggest, deepest explosion
+    s["missile_blast"] = _boom(rng, 2.2, 0.08, 32, 0.6)
+    # launch warning: a rising / falling siren, twice
+    n = int(0.7 * RATE)
+    ph, siren = 0.0, []
+    for i in range(2 * n):
+        t = (i % n) / n
+        ph += 2 * math.pi * (520 + 520 * math.sin(math.pi * t)) / RATE
+        siren.append(1.0 if math.sin(ph) > 0 else -1.0)
+    s["missile_alarm"] = _normalize(_mul(_lowpass(siren, 0.35), _env(2 * n, 0.02, 0.3)), 0.35)
+    s["missile_ready"] = _chime([(392.0, 0.1), (587.3, 0.1), (784.0, 0.1), (784.0, 0.25)],
+                                "square")
+    # target lock: two quick high beeps
+    n = int(0.06 * RATE)
+    beep = _mul(_tone(2350, n, "tri"), _env(n, 0.002, 1.0))
+    s["lock"] = _normalize(_concat(beep, _silence(0.04), beep), 0.5)
     return s
 
 
@@ -373,6 +444,8 @@ class SoundManager:
         self._last: Dict[str, float] = {}
         self._active: Dict[str, List[Tuple[float, float]]] = {}
         self._lengths: Dict[str, float] = {}
+        #: sounds waiting for their time: [due, name, volume, x, y]
+        self._pending: List[list] = []
         if enabled:
             self._init()
 
@@ -450,6 +523,39 @@ class SoundManager:
         self._active[name] = active
         return True
 
+    def schedule(self, delay: float, name: str, volume: float = 1.0,
+                 x: Optional[float] = None, y: Optional[float] = None) -> None:
+        """Play ``name`` in ``delay`` seconds (see :meth:`update`)."""
+        if self.enabled:
+            self._pending.append([self._clock() + max(0.0, delay), name, volume, x, y])
+            if len(self._pending) > 16:
+                self._pending.pop(0)
+
+    def update(self) -> None:
+        """Play the scheduled sounds that are due (call once per frame)."""
+        if not self._pending:
+            return
+        now = self._clock()
+        due = [p for p in self._pending if p[0] <= now]
+        if due:
+            self._pending = [p for p in self._pending if p[0] > now]
+            for _, name, vol, x, y in due:
+                self.play(name, vol, x, y)
+
+    def fire_ambience(self, points) -> bool:
+        """Crackle of the burning fields at world ``points`` (throttled by the
+        sound's minimum gap); louder the more fires burn near the camera."""
+        if not self.enabled or not points:
+            return False
+        lr = self.listener
+        if lr is None:
+            x, y = points[0]
+            return self.play("crackle", 0.6, x, y)
+        cx, cy = lr.center
+        x, y = min(points, key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2)
+        near = sum(1 for p in points if lr.collidepoint(p[0], p[1]))
+        return self.play("crackle", min(1.0, 0.5 + 0.1 * near), x, y)
+
     def handle(self, event: dict) -> None:
         """Voice one world event (unknown types are ignored)."""
         if not self.enabled:
@@ -485,6 +591,25 @@ class SoundManager:
                 self.play("crush", 1.0, event.get("x"), event.get("y"))
             elif t == "intercept":
                 self.play("zap", 1.0, event.get("x"), event.get("y"))
+            elif t == "barrel_impact":
+                self.play("barrel_impact", 1.0, event.get("x"), event.get("y"))
+            elif t == "ignite":
+                self.play("crackle", 0.8, event.get("x"), event.get("y"))
+            elif t == "rig_burning":
+                self.play("ignite", 1.0, event.get("x"), event.get("y"))
+                if event.get("pid") == self.human_pid:
+                    self.play("alert")                  # our rig is burning
+            elif t == "missile_launched":
+                own = event.get("pid") == self.human_pid
+                # the launch roars for its owner wherever the camera is
+                self.play("missile_launch", 1.0, None if own else event.get("x"),
+                          None if own else event.get("y"))
+                eta = float(event.get("eta", 0.0) or 0.0)
+                self.schedule(max(0.0, eta - 1.0), "missile_incoming", 1.0,
+                              event.get("tx"), event.get("ty"))
+            elif t == "missile_impact":
+                att = self._attenuation(event.get("x"), event.get("y"))
+                self.play("missile_blast", max(_BLAST_MIN_VOLUME, att))
             elif t == "sabotage_started":
                 if event.get("owner") == self.human_pid:
                     self.play("alarm")                  # an enemy plants a charge
@@ -541,10 +666,19 @@ class SoundManager:
                 self.play("repaired")
             elif t == "cannot_move":
                 self.play("error")
+            elif t == "missile_warning":
+                self.play("missile_alarm")              # the enemy launched a missile
+            elif t == "missile_ready":
+                self.play("missile_ready")
+            elif t == "missile_bought":
+                self.play("hydraulic")
+            elif t == "missile_cancelled":
+                self.play("click")
         except (TypeError, ValueError, KeyError):
             pass
 
     def stop_all(self) -> None:
+        self._pending.clear()
         if self.enabled:
             try:
                 pygame.mixer.stop()

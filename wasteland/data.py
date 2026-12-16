@@ -757,7 +757,8 @@ _BUILDING_BASE = {
                     requires_oil_field=True, pump_rate=20.0, storage=1500,
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
     "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=0, sight=5,
-                     produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer"),
+                     produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer",
+                               "flamethrower"),
                      researches=("medic_training",),
                      description="Trains infantry. Needs no energy."),
     "light_tower": dict(footprint=(1, 1), hp=500, cost=350, build_time=8, power=0, sight=11,
@@ -767,7 +768,7 @@ _BUILDING_BASE = {
     "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=1200, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
                             produces=("buggy", "cannon_truck", "aa_jeep", "rocket_truck",
-                                      "heavy", "harvester"),
+                                      "heavy", "harvester", "catapult_truck"),
                             description="Builds light and heavy armoured vehicles and "
                                         "harvesters. Requires {barracks}."),
     "heliport": dict(footprint=(2, 2), hp=900, cost=1000, build_time=18, power=-30, sight=6,
@@ -841,7 +842,7 @@ _CONSTRUCTION_ORDER = ("power_plant", "refinery", "oil_rig", "barracks", "light_
 #: the faction update's roles wait for theirs (GFX: add the models for the
 #: faction that has them - see ``unit_available`` / ``building_available`` -
 #: then clear this tuple).
-PENDING_MODEL_ROLES: Tuple[str, ...] = ("flamethrower", "catapult_truck", "missile_launcher")
+PENDING_MODEL_ROLES: Tuple[str, ...] = ()
 
 UNIT_ROLES = tuple(r for r in ALL_UNIT_ROLES if r not in PENDING_MODEL_ROLES)
 BUILDING_ROLES = tuple(r for r in ALL_BUILDING_ROLES if r not in PENDING_MODEL_ROLES)
@@ -922,8 +923,8 @@ BOMB_LEAD_PX = 14.0              # bombs are released this far before their drop
 AI_INCOME_MULT = {"easy": 0.75, "normal": 1.0, "hard": 1.3}
 
 # -- feature update 3 tuning (ARCHITECTURE.md section 10) -------------------
-START_UNITS = ("bulldozer", "buggy")
-WALL_ROLE = "concrete_wall"      # the building role cmd_build_wall places   # every player's units next to the main building
+START_UNITS = ("bulldozer", "buggy")   # every player's units next to the main building
+WALL_ROLE = "concrete_wall"      # the building role cmd_build_wall places
 SELL_RATIO = 0.8                 # buildings: refund of the price paid
 UNIT_SELL_RATIO = 0.8            # units sold on a repair station pad: refund of the price
 BUILDING_REPAIR_COST = 0.35      # a full 0 -> max hp bulldozer repair costs this

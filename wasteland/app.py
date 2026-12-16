@@ -33,7 +33,7 @@ import random
 import sys
 import time
 import traceback
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Tuple
 
 import pygame
 
@@ -52,6 +52,8 @@ from .ui_widgets import Scene, Theme, Widget, blit_text
 MAX_SIM_STEPS = 5
 #: delay between the game_over event and the victory / defeat screen
 GAME_OVER_DELAY = 2.5
+#: seconds between two looks for visible fires (crackling ambience)
+FIRE_SOUND_EVERY = 0.5
 
 
 def _finite(v) -> Optional[float]:
@@ -137,6 +139,7 @@ class GameScene(Scene):
         self.game_over_t: Optional[float] = None
         self.game_over_shown = False
         self.edge_dir = (0, 0)
+        self._fire_sound_t = 0.0
         self._ai_failed: set = set()
         if world.winner is not None or getattr(world, "game_over", False):
             # a save of a finished battle: show the victory / defeat screen
@@ -148,6 +151,17 @@ class GameScene(Scene):
     # ------------------------------------------------------------------
     def notify(self, msg: str, kind: str = "info") -> None:
         self.hud.notify(msg, kind)
+
+    def visible_fires(self) -> List[Tuple[float, float]]:
+        """Centres of the burning fields the human player can see (sound)."""
+        world = self.world
+        m = world.map
+        out = []
+        for f in getattr(world, "fires", ()):
+            tx, ty = int(f["x"] // TILE), int(f["y"] // TILE)
+            if m.in_bounds(tx, ty) and world.tile_visible(self.pid, tx, ty):
+                out.append((f["x"], f["y"]))
+        return out
 
     def open_pause_menu(self) -> None:
         if self.app.top is self:
@@ -254,6 +268,7 @@ class GameScene(Scene):
 
     def process_world_events(self) -> List[dict]:
         events = self.world.drain_events()
+        self.hud.scan_events(events)
         for ev in events:
             self.effects.handle(ev)
             if self.sound is not None:
@@ -291,6 +306,11 @@ class GameScene(Scene):
                                            a_scrolls=not self.input.target_actors("attack"))
         if self.sound is not None:
             self.sound.listener = self.camera.world_rect()
+            self._fire_sound_t -= dt
+            if self._fire_sound_t <= 0.0:
+                self._fire_sound_t = FIRE_SOUND_EVERY
+                self.sound.fire_ambience(self.visible_fires())
+            self.sound.update()
         self.input.update(dt)
         self.hud.update(dt)
         if self.game_over_t is not None and not self.game_over_shown:
@@ -330,6 +350,9 @@ class GameScene(Scene):
         if self.hud.rect.collidepoint(pos):
             if self.hud.minimap_rect.collidepoint(pos) and self.hud.radar_online():
                 mode = self.input.target_mode
+                if mode == "launch":
+                    ok = self.input.missile_target_ok(*self.hud._minimap_world(pos))
+                    return "missile" if ok else "missile_off"
                 if mode in MINIMAP_TARGET_MODES:
                     return TARGET_CURSORS[mode]
                 if self.input.own_units():

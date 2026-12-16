@@ -85,6 +85,8 @@ BUILDING_RISE: Dict[Tuple[str, str], Tuple[float, float]] = {
     # feature update 3 (a wall segment stays inside its tile)
     ("coalition", "science_center"): (6, 14), ("coalition", "concrete_wall"): (0, 0),
     ("raiders", "science_center"): (4, 15), ("raiders", "concrete_wall"): (0, 0),
+    # faction update (the raised missile stays inside the footprint)
+    ("coalition", "missile_launcher"): (14, 12), ("raiders", "missile_launcher"): (14, 12),
 }
 _MAX_RISE = max(max(v) for v in BUILDING_RISE.values())
 

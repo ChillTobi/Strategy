@@ -13,9 +13,11 @@ mountains are extruded, and everything casts shadows.
 
 ## Features
 
-* **Two factions** with their own unit and building models and names:
-  the disciplined, well-armoured **Iron Coalition** and the cheap, fast
-  **Rust Raiders** riding welded scrap.
+* **Two asymmetric factions** with their own unit and building models and
+  names: the disciplined, well-armoured **Iron Coalition** with snipers and a
+  **cruise missile launcher**, and the cheap, fast **Rust Raiders** riding
+  welded scrap, with **flamethrowers**, **barrel-throwing catapult trucks**
+  and the **Napalm** upgrade (see [Faction differences](#faction-differences)).
 * **Procedural post-apocalyptic maps**: desert and dunes, rocky ground,
   lakes, impassable mountain ridges, and destroyed cities with cracked roads,
   rubble and burnt-out ruins. Each map comes from a seed, in three sizes
@@ -32,9 +34,10 @@ mountains are extruded, and everything casts shadows.
   air. Bulldozers also **repair** damaged buildings for a little oil (a full
   repair costs 35% of the building's price) and build **concrete walls** in a
   dragged line.
-* **Infantry** (soldier, rocket soldier, medic, **sniper**, **engineer**),
-  **vehicles** (MG buggy, medium-armoured cannon truck, AA jeep, faction
-  heavy, rocket truck), a fast **recon helicopter** (machine gun against
+* **Infantry** (soldier, rocket soldier, medic, **engineer**, plus the
+  Coalition's **sniper** or the Raiders' **flamethrower**), **vehicles** (MG
+  buggy, medium-armoured cannon truck, AA jeep, faction heavy, rocket truck,
+  and the Raiders' **catapult truck**), a fast **recon helicopter** (machine gun against
   ground and air, 40 rounds, rearms on a heliport) and a **heavy helicopter**.
 * **ATTACK command** (A) for every armed unit and tower: click an enemy to
   attack it, or the ground to attack-move there.
@@ -42,9 +45,19 @@ mountains are extruded, and everything casts shadows.
   vehicles / helicopters parked on the repair pad for 80% of their price.
 * **Science center** with one-time upgrades: 150mm Cannon, Drill Improvement
   (deep oil fields pump 60% more), Recon Drop (Hawks drop a scanner box),
-  Trophy System (fortified tanks and cannon trucks shoot down rockets) and,
-  bought in the barracks, Advanced Medic Training.
-* **Sniper**: hidden while standing still, one-shots infantry from 9 tiles
+  Trophy System (fortified tanks and cannon trucks shoot down rockets),
+  Napalm (Raiders only: hotter, longer fires) and, bought in the barracks,
+  Advanced Medic Training.
+* **Fire** (Raiders): the flamethrower burns infantry and buildings and sets
+  oil rigs ablaze (a burning rig stops pumping and burns down for 8 s); the
+  catapult truck lobs burning oil barrels that leave a burning field. Fire
+  hurts everyone on the ground, own units too, and slows heavy armour; all
+  ground units path around burning areas.
+* **Cruise missile** (Coalition): buy a missile for 3000 oil, it loads for 5
+  minutes, then strike any spot you can currently see. It cannot be shot
+  down and destroys a power plant, heliport or repair station in one hit;
+  the main building survives. The enemy is warned at the launch.
+* **Sniper** (Coalition): hidden while standing still, one-shots infantry from 9 tiles
   and marks areas for artillery. **Engineer**: repairs vehicles in the field
   and sabotages enemy buildings. Medics and engineers carry a sidearm.
 * **Fortified mode** for cannon trucks and heavy tanks: 1.5x range, half
@@ -77,7 +90,9 @@ mountains are extruded, and everything casts shadows.
   clustered targets, flies bomb runs against valuable buildings and ferries
   vehicles to the front with its heavy helicopters. It researches upgrades,
   trains snipers and engineers, fortifies its artillery, repairs its
-  buildings and uses recon.
+  buildings and uses recon. The Raiders' AI burns enemy rigs and bases with
+  flamethrowers and catapult trucks, the Coalition's AI fires cruise missiles
+  at valuable buildings it can see.
 * **Effects**: muzzle flashes, tracers, rocket smoke trails, shells, flak
   bursts, explosions with debris and shockwaves, burning wrecks, scorch marks
   and helicopter crashes.
@@ -182,7 +197,11 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
 | Minimap left-click / drag | Move the camera (only with radar: a powered com station) |
 | Minimap right-click | Send the selected units there (only with radar) |
 | Salvo targeting | After the **SALVO** button / F: the area under the mouse is previewed with the trucks' range; left-click fires, Shift + left-click keeps aiming with the trucks that are still ready, right-click or Esc cancels |
-| Target modes | After **ATTACK** (A), **REPAIR** (K), **SABOTAGE** (J), **MARK** (M), **DROP SCANNER** (C) or **RECON** (R) the cursor changes and the area or target is previewed (range circles, red when out of reach). Left-click gives the order, Shift + left-click keeps the mode, right-click or Esc cancels. ATTACK: left-click an enemy to attack it, the ground to attack-move (move and fight everything met on the way); bombers fly a bomb run there. ATTACK, MARK, DROP SCANNER and RECON also take a left-click on the minimap |
+| Missile targeting | After **LAUNCH** (N) on a cruise missile launcher: a big blast circle follows the mouse and lists what the strike would destroy or damage. It turns red with "Target must be visible" over fogged or dark (explored but unseen) ground. The first left-click locks the target (crosshair, also on the minimap), a second left-click on it (or Enter) within 5 s fires; right-click or Esc cancels |
+| Catapult trucks | With catapult trucks selected, the cursor shows their minimum range rings and "TOO CLOSE" for targets inside it, and "GROUND TARGETS ONLY" over aircraft |
+| Flamethrowers on an oil rig | The cursor turns into a flame (**Ignite**): a right-click sets the rig on fire |
+| Hover a fire | After a moment a plate shows "Burning ground" or "Burning oil rig" and the seconds left |
+| Target modes | After **ATTACK** (A), **REPAIR** (K), **SABOTAGE** (J), **MARK** (M), **DROP SCANNER** (C), **RECON** (R) or **LAUNCH** (N) the cursor changes and the area or target is previewed (range circles, red when out of reach). Left-click gives the order, Shift + left-click keeps the mode, right-click or Esc cancels. ATTACK: left-click an enemy to attack it, the ground to attack-move (move and fight everything met on the way); bombers fly a bomb run there. ATTACK, MARK, DROP SCANNER, RECON and LAUNCH also take a left-click on the minimap |
 | Concrete wall | Pick the wall in the construction menu, then press the left button on the first tile, drag and release: a straight line (horizontal, vertical or diagonal, up to 24 segments) is previewed with every segment green or red and the total cost; the selected bulldozers build the valid segments one after another. Shift keeps the wall tool, right-click or Esc cancels |
 | Hover an oil field | After a moment a plate shows whether it is a **deep field** and how much oil is left |
 
@@ -214,6 +233,12 @@ The context panel shows:
   production menu. Left-click queues one unit, Shift + click queues five, and
   right-click cancels the last queued unit of that type with a full refund.
   Up to 5 units per queue.
+* **Cruise missile launcher selected** (Coalition): **BUY MISSILE** (B,
+  3000 oil; its tooltip says why it is unavailable: not enough oil, a missile
+  is loading or already loaded; right-click cancels a loading missile with a
+  full refund) and **LAUNCH** (N) with READY or the load time left (mm:ss).
+  The panel shows the load progress; loading pauses while the launcher is
+  disabled or the base is low on power.
 * **Science center selected** (and the barracks for the medic upgrade): the
   upgrade buttons with cost, research time, a progress bar while researching
   and DONE once bought. One research at a time; left-click starts it,
@@ -262,7 +287,10 @@ The context panel shows:
   "Planting charge 60%", "Disabled", "Research 45%"; a repair station shows
   the unit on its pad, a heliport the landed and waiting helicopters, a com
   station whether the radar is online and the recon reload, an oil rig
-  whether it sits on a deep field.
+  whether it sits on a deep field (and "ON FIRE" with the seconds left while
+  it burns), a unit standing in a fire "IN FIRE" (heavy armour: slowed to
+  50%), a missile launcher its load state and blast radius. For own units the
+  weapon lines show a minimum range ("min 3 tiles") and fire traits.
 
 ### Keyboard
 
@@ -275,7 +303,7 @@ The context panel shows:
 | Ctrl + 1..9 | Store the selection as a control group |
 | 1..9 | Recall a control group (press twice to centre the camera on it) |
 | Shift + 1..9 | Add a control group to the selected units (a building group, or a selected building or enemy, is replaced instead: buildings are always selected on their own) |
-| Z X C V B N M Q E R T Y I | Sidebar buttons by position (build, train or research) |
+| Z X C V B N M Q E R T Y I O | Sidebar buttons by position (build, train or research) |
 | F | Rocket trucks: salvo targeting; cannon trucks / heavy tanks: fortify or undeploy |
 | G | Heavy helicopters: switch Transport / Bomber (landed on a heliport) |
 | U | Heavy helicopters: set the carried vehicle down |
@@ -286,8 +314,11 @@ The context panel shows:
 | K | Bulldozers: repair a building; engineers: repair a vehicle |
 | J | Engineers: sabotage |
 | O | Selected building: DISABLE / ENABLE |
+| B | Cruise missile launcher: buy a missile |
+| N | Cruise missile launcher: launch targeting |
+| Enter | Missile targeting: fire at the locked target |
 | Delete | Sell the selected building, or the unit parked on the repair pad (press twice) |
-| Esc | Cancel building or wall placement, a target mode, a sell confirmation or a selection box, otherwise open the pause menu |
+| Esc | Cancel building or wall placement, a target mode (and a locked missile target), a sell confirmation or a selection box, otherwise open the pause menu |
 | P, Pause, F10 | Pause menu |
 | F5 / F9 | Quick-save / quick-load (F9 also works on the victory/defeat screen) |
 
@@ -303,7 +334,8 @@ The context panel shows:
 3. **Army**: **barracks** train infantry and unlock the **factory**, the
    **heliport** and the **com station** (radar for the minimap). The factory
    builds vehicles and harvesters and unlocks the **cannon tower**, the
-   **repair station** and the **science center**; the com station unlocks
+   **repair station** and the **science center** (which unlocks the
+   Coalition's **cruise missile launcher**); the com station unlocks
    the **flak tower** and the **rocket truck**. Defend your base with light,
    cannon and flak towers and concrete walls.
 4. **Win**: destroy every enemy building and armed unit (a side left with only
@@ -314,7 +346,8 @@ The buttons are always available while you have a bulldozer and your main
 building: power plant, refinery, oil rig, barracks, light tower and concrete
 wall. The factory, heliport and com station unlock once a barracks is
 complete, the repair station, cannon tower and science center with a
-factory, and the flak tower with a com station.
+factory, the flak tower with a com station, and (Coalition only) the cruise
+missile launcher with a science center.
 
 Buildings can only be placed on explored land that your bulldozer can drive
 to (the area around your start and its oil fields are known from the
@@ -375,6 +408,22 @@ destroyed, the oil for its unfinished queue is refunded.
   stops; after 20 seconds without oil the units give up and leave the pad.
 * **Sell** buildings you no longer need (80% back), and park worn-out
   vehicles on the repair pad to sell them.
+* **Fire** (Raiders) hurts everyone standing in it, your own units too: do
+  not lob barrels onto your own front line. Infantry and light vehicles burn
+  fast, heavy armour barely burns but is slowed to half speed. Units path
+  around burning ground on their own.
+* A Torcher next to an enemy **oil rig** sets it on fire: the rig stops
+  pumping and takes heavy damage for 8 seconds (12 with Napalm). Rigs are
+  thin-skinned targets for a raid.
+* **Barrel Slingers** cannot hit anything closer than 3 tiles: keep a screen
+  of infantry or vehicles in front of them.
+* The **cruise missile** (Coalition) needs a target you can see right now:
+  scout first (a Hawk, a sniper or RECON), then strike. Power plants are
+  the classic target: one hit destroys them and darkens the enemy's base.
+  Loading pauses on low power.
+* When "Missile launch detected!" flashes, the enemy fired a cruise missile:
+  it hits within seconds and cannot be shot down. Spread out valuable
+  buildings and keep spare power plants.
 
 ## Factions, units and buildings
 
@@ -383,6 +432,22 @@ All numbers below come straight from `wasteland/data.py`. Raider units have
 Coalition; Raider buildings have 90% hit points and cost. Harvesters,
 refineries and oil rigs cost the same for both factions. Ranges are in tiles
 (1 tile = 32 px).
+
+### Faction differences
+
+Both factions share the base roster. These units, buildings and upgrades
+exist for one side only:
+
+| | Iron Coalition | Rust Raiders |
+|---|---|---|
+| Barracks | **Sniper**: hidden while standing still, one-shots infantry, marks areas for artillery | **Torcher** (flamethrower): devastating against infantry and buildings, sets oil rigs on fire, leaves small fires |
+| Factory | - | **Barrel Slinger** (catapult truck): lobs burning oil barrels, area damage and a burning field |
+| Buildings | **Cruise Missile Launcher**: 3000 oil per missile, 5 min load, strikes any visible spot | - |
+| Science center | - | **Napalm**: fires do 40% more damage and burn 50% longer |
+| Character | more hit points and firepower, pricier | 90% cost, 112% speed, 85% hit points |
+
+Old saves in which the Raiders still own snipers keep them working; the
+Raiders simply cannot train new ones.
 
 ### Units
 
@@ -393,7 +458,7 @@ refineries and oil rigs cost the same for both factions. Ranges are in tiles
 | soldier | Trooper | Raider | barracks | 100 / 90 | 60 / 51 | infantry | 36 / 40 | Assault Rifle (8 dmg, 4.5 tiles, ground) |
 | rocket soldier | Rocket Trooper | Tube Gunner | barracks | 250 / 220 | 50 / 42 | infantry | 32 / 36 | Rocket Launcher (45 dmg, 6 tiles, ground+air) |
 | medic | Field Medic | Patcher | barracks | 150 / 140 | 45 / 38 | infantry | 38 / 43 | Heals 10 hp/s within 2.5 tiles (Advanced Medic Training: x1.6, 40% faster); Sidearm (3.2 dmg, 4 tiles, ground) |
-| sniper | Sniper | Deadeye | barracks | 400 / 360 | 40 / 34 | infantry | 34 / 38 | Sniper Rifle (70 dmg, 9 tiles, ground, every 3 s; sniper warhead: deadly to infantry only); hidden while standing still; **Mark** (2.5 tiles, 30 s) for fortified cannon trucks |
+| sniper (Coalition only) | Sniper | - | barracks | 400 / 360 | 40 / 34 | infantry | 34 / 38 | Sniper Rifle (70 dmg, 9 tiles, ground, every 3 s; sniper warhead: deadly to infantry only); hidden while standing still; **Mark** (2.5 tiles, 30 s) for fortified cannon trucks |
 | engineer | Combat Engineer | Wrecker | barracks | 500 / 450 | 50 / 42 | infantry | 36 / 40 | Sidearm (3.2 dmg, 4 tiles, ground); field repair of own vehicles 7.5 hp/s (free); **Sabotage**: destroys an enemy building after 5 s next to it (main building: -40% hp) |
 | buggy | Scout Buggy | Dune Buggy | factory (one at the start) | 400 / 360 | 180 / 153 | light | 120 / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
 | cannon truck | Cannon Truck | Boomstick Truck | factory | 700 / 630 | 420 / 357 | medium | 70 / 78 | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper, 3x range into sniper marks; crushes infantry |
@@ -402,6 +467,8 @@ refineries and oil rigs cost the same for both factions. Ranges are in tiles
 | light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop: one scanner box |
 | rocket truck | Longbow Rocket Truck | Screamer Truck | factory (needs com station) | 1100 / 990 | 320 / 272 | medium | 72 / 80 | Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s; crushes infantry |
 | heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle; the mode is switched on a heliport |
+| flamethrower (Raiders only) | - | Torcher | barracks | - / 270 | - / 60 | infantry | - / 38 | Flamethrower (12 dmg every 0.3 s, 2.5 tiles, ground, flame warhead); leaves burning patches (0.75 tiles, 2.5 s); attacking an oil rig sets it on fire |
+| catapult truck (Raiders only) | - | Barrel Slinger | factory | - / 900 | - / 255 | medium | - / 65 | Burning Oil Barrel (70 dmg, 3 to 11 tiles, ground incl. buildings, every 5.5 s, splash 48 px); leaves a burning field (2 tiles, 8 s); crushes infantry |
 | recon scanner | Recon Scanner | Junk Scanner | dropped by a Hawk (Recon Drop) | - | 60 / 51 | light | - | Reveals 7 tiles around it for 2 min, then expires |
 
 ### Buildings
@@ -412,9 +479,9 @@ refineries and oil rigs cost the same for both factions. Ranges are in tiles
 | power plant | Power Plant | Scrap Generator | 2x2 | 300 / 270 | 700 / 630 | +100 | - | Generates energy for the base. |
 | refinery | Refinery | Crude Refinery | 3x2 | 1000 / 1000 | 1100 / 990 | -30 | - | comes with a free harvester |
 | oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 20 oil/s, stores 1500, must sit on an oil field |
-| barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Sniper, Combat Engineer; research: Advanced Medic Training |
+| barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Combat Engineer, Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training |
 | light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Tower Autocannon (12 dmg, 7 tiles, ground+air); fires without power |
-| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Scout Buggy, Cannon Truck, Skyguard Jeep, Longbow Rocket Truck, Bastion Tank, Oil Harvester |
+| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Scout Buggy, Cannon Truck, Skyguard Jeep, Longbow Rocket Truck, Bastion Tank, Oil Harvester; Raiders also the Barrel Slinger |
 | heliport | Heliport | Rotor Pad | 2x2 | 1000 / 900 | 900 / 810 | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
 | com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; **Recon**: reveals 6 tiles anywhere for 10 s, reload 2 min; unlocks flak tower and rocket truck |
 | repair station | Repair Depot | Grease Pit | 3x3 | 900 / 810 | 1000 / 900 | -30 | factory | repairs vehicles and helicopters on its pad, 30 hp/s; costs 1/4 of the unit's cost per full repair; units parked on the pad can be sold for 80% |
@@ -422,6 +489,7 @@ refineries and oil rigs cost the same for both factions. Ranges are in tiles
 | flak tower | Flak Tower | Sky Shredder | 1x1 | 600 / 540 | 600 / 540 | -20 | com station | Flak Battery (2 x 24 dmg, 9 tiles, air, splash 16 px); needs power to fire |
 | concrete wall | Concrete Wall | Scrap Wall | 1x1 | 30 / 30 | 600 / 540 | 0 | - | blocks ground units (not aircraft); placed as a dragged line of up to 24 segments |
 | science center | Science Center | Tinker Lab | 3x3 | 1500 / 1350 | 1200 / 1080 | -50 | factory | researches the upgrades below; research halts while disabled or on low power |
+| missile launcher (Coalition only) | Cruise Missile Launcher | - | 2x2 | 2000 / - | 900 / - | -60 | science center | BUY MISSILE (3000 oil, loads 5 min, paused while disabled or on low power), then LAUNCH at any visible spot: Cruise Missile (1300 dmg at the centre, blast 2.5 tiles with falloff, 1100 px/s, cannot be intercepted); destroys a power plant, heliport or repair station in one hit, the main building only loses about 40% |
 
 Every building except the main building can be sold for 80% of the price
 paid (a site under construction: 80% of what was spent so far). Buildings
@@ -440,6 +508,17 @@ cancelled research is refunded in full.
 | Recon Drop | science center | 800 | 40 s | every Hawk carries one recon scanner box (DROP SCANNER, C), reloaded on a heliport |
 | Trophy System | science center | 1200 | 50 s | fortified heavy tanks and cannon trucks shoot down an incoming rocket within 1.5 tiles, then reload for 3 s |
 | Advanced Medic Training | barracks (needs a science center) | 600 | 30 s | medics heal 60% more per tick and 40% faster |
+| Napalm (Raiders only) | science center | 1200 | 45 s | fires of Torchers, Barrel Slingers and burning oil rigs do 40% more damage and burn 50% longer |
+
+### Fire
+
+Burning fields (Torcher patches, barrel fields, burning oil rigs) damage
+everything on the ground inside them every second, own units included, by
+armour: infantry 30, light 24, medium 10, heavy 3 (and slowed to 50% speed),
+buildings 6, aircraft 0 (per intensity; a patch has 0.6, a barrel field and
+a rig 1.0, overlapping fields add up to at most 1.5). Fields fade out when
+they expire. Ground units path around burning tiles when a detour exists,
+and idle units step out of a fire.
 
 ### Damage table (warhead vs armour multiplier)
 
@@ -453,6 +532,9 @@ cancelled research is refunded in full.
 | he (salvo rockets) | 1 | 0.9 | 0.8 | 0.6 | 0.8 | 0 |
 | bomb | 0.8 | 1 | 1 | 1 | 1 | 0 |
 | sniper | 1 | 0.1 | 0.05 | 0.03 | 0.02 | 0 |
+| flame (Torcher) | 1 | 0.45 | 0.25 | 0.12 | 0.9 | 0 |
+| fire (burning barrel) | 1 | 0.9 | 0.6 | 0.35 | 0.8 | 0 |
+| missile (cruise missile) | 1 | 1 | 0.9 | 0.75 | 1 | 0 |
 
 
 The AI gets an oil income multiplier of 0.75 on easy, 1.0 on normal and 1.3 on

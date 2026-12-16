@@ -20,6 +20,15 @@ intercepts flash where the rocket dies, the sniper's shot leaves a long
 bright trail, fortified cannons fire with a heavier blast, scanner boxes
 drop with a release puff and land in dust, fortifying units dig in.
 
+Faction update (ARCHITECTURE.md 11): flame streams from the flamethrower's
+nozzle, burning oil barrels tumbling on their arc with a fire trail and a
+splash of burning oil where they land, cruise missiles with a long exhaust
+trail, a launch plume and a huge blast with a shockwave, scorch and screen
+shake (:meth:`Effects.shake_offset`), rigs flaring up when set on fire. The
+burning fields themselves are drawn by the view from ``world.fires`` with the
+flame tongue / fire bed images cached here (:meth:`Effects.flame_tongue`,
+:meth:`Effects.fire_bed`); napalm fires use the hotter palette.
+
 All particle images (soft puffs, additive glows, rings, scorch blotches) are
 generated procedurally on demand and cached, so per-frame work is a handful
 of blits per particle.
@@ -56,6 +65,8 @@ _MUZZLE = {
     "salvo_rocket": (4.0, 14.0, 7),
     "sniper_rifle": (10.0, 7.8, 3),
     "sidearm": (5.0, 9.6, 2),
+    "flamethrower": (8.4, 9.1, 3),
+    "fire_barrel": (-3.4, 22.0, 0),     # no muzzle flash: the arm throws it
 }
 
 _SIZE_SCALE = {"small": 1.0, "medium": 1.7, "large": 2.8}
@@ -70,8 +81,16 @@ _PUFF_COLORS = {
     "fire_o": (250, 142, 42),
     "fire_r": (186, 62, 22),
     "steam": (210, 210, 205),
+    "napalm_y": (255, 246, 200),
+    "napalm_o": (255, 196, 80),
 }
 _FLAME_SEQ = ("fire_y", "fire_o", "fire_r", "smoke_dark")
+_NAPALM_SEQ = ("napalm_y", "napalm_o", "fire_o", "smoke_dark")
+# flame tongue palettes (outer -> core), normal and napalm (hotter)
+_TONGUE_COLS = {
+    False: ((176, 48, 18), (238, 112, 30), (255, 186, 70), (255, 236, 170)),
+    True: ((214, 84, 24), (255, 160, 50), (255, 226, 130), (255, 252, 232)),
+}
 _GLOW_COLORS = {
     "fire": (255, 170, 70),
     "white": (255, 240, 200),
@@ -83,6 +102,8 @@ _GLOW_COLORS = {
     "zap": (140, 190, 255),
     "coin": (255, 206, 80),
     "trophy": (210, 255, 225),
+    "napalm": (255, 214, 120),
+    "exhaust": (255, 200, 140),
 }
 
 # draw layers
@@ -160,6 +181,10 @@ class Effects:
         self._splats: List[pygame.Surface] = []
         # sold buildings sinking into the ground: [surf, x, y, t0, duration, w_px]
         self.sinkers: List[list] = []
+        # screen shakes: [x, y, t0, duration, amplitude px]
+        self.shakes: List[list] = []
+        self._tongues: Dict[tuple, List[pygame.Surface]] = {}
+        self._beds: Dict[tuple, pygame.Surface] = {}
 
     # ------------------------------------------------------------------
     # cached images
@@ -273,6 +298,94 @@ class Effects:
                                                               int(d / 2 + math.sin(a) * r)), 1)
                 self._splats.append(s)
         return self._splats
+
+    #: animation frames of a flame tongue
+    TONGUE_FRAMES = 6
+
+    def flame_tongue(self, h: int, frame: int, hot: bool = False) -> pygame.Surface:
+        """One frame of a licking flame tongue ``h`` px tall (normal alpha
+        blend; ``hot``: the brighter napalm palette). The flame's base is the
+        bottom centre of the surface."""
+        h = max(4, min(48, int(h)))
+        key = (h, hot)
+        frames = self._tongues.get(key)
+        if frames is None:
+            frames = [self._make_tongue(h, i, hot) for i in range(self.TONGUE_FRAMES)]
+            self._tongues[key] = frames
+        return frames[frame % self.TONGUE_FRAMES]
+
+    def _make_tongue(self, h: int, frame: int, hot: bool) -> pygame.Surface:
+        ss = 2
+        w = max(4, int(h * 0.7))
+        H, W = h * ss, w * ss
+        big = pygame.Surface((W, H), pygame.SRCALPHA)
+        rng = random.Random(h * 31 + frame * 7 + (1 if hot else 0))
+        ph = frame / self.TONGUE_FRAMES * math.tau
+        sway = math.sin(ph) * 0.18 + rng.uniform(-0.05, 0.05)
+        cols = _TONGUE_COLS[hot]
+        alphas = (170, 215, 235, 250)
+        for k, (col, a) in enumerate(zip(cols, alphas)):
+            f = 1.0 - k * 0.22                      # inner layers are smaller
+            top = 1.0 - f * (0.92 + 0.08 * math.sin(ph * 2 + k))
+            pts = []
+            n = 9
+            for i in range(n + 1):                  # left edge bottom -> tip
+                t = i / n
+                half = W * 0.46 * f * (1.0 - t) ** 1.25 * min(1.0, 0.55 + t * 2.5)
+                x = W / 2 + sway * W * t * t - half
+                y = H - 1 - t * (H - 1) * (1.0 - top)
+                pts.append((x, y))
+            tip = pts[-1]
+            # mirror the left edge about the (swaying) centre line
+            right = []
+            for x, y in pts[-2::-1]:
+                t = (H - 1 - y) / max(1, H - 1)
+                cx = W / 2 + sway * W * t * t
+                right.append((2 * cx - x, y))
+            poly = pts + [tip] + right
+            pygame.draw.polygon(big, col + (a,), poly)
+            # a little flicker notch so the frames differ
+            if k == 0 and rng.random() < 0.7:
+                fy = H * rng.uniform(0.15, 0.45)
+                fx = W / 2 + rng.uniform(-0.25, 0.25) * W
+                pygame.draw.circle(big, col + (a,), (int(fx), int(fy)), max(1, int(W * 0.1)))
+        return pygame.transform.smoothscale(big, (w, h))
+
+    def fire_bed(self, r: int, hot: bool = False, level: int = 4) -> pygame.Surface:
+        """Additive orange glow on the ground under a burning field (a disc of
+        radius ``r``, brightness ``level`` 1..4; blit with ``BLEND_RGB_ADD``)."""
+        r = max(4, min(160, int(r) // 4 * 4))
+        level = max(1, min(4, int(level)))
+        key = (r, hot, level)
+        s = self._beds.get(key)
+        if s is None:
+            d = 2 * r
+            s = pygame.Surface((d, d))
+            s.fill((0, 0, 0))
+            base = (196, 92, 22) if not hot else (226, 140, 52)
+            k = level / 4.0
+            for i in range(24, 0, -1):
+                t = i / 24.0
+                f = k * (1.0 - t) ** 0.9
+                col = (int(base[0] * f), int(base[1] * f), int(base[2] * f))
+                pygame.draw.circle(s, col, (r, r), max(1, int(r * t)))
+            self._beds[key] = s
+        return s
+
+    def char_bed(self, r: int) -> pygame.Surface:
+        """Dark scorched ground under a burning field (alpha disc)."""
+        r = max(4, min(160, int(r) // 4 * 4))
+        key = (r, "char")
+        s = self._beds.get(key)
+        if s is None:
+            d = 2 * r
+            s = pygame.Surface((d, d), pygame.SRCALPHA)
+            for i in range(24, 0, -1):
+                t = i / 24.0
+                a = int(150 * (1.0 - t) ** 0.5)
+                pygame.draw.circle(s, (22, 16, 12, a), (r, r), max(1, int(r * t)))
+            self._beds[key] = s
+        return s
 
     # ------------------------------------------------------------------
     # spawning helpers
@@ -647,6 +760,190 @@ class Effects:
         self.rotor_wash(x, y, 8, radius)
         self.sparks(x, y, 3.0, 3, 40, 0.3)
 
+    # -- faction update: fire and the cruise missile ---------------------------
+    def flame_stream(self, x: float, y: float, z: float, tx: float, ty: float,
+                     tz: float = 4.0, hot: bool = False) -> None:
+        """A gout of flame from a nozzle at (x, y, z) to (tx, ty, tz): flame
+        blobs racing to the target, growing and curling up."""
+        rng = self.rng
+        d = math.hypot(tx - x, ty - y)
+        if d < 1.0:
+            return
+        sp = 300.0
+        life = max(0.12, d / sp)
+        ux, uy = (tx - x) / d, (ty - y) / d
+        col = "napalm_y" if hot else "fire_y"
+        self._add(Particle("glow", x, y, z, 0.1, 5, "fire", L_GLOW))
+        for i in range(6):
+            k = rng.uniform(0.85, 1.1)
+            p = Particle("flame", x, y, z, life * rng.uniform(0.9, 1.15), 1.6 + i * 0.2, col,
+                         L_FIRE, vx=ux * sp * k + rng.uniform(-14, 14),
+                         vy=uy * sp * k + rng.uniform(-14, 14),
+                         vz=(tz - z) / life + rng.uniform(0, 10), grow=10.0, alpha=0.95,
+                         delay=i * 0.03)
+            self._add(p)
+
+    def fire_splash(self, x: float, y: float, radius: float = 48.0, hot: bool = False) -> None:
+        """A burning oil barrel bursting: a fireball, blobs of burning oil
+        flung out in a ring, black smoke and a scorch mark."""
+        rng = self.rng
+        col = "napalm_y" if hot else "fire_y"
+        self._recent_blasts.append((x, y, self.time))
+        self._add(Particle("glow", x, y, 6.0, 0.35, 30 if hot else 24,
+                           "napalm" if hot else "fire", L_GLOW))
+        self._add(Particle("ring", x, y, 0.0, 0.35, 4.0, "white", L_GROUND,
+                           grow=radius * 1.4 / 0.35))
+        for _ in range(7):                 # fireball
+            a = rng.uniform(0, math.tau)
+            self._add(Particle("flame", x + math.cos(a) * 4, y + math.sin(a) * 3,
+                               rng.uniform(1, 6), rng.uniform(0.5, 0.9), rng.uniform(5, 8),
+                               col, L_FIRE, vx=math.cos(a) * 20, vy=math.sin(a) * 14,
+                               vz=rng.uniform(18, 34), grow=5.0, drag=2.0))
+        for _ in range(14):                # blobs of burning oil
+            a = rng.uniform(0, math.tau)
+            sp = rng.uniform(0.5, 1.0) * radius * 1.6
+            self._add(Particle("flame", x, y, 3.0, rng.uniform(0.6, 0.9), rng.uniform(2.0, 3.2),
+                               col, L_FIRE, vx=math.cos(a) * sp, vy=math.sin(a) * sp * 0.8,
+                               vz=rng.uniform(40, 80), gravity=200.0, drag=0.6))
+        for k in range(4):                 # thick black smoke
+            self._add(Particle("puff", x + rng.uniform(-6, 6), y + rng.uniform(-5, 5),
+                               6.0 + k * 4.0, rng.uniform(2.2, 3.2), 6.0, "smoke_dark",
+                               L_SMOKE, vx=rng.uniform(2, 7), vy=rng.uniform(-3, 3),
+                               vz=rng.uniform(12, 20), grow=6.0, drag=0.5, alpha=0.85,
+                               delay=0.1 + k * 0.1))
+        self.add_scorch(x, y, int(radius * 1.6))
+
+    def smoke_column(self, x: float, y: float, z: float) -> None:
+        """One puff of a thick black smoke column (burning oil rig)."""
+        rng = self.rng
+        # mostly black, some grey so it reads on dark ground too
+        self._add(Particle("puff", x, y, z, rng.uniform(3.6, 4.8), rng.uniform(5.0, 7.0),
+                           "smoke_dark" if rng.random() < 0.65 else "smoke", L_SMOKE,
+                           vx=rng.uniform(4, 10), vy=rng.uniform(-3, 2),
+                           vz=rng.uniform(22, 32), grow=9.0, drag=0.25, alpha=1.0))
+
+    def flare_up(self, x: float, y: float, z: float = 6.0, size: float = 1.0,
+                 hot: bool = False) -> None:
+        """Fire catching: a quick bright whoosh of flames (ignite events)."""
+        rng = self.rng
+        col = "napalm_y" if hot else "fire_y"
+        self._add(Particle("glow", x, y, z, 0.3, int(12 * size + 4), "fire", L_GLOW))
+        for _ in range(int(3 + 3 * size)):
+            self._add(Particle("flame", x + rng.uniform(-4, 4) * size,
+                               y + rng.uniform(-3, 3) * size, z, rng.uniform(0.5, 0.8),
+                               rng.uniform(3, 5) * size, col, L_FIRE, vx=rng.uniform(-8, 8),
+                               vy=rng.uniform(-6, 6), vz=rng.uniform(24, 44), grow=2.0 * size,
+                               drag=1.5))
+
+    def missile_launch(self, x: float, y: float, z: float = 24.0) -> None:
+        """Cruise missile leaving the erector: a blinding flash, a column of
+        fire and a big cloud of white exhaust rolling over the pad."""
+        rng = self.rng
+        self._add(Particle("glow", x, y, z, 0.5, 34, "white", L_GLOW))
+        self._add(Particle("glow", x, y, z * 0.5, 1.0, 26, "exhaust", L_GLOW))
+        for _ in range(6):
+            self._add(Particle("flame", x + rng.uniform(-3, 3), y + rng.uniform(-3, 3),
+                               rng.uniform(0, z), rng.uniform(0.4, 0.7), rng.uniform(5, 8),
+                               "fire_y", L_FIRE, vz=rng.uniform(-10, 30), grow=4.0))
+        for i in range(14):                # exhaust cloud rolling out over the ground
+            a = math.tau * i / 14 + rng.uniform(-0.2, 0.2)
+            sp = rng.uniform(40, 80)
+            self._add(Particle("puff", x, y, 2.0, rng.uniform(2.5, 4.0), 6.0, "steam",
+                               L_SMOKE, vx=math.cos(a) * sp, vy=math.sin(a) * sp * 0.75,
+                               vz=rng.uniform(3, 12), grow=9.0, drag=1.2, alpha=0.8,
+                               delay=rng.uniform(0.0, 0.25)))
+        for k in range(5):                 # rising column
+            self._add(Particle("puff", x + rng.uniform(-3, 3), y + rng.uniform(-3, 3),
+                               z + k * 12.0, rng.uniform(3.0, 4.5), 7.0, "steam", L_SMOKE,
+                               vx=rng.uniform(2, 6), vy=rng.uniform(-2, 2),
+                               vz=rng.uniform(10, 20), grow=7.0, drag=0.4, alpha=0.75,
+                               delay=0.05 + k * 0.06))
+        self.shake(x, y, 3.0, 0.6)
+
+    def missile_blast(self, x: float, y: float, radius: float = 80.0) -> None:
+        """Cruise missile impact: white flash, a huge fireball, a fast
+        shockwave ring, a dust wall, debris, a towering smoke column, a big
+        scorch mark and a strong screen shake."""
+        rng = self.rng
+        self._recent_blasts.append((x, y, self.time))
+        self._add(Particle("glow", x, y, 10.0, 0.4, 48, "white", L_GLOW))
+        self._add(Particle("glow", x, y, 16.0, 1.2, 44, "fire", L_GLOW))
+        for k in range(2):                 # shockwaves
+            self._add(Particle("ring", x, y, 0.0, 0.55 + 0.2 * k, 6.0, "white", L_GROUND,
+                               grow=radius * (2.6 - 0.8 * k) / (0.55 + 0.2 * k), delay=0.08 * k))
+        self.explosion(x, y, "large", 0.0, scorch=False)
+        for _ in range(5):                 # secondary fireballs inside the blast radius
+            a = rng.uniform(0, math.tau)
+            r = rng.uniform(0.2, 0.7) * radius
+            self.explosion(x + math.cos(a) * r, y + math.sin(a) * r * 0.8, "medium",
+                           0.0, scorch=False)
+        for _ in range(12):                # big fireball blobs
+            a = rng.uniform(0, math.tau)
+            sp = rng.uniform(20, 50)
+            self._add(Particle("flame", x + math.cos(a) * 6, y + math.sin(a) * 5,
+                               rng.uniform(4, 16), rng.uniform(0.8, 1.3), rng.uniform(9, 14),
+                               "fire_y", L_FIRE, vx=math.cos(a) * sp, vy=math.sin(a) * sp,
+                               vz=rng.uniform(30, 60), grow=6.0, drag=1.6,
+                               delay=rng.uniform(0.0, 0.12)))
+        for i in range(18):                # dust wall racing outwards
+            a = math.tau * i / 18
+            self._add(Particle("puff", x + math.cos(a) * 10, y + math.sin(a) * 8, 2.0,
+                               rng.uniform(1.4, 2.2), 7.0, "dust", L_LOW,
+                               vx=math.cos(a) * radius * 2.2, vy=math.sin(a) * radius * 1.7,
+                               vz=rng.uniform(4, 10), grow=10.0, drag=2.2, alpha=0.7))
+        for k in range(7):                 # towering smoke column / mushroom
+            self._add(Particle("puff", x + rng.uniform(-5, 5), y + rng.uniform(-5, 5),
+                               10.0 + k * 14.0, rng.uniform(4.0, 5.5), 10.0 - k * 0.4,
+                               "smoke_dark", L_SMOKE, vx=rng.uniform(2, 8),
+                               vy=rng.uniform(-3, 3), vz=rng.uniform(16, 30), grow=9.0,
+                               drag=0.35, alpha=0.9, delay=0.25 + k * 0.08))
+        for _ in range(10):
+            a = rng.uniform(0, math.tau)
+            sp = rng.uniform(60, 150)
+            p = Particle("debris", x, y, 6.0, 2.2, rng.uniform(1.5, 2.6), "smoke_dark", L_LOW,
+                         vx=math.cos(a) * sp, vy=math.sin(a) * sp, vz=rng.uniform(90, 170),
+                         gravity=240.0)
+            p.trail = 1.0 if rng.random() < 0.5 else 0.0
+            self._add(p)
+        self.sparks(x, y, 10.0, 14, 160, 0.6)
+        self.add_scorch(x, y, int(radius * 2.2))
+        for _ in range(3):
+            a = rng.uniform(0, math.tau)
+            r = rng.uniform(0.1, 0.5) * radius
+            self.add_fire(x + math.cos(a) * r, y + math.sin(a) * r, rng.uniform(5, 9), 4.0,
+                          spread=8)
+        self.shake(x, y, 9.0, 1.1)
+
+    # -- screen shake -----------------------------------------------------------
+    #: distance (world px) up to which a shake is felt in full, and where it ends
+    SHAKE_NEAR = 420.0
+    SHAKE_FAR = 1500.0
+
+    def shake(self, x: float, y: float, amplitude: float, duration: float) -> None:
+        """Start a screen shake centred at world (x, y)."""
+        self.shakes.append([x, y, self.time, max(0.05, duration), amplitude])
+        if len(self.shakes) > 8:
+            self.shakes.pop(0)
+
+    def shake_offset(self, cx: float, cy: float) -> Tuple[int, int]:
+        """Camera offset (px) of the active shakes for a view centred at world
+        (cx, cy): strongest near the blast, decaying over its duration."""
+        amp = 0.0
+        for x, y, t0, dur, a in self.shakes:
+            age = self.time - t0
+            if age < 0.0 or age >= dur:
+                continue
+            d = math.hypot(x - cx, y - cy)
+            if d >= self.SHAKE_FAR:
+                continue
+            k = 1.0 if d <= self.SHAKE_NEAR else \
+                1.0 - (d - self.SHAKE_NEAR) / (self.SHAKE_FAR - self.SHAKE_NEAR)
+            amp = max(amp, a * k * (1.0 - age / dur) ** 1.5)
+        if amp < 0.5:
+            return (0, 0)
+        ph = self.time * 47.0
+        return (int(round(math.sin(ph) * amp)), int(round(math.cos(ph * 1.3) * amp * 0.7)))
+
     # ------------------------------------------------------------------
     # event handling
     # ------------------------------------------------------------------
@@ -760,6 +1057,45 @@ class Effects:
                     self.sparks(b.x, b.y, 10.0, 5, 45, 0.35)
                 else:
                     self.emit_smoke(b.x, b.y, 10.0, 3.0, True, 1.4)
+        else:
+            self._handle_v4(t, ev)
+
+    def _napalm(self, pid) -> bool:
+        """Does player ``pid`` burn with napalm (hotter fire visuals)?"""
+        w = self.world
+        fn = getattr(w, "fire_factor", None) if w is not None else None
+        if fn is None or pid is None:
+            return False
+        try:
+            return float(fn(pid, "fire_damage_mult")) > 1.01
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            return False
+
+    def _handle_v4(self, t: str, ev: dict) -> None:
+        """Events of the faction update (ARCHITECTURE.md 11.7)."""
+        if t == "ignite":
+            if ev.get("kind") != "patch":      # patches flicker up all the time
+                self.flare_up(float(ev["x"]), float(ev["y"]), 4.0, 1.2,
+                              self._napalm(ev.get("pid")))
+        elif t == "barrel_impact":
+            self.fire_splash(float(ev["x"]), float(ev["y"]), float(ev.get("radius", 48.0)),
+                             self._napalm(ev.get("pid")))
+        elif t == "rig_burning":
+            x, y = float(ev["x"]), float(ev["y"])
+            self.explosion(x, y, "small", 8.0, scorch=False)
+            self.flare_up(x, y, 14.0, 2.0, self._napalm(ev.get("by")))
+        elif t == "rig_extinguished":
+            x, y = float(ev["x"]), float(ev["y"])
+            for _ in range(4):
+                self.emit_smoke(x + self.rng.uniform(-10, 10), y + self.rng.uniform(-8, 8),
+                                10.0, 4.0, False, 2.4)
+        elif t == "missile_launched":
+            self.missile_launch(float(ev["x"]), float(ev["y"]))
+        elif t == "missile_impact":
+            self.missile_blast(float(ev["x"]), float(ev["y"]), float(ev.get("radius", 80.0)))
+        elif t == "missile_ready":
+            x, y = float(ev["x"]), float(ev["y"])
+            self.sparks(x, y, 20.0, 5, 30, 0.4)
 
     def _target_z(self, event: dict) -> float:
         if "tz" in event:
@@ -785,9 +1121,20 @@ class Effects:
         ang = math.atan2(ty - y, tx - x)
         mx, my = x + math.cos(ang) * fwd, y + math.sin(ang) * fwd
         mz = z + h
-        self.muzzle_flash(mx, my, mz, ang, rad)
+        if rad > 0:
+            self.muzzle_flash(mx, my, mz, ang, rad)
         w = data.WEAPONS.get(wid)
         if w is None:
+            return
+        if w.projectile == "flame":
+            self.flame_stream(mx, my, mz, tx, ty, self._target_z(ev) + 4.0,
+                              self._napalm(ev.get("owner", ev.get("pid"))))
+            return
+        if w.projectile == "barrel":
+            # the arm slams into its stop: the truck rocks, dust flies
+            self._add(Particle("puff", x, y, 2.0, 0.8, 3.0, "dust", L_LOW, vz=6, grow=7,
+                               drag=2.0, alpha=0.6))
+            self.sparks(mx, my, mz, 3, 30, 0.3)
             return
         if wid == "sniper_rifle":
             # one heavy round: a long bright trail and a puff of smoke
@@ -865,6 +1212,13 @@ class Effects:
         if wh == "bomb":
             self.bomb_blast(x, y)
             return
+        if wh == "flame":
+            self._add(Particle("glow", x, y, z + 3, 0.12, 6, "fire", L_GLOW))
+            if rng.random() < 0.5:
+                self.emit_flame(x, y, z + 2, 2.4)
+            return
+        if wh in ("fire", "missile"):
+            return      # the splash / blast comes with barrel_impact / missile_impact
         self.sparks(x, y, z + 2, 3, 50, 0.25)
 
     def _on_destroyed(self, ev: dict) -> None:
@@ -971,6 +1325,41 @@ class Effects:
                         self._add(Particle("puff", p.x, p.y, z, 0.35, 1.0, "steam", L_SMOKE,
                                            grow=3.0, alpha=0.35))
                     rec[1], rec[2] = p.x, p.y
+            elif kind == "barrel":
+                d = math.hypot(p.x - rec_x, p.y - rec_y)
+                if d >= 6.0:         # the burning barrel trails fire and black smoke
+                    rng = self.rng
+                    self._add(Particle("flame", p.x, p.y, z + 2.0, rng.uniform(0.25, 0.4),
+                                       rng.uniform(2.0, 2.8), "fire_y", L_FIRE,
+                                       vz=rng.uniform(4, 12), grow=1.0))
+                    self._add(Particle("puff", p.x, p.y, z + 3.0, rng.uniform(0.9, 1.3), 2.0,
+                                       "smoke_dark", L_SMOKE, vz=rng.uniform(4, 9), grow=4.5,
+                                       drag=0.8, alpha=0.6))
+                    rec[1], rec[2] = p.x, p.y
+            elif kind == "missile":
+                d = math.hypot(p.x - rec_x, p.y - rec_y)
+                if d >= 9.0:         # long, dense exhaust trail (interpolated: it is fast)
+                    rng = self.rng
+                    n = min(12, int(d / 9.0))
+                    z0 = rec[5] if len(rec) > 5 else z
+                    for i in range(n):
+                        f = (i + 1) / n
+                        self._add(Particle("puff", rec_x + (p.x - rec_x) * f,
+                                           rec_y + (p.y - rec_y) * f, z0 + (z - z0) * f,
+                                           rng.uniform(2.2, 3.2), 3.0, "steam", L_SMOKE,
+                                           vz=rng.uniform(1, 4), grow=6.0, drag=0.8,
+                                           alpha=0.7))
+                    rec[1], rec[2] = p.x, p.y
+                if len(rec) > 5:
+                    rec[5] = z
+                else:
+                    rec.append(z)
+            elif kind == "flame":
+                d = math.hypot(p.x - rec_x, p.y - rec_y)
+                if d >= 10.0:
+                    self._add(Particle("flame", p.x, p.y, z, 0.25, 2.2, "fire_y", L_FIRE,
+                                       vz=self.rng.uniform(6, 14), grow=4.0))
+                    rec[1], rec[2] = p.x, p.y
             else:
                 rec[1], rec[2] = p.x, p.y
         for pid in [k for k in tracked if k not in seen]:
@@ -1059,6 +1448,8 @@ class Effects:
         self.particles = keep
         if self.sinkers:
             self.sinkers = [sk for sk in self.sinkers if now - sk[3] < sk[4]]
+        if self.shakes:
+            self.shakes = [sh for sh in self.shakes if now - sh[2] < sh[3]]
         # decals (wreck expiry)
         if self.decals:
             self.decals = [d for d in self.decals if d[5] is None or d[5] > now]
@@ -1151,7 +1542,8 @@ class Effects:
                         img = self._puff(r, p.color, min(8, lvl))
                         blit(img, (sx - r - 1, sy - r - 1))
                 elif kind == "flame":
-                    seq = _FLAME_SEQ[0 if t < 0.22 else 1 if t < 0.5 else 2 if t < 0.68 else 3]
+                    seq = (_NAPALM_SEQ if p.color == "napalm_y" else _FLAME_SEQ)[
+                        0 if t < 0.22 else 1 if t < 0.5 else 2 if t < 0.68 else 3]
                     r = max(1, min(30, int(p.size)))
                     lvl = int(8 * p.alpha * (1.0 - t) ** 0.7 + 0.5)
                     img = self._puff(r, seq, max(1, min(8, lvl)))
@@ -1222,5 +1614,6 @@ class Effects:
         self.decals.clear()
         self.fires.clear()
         self.sinkers.clear()
+        self.shakes.clear()
         self._tracked.clear()
         self._recent_blasts.clear()
