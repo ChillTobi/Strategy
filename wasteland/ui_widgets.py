@@ -128,7 +128,12 @@ def wrap_text(s: str, width: int, size: int = 14, bold: bool = False) -> List[st
     f = font(size, bold)
     lines: List[str] = []
     for para in str(s).split("\n"):
-        words = para.split()
+        words: List[str] = []
+        for w in para.split():
+            if words and w.rstrip(".,;:)") in ("%", "s", "oil") and words[-1][-1:].isdigit():
+                words[-1] += " " + w          # keep "60 %", "45 s", "300 oil" together
+            else:
+                words.append(w)
         if not words:
             lines.append("")
             continue

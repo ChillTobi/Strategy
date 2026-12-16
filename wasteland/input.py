@@ -16,14 +16,22 @@ Mouse:
       Ctrl + right click: plain move (e.g. a loaded bomber or a carrying
       transport helicopter that should just fly somewhere)
     * middle drag - pan (handled together with the camera)
-    * salvo targeting (after the sidebar's SALVO button / ``F``): left click
-      fires the selected ready rocket trucks at the area, right click / Esc
-      cancels
+    * target modes (after an ability button / hotkey of the sidebar): left
+      click picks the target, Shift + left click keeps the mode, right click /
+      Esc cancels.  ``"salvo"`` (rocket trucks fire at an area), ``"attack"``
+      (enemy = attack, ground = attack-move, bombers: bomb run), ``"repair"``
+      (bulldozers: own damaged building, engineers: own damaged vehicle),
+      ``"sabotage"`` (engineers: enemy building), ``"mark"`` (snipers:
+      artillery mark), ``"scanner"`` (helicopters drop a recon scanner) and
+      ``"recon"`` (com station reveals an area).  The area modes also work
+      on the minimap (:data:`MINIMAP_TARGET_MODES`).
+    * wall placement (a bulldozer's wall button): press on the first tile,
+      drag, release - a straight, snapped line of wall segments is queued
 
 Keys: ``S`` stop, ``H`` / ``Space`` jump to the main building, ``Ctrl+1..9``
 store a control group, ``1..9`` recall it (twice quickly: centre on it),
 ``Shift+1..9`` add it to the selected units, ``Esc`` cancel a box drag /
-placement.
+placement / targeting.  Ability hotkeys live in :mod:`wasteland.hud`.
 
 Invariant: a building or an enemy entity is only ever selected on its own;
 every way of changing the selection keeps that (see
@@ -37,6 +45,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import pygame
 
 from . import data
+from .entities import gap
 from .mapgen import OIL
 from .settings import TILE
 from .ui_widgets import Theme, text
@@ -48,11 +57,22 @@ SCROLL_CURSORS = {(0, -1): "scroll_n", (1, -1): "scroll_ne", (1, 0): "scroll_e",
 
 #: every cursor shape :func:`draw_cursor` knows
 CURSORS = ("arrow", "select", "move", "attack", "harvest", "build", "heal", "invalid",
-           "rally", "pan", "repair", "pickup", "unload", "bomb", "salvo") + \
+           "rally", "pan", "repair", "pickup", "unload", "bomb", "salvo", "attack_move", "land",
+           "repair_building", "field_repair", "sabotage", "mark", "recon", "scanner") + \
     tuple(SCROLL_CURSORS.values())
 
 #: ``World.smart_action`` results shown with their own cursor / command marker
-SMART_CURSORS = ("bomb", "pickup", "unload", "repair", "harvest", "build", "heal", "attack")
+SMART_CURSORS = ("bomb", "pickup", "unload", "repair", "land", "harvest", "build",
+                 "repair_building", "heal", "field_repair", "sabotage", "attack")
+
+#: ability target modes of :attr:`InputController.target_mode`
+TARGET_MODES = ("salvo", "attack", "repair", "sabotage", "mark", "scanner", "recon")
+#: target modes that also accept a left click on the minimap (area targets)
+MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon")
+#: cursor of each target mode (``"attack"`` / ``"repair"`` pick theirs per target)
+TARGET_CURSORS = {"salvo": "salvo", "attack": "attack_move", "repair": "repair_building",
+                  "sabotage": "sabotage", "mark": "mark", "scanner": "scanner",
+                  "recon": "recon"}
 
 DRAG_THRESHOLD = 5          # px before a left press becomes a box drag
 DOUBLE_CLICK_TIME = 0.35    # s
@@ -62,7 +82,10 @@ MARKER_TIME = 0.7           # s a command marker stays visible
 _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242, 172, 52),
                 "harvest": (242, 172, 52), "build": (250, 210, 70), "heal": (120, 230, 255),
                 "repair": (190, 230, 90), "pickup": (110, 210, 255), "unload": (110, 210, 255),
-                "bomb": (255, 120, 40), "salvo": (255, 90, 40)}
+                "bomb": (255, 120, 40), "salvo": (255, 90, 40), "attack_move": (255, 140, 60),
+                "land": (110, 210, 255), "repair_building": (190, 230, 90),
+                "field_repair": (190, 230, 90), "sabotage": (255, 70, 40),
+                "mark": (255, 214, 70), "recon": (120, 230, 255), "scanner": (120, 230, 255)}
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +276,105 @@ def _make_cursor(kind: str) -> Tuple[pygame.Surface, Tuple[int, int]]:
             pygame.draw.line(s, col, p0, p1, 2)
         pygame.draw.circle(s, (255, 240, 200), (c, c), 1)
         return s, (c, c)
+    if kind == "attack_move":
+        # the attack crosshair in orange with a small move arrow (attack-move)
+        col = (255, 140, 50)
+        pygame.draw.circle(s, dark, (c, c), 10, 4)
+        pygame.draw.circle(s, col, (c, c), 10, 2)
+        for ang in (0, 90, 180, 270):
+            a = math.radians(ang)
+            p0 = (c + math.cos(a) * 5, c + math.sin(a) * 5)
+            p1 = (c + math.cos(a) * 13, c + math.sin(a) * 13)
+            pygame.draw.line(s, dark, p0, p1, 4)
+            pygame.draw.line(s, col, p0, p1, 2)
+        pts = [(c + 16, c + 9), (c + 9, c + 16), (c + 11, c + 11)]
+        tail = ((c + 6, c + 6), (c + 11, c + 11))
+        pygame.draw.line(s, dark, *tail, 4)
+        pygame.draw.line(s, (110, 240, 120), *tail, 2)
+        _outlined_poly(s, [(c + 16, c + 16), pts[0], pts[1]], (110, 240, 120), dark, 1)
+        return s, (c, c)
+    if kind == "land":
+        # heliport sign: an "H" in a ring with a down arrow
+        col = (110, 210, 255)
+        pygame.draw.circle(s, dark, (c, c + 2), 12, 4)
+        pygame.draw.circle(s, col, (c, c + 2), 12, 2)
+        for x in (c - 5, c + 5):
+            pygame.draw.line(s, dark, (x, c - 4), (x, c + 8), 4)
+            pygame.draw.line(s, col, (x, c - 4), (x, c + 8), 2)
+        pygame.draw.line(s, dark, (c - 5, c + 2), (c + 5, c + 2), 4)
+        pygame.draw.line(s, col, (c - 5, c + 2), (c + 5, c + 2), 2)
+        _outlined_poly(s, [(c, c - 11), (c - 5, c - 16), (c + 5, c - 16)], col, dark, 1)
+        return s, (c, c + 2)
+    if kind in ("repair_building", "field_repair"):
+        # the repair wrench with a small building (bulldozer) or wheel (engineer)
+        img, hot = _make_cursor("repair")
+        s.blit(img, (0, 0))
+        col = (250, 210, 70)
+        if kind == "repair_building":
+            body = pygame.Rect(c - 15, c + 4, 12, 9)
+            pygame.draw.rect(s, dark, body.inflate(2, 2))
+            pygame.draw.rect(s, col, body)
+            pygame.draw.polygon(s, dark, [(c - 16, c + 5), (c - 9, c - 2), (c - 2, c + 5)])
+            pygame.draw.polygon(s, col, [(c - 14, c + 4), (c - 9, c), (c - 4, c + 4)])
+            pygame.draw.rect(s, dark, (c - 11, c + 8, 4, 5))
+        else:
+            pygame.draw.circle(s, dark, (c - 9, c + 9), 7)
+            pygame.draw.circle(s, col, (c - 9, c + 9), 6, 3)
+            pygame.draw.circle(s, dark, (c - 9, c + 9), 2)
+        return s, hot
+    if kind == "sabotage":
+        # a bundle of dynamite with a burning fuse
+        for i, x in enumerate((c - 8, c - 2, c + 4)):
+            r = pygame.Rect(x, c - 6, 6, 18)
+            pygame.draw.rect(s, dark, r.inflate(2, 2), border_radius=2)
+            pygame.draw.rect(s, (210, 40, 30) if i != 1 else (235, 60, 40), r, border_radius=2)
+        pygame.draw.line(s, dark, (c - 9, c + 4), (c + 10, c + 4), 3)
+        pygame.draw.line(s, (60, 50, 40), (c - 9, c + 4), (c + 10, c + 4), 1)
+        pygame.draw.lines(s, (230, 220, 200), False, [(c + 1, c - 7), (c + 3, c - 11),
+                                                       (c + 8, c - 12)], 2)
+        pygame.draw.circle(s, (255, 230, 90), (c + 10, c - 13), 3)
+        pygame.draw.circle(s, (255, 120, 40), (c + 10, c - 13), 2)
+        return s, (c, c + 2)
+    if kind == "mark":
+        # a diamond reticle in a ring (artillery mark)
+        col = (255, 214, 70)
+        pygame.draw.circle(s, dark, (c, c), 14, 3)
+        for i in range(0, 16, 2):
+            a0, a1 = i * math.pi / 8, (i + 1) * math.pi / 8
+            pygame.draw.line(s, col, (c + math.cos(a0) * 13, c + math.sin(a0) * 13),
+                             (c + math.cos(a1) * 13, c + math.sin(a1) * 13), 2)
+        dia = [(c, c - 7), (c + 7, c), (c, c + 7), (c - 7, c)]
+        pygame.draw.polygon(s, dark, dia, 4)
+        pygame.draw.polygon(s, col, dia, 2)
+        pygame.draw.circle(s, (255, 90, 40), (c, c), 2)
+        return s, (c, c)
+    if kind == "recon":
+        # radar ring with sweep arcs (com station recon)
+        col = (120, 230, 255)
+        pygame.draw.circle(s, dark, (c, c), 14, 3)
+        pygame.draw.circle(s, col, (c, c), 13, 1)
+        for rr in (5, 9):
+            box = pygame.Rect(c - rr, c - rr, 2 * rr, 2 * rr)
+            pygame.draw.arc(s, dark, box.inflate(2, 2), -0.4, 1.4, 4)
+            pygame.draw.arc(s, col, box, -0.4, 1.4, 2)
+        pygame.draw.line(s, dark, (c, c), (c + 11, c - 6), 3)
+        pygame.draw.line(s, (200, 255, 230), (c, c), (c + 11, c - 6), 1)
+        pygame.draw.circle(s, (200, 255, 230), (c, c), 2)
+        return s, (c, c)
+    if kind == "scanner":
+        # a box with an antenna and a down arrow (recon scanner drop)
+        col = (120, 230, 255)
+        box = pygame.Rect(c - 7, c + 1, 14, 10)
+        pygame.draw.rect(s, dark, box.inflate(2, 2))
+        pygame.draw.rect(s, (150, 140, 110), box)
+        pygame.draw.line(s, dark, (c + 3, c + 1), (c + 6, c - 8), 3)
+        pygame.draw.line(s, (220, 220, 210), (c + 3, c + 1), (c + 6, c - 8), 1)
+        pygame.draw.circle(s, (255, 80, 60), (c + 6, c - 9), 2)
+        pygame.draw.ellipse(s, dark, (c - 13, c + 10, 26, 8), 3)
+        pygame.draw.ellipse(s, col, (c - 12, c + 11, 24, 6), 1)
+        _outlined_poly(s, [(c - 8, c - 2), (c - 13, c - 8), (c - 10, c - 8), (c - 10, c - 14),
+                           (c - 6, c - 14), (c - 6, c - 8), (c - 3, c - 8)], col, dark, 1)
+        return s, (c, c + 14)
     if kind.startswith("scroll_"):
         # a big arrow pointing in the scroll direction; the hotspot is its tip
         d = next((k for k, v in SCROLL_CURSORS.items() if v == kind), (1, 0))
@@ -285,7 +407,7 @@ def draw_cursor(surf: pygame.Surface, kind: str, pos, t: float = 0.0) -> None:
     Attack / invalid cursors pulse slightly (``t`` = seconds).
     """
     img, (hx, hy) = cursor_image(kind)
-    if kind in ("attack", "move", "bomb", "salvo") and t:
+    if kind in ("attack", "move", "bomb", "salvo", "attack_move", "sabotage") and t:
         k = 1.0 + 0.08 * math.sin(t * 9.0)
         w = int(img.get_width() * k)
         img = pygame.transform.smoothscale(img, (w, w))
@@ -343,8 +465,13 @@ class InputController:
         self.groups: Dict[int, List[int]] = {}
         self.placement_role: Optional[str] = None
         self.placement_tile: Optional[Tuple[int, int]] = None
-        #: ability targeting in progress ("salvo"), or None
+        #: ability targeting in progress (one of :data:`TARGET_MODES`), or None
         self.target_mode: Optional[str] = None
+        #: wall placement: first tile of the line being dragged (None: no drag)
+        self.wall_start: Optional[Tuple[int, int]] = None
+        self._wall_shift = False
+        self._hover_still = 0.0            # s the mouse rested on the same map tile
+        self._hover_tile: Optional[Tuple[int, int]] = None
         self.hover_id: Optional[int] = None
         self.markers: List[list] = []        # [wx, wy, kind, age]
         self.time = 0.0
@@ -416,7 +543,7 @@ class InputController:
         self.enforce_selection_rules()
         if self.placement_role and not self.selected_dozers():
             self.cancel_placement()
-        if self.target_mode == "salvo" and not self.salvo_trucks(ready_only=True):
+        if self.target_mode and not self.target_actors():
             self.cancel_target_mode()
 
     def _carried(self, uid: int) -> bool:
@@ -541,7 +668,10 @@ class InputController:
                 return True
             target = w.entity_at(wx, wy, visible_to=self.pid)
             kind = self._command_kind(target, wx, wy)
-            w.cmd_smart(ids, wx, wy)
+            if self._dozers_fix(target):
+                w.cmd_repair_building(ids, target.id)
+            else:
+                w.cmd_smart(ids, wx, wy)
             if target is not None and kind in SMART_CURSORS and kind not in ("unload", "bomb"):
                 self._add_marker(target.x, target.y, kind)
             elif kind in ("bomb", "unload", "pickup"):
@@ -551,6 +681,14 @@ class InputController:
             self._ui_sound()
             return True
         b = self.selected_building()
+        if b is not None and b.owner == self.pid and not minimap:
+            enemy = self._tower_target(b, wx, wy)
+            if enemy is not None:
+                # an own armed building (tower) takes an enemy in its range
+                w.cmd_attack([b.id], enemy.id)
+                self._add_marker(enemy.x, enemy.y, "attack")
+                self._ui_sound()
+                return True
         if b is not None and b.owner == self.pid and b.defn.produces:
             w.cmd_set_rally(b.id, wx, wy)
             self._add_marker(wx, wy, "rally")
@@ -564,7 +702,7 @@ class InputController:
             self.world.cmd_stop(ids)
 
     # ------------------------------------------------------------------
-    # ability targeting (rocket salvo)
+    # ability targeting (salvo, attack, repair, sabotage, mark, scanner, recon)
     # ------------------------------------------------------------------
     def salvo_trucks(self, ready_only: bool = False) -> List[object]:
         """Selected own rocket trucks (only those that can fire now)."""
@@ -573,6 +711,75 @@ class InputController:
         if ready_only:
             trucks = [u for u in trucks if w.can_salvo(u.id)[0]]
         return trucks
+
+    @staticmethod
+    def can_attack_now(u) -> bool:
+        """Can unit ``u`` carry out an ATTACK order (weapons, or a bomber-mode
+        heavy helicopter without cargo)?"""
+        d = u.defn
+        if d.is_object:
+            return False
+        if d.weapons:
+            return True
+        return d.bomb_load is not None and u.heli_mode == "bomber" and u.carried is None
+
+    def own_armed_building(self):
+        """The selected own completed armed building (tower), or None."""
+        b = self.selected_building()
+        if b is not None and b.owner == self.pid and b.complete and b.weapons:
+            return b
+        return None
+
+    def own_command_building(self, ability: str):
+        """The selected own completed building with ``BuildingDef.<ability>``."""
+        b = self.selected_building()
+        if (b is not None and b.owner == self.pid and b.complete
+                and getattr(b.defn, ability, None) is not None):
+            return b
+        return None
+
+    def target_actors(self, mode: Optional[str] = None) -> List[object]:
+        """The selected own entities a target mode acts with (empty: the mode
+        is not available for the current selection)."""
+        mode = mode or self.target_mode
+        units = self.own_units()
+        if mode == "salvo":
+            return self.salvo_trucks(ready_only=True)
+        if mode == "attack":
+            att = [u for u in units if self.can_attack_now(u)]
+            if att:
+                return att
+            b = self.own_armed_building()
+            return [b] if b is not None and not units else []
+        if mode == "repair":
+            return [u for u in units if u.defn.can_repair_buildings or u.defn.can_field_repair]
+        if mode == "sabotage":
+            return [u for u in units if u.defn.can_sabotage]
+        if mode == "mark":
+            return [u for u in units if u.defn.can_mark]
+        if mode == "scanner":
+            return [u for u in units if u.defn.scanner is not None and u.scanners > 0
+                    and getattr(u, "carried_by", None) is None]
+        if mode == "recon":
+            b = self.own_command_building("recon")
+            return [b] if b is not None else []
+        return []
+
+    def begin_target(self, mode: str) -> bool:
+        """Enter target mode ``mode`` (needs selected entities that can use it)."""
+        if mode == "salvo":
+            return self.begin_salvo()
+        if mode not in TARGET_MODES or not self.target_actors(mode):
+            return False
+        if mode == "recon":
+            ok, reason = self.world.can_recon(self.target_actors(mode)[0].id)
+            if not ok:
+                self.game.notify(reason or "Recon not ready", "warn")
+                return False
+        self.cancel_placement()
+        self.cancel_drag()
+        self.target_mode = mode
+        return True
 
     def begin_salvo(self) -> bool:
         """Enter salvo targeting (needs a selected rocket truck that is ready)."""
@@ -596,6 +803,193 @@ class InputController:
         else:
             self.game.notify("No rocket truck ready", "warn")
         return n
+
+    def apply_target(self, wx: float, wy: float, minimap: bool = False,
+                     keep: bool = False) -> bool:
+        """Left click at world point (wx, wy) in the current target mode.
+
+        Issues the command, then leaves the mode unless ``keep`` (Shift) and
+        the mode can still be used.  ``minimap`` clicks only work for the
+        area modes (:data:`MINIMAP_TARGET_MODES`).  Returns True if a command
+        was given.
+        """
+        mode = self.target_mode
+        if mode is None or (minimap and mode not in MINIMAP_TARGET_MODES):
+            return False
+        handler = {"salvo": self.fire_salvo, "attack": self._target_attack,
+                   "repair": self._target_repair, "sabotage": self._target_sabotage,
+                   "mark": self._target_mark, "scanner": self._target_scanner,
+                   "recon": self._target_recon}[mode]
+        ok = bool(handler(wx, wy))
+        if not ok:
+            snd = getattr(self.game, "sound", None)
+            if snd is not None:
+                snd.play("error")
+        if not (keep and self.target_actors(mode)) and (ok or mode == "salvo"):
+            self.cancel_target_mode()
+        return ok
+
+    def _target_entity(self, wx: float, wy: float):
+        return self.world.entity_at(wx, wy, visible_to=self.pid)
+
+    def _tower_target(self, b, wx: float, wy: float):
+        """Enemy under (wx, wy) that the armed building ``b`` can shoot now."""
+        if b is None or not b.complete or not b.weapons:
+            return None
+        t = self._target_entity(wx, wy)
+        if t is None or t.owner == self.pid or not b.can_attack(t):
+            return None
+        return t if gap(b, t) <= b.range_vs(t) else None
+
+    def attack_cursor(self, wx: float, wy: float) -> str:
+        """Cursor of the ATTACK mode at (wx, wy): attack / attack_move / bomb."""
+        ids = self.own_unit_ids()
+        if ids:
+            act = self.world.attack_action(ids, wx, wy)
+            return {"attack": "attack", "bomb": "bomb", "attack_move": "attack_move"}.get(
+                act, "invalid")
+        return "attack" if self._tower_target(self.own_armed_building(), wx, wy) else "invalid"
+
+    def _target_attack(self, wx: float, wy: float) -> bool:
+        w = self.world
+        ids = self.own_unit_ids()
+        if not ids:
+            b = self.own_armed_building()
+            t = self._tower_target(b, wx, wy)
+            if t is None:
+                self.game.notify("No enemy in range there", "warn")
+                return False
+            w.cmd_attack([b.id], t.id)
+            self._add_marker(t.x, t.y, "attack")
+            self._ui_sound()
+            return True
+        t = self._target_entity(wx, wy)
+        act = w.cmd_attack_at(ids, wx, wy)
+        if not act:
+            self.game.notify("Nothing to attack with", "warn")
+            return False
+        if act == "attack" and t is not None:
+            self._add_marker(t.x, t.y, "attack")
+        else:
+            self._add_marker(wx, wy, "bomb" if act == "bomb" else "attack_move")
+        self._ui_sound()
+        return True
+
+    def repair_cursor(self, wx: float, wy: float) -> str:
+        """Cursor of the REPAIR mode: building (bulldozers) / vehicle (engineers)."""
+        kind, _ = self._repair_plan(self._target_entity(wx, wy))
+        return kind or "invalid"
+
+    def _repair_plan(self, t) -> Tuple[str, List[int]]:
+        """(``"repair_building"`` | ``"field_repair"`` | "", unit ids) for target ``t``."""
+        w = self.world
+        if t is None or t.owner != self.pid:
+            return "", []
+        units = self.target_actors("repair")
+        if t.kind == "building" and t.hp < t.max_hp - 1e-6:
+            ids = [u.id for u in units if w.building_repairable(t, u)]
+            if ids:
+                return "repair_building", ids
+        if t.kind == "unit":
+            ids = [u.id for u in units if w.field_repairable(t, u)]
+            if ids:
+                return "field_repair", ids
+        return "", []
+
+    def _target_repair(self, wx: float, wy: float) -> bool:
+        w = self.world
+        t = self._target_entity(wx, wy)
+        kind, ids = self._repair_plan(t)
+        n = 0
+        if kind == "repair_building":
+            n = w.cmd_repair_building(ids, t.id)
+        elif kind == "field_repair":
+            n = w.cmd_field_repair(ids, t.id)
+        if not n:
+            units = self.target_actors("repair")
+            what = ("a damaged building" if any(u.defn.can_repair_buildings for u in units)
+                    else "")
+            if any(u.defn.can_field_repair for u in units):
+                what = (what + " or vehicle") if what else "a damaged vehicle"
+            self.game.notify(f"Click {what or 'a damaged target'} of yours", "warn")
+            return False
+        self._add_marker(t.x, t.y, kind)
+        self._ui_sound()
+        return True
+
+    def sabotage_target(self, wx: float, wy: float):
+        """Visible enemy building under (wx, wy) the engineers can sabotage."""
+        t = self._target_entity(wx, wy)
+        if t is not None and t.kind == "building" and t.owner != self.pid:
+            return t
+        return None
+
+    def _target_sabotage(self, wx: float, wy: float) -> bool:
+        t = self.sabotage_target(wx, wy)
+        ids = [u.id for u in self.target_actors("sabotage")]
+        n = self.world.cmd_sabotage(ids, t.id) if t is not None and ids else 0
+        if not n:
+            self.game.notify("Click an enemy building", "warn")
+            return False
+        self._add_marker(t.x, t.y, "sabotage")
+        self._ui_sound()
+        return True
+
+    def mark_sniper(self, wx: float, wy: float) -> Tuple[Optional[object], str]:
+        """(sniper that can mark (wx, wy) - the nearest - or None, refusal reason)."""
+        w = self.world
+        best, reason = None, "No sniper"
+        bestd = 1e18
+        for u in self.target_actors("mark"):
+            ok, why = w.can_mark(u.id, wx, wy)
+            d = math.hypot(u.x - wx, u.y - wy)
+            if ok and d < bestd:
+                best, bestd = u, d
+            elif not ok and best is None:
+                reason = why
+        return best, ("" if best is not None else reason)
+
+    def _target_mark(self, wx: float, wy: float) -> bool:
+        u, reason = self.mark_sniper(wx, wy)
+        if u is None or not self.world.cmd_mark(u.id, wx, wy):
+            self.game.notify(reason or "Cannot mark there", "warn")
+            return False
+        self._add_marker(wx, wy, "mark")
+        self._ui_sound()
+        return True
+
+    def _target_scanner(self, wx: float, wy: float) -> bool:
+        ids = [u.id for u in self.target_actors("scanner")]
+        if not ids or not self.world.cmd_drop_scanner(ids, wx, wy):
+            self.game.notify("No scanner box loaded - land on a heliport", "warn")
+            return False
+        self._add_marker(wx, wy, "scanner")
+        self._ui_sound()
+        return True
+
+    def _target_recon(self, wx: float, wy: float) -> bool:
+        acts = self.target_actors("recon")
+        if not acts or not self.world.cmd_recon(acts[0].id, wx, wy):
+            return False
+        self._add_marker(wx, wy, "recon")
+        self._ui_sound()
+        return True
+
+    def target_cursor(self, wx: float, wy: float) -> str:
+        """Cursor for the current target mode at world point (wx, wy)."""
+        mode = self.target_mode
+        if mode == "attack":
+            return self.attack_cursor(wx, wy)
+        if mode == "repair":
+            return self.repair_cursor(wx, wy)
+        if mode == "sabotage":
+            return "sabotage" if self.sabotage_target(wx, wy) is not None else "invalid"
+        if mode == "mark":
+            return "mark" if self.mark_sniper(wx, wy)[0] is not None else "invalid"
+        if mode == "recon":
+            return "recon" if self.world.map.in_bounds(int(wx // TILE), int(wy // TILE)) \
+                else "invalid"
+        return TARGET_CURSORS.get(mode, "arrow")
 
     def go_home(self) -> None:
         """Centre the camera on the main building (or any own building/unit)."""
@@ -672,6 +1066,69 @@ class InputController:
     def cancel_placement(self) -> None:
         self.placement_role = None
         self.placement_tile = None
+        self.wall_start = None
+
+    # -- wall lines (press, drag, release) ----------------------------------
+    def wall_mode(self) -> bool:
+        """Is the placement a drag-placed wall line?"""
+        if not self.placement_role:
+            return False
+        faction = self.world.players[self.pid].faction
+        return bool(getattr(data.building_def(faction, self.placement_role), "wall", False))
+
+    def wall_cells(self) -> List[Tuple[int, int]]:
+        """Tiles of the wall line being dragged (or the single tile under the
+        mouse before the press)."""
+        if self.placement_tile is None:
+            return []
+        if self.wall_start is None:
+            return [self.placement_tile]
+        (x0, y0), (x1, y1) = self.wall_start, self.placement_tile
+        return self.world.wall_line(x0, y0, x1, y1)
+
+    def wall_info(self) -> Optional[dict]:
+        """The wall ghost: ``{"faction", "role", "segments": [(tx, ty, problem)],
+        "cost" (per segment), "total" (oil for the valid ones), "valid" (count),
+        "affordable" (count the oil pays for), "dragging"}``; None outside wall
+        placement."""
+        if not self.wall_mode() or self.placement_tile is None:
+            return None
+        w = self.world
+        p = w.players[self.pid]
+        dozers = self.selected_dozers()
+        segs = w.wall_plan(self.pid, self.wall_cells(), dozers[0] if dozers else None)
+        cost = data.building_def(p.faction, self.placement_role).cost
+        valid = sum(1 for s in segs if not s[2])
+        afford = int(p.oil // cost) if cost > 0 else valid
+        return {"faction": p.faction, "role": self.placement_role, "segments": segs,
+                "cost": cost, "total": valid * cost, "valid": valid,
+                "affordable": min(valid, afford), "dragging": self.wall_start is not None}
+
+    def start_wall(self, pos, shift: bool = False) -> None:
+        """Left press in wall placement: the line starts at the tile under ``pos``."""
+        self._update_placement_tile(pos)
+        if self.placement_tile is not None:
+            self.wall_start = self.placement_tile
+            self._wall_shift = shift
+
+    def finish_wall(self, pos, shift: bool = False) -> int:
+        """Left release: queue the dragged line for the selected bulldozers.
+        Returns the number of segments placed."""
+        self._update_placement_tile(pos)
+        cells = self.wall_cells()
+        self.wall_start = None
+        dozers = self.selected_dozers()
+        if not cells or not dozers:
+            self.cancel_placement()
+            return 0
+        n = self.world.cmd_build_wall([u.id for u in dozers], cells)
+        if n:
+            mx, my = cells[len(cells) // 2]
+            self._add_marker((mx + 0.5) * TILE, (my + 0.5) * TILE, "build")
+            self._ui_sound()
+            if not (shift or self._wall_shift):
+                self.cancel_placement()   # Shift: keep drawing walls
+        return n
 
     def _footprint(self, role: str) -> Tuple[int, int]:
         faction = self.world.players[self.pid].faction
@@ -734,8 +1191,9 @@ class InputController:
         return m.buildable(x, y)
 
     def placement_info(self) -> Optional[dict]:
-        """Ghost description for ``WorldRenderer.draw(placement=...)``."""
-        if not self.placement_role or self.placement_tile is None:
+        """Ghost description for ``WorldRenderer.draw(placement=...)`` (None for
+        wall lines: :meth:`draw_overlay` draws their ghost)."""
+        if not self.placement_role or self.placement_tile is None or self.wall_mode():
             return None
         role = self.placement_role
         tx, ty = self.placement_tile
@@ -778,13 +1236,16 @@ class InputController:
                 return True
             if ev.button == 1 and vr.collidepoint(ev.pos):
                 if self.placement_role:
+                    if self.wall_mode():
+                        self.start_wall(ev.pos, app.shift_held())
+                        return True
                     self._update_placement_tile(ev.pos)
                     self.try_place()
                     return True
-                if self.target_mode == "salvo":
-                    self.fire_salvo(*self.camera.screen_to_world(*ev.pos))
-                    if not (app.shift_held() and self.salvo_trucks(ready_only=True)):
-                        self.cancel_target_mode()   # Shift: keep aiming with the rest
+                if self.target_mode:
+                    # Shift: keep the mode (e.g. aim with the remaining trucks)
+                    self.apply_target(*self.camera.screen_to_world(*ev.pos),
+                                      keep=app.shift_held())
                     return True
                 self._press = (int(ev.pos[0]), int(ev.pos[1]))
                 self._press_world = self.camera.screen_to_world(*ev.pos)
@@ -811,6 +1272,9 @@ class InputController:
         if ev.type == pygame.MOUSEBUTTONUP:
             if ev.button == 2 and self.camera.dragging:
                 self.camera.end_drag()
+                return True
+            if ev.button == 1 and self.wall_start is not None:
+                self.finish_wall(ev.pos, app.shift_held())
                 return True
             if ev.button == 1 and self._press is not None:
                 shift = self._press_shift or app.shift_held()
@@ -869,6 +1333,13 @@ class InputController:
         """Forget every mouse-button state (the button-up may never arrive)."""
         self.cancel_drag()
         self.camera.end_drag()
+        self.wall_start = None
+
+    def pointer_busy(self) -> bool:
+        """Does a map-view mouse interaction wait for its button release (box
+        drag, wall drag, middle-button pan)?  The release then goes here even
+        over the sidebar."""
+        return self._press is not None or self.wall_start is not None or self.camera.dragging
 
     def _click(self, pos, shift: bool) -> None:
         self._click_world(self.camera.screen_to_world(*pos), shift)
@@ -903,14 +1374,21 @@ class InputController:
         if k in (pygame.K_h, pygame.K_SPACE):
             self.go_home()
             return True
-        if k == pygame.K_ESCAPE and (self.placement_role or self.target_mode
-                                     or self._press is not None):
+        if k == pygame.K_ESCAPE and self.cancelable():
             # Esc cancels a box drag / placement / targeting before it opens the menu
-            self.cancel_drag()
-            self.cancel_placement()
-            self.cancel_target_mode()
+            self.cancel_all()
             return True
         return False
+
+    def cancelable(self) -> bool:
+        """Is there a placement / targeting / box drag that Esc would cancel?"""
+        return bool(self.placement_role or self.target_mode or self._press is not None)
+
+    def cancel_all(self) -> None:
+        """Esc: cancel a box drag, building / wall placement and targeting."""
+        self.cancel_drag()
+        self.cancel_placement()
+        self.cancel_target_mode()
 
     # ------------------------------------------------------------------
     # per frame
@@ -923,13 +1401,31 @@ class InputController:
             wx, wy = self.camera.screen_to_world(*pos)
             e = self.world.entity_at(wx, wy, visible_to=self.pid)
             self.hover_id = e.id if e is not None else None
+            tile = (int(wx // TILE), int(wy // TILE))
+            if tile == self._hover_tile:
+                self._hover_still += dt
+            else:
+                self._hover_tile, self._hover_still = tile, 0.0
         else:
             self.hover_id = None
+            self._hover_tile, self._hover_still = None, 0.0
         self._update_drag(pos)
         self._update_placement_tile(pos)
         for m in self.markers:
             m[3] += dt
         self.markers = [m for m in self.markers if m[3] < MARKER_TIME]
+
+    def _dozers_fix(self, target) -> bool:
+        """Do the selected (undamaged) bulldozers repair the damaged own building
+        ``target`` on a right click?  Takes precedence over parking a single
+        bulldozer on a damaged repair station's pad."""
+        if (target is None or target.kind != "building" or target.owner != self.pid
+                or target.hp >= target.max_hp - 1e-6):
+            return False
+        units = self.own_units()
+        return bool(units) and all(
+            u.defn.can_repair_buildings and u.hp >= u.max_hp - 1e-6
+            and self.world.building_repairable(target, u) for u in units)
 
     def _command_kind(self, target, wx: float, wy: float) -> str:
         """What a right click at (wx, wy) on ``target`` would do.
@@ -941,6 +1437,8 @@ class InputController:
         """
         units = self.own_units()
         if units and not self.game.app.ctrl_held():
+            if self._dozers_fix(target):
+                return "repair_building"
             act = self.world.smart_action([u.id for u in units], wx, wy)
             if act in SMART_CURSORS:
                 return act
@@ -964,10 +1462,13 @@ class InputController:
         if not self.camera.view_rect.collidepoint(pos):
             return "arrow"
         if self.placement_role:
+            if self.wall_mode():
+                info = self.wall_info()
+                return "build" if info and info["valid"] else "invalid"
             info = self.placement_info()
             return "build" if info and info["valid"] else "invalid"
-        if self.target_mode == "salvo":
-            return "salvo"
+        if self.target_mode:
+            return self.target_cursor(*self.camera.screen_to_world(*pos))
         if self._press is not None:
             return "arrow"
         wx, wy = self.camera.screen_to_world(*pos)
@@ -975,6 +1476,8 @@ class InputController:
         if self.own_units():
             return self._command_kind(target, wx, wy)
         b = self.selected_building()
+        if b is not None and b.owner == self.pid and self._tower_target(b, wx, wy) is not None:
+            return "attack"
         if target is not None:
             return "select"
         if b is not None and b.owner == self.pid and b.defn.produces and b.complete:
@@ -985,9 +1488,18 @@ class InputController:
     # drawing
     # ------------------------------------------------------------------
     def draw_overlay(self, surf: pygame.Surface) -> None:
-        """Command markers (expanding rings / chevrons) and the salvo preview."""
+        """Command markers (expanding rings / chevrons), the target-mode
+        previews, the wall line ghost and the oil-field hover label."""
         if self.target_mode == "salvo":
             self._draw_salvo_preview(surf)
+        elif self.target_mode:
+            self._draw_target_preview(surf)
+        if self.wall_mode():
+            self._draw_wall_ghost(surf)
+        elif self.placement_role == "oil_rig" or (
+                not self.placement_role and not self.target_mode and self._press is None
+                and self.hover_id is None and self._hover_still > 0.45):
+            self._draw_field_label(surf)
         if not self.markers:
             return
         cam = self.camera
@@ -1007,7 +1519,7 @@ class InputController:
                     tip = (sx + ux * d, sy + uy * d)
                     pygame.draw.line(surf, col, tip, (tip[0] + ux * 5 - uy * 4, tip[1] + uy * 5 + ux * 3), 2)
                     pygame.draw.line(surf, col, tip, (tip[0] + ux * 5 + uy * 4, tip[1] + uy * 5 - ux * 3), 2)
-            elif kind in ("attack", "bomb", "salvo"):
+            elif kind in ("attack", "bomb", "salvo", "attack_move", "sabotage", "mark"):
                 pygame.draw.line(surf, col, (sx - r, sy), (sx + r, sy), 1)
                 pygame.draw.line(surf, col, (sx, sy - r), (sx, sy + r), 1)
             elif kind in ("pickup", "unload"):
@@ -1016,6 +1528,212 @@ class InputController:
                 pygame.draw.line(surf, col, (sx, sy - 6), (sx, sy + 6), 2)
                 pygame.draw.line(surf, col, tip, (sx - 4, tip[1] + 4 * up), 2)
                 pygame.draw.line(surf, col, tip, (sx + 4, tip[1] + 4 * up), 2)
+        surf.set_clip(old)
+
+    # -- target previews ------------------------------------------------------
+    def _plate(self, surf: pygame.Surface, pos, lines, below: int = 18) -> None:
+        """Dark label plate with text ``lines`` [(text, size, colour, bold)]
+        centred below screen point ``pos``."""
+        imgs = [text(t, sz, col, bold) for t, sz, col, bold in lines]
+        if not imgs:
+            return
+        bw = max(img.get_width() for img in imgs) + 10
+        bh = sum(img.get_height() for img in imgs) + 4
+        vr = self.camera.view_rect
+        x = min(max(int(pos[0]) - bw // 2, vr.x + 2), vr.right - bw - 2)
+        y = int(pos[1]) + below
+        if y + bh > vr.bottom - 2:
+            y = int(pos[1]) - below - bh
+        plate = pygame.Surface((bw, bh), pygame.SRCALPHA)
+        plate.fill((10, 8, 6, 170))
+        surf.blit(plate, (x, y))
+        y += 2
+        for img in imgs:
+            surf.blit(img, img.get_rect(midtop=(x + bw // 2, y)))
+            y += img.get_height()
+
+    def _area(self, surf: pygame.Surface, pos, radius: float, col, ok: bool = True) -> None:
+        """Translucent target circle (``radius`` px) at screen ``pos``."""
+        r = max(4, int(radius))
+        if not ok:
+            col = (250, 70, 50)
+        pulse = 0.5 + 0.5 * math.sin(self.time * 5.0)
+        area = pygame.Surface((2 * r + 6, 2 * r + 6), pygame.SRCALPHA)
+        c = (r + 3, r + 3)
+        pygame.draw.circle(area, col + (int(26 + 26 * pulse),), c, r)
+        pygame.draw.circle(area, (12, 10, 8, 190), c, r + 1, 3)
+        pygame.draw.circle(area, col + (230,), c, r, 2)
+        surf.blit(area, (int(pos[0]) - c[0], int(pos[1]) - c[1]))
+
+    def _draw_target_preview(self, surf: pygame.Surface) -> None:
+        """Range rings, the affected area and a label for the target modes."""
+        cam = self.camera
+        pos = self.game.app.mouse_pos
+        mode = self.target_mode
+        acts = self.target_actors()
+        if not acts or not cam.view_rect.collidepoint(pos):
+            return
+        w = self.world
+        wx, wy = cam.screen_to_world(*pos)
+        old = surf.get_clip()
+        surf.set_clip(cam.view_rect)
+        lines = []
+        dim = Theme.TEXT_DIM
+        if mode == "attack":
+            kind = self.target_cursor(wx, wy)
+            b = self.own_armed_building()
+            if b is not None and not self.own_units():
+                rng = max((b.weapon_range(wp) for wp in b.weapons), default=0.0)
+                _dashed_circle(surf, (255, 110, 70, 110), cam.world_to_screen(b.x, b.y),
+                               rng + b.w * TILE / 2.0)
+            label = {"attack": "ATTACK", "bomb": "BOMB RUN", "attack_move": "ATTACK-MOVE",
+                     "invalid": "OUT OF RANGE" if b is not None else "NO TARGET"}[kind]
+            lines.append((label, 13, (255, 150, 90) if kind != "invalid" else Theme.BAD, True))
+            if kind == "attack_move":
+                lines.append(("engage enemies on the way", 11, dim, False))
+        elif mode == "mark":
+            u, reason = self.mark_sniper(wx, wy)
+            for s_ in acts:
+                _dashed_circle(surf, (255, 214, 70, 110), cam.world_to_screen(s_.x, s_.y),
+                               s_.sight_px)
+            md = acts[0].defn.mark
+            self._area(surf, pos, md.radius_px, (255, 214, 70), u is not None)
+            lines.append((f"ARTILLERY MARK  {md.duration:g} s", 13, (255, 214, 90), True))
+            if u is None:
+                lines.append((reason or "Out of sight", 11, Theme.BAD, False))
+            else:
+                trucks = [t for t in w.units_of(self.pid)
+                          if getattr(t, "marks_artillery", False)
+                          and math.hypot(t.x - wx, t.y - wy) <= t.max_mark_range()]
+                n = len(trucks)
+                lines.append((f"{n} fortified cannon truck{'s' if n != 1 else ''} in range"
+                              if n else "no fortified cannon truck in range", 11,
+                              Theme.GOOD if n else dim, False))
+        elif mode == "recon":
+            rd = acts[0].defn.recon
+            self._area(surf, pos, rd.radius_px, (120, 230, 255),
+                       w.map.in_bounds(int(wx // TILE), int(wy // TILE)))
+            lines.append((f"RECON  reveal for {rd.duration:g} s", 13, (140, 230, 255), True))
+        elif mode == "scanner":
+            heli = min(acts, key=lambda u: (u.x - wx) ** 2 + (u.y - wy) ** 2)
+            role = heli.defn.scanner.role
+            try:
+                sd = data.unit_def(heli.faction, role)
+                radius, life = sd.sight_px, sd.lifetime
+            except KeyError:
+                radius, life = 7 * TILE, 120.0
+            _dashed_line(surf, (120, 230, 255), cam.world_to_screen(heli.x, heli.y,
+                                                                   getattr(heli, "z", 0.0)), pos)
+            self._area(surf, pos, radius, (120, 230, 255))
+            lines.append((f"DROP SCANNER  reveals {life / 60.0:g} min", 13, (140, 230, 255),
+                          True))
+        elif mode == "repair":
+            kind = self.repair_cursor(wx, wy)
+            lines.append(({"repair_building": "REPAIR BUILDING", "field_repair":
+                           "REPAIR VEHICLE"}.get(kind, "REPAIR"), 13, (190, 230, 90), True))
+            if kind == "invalid":
+                lines.append(("click a damaged own building / vehicle", 11, dim, False))
+        elif mode == "sabotage":
+            ok = self.sabotage_target(wx, wy) is not None
+            lines.append(("SABOTAGE", 13, (255, 110, 80), True))
+            if not ok:
+                lines.append(("click an enemy building", 11, dim, False))
+        self._plate(surf, pos, lines)
+        surf.set_clip(old)
+
+    # -- wall line ghost --------------------------------------------------------
+    def _wall_sprite(self, faction: str, role: str):
+        """(surface, anchor) of the wall ghost sprite, or None (no model yet)."""
+        key = (faction, role)
+        cache = self.__dict__.setdefault("_wall_sprites", {})
+        if key not in cache:
+            sp = getattr(self.game, "sprites", None)
+            try:
+                cache[key] = sp.ghost(faction, role) if sp is not None else None
+            except Exception:           # the model is not there yet: plain blocks
+                cache[key] = None
+        return cache[key]
+
+    def _draw_wall_ghost(self, surf: pygame.Surface) -> None:
+        """Wall line ghost: one tile per segment (green = OK, red = blocked,
+        amber = more than the oil pays for) and the total cost."""
+        info = self.wall_info()
+        if info is None:
+            return
+        cam = self.camera
+        old = surf.get_clip()
+        surf.set_clip(cam.view_rect)
+        sprite = self._wall_sprite(info["faction"], info["role"])
+        ok_n = 0
+        pts = []
+        tint = pygame.Surface((TILE, TILE), pygame.SRCALPHA)
+        for tx, ty, prob in info["segments"]:
+            sx, sy = cam.world_to_screen(tx * TILE, ty * TILE)
+            if not prob:
+                ok_n += 1
+            col = ((90, 240, 110) if ok_n <= info["affordable"] else (250, 190, 60)) \
+                if not prob else (250, 70, 50)
+            tint.fill(col + (70,))
+            surf.blit(tint, (sx, sy))
+            if not prob:
+                pts.append((sx + TILE // 2, sy + TILE // 2))
+                if sprite is not None:
+                    img, (gx, gy) = sprite
+                    surf.blit(img, (sx + gx, sy + gy))
+                else:
+                    block = pygame.Rect(sx + 5, sy + 5, TILE - 10, TILE - 10)
+                    pygame.draw.rect(surf, (150, 146, 136), block)
+                    pygame.draw.rect(surf, (70, 66, 60), block, 2)
+            else:
+                pygame.draw.line(surf, col, (sx + 8, sy + 8), (sx + TILE - 8, sy + TILE - 8), 2)
+                pygame.draw.line(surf, col, (sx + TILE - 8, sy + 8), (sx + 8, sy + TILE - 8), 2)
+            pygame.draw.rect(surf, col, (sx, sy, TILE, TILE), 1)
+        if len(pts) > 1:
+            pygame.draw.lines(surf, (230, 226, 210), False, pts, 1)
+        n, bad = info["valid"], len(info["segments"]) - info["valid"]
+        pos = self.game.app.mouse_pos
+        cost_col = Theme.AMBER if info["affordable"] >= n else Theme.BAD
+        lines = [(f"WALL  {n} x {info['cost']} = {info['total']} oil", 13, cost_col, True)]
+        if bad:
+            lines.append((f"{bad} segment{'s' if bad != 1 else ''} blocked", 11, Theme.BAD, False))
+        if info["affordable"] < n:
+            lines.append((f"oil for {info['affordable']} only", 11, Theme.BAD, False))
+        if not info["dragging"]:
+            lines.append(("press and drag to draw a line", 11, Theme.TEXT_DIM, False))
+        self._plate(surf, pos, lines, below=22)
+        surf.set_clip(old)
+
+    # -- oil field label --------------------------------------------------------
+    def _draw_field_label(self, surf: pygame.Surface) -> None:
+        """"Deep field" / "Oil field" label for the explored oil field under the
+        mouse (hover, and while placing an oil rig)."""
+        cam = self.camera
+        pos = self.game.app.mouse_pos
+        if not cam.view_rect.collidepoint(pos):
+            return
+        w = self.world
+        m = w.map
+        wx, wy = cam.screen_to_world(*pos)
+        tx, ty = int(wx // TILE), int(wy // TILE)
+        if not m.in_bounds(tx, ty):
+            return
+        field = m.field_at(tx, ty)
+        if field is None and self.placement_role == "oil_rig" and self.placement_tile:
+            px, py = self.placement_tile
+            field = m.field_at(px, py) or m.field_at(px + 1, py + 1)
+        if field is None or not w.players[self.pid].explored[ty * m.width + tx]:
+            return
+        deep = bool(getattr(field, "deep", False))
+        lines = [("Deep field" if deep else "Oil field", 13,
+                  Theme.AMBER_GLOW if deep else Theme.AMBER, True),
+                 (f"Reserve {int(field.reserve):,}", 11, Theme.TEXT_DIM, False)]
+        if deep:
+            lines.append(("rigs pump +60% with the drill upgrade" if not w.has_upgrade(
+                self.pid, "drill_improvement") else "drill upgrade: +60% oil", 11,
+                Theme.TEXT_DIM, False))
+        old = surf.get_clip()
+        surf.set_clip(cam.view_rect)
+        self._plate(surf, pos, lines, below=26)
         surf.set_clip(old)
 
     def _draw_salvo_preview(self, surf: pygame.Surface) -> None:

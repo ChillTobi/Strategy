@@ -20,7 +20,8 @@ import random
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
-from .entities import (Building, Entity, Projectile, Unit, gap, point_rect_dist)
+from .entities import (FORTIFIED_REASON, Building, Entity, Projectile, Unit, gap,
+                       point_rect_dist)
 from .mapgen import OIL, GameMap
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
 from .settings import HEIGHT_SCALE, MAP_SIZES, SIM_DT, TILE
@@ -77,6 +78,9 @@ BUILDING_RISE: Dict[Tuple[str, str], Tuple[float, float]] = {
     ("coalition", "cannon_tower"): (15, 13), ("coalition", "flak_tower"): (18, 13),
     ("raiders", "com_station"): (20, 19), ("raiders", "repair_station"): (12, 16),
     ("raiders", "cannon_tower"): (11, 9), ("raiders", "flak_tower"): (17, 12),
+    # feature update 3 (a wall segment stays inside its tile)
+    ("coalition", "science_center"): (6, 14), ("coalition", "concrete_wall"): (0, 0),
+    ("raiders", "science_center"): (4, 15), ("raiders", "concrete_wall"): (0, 0),
 }
 _MAX_RISE = max(max(v) for v in BUILDING_RISE.values())
 
@@ -107,6 +111,8 @@ class Player:
         self.was_low_power = False
         #: radar (minimap) state of the last tick, for the "radar" event
         self.had_radar = False
+        #: researched upgrade ids, in the order they were completed
+        self.upgrades: List[str] = []
 
     @property
     def name(self) -> str:
@@ -130,7 +136,8 @@ class Player:
                 "explored": base64.b64encode(bytes(self.explored)).decode("ascii"),
                 "visible": base64.b64encode(bytes(self.visible)).decode("ascii"),
                 "defeated": self.defeated, "stats": dict(self.stats),
-                "was_low_power": self.was_low_power, "had_radar": self.had_radar}
+                "was_low_power": self.was_low_power, "had_radar": self.had_radar,
+                "upgrades": list(self.upgrades)}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Player":
@@ -145,6 +152,7 @@ class Player:
         p.stats.update(d.get("stats", {}))
         p.was_low_power = bool(d.get("was_low_power", False))
         p.had_radar = bool(d.get("had_radar", False))
+        p.upgrades = [str(u) for u in d.get("upgrades", [])]
         return p
 
 
@@ -198,6 +206,12 @@ class World:
         self._active_search = None
         self.under_attack_t: List[float] = [-1e9, -1e9]
         self.depleted_fields: List[int] = [f.id for f in m.oil_fields if f.reserve <= 0]
+        #: temporary fog reveals (com station recon): dicts with "pid", "x", "y"
+        #: (world px), "radius" (px), "until" (world time), "kind" ("recon")
+        self.reveals: List[dict] = []
+        #: sniper artillery marks: dicts with "pid", "sniper" (unit id), "x", "y",
+        #: "radius" (px), "until" (world time)
+        self.marks: List[dict] = []
         self.pf = PathFinder(W, H, m.ground_passable)
         self._speed = [m.speed_mult(tx, ty) for ty in range(H) for tx in range(W)]
         self._ones = b"\x01" * W
@@ -223,10 +237,11 @@ class World:
         for p in self.players:
             sx, sy = self.map.start_positions[p.id]
             hq = self.spawn_building(p.id, "main_building", sx, sy, complete=True)
-            spot = self.spawn_spot(hq)
-            if spot is None:
-                spot = (hq.x, hq.y + 2 * TILE)
-            self.spawn_unit(p.id, "bulldozer", spot[0], spot[1])
+            for role in data.START_UNITS:
+                spot = self.spawn_spot(hq)
+                if spot is None:
+                    spot = (hq.x, hq.y + 2 * TILE)
+                self.spawn_unit(p.id, role, spot[0], spot[1])
 
     def _reveal_start_areas(self) -> None:
         """Mark each player's home area and its nearby oil fields as explored.
@@ -263,6 +278,9 @@ class World:
                    angle: float = math.pi / 2) -> Unit:
         """Create a unit (no cost, no event). Used by production, setup and tests."""
         u = Unit(self._new_id(), pid, self.players[pid].faction, role, x, y, angle)
+        self.apply_upgrades(u)
+        if u.defn.scanner is not None and self.has_upgrade(pid, "recon_drop"):
+            u.scanners = u.defn.scanner.count
         self.entities[u.id] = u
         self._buckets_dirty = True
         return u
@@ -271,6 +289,7 @@ class World:
                        complete: bool = True) -> Building:
         """Create a building on the grid (no cost, no validation)."""
         b = Building(self._new_id(), pid, self.players[pid].faction, role, tx, ty, complete)
+        self.apply_upgrades(b)
         self.entities[b.id] = b
         self._hq_tick = -1
         self._occupy(b)
@@ -502,7 +521,7 @@ class World:
         x1, y1 = x0 + w, y0 + h
         out = []
         for e in self.entities.values():
-            if e.kind != "unit" or e.owner != pid or not e.alive:
+            if e.kind != "unit" or e.owner != pid or not e.alive or e.defn.is_object:
                 continue
             ey = e.y - e.z * HEIGHT_SCALE
             if x0 <= e.x <= x1 and y0 <= ey <= y1:
@@ -513,8 +532,18 @@ class World:
     # visibility
     # ------------------------------------------------------------------
     def is_visible_to(self, entity: Entity, pid: int) -> bool:
-        """Fog-of-war check: can player ``pid`` currently see ``entity``?"""
-        if not self.fog_of_war or entity.owner == pid:
+        """Can player ``pid`` currently see ``entity``?
+
+        Fog of war, plus stealth: an enemy's hidden sniper is invisible (also
+        with the fog off).  Its owner always sees it.  Everything that draws,
+        lists or targets enemies (renderer, minimap, auto-targeting, the AI,
+        ``entity_at(visible_to=...)``) goes through this check.
+        """
+        if entity.owner == pid:
+            return True
+        if entity.kind == "unit" and entity.hidden:
+            return False
+        if not self.fog_of_war:
             return True
         vis = self.players[pid].visible
         W = self.map.width
@@ -528,6 +557,24 @@ class World:
             for x in range(entity.tx, entity.tx + entity.w):
                 if vis[row + x]:
                     return True
+        return False
+
+    def visible_enemies(self, pid: int, x: Optional[float] = None, y: Optional[float] = None,
+                        radius: Optional[float] = None) -> List[Entity]:
+        """Enemy entities player ``pid`` can see (fog and stealth), optionally
+        only those within ``radius`` px of (x, y)."""
+        if radius is not None and x is not None and y is not None:
+            cands = self.entities_in_radius(x, y, radius)
+        else:
+            cands = [e for e in self.entities.values() if e.alive]
+        return [e for e in cands if e.owner != pid and self.is_visible_to(e, pid)]
+
+    def enemy_near(self, u: Entity, radius: float) -> bool:
+        """Is any enemy unit / building within ``radius`` px of ``u``
+        (seen or not: used for stealth detection)?"""
+        for e in self.entities_in_radius(u.x, u.y, radius):
+            if e.owner != u.owner:
+                return True
         return False
 
     def tile_visible(self, pid: int, tx: int, ty: int) -> bool:
@@ -586,13 +633,39 @@ class World:
                 seg = ones[:x1 - x0]
                 vis[row + x0:row + x1] = seg
                 exp[row + x0:row + x1] = seg
+        # temporary reveals (com station recon) work like normal vision
+        for r in self.reveals:
+            if r["until"] > self.time:
+                self._reveal_circle(r["pid"], r["x"], r["y"], r["radius"])
+
+    def _reveal_circle(self, pid: int, x: float, y: float, radius_px: float) -> None:
+        """Mark a circle around world point (x, y) visible + explored for ``pid``."""
+        if not 0 <= pid < len(self.players):
+            return
+        m = self.map
+        W, H = m.width, m.height
+        p = self.players[pid]
+        vis, exp = p.visible, p.explored
+        cx, cy = int(x // TILE), int(y // TILE)
+        ones = self._ones
+        for dy, hw in self._circle(max(0, int(round(radius_px / TILE)))):
+            ty = cy + dy
+            if ty < 0 or ty >= H:
+                continue
+            x0, x1 = max(0, cx - hw), min(W, cx + hw + 1)
+            if x0 >= x1:
+                continue
+            row = ty * W
+            seg = ones[:x1 - x0]
+            vis[row + x0:row + x1] = seg
+            exp[row + x0:row + x1] = seg
 
     # ------------------------------------------------------------------
     # build / train validation
     # ------------------------------------------------------------------
     def can_build_role(self, pid: int, role: str) -> Tuple[bool, str]:
         """May player ``pid`` construct ``role`` (main building + prerequisites)?"""
-        if role not in data.BUILDING_ROLES:
+        if role not in data.ALL_BUILDING_ROLES:
             return False, "Unknown building"
         p = self.players[pid]
         defn = data.building_def(p.faction, role)
@@ -608,13 +681,15 @@ class World:
 
     def can_produce(self, pid: int, unit_role: str) -> Tuple[bool, str]:
         """Can player ``pid`` train ``unit_role`` (producer + prerequisites)?"""
-        if unit_role not in data.UNIT_ROLES:
+        if unit_role not in data.ALL_UNIT_ROLES:
             return False, "Unknown unit"
         p = self.players[pid]
         udef = data.unit_def(p.faction, unit_role)
         if not any(e.kind == "building" and e.owner == pid and e.complete
                    and e.role in udef.produced_at and unit_role in e.defn.produces
                    for e in self.entities.values()):
+            if not udef.produced_at:
+                return False, "Cannot be produced"
             names = " or ".join(data.building_def(p.faction, r).name for r in udef.produced_at)
             return False, f"Requires {names}"
         for pre in udef.prereqs:
@@ -633,7 +708,7 @@ class World:
         reported as such.  (The computer player plans with the full map
         layout anyway, so the explored check does not apply to it.)
         """
-        if role not in data.BUILDING_ROLES:
+        if role not in data.ALL_BUILDING_ROLES:
             return "Unknown building"
         p = self.players[pid]
         defn = data.building_def(p.faction, role)
@@ -679,6 +754,9 @@ class World:
                     and x0 - 2 <= e.x <= x1 + 2 and y0 - 2 <= e.y <= y1 + 2
                     and self.is_visible_to(e, pid)):
                 return "Blocked by enemy units"
+            if (e.kind == "unit" and e.alive and e.owner == pid and e.immobile
+                    and x0 - 2 <= e.x <= x1 + 2 and y0 - 2 <= e.y <= y1 + 2):
+                return "Blocked by a fortified unit"
         comps = self._builder_components(pid, builder)
         if comps and not any(self.pf.passable(rx, ry) and self.pf.component(rx, ry) in comps
                              for rx, ry in self._ring_rect(tx, ty, w, h)):
@@ -738,12 +816,23 @@ class World:
     # commands
     # ------------------------------------------------------------------
     def _units(self, ids: Iterable[int]) -> List[Unit]:
+        """Alive units of ``ids`` that take orders (static objects never do)."""
         out = []
         for i in ids:
             e = self.entities.get(i)
-            if e is not None and e.alive and e.kind == "unit":
+            if e is not None and e.alive and e.kind == "unit" and not e.defn.is_object:
                 out.append(e)
         return out
+
+    def _mobile(self, units: List[Unit]) -> List[Unit]:
+        """``units`` without the immobile (fortified / deploying) ones; those
+        refuse the move with one ``cannot_move`` event per command."""
+        stuck = [u for u in units if u.immobile]
+        if not stuck:
+            return units
+        self.emit("cannot_move", pid=stuck[0].owner, id=stuck[0].id,
+                  ids=[u.id for u in stuck], reason=FORTIFIED_REASON)
+        return [u for u in units if not u.immobile]
 
     def cmd_move(self, ids, x: float, y: float, queue: bool = False,
                  avoid: Optional[set] = None) -> None:
@@ -752,7 +841,7 @@ class World:
         ``avoid``: tiles no ground unit's formation slot may lie on (e.g. a
         repair pad).
         """
-        units = self._units(ids)
+        units = self._mobile(self._units(ids))
         if not units:
             return
         slots = self._formation(units, x, y, avoid)
@@ -831,18 +920,41 @@ class World:
         return out
 
     def cmd_attack(self, ids, target_id: int) -> None:
-        """Attack ``target_id``; units that cannot hit it move toward it."""
+        """Attack ``target_id``; units that cannot hit it move toward it.
+
+        Bomber-mode heavy helicopters bomb ground targets.  Own armed
+        buildings among ``ids`` (towers) take the target if it is in range.
+        Fortified units only take a target within their reach (sniper marks
+        included); otherwise they refuse with a ``cannot_move`` notice.
+        """
         target = self.get(target_id)
         if target is None:
             return
+        for i in ids:
+            b = self.entities.get(i)
+            if (b is not None and b.kind == "building" and b.alive and b.weapons
+                    and b.owner != target.owner and b.complete and b.can_attack(target)
+                    and gap(b, target) <= b.range_vs(target)):
+                b.target_id = target.id
         movers = []
         bombers = []
+        refused = []
         for u in self._units(ids):
             if u.owner == target.owner:
                 continue
             if (u.defn.bomb_load is not None and u.heli_mode == "bomber" and u.carried is None
                     and not target.is_air):
                 bombers.append(u.id)
+            elif u.immobile:
+                # fortified: fires only at what it can reach from where it is
+                if u.can_attack(target) and gap(u, target) <= u.reach_vs(self, target):
+                    u.clear_orders(self)
+                    u.order = "attack"
+                    u.target_id = target.id
+                    u.auto_target = False
+                    u.lost_t = 0.0
+                else:
+                    refused.append(u)
             elif u.can_attack(target):
                 u.clear_orders(self)
                 u.order = "attack"
@@ -852,6 +964,8 @@ class World:
                 u.chase_t = 0.0
             else:
                 movers.append(u.id)
+        if refused:
+            self._mobile(refused)       # out of reach of a fortified unit: notice
         if bombers:
             self.cmd_bomb(bombers, target.x, target.y, target.id)
         if movers:
@@ -861,6 +975,102 @@ class World:
         """Stop: drop orders and stand still."""
         for u in self._units(ids):
             u.clear_orders(self)
+
+    # -- feature update 3, part 2: attack mode (section 10.5) -----------------
+    def cmd_attack_move(self, ids, x: float, y: float) -> None:
+        """Attack-move: armed units move to (x, y) in formation and fight the
+        visible enemies they meet on the way (order ``"attack_move"``).
+
+        Bomber-mode heavy helicopters fly a bomb run on the spot instead
+        (empty ones rearm), unarmed units (and transports) simply move there,
+        immobile (fortified) units ignore it.
+        """
+        units = self._mobile(self._units(ids))
+        if not units:
+            return
+        x, y = self.clamp_point(x, y)
+        bombers = [u for u in units if self._bomber_ready(u, need_bombs=False)]
+        if bombers:
+            self.cmd_bomb([u.id for u in bombers], x, y)
+        rest = [u for u in units if u not in bombers]
+        if not rest:
+            return
+        slots = self._formation(rest, x, y)
+        for u in rest:
+            sx, sy = slots[u.id]
+            u.clear_orders(self)
+            if u.weapons:
+                u.order = "attack_move"
+                u.attack_pos = (sx, sy)
+                u.tries = 0
+            else:
+                u.order = "move"
+            u.set_goal(self, sx, sy)
+
+    @staticmethod
+    def _bomber_ready(u: Unit, need_bombs: bool = True) -> bool:
+        """Bomber-mode heavy helicopter without cargo (and with bombs)."""
+        return (u.defn.bomb_load is not None and u.heli_mode == "bomber" and u.carried is None
+                and (u.bombs > 0 or not need_bombs))
+
+    def _attack_target_at(self, units: List[Unit], x: float, y: float) -> Optional[Entity]:
+        """Visible enemy entity under (x, y) for the ATTACK cursor (or None)."""
+        pid = units[0].owner
+        t = self.entity_at(x, y, visible_to=pid)
+        return t if t is not None and t.owner != pid else None
+
+    def attack_action(self, ids, x: float, y: float) -> str:
+        """What a left-click in ATTACK mode at (x, y) does for ``ids``.
+
+        ``"attack"`` (an enemy someone can shoot), ``"bomb"`` (bomb run: an
+        enemy ground target only bombers can hit, or ground with a group of
+        nothing but loaded bombers), ``"attack_move"`` or ``""`` (no unit
+        with the ATTACK command selected).
+        """
+        units = [u for u in self._units(ids) if u.defn.can_attack_cmd]
+        if not units:
+            return ""
+        target = self._attack_target_at(units, x, y)
+        bombers = [u for u in units if self._bomber_ready(u)]
+        if target is not None:
+            if any(u.can_attack(target) for u in units):
+                return "attack"
+            if bombers and not target.is_air:
+                return "bomb"
+        # ground (or an enemy nobody here can hit): attack-move / bomb the spot
+        if bombers and len(bombers) == len(units):
+            return "bomb"
+        return "attack_move"
+
+    def cmd_attack_at(self, ids, x: float, y: float) -> str:
+        """Left-click in ATTACK mode: attack the enemy under (x, y), else
+        attack-move there (bombers: bomb run).  Returns the action taken
+        (see :meth:`attack_action`); towers among ``ids`` take an enemy
+        target in their range."""
+        units = self._units(ids)
+        if not units:
+            target = None
+            for i in ids:
+                b = self.entities.get(i)
+                if b is not None and b.kind == "building" and b.weapons:
+                    t = self.entity_at(x, y, visible_to=b.owner)
+                    if t is not None and t.owner != b.owner:
+                        target = t
+                    break
+            if target is not None:
+                self.cmd_attack(ids, target.id)
+                return "attack"
+            return ""
+        action = self.attack_action(ids, x, y)
+        if not action:
+            return ""
+        target = self._attack_target_at([u for u in units if u.defn.can_attack_cmd], x, y)
+        if target is not None and (action == "attack" or (action == "bomb"
+                                                          and not target.is_air)):
+            self.cmd_attack(ids, target.id)
+        else:
+            self.cmd_attack_move(ids, x, y)
+        return action
 
     def cmd_smart(self, ids, x: float, y: float) -> None:
         """Right-click semantics (see ARCHITECTURE.md sections 5 and 9)."""
@@ -877,6 +1087,12 @@ class World:
 
         if plan.get("repair"):
             self.cmd_repair(ids_of("repair"), target.id)
+        if plan.get("park"):
+            self.cmd_repair(ids_of("park"), target.id, park=True)
+        if plan.get("repair_building"):
+            self.cmd_repair_building(ids_of("repair_building"), target.id)
+        if plan.get("land"):
+            self.cmd_land(ids_of("land"), target.id)
         if plan.get("unload"):
             self.cmd_unload(ids_of("unload"), x, y)
         if plan.get("pickup"):
@@ -900,6 +1116,10 @@ class World:
             self.cmd_resume_build(ids_of("build"), target.id)
         if plan.get("heal"):
             self.cmd_heal(ids_of("heal"), target.id)
+        if plan.get("field_repair"):
+            self.cmd_field_repair(ids_of("field_repair"), target.id)
+        if plan.get("sabotage"):
+            self.cmd_sabotage(ids_of("sabotage"), target.id)
         if plan.get("move"):
             if target is not None and target.owner != pid:
                 # units that cannot hit the enemy move toward it
@@ -936,8 +1156,10 @@ class World:
             return False
         p.oil -= defn.cost
         b = self.spawn_building(pid, role, tx, ty, complete=False)
+        b.paid = float(defn.cost)
         self.emit("building_placed", pid=pid, id=b.id, role=role)
         self._nudge_units_from(b)
+        self._repath_through(set(b.blocked_tiles()))
         self.cmd_resume_build([dozer.id], b.id)
         return True
 
@@ -952,7 +1174,8 @@ class World:
         """
         x0, y0, x1, y1 = b.rect_px()
         for e in self._query(b.x, b.y, max(b.w, b.h) * TILE):
-            if e.kind != "unit" or e.is_air or not e.alive or e.owner != b.owner:
+            if (e.kind != "unit" or e.is_air or not e.alive or e.owner != b.owner
+                    or e.immobile):
                 continue
             if not (x0 - 2 <= e.x <= x1 + 2 and y0 - 2 <= e.y <= y1 + 2):
                 continue
@@ -1051,6 +1274,472 @@ class World:
             return
         b.rally = self.clamp_point(x, y)
 
+    # -- feature update 3, part 1: economy and buildings (section 10) ---------
+    # upgrades ---------------------------------------------------------------
+    def has_upgrade(self, pid: int, uid: str) -> bool:
+        """Has player ``pid`` researched upgrade ``uid``?"""
+        return 0 <= pid < len(self.players) and uid in self.players[pid].upgrades
+
+    def _researched(self, pid: int) -> List[data.UpgradeDef]:
+        if not 0 <= pid < len(self.players):
+            return []
+        p = self.players[pid]
+        return [data.UPGRADES[(p.faction, u)] for u in p.upgrades
+                if (p.faction, u) in data.UPGRADES]
+
+    def upgrade_factor(self, pid: int, role: str, attr: str) -> float:
+        """Product of the ``UpgradeDef`` multiplier ``attr`` (e.g. ``"damage_mult"``)
+        over ``pid``'s researched upgrades that affect ``role``."""
+        f = 1.0
+        for u in self._researched(pid):
+            if role in u.roles:
+                f *= getattr(u, attr)
+        return f
+
+    def ability_unlocked(self, pid: int, role: str, ability: str) -> bool:
+        """Is an upgrade-gated ability (``"scanner"``, ``"trophy"``) of ``role``
+        unlocked for ``pid``?"""
+        return any(role in u.roles and ability in u.unlocks for u in self._researched(pid))
+
+    def apply_upgrades(self, e: Entity) -> None:
+        """Refresh the cached upgrade multipliers of one entity."""
+        pid, role = e.owner, e.role
+        e.upgrade_damage = self.upgrade_factor(pid, role, "damage_mult")
+        e.upgrade_range = self.upgrade_factor(pid, role, "range_mult")
+        if e.kind == "unit":
+            e.upgrade_heal = (self.upgrade_factor(pid, role, "heal_mult")
+                              * self.upgrade_factor(pid, role, "heal_speed_mult"))
+
+    def _apply_all_upgrades(self) -> None:
+        for e in self.entities.values():
+            self.apply_upgrades(e)
+            if e.kind == "unit" and e.carried is not None:
+                self.apply_upgrades(e.carried)
+
+    def can_research(self, bid, uid: str) -> Tuple[bool, str]:
+        """May building ``bid`` start researching ``uid`` now? (oil not checked)."""
+        b = self.get(bid)
+        if b is None or b.kind != "building":
+            return False, "No building"
+        p = self.players[b.owner]
+        if uid not in b.defn.researches or (p.faction, uid) not in data.UPGRADES:
+            return False, "Not available here"
+        up = data.upgrade_def(p.faction, uid)
+        if uid in p.upgrades:
+            return False, "Already researched"
+        if not b.complete:
+            return False, "Under construction"
+        if b.research:
+            if b.research["id"] == uid:
+                return False, "Researching"
+            return False, f"Busy researching {data.upgrade_def(p.faction, b.research['id']).name}"
+        for e in self.entities.values():
+            if (e.kind == "building" and e.owner == b.owner and e.research
+                    and e.research["id"] == uid):
+                return False, "Being researched elsewhere"
+        for pre in up.requires:
+            if not self.has_building(b.owner, pre):
+                return False, f"Requires {data.building_def(p.faction, pre).name}"
+        return True, ""
+
+    def cmd_research(self, bid, uid: str) -> bool:
+        """Pay for and start researching upgrade ``uid`` at building ``bid``."""
+        b = self.get(bid)
+        if b is None or b.kind != "building":
+            return False
+        pid = b.owner
+        ok, reason = self.can_research(bid, uid)
+        if not ok:
+            self.emit("cannot_build", pid=pid, reason=reason)
+            return False
+        p = self.players[pid]
+        cost = data.upgrade_def(p.faction, uid).cost
+        if p.oil < cost:
+            self.emit("insufficient_oil", pid=pid)
+            return False
+        p.oil -= cost
+        b.research = {"id": uid, "progress": 0.0, "cost": cost}
+        self.emit("research_started", pid=pid, id=b.id, upgrade=uid)
+        return True
+
+    def cmd_cancel_research(self, bid) -> None:
+        """Stop the research of building ``bid`` and refund its cost."""
+        b = self.get(bid)
+        if b is None or b.kind != "building" or not b.research:
+            return
+        r = b.research
+        b.research = None
+        amount = float(r.get("cost", 0)) * data.RESEARCH_REFUND
+        self.players[b.owner].oil += amount
+        self.emit("research_cancelled", pid=b.owner, id=b.id, upgrade=r["id"],
+                  amount=round(amount, 1))
+
+    def advance_research(self, b: Building, dt: float) -> None:
+        """Advance ``b``'s research; halted while disabled or unpowered."""
+        r = b.research
+        if not r or not b.operational:
+            return
+        up = data.upgrade_def(b.faction, r["id"])
+        r["progress"] = min(1.0, float(r["progress"]) + dt / max(0.1, up.time))
+        if r["progress"] >= 1.0:
+            b.research = None
+            self.complete_research(b.owner, r["id"], b)
+
+    def complete_research(self, pid: int, uid: str, b: Optional[Building] = None) -> None:
+        """Grant upgrade ``uid`` to ``pid`` (effects apply at once)."""
+        p = self.players[pid]
+        if uid in p.upgrades or (p.faction, uid) not in data.UPGRADES:
+            return
+        p.upgrades.append(uid)
+        self._apply_all_upgrades()
+        up = data.upgrade_def(p.faction, uid)
+        if "scanner" in up.unlocks:
+            # every helicopter that can carry a scanner gets its box now
+            for e in self.entities.values():
+                if (e.kind == "unit" and e.owner == pid and e.defn.scanner is not None
+                        and e.role in up.roles):
+                    e.scanners = e.defn.scanner.count
+        self.emit("research_complete", pid=pid, id=b.id if b is not None else None,
+                  upgrade=uid, name=up.name)
+
+    def research_state(self, bid) -> dict:
+        """Research panel of building ``bid`` for the HUD.
+
+        ``{"active": id|None, "progress": 0..1, "halted": bool, "options": [
+        {"id", "name", "cost", "time", "description", "state", "reason"}]}``
+        with ``state`` one of ``"done"``, ``"active"``, ``"available"``,
+        ``"locked"`` (``reason`` says why).  ``{}`` for buildings without research.
+        """
+        b = self.get(bid)
+        if b is None or b.kind != "building" or not b.defn.researches:
+            return {}
+        r = b.research
+        opts = []
+        for up in data.upgrades_at(b.faction, b.role):
+            if self.has_upgrade(b.owner, up.id):
+                state, reason = "done", "Researched"
+            elif r and r["id"] == up.id:
+                state, reason = "active", ""
+            else:
+                ok, reason = self.can_research(b.id, up.id)
+                state = "available" if ok else "locked"
+            opts.append({"id": up.id, "name": up.name, "cost": up.cost, "time": up.time,
+                         "description": up.description, "state": state, "reason": reason})
+        return {"active": r["id"] if r else None,
+                "progress": float(r["progress"]) if r else 0.0,
+                "halted": bool(r) and not b.operational, "options": opts}
+
+    # disable / sell buildings ---------------------------------------------------
+    def can_disable(self, bid) -> bool:
+        """Does building ``bid`` have the DISABLE button (an energy consumer)?"""
+        b = self.get(bid)
+        return b is not None and b.kind == "building" and b.defn.can_disable
+
+    def cmd_set_enabled(self, bid, enabled: bool) -> bool:
+        """Switch an energy-consuming building off (``False``) or on again."""
+        b = self.get(bid)
+        if b is None or b.kind != "building" or not b.defn.can_disable:
+            return False
+        enabled = bool(enabled)
+        if b.enabled != enabled:
+            b.enabled = enabled
+            if not enabled:
+                b.target_id = None
+            self._update_power()
+            self.emit("building_toggled", pid=b.owner, id=b.id, role=b.role, enabled=enabled)
+        return True
+
+    def sell_value(self, bid) -> int:
+        """Oil a sale of building ``bid`` refunds (``SELL_RATIO`` of the price paid)."""
+        b = self.get(bid)
+        if b is None or b.kind != "building" or not b.defn.sellable:
+            return 0
+        return int(round(b.paid * data.SELL_RATIO))
+
+    def can_sell(self, bid) -> Tuple[bool, str]:
+        b = self.get(bid)
+        if b is None or b.kind != "building" or not b.alive:
+            return False, "Nothing to sell"
+        if not b.defn.sellable:
+            return False, f"The {b.defn.name} cannot be sold"
+        return True, ""
+
+    def cmd_sell(self, bid) -> int:
+        """Sell building ``bid``: refund ``sell_value`` plus its production queue
+        and research (full price, like cancelling) and remove it.  Returns the
+        oil credited for the building itself (0: refused)."""
+        b = self.get(bid)
+        if b is None or b.kind != "building":
+            return 0
+        ok, reason = self.can_sell(bid)
+        if not ok:
+            self.emit("cannot_build", pid=b.owner, reason=reason)
+            return 0
+        value = self.sell_value(bid)
+        self.players[b.owner].oil += value
+        self._refund_production(b, full=True)
+        b.alive = False
+        self._unregister_building(b)
+        self.entities.pop(b.id, None)
+        self._buckets_dirty = True
+        self._refresh_docks()
+        self._update_power()
+        self.emit("sold", pid=b.owner, id=b.id, kind="building", role=b.role, x=b.x, y=b.y,
+                  amount=value)
+        return value
+
+    def unit_sell_value(self, uid) -> int:
+        """Oil a sale of unit ``uid`` refunds (``UNIT_SELL_RATIO`` of its price)."""
+        u = self.get(uid)
+        if u is None or u.kind != "unit":
+            return 0
+        return int(round(u.defn.cost * data.UNIT_SELL_RATIO))
+
+    def can_sell_unit(self, uid) -> Tuple[bool, str]:
+        """Can unit ``uid`` be sold now (docked on an own repair station pad)?"""
+        u = self.get(uid)
+        if u is None or u.kind != "unit" or not u.alive:
+            return False, "Nothing to sell"
+        name = data.building_def(u.faction, "repair_station").name
+        if not u.defn.repairable:
+            return False, "Only vehicles and helicopters can be sold"
+        if u.carried is not None:
+            return False, "Unload the vehicle first"
+        if not u.parked or not self.repair_usable(self.get(u.repair_id), u):
+            return False, f"Park it on a {name} to sell it"
+        return True, ""
+
+    def cmd_sell_unit(self, uid) -> int:
+        """Sell a unit standing on a repair station pad (flat ``UNIT_SELL_RATIO``
+        of its price, whatever its health).  Returns the oil credited."""
+        u = self.get(uid)
+        if u is None or u.kind != "unit":
+            return 0
+        ok, reason = self.can_sell_unit(uid)
+        if not ok:
+            self.emit("cannot_build", pid=u.owner, reason=reason)
+            return 0
+        value = self.unit_sell_value(uid)
+        self.players[u.owner].oil += value
+        u.release_dock(self)
+        u.alive = False
+        self.entities.pop(u.id, None)
+        self._buckets_dirty = True
+        self.emit("sold", pid=u.owner, id=u.id, kind="unit", role=u.role, x=u.x, y=u.y,
+                  amount=value)
+        return value
+
+    def pad_wanted(self, st: Building, holder: Unit) -> bool:
+        """Is another unit waiting for ``st``'s pad that ``holder`` occupies?"""
+        for e in self.entities.values():
+            if (e.kind == "unit" and e is not holder and e.alive and e.order == "repair"
+                    and e.repair_id == st.id and e.repair_state == "waiting"):
+                return True
+        return False
+
+    # bulldozer: repair own buildings ---------------------------------------------
+    def building_repairable(self, b: Optional[Entity], dozer: Optional[Unit] = None) -> bool:
+        """Is ``b`` a completed building ``dozer`` (an own bulldozer) may repair?"""
+        if b is None or not b.alive or b.kind != "building" or not b.complete:
+            return False
+        if dozer is None:
+            return True
+        return dozer.owner == b.owner and dozer.defn.can_repair_buildings
+
+    def building_repair_rate(self, b: Building, dozer: Unit) -> float:
+        """Hp / s one bulldozer restores on ``b`` (bigger buildings go faster)."""
+        return dozer.defn.building_repair_rate * max(1.0, math.sqrt(b.w * b.h) / 2.0)
+
+    @staticmethod
+    def building_repair_cost(b: Building) -> float:
+        """Oil per repaired hp: a full repair costs ``BUILDING_REPAIR_COST`` of
+        the building's price (``BuildingDef.value``)."""
+        return b.defn.value * data.BUILDING_REPAIR_COST / max(1.0, b.max_hp)
+
+    def repair_building_step(self, b: Building, dozer: Unit, dt: float) -> bool:
+        """``dozer`` repairs ``b`` for ``dt`` s, paying oil.  False: no oil left."""
+        p = self.players[b.owner]
+        gain = min(self.building_repair_rate(b, dozer) * dt, b.max_hp - b.hp)
+        if gain <= 0.0:
+            return True
+        per_hp = self.building_repair_cost(b)
+        cost = gain * per_hp
+        if cost > p.oil:
+            if p.oil <= 1e-9:
+                return False
+            gain = p.oil / per_hp if per_hp > 0 else gain
+            cost = p.oil
+        p.oil -= cost
+        b.hp = min(b.max_hp, b.hp + gain)
+        dozer.last_fire = self.time
+        if b.hp >= b.max_hp - 1e-6:
+            b.hp = b.max_hp
+            self.emit("building_repaired", pid=b.owner, id=b.id, role=b.role, x=b.x, y=b.y)
+        return True
+
+    def cmd_repair_building(self, dozer_ids, bid) -> int:
+        """Bulldozers drive next to an own damaged building and repair it.
+        Returns the number of bulldozers sent."""
+        b = self.get(bid)
+        if not self.building_repairable(b) or b.hp >= b.max_hp - 1e-6:
+            return 0
+        n = 0
+        for u in self._units(dozer_ids):
+            if not self.building_repairable(b, u):
+                continue
+            u.clear_orders(self)
+            u.order = "repair_building"
+            u.fix_id = b.id
+            u.fix_state = "to_site"
+            u.tries = 0
+            n += 1
+        return n
+
+    # concrete walls -----------------------------------------------------------
+    @staticmethod
+    def wall_line(tx0: int, ty0: int, tx1: int, ty1: int,
+                  max_len: int = data.WALL_MAX_SEGMENTS) -> List[Tuple[int, int]]:
+        """Tiles of a straight wall dragged from (tx0, ty0) toward (tx1, ty1).
+
+        The direction snaps to the nearest of the 8 directions (horizontal,
+        vertical, 45 degrees); the length is the drag projected onto it, at
+        most ``max_len`` segments.
+        """
+        dx, dy = int(tx1) - int(tx0), int(ty1) - int(ty0)
+        if dx == 0 and dy == 0:
+            return [(int(tx0), int(ty0))]
+        k = int(round(math.atan2(dy, dx) / (math.pi / 4))) % 8
+        ux, uy = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))[k]
+        n = int(round((dx * ux + dy * uy) / float(ux * ux + uy * uy)))
+        n = max(0, min(max_len - 1, n))
+        return [(int(tx0) + ux * i, int(ty0) + uy * i) for i in range(n + 1)]
+
+    def wall_plan(self, pid: int, cells, builder: Optional[Unit] = None
+                  ) -> List[Tuple[int, int, str]]:
+        """Placement ghost of a wall line: ``(tx, ty, problem)`` per segment
+        (``problem`` "" = valid); duplicates dropped, at most WALL_MAX_SEGMENTS."""
+        out = []
+        seen = set()
+        for tx, ty in list(cells):
+            tx, ty = int(tx), int(ty)
+            if (tx, ty) in seen:
+                continue
+            seen.add((tx, ty))
+            if len(out) >= data.WALL_MAX_SEGMENTS:
+                break
+            out.append((tx, ty, self.placement_problem(pid, data.WALL_ROLE, tx, ty, builder)))
+        return out
+
+    def cmd_build_wall(self, dozer_ids, cells) -> int:
+        """Place a line of wall segments (paid each) for the bulldozers to build.
+
+        Invalid segments are skipped; placement stops when the oil runs out.
+        The bulldozers then build the segments one after another (a group
+        spreads over the line).  Returns the number of segments placed.
+        """
+        dozers = [u for u in self._units(dozer_ids) if u.defn.can_build]
+        if not dozers:
+            return 0
+        pid = dozers[0].owner
+        dozers = [u for u in dozers if u.owner == pid]
+        role = data.WALL_ROLE
+        ok, reason = self.can_build_role(pid, role)
+        if not ok:
+            self.emit("cannot_build", pid=pid, reason=reason)
+            return 0
+        p = self.players[pid]
+        cost = data.building_def(p.faction, role).cost
+        placed: List[Building] = []
+        problem = ""
+        short = False
+        for tx, ty, prob in self.wall_plan(pid, cells, dozers[0]):
+            if prob:
+                problem = problem or prob
+                continue
+            # an earlier segment of this line may have changed the situation
+            prob = self.placement_problem(pid, role, tx, ty, dozers[0])
+            if prob:
+                problem = problem or prob
+                continue
+            if p.oil < cost:
+                short = True
+                break
+            p.oil -= cost
+            b = self.spawn_building(pid, role, tx, ty, complete=False)
+            b.paid = float(cost)
+            self._nudge_units_from(b)
+            placed.append(b)
+        if short:
+            self.emit("insufficient_oil", pid=pid)
+        if not placed:
+            if problem and not short:
+                self.emit("cannot_build", pid=pid, reason=problem)
+            return 0
+        self._repath_through({t for b in placed for t in b.blocked_tiles()})
+        ids = [b.id for b in placed]
+        self.emit("wall_placed", pid=pid, ids=list(ids), count=len(ids),
+                  cost=cost * len(ids))
+        n = len(dozers)
+        for k, u in enumerate(dozers):
+            start = (k * len(ids)) // n
+            u.clear_orders(self)
+            u.order = "build"
+            u.build_id = ids[start]
+            u.build_queue = ids[start + 1:] + ids[:start]
+            u.tries = 0
+        return len(ids)
+
+    def wall_links(self, b: Building) -> List[Tuple[int, int]]:
+        """Offsets (dx, dy) of the 8 neighbour tiles holding a wall segment of the
+        same owner (finished or not) - the GFX joins the segments there."""
+        out = []
+        if not b.defn.wall:
+            return out
+        W = self.map.width
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                x, y = b.tx + dx, b.ty + dy
+                if not self.map.in_bounds(x, y):
+                    continue
+                o = self.entities.get(self.building_grid[y * W + x])
+                if o is not None and o.owner == b.owner and o.defn.wall:
+                    out.append((dx, dy))
+        return out
+
+    def sites_in_work(self, dozer: Unit) -> set:
+        """Ids of the sites other bulldozers of ``dozer``'s owner work on."""
+        return {e.build_id for e in self.entities.values()
+                if e.kind == "unit" and e is not dozer and e.owner == dozer.owner
+                and e.order == "build" and e.build_id is not None}
+
+    def _repath_through(self, tiles: set) -> None:
+        """Ground units whose path crosses newly blocked ``tiles`` re-path
+        (same order and goal)."""
+        if not tiles:
+            return
+        step = TILE * 0.5
+        for e in self.entities.values():
+            if (e.kind != "unit" or not e.alive or e.is_air or e.goal is None
+                    or e.path_pending or not e.path):
+                continue
+            px, py = e.x, e.y
+            hit = False
+            for wx, wy in e.path:
+                n = max(1, int(math.hypot(wx - px, wy - py) / step))
+                for i in range(n + 1):
+                    f = i / n
+                    if (int((px + (wx - px) * f) // TILE),
+                            int((py + (wy - py) * f) // TILE)) in tiles:
+                        hit = True
+                        break
+                if hit:
+                    break
+                px, py = wx, wy
+            if hit:
+                e.set_goal(self, *e.goal)
+
 
     # -- content update: abilities (ARCHITECTURE.md section 9) ---------------
     def cmd_salvo(self, ids, x: float, y: float) -> int:
@@ -1084,30 +1773,46 @@ class World:
             return False, "Salvo in progress"
         return True, ""
 
-    def cmd_set_heli_mode(self, ids, mode: str) -> None:
+    def cmd_set_heli_mode(self, ids, mode: str) -> int:
         """Switch heavy helicopters between ``"transport"`` and ``"bomber"``.
 
-        A helicopter carrying a vehicle stays in transport mode.  A running
-        bomb run / pickup is cancelled by the switch.
+        Only while landed on an own heliport (section 10.1); a helicopter
+        carrying a vehicle stays in transport mode.  The bombs are unloaded
+        on the pad when switching to transport; switching to bomber loads
+        them there (``BombDef.reload`` s).  The helicopter stays landed
+        (order ``"land"``).  Returns the number of helicopters switched.
         """
         if mode not in ("transport", "bomber"):
-            return
+            return 0
+        n = 0
         for u in self._units(ids):
             ok, _reason = self.can_set_heli_mode(u.id, mode)
             if not ok or u.heli_mode == mode:
                 continue
             u.heli_mode = mode
-            if u.order in ("bomb", "pickup"):
-                u.clear_orders(self)
+            u.bombs = 0
+            u.order = "land"            # stays on the pad (it was landed)
+            u.rearm_return = None
+            if mode == "bomber":
+                u.rearm_state = "reloading"
+                u.reload = 0.0
+            self.emit("heli_mode", pid=u.owner, id=u.id, mode=mode)
+            n += 1
+        return n
 
     def can_set_heli_mode(self, eid, mode: str) -> Tuple[bool, str]:
+        """May heavy helicopter ``eid`` switch to ``mode`` now? (ok, reason)."""
         u = self.get(eid)
         if u is None or u.kind != "unit" or not (u.defn.can_transport and u.defn.can_bomb):
             return False, "Not a heavy helicopter"
-        if mode == "bomber" and u.carried is not None:
-            return False, "Unload the vehicle first"
         if mode not in ("transport", "bomber"):
             return False, "Unknown mode"
+        if mode == "bomber" and u.carried is not None:
+            return False, "Unload the vehicle first"
+        if u.heli_mode == mode:
+            return True, ""
+        if not u.landed or not self.rearm_pad_usable(self.get(u.dock_id), u.owner):
+            return False, "Land on a Heliport to switch mode"
         return True, ""
 
     def cmd_bomb(self, ids, x: float, y: float, target_id: Optional[int] = None) -> int:
@@ -1145,12 +1850,53 @@ class World:
         return n
 
     def cmd_rearm(self, ids) -> None:
-        """Send heavy helicopters to the nearest heliport to reload their bombs."""
+        """Send helicopters with something to reload (bombs, ammunition, the
+        scanner box) to the best own heliport; they lift off when done."""
         for u in self._units(ids):
-            if u.defn.bomb_load is not None and u.bombs < u.defn.bomb_load.count:
-                u.clear_orders(self)
-                if not self.start_rearm(u):
-                    self.hold_no_pad(u, None, notify=True)
+            if u.landed or u.order == "rearm" or not u.needs_rearm(self):
+                continue
+            u.clear_orders(self)
+            if not self.start_rearm(u):
+                self.hold_no_pad(u, None, notify=True)
+
+    def auto_rearm(self, u: Unit) -> None:
+        """A helicopter ran out of ammunition: rearm, then fly back here."""
+        back = (u.x, u.y)
+        if self.start_rearm(u, back):
+            return
+        self.hold_no_pad(u, None)
+        u.rearm_return = back
+
+    def cmd_land(self, ids, pad_id: Optional[int] = None) -> int:
+        """Helicopters fly to a heliport (``pad_id`` or the best one), queue
+        for its landing slot, land, reload and stay landed (order ``"land"``)
+        until ordered away or another helicopter waits for the pad.
+
+        Helicopters already landed just stay.  Returns the number ordered.
+        """
+        pad = self.get(pad_id) if pad_id is not None else None
+        n = 0
+        for u in self._units(ids):
+            if "land" not in u.defn.abilities or not u.is_air:
+                continue
+            if pad is not None and not self.rearm_pad_usable(pad, u.owner):
+                continue
+            n += 1
+            if u.landed and (pad is None or u.dock_id == pad.id):
+                u.order = "land"
+                u.rearm_return = None
+                continue
+            target = pad if pad is not None else self.nearest_rearm_pad(u.owner, u.x, u.y, u)
+            u.clear_orders(self)
+            u.order = "land"
+            if target is None:
+                u.rearm_state = "no_pad"
+                u.wait_t = 1.0
+                self.emit("no_rearm_pad", pid=u.owner, id=u.id, x=u.x, y=u.y)
+                continue
+            u.rearm_id = target.id
+            u.rearm_state = "to_pad"
+        return n
 
     def hold_no_pad(self, u: Unit, home: Optional[Tuple[float, float]] = None,
                     notify: bool = False) -> None:
@@ -1238,7 +1984,8 @@ class World:
                 and heli.kind == "unit" and heli.defn.can_transport
                 and heli.heli_mode == "transport" and heli.carried is None
                 and v.kind == "unit" and v is not heli and v.owner == heli.owner
-                and v.defn.carryable and not v.is_air and v.carried_by is None)
+                and v.defn.carryable and not v.is_air and v.carried_by is None
+                and not v.immobile)
 
     def cmd_unload(self, heli_ids, x: float, y: float) -> None:
         """Helicopters carrying a vehicle fly to (x, y) and set it down nearby.
@@ -1259,19 +2006,25 @@ class World:
             u.unload_pos = spot
             u.carry_state = "to_drop"
 
-    def cmd_repair(self, ids, station_id: int) -> int:
+    def cmd_repair(self, ids, station_id: int, park: bool = False) -> int:
         """Send damaged vehicles / helicopters to an own repair station.
 
         They come back to where they were when the order was given once
-        fully repaired.  Undamaged units and infantry are ignored.  Returns
-        the number of units sent.
+        fully repaired.  Infantry is ignored; so are undamaged units unless
+        ``park``: then they drive onto the pad and stay there (it can be
+        sold on the pad) until ordered away or another unit needs the pad.
+        Returns the number of units sent.
         """
         st = self.get(station_id)
         n = 0
-        for u in self._units(ids):
-            if u.hp >= u.max_hp - 1e-6 or not self.repair_usable(st, u):
+        for u in self._mobile(self._units(ids)):
+            if not self.repair_usable(st, u):
                 continue
-            self._start_repair(u, st, (u.x, u.y))
+            full = u.hp >= u.max_hp - 1e-6
+            if full and not park:
+                continue
+            self._start_repair(u, st, None if full else (u.x, u.y))
+            u.repair_park = full
             n += 1
         return n
 
@@ -1286,7 +2039,7 @@ class World:
     def repair_usable(self, st: Optional[Entity], u: Optional[Unit] = None) -> bool:
         """Is ``st`` a completed repair station (accepting ``u``, an own unit)?"""
         if (st is None or not st.alive or st.kind != "building" or not st.complete
-                or st.defn.repair_rate <= 0):
+                or st.defn.repair_rate <= 0 or not st.enabled):
             return False
         if u is None:
             return True
@@ -1325,7 +2078,8 @@ class World:
         bestd = 1e18
         for e in self._query(px, py, TILE * 1.5):
             if (e.kind != "unit" or not e.alive or e.order != "idle" or e.moving
-                    or e.hp >= e.max_hp - 1e-6 or not self.repair_usable(st, e)):
+                    or e.immobile or e.hp >= e.max_hp - 1e-6
+                    or not self.repair_usable(st, e)):
                 continue
             d = math.hypot(e.x - px, e.y - py)
             if d <= TILE * 1.25 and d < bestd:
@@ -1341,7 +2095,7 @@ class World:
             return
         for e in self._query(b.x, b.y, max(b.w, b.h) * TILE):
             if (e.kind != "unit" or e is claimant or not e.alive or e.is_air
-                    or e.owner != b.owner or e.order != "idle" or e.moving
+                    or e.owner != b.owner or e.order != "idle" or e.moving or e.immobile
                     or (int(e.x // TILE), int(e.y // TILE)) not in pad):
                 continue
             if e.hp < e.max_hp - 1e-6 and self.repair_usable(b, e):
@@ -1369,34 +2123,94 @@ class World:
                 best, bestd = (cx, cy), d
         return best if best is not None else self.adjacent_spot(b, px, py)
 
-    def start_rearm(self, u: Unit) -> bool:
-        """Send a bomber to the nearest own heliport to reload (False: none)."""
-        pad = self.nearest_rearm_pad(u.owner, u.x, u.y)
+    def start_rearm(self, u: Unit, back: Optional[Tuple[float, float]] = None) -> bool:
+        """Send a helicopter to the best own heliport to reload (False: none).
+
+        ``back``: where it flies to after reloading (default: beside the pad).
+        """
+        pad = self.nearest_rearm_pad(u.owner, u.x, u.y, u)
         if pad is None:
             return False
         u.clear_orders(self)
         u.order = "rearm"
         u.rearm_id = pad.id
         u.rearm_state = "to_pad"
+        u.rearm_return = back
         return True
 
     def rearm_pad_usable(self, b: Optional[Entity], pid: int) -> bool:
+        """Is ``b`` a completed, enabled own heliport (helicopters land there)?"""
         return (b is not None and b.alive and b.kind == "building" and b.owner == pid
-                and b.complete and b.defn.rearms_aircraft)
+                and b.complete and b.defn.rearms_aircraft and b.enabled)
 
-    def nearest_rearm_pad(self, pid: int, x: float, y: float) -> Optional[Building]:
-        """Closest completed own heliport (busy pads count as further away)."""
+    def nearest_rearm_pad(self, pid: int, x: float, y: float,
+                          u: Optional[Unit] = None) -> Optional[Building]:
+        """Best own heliport to land on from (x, y): distance + 8 tiles if a
+        helicopter holds its slot + 6 tiles per other helicopter queued at /
+        heading for it (``u`` itself is not counted)."""
+        pads = [e for e in self.entities.values() if self.rearm_pad_usable(e, pid)]
+        if not pads:
+            return None
+        heading: Dict[int, int] = {}
+        if len(pads) > 1:
+            for e in self.entities.values():
+                if (e.kind == "unit" and e is not u and e.owner == pid and e.rearm_id is not None
+                        and e.order in ("rearm", "land") and e.dock_id != e.rearm_id):
+                    heading[e.rearm_id] = heading.get(e.rearm_id, 0) + 1
         best = None
         bestd = 1e18
-        for e in self.entities.values():
-            if not self.rearm_pad_usable(e, pid):
-                continue
+        for e in pads:
             d = math.hypot(e.x - x, e.y - y)
-            if e.docked_id is not None and self.get(e.docked_id) is not None:
+            occ = self.get(e.docked_id)
+            if occ is not None and occ is not u:
                 d += 8 * TILE
+            d += 6 * TILE * heading.get(e.id, 0)
             if d < bestd:
                 best, bestd = e, d
         return best
+
+    def pad_queue_clean(self, pad: Building) -> List[int]:
+        """``pad.pad_queue`` without helicopters that no longer wait for it."""
+        q = []
+        for i in pad.pad_queue:
+            h = self.entities.get(i)
+            if (h is not None and h.kind == "unit" and h.alive and i not in q
+                    and h.order in ("rearm", "land") and h.rearm_id == pad.id
+                    and h.dock_id != pad.id):
+                q.append(i)
+        if q != pad.pad_queue:
+            pad.pad_queue[:] = q
+        return pad.pad_queue
+
+    def pad_queue_waiting(self, pad: Building, holder: Optional[Unit] = None) -> bool:
+        """Does a helicopter (other than ``holder``) wait for ``pad``'s slot?"""
+        return any(i != (holder.id if holder is not None else None)
+                   for i in self.pad_queue_clean(pad))
+
+    #: hover directions (rad) around a busy heliport, in queue order
+    _HOVER_ANGLES = (0.25 * math.pi, 0.75 * math.pi, -0.25 * math.pi, -0.75 * math.pi,
+                     0.5 * math.pi, 0.0, math.pi, -0.5 * math.pi)
+
+    def pad_hover_spot(self, pad: Building, u: Optional[Unit] = None) -> Tuple[float, float]:
+        """Where a helicopter waiting for ``pad`` hovers: ``LAND_HOVER_TILES``
+        from the pad centre, spread around it by its place in the queue
+        (``u`` None: the next free place)."""
+        q = pad.pad_queue
+        i = q.index(u.id) if u is not None and u.id in q else len(q)
+        a = self._HOVER_ANGLES[i % len(self._HOVER_ANGLES)]
+        r = data.LAND_HOVER_TILES * TILE * (1.0 + 0.4 * (i // len(self._HOVER_ANGLES)))
+        px, py = pad.pad_point()
+        return self.clamp_point(px + math.cos(a) * r, py + math.sin(a) * r)
+
+    def rearm_time(self, u: Unit) -> float:
+        """Seconds a landed helicopter needs on the pad to reload (0: nothing)."""
+        t = 0.0
+        if u.ammo_max > 0 and u.ammo < u.ammo_max:
+            t = max(t, u.defn.ammo_reload)
+        bl = u.defn.bomb_load
+        if bl is not None and u.heli_mode == "bomber" and u.bombs < bl.count:
+            t = max(t, bl.reload)
+        return max(0.1, t) if t > 0.0 else 0.0
 
     def lift(self, heli: Unit, v: Unit) -> None:
         """Hook vehicle ``v`` under ``heli``: it leaves the battlefield."""
@@ -1501,6 +2315,263 @@ class World:
         self.emit("bomb_drop", pid=heli.owner, id=heli.id, x=heli.x, y=heli.y, z=z0,
                   tx=x, ty=y, index=index, count=count)
 
+    # -- feature update 3, part 2: recon ability and scanner drop --------------
+    def can_recon(self, bid) -> Tuple[bool, str]:
+        """Can building ``bid`` (com station) use its recon now? (ok, reason)."""
+        b = self.get(bid)
+        if b is None or b.kind != "building" or b.defn.recon is None:
+            return False, "No recon"
+        if not b.complete:
+            return False, "Under construction"
+        if not b.enabled:
+            return False, "Disabled"
+        if not b.operational:
+            return False, "No power"
+        if b.recon_cd > 0.0:
+            return False, f"Recharging {int(math.ceil(b.recon_cd))} s"
+        return True, ""
+
+    def cmd_recon(self, bid, x: float, y: float) -> bool:
+        """Com station recon: reveal a circle around (x, y) for the owner
+        (``ReconDef.radius`` / ``duration``), then ``cooldown`` s to recharge."""
+        b = self.get(bid)
+        if b is None or b.kind != "building":
+            return False
+        ok, reason = self.can_recon(bid)
+        if not ok:
+            self.emit("cannot_build", pid=b.owner, reason=reason)
+            return False
+        rd = b.defn.recon
+        x, y = self.clamp_point(x, y)
+        self.reveals.append({"pid": b.owner, "x": x, "y": y, "radius": rd.radius_px,
+                             "until": self.time + rd.duration, "kind": "recon"})
+        b.recon_cd = rd.cooldown
+        if self.fog_of_war:
+            self._reveal_circle(b.owner, x, y, rd.radius_px)   # visible at once
+        self.emit("recon", pid=b.owner, id=b.id, x=x, y=y, radius=rd.radius_px,
+                  duration=rd.duration)
+        return True
+
+    def reveals_of(self, pid: int) -> List[dict]:
+        """Active temporary reveals of player ``pid`` (GFX draws them)."""
+        return [r for r in self.reveals if r["pid"] == pid and r["until"] > self.time]
+
+    def cmd_drop_scanner(self, ids, x: float, y: float) -> int:
+        """Helicopters carrying a scanner box fly to (x, y) and drop it there
+        (order ``"drop_scanner"``; they keep shooting at what is in range).
+        With a group only the helicopter nearest to the spot drops.  Returns
+        the number of helicopters sent (0 or 1)."""
+        x, y = self.clamp_point(x, y)
+        best = None
+        bestd = 1e18
+        for u in self._units(ids):
+            if u.scanners <= 0 or u.defn.scanner is None or u.carried_by is not None:
+                continue
+            d = math.hypot(u.x - x, u.y - y)
+            if d < bestd:
+                best, bestd = u, d
+        if best is None:
+            return 0
+        best.clear_orders(self)
+        best.order = "drop_scanner"
+        best.scanner_target = (x, y)
+        return 1
+
+    def drop_scanner(self, heli: Unit, x: float, y: float) -> Optional[Unit]:
+        """Drop one scanner box of ``heli`` onto the ground at / near (x, y)."""
+        sd = heli.defn.scanner
+        if sd is None or heli.scanners <= 0:
+            return None
+        spot = self.drop_spot(x, y, None, max_radius=3) or self.clamp_point(x, y)
+        box = self.spawn_unit(heli.owner, sd.role, spot[0], spot[1])
+        heli.scanners -= 1
+        heli.last_fire = self.time
+        self.emit("scanner_drop", pid=heli.owner, id=heli.id, x=box.x, y=box.y,
+                  scanner=box.id)
+        return box
+
+    def expire(self, u: Unit) -> None:
+        """A unit's lifetime ran out (scanner box): removed without a fight."""
+        if not u.alive:
+            return
+        u.alive = False
+        u.release_dock(self)
+        self.entities.pop(u.id, None)
+        self._buckets_dirty = True
+        self.emit("expired", pid=u.owner, id=u.id, role=u.role, x=u.x, y=u.y)
+
+    # -- feature update 3, part 3: infantry and armour (section 10.5) -----------
+    # fortified mode ---------------------------------------------------------------
+    def cmd_fortify(self, ids, on: Optional[bool] = True) -> int:
+        """Deploy (``on`` True) / undeploy (False) units with ``UnitDef.fortify``;
+        ``None`` toggles each unit.  The switch takes ``deploy_time`` s each
+        way (a switch in progress is reversed, keeping its progress); deploying
+        stops the unit and drops its order.  Returns the number of units
+        switched (event ``fortify`` each)."""
+        n = 0
+        for u in self._units(ids):
+            f = u.defn.fortify
+            if f is None:
+                continue
+            st = u.fortify_state
+            want = (st in ("", "undeploying")) if on is None else bool(on)
+            if want:
+                if st in ("deploying", "fortified"):
+                    continue
+                left = (f.deploy_time - u.fortify_t) if st == "undeploying" else f.deploy_time
+                u.clear_orders(self)
+                u.fortify_state = "deploying"
+            else:
+                if st in ("", "undeploying"):
+                    continue
+                left = (f.deploy_time - u.fortify_t) if st == "deploying" else f.deploy_time
+                u.fortify_state = "undeploying"
+                if u.order not in ("idle", "attack"):
+                    u.clear_orders(self)
+            u.fortify_t = max(0.0, min(f.deploy_time, left))
+            n += 1
+            self.emit("fortify", pid=u.owner, id=u.id, state=u.fortify_state, x=u.x, y=u.y)
+        return n
+
+    def warhead_factor(self, warhead: str, target: Entity) -> float:
+        """Damage multiplier of ``warhead`` on ``target``: the armour table,
+        x ``FortifyDef.resist_mult`` vs bullets on a fortified unit."""
+        f = data.damage_multiplier(warhead, target.armor)
+        if target.kind == "unit" and target.fortify_state == "fortified":
+            fd = target.defn.fortify
+            if fd is not None and warhead in fd.resist_warheads:
+                f *= fd.resist_mult
+        return f
+
+    # sniper: artillery marks ------------------------------------------------------
+    def can_mark(self, sniper_id, x: float, y: float) -> Tuple[bool, str]:
+        """May sniper ``sniper_id`` mark world point (x, y)? (within its sight)"""
+        u = self.get(sniper_id)
+        if u is None or u.kind != "unit" or u.defn.mark is None:
+            return False, "No mark"
+        if not self.map.in_bounds(int(x // TILE), int(y // TILE)):
+            return False, "Outside the map"
+        if math.hypot(x - u.x, y - u.y) > u.sight_px:
+            return False, "Out of sight"
+        return True, ""
+
+    def cmd_mark(self, sniper_id, x: float, y: float) -> bool:
+        """Place the sniper's artillery mark at (x, y), replacing its old one.
+
+        Marking does not reveal the sniper and does not change its order.
+        Refused: ``cannot_build`` event with the :meth:`can_mark` reason.
+        """
+        u = self.get(sniper_id)
+        ok, reason = self.can_mark(sniper_id, x, y)
+        if not ok:
+            if u is not None:
+                self.emit("cannot_build", pid=u.owner, reason=reason)
+            return False
+        md = u.defn.mark
+        self.marks = [m for m in self.marks if m["sniper"] != u.id]
+        self.marks.append({"pid": u.owner, "sniper": u.id, "x": float(x), "y": float(y),
+                           "radius": md.radius_px, "until": self.time + md.duration})
+        self.emit("mark", pid=u.owner, id=u.id, x=float(x), y=float(y), radius=md.radius_px,
+                  duration=md.duration)
+        return True
+
+    def marks_of(self, pid: int) -> List[dict]:
+        """Active artillery marks of player ``pid`` (drawn for their owner only)."""
+        return [m for m in self.marks if m["pid"] == pid and m["until"] > self.time]
+
+    def mark_of(self, sniper_id) -> Optional[dict]:
+        """The active mark of one sniper (or None)."""
+        for m in self.marks:
+            if m["sniper"] == sniper_id and m["until"] > self.time:
+                return m
+        return None
+
+    def in_mark(self, pid: int, target: Entity) -> bool:
+        """Does ``target`` stand (its centre / footprint) inside an active
+        mark of player ``pid``?"""
+        if not self.marks:
+            return False
+        for m in self.marks:
+            if m["pid"] != pid or m["until"] <= self.time:
+                continue
+            if target.kind == "building":
+                d = point_rect_dist(m["x"], m["y"], *target.rect_px())
+            else:
+                d = math.hypot(target.x - m["x"], target.y - m["y"])
+            if d <= m["radius"]:
+                return True
+        return False
+
+    # engineer: field repair and sabotage -----------------------------------------
+    def field_repairable(self, v: Optional[Entity], eng: Optional[Unit] = None) -> bool:
+        """Is ``v`` a damaged own ground vehicle ``eng`` (an engineer) may repair?"""
+        if (v is None or not v.alive or v.kind != "unit" or v.defn.category != "vehicle"
+                or v.hp >= v.max_hp - 1e-6 or v.carried_by is not None):
+            return False
+        if eng is None:
+            return True
+        return eng.defn.can_field_repair and eng.owner == v.owner and eng is not v
+
+    def find_field_repair_target(self, eng: Unit) -> Optional[Unit]:
+        """Closest damaged own ground vehicle within the engineer's sight."""
+        best = None
+        bestd = 1e18
+        for e in self._query(eng.x, eng.y, eng.sight_px):
+            if not self.field_repairable(e, eng):
+                continue
+            d = math.hypot(e.x - eng.x, e.y - eng.y)
+            if d <= eng.sight_px and d < bestd:
+                best, bestd = e, d
+        return best
+
+    def cmd_field_repair(self, eng_ids, uid) -> int:
+        """Engineers walk to an own damaged ground vehicle and repair it
+        (``field_repair_rate`` hp/s, free).  Returns the number sent."""
+        v = self.get(uid)
+        n = 0
+        for u in self._units(eng_ids):
+            if not self.field_repairable(v, u):
+                continue
+            u.clear_orders(self)
+            u.order = "field_repair"
+            u.fix_id = v.id
+            u.fix_state = "to_site"
+            n += 1
+        return n
+
+    def cmd_sabotage(self, eng_ids, bid) -> int:
+        """Engineers walk next to a visible enemy building and plant a charge
+        (``SabotageDef.plant_time`` s standing within its reach).  Returns the
+        number sent."""
+        b = self.get(bid)
+        if b is None or b.kind != "building" or not b.alive:
+            return 0
+        n = 0
+        for u in self._units(eng_ids):
+            if (not u.defn.can_sabotage or u.owner == b.owner
+                    or not self.is_visible_to(b, u.owner)):
+                continue
+            u.clear_orders(self)
+            u.order = "sabotage"
+            u.sabotage_id = b.id
+            u.sabotage_t = 0.0
+            u.tries = 0
+            n += 1
+        return n
+
+    def detonate(self, eng: Unit, b: Building) -> None:
+        """The engineer's charge goes off: ``b`` is destroyed, a resistant
+        building (main building) loses ``resistant_damage`` of its max hp."""
+        sd = eng.defn.sabotage
+        if sd is None or not b.alive:
+            return
+        if b.role in sd.resistant:
+            self.damage(b, sd.resistant_damage * b.max_hp, eng.owner, eng.id)
+        else:
+            self.kill(b, eng.owner, eng.id)
+        self.emit("sabotage", pid=eng.owner, id=eng.id, building=b.id, role=b.role,
+                  owner=b.owner, x=b.x, y=b.y, destroyed=not b.alive)
+
     def has_radar(self, pid: int) -> bool:
         """Does ``pid`` own a completed, powered radar building (com station)?
 
@@ -1510,7 +2581,7 @@ class World:
             return False
         for e in self.entities.values():
             if (e.kind == "building" and e.owner == pid and e.complete
-                    and e.defn.provides_radar):
+                    and e.defn.provides_radar and e.enabled):
                 return True
         return False
 
@@ -1520,10 +2591,36 @@ class World:
         See ARCHITECTURE.md section 9 for the keys.
         """
         u = self.get(eid)
-        if u is None or u.kind != "unit":
+        if u is None:
             return {}
+        if u.kind == "building":
+            return self._building_ability_state(u)
         out = {}
         d = u.defn
+        if d.is_object:
+            return {"lifetime": {"left": max(0.0, u.life_t), "total": d.lifetime}} \
+                if d.lifetime > 0 else {}
+        if d.can_attack_cmd:
+            out["attack"] = {}
+        if u.ammo_max > 0:
+            out["ammo"] = {"ammo": u.ammo, "max": u.ammo_max, "reload": u.reload,
+                           "state": u.rearm_state}
+        if "land" in d.abilities:
+            pad = self.get(u.rearm_id)
+            qpos = None
+            if pad is not None and pad.kind == "building" and u.id in pad.pad_queue:
+                qpos = pad.pad_queue.index(u.id)
+            out["land"] = {"state": u.rearm_state if u.order in ("rearm", "land") else "",
+                           "pad": u.rearm_id, "queue_pos": qpos, "landed": u.landed}
+        if d.scanner is not None:
+            out["scanner"] = {"count": u.scanners, "max": d.scanner.count,
+                              "unlocked": self.ability_unlocked(u.owner, u.role, "scanner")}
+        if d.can_repair_buildings:
+            out["dozer"] = {"state": u.order, "fix_id": u.fix_id, "fix_state": u.fix_state,
+                            "build_id": u.build_id, "queued": len(u.build_queue)}
+        if d.repairable:
+            ok, reason = self.can_sell_unit(u.id)
+            out["sell"] = {"can": ok, "value": self.unit_sell_value(u.id), "reason": reason}
         if d.salvo is not None:
             sd = d.salvo
             out["salvo"] = {
@@ -1546,16 +2643,82 @@ class World:
                 "can_bomb": (u.heli_mode == "bomber" and u.bombs > 0 and v is None),
                 "state": u.order,
             }
+            if d.can_transport and d.can_bomb:
+                other = "transport" if u.heli_mode == "bomber" else "bomber"
+                ok, reason = self.can_set_heli_mode(u.id, other)
+                pad = self.get(u.rearm_id)
+                out["heli"].update(
+                    landed=u.landed, can_switch=ok, switch_reason=reason,
+                    queue=len(pad.pad_queue) if pad is not None and pad.kind == "building"
+                    else 0)
         if d.repairable and u.order == "repair":
             out["repair"] = {"state": u.repair_state, "station": u.repair_id}
+        # part 3: infantry and armour
+        f = d.fortify
+        if f is not None:
+            total = f.deploy_time
+            if u.fortify_state in ("deploying", "undeploying") and total > 0:
+                prog = 1.0 - u.fortify_t / total
+            else:
+                prog = 1.0
+            out["fortify"] = {"state": u.fortify_state, "progress": prog, "time": total,
+                              "fortified": u.fortified, "left": u.fortify_t,
+                              "mark_range": u.max_mark_range()}
+        if d.trophy is not None:
+            unlocked = self.ability_unlocked(u.owner, u.role, "trophy")
+            out["trophy"] = {"unlocked": unlocked, "cooldown": u.trophy_cd,
+                             "reload": d.trophy.reload,
+                             "ready": (unlocked and u.trophy_cd <= 0.0
+                                       and (u.fortified or not d.trophy.needs_fortified))}
+        if d.stealth is not None:
+            out["stealth"] = {"hidden": u.hidden, "reveal": u.reveal_t}
+        if d.mark is not None:
+            m = self.mark_of(u.id)
+            out["mark"] = {"active": m is not None, "x": m["x"] if m else None,
+                           "y": m["y"] if m else None,
+                           "left": max(0.0, m["until"] - self.time) if m else 0.0,
+                           "range": u.sight_px, "radius": d.mark.radius_px,
+                           "duration": d.mark.duration}
+        if d.can_sabotage:
+            sd = d.sabotage
+            active = u.order == "sabotage"
+            out["sabotage"] = {"target": u.sabotage_id if active else None,
+                               "progress": min(1.0, u.sabotage_t / sd.plant_time)
+                               if active and sd.plant_time > 0 else 0.0,
+                               "planting": active and u.sabotage_t > 0.0}
+        if d.can_field_repair:
+            active = u.order == "field_repair"
+            out["field_repair"] = {"target": u.fix_id if active else None,
+                                   "state": u.fix_state if active else "",
+                                   "rate": d.field_repair_rate}
+        return out
+
+    def _building_ability_state(self, b: Building) -> dict:
+        """Building part of :meth:`ability_state` (section 10.5)."""
+        ok, reason = self.can_sell(b.id)
+        out = {"sell": {"can": ok, "value": self.sell_value(b.id), "reason": reason},
+               "power": {"can_disable": b.defn.can_disable, "enabled": b.enabled}}
+        if b.defn.researches:
+            out["research"] = self.research_state(b.id)
+        rd = b.defn.recon
+        if rd is not None:
+            ok, reason = self.can_recon(b.id)
+            out["recon"] = {"ready": ok, "cooldown": b.recon_cd, "total": rd.cooldown,
+                            "radius": rd.radius_px, "duration": rd.duration, "reason": reason}
+        if b.defn.rearms_aircraft:
+            out["pad"] = {"landed": b.docked_id, "queue": list(self.pad_queue_clean(b))}
         return out
 
     def smart_action(self, ids, x: float, y: float) -> str:
         """What :meth:`cmd_smart` would do for ``ids`` at (x, y) (context cursor).
 
-        One of ``"bomb"``, ``"pickup"``, ``"unload"``, ``"repair"``,
-        ``"harvest"``, ``"build"``, ``"heal"``, ``"attack"``, ``"move"`` or
-        ``""`` (no own units).  The most specific action of the group wins.
+        One of ``"bomb"``, ``"pickup"``, ``"unload"``, ``"repair"`` (also:
+        parking on a repair pad), ``"land"`` (helicopters on an own
+        heliport), ``"harvest"``, ``"build"``,
+        ``"repair_building"``, ``"heal"``, ``"field_repair"`` (engineers on an
+        own damaged vehicle), ``"sabotage"`` (engineers on an enemy building),
+        ``"attack"``, ``"move"`` or ``""`` (no own units).  The most specific
+        action of the group wins.
         """
         units = self._units(ids)
         if not units:
@@ -1564,10 +2727,10 @@ class World:
         units = [u for u in units if u.owner == pid]
         target = self._smart_target(units, self.entity_at(x, y, visible_to=pid), x, y)
         plan = self._smart_plan(units, target, x, y)
-        for kind in ("bomb", "pickup", "unload", "repair", "harvest", "build", "heal",
-                     "attack"):
+        for kind in ("bomb", "pickup", "unload", "repair", "park", "land", "harvest", "build",
+                     "repair_building", "heal", "field_repair", "sabotage", "attack"):
             if plan.get(kind):
-                return kind
+                return "repair" if kind == "park" else kind
         return "move"
 
     def _smart_target(self, units: List[Unit], target: Optional[Entity], x: float,
@@ -1596,21 +2759,29 @@ class World:
                     x: Optional[float] = None, y: Optional[float] = None) -> Dict[str, list]:
         """Split a right-click group by action (shared by cmd_smart / smart_action).
 
-        Empty ground is a bomb target only for a group of nothing but heavy
-        helicopters: in a mixed group the bombers move along and bomb only
-        an explicitly clicked enemy.  A carrying transport whose drop zone
-        has no free spot just moves there.
+        Bombers bomb only an explicitly clicked enemy ground target: a
+        right-click on empty ground is always a plain move (section 10.1; the
+        ATTACK command bombs a spot).  Helicopters land on a clicked own
+        heliport.  A carrying transport whose drop zone has no free spot
+        just moves there.
         """
         pid = units[0].owner
         plan: Dict[str, list] = {}
         rest = []
-        only_helis = all(u.defn.bomb_load is not None for u in units)
         for u in units:
             d = u.defn
             if (target is not None and target.owner == pid and target.kind == "building"
                     and d.repairable and u.hp < u.max_hp - 1e-6
                     and self.repair_usable(target, u)):
                 plan.setdefault("repair", []).append(u)
+            elif (len(units) == 1 and target is not None and target.owner == pid
+                  and target.kind == "building" and u.carried is None
+                  and self.repair_usable(target, u)):
+                # a single undamaged vehicle / helicopter parks on the pad
+                plan.setdefault("park", []).append(u)
+            elif (target is not None and "land" in d.abilities and u.carried is None
+                  and self.rearm_pad_usable(target, pid)):
+                plan.setdefault("land", []).append(u)
             elif d.can_transport and u.heli_mode == "transport":
                 if u.carried is not None:
                     if x is None or y is None or self.drop_spot(x, y, u.carried) is not None:
@@ -1622,11 +2793,8 @@ class World:
                     plan.setdefault("pickup", []).append(u)
                 else:
                     rest.append(u)
-            elif (d.bomb_load is not None and u.heli_mode == "bomber" and u.bombs > 0
-                  and u.carried is None
-                  and ((target is None and only_helis)
-                       or (target is not None and target.owner != pid
-                           and not target.is_air))):
+            elif (self._bomber_ready(u) and target is not None and target.owner != pid
+                  and not target.is_air):
                 plan.setdefault("bomb", []).append(u)
             else:
                 rest.append(u)
@@ -1634,6 +2802,11 @@ class World:
             plan["move"] = rest
             return plan
         if target.owner != pid:
+            if target.kind == "building":
+                sab = [u for u in rest if u.defn.can_sabotage]
+                if sab:
+                    plan["sabotage"] = sab
+                    rest = [u for u in rest if u not in sab]
             att = [u for u in rest if u.can_attack(target)]
             plan["attack"] = att
             plan["move"] = [u for u in rest if not u.can_attack(target)]
@@ -1655,11 +2828,21 @@ class World:
                 if dz:
                     plan["build"] = dz
                     rest = [u for u in rest if u not in dz]
+            elif target.hp < target.max_hp - 1e-6:
+                dz = [u for u in rest if self.building_repairable(target, u)]
+                if dz:
+                    plan["repair_building"] = dz
+                    rest = [u for u in rest if u not in dz]
         elif target.kind == "unit" and target.is_infantry and target.hp < target.max_hp:
             md = [u for u in rest if u.defn.can_heal and u.id != target.id]
             if md:
                 plan["heal"] = md
                 rest = [u for u in rest if u not in md]
+        elif target.kind == "unit" and self.field_repairable(target):
+            eng = [u for u in rest if self.field_repairable(target, u)]
+            if eng:
+                plan["field_repair"] = eng
+                rest = [u for u in rest if u not in eng]
         plan["move"] = rest
         return plan
 
@@ -1864,19 +3047,31 @@ class World:
                     e.dock = spot
 
     def find_target(self, ent: Entity, radius: Optional[float] = None) -> Optional[Entity]:
-        """Best visible enemy ``ent`` can hit, within weapon range (or ``radius``)."""
+        """Best visible enemy ``ent`` can hit, within weapon range (or ``radius``).
+
+        A fortified cannon truck also finds enemies inside its owner's sniper
+        marks within its artillery reach.  Snipers only pick infantry (their
+        rifle is useless against anything else and every shot reveals them).
+        """
         rmax = radius if radius is not None else ent.max_range()
+        if radius is None and ent.kind == "unit" and self.marks:
+            rmax = max(rmax, ent.max_mark_range())
         if rmax <= 0:
             return None
         best = None
         bests = 1e18
         owner = ent.owner
+        picky = self._infantry_hunter(ent)
         for e in self._query(ent.x, ent.y, rmax + TILE):
             if e.owner == owner or not e.alive:
                 continue
             if not ent.can_attack(e):
                 continue
-            rng = ent.range_vs(e) if radius is None else radius
+            if e.kind == "building" and not e.defn.auto_target:
+                continue        # walls are only attacked on explicit orders
+            if picky and not (e.kind == "unit" and e.is_infantry):
+                continue
+            rng = ent.reach_vs(self, e) if radius is None else radius
             d = gap(ent, e)
             if d > rng:
                 continue
@@ -1890,6 +3085,11 @@ class World:
             if score < bests:
                 best, bests = e, score
         return best
+
+    @staticmethod
+    def _infantry_hunter(ent: Entity) -> bool:
+        """Does ``ent`` only auto-engage infantry (a stealth unit: sniper)?"""
+        return ent.kind == "unit" and ent.defn.stealth is not None
 
     def find_heal_target(self, medic: Unit) -> Optional[Unit]:
         """Closest damaged own infantry within the medic's sight."""
@@ -1925,13 +3125,15 @@ class World:
                                                target.x, target.y, tz, dmg, shooter.id))
         self.emit("shot", x=shooter.x, y=shooter.y, tx=target.x, ty=target.y,
                   weapon=weapon.id, owner=shooter.owner, z=shooter.z, tz=tz, id=shooter.id)
+        if shooter.kind == "unit" and shooter.defn.stealth is not None:
+            shooter.reveal(shooter.defn.stealth.shot_reveal)     # the muzzle flash gives it away
 
     def projectile_impact(self, p: Projectile, target: Optional[Entity]) -> None:
         """Apply direct and splash damage of a projectile that arrived."""
         w = data.WEAPONS[p.weapon_id]
         if target is not None and target.alive and target.owner != p.owner:
             if target.is_air == p.air:
-                self.damage(target, p.damage * data.damage_multiplier(w.warhead, target.armor),
+                self.damage(target, p.damage * self.warhead_factor(w.warhead, target),
                             p.owner, p.shooter_id)
         if w.splash > 0:
             for e in self.entities_in_radius(p.x, p.y, w.splash):
@@ -1946,7 +3148,7 @@ class World:
                     d = point_rect_dist(p.x, p.y, *e.rect_px())
                 f = max(0.0, 1.0 - d / w.splash)
                 if f > 0:
-                    self.damage(e, p.damage * f * data.damage_multiplier(w.warhead, e.armor),
+                    self.damage(e, p.damage * f * self.warhead_factor(w.warhead, e),
                                 p.owner, p.shooter_id)
         self.emit("impact", x=p.x, y=p.y, z=p.z, warhead=w.warhead, splash=w.splash)
         if p.kind == "bomb":
@@ -1975,11 +3177,16 @@ class World:
     def _retaliate(self, victim: Entity, attacker: Entity) -> None:
         if not victim.weapons or not victim.can_attack(attacker):
             return
+        if not self.is_visible_to(attacker, victim.owner):
+            return          # a hidden sniper is not seen: nobody can shoot back
+        if self._infantry_hunter(victim) and not (attacker.kind == "unit"
+                                                  and attacker.is_infantry):
+            return          # a sniper does not give itself away shooting at armour
         if victim.kind == "unit":
             if victim.order not in ("idle", "guard"):
                 return
             cur = self.get(victim.target_id)
-            if cur is not None and gap(victim, cur) <= victim.range_vs(cur):
+            if cur is not None and gap(victim, cur) <= victim.reach_vs(self, cur):
                 return
             victim.target_id = attacker.id
             victim.auto_target = True
@@ -1998,32 +3205,13 @@ class World:
         killer = self.players[by_pid] if by_pid is not None and 0 <= by_pid < len(
             self.players) and by_pid != e.owner else None
         if e.kind == "building":
-            size = "large"
+            size = "small" if e.defn.wall else "large"
             owner.stats["buildings_lost"] += 1
             if killer is not None:
                 killer.stats["buildings_killed"] += 1
-            W = self.map.width
-            blocked = set(e.blocked_tiles())
-            for (x, y) in e.tiles():
-                if self.map.in_bounds(x, y) and self.building_grid[y * W + x] == e.id:
-                    self.building_grid[y * W + x] = 0
-                    if (x, y) in blocked:
-                        self.pf.set_blocked(x, y, False)
-            occ = self.get(e.docked_id)
-            if occ is not None and occ.kind == "unit":
-                occ.dock_id = None
-            e.docked_id = None
-            if e.queue:
-                # production is prepaid: give back what was not yet built
-                refund = sum(float(item.get("cost", 0)) * (1.0 - float(item.get("progress", 0.0)))
-                             for item in e.queue)
-                e.queue = []
-                if refund > 0:
-                    owner.oil += refund
-                    self.emit("production_refund", pid=e.owner, id=e.id,
-                              amount=round(refund, 1))
-            if e.role == "main_building":
-                self._hq_tick = -1
+            # production / research are prepaid: give back what was not yet done
+            self._refund_production(e, full=False)
+            self._unregister_building(e)
         else:
             if e.is_infantry:
                 size = "small"
@@ -2053,6 +3241,43 @@ class World:
         self._buckets_dirty = True
         if e.kind == "building":
             self._refresh_docks()
+
+    def _unregister_building(self, e: Building) -> None:
+        """Take a dying / sold building off the grid and release its pad."""
+        W = self.map.width
+        blocked = set(e.blocked_tiles())
+        for (x, y) in e.tiles():
+            if self.map.in_bounds(x, y) and self.building_grid[y * W + x] == e.id:
+                self.building_grid[y * W + x] = 0
+                if (x, y) in blocked:
+                    self.pf.set_blocked(x, y, False)
+        occ = self.get(e.docked_id)
+        if occ is not None and occ.kind == "unit":
+            occ.dock_id = None
+        e.docked_id = None
+        if e.role == "main_building":
+            self._hq_tick = -1
+
+    def _refund_production(self, b: Building, full: bool) -> float:
+        """Refund ``b``'s production queue and research (``production_refund``).
+
+        ``full``: the whole price of every entry (selling, like cancelling);
+        otherwise only the part not yet produced / researched (destruction).
+        """
+        refund = 0.0
+        for item in b.queue:
+            done = 0.0 if full else float(item.get("progress", 0.0))
+            refund += float(item.get("cost", 0)) * (1.0 - done)
+        b.queue = []
+        r = b.research
+        if r:
+            done = 0.0 if full else float(r.get("progress", 0.0))
+            refund += float(r.get("cost", 0)) * (1.0 - done)
+            b.research = None
+        if refund > 0:
+            self.players[b.owner].oil += refund
+            self.emit("production_refund", pid=b.owner, id=b.id, amount=round(refund, 1))
+        return refund
 
     # -- construction / production / oil -------------------------------------
     def advance_construction(self, site: Building, dt: float) -> None:
@@ -2095,6 +3320,9 @@ class World:
             return
         if udef.flying:
             pos = (b.x, b.y)
+            occ = self.get(b.docked_id) if b.defn.rearms_aircraft else None
+            if occ is not None and occ.kind == "unit" and occ.dock_id == b.id:
+                pos = self.pad_hover_spot(b)      # the landing slot is taken
         else:
             pos = self.spawn_spot(b)
             if pos is None:
@@ -2130,7 +3358,7 @@ class World:
         space = rig.defn.storage - rig.stored_oil
         if space <= 0:
             return
-        amt = min(rig.defn.pump_rate * dt, field.reserve, space)
+        amt = min(self.pump_rate(rig) * dt, field.reserve, space)
         field.reserve -= amt
         rig.stored_oil += amt
         if field.reserve <= 1e-9:
@@ -2138,6 +3366,13 @@ class World:
             if field.id not in self.depleted_fields:
                 self.depleted_fields.append(field.id)
                 self.emit("field_depleted", field_id=field.id)
+
+    def pump_rate(self, rig: Building) -> float:
+        """Oil / s ``rig`` pumps (deep fields: upgrade bonus)."""
+        rate = rig.defn.pump_rate
+        if rig.field_id is not None and self.map.oil_fields[rig.field_id].deep:
+            rate *= self.upgrade_factor(rig.owner, rig.role, "pump_mult")
+        return rate
 
     def field_dry(self, rig: Building) -> bool:
         if rig.field_id is None:
@@ -2161,7 +3396,7 @@ class World:
         bestd = 1e18
         for e in self.entities.values():
             if (e.kind != "building" or e.owner != pid or e.role != "refinery"
-                    or not e.complete or e.id == exclude):
+                    or not e.complete or not e.enabled or e.id == exclude):
                 continue
             d = math.hypot(e.dock[0] - x, e.dock[1] - y)
             if e.docked_id is not None and self.get(e.docked_id) is not None:
@@ -2246,7 +3481,7 @@ class World:
         prod = [0] * len(self.players)
         cons = [0] * len(self.players)
         for e in self.entities.values():
-            if e.kind == "building" and e.complete and e.alive:
+            if e.kind == "building" and e.complete and e.alive and e.enabled:
                 pw = e.defn.power
                 if pw >= 0:
                     prod[e.owner] += pw
@@ -2263,7 +3498,7 @@ class World:
         for e in self.entities.values():
             if e.kind == "building":
                 e.powered = not self.players[e.owner].low_power
-                if e.defn.provides_radar and e.complete and e.powered:
+                if e.defn.provides_radar and e.complete and e.powered and e.enabled:
                     radar[e.owner] = True
         for p in self.players:
             if radar[p.id] != p.had_radar:
@@ -2283,12 +3518,29 @@ class World:
                 e.update(self, dt)
         ground: List[Unit] = []
         air: List[Unit] = []
+        crushers: List[Tuple[Unit, float, float]] = []
+        trophies: List[Unit] = []
         for e in ents:
             if e.alive and e.kind == "unit":
+                d = e.defn
+                x0, y0 = e.x, e.y
                 e.update(self, dt)
                 if e.alive:
                     (air if e.is_air else ground).append(e)
+                    if d.crushes and not e.is_air and (e.x != x0 or e.y != y0):
+                        crushers.append((e, e.x - x0, e.y - y0))
+                    if d.trophy is not None and e.trophy_cd <= 0.0:
+                        trophies.append(e)
+        if crushers:
+            self._crush(crushers)
+            ground = [u for u in ground if u.alive]
         self._separate(ground, air, dt)
+        if self.reveals:
+            self.reveals = [r for r in self.reveals if r["until"] > self.time]
+        if self.marks:
+            self.marks = [m for m in self.marks if m["until"] > self.time]
+        if trophies and self.projectiles:
+            self._trophy_defence(trophies)
         if self.projectiles:
             for p in list(self.projectiles):
                 if p.alive:
@@ -2297,6 +3549,57 @@ class World:
         if self.tick % FOG_EVERY == 0:
             self._update_fog()
         self._check_victory()
+
+    def _crush(self, movers: List[Tuple[Unit, float, float]]) -> None:
+        """Heavy ground vehicles that drove this tick kill the enemy infantry
+        they run over (hidden snipers too): infantry overlapping the vehicle
+        and not behind it (relative to this tick's movement ``(dx, dy)``).
+        Own infantry is only pushed aside."""
+        for v, mdx, mdy in movers:
+            if not v.alive:
+                continue
+            reach_base = v.radius
+            for e in self._query(v.x, v.y, reach_base + TILE):
+                if (e.kind != "unit" or not e.alive or e.owner == v.owner
+                        or not e.is_infantry or e.is_air):
+                    continue
+                ex, ey = e.x - v.x, e.y - v.y
+                if ex * mdx + ey * mdy < 0.0:
+                    continue        # behind the vehicle: it drives away from it
+                if math.hypot(ex, ey) < (reach_base + e.radius) * data.CRUSH_REACH:
+                    self.emit("crush", pid=v.owner, id=v.id, victim=e.id, role=e.role,
+                              owner=e.owner, x=e.x, y=e.y)
+                    self.kill(e, v.owner, v.id)
+
+    def _trophy_defence(self, units: List[Unit]) -> None:
+        """Trophy system: each ready unit (upgrade researched, fortified if
+        required) destroys the nearest enemy projectile of its ``kinds``
+        within ``range_px`` (a projectile aimed at it: plus its radius), then
+        reloads.  Projectiles aimed at aircraft are left alone."""
+        for u in units:
+            td = u.defn.trophy
+            if not u.alive or u.trophy_cd > 0.0:
+                continue
+            if td.needs_fortified and not u.fortified:
+                continue
+            if not self.ability_unlocked(u.owner, u.role, "trophy"):
+                continue
+            best = None
+            bestd = 1e18
+            for p in self.projectiles:
+                if not p.alive or p.owner == u.owner or p.kind not in td.kinds:
+                    continue
+                aimed = p.target_id == u.id
+                if p.air and not aimed:
+                    continue
+                d = math.hypot(p.x - u.x, p.y - u.y)
+                if d <= td.range_px + (u.radius if aimed else 0.0) and d < bestd:
+                    best, bestd = p, d
+            if best is not None:
+                best.alive = False
+                u.trophy_cd = td.reload
+                self.emit("intercept", pid=u.owner, id=u.id, x=best.x, y=best.y, z=best.z,
+                          weapon=best.weapon_id, owner=best.owner)
 
     def _separate(self, ground: List[Unit], air: List[Unit], dt: float) -> None:
         """Soft separation between units and push-out from blocked tiles."""
@@ -2423,12 +3726,19 @@ class World:
     @staticmethod
     def _push_weight(u: Unit, other: Unit) -> float:
         """How much ``u`` yields when overlapping ``other``."""
+        if u.defn.is_object:
+            return 0.0      # a dropped scanner box stays where it was put
         if u.dock_id is not None and u.harvest_state in ("loading", "unloading"):
             return 0.0
         if u.order == "build" and not u.moving and not u.path_pending:
             return 0.0      # a working bulldozer holds its spot at the site
-        if u.dock_id is not None and u.repair_state in ("repairing", "no_oil"):
+        if u.dock_id is not None and u.repair_state in ("repairing", "no_oil", "parked"):
             return 0.0      # a unit on the repair pad holds its spot
+        if u.fortify_state:
+            return 0.0      # dug in: fortified / deploying units do not budge
+        if (u.order == "sabotage" and u.sabotage_t > 0.0) or (
+                u.order == "field_repair" and u.fix_state == "repairing"):
+            return 0.0      # an engineer at work holds its spot
         if u.moving and not other.moving:
             return 0.3
         if not u.moving and other.moving:
@@ -2446,7 +3756,7 @@ class World:
         for e in self.entities.values():
             if e.alive:
                 counts[e.owner] += 1
-                if e.kind == "building" or e.armed:
+                if (e.defn.counts_for_victory if e.kind == "building" else e.armed):
                     assets[e.owner] += 1
         if any(counts):
             self._populated = True
@@ -2489,6 +3799,8 @@ class World:
             "path_queue": self._pending_path_ids(),
             "under_attack_t": list(self.under_attack_t),
             "depleted_fields": list(self.depleted_fields),
+            "reveals": [dict(r) for r in self.reveals],
+            "marks": [dict(m) for m in self.marks],
         }
 
     def _pending_path_ids(self) -> List[int]:
@@ -2525,6 +3837,9 @@ class World:
         w.path_queue = [int(i) for i in d.get("path_queue", [])]
         w.under_attack_t = [float(t) for t in d.get("under_attack_t", [-1e9, -1e9])]
         w.depleted_fields = [int(i) for i in d.get("depleted_fields", [])]
+        w.reveals = [dict(r) for r in d.get("reveals", [])]
+        w.marks = [dict(m) for m in d.get("marks", [])]
+        w._apply_all_upgrades()
         w._populated = bool(d.get("populated", bool(w.entities)))
         w._buckets_dirty = True
         return w

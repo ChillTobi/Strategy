@@ -639,7 +639,7 @@ def test_real_world_content_renders(bank):
     w.cmd_repair([damaged.id], rep.id)
     lifter = w.spawn_unit(0, "heavy_heli", _T(4), _T(14))
     cargo = w.spawn_unit(0, "heavy", _T(8), _T(14))
-    w.cmd_set_heli_mode([lifter.id], "transport")
+    lifter.heli_mode = "transport"  # switching needs a heliport (10.1)
     assert w.cmd_pickup([lifter.id], cargo.id)
     bomber = w.spawn_unit(0, "heavy_heli", _T(4), _T(18))
     w.cmd_set_heli_mode([bomber.id], "bomber")

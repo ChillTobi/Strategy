@@ -8,8 +8,10 @@ Scrolling (see :meth:`Camera.update`):
 * edge scrolling - the mouse within ``edge_margin`` px of the window border
   (only while the window has mouse focus and ``edge_scroll`` is enabled);
 * middle mouse button held: grab-and-pan (the map follows the mouse);
-* keyboard: arrow keys always; W / A / D always; **S scrolls down only when no
-  own unit is selected** - with units selected S is the *stop* hotkey.
+* keyboard: arrow keys always; W / D always; **S scrolls down only when no
+  own unit is selected** - with units selected S is the *stop* hotkey - and
+  **A scrolls left only when nothing that can attack is selected** - A is
+  then the *attack* hotkey.
 """
 from __future__ import annotations
 
@@ -127,12 +129,15 @@ class Camera:
         return dx, dy
 
     def update(self, dt: float, settings, mouse_pos=None, window_size=None,
-               focused: bool = False, keys: Iterable[int] = (), s_scrolls: bool = True) -> Tuple[int, int]:
+               focused: bool = False, keys: Iterable[int] = (), s_scrolls: bool = True,
+               a_scrolls: bool = True) -> Tuple[int, int]:
         """Apply edge / keyboard scrolling for ``dt`` seconds.
 
         ``keys`` are the currently held key codes; ``s_scrolls`` tells whether
-        S scrolls (False while own units are selected - S is then *stop*).
-        Returns the edge-scroll direction (for the cursor).
+        S scrolls (False while own units are selected - S is then *stop*),
+        ``a_scrolls`` whether A scrolls (False while something that can attack
+        is selected - A is then *attack*).  Returns the edge-scroll direction
+        (for the cursor).
         """
         speed = _setting_num(settings, "scroll_speed", 900.0)
         dx = dy = 0.0
@@ -144,7 +149,7 @@ class Camera:
             dx += edge[0]
             dy += edge[1]
         keys = set(keys)
-        if pygame.K_LEFT in keys or pygame.K_a in keys:
+        if pygame.K_LEFT in keys or (a_scrolls and pygame.K_a in keys):
             dx -= 1
         if pygame.K_RIGHT in keys or pygame.K_d in keys:
             dx += 1

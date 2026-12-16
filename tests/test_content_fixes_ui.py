@@ -50,7 +50,7 @@ def test_minimap_right_click_moves_a_bomber_instead_of_bombing(app):
     heli = w.spawn_unit(0, "heavy_heli", hq.x, hq.y + 3 * TILE)
     g.input.select_ids([heli.id])
     gx, gy = _open_ground(w, hq.x + 12 * TILE, hq.y + 10 * TILE)
-    assert w.smart_action([heli.id], gx, gy) == "bomb"      # in the map view
+    assert w.smart_action([heli.id], gx, gy) == "move"      # update 3: never bombs ground
     pos = _minimap_pos(hud, gx, gy)
     assert g.cursor_kind(pos) == "move"
     _right_click(app, pos)

@@ -23,22 +23,48 @@ mountains are extruded, and everything casts shadows.
 * **Oil economy**: plant oil rigs on oil fields, and harvesters carry the
   crude to your refinery. Fields run dry over time.
 * **Energy**: power plants supply energy. On low power, production runs at
-  half speed and light towers stop firing.
-* **Construction with bulldozers**: you start with a main building and one
-  bulldozer. The main building is required for all construction and defends
-  itself with a machine cannon that hits ground and air.
-* **Infantry** (soldier, rocket soldier, medic), **vehicles** (MG buggy,
-  medium-armoured cannon truck, AA jeep, faction heavy, rocket truck), a fast
-  **recon helicopter** and a **heavy helicopter**.
+  half speed and the cannon and flak towers stop firing. The main building,
+  the barracks and light towers need no energy. Every other energy consumer
+  can be **switched off** (DISABLE) to save power.
+* **Construction with bulldozers**: you start with a main building, one
+  bulldozer and one buggy. The main building is required for all
+  construction and defends itself with a machine cannon that hits ground and
+  air. Bulldozers also **repair** damaged buildings for a little oil (a full
+  repair costs 35% of the building's price) and build **concrete walls** in a
+  dragged line.
+* **Infantry** (soldier, rocket soldier, medic, **sniper**, **engineer**),
+  **vehicles** (MG buggy, medium-armoured cannon truck, AA jeep, faction
+  heavy, rocket truck), a fast **recon helicopter** (machine gun against
+  ground and air, 40 rounds, rearms on a heliport) and a **heavy helicopter**.
+* **ATTACK command** (A) for every armed unit and tower: click an enemy to
+  attack it, or the ground to attack-move there.
+* **Sell** any building but the main building for 80% of its price, and
+  vehicles / helicopters parked on the repair pad for 80% of their price.
+* **Science center** with one-time upgrades: 150mm Cannon, Drill Improvement
+  (deep oil fields pump 60% more), Recon Drop (Hawks drop a scanner box),
+  Trophy System (fortified tanks and cannon trucks shoot down rockets) and,
+  bought in the barracks, Advanced Medic Training.
+* **Sniper**: hidden while standing still, one-shots infantry from 9 tiles
+  and marks areas for artillery. **Engineer**: repairs vehicles in the field
+  and sabotages enemy buildings. Medics and engineers carry a sidearm.
+* **Fortified mode** for cannon trucks and heavy tanks: 1.5x range, half
+  damage from machine guns; fortified cannon trucks shell sniper marks from
+  three times their range.
+* **Crushing**: bulldozers, harvesters, heavy tanks, cannon and rocket trucks
+  run over enemy infantry.
 * **Rocket truck**: fires guided rockets at ground and air targets on its own,
   and on command a **salvo** of 8 heavy rockets onto a ground area (long
   reload).
 * **Heavy helicopter** with two modes: as a **transport** it lifts one of
   your vehicles and sets it down elsewhere; as a **bomber** it drops 6 bombs
   in a line along its flight path and then flies home to reload at a heliport.
+  The mode is switched only while it is landed on a heliport.
+* **Heliports** have one landing slot: helicopters queue up to land, rearm,
+  reload or switch mode one after another (LAND, L).
 * **Com station**: your minimap only works while you own a powered com
   station (otherwise it shows "NO SIGNAL"). It unlocks the flak tower and the
-  rocket truck.
+  rocket truck, and its **RECON** reveals any spot of the map for 10 seconds
+  (2 minute reload).
 * **Defences**: light tower (ground + air), **cannon tower** (heavy cannon,
   ground only) and **flak tower** (air only). **Repair station**: damaged
   vehicles and helicopters are repaired on its pad for a little oil.
@@ -49,7 +75,9 @@ mountains are extruded, and everything casts shadows.
   attack waves. It also builds com stations, cannon and flak towers and a
   repair station, sends damaged vehicles to repair, fires rocket salvos at
   clustered targets, flies bomb runs against valuable buildings and ferries
-  vehicles to the front with its heavy helicopters.
+  vehicles to the front with its heavy helicopters. It researches upgrades,
+  trains snipers and engineers, fortifies its artillery, repairs its
+  buildings and uses recon.
 * **Effects**: muzzle flashes, tracers, rocket smoke trails, shells, flak
   bursts, explosions with debris and shockwaves, burning wrecks, scorch marks
   and helicopter crashes.
@@ -145,14 +173,18 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
 | Left-drag | Box-select your own units (never buildings). The box stays anchored on the map, so you can edge-scroll while dragging to select a large group |
 | Shift + left-click / drag | Add units to the selection, or remove them |
 | Double-click a unit | Select all your units of that type on screen |
-| Right-click | Context command for the selected units: **move**, **attack** an enemy, **harvest** (harvesters on an oil rig), **unload** (loaded harvesters on a refinery), **resume construction** (bulldozers on an unfinished building), **heal** (medics on wounded infantry), **repair** (damaged vehicles / helicopters on your repair station), **pick up** (a heavy helicopter in transport mode on one of your vehicles), **set down** (a carrying heavy helicopter on open ground), **bomb** (a loaded heavy helicopter in bomber mode on an enemy; on an empty ground spot only when nothing but heavy helicopters is selected, so an army with a bomber in it just moves). The cursor shows which command a right-click gives. A right-click on the minimap is a move (bombers never bomb from the minimap). |
+| Right-click | Context command for the selected units: **move**, **attack** an enemy, **harvest** (harvesters on an oil rig), **unload** (loaded harvesters on a refinery), **resume construction** (bulldozers on an unfinished building), **repair building** (bulldozers on a damaged own building), **heal** (medics on wounded infantry), **field repair** (engineers on a damaged own vehicle), **sabotage** (engineers on an enemy building), **repair** (damaged vehicles / helicopters on your repair station; a single undamaged vehicle parks on the pad, where it can be sold), **land** (helicopters on your heliport), **pick up** (a heavy helicopter in transport mode on one of your vehicles), **set down** (a carrying heavy helicopter on open ground), **bomb** (a loaded heavy helicopter in bomber mode on an enemy ground target; on empty ground a bomber just moves - use ATTACK to bomb a spot). The cursor shows which command a right-click gives. A right-click on the minimap is a move. |
 | Ctrl + right-click | Plain move, whatever is under the cursor (also on the minimap) |
 | Right-click with a factory selected | Set the rally point for new units |
+| Right-click with a tower selected | Attack the enemy under the cursor if it is in range |
 | Middle mouse button held | Grab and pan the map |
 | Mouse at the screen border | Edge scrolling (can be turned off in Settings); the cursor turns into an arrow pointing the scroll direction |
 | Minimap left-click / drag | Move the camera (only with radar: a powered com station) |
 | Minimap right-click | Send the selected units there (only with radar) |
 | Salvo targeting | After the **SALVO** button / F: the area under the mouse is previewed with the trucks' range; left-click fires, Shift + left-click keeps aiming with the trucks that are still ready, right-click or Esc cancels |
+| Target modes | After **ATTACK** (A), **REPAIR** (K), **SABOTAGE** (J), **MARK** (M), **DROP SCANNER** (C) or **RECON** (R) the cursor changes and the area or target is previewed (range circles, red when out of reach). Left-click gives the order, Shift + left-click keeps the mode, right-click or Esc cancels. ATTACK: left-click an enemy to attack it, the ground to attack-move (move and fight everything met on the way); bombers fly a bomb run there. ATTACK, MARK, DROP SCANNER and RECON also take a left-click on the minimap |
+| Concrete wall | Pick the wall in the construction menu, then press the left button on the first tile, drag and release: a straight line (horizontal, vertical or diagonal, up to 24 segments) is previewed with every segment green or red and the total cost; the selected bulldozers build the valid segments one after another. Shift keeps the wall tool, right-click or Esc cancels |
+| Hover an oil field | After a moment a plate shows whether it is a **deep field** and how much oil is left |
 
 ### Sidebar (navigation panel)
 
@@ -178,73 +210,111 @@ The context panel shows:
   Esc cancels. The nearest selected bulldozer drives there and builds it.
   The oil rig ghost snaps to the nearest free spot of the oil field under
   the mouse.
-* **Barracks, vehicle factory, heliport or main building selected**: its
+* **Barracks, factory, heliport or main building selected**: its
   production menu. Left-click queues one unit, Shift + click queues five, and
   right-click cancels the last queued unit of that type with a full refund.
   Up to 5 units per queue.
+* **Science center selected** (and the barracks for the medic upgrade): the
+  upgrade buttons with cost, research time, a progress bar while researching
+  and DONE once bought. One research at a time; left-click starts it,
+  right-click cancels it with a full refund. A locked upgrade says why in its
+  tooltip (busy, not enough oil, requires a Science Center). Research halts
+  while the building is disabled or the base is low on power.
+* **Any own building**: **SELL** (Del, click twice within 3 s: the button
+  turns into CONFIRM? and shows the refund), and on energy consumers
+  **DISABLE / ENABLE** (O). A disabled building is dark, draws no energy and
+  does nothing. Towers get ATTACK (A); the com station gets RECON (R) with
+  its cooldown sweep.
 * **Several units selected**: one button per unit type with counts. Click
   one to keep only that type; right-click removes that type from the
   selection.
 * Locked buttons show why in their tooltip (e.g. "Requires Barracks").
   Costs you cannot afford are shown in red.
-* **Ability buttons** (a row at the bottom of the panel) for selected rocket
-  trucks and heavy helicopters, with their hotkeys:
+* **Ability buttons** (rows at the bottom of the panel; for bulldozers in
+  the header of the construction menu) with their hotkeys:
+  * **ATTACK** (A, every armed unit): attack target mode (see Target modes).
+    Hawks show their ammunition.
   * **SALVO** (F): enter salvo targeting. The button shows READY, MOVING IN,
     FIRING or the reload time with a cooldown sweep. Trucks that are out of
     range drive into range first.
-  * **BOMBER / TRANSPORT** (G): switch the heavy helicopter's mode (a
-    carrying helicopter must set its vehicle down first). In bomber mode the
-    button shows the loaded bombs.
+  * **FORTIFY / UNDEPLOY** (F, cannon trucks and heavy tanks): deploy or
+    undeploy (3 s each way, progress on the button). A fortified unit cannot
+    move: a move order shows "Fortified - undeploy first".
+  * **MARK** (M, snipers): mark an area for fortified cannon trucks.
+  * **BOMBER / TRANSPORT** (G): switch the heavy helicopter's mode. Only
+    possible while it is landed on a heliport (greyed out with "Land on a
+    Heliport to switch mode" in the air); a carrying helicopter must set its
+    vehicle down first. In bomber mode the button shows the loaded bombs.
   * **REARM** (R, bombers): fly back to the nearest heliport now to reload.
   * **UNLOAD** (U, transports): set the carried vehicle down below the
     helicopter.
+  * **LAND** (L, helicopters): land on the nearest free heliport (or queue
+    up for it) to rearm and reload; shows the landing queue position.
+  * **SCANNER** (C, Hawks after Recon Drop): drop the scanner box on a spot.
+  * **REPAIR** (K): bulldozers repair a damaged own building, engineers a
+    damaged own vehicle.
+  * **SABOTAGE** (J, engineers): walk to an enemy building and blow it up.
+  * **SELL** (Del): sell the unit parked on your repair pad (two clicks).
 * The selection info shows the ability state: "Salvo ready" or the reload
   time, the helicopter mode, "Carrying: Cannon Truck (100%)", "Bombs: 6/6",
-  "Reloading 40%", "Repairing: 75%"; a repair station shows the unit on its
-  pad, a com station whether the radar is online.
+  "Ammo 12/40", "Landing queue #2", "Reloading 40%", "Repairing: 75%",
+  "Fortified" / "Deploying 40%", "Hidden from the enemy" / "Revealed",
+  "Planting charge 60%", "Disabled", "Research 45%"; a repair station shows
+  the unit on its pad, a heliport the landed and waiting helicopters, a com
+  station whether the radar is online and the recon reload, an oil rig
+  whether it sits on a deep field.
 
 ### Keyboard
 
 | Key | Effect |
 |---|---|
-| Arrow keys, W A S D | Scroll the map (**S** scrolls only when none of your units are selected) |
+| Arrow keys, W A S D | Scroll the map (**S** scrolls only when none of your units are selected, **A** only when nothing that can attack is selected) |
 | S | Stop the selected units |
+| A | Attack target mode (armed units and towers) |
 | H or Space | Jump to your main building |
 | Ctrl + 1..9 | Store the selection as a control group |
 | 1..9 | Recall a control group (press twice to centre the camera on it) |
 | Shift + 1..9 | Add a control group to the selected units (a building group, or a selected building or enemy, is replaced instead: buildings are always selected on their own) |
-| Z X C V B N M Q E R T | Sidebar buttons by position (build or train) |
-| F | Rocket trucks: salvo targeting |
-| G | Heavy helicopters: switch Transport / Bomber |
+| Z X C V B N M Q E R T Y I | Sidebar buttons by position (build, train or research) |
+| F | Rocket trucks: salvo targeting; cannon trucks / heavy tanks: fortify or undeploy |
+| G | Heavy helicopters: switch Transport / Bomber (landed on a heliport) |
 | U | Heavy helicopters: set the carried vehicle down |
-| R | Heavy helicopters (bomber): fly home and rearm |
-| Esc | Cancel building placement, salvo targeting or a selection box, otherwise open the pause menu |
+| R | Heavy helicopters (bomber): fly home and rearm; com station: RECON targeting |
+| L | Helicopters: land on a heliport |
+| C | Hawks (Recon Drop): drop the scanner box |
+| M | Snipers: artillery mark |
+| K | Bulldozers: repair a building; engineers: repair a vehicle |
+| J | Engineers: sabotage |
+| O | Selected building: DISABLE / ENABLE |
+| Delete | Sell the selected building, or the unit parked on the repair pad (press twice) |
+| Esc | Cancel building or wall placement, a target mode, a sell confirmation or a selection box, otherwise open the pause menu |
 | P, Pause, F10 | Pause menu |
 | F5 / F9 | Quick-save / quick-load (F9 also works on the victory/defeat screen) |
 
 ## Gameplay
 
-1. **Start**: you have a main building, one bulldozer and 2,500 oil. The enemy
-   starts in the opposite corner.
+1. **Start**: you have a main building, one bulldozer, one buggy and 2,500
+   oil. The enemy starts in the opposite corner.
 2. **Economy**: build a **power plant**, then an **oil rig** on one of the
    black oil pools near your base. A rig only fits where all 4 of its tiles
    are oil, and only one rig fits per field. Then build a **refinery**, which
    comes with a free harvester. The harvester shuttles oil from the rig to
    the refinery automatically.
-3. **Army**: **barracks** train infantry and unlock the **vehicle factory**,
-   the **heliport** and the **com station** (radar for the minimap). The
-   vehicle factory unlocks the **cannon tower** and the **repair station**;
-   the com station unlocks the **flak tower** and the **rocket truck**.
-   Defend your base with light, cannon and flak towers.
+3. **Army**: **barracks** train infantry and unlock the **factory**, the
+   **heliport** and the **com station** (radar for the minimap). The factory
+   builds vehicles and harvesters and unlocks the **cannon tower**, the
+   **repair station** and the **science center**; the com station unlocks
+   the **flak tower** and the **rocket truck**. Defend your base with light,
+   cannon and flak towers and concrete walls.
 4. **Win**: destroy every enemy building and armed unit (a side left with only
    bulldozers, harvesters or medics can never fight back and is defeated). If
    the last forces of both sides die at the same moment, the game ends in a draw.
 
 The buttons are always available while you have a bulldozer and your main
-building: power plant, refinery, oil rig, barracks and light tower. The
-vehicle factory, heliport and com station unlock once a barracks is complete,
-the repair station and cannon tower with a vehicle factory, and the flak
-tower with a com station.
+building: power plant, refinery, oil rig, barracks, light tower and concrete
+wall. The factory, heliport and com station unlock once a barracks is
+complete, the repair station, cannon tower and science center with a
+factory, and the flak tower with a com station.
 
 Buildings can only be placed on explored land that your bulldozer can drive
 to (the area around your start and its oil fields are known from the
@@ -254,18 +324,28 @@ destroyed, the oil for its unfinished queue is refunded.
 
 ### Tips
 
-* Keep an eye on the energy bar. Each building draws power, and on **low
-  power** production is halved and light towers stop firing.
+* Keep an eye on the energy bar. Most buildings draw power, and on **low
+  power** production is halved, research halts and the cannon and flak
+  towers stop firing. Switch off what you do not need right now (O).
 * A rig pumps 20 oil/s into its storage (max 1500). One harvester per rig
-  keeps up with that on short routes. Build extra harvesters at the main
-  building or the vehicle factory for distant fields.
+  keeps up with that on short routes. Build extra harvesters in the factory
+  for distant fields. About half of the oil fields are **deep**: with Drill
+  Improvement their rigs pump 60% more.
 * Each oil field holds 30,000 oil, so a rig runs dry after about 25 minutes.
   Expand to the fields in the middle of the map, and guard those rigs: the
   AI likes to raid them, and it sends an escort to claim them itself once
   its own fields run low.
-* Rocket soldiers and AA jeeps are your answer to helicopters. Mobile
-  ground-only units (MG buggy, cannon truck, heavy) cannot shoot at aircraft.
-  Your main building's machine cannon and light towers can.
+* Rocket soldiers, AA jeeps and Hawks are your answer to helicopters.
+  Mobile ground-only units (MG buggy, cannon truck, heavy) cannot shoot at
+  aircraft. Your main building's machine cannon and light towers can.
+* Hawks carry 40 rounds. When they run dry they fly to a heliport, land
+  (one at a time per pad), rearm and return.
+* Snipers stay invisible to the enemy while they stand still and after small
+  moves; moving further, or moving within 3 tiles of an enemy, and every shot
+  reveals them for a moment. Heavy vehicles crush infantry they drive over.
+* An engineer that reaches an enemy building plants a charge in 5 seconds
+  and destroys it (the main building only loses 40% of its health). Kill it
+  or drive it off before the charge is set.
 * Cannons are poor against infantry, and machine guns are poor against armour.
   See the damage table below and mix your army.
 * Medics heal nearby wounded infantry on their own. Right-click a wounded
@@ -293,6 +373,8 @@ destroyed, the oil for its unfinished queue is refunded.
   over it), which costs a little oil, and go back to where they were
   afterwards. Low power halves the repair speed. With no oil the repair
   stops; after 20 seconds without oil the units give up and leave the pad.
+* **Sell** buildings you no longer need (80% back), and park worn-out
+  vehicles on the repair pad to sell them.
 
 ## Factions, units and buildings
 
@@ -306,35 +388,58 @@ refineries and oil rigs cost the same for both factions. Ranges are in tiles
 
 | Role | Iron Coalition | Rust Raiders | Built at | Cost (C / R) | HP (C / R) | Armour | Speed px/s (C / R) | Weapon |
 |---|---|---|---|---|---|---|---|---|
-| bulldozer | Dozer | Scrap Dozer | main building | 1000 / 900 | 600 / 510 | medium | 55 / 62 | Constructs buildings |
-| harvester | Oil Harvester | Guzzler | main building, vehicle factory | 1000 / 1000 | 900 / 765 | heavy | 60 / 67 | Carries 500 oil |
+| bulldozer | Dozer | Scrap Dozer | main building | 1000 / 900 | 600 / 510 | medium | 55 / 62 | Constructs buildings and walls; repairs buildings (25 hp/s x size, oil); crushes infantry |
+| harvester | Oil Harvester | Guzzler | factory | 1000 / 1000 | 900 / 765 | heavy | 60 / 67 | Carries 500 oil; crushes infantry |
 | soldier | Trooper | Raider | barracks | 100 / 90 | 60 / 51 | infantry | 36 / 40 | Assault Rifle (8 dmg, 4.5 tiles, ground) |
 | rocket soldier | Rocket Trooper | Tube Gunner | barracks | 250 / 220 | 50 / 42 | infantry | 32 / 36 | Rocket Launcher (45 dmg, 6 tiles, ground+air) |
-| medic | Field Medic | Patcher | barracks | 150 / 140 | 45 / 38 | infantry | 38 / 43 | Heals 10 hp/s within 2.5 tiles |
-| buggy | Scout Buggy | Dune Buggy | vehicle factory | 400 / 360 | 180 / 153 | light | 120 / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
-| cannon truck | Cannon Truck | Boomstick Truck | vehicle factory | 700 / 630 | 420 / 357 | medium | 70 / 78 | Field Cannon (55 dmg, 6 tiles, ground) |
-| aa jeep | Skyguard Jeep | Flak Jeep | vehicle factory | 600 / 540 | 260 / 221 | light | 95 / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
-| heavy | Bastion Tank | Scrap Crawler | vehicle factory (needs power plant) | 1200 / 1080 | 800 / 680 | heavy | 50 / 56 | C: Heavy Cannon (100 dmg, 6.5 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 6.5 tiles, ground) |
-| light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 5 tiles, ground) |
-| rocket truck | Longbow Rocket Truck | Screamer Truck | vehicle factory (needs com station) | 1100 / 990 | 320 / 272 | medium | 72 / 80 | Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s |
-| heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle |
+| medic | Field Medic | Patcher | barracks | 150 / 140 | 45 / 38 | infantry | 38 / 43 | Heals 10 hp/s within 2.5 tiles (Advanced Medic Training: x1.6, 40% faster); Sidearm (3.2 dmg, 4 tiles, ground) |
+| sniper | Sniper | Deadeye | barracks | 400 / 360 | 40 / 34 | infantry | 34 / 38 | Sniper Rifle (70 dmg, 9 tiles, ground, every 3 s; sniper warhead: deadly to infantry only); hidden while standing still; **Mark** (2.5 tiles, 30 s) for fortified cannon trucks |
+| engineer | Combat Engineer | Wrecker | barracks | 500 / 450 | 50 / 42 | infantry | 36 / 40 | Sidearm (3.2 dmg, 4 tiles, ground); field repair of own vehicles 7.5 hp/s (free); **Sabotage**: destroys an enemy building after 5 s next to it (main building: -40% hp) |
+| buggy | Scout Buggy | Dune Buggy | factory (one at the start) | 400 / 360 | 180 / 153 | light | 120 / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
+| cannon truck | Cannon Truck | Boomstick Truck | factory | 700 / 630 | 420 / 357 | medium | 70 / 78 | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper, 3x range into sniper marks; crushes infantry |
+| aa jeep | Skyguard Jeep | Flak Jeep | factory | 600 / 540 | 260 / 221 | light | 95 / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
+| heavy | Bastion Tank | Scrap Crawler | factory (needs power plant) | 1200 / 1080 | 800 / 680 | heavy | 50 / 56 | C: Heavy Cannon (100 dmg, 6.5 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 6.5 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; crushes infantry |
+| light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop: one scanner box |
+| rocket truck | Longbow Rocket Truck | Screamer Truck | factory (needs com station) | 1100 / 990 | 320 / 272 | medium | 72 / 80 | Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s; crushes infantry |
+| heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle; the mode is switched on a heliport |
+| recon scanner | Recon Scanner | Junk Scanner | dropped by a Hawk (Recon Drop) | - | 60 / 51 | light | - | Reveals 7 tiles around it for 2 min, then expires |
 
 ### Buildings
 
 | Role | Iron Coalition | Rust Raiders | Size | Cost (C / R) | HP (C / R) | Power | Requires | Produces / function |
 |---|---|---|---|---|---|---|---|---|
-| main building | Command Center | Stronghold | 3x3 | 0 / 0 | 3000 / 2700 | +40 | start building | Dozer, Oil Harvester; Machine Cannon (22 dmg, 8 tiles, ground+air) |
+| main building | Command Center | Stronghold | 3x3 | 0 / 0 | 3000 / 2700 | +40 | start building | Dozer; Machine Cannon (22 dmg, 8 tiles, ground+air); cannot be sold |
 | power plant | Power Plant | Scrap Generator | 2x2 | 300 / 270 | 700 / 630 | +100 | - | Generates energy for the base. |
 | refinery | Refinery | Crude Refinery | 3x2 | 1000 / 1000 | 1100 / 990 | -30 | - | comes with a free harvester |
 | oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 20 oil/s, stores 1500, must sit on an oil field |
-| barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | -20 | - | Trooper, Rocket Trooper, Field Medic |
-| light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | -15 | - | Tower Autocannon (12 dmg, 7 tiles, ground+air); needs power to fire |
-| vehicle factory | Vehicle Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Scout Buggy, Cannon Truck, Skyguard Jeep, Longbow Rocket Truck, Bastion Tank, Oil Harvester |
-| heliport | Heliport | Rotor Pad | 2x2 | 1000 / 900 | 900 / 810 | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; reloads heavy helicopter bombs |
-| com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; unlocks flak tower and rocket truck |
-| repair station | Repair Depot | Grease Pit | 3x3 | 900 / 810 | 1000 / 900 | -30 | vehicle factory | repairs vehicles and helicopters on its pad, 30 hp/s; costs 1/4 of the unit's cost per full repair |
-| cannon tower | Cannon Tower | Thumper Tower | 1x1 | 700 / 630 | 900 / 810 | -25 | vehicle factory | Tower Cannon (85 dmg, 7.5 tiles, ground, splash 16 px); needs power to fire |
+| barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Sniper, Combat Engineer; research: Advanced Medic Training |
+| light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Tower Autocannon (12 dmg, 7 tiles, ground+air); fires without power |
+| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Scout Buggy, Cannon Truck, Skyguard Jeep, Longbow Rocket Truck, Bastion Tank, Oil Harvester |
+| heliport | Heliport | Rotor Pad | 2x2 | 1000 / 900 | 900 / 810 | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
+| com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; **Recon**: reveals 6 tiles anywhere for 10 s, reload 2 min; unlocks flak tower and rocket truck |
+| repair station | Repair Depot | Grease Pit | 3x3 | 900 / 810 | 1000 / 900 | -30 | factory | repairs vehicles and helicopters on its pad, 30 hp/s; costs 1/4 of the unit's cost per full repair; units parked on the pad can be sold for 80% |
+| cannon tower | Cannon Tower | Thumper Tower | 1x1 | 700 / 630 | 900 / 810 | -25 | factory | Tower Cannon (85 dmg, 7.5 tiles, ground, splash 16 px); needs power to fire |
 | flak tower | Flak Tower | Sky Shredder | 1x1 | 600 / 540 | 600 / 540 | -20 | com station | Flak Battery (2 x 24 dmg, 9 tiles, air, splash 16 px); needs power to fire |
+| concrete wall | Concrete Wall | Scrap Wall | 1x1 | 30 / 30 | 600 / 540 | 0 | - | blocks ground units (not aircraft); placed as a dragged line of up to 24 segments |
+| science center | Science Center | Tinker Lab | 3x3 | 1500 / 1350 | 1200 / 1080 | -50 | factory | researches the upgrades below; research halts while disabled or on low power |
+
+Every building except the main building can be sold for 80% of the price
+paid (a site under construction: 80% of what was spent so far). Buildings
+with negative power can be disabled. A bulldozer repair from 0 to full costs
+35% of the building's price.
+
+### Upgrades
+
+One-time purchases per player, one research at a time per building; a
+cancelled research is refunded in full.
+
+| Upgrade | Bought at | Cost | Time | Effect |
+|---|---|---|---|---|
+| 150mm Cannon | science center | 1500 | 60 s | +25% damage and +20% range for the cannon tower, the heavy tank and the cannon truck |
+| Drill Improvement | science center | 1000 | 45 s | oil rigs on deep oil fields pump 60% more |
+| Recon Drop | science center | 800 | 40 s | every Hawk carries one recon scanner box (DROP SCANNER, C), reloaded on a heliport |
+| Trophy System | science center | 1200 | 50 s | fortified heavy tanks and cannon trucks shoot down an incoming rocket within 1.5 tiles, then reload for 3 s |
+| Advanced Medic Training | barracks (needs a science center) | 600 | 30 s | medics heal 60% more per tick and 40% faster |
 
 ### Damage table (warhead vs armour multiplier)
 
@@ -347,6 +452,7 @@ refineries and oil rigs cost the same for both factions. Ranges are in tiles
 | flak | 0.5 | 0.6 | 0.4 | 0.2 | 0.2 | 1.5 |
 | he (salvo rockets) | 1 | 0.9 | 0.8 | 0.6 | 0.8 | 0 |
 | bomb | 0.8 | 1 | 1 | 1 | 1 | 0 |
+| sniper | 1 | 0.1 | 0.05 | 0.03 | 0.02 | 0 |
 
 
 The AI gets an oil income multiplier of 0.75 on easy, 1.0 on normal and 1.3 on

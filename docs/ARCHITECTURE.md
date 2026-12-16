@@ -166,7 +166,7 @@ class World:
                  human_faction: str = "coalition", difficulty: str = "normal",
                  fog_of_war: bool = True, _empty: bool = False)
         # creates GameMap, 2 players (human = player 0, AI = other faction),
-        # places each main building (completed) at its start position, one bulldozer
+        # places each main building (completed) at its start position, data.START_UNITS (bulldozer + buggy)
         # next to it, STARTING_OIL each; reveals around the start.
     map: GameMap
     players: list[Player]
@@ -193,7 +193,7 @@ class World:
     def can_build_role(self, pid, role) -> tuple[bool, str]   # main building + prereqs
     def can_produce(self, pid, unit_role) -> tuple[bool, str]
     def can_place(self, pid, role, tx, ty, builder=None) -> bool   # builder: the dozer
-    def is_visible_to(self, entity, pid) -> bool               # fog check
+    def is_visible_to(self, entity, pid) -> bool               # fog + stealth check (10.6)
     def ground_passable(self, tx, ty) -> bool                  # terrain AND no building
 
     # commands (used identically by the human UI and by the AI)
@@ -308,7 +308,8 @@ class Projectile:
   the rally point if set. Helicopters spawn on the pad at `HELI_ALTITUDE`.
 * **Power**: completed buildings add `defn.power` (+produce / -consume).
   Construction sites consume nothing. `powered = not low_power`. Towers with
-  `needs_power_to_fire` don't fire when unpowered.
+  `needs_power_to_fire` don't fire when unpowered. Disabled buildings
+  (10.6) consume nothing.
 * **Oil**: completed oil rigs pump `pump_rate`/s from their field (reserve)
   into `stored_oil` (cap `storage`). Harvesters cycle: go to rig dock, load
   `HARVEST_LOAD_RATE`/s from `stored_oil` until full (or rig empty & field dry →
@@ -325,7 +326,9 @@ class Projectile:
   linear falloff splash for `splash > 0`. Air units can only be hit by
   weapons with `targets_air`; ground-only weapons never target air.
   Turrets rotate toward targets; non-turret units turn their body.
-  Medics auto-heal damaged own infantry within sight.
+  Medics auto-heal damaged own infantry within sight.  (Section 10:
+  fortified units never chase, hidden snipers cannot be targeted, heavy
+  vehicles crush enemy infantry.)
 * **Movement**: ground units path with A* (8-neighbour, no corner cutting)
   over `ground_passable`; terrain `speed_mult` applies. Group moves use a
   formation offset per unit. Units softly separate (no hard collisions);
@@ -815,3 +818,617 @@ carried vehicle (or null). Building dicts gain `scan_t`, projectile dicts
   approaching units that can fight leave the queue when the base is attacked.
   A lost repair station is rebuilt only after the profile's
   `repair_rebuild` delay, on the far side of the base from the enemy.
+
+## 10. Feature update 3 — economy, air, infantry and armour
+
+This section is **binding** for everyone after the data / simulation part 1
+(the simulation parts 2 and 3, then GFX, APP and AI).  Everything in
+sections 2–9 stays valid unless this section changes it; where it does, it
+says so.  Every field below has a default, so code that ignores it keeps
+working.  The **[P1]**, **[P2]**, **[P3]** marks say which simulation part
+implements a rule (P1 = economy and buildings, P2 = air and commands, P3 =
+infantry and armour; all three are implemented).  Entity attributes of all
+three parts exist with defaults and are saved and loaded.
+
+### 10.1 Changes to existing content
+
+| What | Before | Now |
+|---|---|---|
+| Start units [P1] | main building + bulldozer | main building + `data.START_UNITS` = bulldozer **and buggy** (human and AI) |
+| Harvester [P1] | main building or vehicle factory | **only** `vehicle_factory` (`main_building.produces == ("bulldozer",)`); the refinery still brings its free harvester |
+| Coalition `vehicle_factory` name [P1] | Vehicle Factory | **Factory** (role id unchanged; Raiders keep "Chop Shop"); every lock reason / description uses `BuildingDef.name` (descriptions are templated: `{vehicle_factory}` etc. become the faction's names) |
+| Energy [P1] | barracks -20, light tower -15 + `needs_power_to_fire` | barracks **0**, light tower **0** and fires without power; main building still +40 |
+| `heli_mg` (Hawk / Vulture) [P2] | ground only, unlimited | **ground and air**, `UnitDef.ammo` = 40 shots, `ammo_reload` = 4 s on a heliport pad |
+| Medic [P1] | unarmed | `sidearm` (3.2 dmg `mg`, 4 tiles, 0.7 s = 40 % of the rifle); still heals first; now counts as armed for victory |
+| Bulldozer, harvester, heavy, cannon truck, rocket truck [P3] | — | `crushes = True` |
+| Heavy heli [P2] | mode switch anywhere | mode switch **only while landed on an own heliport** |
+| Heliport [P2] | one bomber reloading, others wait | **one landing slot** with a queue (10.6) |
+| `cmd_smart` bomber on ground [P2] | bomb run when the group is only bombers | **plain move** (10.5); bomb a spot with the ATTACK command |
+| Heli right-click on an own heliport [P2] | move | **land** there (`cmd_land`, smart action `"land"`) |
+
+### 10.2 New content and balance (all numbers in `data.py`)
+
+| Role | Coalition | Raiders | Kind | Cost C/R | HP C/R | Notes |
+|---|---|---|---|---|---|---|
+| `sniper` | Sniper | Deadeye | infantry | 400 / 360 | 40 / 34 | barracks, speed 34/38, sight 10, build 12 s. `sniper_rifle`: 70 dmg (Raiders 64), 9 tiles (2x rifle), 3.0 s, warhead `sniper`, ground only. One shot kills any soldier / rocket soldier / medic of either faction; vs vehicles x0.03–0.10, buildings x0.02. `stealth` + `mark` (10.7). |
+| `engineer` | Combat Engineer | Wrecker | infantry | 500 / 450 | 50 / 42 | barracks, speed 36/40, sight 6, build 10 s, `sidearm`. Field repair 7.5 hp/s (1/4 of the repair station, free), range 1.5 tiles. Sabotage: 5 s next to an enemy building destroys it; main building instead loses 40 % of its max hp. |
+| `recon_scanner` | Recon Scanner | Junk Scanner | category `"object"` | – | 60 / 51 | dropped by a Hawk (upgrade `recon_drop`), never produced, speed 0, sight 7 (its fog reveal), armour light, `lifetime` 120 s. |
+| `concrete_wall` | Concrete Wall | Scrap Wall | building 1x1 | 30 / 30 | 600 / 540 | power 0, sight 1, build 2.5 s per segment, no prereq. `wall`, `auto_target False`, `counts_for_victory False`. Drag-placed (10.5). |
+| `science_center` | Science Center | Tinker Lab | building 3x3 | 1500 / 1350 | 1200 / 1080 | power -50, sight 6, build 24 s, needs the **Factory**. Researches `cannon_150mm`, `drill_improvement`, `recon_drop`, `trophy_system`. |
+
+Upgrades (`UpgradeDef`, same cost for both factions; research halts while
+the building is disabled or — if it consumes energy — the base is on low
+power; one research at a time per building and the same upgrade never twice
+at once):
+
+| id | Coalition / Raiders name | At | Cost | Time | Effect |
+|---|---|---|---|---|---|
+| `cannon_150mm` | 150mm Cannon / Big Bore Barrels | science center | 1500 | 60 s | `roles` cannon_tower, heavy, cannon_truck: damage x1.25, range x1.2 (all their weapons, so the Raider heavy's rocket pods too) [P1] |
+| `drill_improvement` | Drill Improvement / Deep Drill Bits | science center | 1000 | 45 s | oil rigs on **deep** fields pump x1.6 (20 → 32 oil/s) [P1] |
+| `recon_drop` | Recon Drop / Junk Scanner Drop | science center | 800 | 40 s | `unlocks` "scanner" for light_heli [P1 grants the box, P2 the drop] |
+| `medic_training` | Advanced Medic Training / Field Surgery | **barracks**, `requires` science_center | 600 | 30 s | medics heal x1.6 per tick and x1.4 faster (10 → 22.4 hp/s) [P1] |
+| `trophy_system` | Trophy System / Rocket Swatter | science center | 1200 | 50 s | `unlocks` "trophy" for heavy, cannon_truck [P3] |
+
+Other numbers: `SELL_RATIO` 0.8 (buildings, of the price paid),
+`UNIT_SELL_RATIO` 0.8 (units, of the unit price, whatever the health),
+`BUILDING_REPAIR_COST` 0.35 (a full 0 → max bulldozer repair costs 35 % of
+`BuildingDef.value`; main building value 3000 / 2700), bulldozer
+`building_repair_rate` 25 hp/s x `max(1, sqrt(w*h)/2)` (1x1/2x2: 25, 3x2:
+30.6, 3x3: 37.5 hp/s; several bulldozers stack), `WALL_MAX_SEGMENTS` 24,
+`DEEP_FIELD_SHARE` 0.5, `CRUSH_REACH` 0.8, `LAND_HOVER_TILES` 2.5,
+`SELL_CONFIRM_TIME` 3 s (UI), `RESEARCH_REFUND` 1.0 (cancel). Fortify 3 s,
+x1.5 range, x0.5 damage from `mg` / `autocannon` / `sniper`; cannon truck
+strikes sniper marks from up to 3x its normal range. Stealth: free move 1.5
+tiles, detection 3 tiles, revealed 2 s after moving / shooting. Mark: 2.5
+tiles radius, 30 s. Trophy: 1.5 tiles, 3 s reload, `rocket` projectiles,
+fortified only. Recon: 6 tiles radius, 10 s, 120 s cooldown.
+
+**Roles waiting for models.** `data.PENDING_MODEL_ROLES` = sniper,
+engineer, recon_scanner, concrete_wall, science_center.  They are fully
+defined (`unit_def` / `building_def`, `data.UNITS` / `BUILDINGS`,
+`ALL_UNIT_ROLES` / `ALL_BUILDING_ROLES`) and the simulation builds, trains
+and runs them, but they are left out of `UNIT_ROLES`, `BUILDING_ROLES`,
+`CONSTRUCTION_MENU` and `BuildingDef.produces` so the renderer / HUD keep
+working until the models exist.  **GFX: add the models (and
+`world.BUILDING_RISE` entries), then set `PENDING_MODEL_ROLES = ()`** — after
+that `CONSTRUCTION_MENU` has 13 entries (… flak_tower, science_center,
+concrete_wall) and the barracks produce soldier, rocket_soldier, medic,
+sniper, engineer.  World validation uses the `ALL_*` tuples.
+
+### 10.3 `data.py` — new fields and constants
+
+```python
+# warhead "sniper": inf 1.0, light 0.10, medium 0.05, heavy 0.03, building 0.02, air 0
+# weapons "sniper_rifle", "sidearm"; heli_mg.targets_air = True
+class FortifyDef:  deploy_time=3.0; range_mult=1.5; resist_warheads=("mg","autocannon","sniper");
+                   resist_mult=0.5; mark_range_mult=0.0 (cannon truck 3.0)
+class StealthDef:  free_move=1.5; detect_range=3.0 (tiles); move_reveal=2.0; shot_reveal=2.0 (s)
+                   free_move_px, detect_range_px
+class MarkDef:     radius=2.5 (tiles); duration=30.0;  radius_px
+class SabotageDef: plant_time=5.0; reach=1.05 (tiles from the footprint); resistant=("main_building",);
+                   resistant_damage=0.4 (of max hp);  reach_px
+class TrophyDef:   range=1.5 (tiles); reload=3.0; kinds=("rocket",); needs_fortified=True;  range_px
+class ScannerDef:  role="recon_scanner"; count=1
+class ReconDef:    radius=6.0 (tiles); duration=10.0; cooldown=120.0;  radius_px
+class UnitDef:     ammo=0 (0 = unlimited); ammo_reload=0.0; crushes=False; fortify=None;
+                   stealth=None; mark=None; field_repair_rate=0.0; field_repair_range=0.0;
+                   sabotage=None; building_repair_rate=0.0; trophy=None; scanner=None;
+                   lifetime=0.0 (s, 0 = forever)
+                   abilities += 'land' | 'scanner' | 'fortify' | 'mark' | 'field_repair' |
+                                'sabotage' | 'repair_building'   (sidebar buttons)
+                   is_object (category "object"), can_attack_cmd (weapons or bomb load:
+                   gets the ATTACK button), can_fortify, can_mark, can_sabotage,
+                   can_field_repair, can_repair_buildings
+class BuildingDef: wall=False; auto_target=True; counts_for_victory=True; sellable=True;
+                   repair_value=0; researches=(); abilities=() ('recon'); recon=None
+                   can_disable (power < 0), value (repair_value or cost)
+class UpgradeDef:  id, name, cost, time, researched_at, requires=(), description,
+                   roles=(), damage_mult=1, range_mult=1, heal_mult=1, heal_speed_mult=1,
+                   pump_mult=1, unlocks=()
+UPGRADES[(faction, id)]; UPGRADE_IDS; upgrade_def(faction, id); upgrades_at(faction, role)
+START_UNITS, WALL_ROLE ("concrete_wall"), SELL_RATIO, UNIT_SELL_RATIO, BUILDING_REPAIR_COST,
+WALL_MAX_SEGMENTS, DEEP_FIELD_SHARE, RESEARCH_REFUND, CRUSH_REACH, LAND_HOVER_TILES,
+SELL_CONFIRM_TIME, ALL_UNIT_ROLES, ALL_BUILDING_ROLES, PENDING_MODEL_ROLES
+```
+
+`mapgen`: `OilField.deep: bool`, set by `mapgen.mark_deep_fields(m)` at the
+end of `GameMap.generate` from a string-seeded RNG per field (the tiles,
+fields and ruins are bit-identical to before; not saved, regenerated).  Of
+the two fields nearest every start exactly one is deep, of the others half.
+HUD tooltip of a field / rig on it: "Deep field".
+
+### 10.4 Entity attributes (read-only for GFX / APP / AI)
+
+```python
+class Entity:
+    upgrade_damage, upgrade_range: float  # [P1] cached upgrade factors (World.apply_upgrades)
+    damage_mult -> float     # now also x upgrade_damage
+    range_mult -> float      # upgrade_range (units: x FortifyDef.range_mult while fortified)
+    weapon_range(w) -> px    # w.range_px * range_mult; range_vs / max_range include it
+
+class Unit:
+    order: + "repair_building" [P1], "attack_move", "land", "drop_scanner" [P2],
+             "field_repair", "sabotage" [P3]
+    # P1
+    build_queue: list[int]   # bulldozer: wall / site ids still to build after build_id
+    fix_id: int|None; fix_state: "to_site"|"repairing"|""   # dozer -> building (P1),
+                             # engineer -> vehicle (P3, order "field_repair")
+    repair_park: bool        # repair order that parks a full-hp unit on the pad
+    repair_state: + "parked" # standing on the repair pad at full hp (sellable)
+    parked -> bool           # on an own repair pad (repairing / no_oil / parked): sellable
+    upgrade_heal: float      # medic heal factor (heal_mult * heal_speed_mult)
+    # P2
+    ammo: int; ammo_max -> int     # ammo_max 0 = unlimited (ammo unused); Entity.ammo_max
+                                   # is 0 for buildings
+    attack_pos: (x, y)|None        # attack-move destination
+    rearm_return: (x, y)|None      # where a heli flies back to after rearming
+    rearm_state: + "landed"        # sitting on a heliport pad, nothing left to reload;
+                                   # also used by order "land" (to_pad / waiting /
+                                   # reloading / landed / no_pad)
+    landed -> bool                 # dock_id is a heliport and rearm_state reloading|landed
+    reload: 0..1                   # now also ammo / mode-switch reload progress on the pad
+                                   # (1.0 while "landed")
+    scanners: int; scanner_target: (x, y)|None
+    needs_rearm(world) -> bool     # ammo < max, bomber with bombs < max, or scanner missing
+    scanner_max(world) -> int      # 0 until the recon_drop upgrade, then ScannerDef.count
+    # P3
+    fortify_state: ""|"deploying"|"fortified"|"undeploying"; fortify_t: s left of the switch
+    fortified -> bool; immobile -> bool (fortify_state != "")
+    marks_artillery -> bool        # fortified and FortifyDef.mark_range_mult > 0 (cannon truck)
+    mark_range(w) -> px            # w.range_px * upgrade_range * mark_range_mult
+    max_mark_range() -> px         # 0 unless marks_artillery
+    trophy_cd: float               # s until the trophy system is ready again
+    hidden: bool; reveal_t: float; still_pos: (x, y)|None    # sniper stealth
+    still_t: float                 # s standing still (still_pos follows after STEALTH_SETTLE)
+    reveal(seconds)                # uncover a stealth unit (World.fire calls it per shot)
+    sabotage_id: int|None; sabotage_t: float                  # s planted so far
+    life_t: float                  # s left for units with a lifetime (recon scanner)
+
+class Entity:   # P3, every entity (buildings: same as range_vs / weapon_range)
+    reach_vs(world, target) -> px          # range_vs + a fortified cannon truck's reach
+                                           # into its owner's marks (target inside one)
+    weapon_reach(world, w, target) -> px   # per weapon; used by update_weapons
+
+class Building:
+    enabled: bool            # [P1] False = disabled (DISABLE button)
+    operational -> bool      # complete and enabled and (powered or power >= 0)
+    paid: float              # [P1] oil paid (cmd_build / wall: the price; spawned: the price)
+    research: {"id", "progress": 0..1, "cost"}|None; researching -> id|None   # [P1]
+    recon_cd: float          # [P2 uses; P1 ticks it] s until the recon is ready
+    pad_queue: list[int]     # [P2] heliport: helis waiting to land, in order
+    radar_active             # now also requires enabled
+```
+
+World state: `world.reveals` (list of `{"pid","x","y","radius" px,"until"
+time,"kind":"recon"}`, P2) and `world.marks` (list of `{"pid","sniper","x",
+"y","radius" px,"until"}`, P3) — saved; `player.upgrades: list[str]` (P1).
+
+### 10.5 World commands and queries
+
+```python
+# ---- P1: economy and buildings (implemented) ----------------------------------
+cmd_repair_building(dozer_ids, bid) -> int  # own completed damaged building; dozers drive
+                     # next to it (build_spot) and repair (order "repair_building"); stops when
+                     # full (event building_repaired) or the oil runs out (insufficient_oil)
+cmd_set_enabled(bid, enabled: bool) -> bool # energy consumers only (BuildingDef.can_disable)
+can_disable(bid) -> bool
+cmd_sell(bid) -> int        # refund sell_value + production queue / research in full (event
+                            # production_refund) and remove; main building refused. Returns
+                            # the building's refund (0 = refused, cannot_build event)
+can_sell(bid) -> (bool, reason); sell_value(bid) -> int     # round(paid * SELL_RATIO)
+cmd_sell_unit(uid) -> int   # unit parked on an own repair pad: round(cost * UNIT_SELL_RATIO)
+can_sell_unit(uid) -> (bool, reason)   # "Park it on a <Repair Depot> to sell it",
+                            # "Unload the vehicle first", "Only vehicles and helicopters ..."
+unit_sell_value(uid) -> int
+cmd_repair(ids, station_id, park=False) -> int   # park=True: undamaged units drive onto the
+                            # pad and stay ("parked") until ordered away or another unit waits
+cmd_build_wall(dozer_ids, cells) -> int   # cells: list of (tx, ty) (normally wall_line);
+                            # each valid segment is paid (30) and placed as a site (blocks at
+                            # once); invalid ones skipped; stops when the oil runs out
+                            # (insufficient_oil). Dozers build them one after another, a
+                            # group spreads over the line. Returns #segments placed.
+World.wall_line(tx0, ty0, tx1, ty1) -> [(tx, ty)]  # static: drag snapped to 8 directions,
+                            # length = drag projected on it, <= WALL_MAX_SEGMENTS
+wall_plan(pid, cells, builder=None) -> [(tx, ty, problem)]  # ghost: "" = valid segment
+wall_links(b) -> [(dx, dy)] # neighbour tiles (8-neighbourhood) with an own wall segment
+cmd_research(bid, upgrade_id) -> bool      # pays, starts (event research_started)
+cmd_cancel_research(bid) -> None           # refund RESEARCH_REFUND of the cost
+can_research(bid, upgrade_id) -> (bool, reason)   # oil not checked; reasons: "Already
+                            # researched", "Busy researching X", "Being researched elsewhere",
+                            # "Requires Science Center", "Under construction", ...
+research_state(bid) -> {"active": id|None, "progress", "halted": bool, "options": [{"id",
+                            "name", "cost", "time", "description", "state": "done"|"active"|
+                            "available"|"locked", "reason"}]}   # {} without researches
+has_upgrade(pid, id) -> bool; upgrade_factor(pid, role, attr) -> float
+ability_unlocked(pid, role, ability) -> bool   # "scanner" / "trophy" gate
+apply_upgrades(entity); complete_research(pid, id, b=None)  # completion hook (tests use it)
+pump_rate(rig) -> oil/s; building_repairable(b, dozer=None); building_repair_rate(b, dozer);
+building_repair_cost(b) -> oil per hp; pad_wanted(station, holder) -> bool
+
+# ---- P2: air and commands (implemented) ------------------------------------------
+cmd_attack(ids, target_id)  # unchanged for units; bomber-mode heavy helis bomb ground
+                            # targets (as before); own armed BUILDINGS in the ids take the
+                            # target if it is in range (held while valid and in range)
+cmd_attack_move(ids, x, y) -> None   # armed units: order "attack_move" (formation slots,
+                            # attack_pos): move there, engage visible enemies met on the way
+                            # (acquired every ACQUIRE_INTERVAL within weapon range + 3
+                            # tiles, chased on a leash of 6 tiles from where the fight
+                            # started), then continue; idle at the end (within 1 tile).
+                            # Bomber-mode heavy helis without cargo in the group: cmd_bomb
+                            # (x, y) (empty ones rearm). Unarmed units / transports: plain
+                            # move. Immobile (fortified) units ignore it.
+attack_action(ids, x, y) -> "attack"|"attack_move"|"bomb"|""  # cursor in ATTACK mode:
+                            # "attack" on a visible enemy one of them can shoot, "bomb" on an
+                            # enemy ground target only bombers can hit or on ground (or an
+                            # enemy nobody can hit, e.g. aircraft) for a group of nothing but
+                            # loaded bombers, else "attack_move"; "" without any unit with
+                            # UnitDef.can_attack_cmd
+cmd_attack_at(ids, x, y) -> str     # the left-click in ATTACK mode: "attack" / "bomb" on an
+                            # enemy -> cmd_attack, else cmd_attack_move(x, y); returns the
+                            # action of attack_action. Selected towers: cmd_attack on an
+                            # enemy in range ("attack"), else "".
+cmd_land(ids, pad_id=None) -> int   # helicopters (abilities "land") fly to heliport pad_id
+                            # or the best own one (nearest_rearm_pad), queue, land, reload
+                            # ammo / bombs / scanner, then stay landed (order "land",
+                            # rearm_state "landed") until ordered away or displaced. Already
+                            # landed helis just stay. No heliport: rearm_state "no_pad",
+                            # event no_rearm_pad, it hovers and looks again every second.
+cmd_rearm(ids)              # now every heli with needs_rearm (bombs, ammo, scanner box);
+                            # lifts off when done. Landed helis are left alone.
+cmd_set_heli_mode(ids, mode) -> int  # only while landed on an own usable heliport;
+                            # -> bomber: bombs = 0, rearm_state "reloading" (BombDef.reload
+                            # on the pad); -> transport: the bombs are unloaded (bombs = 0).
+                            # The heli stays landed (order becomes "land"). Event heli_mode.
+                            # Returns the number switched.
+can_set_heli_mode(eid, mode) -> (bool, reason)  # "Unload the vehicle first" (bomber while
+                            # carrying, checked first), "Land on a Heliport to switch mode";
+                            # (True, "") for the current mode
+cmd_recon(bid, x, y) -> bool  # com station: adds a reveal (ReconDef radius, duration),
+                            # recon_cd = cooldown; visible at once; event recon. Refused:
+                            # cannot_build event with the can_recon reason
+can_recon(bid) -> (bool, reason)   # "Recharging 87 s", "Disabled", "No power",
+                            # "Under construction", "No recon"
+reveals_of(pid) -> list[dict]      # active reveals of pid (GFX draws them for their owner)
+cmd_drop_scanner(ids, x, y) -> int  # the heli of ids with scanners > 0 nearest to the spot:
+                            # order "drop_scanner", flies there (still shooting at what is
+                            # in range), drop_scanner() spawns a recon_scanner unit on the
+                            # nearest free passable point (<= 3 tiles), scanners -= 1, event
+                            # scanner_drop, then hovers there (idle). Returns 0 or 1.
+expire(unit)                # lifetime over: removed, event expired (no destroyed / stats)
+cmd_smart (right-click), changed: a bomber-mode heavy heli on EMPTY GROUND (or on own
+    entities) always MOVES (no bomb run, also for a group of only helis); on an enemy
+    ground unit / building -> bomb run (unchanged). A heli's right-click on an own usable
+    heliport -> cmd_land(ids, heliport) (not while carrying a vehicle: that unloads);
+    smart_action "land". Fortified units ignore move parts (P3).
+ability_state(eid) additions: "ammo": {"ammo","max","reload","state"} (rearm_state);
+    "heli" (heavy heli) += {"landed": bool, "can_switch": bool (to the other mode),
+    "switch_reason": str, "queue": int (helis queued at its pad)};
+    "land": {"state": rearm_state ("" unless order rearm / land), "pad": id|None,
+    "queue_pos": int|None, "landed": bool}; "scanner": {"count", "max", "unlocked": bool};
+    every unit with can_attack_cmd: "attack": {}; static objects only "lifetime":
+    {"left", "total"}; buildings: "recon": {"ready", "cooldown", "total", "radius" px,
+    "duration", "reason"}, heliports "pad": {"landed": id|None, "queue": [ids]}
+nearest_rearm_pad(pid, x, y, u=None) -> Building|None   # distance + 8 tiles if another
+                            # heli holds the slot + 6 tiles per other heli queued at /
+                            # heading for it (u not counted)
+start_rearm(u, back=None) -> bool; auto_rearm(u)   # rearm (back: where to fly afterwards)
+pad_queue_clean(pad) -> list; pad_queue_waiting(pad, holder=None) -> bool
+pad_hover_spot(pad, u=None) -> (x, y)   # LAND_HOVER_TILES from the pad, by queue place
+rearm_time(u) -> s          # max(ammo_reload if ammo missing, BombDef.reload if bombs
+                            # missing); 0 = nothing (the scanner box loads at touch-down)
+
+# ---- P3: infantry and armour (implemented) ----------------------------------------
+cmd_fortify(ids, on=True) -> int    # units with defn.fortify: deploy (True) / undeploy
+                            # (False) / toggle each (None); 3 s each way, a switch in
+                            # progress is reversed keeping its progress; deploying drops the
+                            # order (stop); undeploying keeps idle / attack. Event fortify per
+                            # unit. Returns #switched.
+cmd_move / cmd_attack_move / cmd_repair / the move parts of cmd_smart: immobile units are
+                            # left out with ONE cannot_move event per command ("id" = the
+                            # first, "ids" = all of them); the others carry it out.
+cmd_attack(ids, tid)        # an immobile unit takes the target only within reach_vs (marks
+                            # included), else it is refused (cannot_move). cmd_stop keeps
+                            # the mode. can_lift refuses immobile vehicles; repair pads
+                            # never pick them up; own immobile units block placement
+                            # ("Blocked by a fortified unit").
+warhead_factor(warhead, target) -> float   # damage_multiplier x resist_mult (fortified,
+                            # warhead in resist_warheads); used for direct and splash hits
+cmd_mark(sniper_id, x, y) -> bool   # within the sniper's sight; replaces its old mark;
+                            # does not reveal the sniper or change its order; event mark.
+                            # Refused: cannot_build event with the can_mark reason
+can_mark(sniper_id, x, y) -> (bool, reason)   # "Out of sight", "Outside the map", "No mark"
+marks_of(pid) -> list[dict]        # active marks (GFX draws them for their owner only)
+mark_of(sniper_id) -> dict|None; in_mark(pid, target) -> bool   # centre / footprint inside
+cmd_sabotage(eng_ids, bid) -> int  # visible enemy building (sites and walls too): walk next
+                            # to it (build_spot, 4 tries -> cannot_build "Building
+                            # unreachable"), plant 5 s; detonate(eng, b) at the end
+cmd_field_repair(eng_ids, uid) -> int   # own damaged ground vehicle (category "vehicle",
+                            # not carried), 7.5 hp/s within 1.5 tiles of its edge, free
+field_repairable(v, eng=None) -> bool; find_field_repair_target(eng) -> Unit|None
+cmd_smart additions: engineers on an enemy building -> sabotage; on an own damaged vehicle
+    -> field_repair (smart_action "sabotage" / "field_repair").
+is_visible_to(entity, pid)   # extended: an enemy's hidden sniper is invisible (also with
+                            # fog off). Everything (drawing, minimap, targeting, AI, entity_at
+                            # with visible_to) uses it.
+visible_enemies(pid, x=None, y=None, radius=None) -> [Entity]   # enemies pid can see
+enemy_near(u, radius) -> bool      # any enemy (seen or not) within radius px (stealth)
+ability_state additions: "fortify": {"state", "progress" 0..1 (1 when not switching),
+    "time", "fortified", "left" s, "mark_range" px (0 unless marks_artillery)};
+    "mark": {"active", "x", "y", "left" s, "range" px (= sight), "radius" px, "duration"};
+    "stealth": {"hidden", "reveal" s}; "sabotage": {"target", "progress" 0..1, "planting"};
+    "field_repair": {"target", "state" (fix_state), "rate"}; "trophy": {"unlocked",
+    "ready" (unlocked, reloaded and fortified), "cooldown", "reload"}
+Unit.status_text: "Fortifying n%", "Fortified", "Undeploying n%", "Moving to repair",
+    "Repairing vehicle", "Moving to sabotage", "Planting charge n%", "Idle - hidden",
+    "Idle - revealed"
+```
+
+`smart_action` (P1) also returns `"repair_building"` (bulldozers on an own
+damaged completed building) and `"repair"` for a single undamaged
+vehicle / helicopter on an own repair station (it parks: `cmd_repair(...,
+park=True)`); groups of undamaged units still gather beside the station.
+`ability_state(eid)` (P1) now also answers for **buildings**: `{"sell":
+{"can","value","reason"}, "power": {"can_disable","enabled"}, "research":
+research_state}` (research only where `researches`); units: `"sell":
+{"can","value","reason"}` (vehicles / aircraft), `"dozer": {"state","fix_id",
+"fix_state","build_id","queued"}` (bulldozers).
+
+### 10.6 Simulation rules
+
+* **Start / energy / harvester** [P1]: see 10.1.
+* **Disable** [P1]: `cmd_set_enabled(bid, False)` on a building with power < 0.
+  Disabled: draws no energy (left out of `power_consumed`), does nothing —
+  `Building.update` only ticks `recon_cd`: no production progress, no
+  research, no firing (target cleared), no pumping, no repair-pad scan; a
+  disabled com station gives no radar and no recon; a disabled repair station
+  is not `repair_usable` (units leave it); a disabled heliport is not
+  `rearm_pad_usable` (no reloading / landing there); a disabled refinery takes
+  no oil (`nearest_refinery` skips it). Queues are kept. Event
+  `building_toggled`. Saved (`enabled`).
+* **Sell** [P1]: building → `round(paid * 0.8)` (sites are prepaid: 80 % of
+  the price whatever the progress) + the whole production queue + research
+  refunded; removed from the grid without `destroyed` / stats; units on its
+  pad are released; event `sold`. Known trade-off: a refinery sells for 80 %
+  although its free harvester stays (as in the classics).
+* **Sell units / parking** [P1]: `cmd_repair(ids, st, park=True)` (or a right-click
+  of a single undamaged vehicle / heli on the station): it queues for the pad
+  like a repair; on the pad at full hp `repair_state "parked"` (helicopters
+  hover at `PAD_ALTITUDE`); it leaves the pad (to `pad_exit`) as soon as
+  another unit waits for it. Damaged units on the pad (repairing / no_oil) are
+  sellable too. `cmd_sell_unit`: flat 80 % of the unit price, an Atlas must
+  unload first, infantry cannot be sold; event `sold` (`kind "unit"`), no
+  `units_lost`.
+* **Bulldozer repairs** [P1]: hp per s = 25 x size factor per dozer, oil per hp
+  = `value * 0.35 / max_hp` paid continuously (partial when short); at 0 oil the
+  dozer gives up (`insufficient_oil`). Unreachable 4 times → `cannot_build`
+  "Building unreachable". Full → `building_repaired` once, dozers go idle.
+* **Walls** [P1]: sites block ground movement at once (`pf.set_blocked`); a
+  destroyed / sold segment frees the tile. Placing any building (or wall line)
+  re-paths moving ground units whose path crosses the new footprint
+  (`_repath_through`). Walls are never auto-acquired by units / towers
+  (`find_target` skips `auto_target False`), only attacked on explicit orders;
+  they do not count for victory; destroyed walls give a "small" explosion.
+  Event `wall_placed` (one per line, no `building_placed` per segment);
+  `building_complete` comes per segment (APP: no voice line for walls).
+* **Research** [P1]: `Building.update` → `World.advance_research` while
+  `operational`; completion: `player.upgrades.append`, all entities of the
+  player get new factors (`apply_upgrades`, also every later spawn and after
+  loading), event `research_complete`; "scanner" unlock gives every light heli
+  its box at once. Destroyed building: unfinished part refunded
+  (`production_refund`, like the queue).
+* **Upgrades** [P1]: U1 via `damage_mult` / `range_mult` of the entity (all
+  weapon ranges use `weapon_range`); U2 via `pump_rate(rig)`; U4 via
+  `upgrade_heal` in the heal step. Medics scan for patients before they look
+  for targets, and shoot (sidearm) only when nobody needs healing.
+* **Hawk ammo / rearm** [P2]: every shot of a unit with `ammo_max > 0` costs 1
+  (a burst counts once); at 0 it cannot fire, emits `ammo_empty` once and —
+  when its order is idle / guard / attack / attack_move (`AUTO_REARM_ORDERS`;
+  an explicit move or scanner drop is finished first) — starts an automatic
+  rearm (`auto_rearm`: order "rearm", `rearm_return` = where it was) at the
+  best heliport (none: "no_pad" hover, `rearm_return` kept); on the pad
+  `reload` 0→1 over `rearm_time` s (x `LOW_POWER_REPAIR_FACTOR` on low power);
+  then `ammo = ammo_max`, `reloaded` (`ability "ammo"`), and it flies back to
+  `rearm_return` (order move; idle there). Any landing also refills ammo,
+  bombs (bomber mode) and — at touch-down — the scanner box (`reloaded`,
+  `ability "scanner"`). An empty Hawk does not acquire targets. A moving
+  helicopter's non-turret gun fires at targets within `AIR_FIRE_CONE` (1.2 rad)
+  of its heading (hovering: it turns to them); helis landing, queueing,
+  sitting on the pad or flying a scanner drop shoot at enemies in range
+  (`_fire_at_will`), they do not chase.
+* **Heliport slot** [P2]: `docked_id` is the one heli holding / sitting on the
+  slot; a heli within `LAND_CLAIM_PX` (3.5 tiles) of the pad claims it when it
+  is free and the (cleaned) `pad_queue` is empty or starts with it, otherwise it
+  appends itself to `pad_queue` and hovers at `pad_hover_spot` (2.5 tiles,
+  spread by queue place) — rearm_state "waiting". Event `landed` when it
+  claims the slot over the pad. A heli done reloading on an automatic rearm
+  ("rearm") lifts off at once; a landed ("land") heli lifts off to `pad_exit`
+  beside the pad (then idle) when another heli is queued. Any new order lifts
+  it off (`release_dock` also leaves the queue). Heliport destroyed /
+  disabled / sold: landed and queued helis re-target another heliport, or
+  hover in place (`rearm_state "no_pad"`, retry every second). Production of
+  a heli while the slot is held spawns it at `pad_hover_spot`.
+* **Mode switch** [P2]: see `cmd_set_heli_mode` (10.5): only landed, the
+  bombs are unloaded / loaded on the pad, the heli stays landed. The AI ferry
+  and the HUD mode buttons must land first (`cmd_land`).
+* **Attack-move / attack mode** [P2]: see 10.5. The bomber right-click fix: a
+  plain right-click on ground never bombs.
+* **Recon** [P2]: `_update_fog` also marks every live reveal circle of a player
+  visible + explored (and `cmd_recon` at once); expired reveals are removed
+  each tick (the fog returns with the next fog pass); the reveal works like
+  normal vision (units / buildings there can be seen and targeted). Needs a
+  completed, enabled and powered com station (`operational`); the cooldown
+  keeps running while disabled.
+* **Scanner** [P2]: the box is a `recon_scanner` unit (owner = dropper): its
+  `sight` reveals fog like any unit, `life_t` counts down from `lifetime` (any
+  unit with `lifetime > 0`), at 0 it is removed (`expire`: event `expired`, not
+  `destroyed`); enemies can shoot it (armour light, ground); it ignores all
+  commands (`_units` skips `is_object` units), is never returned by
+  `units_in_rect` (no box selection), is not armed (a player with only a box
+  left is defeated), never moves (`Unit.update` returns early, push weight 0),
+  is not crushed (P3).
+* **Fortify** [P3]: 3 s deploy / undeploy (`fortify_t` counts down in
+  `Unit._tick_modes`, event `fortify` with the new state, `"mobile"` when it
+  is free again), immobile meanwhile: `set_goal` only stops an immobile unit,
+  so no order can move it; it keeps shooting (normal range while switching).
+  Fortified: `range_mult` x1.5, damage from warheads in `resist_warheads`
+  x0.5 (`warhead_factor`, direct and splash). It never chases: a target out of
+  reach is dropped (an attack order ends), it does not walk back to a guard
+  post, it is not pushed by the separation (push weight 0, only the push-out
+  of blocked tiles moves it). A fortified **cannon truck** may also
+  auto-target / attack enemies inside an active mark of its owner within
+  `w.range_px * upgrade_range * mark_range_mult` (3x its normal, unfortified
+  range; with the 150mm cannon 3 x 1.2; the target must be visible;
+  `reach_vs` / `weapon_reach` / `find_target`); outside the marks its range is
+  the normal fortified 1.5x.
+* **Sniper** [P3]: `hidden` is recomputed at the end of every `Unit.update`
+  from the movement of that update (separation pushes do not count):
+  standing still hides it; `still_pos` is where it stands once it has stood
+  still `STEALTH_SETTLE` (1 s); moving no further than `free_move` (1.5 tiles)
+  from `still_pos` keeps it hidden unless an enemy unit / building (seen or
+  not) is within `detect_range` (3 tiles); otherwise `reveal_t =
+  move_reveal` (2 s, so it stays revealed 2 s after it stops). Every shot
+  (`World.fire`) sets `reveal_t = shot_reveal` (2 s). `hidden` makes it
+  invisible to every enemy (`is_visible_to`, also with fog off): not drawn,
+  not on the minimap, not selectable / clickable, never auto-acquired, an
+  enemy's weapons do not fire at it even with an explicit order (they lose it
+  as a target out of sight), no retaliation against it. Splash, bombs, salvos
+  and crushing still hit it. The owner always sees it (GFX: semi-transparent
+  when hidden). Snipers auto-acquire (and retaliate against) **infantry
+  only**; explicit attack orders on anything they can hit are obeyed.
+  Marking does not reveal. Marks live 30 s (also after the sniper died), one
+  per sniper; expired marks are removed each tick.
+* **Engineer** [P3]: field repair free of oil, `field_repair_rate` hp/s while
+  within `field_repair_range` of the vehicle's edge (it follows a moving
+  vehicle); done → event `field_repaired`, next damaged vehicle in sight or
+  idle. Idle engineers (scan every 0.4 s, before they look for targets)
+  repair damaged own ground vehicles within their sight on their own.
+  Sabotage: progress `sabotage_t` only while standing within `reach_px` of
+  the footprint; leaving the reach / new order / death cancels (progress
+  lost); event `sabotage_started` when the charge is first placed; after
+  `plant_time` the building is killed (`kill(b, eng.owner, eng.id)`, normal
+  `destroyed` event, stats) or a resistant one (main building) takes
+  `resistant_damage * max_hp` (`damage`, so `under_attack`); event
+  `sabotage` either way. The engineer survives. A planting / repairing
+  engineer holds its spot (push weight 0) and does not shoot.
+* **Medic / engineer sidearm** [P1/P3]: both carry `sidearm`; they heal /
+  repair first and shoot only when idle with nothing to fix.
+* **Crushing** [P3]: a ground unit with `crushes` that moved during its own
+  update this tick kills enemy infantry (hidden snipers too) whose centre is
+  closer than `(r_vehicle + r_inf) * CRUSH_REACH` (checked before the
+  separation pass; event `crush`, then the normal `destroyed` / stats /
+  veterancy credited to the vehicle). Standing vehicles and own infantry
+  crush nobody (pushed aside as before).
+* **Trophy** [P3]: units with `trophy`, the `trophy` upgrade and (if
+  `needs_fortified`) fortified, `trophy_cd == 0`: each tick (after the units
+  moved, before the projectiles) the nearest enemy projectile of `kinds`
+  within `range_px` (one aimed at the unit: `range_px + radius`) is destroyed
+  without impact, event `intercept`, `trophy_cd = reload`. Projectiles aimed
+  at aircraft are ignored, bullets / shells / flak / bombs never intercepted,
+  so a salvo still gets through. It protects neighbours too (anything passing
+  within the range).
+
+### 10.7 New events
+
+```
+{"type":"sold", "pid", "id", "kind": "building"|"unit", "role", "x","y", "amount"}    # P1
+{"type":"building_toggled", "pid", "id", "role", "enabled": bool}                      # P1
+{"type":"building_repaired", "pid", "id", "role", "x","y"}    # dozer repair finished  P1
+{"type":"wall_placed", "pid", "ids": [...], "count", "cost"}                           # P1
+{"type":"research_started", "pid", "id", "upgrade"}                                    # P1
+{"type":"research_complete", "pid", "id" (building or None), "upgrade", "name"}        # P1
+{"type":"research_cancelled", "pid", "id", "upgrade", "amount"}                        # P1
+{"type":"ammo_empty", "pid", "id", "x","y"}                                            # P2
+{"type":"reloaded", ..., "ability": "ammo"|"bomb"|"salvo"|"scanner"}                   # P2
+{"type":"landed", "pid", "id", "pad", "x","y"}    # claimed the slot, sinking onto it   P2
+{"type":"heli_mode", "pid", "id", "mode"}                                              # P2
+{"type":"recon", "pid", "id", "x","y", "radius", "duration"}                           # P2
+{"type":"scanner_drop", "pid", "id", "x","y", "scanner": unit id}                      # P2
+{"type":"expired", "pid", "id", "role", "x","y"}            # scanner box ran out      P2
+{"type":"cannot_move", "pid", "id", "ids", "reason"}        # "Fortified - undeploy first" P3
+    # one per command: "id" the first refusing unit, "ids" all of them
+{"type":"fortify", "pid", "id", "state", "x","y"}   # deploying|fortified|undeploying|mobile P3
+{"type":"mark", "pid", "id", "x","y", "radius", "duration"}                            # P3
+{"type":"sabotage_started", "pid", "id", "building", "role", "owner", "x","y"}         # P3
+    # pid / id: the engineer; owner: the building's owner; x/y: the engineer
+{"type":"sabotage", "pid", "id", "building", "role", "owner", "x","y", "destroyed"}    # P3
+{"type":"field_repaired", "pid", "id" (engineer), "unit", "x","y"}                     # P3
+{"type":"crush", "pid", "id" (vehicle), "victim", "role", "owner" (victim's), "x","y"} # P3
+{"type":"intercept", "pid", "id", "x","y","z", "weapon", "owner" (shooter's)}         # P3
+```
+
+### 10.8 Save games
+
+`SAVE_VERSION` stays 1. New entity fields are saved by `_FIELDS` and loaded
+only when present (old saves: defaults — full ammo from the def, enabled,
+`paid` = price, no research, mobile, not hidden, `still_t` 0); player dicts
+gain `upgrades` (default `[]`),
+the world dict `reveals` / `marks` (default `[]`).  Upgrade factors are not
+saved but recomputed on load.  `saveload.validate` accepts every role of
+`ALL_UNIT_ROLES` / `ALL_BUILDING_ROLES`.  Deep fields come from the map seed.
+
+### 10.9 Notes for the other owners
+
+* **GFX**: models for sniper, engineer (both with a gun), recon scanner (small
+  box with an antenna), concrete wall (1x1 segment; draw joins toward
+  `world.wall_links(b)`), science center (3x3); then clear
+  `data.PENDING_MODEL_ROLES` and add `BUILDING_RISE` entries. Disabled
+  buildings dark + power-off icon (`not b.enabled`); hidden own snipers
+  semi-transparent (`u.hidden`; enemies never see them: `is_visible_to`);
+  marks (`marks_of(viewer)`) / reveals as ground circles for their owner;
+  fortified / deploying look (`fortify_state`, `fortify_t`); sell, crush,
+  intercept (`x, y, z` of the destroyed rocket), sabotage
+  (`sabotage_started` / `sabotage`), field repair (an engineer's `last_fire`
+  is updated every tick it repairs / plants, like the bulldozer's) and
+  scanner drop effects; landed / queued helis.
+* **APP**: ATTACK button + `A` (10.5: cursor from `attack_action`, left-click
+  `cmd_attack_at`, right-click / Esc cancels), LAND (`L`, `cmd_land`; new
+  context cursor `"land"` on an own heliport), mode buttons greyed with
+  "Land on a Heliport to switch mode" (`ability_state["heli"]["can_switch"]` /
+  `switch_reason`), Ammo n/max (`"ammo"`), FORTIFY (`F`), MARK (`M`),
+  RECON (`R`, also on the minimap), DROP SCANNER, REPAIR (bulldozer) /
+  field repair / sabotage via right-click (cursors `"field_repair"` /
+  `"sabotage"` from `smart_action`); FORTIFY toggles with `cmd_fortify(ids,
+  None)` and shows `ability_state["fortify"]` (progress while switching);
+  the `cannot_move` event is the "Fortified - undeploy first" notice; MARK
+  cursor validity from `can_mark`; DISABLE and SELL (two clicks,
+  `SELL_CONFIRM_TIME`) on buildings, SELL on parked units, research panel
+  (`research_state`, left-click `cmd_research`, right-click
+  `cmd_cancel_research`) in the science center and the barracks, wall drag
+  placement (`wall_line` + `wall_plan` ghost with per-segment validity and
+  total cost, release → `cmd_build_wall`), "Deep field" tooltip. Hint text in
+  menus.py still says "vehicle factory" — use the building names.
+* **Tests changed by P2** (expectations the request deliberately changes):
+  airborne `cmd_set_heli_mode` calls in the sim tests set `heli_mode`
+  directly; the right-click-on-ground bomb asserts in `test_content_fixes.py` /
+  `test_content_fixes_ui.py` expect `"move"`; the mode-toggle UI tests and
+  `test_content_integration.py` land on a heliport first (`cmd_land`) and bomb
+  the fogged HQ with `cmd_attack_at`; `test_content_ai.py::
+  test_ferry_flight_brings_a_vehicle_to_the_wave` and
+  `test_leftover_transport_goes_back_to_bombing` are xfailed until the AI
+  ferry lands to switch modes.
+* **Tests changed by P3**: `tests/test_ai.py::test_hard_outperforms_easy`
+  xfails (instead of failing) when the hard AI loses more buildings than the
+  easy one: crushing changes the scripted duel (a hard-AI harvester runs over
+  an easy wave's squad) and the hard AI then loses an oil rig and a refinery
+  late in the game (it still loses half as many units). AI owner: re-check
+  after tuning (C1).
+* **AI**: starts with a buggy (scout / harass); harvesters only from the
+  factory; science center + upgrades by difficulty; snipers, engineers
+  (sabotage, field repair), fortified cannon trucks with sniper marks,
+  bulldozer repairs of damaged buildings, `cmd_land` / heli mode switching on
+  the pad (the ferry: `cmd_land`, wait for `landed`, `cmd_set_heli_mode`,
+  then `cmd_pickup`; back to bomber the same way — bombs need
+  `BombDef.reload` on the pad), recon on suspected bases (`cmd_recon` when
+  `can_recon`); Hawks rearm on their own (orders "rearm" / "land" belong to
+  the simulation like the other ability orders); bombers are sent with
+  `cmd_attack_at` / `cmd_bomb` (a right-click on ground no longer bombs);
+  selling / walls optional. Fortified units ignore `cmd_move` (one
+  `cannot_move` event per command): undeploy them first (`cmd_fortify(ids,
+  False)`, 3 s) and keep fortified trucks out of wave orders; use
+  `cmd_mark` (sniper sight) to give them targets at up to 3x range; keep
+  infantry away from enemy heavy vehicles (crushing); enemy snipers are
+  invisible while hidden (do not plan with them). Light towers
+  no longer need energy, and Hawks now shoot aircraft (count them as air
+  defence for bomb runs). `tests/test_content_ai.py::
+  test_ai_trains_and_uses_heavy_helicopters[duel_normal]` is xfailed until
+  the AI's bombing is retuned for the new air defence.

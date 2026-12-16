@@ -226,7 +226,7 @@ def test_radar_needs_a_completed_powered_com_station():
     assert w.has_radar(0) and cs.radar_active and cs.status_text() == "Radar online"
     assert not w.has_radar(1)
     # low power switches the radar off (and back on with more power)
-    w.spawn_building(0, "barracks", 10, 10)
+    w.spawn_building(0, "heliport", 10, 10)
     w.update(SIM_DT)
     assert not w.has_radar(0) and not cs.radar_active
     ev = [e for e in w.drain_events() if e["type"] == "radar"]

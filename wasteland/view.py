@@ -9,10 +9,21 @@ Draw order (all clipped to ``camera.view_rect``)::
     -> projectiles (shells, rockets, falling bombs)
     -> air-unit shadows -> air units (+ animated rotors, a carried vehicle
        hanging on its cable below a transport helicopter)
-    -> repair arcs between a repair station's rigs and the unit on its pad
+    -> repair arcs between a repair station's rigs and the unit on its pad,
+       bulldozer / engineer repair sparks, planted sabotage charges
     -> effects -> fog of war
     -> overlays: selection markers, health bars, harvester cargo pips,
-       rally point of a selected producer, placement ghost, drag rectangle
+       rally point of a selected producer, the viewer's artillery marks,
+       recon reveals and scanner radar rings, placement ghost (wall lines
+       too), drag rectangle
+
+Feature update 3 (ARCHITECTURE.md section 10): concrete walls are drawn
+joined toward their neighbours (``World.wall_links``), switched-off
+buildings dark with a power-off icon, fortified cannon trucks / heavies
+with their outriggers (and the trophy launcher once researched), an own
+hidden sniper semi-transparent (enemy hidden snipers are never drawn), a
+dropped scanner box under its parachute and with a blinking beacon, and deep
+oil fields with a subtle marker.
 
 The renderer never mutates the world. It is written against the documented
 entity attributes with duck typing (see ARCHITECTURE.md, section 5), so it
@@ -27,7 +38,7 @@ from typing import Dict, Optional, Tuple
 
 import pygame
 
-from . import data
+from . import data, models
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
 K = HEIGHT_SCALE
@@ -48,6 +59,11 @@ _OIL = (236, 176, 48)
 _BOMB = (226, 96, 58)
 _SALVO = (250, 150, 60)
 _CARGO = (230, 190, 90)
+_AMMO = (250, 214, 90)
+_MARK = (255, 70, 50)
+_SCAN = (110, 230, 255)
+_FORTIFY = (200, 200, 120)
+_CHARGE = (255, 60, 40)
 
 
 def _hp_color(r: float) -> Tuple[int, int, int]:
@@ -66,11 +82,13 @@ class _Remembered:
     """
 
     __slots__ = ("id", "owner", "faction", "role", "tx", "ty", "w", "h", "complete",
-                 "build_progress", "hp", "max_hp", "turret_angle", "kind", "x", "y")
+                 "build_progress", "hp", "max_hp", "turret_angle", "kind", "x", "y",
+                 "enabled", "wall_mask", "defn")
 
     def __init__(self, b):
         self.id = b.id
         self.kind = "building"
+        self.wall_mask = models.WALL_EW
         self.update(b)
 
     def update(self, b) -> None:
@@ -81,6 +99,8 @@ class _Remembered:
         self.build_progress = getattr(b, "build_progress", 1.0)
         self.hp, self.max_hp = b.hp, b.max_hp
         self.turret_angle = getattr(b, "turret_angle", 0.0)
+        self.enabled = getattr(b, "enabled", True)
+        self.defn = getattr(b, "defn", None)
 
 
 class WorldRenderer:
@@ -110,6 +130,12 @@ class WorldRenderer:
         # enemy buildings remembered under the fog: viewer pid -> {id: snapshot}
         self._memory: Dict[int, Dict[int, _Remembered]] = {}
         self._memory_t: Dict[int, float] = {}
+        self._viewer = 0
+        self._masks: Dict[int, int] = {}          # wall id -> join mask (this frame)
+        self._landed_fx: Dict[int, float] = {}    # scanner box id -> landing dust done
+        self._mark_fill: Dict[tuple, pygame.Surface] = {}
+        self._repairing: set = set()              # buildings a bulldozer repairs now
+        self._font: Optional[pygame.font.Font] = None
 
     def set_world(self, world) -> None:
         """Switch to another world (e.g. after loading a save)."""
@@ -194,9 +220,11 @@ class WorldRenderer:
             if self._visible(e, viewer_pid):
                 snap = mem.get(e.id)
                 if snap is None:
-                    mem[e.id] = _Remembered(e)
+                    snap = mem[e.id] = _Remembered(e)
                 else:
                     snap.update(e)
+                if self._is_wall(e):
+                    snap.wall_mask = self._wall_mask(e)
         for bid in list(mem):
             e = ents.get(bid)
             alive = e is not None and getattr(e, "alive", True)
@@ -247,9 +275,12 @@ class WorldRenderer:
 
         old_clip = surf.get_clip()
         surf.set_clip(vr)
+        self._viewer = viewer_pid
+        self._masks = {}
         self.terrain.draw(surf, cam_x, cam_y, vr)
         if fx is not None and hasattr(fx, "draw_decals"):
             fx.draw_decals(surf, cam_x, cam_y, vr)
+        self._draw_deep_fields(surf, viewer_pid, ox, oy, vr)
         if hasattr(self.terrain, "draw_ruins"):
             self.terrain.draw_ruins(surf, cam_x, cam_y, vr)
 
@@ -288,7 +319,10 @@ class WorldRenderer:
         # ---- shadows ---------------------------------------------------
         sp = self.sprites
         for b in buildings + ghosts:
-            s, (ax, ay) = sp.building_shadow(b.faction, b.role, self._bstate(b))
+            if self._is_wall(b) and hasattr(sp, "wall_shadow"):
+                s, (ax, ay) = sp.wall_shadow(b.faction, self._wall_mask(b), self._bstate(b))
+            else:
+                s, (ax, ay) = sp.building_shadow(b.faction, b.role, self._bstate(b))
             surf.blit(s, (b.tx * TILE + ox + ax, b.ty * TILE + oy + ay))
         for u in ground:
             s, (ax, ay) = sp.unit_shadow(u.faction, u.role, u.angle)
@@ -329,6 +363,8 @@ class WorldRenderer:
 
         # ---- repair arcs (rig tips -> unit on the pad) ---------------------
         self._draw_repairs(surf, buildings, ox, oy, amb_dt)
+        # ---- bulldozer / engineer work: repair sparks, sabotage charges -----
+        self._draw_field_work(surf, ground, ox, oy, amb_dt)
 
         # ---- ambient emitters (smoke, dust, fire on damaged things) -----
         if fx is not None and amb_dt > 0:
@@ -346,6 +382,9 @@ class WorldRenderer:
                 self.terrain.draw_fog(surf, cam_x, cam_y, vr, player)
 
         # ---- overlays ------------------------------------------------------
+        self._draw_reveals(surf, viewer_pid, ox, oy, vr)
+        self._draw_marks(surf, viewer_pid, ox, oy, vr)
+        self._draw_scanner_rings(surf, ground, viewer_pid, ox, oy)
         for e in buildings:
             r = drawn.get(e.id)
             if r is not None:
@@ -357,6 +396,7 @@ class WorldRenderer:
         for e in buildings:
             if e.id in selection and e.owner == viewer_pid:
                 self._draw_rally(surf, e, ox, oy)
+                self._draw_pad_queue(surf, e, ox, oy)
         if placement:
             self._draw_placement(surf, placement, ox, oy)
         if drag_rect is not None and drag_rect.w > 1 and drag_rect.h > 1:
@@ -391,19 +431,56 @@ class WorldRenderer:
             return "damaged"
         return "complete"
 
+    @staticmethod
+    def _is_wall(b) -> bool:
+        d = getattr(b, "defn", None)
+        if d is None:
+            d = data.BUILDINGS.get((b.faction, b.role))
+        return bool(getattr(d, "wall", False))
+
+    def _wall_mask(self, b) -> int:
+        """Join mask of a wall segment toward its own neighbours (cached per frame)."""
+        if isinstance(b, _Remembered):
+            return b.wall_mask
+        mask = self._masks.get(b.id)
+        if mask is None:
+            fn = getattr(self.world, "wall_links", None)
+            try:
+                links = fn(b) if fn is not None else ()
+            except (AttributeError, IndexError, KeyError, TypeError):
+                links = ()
+            mask = models.wall_mask(links)
+            self._masks[b.id] = mask
+        return mask
+
+    def _building_sprite(self, b, state: str):
+        sp = self.sprites
+        if self._is_wall(b) and hasattr(sp, "wall"):
+            return sp.wall(b.faction, self._wall_mask(b), state)
+        return sp.building(b.faction, b.role, state)
+
+    @staticmethod
+    def _switched_off(b) -> bool:
+        """A completed building its owner switched off (DISABLE button)."""
+        return getattr(b, "complete", True) and not getattr(b, "enabled", True)
+
     def _draw_building(self, surf, b, ox, oy) -> pygame.Rect:
         sp = self.sprites
         bx = b.tx * TILE + ox
         by = b.ty * TILE + oy
         state = self._bstate(b)
-        s, (ax, ay) = sp.building(b.faction, b.role, state)
+        off = self._switched_off(b) and hasattr(sp, "dimmed")
+        spr = self._building_sprite(b, state)
+        if off:
+            spr = sp.dimmed(spr, self.DISABLED_DIM)
+        s, (ax, ay) = spr
         surf.blit(s, (bx + ax, by + ay))
         rect = pygame.Rect(bx + ax, by + ay, s.get_width(), s.get_height())
         if state == "construct":
             prog = max(0.0, min(1.0, getattr(b, "build_progress", 0.0)))
             if prog > 0.3:
                 # the finished building rises out of the scaffolding
-                cs, (cax, cay) = sp.building(b.faction, b.role, "complete")
+                cs, (cax, cay) = self._building_sprite(b, "complete")
                 h = cs.get_height()
                 reveal = int(h * (prog - 0.3) / 0.7)
                 if reveal > 0:
@@ -415,30 +492,86 @@ class WorldRenderer:
             cy = (b.ty + b.h / 2.0) * TILE + oy
             t = sp.building_turret(b.faction, b.role, getattr(b, "turret_angle", 0.0))
             if t is not None:
-                ts, (tax, tay) = t
+                ts, (tax, tay) = sp.dimmed(t, self.DISABLED_DIM) if off else t
                 surf.blit(ts, (cx + tax, cy + tay))
             spin = (sp.building_spinner(b.faction, b.role, self._spinner_angle(b))
                     if hasattr(sp, "building_spinner") else None)
             if spin is not None:
-                ts, (tax, tay) = spin
+                ts, (tax, tay) = sp.dimmed(spin, self.DISABLED_DIM) if off else spin
                 surf.blit(ts, (cx + tax, cy + tay))
         return rect
+
+    #: brightness of a switched-off building (DISABLE button)
+    DISABLED_DIM = 0.52
 
     SPIN_RATE = 1.4           # rad/s of a working radar antenna
 
     def _spinner_angle(self, b) -> float:
-        """Radar antennas turn while the station has power (frozen otherwise)."""
+        """Radar antennas turn while the station has power and is switched on
+        (frozen otherwise)."""
         base = (b.id * 0.7) % (2 * math.pi)
-        if isinstance(b, _Remembered) or not getattr(b, "powered", True):
+        if (isinstance(b, _Remembered) or not getattr(b, "powered", True)
+                or not getattr(b, "enabled", True)):
             return base
         return base + self.anim_time * self.SPIN_RATE
+
+    #: alpha of an own sniper while it is hidden from the enemy
+    HIDDEN_ALPHA = 140
+    #: s a dropped scanner box hangs under its parachute
+    SCANNER_FALL = 1.1
+    SCANNER_DROP_Z = 34.0
+
+    def _body_variant(self, u) -> str:
+        """Sprite variant of a unit: bare bomb racks, the fortify stage and the
+        add-ons it carries (trophy launcher, scanner box)."""
+        variant = ""
+        if getattr(u.defn, "bomb_load", None) is not None and getattr(u, "bombs", 1) <= 0:
+            variant = "empty"           # the bomb racks are bare until reloaded
+        fs = getattr(u, "fortify_state", "")
+        if fs:
+            variant = self._fortify_stage(u)
+        extras = []
+        if getattr(u.defn, "trophy", None) is not None and self._trophy_fitted(u):
+            extras.append("trophy")
+        if getattr(u, "scanners", 0) > 0:
+            extras.append("scanner")
+        if extras:
+            variant += "+" + "+".join(extras)
+        return variant
+
+    @staticmethod
+    def _fortify_stage(u) -> str:
+        """"" / "deploy" / "fortified": how far the outriggers are out."""
+        fs = getattr(u, "fortify_state", "")
+        if fs == "fortified":
+            return "fortified"
+        if fs not in ("deploying", "undeploying"):
+            return ""
+        fd = getattr(u.defn, "fortify", None)
+        total = max(0.01, getattr(fd, "deploy_time", 3.0))
+        left = max(0.0, min(1.0, getattr(u, "fortify_t", 0.0) / total))
+        out = 1.0 - left if fs == "deploying" else left
+        return "" if out < 0.3 else "deploy" if out < 0.75 else "fortified"
+
+    def _trophy_fitted(self, u) -> bool:
+        fn = getattr(self.world, "ability_unlocked", None)
+        if fn is None:
+            return False
+        try:
+            return bool(fn(u.owner, u.role, "trophy"))
+        except (AttributeError, IndexError, KeyError, TypeError):
+            return False
 
     def _draw_unit(self, surf, u, ox, oy) -> pygame.Rect:
         sp = self.sprites
         z = getattr(u, "z", 0.0)
         anim = getattr(u, "anim", 0.0)
-        if z > 0 and getattr(u.defn, "flying", False):
+        flying = getattr(u.defn, "flying", False)
+        if z > 0 and flying:
             z += math.sin(anim * 2.3 + u.id) * 1.2          # gentle hover bob
+        falling = self._scanner_fall(u)
+        if falling > 0.0:
+            z += falling * self.SCANNER_DROP_Z
         sx = u.x + ox
         sy = u.y - z * K + oy
         cargo = getattr(u, "carried", None)
@@ -447,13 +580,15 @@ class WorldRenderer:
         frame = 0
         if u.defn.category == "infantry" and getattr(u, "moving", False):
             frame = (0, 1, 0, 2)[int(anim * 7.0) % 4]
-        variant = ""
-        if getattr(u.defn, "bomb_load", None) is not None and getattr(u, "bombs", 1) <= 0:
-            variant = "empty"           # the bomb racks are bare until reloaded
+        variant = self._body_variant(u)
         if variant:
-            s, (ax, ay) = sp.unit_body(u.faction, u.role, u.angle, frame, variant)
+            spr = sp.unit_body(u.faction, u.role, u.angle, frame, variant)
         else:
-            s, (ax, ay) = sp.unit_body(u.faction, u.role, u.angle, frame)
+            spr = sp.unit_body(u.faction, u.role, u.angle, frame)
+        hidden = getattr(u, "hidden", False) and hasattr(sp, "translucent")
+        if hidden:
+            spr = sp.translucent(spr, self.HIDDEN_ALPHA)
+        s, (ax, ay) = spr
         surf.blit(s, (sx + ax, sy + ay))
         rect = pygame.Rect(int(sx + ax), int(sy + ay), s.get_width(), s.get_height())
         t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle)
@@ -461,13 +596,86 @@ class WorldRenderer:
             ts, (tax, tay) = t
             surf.blit(ts, (sx + tax, sy + tay))
         if hasattr(sp, "rotors"):
-            rots = sp.rotors(u.faction, u.role, u.angle, anim)
+            # a helicopter sitting on a pad idles its rotor
+            phase = anim * (0.45 if getattr(u, "landed", False) else 1.0)
+            rots = sp.rotors(u.faction, u.role, u.angle, phase)
         else:
             rot = sp.rotor(u.faction, u.role, u.angle, anim) if hasattr(sp, "rotor") else None
             rots = [rot] if rot is not None else []
         for rs, (rax, ray) in rots:
             surf.blit(rs, (sx + rax, sy + ray))
+        if getattr(u.defn, "category", "") == "object":
+            self._draw_scanner_box(surf, u, sx, sy, falling)
+        if getattr(u, "fortify_state", "") == "fortified" and self._trophy_ready(u):
+            self._trophy_light(surf, u, sx, sy)
         return rect
+
+    # -- scanner box (dropped by a Hawk) -----------------------------------
+    def _scanner_age(self, u) -> float:
+        life = float(getattr(u.defn, "lifetime", 0.0) or 0.0)
+        if life <= 0.0:
+            return 1e9
+        return life - float(getattr(u, "life_t", life))
+
+    def _scanner_fall(self, u) -> float:
+        """0..1 height fraction of a box still hanging under its parachute."""
+        if getattr(u.defn, "category", "") != "object":
+            return 0.0
+        age = self._scanner_age(u)
+        if age >= self.SCANNER_FALL:
+            if u.id not in self._landed_fx and age < self.SCANNER_FALL + 1.0:
+                self._landed_fx[u.id] = age
+                fx = self.effects
+                if fx is not None and hasattr(fx, "scanner_landed"):
+                    fx.scanner_landed(u.x, u.y)
+            return 0.0
+        return 1.0 - age / self.SCANNER_FALL
+
+    def _draw_scanner_box(self, surf, u, sx, sy, falling: float) -> None:
+        """Parachute while it falls; then a blinking beacon on its mast."""
+        if len(self._landed_fx) > 256:
+            self._landed_fx.clear()
+        if falling > 0.0:
+            cy = sy - 26
+            sway = math.sin(self.anim_time * 3.0 + u.id) * 2.0
+            cx = sx + sway
+            canopy = pygame.Rect(int(cx - 11), int(cy - 6), 22, 12)
+            pygame.draw.ellipse(surf, (30, 28, 24), canopy.inflate(2, 2))
+            pygame.draw.ellipse(surf, (226, 222, 204), canopy)
+            pygame.draw.ellipse(surf, (196, 92, 52), canopy.inflate(-10, -2))
+            pygame.draw.arc(surf, (120, 116, 104), canopy, 0.0, math.pi, 1)
+            for dx in (-10, -4, 4, 10):
+                pygame.draw.line(surf, (70, 66, 60), (cx + dx, cy + 3), (sx, sy - 6), 1)
+            return
+        if int(self.anim_time * 1.6 + u.id * 0.37) % 2 == 0:
+            fx = self.effects
+            col = (255, 80, 60) if u.faction == "coalition" else (255, 140, 50)
+            bx, by = sx - (2.8 if u.faction == "coalition" else 2.0), sy - 13 * K - 1
+            if fx is not None and hasattr(fx, "_glow"):
+                g = fx._glow(5, "fire", 8)
+                surf.blit(g, (bx - 5, by - 5), special_flags=pygame.BLEND_RGB_ADD)
+            pygame.draw.circle(surf, col, (int(bx), int(by)), 1)
+
+    def _trophy_ready(self, u) -> bool:
+        return (getattr(u, "trophy_cd", 1.0) <= 0.0 and getattr(u.defn, "trophy", None)
+                is not None and self._trophy_fitted(u))
+
+    def _trophy_light(self, surf, u, sx, sy) -> None:
+        """A small green "armed" light on a fortified unit's trophy launcher."""
+        if int(self.anim_time * 2.0 + u.id) % 3 == 0:
+            return
+        um = models.unit_model(u.faction, u.role)
+        trophy = um.extras.get("trophy")
+        if trophy is None:
+            return
+        x0, y0, z0, x1, y1, z1 = trophy.bounds()
+        mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+        a = self.sprites.rot_index(u.angle) * 2 * math.pi / self.sprites.ROTATIONS
+        c, s_ = math.cos(a), math.sin(a)
+        px = sx + mx * c - my * s_
+        py = sy + mx * s_ + my * c - z1 * K
+        pygame.draw.circle(surf, (20, 40, 20), (int(px), int(py)), 2)
+        pygame.draw.circle(surf, (140, 255, 150), (int(px), int(py)), 1)
 
     def _draw_cargo(self, surf, heli, cargo, sx, sy, z) -> None:
         """The vehicle hanging below a transport helicopter, on its cable.
@@ -608,6 +816,100 @@ class WorldRenderer:
                     if dt > 0 and hasattr(fx, "repair_sparks") and rng.random() < dt * 14:
                         fx.repair_sparks(ex, ey, uz)
 
+    # ------------------------------------------------------------------
+    # bulldozers repairing buildings, engineers repairing / sabotaging
+    # ------------------------------------------------------------------
+    WORK_FLASH = 0.3          # s after the last work tick the sparks keep flying
+
+    @staticmethod
+    def _edge_point(b, x: float, y: float) -> Tuple[float, float]:
+        """The point of ``b``'s footprint nearest to (x, y)."""
+        x0, y0 = b.tx * TILE, b.ty * TILE
+        return (min(max(x, x0 + 3.0), x0 + b.w * TILE - 3.0),
+                min(max(y, y0 + 3.0), y0 + b.h * TILE - 3.0))
+
+    def _draw_field_work(self, surf, ground, ox, oy, dt) -> None:
+        self._repairing = set()
+        world = self.world
+        ents = getattr(world, "entities", None)
+        if not ents:
+            return
+        now = float(getattr(world, "time", 0.0))
+        fx = self.effects
+        rng = self._rng
+        glow = getattr(fx, "_glow", None) if fx is not None else None
+        for u in ground:
+            order = getattr(u, "order", "")
+            if order == "repair_building" and getattr(u, "fix_state", "") == "repairing":
+                if now - getattr(u, "last_fire", -99.0) > self.WORK_FLASH:
+                    continue
+                b = ents.get(getattr(u, "fix_id", None))
+                if b is None:
+                    continue
+                self._repairing.add(b.id)
+                # sparks fly where the blade touches the building + a few on it
+                ex, ey = self._edge_point(b, u.x + math.cos(u.angle) * u.defn.radius,
+                                          u.y + math.sin(u.angle) * u.defn.radius)
+                for k in range(2):
+                    if math.sin(self.anim_time * 11.0 + k * 2.4 + u.id) < -0.2:
+                        continue
+                    px = ex + rng.uniform(-5.0, 5.0)
+                    py = ey + rng.uniform(-4.0, 4.0)
+                    pz = rng.uniform(4.0, 12.0)
+                    if glow is not None:
+                        g = glow(5, "spark", 8)
+                        surf.blit(g, (px + ox - 5, py - pz * K + oy - 5),
+                                  special_flags=pygame.BLEND_RGB_ADD)
+                    if dt > 0 and fx is not None and rng.random() < dt * 10:
+                        fx.sparks(px, py, pz, 3, 50, 0.35)
+            elif order == "field_repair" and getattr(u, "fix_state", "") == "repairing":
+                if now - getattr(u, "last_fire", -99.0) > self.WORK_FLASH:
+                    continue
+                v = ents.get(getattr(u, "fix_id", None))
+                if v is None:
+                    continue
+                if math.sin(self.anim_time * 9.0 + u.id) < -0.4:
+                    continue
+                hx = u.x + math.cos(u.angle) * 4.0
+                hy = u.y + math.sin(u.angle) * 4.0
+                d = max(1.0, math.hypot(v.x - hx, v.y - hy))
+                tx = v.x - (v.x - hx) / d * v.defn.radius * 0.6 + rng.uniform(-2, 2)
+                ty = v.y - (v.y - hy) / d * v.defn.radius * 0.6 + rng.uniform(-2, 2)
+                a = (hx + ox, hy - 7.0 * K + oy)
+                e = (tx + ox, ty - 6.0 * K + oy)
+                self._arc(surf, a, e)
+                if glow is not None:
+                    g = glow(4, "weld", 8)
+                    surf.blit(g, (e[0] - 4, e[1] - 4), special_flags=pygame.BLEND_RGB_ADD)
+                if dt > 0 and fx is not None and rng.random() < dt * 8 and \
+                        hasattr(fx, "repair_sparks"):
+                    fx.repair_sparks(tx, ty, 6.0)
+            elif order == "sabotage" and getattr(u, "sabotage_t", 0.0) > 0.0:
+                b = ents.get(getattr(u, "sabotage_id", None))
+                if b is not None:
+                    self._draw_charge(surf, u, b, ox, oy)
+
+    def _draw_charge(self, surf, eng, b, ox, oy) -> None:
+        """Satchel charge on the building's wall, its light blinking faster
+        as the timer runs down."""
+        sd = getattr(eng.defn, "sabotage", None)
+        total = max(0.1, getattr(sd, "plant_time", 5.0))
+        prog = max(0.0, min(1.0, getattr(eng, "sabotage_t", 0.0) / total))
+        x, y = self._edge_point(b, eng.x, eng.y)
+        sx, sy = x + ox, y - 3.0 * K + oy
+        box = pygame.Rect(int(sx) - 3, int(sy) - 3, 7, 5)
+        pygame.draw.rect(surf, (20, 18, 16), box.inflate(2, 2))
+        pygame.draw.rect(surf, (96, 84, 60), box)
+        pygame.draw.line(surf, (60, 50, 36), (box.x, box.centery), (box.right - 1, box.centery))
+        rate = 2.0 + 10.0 * prog * prog
+        if math.sin(self.anim_time * rate * math.pi) > 0.0:
+            fx = self.effects
+            if fx is not None and hasattr(fx, "_glow"):
+                g = fx._glow(6, "fire", 8)
+                surf.blit(g, (sx - 6, sy - 9), special_flags=pygame.BLEND_RGB_ADD)
+            pygame.draw.circle(surf, _CHARGE, (int(sx), int(sy) - 3), 2)
+        pygame.draw.line(surf, (30, 28, 24), (sx, sy + 2), (eng.x + ox, eng.y - 5 * K + oy), 1)
+
     def _arc(self, surf, a, e) -> None:
         """Jagged bright welding arc from ``a`` to ``e`` (screen px)."""
         rng = self._rng
@@ -635,13 +937,18 @@ class WorldRenderer:
                 continue
             self._amb_acc[b.id] = 0.0
             x0, y0 = b.tx * TILE, b.ty * TILE
-            if complete and hasattr(sp, "building_emitters"):
+            if complete and getattr(b, "enabled", True) and hasattr(sp, "building_emitters"):
                 for em in sp.building_emitters(b.faction, b.role):
                     ex, ey, ez = em[0], em[1], em[2]
                     kind = em[3] if len(em) > 3 else "smoke"
                     if kind == "flame":
                         fx.emit_flame(x0 + ex, y0 + ey, ez, 2.2)
                         fx.emit_flame(x0 + ex, y0 + ey, ez, 1.8)
+                    elif kind == "spark":
+                        # tesla coil: crackling sparks while the lab has power
+                        if getattr(b, "powered", True) and rng.random() < 0.6 and \
+                                hasattr(fx, "zap"):
+                            fx.zap(x0 + ex, y0 + ey, ez)
                     elif getattr(b, "powered", True) or kind != "steam":
                         fx.emit_smoke(x0 + ex, y0 + ey, ez, 3.0 if kind == "steam" else 3.5,
                                       dark=kind == "smoke", life=2.6)
@@ -773,6 +1080,37 @@ class WorldRenderer:
             if cd > 0.0:
                 self._bar(surf, r.centerx - 10, r.bottom + 2, 20, 2,
                           1.0 - cd / max(0.1, salvo.reload), _SALVO)
+        amax = int(getattr(u.defn, "ammo", 0) or 0)
+        if amax > 0:
+            ammo = int(getattr(u, "ammo", amax))
+            y = r.bottom + 2
+            if getattr(u, "rearm_state", "") == "reloading" and ammo < amax:
+                self._bar(surf, r.centerx - 10, y, 20, 2, getattr(u, "reload", 0.0), _AMMO)
+            elif ammo <= 0:
+                # out of ammo: a blinking red empty magazine
+                if int(self.anim_time * 3.0) % 2 == 0:
+                    self._bar(surf, r.centerx - 10, y, 20, 2, 1.0, (230, 60, 40))
+            else:
+                self._bar(surf, r.centerx - 10, y, 20, 2, ammo / amax, _AMMO)
+        fs = getattr(u, "fortify_state", "")
+        if fs in ("deploying", "undeploying"):
+            fd = getattr(u.defn, "fortify", None)
+            total = max(0.01, getattr(fd, "deploy_time", 3.0))
+            prog = 1.0 - max(0.0, min(1.0, getattr(u, "fortify_t", 0.0) / total))
+            self._bar(surf, r.centerx - 10, r.bottom + 2, 20, 2, prog, _FORTIFY)
+        elif fs == "fortified":
+            self._fort_mark(surf, r.left - 2, r.top - 8)
+        sd = getattr(u.defn, "sabotage", None)
+        if sd is not None and getattr(u, "sabotage_t", 0.0) > 0.0:
+            self._bar(surf, r.centerx - 10, r.bottom + 2, 20, 2,
+                      u.sabotage_t / max(0.1, sd.plant_time), _CHARGE)
+
+    @staticmethod
+    def _fort_mark(surf, x: int, y: int) -> None:
+        """Small spade / anchor glyph: the unit is fortified."""
+        pygame.draw.rect(surf, (16, 16, 14), (x - 1, y - 1, 9, 8))
+        pygame.draw.line(surf, _FORTIFY, (x + 3, y), (x + 3, y + 4), 1)
+        pygame.draw.polygon(surf, _FORTIFY, [(x, y + 3), (x + 6, y + 3), (x + 3, y + 6)])
 
     @staticmethod
     def _cargo_mark(surf, cx: int, y: int, loaded: bool) -> None:
@@ -813,15 +1151,112 @@ class WorldRenderer:
         if own and complete and (sel or hov) and getattr(b.defn, "storage", 0):
             filled = int(round(5 * getattr(b, "stored_oil", 0.0) / b.defn.storage))
             self._pips(surf, int(fx0 + fw / 2 - 10), int(fy0 + fh + 2), 5, filled, _OIL)
-        if (own and complete and not getattr(b, "powered", True)
+        if own and self._switched_off(b):
+            self._power_off_icon(surf, int(fx0 + fw / 2), int(fy0 + fh / 2 - 10))
+        elif (own and complete and not getattr(b, "powered", True)
                 and getattr(b.defn, "power", 0) < 0 and int(self.anim_time * 2.5) % 2 == 0):
             self._power_icon(surf, int(fx0 + fw / 2), int(fy0 + fh / 2 - 10))
+        if b.id in self._repairing and int(self.anim_time * 2.0) % 2 == 0:
+            self._wrench_icon(surf, int(fx0 + fw / 2), max(rect.top + 8, int(fy0 - 2)))
+        if own and complete and getattr(b.defn, "rearms_aircraft", False):
+            self._pad_lamp(surf, b, ox, oy)
         if own and complete and sel:
             q = getattr(b, "queue", None)
             if q:
                 bw = max(24, int(fw * 0.7))
                 self._bar(surf, int(fx0 + (fw - bw) / 2), max(rect.top - 1, fy0 - 75), bw, 2,
                           float(q[0].get("progress", 0.0)), (90, 170, 255))
+
+    @staticmethod
+    def _power_off_icon(surf, cx: int, cy: int) -> None:
+        """Switched off: a grey power symbol in a dark disc with a red slash."""
+        pygame.draw.circle(surf, (14, 14, 12), (cx, cy), 9)
+        pygame.draw.circle(surf, (64, 60, 54), (cx, cy), 8)
+        pygame.draw.arc(surf, (210, 206, 196), (cx - 5, cy - 5, 11, 11), 2.1, 7.3, 2)
+        pygame.draw.line(surf, (210, 206, 196), (cx, cy - 6), (cx, cy), 2)
+        pygame.draw.line(surf, (230, 60, 40), (cx - 6, cy + 6), (cx + 6, cy - 6), 2)
+
+    @staticmethod
+    def _wrench_icon(surf, cx: int, cy: int) -> None:
+        """Building under repair (classic RTS wrench)."""
+        pygame.draw.circle(surf, (14, 14, 12), (cx, cy), 8)
+        pygame.draw.circle(surf, (40, 72, 40), (cx, cy), 7)
+        pygame.draw.line(surf, (230, 230, 220), (cx - 4, cy + 4), (cx + 2, cy - 2), 3)
+        pygame.draw.circle(surf, (230, 230, 220), (cx + 3, cy - 3), 3)
+        pygame.draw.circle(surf, (40, 72, 40), (cx + 4, cy - 4), 1)
+
+    def _pad_lamp(self, surf, b, ox, oy) -> None:
+        """Heliport landing light: green = slot free, amber = a helicopter
+        holds it; the number of helicopters waiting next to it."""
+        cx = (b.tx + b.w / 2.0) * TILE + ox
+        cy = (b.ty + b.h / 2.0) * TILE + oy
+        if hasattr(b, "pad_point"):
+            try:
+                px, py = b.pad_point()
+                cx, cy = px + ox, py + oy
+            except (AttributeError, TypeError):
+                pass
+        held = getattr(b, "docked_id", None) is not None
+        q = [i for i in getattr(b, "pad_queue", ()) or ()
+             if i in getattr(self.world, "entities", {})]
+        lx, ly = int(cx - b.w * TILE * 0.36), int(cy - b.h * TILE * 0.36)
+        if not getattr(b, "enabled", True):
+            col = (90, 86, 80)
+        elif held:
+            col = (255, 170, 40) if int(self.anim_time * 3.0) % 2 == 0 else (150, 96, 30)
+        else:
+            col = (90, 240, 110)
+        pygame.draw.circle(surf, (16, 16, 14), (lx, ly), 4)
+        pygame.draw.circle(surf, col, (lx, ly), 3)
+        if q:
+            for i in range(min(len(q), 4)):
+                pygame.draw.rect(surf, (16, 16, 14), (lx + 6 + i * 4, ly - 2, 3, 5))
+                pygame.draw.rect(surf, (255, 170, 40), (lx + 6 + i * 4, ly - 1, 2, 3))
+
+    def _draw_pad_queue(self, surf, b, ox, oy) -> None:
+        """Selected heliport: dashed lines to the helicopters queued for it."""
+        q = getattr(b, "pad_queue", None)
+        if not q:
+            return
+        ents = getattr(self.world, "entities", {})
+        px, py = (b.tx + b.w / 2.0) * TILE, (b.ty + b.h / 2.0) * TILE
+        if hasattr(b, "pad_point"):
+            try:
+                px, py = b.pad_point()
+            except (AttributeError, TypeError):
+                pass
+        for n, hid in enumerate(q):
+            h = ents.get(hid)
+            if h is None:
+                continue
+            hx, hy = h.x + ox, h.y - getattr(h, "z", 0.0) * K + oy
+            self._dashed(surf, (px + ox, py + oy), (hx, hy), (255, 190, 80))
+            self._digit(surf, int(hx) + 9, int(hy) - 12, n + 1)
+
+    def _dashed(self, surf, a, b, col, dash: float = 5.0) -> None:
+        d = math.hypot(b[0] - a[0], b[1] - a[1])
+        if d < 2:
+            return
+        ux, uy = (b[0] - a[0]) / d, (b[1] - a[1]) / d
+        t = (self.anim_time * 18.0) % (dash * 2)
+        while t < d:
+            t1 = min(d, t + dash)
+            pygame.draw.line(surf, col, (a[0] + ux * t, a[1] + uy * t),
+                             (a[0] + ux * t1, a[1] + uy * t1), 1)
+            t += dash * 2
+
+    _DIGITS = {0: "111101101101111", 1: "010110010010111", 2: "111001111100111",
+               3: "111001111001111", 4: "101101111001001", 5: "111100111001111",
+               6: "111100111101111", 7: "111001010010010", 8: "111101111101111",
+               9: "111101111001111"}
+
+    def _digit(self, surf, x: int, y: int, n: int) -> None:
+        """A tiny 3x5 pixel digit with a dark backing (no font needed)."""
+        bits = self._DIGITS.get(n % 10, self._DIGITS[0])
+        pygame.draw.rect(surf, (16, 16, 14), (x - 1, y - 1, 8, 12))
+        for i, ch in enumerate(bits):
+            if ch == "1":
+                pygame.draw.rect(surf, (255, 200, 90), (x + (i % 3) * 2, y + (i // 3) * 2, 2, 2))
 
     @staticmethod
     def _power_icon(surf, cx: int, cy: int) -> None:
@@ -856,6 +1291,201 @@ class WorldRenderer:
         pygame.draw.polygon(surf, col, [(rx + 1, ry - 14), (rx + 9, ry - 11 + wave),
                                         (rx + 1, ry - 8)])
 
+    # ------------------------------------------------------------------
+    # feature update 3: reveals, marks, scanner rings, deep oil fields
+    # ------------------------------------------------------------------
+    def _query(self, name: str, *args):
+        fn = getattr(self.world, name, None)
+        if fn is None:
+            return []
+        try:
+            return fn(*args) or []
+        except (AttributeError, IndexError, KeyError, TypeError):
+            return []
+
+    def _ring(self, surf, c, r: float, col, width: int = 1, dashes: int = 0,
+              phase: float = 0.0) -> None:
+        r = int(r)
+        if r < 2:
+            return
+        rect = pygame.Rect(int(c[0]) - r, int(c[1]) - r, 2 * r, 2 * r)
+        if not dashes:
+            pygame.draw.circle(surf, col, (int(c[0]), int(c[1])), r, width)
+            return
+        step = 2 * math.pi / dashes
+        for i in range(dashes):
+            a = phase + i * step
+            pygame.draw.arc(surf, col, rect, a, a + step * 0.55, width)
+
+    def _draw_reveals(self, surf, pid, ox, oy, vr) -> None:
+        """The viewer's com-station recon reveals: an expanding scan wave when
+        it starts, then a faint dashed ring with a slow radar sweep."""
+        reveals = self._query("reveals_of", pid)
+        if not reveals:
+            return
+        now = float(getattr(self.world, "time", 0.0))
+        dur = data.ReconDef().duration
+        for rv in reveals:
+            try:
+                x, y, rad, until = (float(rv["x"]), float(rv["y"]), float(rv["radius"]),
+                                    float(rv["until"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            c = (x + ox, y + oy)
+            if not vr.inflate(2 * rad, 2 * rad).collidepoint(c):
+                continue
+            age = max(0.0, dur - (until - now))
+            left = until - now
+            if left < 2.0 and int(self.anim_time * 4.0) % 2:
+                continue                                   # about to close
+            if age < 1.2:
+                k = age / 1.2
+                for i, f in enumerate((1.0, 0.82, 0.64)):
+                    rr = rad * k * f
+                    lvl = int(255 * (1.0 - k) * (1.0 - 0.3 * i))
+                    if rr > 3 and lvl > 20:
+                        self._ring(surf, c, rr, (lvl // 3, lvl, lvl), 2 if i == 0 else 1)
+            self._ring(surf, c, rad, (70, 170, 190), 1, 24, self.anim_time * 0.4)
+            a = self.anim_time * 2.2
+            ex, ey = c[0] + math.cos(a) * rad, c[1] + math.sin(a) * rad
+            pygame.draw.line(surf, (60, 150, 170), c, (ex, ey), 1)
+            for k in (0.06, 0.12):
+                pygame.draw.line(surf, (40, 100, 116), c, (c[0] + math.cos(a - k) * rad,
+                                                           c[1] + math.sin(a - k) * rad), 1)
+            pygame.draw.circle(surf, _SCAN, (int(c[0]), int(c[1])), 2)
+
+    def _mark_disc(self, r: int) -> pygame.Surface:
+        s = self._mark_fill.get(r)
+        if s is None:
+            s = pygame.Surface((2 * r + 2, 2 * r + 2), pygame.SRCALPHA)
+            pygame.draw.circle(s, (255, 60, 40, 34), (r + 1, r + 1), r)
+            pygame.draw.circle(s, (255, 60, 40, 22), (r + 1, r + 1), int(r * 0.55))
+            if len(self._mark_fill) > 32:
+                self._mark_fill.clear()
+            self._mark_fill[r] = s
+        return s
+
+    def _draw_marks(self, surf, pid, ox, oy, vr) -> None:
+        """The viewer's sniper artillery marks (owner only): a pulsing red
+        target circle with crosshair ticks, blinking when about to expire."""
+        marks = self._query("marks_of", pid)
+        if not marks:
+            return
+        now = float(getattr(self.world, "time", 0.0))
+        dur = data.MarkDef().duration
+        for mk in marks:
+            try:
+                x, y, rad, until = (float(mk["x"]), float(mk["y"]), float(mk["radius"]),
+                                    float(mk["until"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            c = (x + ox, y + oy)
+            if not vr.inflate(2 * rad + 20, 2 * rad + 20).collidepoint(c):
+                continue
+            left = until - now
+            age = dur - left
+            if left < 5.0 and int(self.anim_time * 5.0) % 2:
+                continue
+            r = int(rad)
+            surf.blit(self._mark_disc(r), (c[0] - r - 1, c[1] - r - 1))
+            pulse = 0.5 + 0.5 * math.sin(self.anim_time * 4.0)
+            col = (255, int(60 + 80 * pulse), 50)
+            self._ring(surf, c, rad, (40, 10, 8), 3)
+            self._ring(surf, c, rad, col, 1)
+            self._ring(surf, c, rad * (0.35 + 0.15 * pulse), col, 1, 8, -self.anim_time)
+            for i in range(4):
+                a = i * math.pi / 2 + 0.25 * math.sin(self.anim_time)
+                p0 = (c[0] + math.cos(a) * (rad - 4), c[1] + math.sin(a) * (rad - 4))
+                p1 = (c[0] + math.cos(a) * (rad + 5), c[1] + math.sin(a) * (rad + 5))
+                pygame.draw.line(surf, (40, 10, 8), p0, p1, 3)
+                pygame.draw.line(surf, _MARK, p0, p1, 1)
+            pygame.draw.line(surf, _MARK, (c[0] - 3, c[1]), (c[0] + 3, c[1]), 1)
+            pygame.draw.line(surf, _MARK, (c[0], c[1] - 3), (c[0], c[1] + 3), 1)
+            if age < 0.6:                                   # new mark: ring closes in
+                k = age / 0.6
+                self._ring(surf, c, rad * (2.2 - 1.2 * k), (255, int(200 * (1 - k)) + 40, 60), 2)
+
+    SCAN_PERIOD = 2.4
+
+    def _draw_scanner_rings(self, surf, ground, pid, ox, oy) -> None:
+        """Own scanner boxes send out a faint radar ring to their sight radius."""
+        for u in ground:
+            if u.owner != pid or getattr(u.defn, "category", "") != "object":
+                continue
+            if self._scanner_fall(u) > 0.0:
+                continue
+            rad = getattr(u.defn, "sight", 7) * TILE
+            k = ((self.anim_time + u.id * 0.31) % self.SCAN_PERIOD) / self.SCAN_PERIOD
+            lvl = int(200 * (1.0 - k))
+            c = (u.x + ox, u.y + oy)
+            if lvl > 15:
+                self._ring(surf, c, 6 + (rad - 6) * k, (lvl // 3, lvl, lvl), 1)
+            self._ring(surf, c, rad, (44, 110, 126), 1, 30, self.anim_time * 0.25)
+
+    def _draw_deep_fields(self, surf, pid, ox, oy, vr) -> None:
+        """Deep oil fields (``OilField.deep``): a subtle ring of gas bubbles
+        on a free tile of the field; brighter once the viewer owns the Drill
+        Improvement upgrade (they pump more then)."""
+        world = self.world
+        m = getattr(world, "map", None)
+        fields = getattr(m, "oil_fields", None)
+        if not fields:
+            return
+        try:
+            player = world.players[pid]
+        except (IndexError, TypeError, AttributeError):
+            return
+        explored = getattr(player, "explored", None) if getattr(world, "fog_of_war", True) \
+            else None
+        W = m.width
+        grid = getattr(world, "building_grid", None)
+        ents = getattr(world, "entities", {})
+        x0, y0 = vr.x - ox - TILE, vr.y - oy - TILE
+        x1, y1 = x0 + vr.w + 2 * TILE, y0 + vr.h + 2 * TILE
+        boosted = False
+        fn = getattr(world, "has_upgrade", None)
+        if fn is not None:
+            try:
+                boosted = bool(fn(pid, "drill_improvement"))
+            except (AttributeError, IndexError, KeyError, TypeError):
+                boosted = False
+        for f in fields:
+            if not getattr(f, "deep", False) or getattr(f, "reserve", 1.0) <= 0:
+                continue
+            cx, cy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
+            if not (x0 - 64 < cx < x1 + 64 and y0 - 64 < cy < y1 + 64):
+                continue
+            spot = None
+            for tx, ty in sorted(f.tiles, key=lambda t: (t[0] - f.cx) ** 2 + (t[1] - f.cy) ** 2):
+                i = ty * W + tx
+                if explored is not None and not explored[i]:
+                    continue
+                if grid is not None and ents.get(grid[i]) is not None:
+                    continue
+                spot = (tx, ty)
+                break
+            if spot is None:
+                continue
+            sx = (spot[0] + 0.5) * TILE + ox
+            sy = (spot[1] + 0.5) * TILE + oy
+            self._deep_marker(surf, sx, sy, boosted, f.id)
+
+    def _deep_marker(self, surf, sx: float, sy: float, boosted: bool, seed: int) -> None:
+        base = (64, 150, 140) if boosted else (52, 96, 92)
+        hi = (150, 240, 220) if boosted else (96, 150, 140)
+        for i in range(3):
+            t = (self.anim_time * 0.5 + i / 3.0 + seed * 0.13) % 1.0
+            r = 2 + int(7 * t)
+            col = tuple(int(c * (1.0 - t) + 22 * t) for c in base)
+            pygame.draw.ellipse(surf, col, (sx - r, sy - r * 0.6, 2 * r, r * 1.2), 1)
+        for k, (dx, dy) in enumerate(((-5, 2), (4, -3), (1, 5))):
+            ph = (self.anim_time * 1.3 + k * 0.7 + seed) % 2.0
+            if ph < 1.2:
+                pygame.draw.circle(surf, hi, (int(sx + dx), int(sy + dy)), 1)
+        if boosted:
+            pygame.draw.line(surf, hi, (sx + 8, sy - 9), (sx + 12, sy - 9), 1)
+            pygame.draw.line(surf, hi, (sx + 10, sy - 11), (sx + 10, sy - 7), 1)
+
     def _tile_tint(self, ok: bool) -> pygame.Surface:
         key = ("tile", ok)
         s = self._tile_tints.get(key)
@@ -868,6 +1498,9 @@ class WorldRenderer:
         return s
 
     def _draw_placement(self, surf, pl: dict, ox, oy) -> None:
+        if pl.get("segments") is not None:
+            self._draw_wall_placement(surf, pl, ox, oy)
+            return
         try:
             faction, role = pl["faction"], pl["role"]
             tx, ty = int(pl["tx"]), int(pl["ty"])
@@ -895,6 +1528,48 @@ class WorldRenderer:
         surf.blit(gs, (tx * TILE + ox + gx, ty * TILE + oy + gy))
         col = (90, 240, 110) if valid else (250, 70, 50)
         pygame.draw.rect(surf, col, (tx * TILE + ox, ty * TILE + oy, w * TILE, h * TILE), 2)
+
+    def _draw_wall_placement(self, surf, pl: dict, ox, oy) -> None:
+        """Wall line ghost: ``placement = {"faction", "role", "segments":
+        [(tx, ty, ok), ...], "cost": int (optional)}`` where ``ok`` is a bool or
+        a problem string (``World.wall_plan``: "" = valid). Each segment gets a
+        green / red tile and a joined translucent wall."""
+        faction = pl.get("faction", "coalition")
+        segs = []
+        for item in pl.get("segments") or ():
+            try:
+                ok = item[2] if isinstance(item[2], bool) else not item[2]
+                segs.append((int(item[0]), int(item[1]), bool(ok)))
+            except (IndexError, TypeError, ValueError):
+                continue
+        if not segs:
+            return
+        cells = {(x, y) for x, y, ok in segs if ok}
+        sp = self.sprites
+        for x, y, ok in segs:
+            surf.blit(self._tile_tint(ok), (x * TILE + ox, y * TILE + oy))
+        for x, y, ok in sorted(segs, key=lambda c: (c[1], c[0])):
+            if not ok:
+                continue
+            links = [(dx, dy) for dx, dy in models.WALL_DIRS if (x + dx, y + dy) in cells]
+            mask = models.wall_mask(links)
+            if hasattr(sp, "wall_ghost"):
+                gs, (gx, gy) = sp.wall_ghost(faction, mask)
+            else:
+                gs, (gx, gy) = sp.ghost(faction, pl.get("role", "concrete_wall"))
+            surf.blit(gs, (x * TILE + ox + gx, y * TILE + oy + gy))
+        cost = pl.get("cost")
+        if cost is not None and pygame.font.get_init():
+            if self._font is None:
+                self._font = pygame.font.Font(None, 18)
+            x, y, _ = segs[-1]
+            n = len(cells)
+            txt = self._font.render(f"{n} x  {int(cost)}", True, (250, 236, 180))
+            bx, by = x * TILE + ox + TILE + 4, y * TILE + oy - 4
+            back = pygame.Rect(bx - 3, by - 2, txt.get_width() + 6, txt.get_height() + 3)
+            pygame.draw.rect(surf, (16, 16, 14), back)
+            pygame.draw.rect(surf, (90, 240, 110) if n else (250, 70, 50), back, 1)
+            surf.blit(txt, (bx, by))
 
     def _draw_drag(self, surf, r: pygame.Rect) -> None:
         r = pygame.Rect(r)

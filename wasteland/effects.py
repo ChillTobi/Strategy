@@ -13,6 +13,13 @@ Content-update events are handled too: rocket salvos (launch blast, artillery
 impacts), bomb lines (big blasts), repair sparks, helicopter rotor wash when
 a vehicle is picked up / set down, and downed transports whose cargo falls.
 
+Feature update 3 (ARCHITECTURE.md 10.7): sold buildings sink into the ground
+with dust and a sparkle of oil money, crushed infantry leave a small splat,
+sabotage charges detonate in a demolition blast, the trophy system's
+intercepts flash where the rocket dies, the sniper's shot leaves a long
+bright trail, fortified cannons fire with a heavier blast, scanner boxes
+drop with a release puff and land in dust, fortifying units dig in.
+
 All particle images (soft puffs, additive glows, rings, scorch blotches) are
 generated procedurally on demand and cached, so per-frame work is a handful
 of blits per particle.
@@ -47,6 +54,8 @@ _MUZZLE = {
     "tower_flak": (13.0, 39.0, 5),
     "guided_rocket": (4.0, 13.0, 5),
     "salvo_rocket": (4.0, 14.0, 7),
+    "sniper_rifle": (10.0, 7.8, 3),
+    "sidearm": (5.0, 9.6, 2),
 }
 
 _SIZE_SCALE = {"small": 1.0, "medium": 1.7, "large": 2.8}
@@ -71,6 +80,9 @@ _GLOW_COLORS = {
     "spark": (255, 220, 150),
     "weld": (150, 200, 255),
     "heal": (150, 255, 170),
+    "zap": (140, 190, 255),
+    "coin": (255, 206, 80),
+    "trophy": (210, 255, 225),
 }
 
 # draw layers
@@ -145,6 +157,9 @@ class Effects:
         self._glows: Dict[tuple, pygame.Surface] = {}
         self._rings: Dict[tuple, pygame.Surface] = {}
         self._scorch: Dict[int, List[pygame.Surface]] = {}
+        self._splats: List[pygame.Surface] = []
+        # sold buildings sinking into the ground: [surf, x, y, t0, duration, w_px]
+        self.sinkers: List[list] = []
 
     # ------------------------------------------------------------------
     # cached images
@@ -231,6 +246,33 @@ class Effects:
                 lst.append(s)
             self._scorch[d] = lst
         return lst
+
+    def _splat_variants(self) -> List[pygame.Surface]:
+        """Small dark blotches left where a vehicle ran infantry over."""
+        if not self._splats:
+            rng = random.Random(97)
+            for _ in range(3):
+                d = 18
+                s = pygame.Surface((d, d), pygame.SRCALPHA)
+                for _i in range(8):
+                    rr = rng.uniform(2.0, 4.8)
+                    x = d / 2 + rng.uniform(-4.0, 4.0)
+                    y = d / 2 + rng.uniform(-3.0, 3.0)
+                    pygame.draw.ellipse(s, (78, 22, 16, rng.randint(120, 185)),
+                                        (x - rr, y - rr * 0.7, rr * 2, rr * 1.4))
+                # flattened gear / uniform scraps in the middle
+                a = rng.uniform(0, math.pi)
+                for k in (-1.5, 0.0, 1.5):
+                    cx = d / 2 + math.cos(a) * k * 1.6
+                    cy = d / 2 + math.sin(a) * k * 1.0
+                    pygame.draw.circle(s, (52, 50, 40, 200), (int(cx), int(cy)), 2)
+                for _i in range(7):
+                    a = rng.uniform(0, math.tau)
+                    r = rng.uniform(5.0, 8.5)
+                    pygame.draw.circle(s, (60, 18, 12, 170), (int(d / 2 + math.cos(a) * r),
+                                                              int(d / 2 + math.sin(a) * r)), 1)
+                self._splats.append(s)
+        return self._splats
 
     # ------------------------------------------------------------------
     # spawning helpers
@@ -472,6 +514,139 @@ class Effects:
         self._add(Particle("ring", x, y, 0.5 + z, 0.4, 4.0, "white", L_GROUND, grow=50.0))
         self.sparks(x, y, z + 8, 6, 45, 0.5)
 
+    # -- feature update 3 -------------------------------------------------------
+    def zap(self, x: float, y: float, z: float) -> None:
+        """Crackling electric spark (the Tinker Lab's tesla coil)."""
+        rng = self.rng
+        self._add(Particle("glow", x, y, z, 0.12, rng.randint(5, 8), "zap", L_GLOW))
+        for _ in range(2):
+            a = rng.uniform(0, math.tau)
+            ln = rng.uniform(6, 12)
+            p = Particle("bolt", x, y, z, 0.1, 1.0, "zap", L_GLOW)
+            p.ex, p.ey, p.ez = (x + math.cos(a) * ln, y + math.sin(a) * ln * 0.6,
+                                z - rng.uniform(2, 9))
+            self._add(p)
+
+    def scanner_landed(self, x: float, y: float) -> None:
+        """A scanner box touches down: a small dust ring."""
+        self.rotor_wash(x, y, 7, 8.0)
+
+    def sell_building(self, faction: str, role: str, x: float, y: float) -> None:
+        """A sold building sinks into the ground in dust while oil money
+        sparkles up from it."""
+        rng = self.rng
+        w = h = 2
+        for f in data.FACTION_IDS:
+            d = data.BUILDINGS.get((f, role))
+            if d is not None:
+                w, h = d.footprint
+                break
+        x0, y0 = x - w * TILE / 2.0, y - h * TILE / 2.0
+        if self.sprites is not None and faction:
+            try:
+                surf, (ax, ay) = self.sprites.building(faction, role, "complete")
+                self.sinkers.append([surf.copy(), x0 + ax, y0 + ay, self.time,
+                                     self.SINK_TIME, w * TILE])
+                if len(self.sinkers) > 12:
+                    self.sinkers.pop(0)
+            except (KeyError, AttributeError, TypeError):
+                pass
+        for _ in range(4 + 2 * w):
+            px = x0 + rng.uniform(0.05, 0.95) * w * TILE
+            self._add(Particle("puff", px, y0 + h * TILE - rng.uniform(2, 8), 1.0,
+                               rng.uniform(1.0, 1.8), rng.uniform(3.0, 5.0), "dust", L_LOW,
+                               vx=rng.uniform(-8, 8), vy=rng.uniform(-2, 8),
+                               vz=rng.uniform(4, 12), grow=6.0, drag=1.4, alpha=0.6,
+                               delay=rng.uniform(0.0, self.SINK_TIME * 0.7)))
+        self.money_sparkle(x, y, 10.0, 8 + 2 * w)
+
+    SINK_TIME = 1.3
+
+    def money_sparkle(self, x: float, y: float, z: float = 8.0, n: int = 10) -> None:
+        """Golden glints rising: oil money credited (sales)."""
+        rng = self.rng
+        for _ in range(n):
+            self._add(Particle("glow", x + rng.uniform(-10, 10), y + rng.uniform(-8, 8),
+                               z + rng.uniform(0, 8), rng.uniform(0.6, 1.0),
+                               rng.randint(2, 4), "coin", L_GLOW, vz=rng.uniform(18, 34),
+                               delay=rng.uniform(0.0, 0.5)))
+        self._add(Particle("ring", x, y, 0.5, 0.45, 4.0, "white", L_GROUND, grow=40.0))
+
+    def crush(self, x: float, y: float) -> None:
+        """Infantry run over by a heavy vehicle: splat decal, dust, bits."""
+        rng = self.rng
+        surf = rng.choice(self._splat_variants())
+        self._add_decal([x, y, surf, -surf.get_width() // 2, -surf.get_height() // 2,
+                         self.time + 25.0, False])
+        for _ in range(2):
+            self._add(Particle("puff", x + rng.uniform(-3, 3), y + rng.uniform(-2, 2), 1.0,
+                               rng.uniform(0.7, 1.0), 3.4, "dust", L_LOW, vz=8, grow=8,
+                               drag=2, alpha=0.7))
+        for _ in range(4):
+            a = rng.uniform(0, math.tau)
+            sp = rng.uniform(20, 45)
+            self._add(Particle("debris", x, y, 2.0, 0.8, 1.0, "smoke_dark", L_LOW,
+                               vx=math.cos(a) * sp, vy=math.sin(a) * sp,
+                               vz=rng.uniform(30, 60), gravity=240.0))
+
+    def demolition(self, x: float, y: float) -> None:
+        """Sabotage charge going off: a staggered series of blasts, a tall
+        dust column and a wide shockwave."""
+        rng = self.rng
+        self._add(Particle("glow", x, y, 8.0, 0.35, 30, "white", L_GLOW))
+        self._add(Particle("ring", x, y, 0.0, 0.6, 6.0, "white", L_GROUND, grow=140.0))
+        self.explosion(x, y, "large", 0.0)
+        for k in range(4):
+            a = rng.uniform(0, math.tau)
+            r = rng.uniform(8, 26)
+            ex, ey = x + math.cos(a) * r, y + math.sin(a) * r
+            self._add(Particle("glow", ex, ey, 6.0, 0.3, 16, "fire", L_GLOW,
+                               delay=0.12 + 0.14 * k))
+            for _ in range(3):
+                self._add(Particle("flame", ex + rng.uniform(-4, 4), ey + rng.uniform(-4, 4),
+                                   rng.uniform(2, 8), rng.uniform(0.5, 0.9),
+                                   rng.uniform(5, 8), "fire_y", L_FIRE,
+                                   vx=rng.uniform(-14, 14), vy=rng.uniform(-14, 14),
+                                   vz=rng.uniform(20, 40), grow=4.0, drag=2.0,
+                                   delay=0.12 + 0.14 * k))
+        for k in range(5):                  # dust column
+            self._add(Particle("puff", x + rng.uniform(-6, 6), y + rng.uniform(-6, 6),
+                               4.0 + k * 8.0, rng.uniform(2.4, 3.4), 8.0, "dust", L_SMOKE,
+                               vx=rng.uniform(-4, 4), vy=rng.uniform(-3, 3),
+                               vz=rng.uniform(14, 26), grow=7.0, drag=0.5, alpha=0.8,
+                               delay=0.1 + k * 0.08))
+        self.add_fire(x, y, rng.uniform(5, 9), 4.0, spread=10)
+
+    def intercept(self, x: float, y: float, z: float, src=None) -> None:
+        """Trophy system kill: a white flash and shrapnel where the rocket
+        dies, and the interceptor's streak from the launcher."""
+        rng = self.rng
+        if src is not None:
+            p = Particle("tracer", src[0], src[1], src[2], 0.0, 1.0, "spark", L_GLOW)
+            d = math.sqrt((x - src[0]) ** 2 + (y - src[1]) ** 2 + (z - src[2]) ** 2)
+            if d > 2:
+                speed = max(600.0, d / 0.06)
+                p.life = d / speed
+                p.vx, p.vy, p.vz = ((x - src[0]) / d * speed, (y - src[1]) / d * speed,
+                                    (z - src[2]) / d * speed)
+                p.ex, p.ey, p.ez = src
+                self._add(p)
+            self._add(Particle("glow", src[0], src[1], src[2], 0.08, 4, "muzzle", L_GLOW))
+        self._add(Particle("glow", x, y, z, 0.07, 18, "white", L_GLOW))
+        self._add(Particle("glow", x, y, z, 0.18, 12, "trophy", L_GLOW))
+        self._add(Particle("glow", x, y, z, 0.3, 7, "fire", L_GLOW))
+        self.sparks(x, y, z, 10, 110, 0.4)
+        for _ in range(2):
+            self._add(Particle("puff", x + rng.uniform(-2, 2), y + rng.uniform(-2, 2), z,
+                               rng.uniform(0.7, 1.1), 2.6, "smoke", L_SMOKE,
+                               vx=rng.uniform(-6, 6), vy=rng.uniform(-6, 6), vz=4,
+                               grow=5.0, drag=1.6, alpha=0.7))
+
+    def dig_in(self, x: float, y: float, radius: float = 14.0) -> None:
+        """Outriggers / spades hitting the ground: a ring of dust."""
+        self.rotor_wash(x, y, 8, radius)
+        self.sparks(x, y, 3.0, 3, 40, 0.3)
+
     # ------------------------------------------------------------------
     # event handling
     # ------------------------------------------------------------------
@@ -506,11 +681,85 @@ class Effects:
                                    float(event.get("z", 6.0)))
             elif t == "repair_finished":
                 self.repair_done(float(event["x"]), float(event["y"]))
-            elif t == "reloaded" and event.get("ability") == "bomb":
+            elif t == "reloaded" and event.get("ability") in ("bomb", "ammo", "scanner"):
                 self.sparks(float(event["x"]), float(event["y"]), float(data.PAD_ALTITUDE),
                             5, 40, 0.4)
+            else:
+                self._handle_v3(t, event)
         except (KeyError, TypeError, ValueError):
             pass     # malformed event: never crash the renderer
+
+    def _entity(self, eid):
+        w = self.world
+        if w is None or eid is None:
+            return None
+        try:
+            return w.entities.get(eid)
+        except AttributeError:
+            return None
+
+    def _handle_v3(self, t: str, ev: dict) -> None:
+        """Events of feature update 3 (ARCHITECTURE.md 10.7)."""
+        if t == "sold":
+            x, y = float(ev["x"]), float(ev["y"])
+            if ev.get("kind") == "building":
+                self.sell_building(self.pid_factions.get(ev.get("pid"), ""),
+                                   ev.get("role", ""), x, y)
+            else:
+                self.money_sparkle(x, y, 6.0, 8)
+                self.rotor_wash(x, y, 6, 8.0)
+        elif t == "crush":
+            self.crush(float(ev["x"]), float(ev["y"]))
+        elif t == "sabotage_started":
+            x, y = float(ev["x"]), float(ev["y"])
+            self._add(Particle("glow", x, y, 4.0, 0.15, 6, "fire", L_GLOW))
+            self.sparks(x, y, 4.0, 4, 40, 0.3)
+        elif t == "sabotage":
+            b = self._entity(ev.get("building"))
+            x, y = (b.x, b.y) if b is not None else (float(ev["x"]), float(ev["y"]))
+            self.demolition(x, y)
+        elif t == "intercept":
+            u = self._entity(ev.get("id"))
+            src = (u.x, u.y, getattr(u, "z", 0.0) + 12.0) if u is not None else None
+            self.intercept(float(ev["x"]), float(ev["y"]), float(ev.get("z", 8.0)), src)
+        elif t == "scanner_drop":
+            u = self._entity(ev.get("id"))
+            z = getattr(u, "z", data.HELI_ALTITUDE) if u is not None else data.HELI_ALTITUDE
+            x, y = (u.x, u.y) if u is not None else (float(ev["x"]), float(ev["y"]))
+            self._add(Particle("puff", x, y, float(z) - 4.0, 0.6, 2.0, "smoke", L_SMOKE,
+                               vz=-8, grow=4.0, drag=1.0, alpha=0.5))
+        elif t == "expired":
+            x, y = float(ev["x"]), float(ev["y"])
+            self.sparks(x, y, 6.0, 5, 40, 0.4)
+            self._add(Particle("puff", x, y, 4.0, 1.0, 2.5, "smoke", L_SMOKE, vz=8,
+                               grow=4.0, drag=1.0, alpha=0.6))
+        elif t == "fortify":
+            x, y = float(ev["x"]), float(ev["y"])
+            st = ev.get("state", "")
+            if st == "fortified":
+                self.dig_in(x, y, 16.0)
+            elif st in ("deploying", "undeploying"):
+                self._add(Particle("puff", x, y, 6.0, 0.6, 2.0, "steam", L_SMOKE, vz=10,
+                                   grow=5.0, drag=1.5, alpha=0.5))
+            else:
+                self.rotor_wash(x, y, 5, 10.0)
+        elif t == "landed":
+            self.rotor_wash(float(ev["x"]), float(ev["y"]), 10, 16.0)
+        elif t == "field_repaired":
+            u = self._entity(ev.get("unit"))
+            x, y = (u.x, u.y) if u is not None else (float(ev["x"]), float(ev["y"]))
+            self.repair_done(x, y)
+        elif t == "building_repaired":
+            x, y = float(ev["x"]), float(ev["y"])
+            self._add(Particle("glow", x, y, 12.0, 0.5, 20, "heal", L_GLOW))
+            self.sparks(x, y, 14.0, 8, 50, 0.5)
+        elif t == "building_toggled":
+            b = self._entity(ev.get("id"))
+            if b is not None:
+                if ev.get("enabled"):
+                    self.sparks(b.x, b.y, 10.0, 5, 45, 0.35)
+                else:
+                    self.emit_smoke(b.x, b.y, 10.0, 3.0, True, 1.4)
 
     def _target_z(self, event: dict) -> float:
         if "tz" in event:
@@ -540,6 +789,24 @@ class Effects:
         w = data.WEAPONS.get(wid)
         if w is None:
             return
+        if wid == "sniper_rifle":
+            # one heavy round: a long bright trail and a puff of smoke
+            tz = self._target_z(ev) + 4.0
+            p = Particle("trail", tx, ty, tz, 0.22, 1.0, "white", L_GLOW)
+            p.ex, p.ey, p.ez = mx, my, mz
+            self._add(p)
+            self.tracer(mx, my, mz, tx, ty, tz, w.projectile_speed)
+            self._add(Particle("puff", mx, my, mz, 0.8, 1.6, "smoke", L_SMOKE,
+                               vx=math.cos(ang) * 10, vy=math.sin(ang) * 10, vz=4,
+                               grow=4.0, drag=1.5, alpha=0.5))
+            return
+        if w.projectile == "shell":
+            shooter = self._entity(ev.get("id"))
+            if shooter is not None and getattr(shooter, "fortify_state", "") == "fortified":
+                # dug-in gun: heavier blast and dust thrown up around the spades
+                self._add(Particle("glow", mx, my, mz, 0.12, rad + 5, "fire", L_GLOW))
+                self.launch_blast(mx, my, ang + math.pi, 0.7)
+                self.rotor_wash(x, y, 6, 12.0)
         if w.projectile == "bullet":
             tz = self._target_z(ev)
             jit = self.rng.uniform(-2.5, 2.5)
@@ -656,6 +923,9 @@ class Effects:
     # ------------------------------------------------------------------
     # projectile tracking (rocket trails, flak air bursts)
     # ------------------------------------------------------------------
+    #: shells flying further than this (px) are artillery strikes (marks)
+    ARTILLERY_RANGE = 9.5 * TILE
+
     def track_projectiles(self, projectiles) -> None:
         """Called by the view every frame with ``world.projectiles``.
 
@@ -693,8 +963,13 @@ class Effects:
             elif kind == "shell":
                 d = math.hypot(p.x - rec_x, p.y - rec_y)
                 if d >= 9.0:
-                    self._add(Particle("puff", p.x, p.y, z, 0.35, 1.0, "steam", L_SMOKE,
-                                       grow=3.0, alpha=0.35))
+                    if getattr(p, "total", 0.0) > self.ARTILLERY_RANGE:
+                        # long-range strike (into a sniper's mark): a heavier trail
+                        self._add(Particle("puff", p.x, p.y, z, 0.9, 1.8, "smoke", L_SMOKE,
+                                           vz=2.0, grow=4.0, drag=0.8, alpha=0.5))
+                    else:
+                        self._add(Particle("puff", p.x, p.y, z, 0.35, 1.0, "steam", L_SMOKE,
+                                           grow=3.0, alpha=0.35))
                     rec[1], rec[2] = p.x, p.y
             else:
                 rec[1], rec[2] = p.x, p.y
@@ -782,6 +1057,8 @@ class Effects:
                                        grow=6 if big else 5, drag=1, alpha=0.6 if big else 0.45))
             keep.append(p)
         self.particles = keep
+        if self.sinkers:
+            self.sinkers = [sk for sk in self.sinkers if now - sk[3] < sk[4]]
         # decals (wreck expiry)
         if self.decals:
             self.decals = [d for d in self.decals if d[5] is None or d[5] > now]
@@ -821,9 +1098,27 @@ class Effects:
             surf.blit(img, (px, py))
         surf.set_clip(old_clip)
 
+    def _draw_sinkers(self, surf, ox: float, oy: float) -> None:
+        """Sold buildings sliding down into the ground, fading out."""
+        for img, x, y, t0, dur, _w in self.sinkers:
+            k = max(0.0, min(1.0, (self.time - t0) / dur))
+            h = img.get_height()
+            off = int(h * 0.75 * k * k)
+            if h - off <= 0:
+                continue
+            img.set_alpha(int(255 * (1.0 - k) ** 0.6))
+            jitter = int(round(math.sin(self.time * 60.0 + t0) * (1.0 - k)))
+            surf.blit(img, (int(x + ox) + jitter, int(y + oy) + off),
+                      pygame.Rect(0, 0, img.get_width(), h - off))
+
     def draw(self, surf: pygame.Surface, cam_x: float, cam_y: float,
              view_rect: pygame.Rect) -> None:
         """Draw all live particles (after units, before fog)."""
+        if self.sinkers:
+            old_clip = surf.get_clip()
+            surf.set_clip(view_rect)
+            self._draw_sinkers(surf, view_rect.x - cam_x, view_rect.y - cam_y)
+            surf.set_clip(old_clip)
         if not self.particles:
             return
         ox = view_rect.x - cam_x
@@ -884,6 +1179,26 @@ class Effects:
                 elif kind == "spark":
                     c = 255 - int(120 * t)
                     surf.fill((c, int(c * 0.85), int(c * 0.5)), (int(sx), int(sy), 1, 1))
+                elif kind == "trail":
+                    # fading straight trail of a high-velocity round (sniper)
+                    if t < 0.9:
+                        ex, ey = p.ex + ox, p.ey - p.ez * K + oy
+                        if t < 0.3:
+                            pygame.draw.line(surf, (205, 200, 170), (ex, ey), (sx, sy), 3)
+                            pygame.draw.line(surf, (255, 255, 240), (ex, ey), (sx, sy), 1)
+                        else:       # thin smoke line, fading into the ground tone
+                            k = (t - 0.3) / 0.6
+                            pygame.draw.line(surf, (int(225 - 85 * k), int(222 - 90 * k),
+                                                    int(205 - 95 * k)), (ex, ey), (sx, sy), 1)
+                elif kind == "bolt":
+                    # jagged electric discharge from (x, y, z) to (ex, ey, ez)
+                    ex, ey = p.ex + ox, p.ey - p.ez * K + oy
+                    mx_ = (sx + ex) / 2 + self.rng.uniform(-3, 3)
+                    my_ = (sy + ey) / 2 + self.rng.uniform(-3, 3)
+                    pygame.draw.lines(surf, (120, 170, 255), False,
+                                      [(sx, sy), (mx_, my_), (ex, ey)], 2)
+                    pygame.draw.lines(surf, (235, 245, 255), False,
+                                      [(sx, sy), (mx_, my_), (ex, ey)], 1)
                 elif kind == "ring":
                     r = max(2, min(96, int(p.size)))
                     lvl = max(1, int(8 * (1.0 - t)))
@@ -906,5 +1221,6 @@ class Effects:
         self.particles.clear()
         self.decals.clear()
         self.fires.clear()
+        self.sinkers.clear()
         self._tracked.clear()
         self._recent_blasts.clear()

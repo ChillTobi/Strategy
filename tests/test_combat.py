@@ -56,7 +56,7 @@ def test_soldiers_shoot_each_other_with_correct_damage():
     ("aa_cannon", "soldier"), ("heavy_cannon", "aa_jeep")])
 def test_damage_multipliers_applied(weapon, armor_role):
     w = arena()
-    shooter = w.spawn_unit(0, "medic", T(10), T(10))      # unarmed: only our shot counts
+    shooter = w.spawn_unit(0, "bulldozer", T(10), T(10))  # unarmed: only our shot counts
     target = w.spawn_unit(1, armor_role, T(13), T(10))
     target.weapons, target.cooldowns = [], []
     wd = data.WEAPONS[weapon]
@@ -70,12 +70,15 @@ def test_damage_multipliers_applied(weapon, armor_role):
 def test_splash_damage_falls_off_and_spares_friends():
     w = arena()
     # unarmed units only, so the single shot is the only source of damage
-    shooter = w.spawn_unit(0, "medic", T(10), T(10))
+    # (medics carry a sidearm since feature update 3: disarmed here)
+    shooter = w.spawn_unit(0, "bulldozer", T(10), T(10))
     target = w.spawn_unit(1, "harvester", T(14), T(10))
     # just outside the soft-separation distance, inside the 16 px splash
     near = w.spawn_unit(1, "medic", T(14) + 15.4, T(10))
     far = w.spawn_unit(1, "harvester", T(14) + 40, T(10))
     friend = w.spawn_unit(0, "medic", T(14), T(10) - 15.4)
+    for u in (near, friend):
+        u.weapons, u.cooldowns = [], []
     hp = near.hp
     wd = data.WEAPONS["truck_cannon"]
     w.fire(shooter, wd, target)
@@ -139,18 +142,17 @@ def test_main_building_cannon_shoots_ground_and_air():
     assert hq.target_id == buggy.id
 
 
-def test_light_tower_needs_power_to_fire():
+def test_light_tower_fires_without_power():
+    # feature update 3: the light tower needs no energy (power 0)
     w = arena()
     w.spawn_building(0, "main_building", 5, 5)            # +40 power
-    tower = w.spawn_building(0, "light_tower", 20, 20)    # -15 power
-    w.spawn_building(0, "vehicle_factory", 30, 5)         # -40 power -> low power
+    tower = w.spawn_building(0, "light_tower", 20, 20)    # 0 power
+    w.spawn_building(0, "vehicle_factory", 30, 5)         # -40 power
+    w.spawn_building(0, "heliport", 40, 5)                # -30 power -> low power
     enemy = w.spawn_unit(1, "soldier", tower.x + 4 * TILE, tower.y)
-    run(w, 3.0)
-    assert w.players[0].low_power and not tower.powered
-    assert enemy.hp == enemy.max_hp
-    w.spawn_building(0, "power_plant", 10, 5)
+    w.update(SIM_DT)
+    assert w.players[0].power_consumed == 70 and w.players[0].low_power
     assert run_until(w, lambda: enemy.hp < enemy.max_hp, 3.0)
-    assert tower.powered
 
 
 def test_idle_unit_retaliates_and_chases_on_leash():

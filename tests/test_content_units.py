@@ -56,8 +56,7 @@ def test_transport_round_trip():
     heli = w.spawn_unit(0, "heavy_heli", T(5), T(5))
     tank = w.spawn_unit(0, "heavy", T(15), T(10))
     tank.hp = 500.0
-    w.cmd_set_heli_mode([heli.id], "transport")
-    assert heli.heli_mode == "transport"
+    heli.heli_mode = "transport"  # switching needs a heliport (10.1)
     assert w.smart_action([heli.id], tank.x, tank.y) == "pickup"
     w.cmd_smart([heli.id], tank.x, tank.y)
     assert heli.order == "pickup" and heli.carry_target_id == tank.id
@@ -124,7 +123,7 @@ def test_unload_finds_a_free_passable_spot():
             m.tiles[y * m.width + x] = WATER
     w.refresh_terrain()
     heli = w.spawn_unit(0, "heavy_heli", T(5), T(5))
-    w.cmd_set_heli_mode([heli.id], "transport")
+    heli.heli_mode = "transport"  # switching needs a heliport (10.1)
     buggy = w.spawn_unit(0, "buggy", T(6), T(5))
     assert w.cmd_pickup([heli.id], buggy.id)
     assert run_until(w, lambda: heli.carried is not None, 10)
@@ -139,7 +138,7 @@ def test_vehicle_dies_with_its_helicopter():
     w = arena()
     w.spawn_building(1, "power_plant", 40, 40)
     heli = w.spawn_unit(0, "heavy_heli", T(5), T(5))
-    w.cmd_set_heli_mode([heli.id], "transport")
+    heli.heli_mode = "transport"  # switching needs a heliport (10.1)
     buggy = w.spawn_unit(0, "buggy", T(6), T(5))
     w.cmd_pickup([heli.id], buggy.id)
     assert run_until(w, lambda: heli.carried is not None, 10)
@@ -280,14 +279,13 @@ def test_heliport_destroyed_while_reloading():
     assert heli.z > data.PAD_ALTITUDE
 
 
-def test_mode_switch_cancels_a_bomb_run():
+def test_mode_switch_is_refused_during_a_bomb_run():
+    # feature update 3: the mode is switched on a heliport only (10.1)
     w, pad, heli, fac = bomber_world()
     w.cmd_bomb([heli.id], fac.x, fac.y, fac.id)
     run(w, 0.5)
-    w.cmd_set_heli_mode([heli.id], "transport")
-    assert heli.order == "idle" and heli.bombs == 6
-    w.cmd_smart([heli.id], fac.x, fac.y)
-    assert heli.order == "move"                       # transport: no bombing
+    assert w.cmd_set_heli_mode([heli.id], "transport") == 0
+    assert heli.order == "bomb" and heli.heli_mode == "bomber" and heli.bombs == 6
 
 
 # ---------------------------------------------------------------------------

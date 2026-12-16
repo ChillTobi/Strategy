@@ -175,10 +175,11 @@ def test_full_session_through_real_input(sprites):
     g = p.wait_game()
     w = p.world
     me = w.players[0]
-    assert me.faction == "raiders" and len(w.buildings_of(0)) == 1 and len(w.units_of(0)) == 1
+    assert me.faction == "raiders" and len(w.buildings_of(0)) == 1
+    assert sorted(u.role for u in w.units_of(0)) == sorted(data.START_UNITS)
 
     hq = w.buildings_of(0)[0]
-    dozer = w.units_of(0)[0]
+    dozer = next(u for u in w.units_of(0) if u.role == "bulldozer")
     assert dozer.role == "bulldozer"
     p.select(dozer)
     # the construction menu: factory + heliport are locked until barracks exist

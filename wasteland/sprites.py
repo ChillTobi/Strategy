@@ -2,9 +2,10 @@
 
 Every unit body, turret and shadow is rendered at ``ROTATIONS`` (32) yaw
 angles by the software renderer in :mod:`wasteland.render3d`; buildings are
-rendered once per look ("complete", "construct", "damaged"). Everything is
+rendered once per look ("complete", "construct", "damaged"); concrete wall
+segments once per set of joins (:meth:`SpriteBank.wall`). Everything is
 rendered lazily on first use and cached; :meth:`SpriteBank.warmup`
-pre-renders it all (about 1.5-2 s for both factions).
+pre-renders it all (about 3-4 s for both factions).
 
 All sprite getters return ``(surface, (ax, ay))``: blit the surface at the
 entity's projected screen position plus the anchor offset. The projected
@@ -67,6 +68,9 @@ class SpriteBank:
 
     ROTATIONS = 32
     ROTOR_FRAMES = 12
+    #: wall joins pre-rendered by the warmup (lone, ends and straight runs in
+    #: the 8 drag directions); corners / junctions render on first use
+    WARM_WALL_MASKS = (0, 1, 2, 4, 8, 16, 32, 64, 128, 0x11, 0x22, 0x44, 0x88)
     WRECK_ROTATIONS = 8
     ICON_SIZE = (96, 64)
 
@@ -79,6 +83,9 @@ class SpriteBank:
         self._wreck_models: Dict[tuple, Model] = {}
         self._tops: Dict[tuple, float] = {}
         self._turret_roles = _turret_roles()
+        self._combo_models: Dict[tuple, Optional[Tuple[str, Model]]] = {}
+        self._wall_sprites: Dict[tuple, Sprite] = {}
+        self._filtered: Dict[tuple, Tuple[pygame.Surface, pygame.Surface]] = {}
 
     # ------------------------------------------------------------------
     # helpers
@@ -107,19 +114,48 @@ class SpriteBank:
     # ------------------------------------------------------------------
     # units
     # ------------------------------------------------------------------
+    def _variant(self, faction: str, role: str, variant: str) -> Optional[Tuple[str, Model]]:
+        """Resolve ``"base+extra+..."`` to (normalised name, model) or None.
+
+        ``base`` is one of ``UnitModel.variants`` (or empty for the normal
+        body), the extras are names of ``UnitModel.extras`` added to it (e.g.
+        ``"fortified+trophy"``, ``"+scanner"``). Unknown names are ignored.
+        """
+        key = (faction, role, variant)
+        if key in self._combo_models:
+            return self._combo_models[key]
+        um = models.unit_model(faction, role)
+        base, _, rest = variant.partition("+")
+        if base not in um.variants:
+            base = ""
+        extras = sorted({e for e in rest.split("+") if e in um.extras}) if rest else []
+        res: Optional[Tuple[str, Model]] = None
+        if base or extras:
+            name = base + "".join("+" + e for e in extras)
+            model = um.variants[base] if base else um.body
+            if extras:
+                model = Model([model] + [um.extras[e] for e in extras])
+            res = (name, model)
+        self._combo_models[key] = res
+        return res
+
     def unit_body(self, faction: str, role: str, angle: float, frame: int = 0,
                   variant: str = "") -> Sprite:
         """Body sprite. ``frame`` 1/2 are infantry stride poses (0 = standing);
         ``variant`` picks an alternative body (``"empty"``: a heavy helicopter
-        without its bomb load); unknown variants give the normal body."""
+        without its bomb load; ``"fortified"`` / ``"deploy"``: a fortified /
+        deploying cannon truck or heavy) plus optional add-ons joined with
+        ``"+"`` (``"fortified+trophy"``, ``"+scanner"``); unknown variants give
+        the normal body."""
         um = models.unit_model(faction, role)
         if frame and um.walk:
             model = um.walk[(frame - 1) % len(um.walk)]
         else:
             frame = 0
             model = um.body
-        if variant and frame == 0 and variant in um.variants:
-            model = um.variants[variant]
+        res = self._variant(faction, role, variant) if variant and frame == 0 else None
+        if res is not None:
+            variant, model = res
         else:
             variant = ""
         col = self.team_color(faction)
@@ -384,6 +420,58 @@ class SpriteBank:
     def building_height(self, faction: str, role: str) -> float:
         return models.building_model(faction, role).height
 
+    # -- concrete walls (one look per set of joins) ---------------------------
+    def wall(self, faction: str, mask: int, state: str = "complete") -> Sprite:
+        """Wall segment joined toward the neighbours of ``mask``
+        (``models.wall_mask``); anchor relative to the tile's top-left."""
+        if state not in BUILDING_STATES:
+            state = "complete"
+        key = ("w", faction, int(mask) & 0xFF, state)
+        spr = self._wall_sprites.get(key)
+        if spr is None:
+            spr = _fin(render(models.wall_model(faction, mask, state), 0.0,
+                              self.team_color(faction)))
+            self._wall_sprites[key] = spr
+        return spr
+
+    def wall_shadow(self, faction: str, mask: int, state: str = "complete") -> Sprite:
+        if state not in BUILDING_STATES:
+            state = "complete"
+        key = ("ws", faction, int(mask) & 0xFF, state)
+        spr = self._wall_sprites.get(key)
+        if spr is None:
+            spr = _fin(render_shadow(models.wall_model(faction, mask, state), 0.0, alpha=100))
+            self._wall_sprites[key] = spr
+        return spr
+
+    def wall_ghost(self, faction: str, mask: int) -> Sprite:
+        """Translucent wall segment for the drag-placement preview."""
+        return self.translucent(self.wall(faction, mask, "complete"), 150)
+
+    # -- filtered copies (disabled buildings, hidden snipers) ------------------
+    def _filtered_copy(self, surf: pygame.Surface, key: tuple, rgba) -> pygame.Surface:
+        hit = self._filtered.get(key)
+        if hit is None or hit[0] is not surf:
+            out = surf.copy()
+            out.fill(rgba, special_flags=pygame.BLEND_RGBA_MULT)
+            if len(self._filtered) > 4096:
+                self._filtered.clear()
+            hit = (surf, out)
+            self._filtered[key] = hit
+        return hit[1]
+
+    def dimmed(self, sprite: Sprite, factor: float = 0.5) -> Sprite:
+        """Darkened copy of a (cached) sprite: switched-off buildings."""
+        surf, anchor = sprite
+        f = max(0, min(255, int(255 * factor)))
+        return self._filtered_copy(surf, ("dim", id(surf), f), (f, f, f, 255)), anchor
+
+    def translucent(self, sprite: Sprite, alpha: int = 110) -> Sprite:
+        """Semi-transparent copy of a (cached) sprite: an own hidden sniper."""
+        surf, anchor = sprite
+        a = max(0, min(255, int(alpha)))
+        return self._filtered_copy(surf, ("alpha", id(surf), a), (255, 255, 255, a)), anchor
+
     def ghost(self, faction: str, role: str) -> Sprite:
         """Translucent complete-building sprite for the placement preview."""
         key = (faction, role)
@@ -418,6 +506,16 @@ class SpriteBank:
                 mx, my = um.turret_mount
                 m.add(um.turret.move(mx, my))
             return m, yaw
+        bdef = data.BUILDINGS.get((faction, role))
+        if getattr(bdef, "wall", False):
+            # a short wall corner reads better than one straight segment
+            e, s_, w_, n = (1 << models.WALL_DIRS.index(d)
+                            for d in ((1, 0), (0, 1), (-1, 0), (0, -1)))
+            m = Model([models.wall_model(faction, e | s_)])
+            m.add(models.wall_model(faction, e | w_).move(TILE, 0))
+            m.add(models.wall_model(faction, w_).move(2 * TILE, 0))
+            m.add(models.wall_model(faction, n).move(0, TILE))
+            return m, 0.0
         bm = models.building_model(faction, role)
         m = Model([bm.complete])
         if bm.turret is not None:
@@ -486,6 +584,8 @@ class SpriteBank:
                     for fr in frames:
                         jobs.append(lambda f=f, r=role, a=a, fr=fr: self.unit_body(f, r, a, fr))
                     for var in um.variants:
+                        if var in um.lazy_variants:
+                            continue        # short transitions render on demand
                         jobs.append(lambda f=f, r=role, a=a, v=var:
                                     self.unit_body(f, r, a, 0, v))
                     jobs.append(lambda f=f, r=role, a=a: self.unit_shadow(f, r, a))
@@ -508,6 +608,10 @@ class SpriteBank:
                         a = i * _TWO_PI / n
                         jobs.append(lambda f=f, r=role, a=a: self.building_spinner(f, r, a))
                 jobs.append(lambda f=f, r=role: self.icon(f, r, self.ICON_SIZE))
+            for mask in self.WARM_WALL_MASKS:
+                for st in BUILDING_STATES:
+                    jobs.append(lambda f=f, mk=mask, st=st: self.wall(f, mk, st))
+                    jobs.append(lambda f=f, mk=mask, st=st: self.wall_shadow(f, mk, st))
         total = len(jobs)
         step = max(1, total // 100)
         for i, job in enumerate(jobs):

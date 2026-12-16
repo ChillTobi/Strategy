@@ -4,6 +4,8 @@ Everything here is plain data. Look-ups:
 
     unit_def(faction, role)      -> UnitDef
     building_def(faction, role)  -> BuildingDef
+    upgrade_def(faction, upgrade_id) -> UpgradeDef
+    upgrades_at(faction, role)   -> list of UpgradeDef researched there
     damage_multiplier(warhead, armor) -> float
 
 Distances in this module are in TILES unless the field name ends in ``_px``;
@@ -66,6 +68,8 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     # area weapons (salvo rockets, bombs): ground only, never hit aircraft
     "he":         dict(infantry=1.00, light=0.90, medium=0.80, heavy=0.60, building=0.80, air=0.00),
     "bomb":       dict(infantry=0.80, light=1.00, medium=1.00, heavy=1.00, building=1.00, air=0.00),
+    # feature update 3: precision rifle, deadly to infantry, useless vs armour
+    "sniper":     dict(infantry=1.00, light=0.10, medium=0.05, heavy=0.03, building=0.02, air=0.00),
 }
 
 
@@ -112,7 +116,8 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=20, turret=True),
     WeaponDef("rocket_pods", "Twin Rocket Pods", 34, 6.5, 1.8, "rocket", "rocket", 340,
               burst=2, turret=True),
-    WeaponDef("heli_mg", "Chin Gun", 9, 5.0, 0.2, "mg", "bullet", 1000),
+    # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
+    WeaponDef("heli_mg", "Chin Gun", 9, 5.0, 0.2, "mg", "bullet", 1000, targets_air=True),
     WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 8.0, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
@@ -129,6 +134,11 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=28, arc=90.0),
     WeaponDef("heavy_bomb", "Heavy Bomb", 110, 0.0, 0.0, "bomb", "bomb", 0,
               splash=40),
+    # -- feature update 3 ------------------------------------------------------
+    # sniper: 2x the soldier's range, one-shots (nearly) any infantry, slow
+    WeaponDef("sniper_rifle", "Sniper Rifle", 70, 9.0, 3.0, "sniper", "bullet", 1400),
+    # medic / engineer: 40 % of the soldier's rifle (damage per shot and per second)
+    WeaponDef("sidearm", "Sidearm", 3.2, 4.0, 0.7, "mg", "bullet", 900),
 ]}
 
 
@@ -166,6 +176,115 @@ class BombDef:
         return self.spacing * TILE
 
 
+# -- feature update 3: ability parameters (ARCHITECTURE.md section 10) --------
+
+@dataclass(frozen=True)
+class FortifyDef:
+    """Fortified (deployed) mode of the cannon truck and the heavy tank.
+
+    Switching takes ``deploy_time`` s each way; while fortified or switching
+    the unit cannot move.  Fortified: weapon range x ``range_mult``, damage
+    from ``resist_warheads`` x ``resist_mult``.  ``mark_range_mult`` > 0: the
+    unit may also hit targets inside an active sniper mark of its owner at up
+    to that multiple of its NORMAL weapon range (cannon truck: artillery).
+    """
+    deploy_time: float = 3.0
+    range_mult: float = 1.5
+    resist_warheads: Tuple[str, ...] = ("mg", "autocannon", "sniper")   # bullets
+    resist_mult: float = 0.5
+    mark_range_mult: float = 0.0
+
+
+@dataclass(frozen=True)
+class StealthDef:
+    """Sniper camouflage: hidden from enemies while standing still.
+
+    Moving up to ``free_move`` tiles away from the point where it last stood
+    still keeps it hidden; moving further, or ANY movement while an enemy
+    unit / building is within ``detect_range`` tiles, reveals it while it
+    moves and ``move_reveal`` s after.  Each shot reveals it ``shot_reveal`` s.
+    """
+    free_move: float = 1.5          # tiles
+    detect_range: float = 3.0       # tiles
+    move_reveal: float = 2.0        # s
+    shot_reveal: float = 2.0        # s
+
+    @property
+    def free_move_px(self) -> float:
+        return self.free_move * TILE
+
+    @property
+    def detect_range_px(self) -> float:
+        return self.detect_range * TILE
+
+
+@dataclass(frozen=True)
+class MarkDef:
+    """Sniper artillery mark: a ground circle fortified cannon trucks of the
+    owner may strike from up to ``FortifyDef.mark_range_mult`` x their range.
+    Placed within the sniper's sight; one active mark per sniper."""
+    radius: float = 2.5             # tiles
+    duration: float = 30.0          # s
+
+    @property
+    def radius_px(self) -> float:
+        return self.radius * TILE
+
+
+@dataclass(frozen=True)
+class SabotageDef:
+    """Engineer sabotage: stand next to an enemy building for ``plant_time`` s,
+    then it is destroyed; ``resistant`` roles instead lose ``resistant_damage``
+    of their max hp (the main building)."""
+    plant_time: float = 5.0
+    reach: float = 1.05             # tiles from the footprint edge (like a bulldozer)
+    resistant: Tuple[str, ...] = ("main_building",)
+    resistant_damage: float = 0.4   # fraction of max hp
+
+    @property
+    def reach_px(self) -> float:
+        return self.reach * TILE
+
+
+@dataclass(frozen=True)
+class TrophyDef:
+    """Active protection (upgrade ``trophy_system``): shoots down ONE incoming
+    projectile of ``kinds`` aimed at the unit or passing within ``range``
+    tiles, then reloads for ``reload`` s.  Only while fortified when
+    ``needs_fortified``."""
+    range: float = 1.5              # tiles
+    reload: float = 3.0             # s
+    kinds: Tuple[str, ...] = ("rocket",)   # Projectile.kind values it can hit
+    needs_fortified: bool = True
+
+    @property
+    def range_px(self) -> float:
+        return self.range * TILE
+
+
+@dataclass(frozen=True)
+class ScannerDef:
+    """Recon drop (upgrade ``recon_drop``): the helicopter carries ``count``
+    scanner box(es) of unit role ``role`` (a static ground object whose
+    ``sight`` reveals the fog, expiring after its ``lifetime``); reloaded by
+    landing on a heliport."""
+    role: str = "recon_scanner"
+    count: int = 1
+
+
+@dataclass(frozen=True)
+class ReconDef:
+    """Com station ability: reveal a circle of ``radius`` tiles anywhere on
+    the map for ``duration`` s, then ``cooldown`` s until the next use."""
+    radius: float = 6.0             # tiles
+    duration: float = 10.0          # s
+    cooldown: float = 120.0         # s
+
+    @property
+    def radius_px(self) -> float:
+        return self.radius * TILE
+
+
 # ---------------------------------------------------------------------------
 # Units
 # ---------------------------------------------------------------------------
@@ -200,10 +319,54 @@ class UnitDef:
     abilities: Tuple[str, ...] = ()  # 'salvo' | 'transport' | 'bomb' (sidebar buttons)
     salvo: Optional[SalvoDef] = None   # rocket salvo ability
     bomb_load: Optional[BombDef] = None  # bomb load (heavy helicopter)
+    # -- feature update 3 ---------------------------------------------------
+    ammo: int = 0                  # shots before rearming (0 = unlimited)
+    ammo_reload: float = 0.0       # s on a heliport pad for a full reload
+    crushes: bool = False          # drives over enemy infantry and kills it
+    fortify: Optional[FortifyDef] = None    # fortified mode (deploy)
+    stealth: Optional[StealthDef] = None    # hidden while standing still (sniper)
+    mark: Optional[MarkDef] = None          # artillery mark ability (sniper)
+    field_repair_rate: float = 0.0  # hp / s restored to an own vehicle (engineer)
+    field_repair_range: float = 0.0  # tiles
+    sabotage: Optional[SabotageDef] = None  # destroys enemy buildings (engineer)
+    building_repair_rate: float = 0.0  # hp / s on own buildings (bulldozer), x size factor
+    trophy: Optional[TrophyDef] = None      # rocket interception (needs its upgrade)
+    scanner: Optional[ScannerDef] = None    # recon drop (needs its upgrade)
+    lifetime: float = 0.0          # s until the unit expires by itself (0 = never)
 
     @property
     def sight_px(self) -> float:
         return self.sight * TILE
+
+    @property
+    def is_object(self) -> bool:
+        """A static, uncommandable ground object (recon scanner box)."""
+        return self.category == "object"
+
+    @property
+    def can_attack_cmd(self) -> bool:
+        """Gets the ATTACK button / hotkey: has weapons or a bomb load."""
+        return bool(self.weapons) or self.bomb_load is not None
+
+    @property
+    def can_fortify(self) -> bool:
+        return self.fortify is not None
+
+    @property
+    def can_mark(self) -> bool:
+        return self.mark is not None
+
+    @property
+    def can_sabotage(self) -> bool:
+        return self.sabotage is not None
+
+    @property
+    def can_field_repair(self) -> bool:
+        return self.field_repair_rate > 0
+
+    @property
+    def can_repair_buildings(self) -> bool:
+        return self.building_repair_rate > 0
 
     @property
     def model(self) -> str:
@@ -241,12 +404,14 @@ class UnitDef:
 _UNIT_BASE = {
     "bulldozer": dict(category="vehicle", armor="medium", hp=600, speed=55, turn_rate=3.0,
                       sight=6, cost=1000, build_time=15, produced_at=("main_building",),
-                      radius=12, can_build=True,
-                      description="Constructs buildings. Unarmed."),
+                      radius=12, can_build=True, crushes=True, building_repair_rate=25.0,
+                      abilities=("repair_building",),
+                      description="Constructs buildings and walls, repairs own buildings "
+                                  "for a little oil. Unarmed."),
     "harvester": dict(category="vehicle", armor="heavy", hp=900, speed=60, turn_rate=2.6,
                       sight=5, cost=1000, build_time=15,
-                      produced_at=("main_building", "vehicle_factory"),
-                      radius=14, can_harvest=True, cargo_capacity=500,
+                      produced_at=("vehicle_factory",),
+                      radius=14, can_harvest=True, cargo_capacity=500, crushes=True,
                       description="Collects oil from oil rigs and delivers it to a refinery."),
     "soldier": dict(category="infantry", armor="infantry", hp=60, speed=36, turn_rate=8.0,
                     sight=6, cost=100, build_time=5, produced_at=("barracks",),
@@ -258,44 +423,76 @@ _UNIT_BASE = {
                            description="Anti-tank and anti-air rockets."),
     "medic": dict(category="infantry", armor="infantry", hp=45, speed=38, turn_rate=8.0,
                   sight=6, cost=150, build_time=7, produced_at=("barracks",),
-                  radius=5, can_heal=True, heal_rate=10, heal_range=2.5,
-                  description="Heals nearby infantry. Unarmed."),
+                  weapons=("sidearm",), radius=5, can_heal=True, heal_rate=10, heal_range=2.5,
+                  description="Heals nearby infantry. Carries a light sidearm."),
     "buggy": dict(category="vehicle", armor="light", hp=180, speed=120, turn_rate=4.5,
                   sight=8, cost=400, build_time=9, produced_at=("vehicle_factory",),
                   weapons=("buggy_mg",), radius=9,
                   description="Fast light vehicle with a machine gun."),
     "cannon_truck": dict(category="vehicle", armor="medium", hp=420, speed=70, turn_rate=2.6,
                          sight=7, cost=700, build_time=14, produced_at=("vehicle_factory",),
-                         weapons=("truck_cannon",), radius=12,
-                         description="Medium armour, cannon. Good vs vehicles and buildings."),
+                         weapons=("truck_cannon",), radius=12, crushes=True,
+                         abilities=("fortify",), fortify=FortifyDef(mark_range_mult=3.0),
+                         trophy=TrophyDef(),
+                         description="Medium armour, cannon. Good vs vehicles and buildings. "
+                                     "Fortify: 1.5x range, can shell sniper marks from 3x "
+                                     "range."),
     "aa_jeep": dict(category="vehicle", armor="light", hp=260, speed=95, turn_rate=3.8,
                     sight=8, cost=600, build_time=12, produced_at=("vehicle_factory",),
                     weapons=("aa_cannon",), radius=10,
                     description="AA cannon. Deadly vs aircraft, also hits ground units."),
     "heavy": dict(category="vehicle", armor="heavy", hp=800, speed=50, turn_rate=1.9,
                   sight=7, cost=1200, build_time=22, produced_at=("vehicle_factory",),
-                  prereqs=("power_plant",), radius=14,
+                  prereqs=("power_plant",), radius=14, crushes=True,
+                  abilities=("fortify",), fortify=FortifyDef(), trophy=TrophyDef(),
                   description="Heavy armoured vehicle."),
     "light_heli": dict(category="air", armor="air", hp=220, speed=170, turn_rate=4.0,
                        sight=12, cost=900, build_time=18, produced_at=("heliport",),
                        weapons=("heli_mg",), radius=14, flying=True,
-                       description="Very fast recon helicopter with a machine gun. Weak armour."),
+                       ammo=40, ammo_reload=4.0, abilities=("land", "scanner"),
+                       scanner=ScannerDef(),
+                       description="Very fast recon helicopter. Its machine gun hits ground "
+                                   "and air targets; rearms at a heliport. Weak armour."),
     # -- content update ------------------------------------------------------
     "rocket_truck": dict(category="vehicle", armor="medium", hp=320, speed=72, turn_rate=2.6,
                          sight=9, cost=1100, build_time=18, produced_at=("vehicle_factory",),
                          prereqs=("com_station",), weapons=("guided_rocket",), radius=12,
-                         abilities=("salvo",), salvo=SalvoDef(),
+                         abilities=("salvo",), salvo=SalvoDef(), crushes=True,
                          description="Guided rockets vs ground and air. Salvo: 8 rockets "
-                                     "on a ground area, long reload. Requires com station."),
+                                     "on a ground area, long reload. Requires {com_station}."),
     "heavy_heli": dict(category="air", armor="air", hp=650, speed=120, turn_rate=2.4,
                        sight=9, cost=1500, build_time=26, produced_at=("heliport",),
-                       radius=18, flying=True, abilities=("transport", "bomb"),
+                       radius=18, flying=True, abilities=("transport", "bomb", "land"),
                        bomb_load=BombDef(),
                        description="Heavy helicopter. Transport: carries one vehicle. "
-                                   "Bomber: drops 6 bombs in a line, rearms at a heliport."),
+                                   "Bomber: drops 6 bombs in a line, rearms at a heliport. "
+                                   "The mode is switched on a heliport."),
+    # -- feature update 3 ----------------------------------------------------
+    "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
+                   sight=10, cost=400, build_time=12, produced_at=("barracks",),
+                   weapons=("sniper_rifle",), radius=5, abilities=("mark",),
+                   stealth=StealthDef(), mark=MarkDef(),
+                   description="Long-range rifle that kills infantry with a single shot; "
+                               "useless vs vehicles, buildings and aircraft. Hidden while "
+                               "standing still. Mark: target area for fortified cannon "
+                               "trucks."),
+    "engineer": dict(category="infantry", armor="infantry", hp=50, speed=36, turn_rate=8.0,
+                     sight=6, cost=500, build_time=10, produced_at=("barracks",),
+                     weapons=("sidearm",), radius=5,
+                     abilities=("field_repair", "sabotage"),
+                     field_repair_rate=7.5, field_repair_range=1.5, sabotage=SabotageDef(),
+                     description="Repairs vehicles in the field (free, slower than a "
+                                 "{repair_station}). Sabotage: destroys an enemy building "
+                                 "after 5 s next to it. Light sidearm."),
+    # recon scanner box dropped by a helicopter (upgrade "recon_drop"); not produced
+    "recon_scanner": dict(category="object", armor="light", hp=60, speed=0, turn_rate=0.0,
+                          sight=7, cost=0, build_time=0, produced_at=(), radius=6,
+                          lifetime=120.0,
+                          description="Recon scanner: reveals the area around it for 2 min."),
 }
 
-UNIT_ROLES = tuple(_UNIT_BASE)
+#: every unit role the simulation knows (incl. roles still waiting for models)
+ALL_UNIT_ROLES = tuple(_UNIT_BASE)
 
 _UNIT_NAMES = {
     "coalition": dict(bulldozer="Dozer", harvester="Oil Harvester", soldier="Trooper",
@@ -303,13 +500,15 @@ _UNIT_NAMES = {
                       buggy="Scout Buggy", cannon_truck="Cannon Truck",
                       aa_jeep="Skyguard Jeep", heavy="Bastion Tank",
                       light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Truck",
-                      heavy_heli="Atlas Heavy Copter"),
+                      heavy_heli="Atlas Heavy Copter", sniper="Sniper",
+                      engineer="Combat Engineer", recon_scanner="Recon Scanner"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
                     buggy="Dune Buggy", cannon_truck="Boomstick Truck",
                     aa_jeep="Flak Jeep", heavy="Scrap Crawler",
                     light_heli="Vulture Copter", rocket_truck="Screamer Truck",
-                    heavy_heli="Scrap Condor"),
+                    heavy_heli="Scrap Condor", sniper="Deadeye", engineer="Wrecker",
+                    recon_scanner="Junk Scanner"),
 }
 
 # faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
@@ -349,11 +548,17 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
             if role == "heavy":
                 kw["weapons"] = _HEAVY_WEAPONS[fid]
                 kw["description"] = _HEAVY_DESC[fid]
+            kw["description"] = _faction_text(fid, kw.get("description", ""))
             out[(fid, role)] = UnitDef(role=role, faction=fid, name=_UNIT_NAMES[fid][role], **kw)
     return out
 
 
-UNITS: Dict[Tuple[str, str], UnitDef] = _build_units()
+def _faction_text(fid: str, text: str) -> str:
+    """Fill ``{building_role}`` placeholders with the faction's building names
+    (descriptions say "Requires Factory" / "Requires Chop Shop")."""
+    if "{" not in text:
+        return text
+    return text.format(**_BUILDING_NAMES[fid])
 
 
 def unit_def(faction: str, role: str) -> UnitDef:
@@ -394,10 +599,29 @@ class BuildingDef:
     pad_tiles: Tuple[Tuple[int, int], ...] = ()  # footprint tiles (dx, dy) ground units
                                    # can drive on (not blocked); the pad centre is their middle
     rearms_aircraft: bool = False  # heavy helicopters reload their bombs on it
+    # -- feature update 3 ---------------------------------------------------
+    wall: bool = False             # wall segment: drag-placed in lines, drawn connected
+    auto_target: bool = True       # False: enemies never auto-acquire it (walls)
+    counts_for_victory: bool = True  # False: owning it does not keep a player alive
+    sellable: bool = True          # SELL button (refund SELL_RATIO of the price paid)
+    repair_value: int = 0          # price used for bulldozer repair costs (0: cost)
+    researches: Tuple[str, ...] = ()  # upgrade ids bought here (UPGRADES)
+    abilities: Tuple[str, ...] = ()   # 'recon' (sidebar buttons)
+    recon: Optional[ReconDef] = None  # com station recon ability
 
     @property
     def sight_px(self) -> float:
         return self.sight * TILE
+
+    @property
+    def can_disable(self) -> bool:
+        """Energy consumers get the DISABLE button (power < 0)."""
+        return self.power < 0
+
+    @property
+    def value(self) -> int:
+        """Nominal price for repair costs (``repair_value`` or ``cost``)."""
+        return self.repair_value or self.cost
 
     @property
     def pad_offset(self) -> Tuple[float, float]:
@@ -418,8 +642,9 @@ class BuildingDef:
 
 _BUILDING_BASE = {
     "main_building": dict(footprint=(3, 3), hp=3000, cost=0, build_time=0, power=40, sight=9,
-                          produces=("bulldozer", "harvester"),
-                          weapons=("hq_machine_cannon",), buildable=False,
+                          produces=("bulldozer",),
+                          weapons=("hq_machine_cannon",), buildable=False, sellable=False,
+                          repair_value=3000,
                           description="Heart of the base. Required for all construction. "
                                       "Machine cannon defends against ground and air."),
     "power_plant": dict(footprint=(2, 2), hp=700, cost=300, build_time=10, power=100, sight=5,
@@ -430,68 +655,101 @@ _BUILDING_BASE = {
     "oil_rig": dict(footprint=(2, 2), hp=600, cost=500, build_time=12, power=-10, sight=5,
                     requires_oil_field=True, pump_rate=20.0, storage=1500,
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
-    "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=-20, sight=5,
-                     produces=("soldier", "rocket_soldier", "medic"),
-                     description="Trains infantry."),
-    "light_tower": dict(footprint=(1, 1), hp=500, cost=350, build_time=8, power=-15, sight=11,
-                        weapons=("tower_mg",), needs_power_to_fire=True,
+    "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=0, sight=5,
+                     produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer"),
+                     researches=("medic_training",),
+                     description="Trains infantry. Needs no energy."),
+    "light_tower": dict(footprint=(1, 1), hp=500, cost=350, build_time=8, power=0, sight=11,
+                        weapons=("tower_mg",),
                         description="Search-light tower: wide vision and an autocannon "
-                                    "against ground and air. Needs power."),
+                                    "against ground and air. Needs no energy."),
     "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=1200, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
                             produces=("buggy", "cannon_truck", "aa_jeep", "rocket_truck",
                                       "heavy", "harvester"),
-                            description="Builds light and heavy armoured vehicles. "
-                                        "Requires barracks."),
+                            description="Builds light and heavy armoured vehicles and "
+                                        "harvesters. Requires {barracks}."),
     "heliport": dict(footprint=(2, 2), hp=900, cost=1000, build_time=18, power=-30, sight=6,
                      prereqs=("barracks",), produces=("light_heli", "heavy_heli"),
                      rearms_aircraft=True,
-                     description="Builds helicopters and reloads heavy helicopter bombs. "
-                                 "Requires barracks."),
+                     description="Builds helicopters; one helicopter at a time lands on its "
+                                 "pad to rearm, reload or switch mode. Requires {barracks}."),
     # -- content update ------------------------------------------------------
     "com_station": dict(footprint=(2, 2), hp=900, cost=800, build_time=16, power=-40, sight=10,
                         prereqs=("barracks",), provides_radar=True,
+                        abilities=("recon",), recon=ReconDef(),
                         description="Radar and communications: the minimap works while it "
-                                    "has power. Unlocks the flak tower and the rocket truck. "
-                                    "Requires barracks."),
+                                    "has power. Recon: reveals any spot of the map for 10 s "
+                                    "(2 min reload). Unlocks the {flak_tower} and the rocket "
+                                    "truck. Requires {barracks}."),
     "repair_station": dict(footprint=(3, 3), hp=1000, cost=900, build_time=16, power=-30,
                            sight=5, prereqs=("vehicle_factory",), repair_rate=30.0,
                            repair_cost=0.25, repairs=("vehicle", "air"),
                            pad_tiles=((0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (2, 2)),
                            description="Repairs vehicles and helicopters on its pad for a "
-                                       "little oil. Requires vehicle factory."),
+                                       "little oil; units parked on the pad can be sold. "
+                                       "Requires {vehicle_factory}."),
     "cannon_tower": dict(footprint=(1, 1), hp=900, cost=700, build_time=14, power=-25, sight=8,
                          prereqs=("vehicle_factory",), weapons=("tower_cannon",),
                          needs_power_to_fire=True,
                          description="Heavy cannon against ground targets, strong vs "
                                      "vehicles. Cannot hit aircraft. Needs power. "
-                                     "Requires vehicle factory."),
+                                     "Requires {vehicle_factory}."),
     "flak_tower": dict(footprint=(1, 1), hp=600, cost=600, build_time=12, power=-20, sight=10,
                        prereqs=("com_station",), weapons=("tower_flak",),
                        needs_power_to_fire=True,
                        description="Long-range flak against aircraft only. Needs power. "
-                                   "Requires com station."),
+                                   "Requires {com_station}."),
+    # -- feature update 3 ----------------------------------------------------
+    "concrete_wall": dict(footprint=(1, 1), hp=600, cost=30, build_time=2.5, power=0, sight=1,
+                          wall=True, auto_target=False, counts_for_victory=False,
+                          description="Wall segment that blocks ground units. Drag to "
+                                      "place a line of segments."),
+    "science_center": dict(footprint=(3, 3), hp=1200, cost=1500, build_time=24, power=-50,
+                           sight=6, prereqs=("vehicle_factory",),
+                           researches=("cannon_150mm", "drill_improvement", "recon_drop",
+                                       "trophy_system"),
+                           description="Researches upgrades. Research halts while it is "
+                                       "disabled or the base is low on power. "
+                                       "Requires {vehicle_factory}."),
 }
 
-BUILDING_ROLES = tuple(_BUILDING_BASE)
-# order in which the bulldozer build menu lists buildings
-CONSTRUCTION_MENU = ("power_plant", "refinery", "oil_rig", "barracks", "light_tower",
-                     "vehicle_factory", "heliport", "com_station", "repair_station",
-                     "cannon_tower", "flak_tower")
+#: every building role the simulation knows (incl. roles still waiting for models)
+ALL_BUILDING_ROLES = tuple(_BUILDING_BASE)
+# order in which the bulldozer build menu lists buildings (before the
+# PENDING_MODEL_ROLES filter below)
+_CONSTRUCTION_ORDER = ("power_plant", "refinery", "oil_rig", "barracks", "light_tower",
+                       "vehicle_factory", "heliport", "com_station", "repair_station",
+                       "cannon_tower", "flak_tower", "science_center", "concrete_wall")
+
+#: Roles whose 3D models / icons the GFX owner still has to add
+#: (``models.py``).  Such roles are fully defined (``unit_def`` /
+#: ``building_def`` work, the simulation builds, trains and runs them), but are
+#: kept out of the role tuples the renderer pre-renders and the HUD shows
+#: (``UNIT_ROLES``, ``BUILDING_ROLES``, ``CONSTRUCTION_MENU``,
+#: ``BuildingDef.produces``).  Empty: every role of feature update 3 (sniper,
+#: engineer, recon_scanner, concrete_wall, science_center) has its models.
+PENDING_MODEL_ROLES: Tuple[str, ...] = ()
+
+UNIT_ROLES = tuple(r for r in ALL_UNIT_ROLES if r not in PENDING_MODEL_ROLES)
+BUILDING_ROLES = tuple(r for r in ALL_BUILDING_ROLES if r not in PENDING_MODEL_ROLES)
+CONSTRUCTION_MENU = tuple(r for r in _CONSTRUCTION_ORDER if r not in PENDING_MODEL_ROLES)
 
 _BUILDING_NAMES = {
     "coalition": dict(main_building="Command Center", power_plant="Power Plant",
                       refinery="Refinery", oil_rig="Oil Rig", barracks="Barracks",
-                      light_tower="Light Tower", vehicle_factory="Vehicle Factory",
+                      light_tower="Light Tower", vehicle_factory="Factory",
                       heliport="Heliport", com_station="Com Station",
                       repair_station="Repair Depot", cannon_tower="Cannon Tower",
-                      flak_tower="Flak Tower"),
+                      flak_tower="Flak Tower", concrete_wall="Concrete Wall",
+                      science_center="Science Center"),
     "raiders": dict(main_building="Stronghold", power_plant="Scrap Generator",
                     refinery="Crude Refinery", oil_rig="Oil Derrick", barracks="Raider Camp",
                     light_tower="Lamp Tower", vehicle_factory="Chop Shop",
                     heliport="Rotor Pad", com_station="Junk Radio",
                     repair_station="Grease Pit", cannon_tower="Thumper Tower",
-                    flak_tower="Sky Shredder"),
+                    flak_tower="Sky Shredder", concrete_wall="Scrap Wall",
+                    science_center="Tinker Lab"),
 }
 
 _BUILDING_MODS = {  # (hp mult, cost mult)
@@ -509,12 +767,17 @@ def _build_buildings() -> Dict[Tuple[str, str], BuildingDef]:
             kw["hp"] = round(kw["hp"] * hp_m)
             if role not in _FLAT_COST_BUILDINGS:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
+                kw["repair_value"] = _round_cost(kw.get("repair_value", 0) * cost_m)
+            kw["produces"] = tuple(r for r in kw.get("produces", ())
+                                   if r not in PENDING_MODEL_ROLES)
+            kw["description"] = _faction_text(fid, kw.get("description", ""))
             out[(fid, role)] = BuildingDef(role=role, faction=fid,
                                            name=_BUILDING_NAMES[fid][role], **kw)
     return out
 
 
 BUILDINGS: Dict[Tuple[str, str], BuildingDef] = _build_buildings()
+UNITS: Dict[Tuple[str, str], UnitDef] = _build_units()
 
 
 def building_def(faction: str, role: str) -> BuildingDef:
@@ -544,3 +807,107 @@ BOMB_LEAD_PX = 14.0              # bombs are released this far before their drop
 
 # AI economy bonus per difficulty (multiplies oil delivered to AI refineries)
 AI_INCOME_MULT = {"easy": 0.75, "normal": 1.0, "hard": 1.3}
+
+# -- feature update 3 tuning (ARCHITECTURE.md section 10) -------------------
+START_UNITS = ("bulldozer", "buggy")
+WALL_ROLE = "concrete_wall"      # the building role cmd_build_wall places   # every player's units next to the main building
+SELL_RATIO = 0.8                 # buildings: refund of the price paid
+UNIT_SELL_RATIO = 0.8            # units sold on a repair station pad: refund of the price
+BUILDING_REPAIR_COST = 0.35      # a full 0 -> max hp bulldozer repair costs this
+                                 # fraction of the building's price (BuildingDef.value)
+WALL_MAX_SEGMENTS = 24           # segments of one dragged wall line
+DEEP_FIELD_SHARE = 0.5           # share of the oil fields that are "deep" (see mapgen)
+RESEARCH_REFUND = 1.0            # cancelled research: refund share of its cost
+CRUSH_REACH = 0.8                # crush when centres are closer than (r_vehicle + r_inf) * this
+LAND_HOVER_TILES = 2.5           # helicopters waiting for a busy pad hover this far from it
+SELL_CONFIRM_TIME = 3.0          # s the UI's SELL button waits for the confirming click
+
+
+# ---------------------------------------------------------------------------
+# Upgrades (science center / barracks research)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class UpgradeDef:
+    """A one-time upgrade a player buys at a ``researched_at`` building.
+
+    Effects are generic: every unit / building whose role is in ``roles``
+    gets the multipliers (all its weapons), ``pump_mult`` applies to rigs of
+    ``roles`` on deep oil fields only, and ``unlocks`` names abilities of the
+    affected units that need the upgrade (``"scanner"``, ``"trophy"``).
+    """
+    id: str
+    name: str
+    cost: int
+    time: float                    # research seconds (halted while disabled / low power)
+    researched_at: str             # building role that offers it
+    requires: Tuple[str, ...] = ()  # completed building roles needed to start it
+    description: str = ""
+    roles: Tuple[str, ...] = ()     # unit / building roles it affects
+    damage_mult: float = 1.0       # weapon damage of ``roles``
+    range_mult: float = 1.0        # weapon range of ``roles``
+    heal_mult: float = 1.0         # hp healed per tick (medics)
+    heal_speed_mult: float = 1.0   # heal ticks per second (medics)
+    pump_mult: float = 1.0         # oil pumped by rigs of ``roles`` on deep fields
+    unlocks: Tuple[str, ...] = ()  # abilities of ``roles`` it unlocks
+
+
+_UPGRADE_BASE = {
+    "cannon_150mm": dict(cost=1500, time=60.0, researched_at="science_center",
+                         roles=("cannon_tower", "heavy", "cannon_truck"),
+                         damage_mult=1.25, range_mult=1.2,
+                         description="+25 % damage and +20 % range for the {cannon_tower}, "
+                                     "the heavy tank and the cannon truck."),
+    "drill_improvement": dict(cost=1000, time=45.0, researched_at="science_center",
+                              roles=("oil_rig",), pump_mult=1.6,
+                              description="{oil_rig}s on deep oil fields pump 60 % more "
+                                          "oil."),
+    "recon_drop": dict(cost=800, time=40.0, researched_at="science_center",
+                       roles=("light_heli",), unlocks=("scanner",),
+                       description="Each Hawk carries one recon scanner box: dropped on a "
+                                   "spot it reveals the area for 2 min. Reloaded on a "
+                                   "{heliport}."),
+    "medic_training": dict(cost=600, time=30.0, researched_at="barracks",
+                           requires=("science_center",), roles=("medic",),
+                           heal_mult=1.6, heal_speed_mult=1.4,
+                           description="Medics heal 60 % more per tick and 40 % faster. "
+                                       "Requires a {science_center}."),
+    "trophy_system": dict(cost=1200, time=50.0, researched_at="science_center",
+                          roles=("heavy", "cannon_truck"), unlocks=("trophy",),
+                          description="Fortified heavy tanks and cannon trucks shoot down "
+                                      "an incoming rocket, then reload for 3 s."),
+}
+
+#: upgrade ids in menu order
+UPGRADE_IDS = tuple(_UPGRADE_BASE)
+
+_UPGRADE_NAMES = {
+    "coalition": dict(cannon_150mm="150mm Cannon", drill_improvement="Drill Improvement",
+                      recon_drop="Recon Drop", medic_training="Advanced Medic Training",
+                      trophy_system="Trophy System"),
+    "raiders": dict(cannon_150mm="Big Bore Barrels", drill_improvement="Deep Drill Bits",
+                    recon_drop="Junk Scanner Drop", medic_training="Field Surgery",
+                    trophy_system="Rocket Swatter"),
+}
+
+
+def _build_upgrades() -> Dict[Tuple[str, str], UpgradeDef]:
+    out = {}
+    for fid in FACTION_IDS:
+        for uid, base in _UPGRADE_BASE.items():
+            kw = dict(base)
+            kw["description"] = _faction_text(fid, kw.get("description", ""))
+            out[(fid, uid)] = UpgradeDef(id=uid, name=_UPGRADE_NAMES[fid][uid], **kw)
+    return out
+
+
+UPGRADES: Dict[Tuple[str, str], UpgradeDef] = _build_upgrades()
+
+
+def upgrade_def(faction: str, uid: str) -> UpgradeDef:
+    return UPGRADES[(faction, uid)]
+
+
+def upgrades_at(faction: str, role: str) -> List[UpgradeDef]:
+    """Upgrades offered by building ``role`` (in ``researches`` order)."""
+    return [UPGRADES[(faction, u)] for u in BUILDINGS[(faction, role)].researches]
