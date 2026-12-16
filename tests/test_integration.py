@@ -183,7 +183,7 @@ def test_full_session_through_real_input(sprites):
     assert dozer.role == "bulldozer"
     p.select(dozer)
     # the construction menu: factory + heliport are locked until barracks exist
-    assert [b.role for b in g.hud.buttons] == list(data.CONSTRUCTION_MENU)
+    assert [b.role for b in g.hud.buttons] == list(data.construction_menu(me.faction))
     for role in ("vehicle_factory", "heliport"):
         assert not p.hud_button(role).enabled
     for role in ("power_plant", "refinery", "oil_rig", "barracks", "light_tower"):

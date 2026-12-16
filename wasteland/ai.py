@@ -29,6 +29,7 @@ from collections import Counter
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
+from .entities import point_rect_dist
 from .mapgen import OIL
 from .settings import SIM_DT, TILE
 
@@ -90,9 +91,19 @@ PROFILES: Dict[str, dict] = {
         crush_hunt=False,       # heavy vehicles run over enemy infantry on purpose
         walls=0,                # wall lines in front of the base
         sell_spent=False,       # sell oil rigs on dry fields
+        # -- faction update: fire (Raiders), cruise missiles (Coalition)
+        catapults=1,            # catapult trucks kept at most
+        burn_raids=False,       # flamethrowers set exposed enemy oil rigs on fire
+        launcher_after=1080.0,  # earliest cruise missile launcher ...
+        launcher_oil=6000.0,    # ... and the oil it takes to start one ...
+        launcher_wait=99999.0,  # ... or saved for this long after launcher_after
+        missile_save=False,     # production saves oil for the next missile
+        missile_reserve=2500.0,  # oil kept besides the missile's price when buying one
+        missile_min=1500.0,     # least worth (oil) of a missile strike when it is ready
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
-                     rocket_truck=0.8, sniper=0.4, engineer=0.3),
+                     rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
+                     catapult_truck=0.3),
     ),
     "normal": dict(
         think=0.8, first_attack=270.0, attack_interval=135.0, wave_min=6, wave_growth=2,
@@ -107,9 +118,12 @@ PROFILES: Dict[str, dict] = {
         snipers=2, engineers=2, specialist_gap=150.0, wave_engineers=1, raids=False, artillery=1, siege=True,
         recon_pause=0.0, dozer_repair_hp=0.65, manage_power=True, dodge=True,
         crush_hunt=False, walls=0, sell_spent=True,
+        catapults=3, burn_raids=True, launcher_after=720.0, launcher_oil=4000.0,
+        launcher_wait=360.0, missile_save=True, missile_reserve=1000.0, missile_min=1200.0,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
-                     rocket_truck=2.0, sniper=0.9, engineer=0.6),
+                     rocket_truck=2.0, sniper=0.9, engineer=0.6, flamethrower=1.2,
+                     catapult_truck=0.9),
     ),
     "hard": dict(
         think=0.5, first_attack=180.0, attack_interval=110.0, wave_min=6, wave_growth=3,
@@ -124,15 +138,20 @@ PROFILES: Dict[str, dict] = {
         snipers=3, engineers=3, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
         recon_pause=0.0, dozer_repair_hp=0.75, manage_power=True, dodge=True,
         crush_hunt=True, walls=1, sell_spent=True,
+        catapults=4, burn_raids=True, launcher_after=540.0, launcher_oil=3000.0,
+        launcher_wait=180.0, missile_save=True, missile_reserve=500.0, missile_min=1000.0,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
-                     rocket_truck=2.5, sniper=1.0, engineer=0.8),
+                     rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
+                     catapult_truck=1.8),
     ),
 }
 
 #: unit roles trained for the army (everything except economy units)
 ARMY_ROLES = ("soldier", "rocket_soldier", "medic", "buggy", "cannon_truck", "aa_jeep",
-              "heavy", "light_heli", "rocket_truck", "sniper", "engineer")
+              "heavy", "light_heli", "rocket_truck", "sniper", "engineer",
+              # faction update (Raiders only; production filters by faction)
+              "flamethrower", "catapult_truck")
 
 #: hard AI target preference (multiplies the distance-based target score)
 SMART_TARGET_WEIGHT = {"harvester": 0.35, "oil_rig": 0.5, "power_plant": 0.55,
@@ -141,7 +160,8 @@ SMART_TARGET_WEIGHT = {"harvester": 0.35, "oil_rig": 0.5, "power_plant": 0.55,
                        "main_building": 1.15, "com_station": 0.7, "repair_station": 0.8,
                        "cannon_tower": 1.1, "flak_tower": 1.0, "rocket_truck": 0.8,
                        "heavy_heli": 0.8, "science_center": 0.7, "sniper": 0.6,
-                       "engineer": 0.5}
+                       "engineer": 0.5, "flamethrower": 0.6, "catapult_truck": 0.6,
+                       "missile_launcher": 0.6}
 
 #: oil fields further away than this (tiles) are only claimed after 5 minutes
 NEAR_EXPANSION_TILES = 34
@@ -178,9 +198,10 @@ AIR_DEFENSE_UNITS = {"aa_jeep": 45.0, "rocket_soldier": 14.0, "rocket_truck": 25
 BOMB_TARGET_VALUE = {"refinery": 10.0, "power_plant": 9.0, "vehicle_factory": 9.0,
                      "heliport": 7.0, "com_station": 7.0, "oil_rig": 6.0, "barracks": 6.0,
                      "repair_station": 6.0, "cannon_tower": 5.0, "flak_tower": 6.0,
-                     "light_tower": 4.0, "main_building": 5.0, "science_center": 8.0}
+                     "light_tower": 4.0, "main_building": 5.0, "science_center": 8.0,
+                     "missile_launcher": 9.0}
 #: vehicles a heavy helicopter ferries to the front (most valuable first)
-FERRY_ROLES = ("heavy", "rocket_truck", "cannon_truck", "aa_jeep")
+FERRY_ROLES = ("heavy", "rocket_truck", "cannon_truck", "catapult_truck", "aa_jeep")
 #: a wave at least this far (tiles) from the staging point gets ferried reinforcements
 FERRY_MIN_TILES = 24
 #: a ferry flight is abandoned after this long (seconds)
@@ -229,6 +250,9 @@ TROPHY_ROLES = ("heavy", "cannon_truck")
 ROCKET_ROLES = frozenset(r for (_f, r), d in data.UNITS.items()
                          if any(data.WEAPONS[w].projectile == "rocket" for w in d.weapons)
                          or d.salvo is not None)
+#: enemy unit roles whose weapons start burning fields (faction update)
+FIRE_ROLES = frozenset(r for (_f, r), d in data.UNITS.items()
+                       if any(data.WEAPONS[w].fire is not None for w in d.weapons))
 #: how much a bulldozer repair of an own building is worth (missing hp x this)
 REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
                      "vehicle_factory": 2.0, "oil_rig": 1.6, "barracks": 1.5,
@@ -237,7 +261,7 @@ REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
 #: with this much oil the AI also buys upgrades it has no special use for
 #: (in this order)
 SPARE_OIL = 4000.0
-SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "medic_training", "recon_drop")
+SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "napalm", "medic_training", "recon_drop")
 #: least oil kept when a bulldozer starts a building repair
 BUILDING_REPAIR_MIN_OIL = 250.0
 #: energy consumers the AI switches off on low power (first to last); they
@@ -257,7 +281,7 @@ EMERGENCY_SELL_ORDER = ("science_center", "com_station", "repair_station", "heli
                         "concrete_wall", "flak_tower", "cannon_tower", "light_tower", "barracks",
                         "vehicle_factory")
 EMERGENCY_SELL_AFTER = 240.0
-POWER_SAVE_ORDER = ("science_center", "repair_station", "com_station")
+POWER_SAVE_ORDER = ("science_center", "missile_launcher", "repair_station", "com_station")
 #: siege: fortified cannon trucks stand this far (tiles) from the defence they
 #: shell (the first distance outside every known defence wins) ...
 SIEGE_TRUCK_TILES = (12.0, 13.5, 15.0, 16.5)
@@ -300,6 +324,38 @@ WALL_HALF = 4
 WALL_GAP = 2
 #: walls must not cut paths: checked by a flood fill this far (tiles) around the HQ
 WALL_CHECK_TILES = 30
+
+# -- faction update (ARCHITECTURE.md section 11) ------------------------------
+#: lobbing units (catapult trucks) besiege a defence from this far (tiles from
+#: its centre; the first distance outside every known defence and inside the
+#: weapon's reach wins)
+SIEGE_LOB_TILES = (9.0, 10.0, 11.0, 12.0)
+#: a barrel is not thrown where own units (other than heavy armour) stand
+#: within this many tiles of the impact (the burning field hurts them too)
+BARREL_SAFE_TILES = 2.5
+#: flamethrower burn raids on exposed enemy oil rigs: given up after this
+#: long, pause between two (s); flamethrowers sent, escort size by difficulty
+BURN_TIMEOUT = 150.0
+BURN_PAUSE = 120.0
+BURN_FLAMERS = 2
+#: worth (in oil) of enemy buildings for a cruise missile strike, scaled by
+#: the share of their hp the blast takes (a kill counts 1.5x); units are
+#: worth their price.  Power plants are cheap but a low-power base is crippled.
+MISSILE_WORTH = {"power_plant": 1500.0, "refinery": 1800.0, "vehicle_factory": 1800.0,
+                 "heliport": 1300.0, "repair_station": 1100.0, "science_center": 1700.0,
+                 "missile_launcher": 2200.0, "com_station": 1000.0, "barracks": 700.0,
+                 "oil_rig": 700.0, "cannon_tower": 800.0, "flak_tower": 700.0,
+                 "light_tower": 400.0, "main_building": 600.0, "concrete_wall": 0.0}
+#: missiles are saved for (army production waits) only while at least this
+#: share of ``army_cap`` fighters stands
+MISSILE_ARMY_SHARE = 0.75
+#: the least strike worth halves over this long (s) once a missile is ready
+MISSILE_PATIENCE = 240.0
+#: a ready missile is looked at (and aimed) at most this often (s)
+MISSILE_CHECK = 2.0
+#: ground units are never sent to a burning tile: the destination moves to
+#: the nearest tile without fire within this many tiles
+FIRE_AVOID_TILES = 6
 
 #: brains run in this order, one per think slot
 BRAINS = ("intel", "economy", "production", "military")
@@ -475,11 +531,26 @@ class AIController:
         self.sold = 0
         self.walls = 0
         self.field_repairs = 0
+        # --- faction update (ARCHITECTURE.md section 11) ---
+        #: flamethrower burn raid on an exposed enemy oil rig:
+        #: {"units": [flamer ids], "escort": [ids], "target": id, "t"}
+        self.burn: Optional[dict] = None
+        self.burn_t = -1e9                           # last burn raid launched
+        self.missile_wait_t: Optional[float] = None  # since when a ready missile waits
+        #: counters (statistics / tests)
+        self.missiles_bought = 0
+        self.missiles = 0                            # missiles launched
+        self.burn_raids = 0
+        self.rig_attacks = 0                         # flamer / barrel orders on enemy rigs
+        self.fire_escapes = 0                        # units moved out of a fire
         # transient (recomputed): oil to save for the next upgrade, visible
-        # enemy crushers, last mark per sniper
+        # enemy crushers, last mark per sniper, last missile check
         self.research_save = 0.0
         self._crushers: List[int] = []
         self._mark_t: Dict[int, float] = {}
+        self._missile_check_t = -1e9
+        self._missile_recon = False                  # a ready missile wants the recon
+        self.missile_save = 0.0                      # oil production keeps for a missile
 
     # ------------------------------------------------------------------
     # main entry
@@ -612,7 +683,30 @@ class AIController:
                     break
         if near is None:
             return (x, y)
-        return ((near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE)
+        return self._unburnt((near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE)
+
+    def _burning_tile(self, tx: int, ty: int) -> bool:
+        """Does tile (tx, ty) burn now (cheap: the path finder's overlay)?"""
+        pf = self._pf()
+        return pf is not None and bool(pf.fire_tiles) and pf.burning(tx, ty)
+
+    def _unburnt(self, x: float, y: float) -> Tuple[float, float]:
+        """(x, y), or - if that tile burns - the centre of the nearest
+        passable tile without fire (same ground component) within
+        ``FIRE_AVOID_TILES``.  Ground units are never sent into a fire."""
+        pf = self._pf()
+        if pf is None or not pf.fire_tiles:
+            return (x, y)
+        tx, ty = int(x // TILE), int(y // TILE)
+        if not pf.burning(tx, ty):
+            return (x, y)
+        comp = pf.component(tx, ty)
+        for dx, dy in _offsets(FIRE_AVOID_TILES):
+            nx, ny = tx + dx, ty + dy
+            if pf.passable(nx, ny) and not pf.burning(nx, ny) and \
+                    (not comp or pf.component(nx, ny) == comp):
+                return ((nx + 0.5) * TILE, (ny + 0.5) * TILE)
+        return (x, y)
 
     def _exit_tile(self, b) -> Optional[Tuple[int, int]]:
         """First passable tile south of ``b`` (its exit / dock side)."""
@@ -655,6 +749,16 @@ class AIController:
     @staticmethod
     def _is_sniper(u) -> bool:
         return u.defn.stealth is not None
+
+    @staticmethod
+    def _is_flamer(u) -> bool:
+        """A unit whose weapon sets oil rigs on fire up close (flamethrower)."""
+        return any(w.ignites and w.homing for w in u.weapons)
+
+    @staticmethod
+    def _is_lobber(u) -> bool:
+        """A ground unit with a lobbed long-range weapon (catapult truck)."""
+        return u.has_min_range and not u.is_air
 
     @classmethod
     def _is_support(cls, u) -> bool:
@@ -1066,6 +1170,16 @@ class AIController:
         if c["science_center"] == 0 and c["vehicle_factory"] and rigs >= 2 and \
                 t >= p["science_after"] and not heli_first:
             want.append(("science_center", t >= p["science_after"] + 180 and not under_fire))
+        # faction update: a rich Coalition AI adds a cruise missile launcher
+        # (only from spare oil: the missiles cost another 3000 each)
+        # (normal / hard AIs save for it a while after it became due)
+        if data.building_available(self.faction, "missile_launcher") and \
+                c.get("missile_launcher", 0) == 0 and c["science_center"] and \
+                t >= p["launcher_after"] and not under_fire:
+            due = t >= p["launcher_after"] + p["launcher_wait"] and rigs >= 2 and \
+                self._army_ready()
+            if due or self.world.players[self.pid].oil >= p["launcher_oil"]:
+                want.append(("missile_launcher", due))
         if c["vehicle_factory"] < 2 and t >= p["factory2_after"]:
             want.append(("vehicle_factory", False))
         if c["barracks"] < 2 and t > 480 and self.difficulty != "easy" and \
@@ -1112,6 +1226,11 @@ class AIController:
         n = sum(1 for u in combat if self._is_fighter(u))
         return n >= min(self._wave_size(), self.prof["wave_min"] + 2) or \
             n >= self.prof["army_cap"] * 0.7
+
+    def _army_share(self) -> float:
+        """Fighters alive as a share of the profile's ``army_cap``."""
+        _, _, combat = self._classify_units()
+        return sum(1 for u in combat if self._is_fighter(u)) / max(1, self.prof["army_cap"])
 
     def _military_urgent(self) -> bool:
         """An attack is due soon (or we are attacked) and the army is too small.
@@ -1307,6 +1426,11 @@ class AIController:
             # deep inside the base, behind the core
             return (hx - fx * 7 * TILE + px * side * 1 * TILE,
                     hy - fy * 7 * TILE + py * side * 1 * TILE, 14)
+        if role == "missile_launcher":
+            # deep inside the base, on the other side of the core than the
+            # science center (a missile strike must not take both)
+            return (hx - fx * 6 * TILE - px * side * 5 * TILE,
+                    hy - fy * 6 * TILE - py * side * 5 * TILE, 14)
         if role == "repair_station":
             # on the far side of the base from the enemy (the heliport takes
             # the other back corner), out of reach of the first raids
@@ -1538,6 +1662,9 @@ class AIController:
         # --- an upgrade the AI saves up for (after the heavy helicopters) ---
         if self.research_save > 0 and not defending and self._army_ready():
             reserve = max(reserve, int(self.research_save))
+        # --- the next cruise missile (faction update) ---
+        if self.missile_save > 0 and not defending and self._army_ready():
+            reserve = max(reserve, int(self.missile_save))
         # --- army ---
         n_army = len(combat) + sum(queued(r) for r in ARMY_ROLES)
         if n_army >= self.prof["army_cap"]:
@@ -1631,7 +1758,7 @@ class AIController:
 
     def _enemy_mix(self) -> Dict[str, float]:
         """Fractions of recently seen enemy units per class."""
-        mix = {"air": 0.0, "infantry": 0.0, "light": 0.0, "armored": 0.0}
+        mix = {"air": 0.0, "infantry": 0.0, "light": 0.0, "armored": 0.0, "fire": 0.0}
         n = 0
         ef = data.other_faction(self.faction)
         for v in self.seen_units.values():
@@ -1643,6 +1770,8 @@ class AIController:
             if d.can_build or d.can_harvest:
                 continue
             n += 1
+            if role in FIRE_ROLES:
+                mix["fire"] += 1        # (also counted in its class below)
             if d.flying:
                 mix["air"] += 1
             elif d.category == "infantry":
@@ -1685,6 +1814,13 @@ class AIController:
         weights["buggy"] *= 1 + 2.5 * mix["infantry"]
         weights["soldier"] *= 1 + 1.5 * mix["infantry"]
         weights["light_heli"] *= 1 + 1.5 * mix["infantry"] - 0.8 * mix["air"]
+        # faction update: against flamethrowers / burning barrels infantry
+        # burns - armour (and the air) does not
+        if mix["fire"] > 0:
+            for r in ("soldier", "rocket_soldier", "medic"):
+                weights[r] = weights.get(r, 0.0) * max(0.3, 1 - 1.5 * mix["fire"])
+            for r in ("buggy", "cannon_truck", "heavy", "light_heli"):
+                weights[r] = weights.get(r, 0.0) * (1 + 3 * mix["fire"])
         # rocket trucks: guided rockets hit air, the salvo cracks clusters and bases
         trucks = sum(1 for u in combat if u.defn.salvo is not None)
         weights["rocket_truck"] = weights.get("rocket_truck", 0.0) * (
@@ -1708,6 +1844,20 @@ class AIController:
         weights["engineer"] = weights.get("engineer", 0.0) * (4.0 if engineers == 0 else 2.0) \
             if engineers < self.prof["engineers"] and self.time > 300.0 and \
             self.time - self.engineer_t >= gap else 0.0
+        # faction update (Raiders): flamethrowers burn infantry and buildings
+        # (useless against armour); catapult trucks crack clusters and bases
+        # from afar - a few of them, behind the wave
+        if "flamethrower" in avail:
+            flamers = sum(1 for u in combat if self._is_flamer(u)) + queued["flamethrower"]
+            weights["flamethrower"] = weights.get("flamethrower", 0.0) * (
+                1 + 2 * mix["infantry"]) * max(0.3, 1 - 0.8 * mix["armored"]) \
+                if flamers < 2 + len(combat) // 3 else 0.0
+        if "catapult_truck" in avail:
+            lobbers = sum(1 for u in combat if self._is_lobber(u)) + queued["catapult_truck"]
+            defences = any(v[0] in DEFENSE_VALUE for v in self.known_buildings.values())
+            weights["catapult_truck"] = weights.get("catapult_truck", 0.0) * (
+                1 + mix["infantry"] + (0.6 if defences else 0.0)) \
+                if lobbers < self.prof["catapults"] else 0.0
         # once vehicles are available, infantry becomes the cheap filler;
         # before that, cheap riflemen make up the numbers
         if "cannon_truck" in avail:
@@ -1764,6 +1914,9 @@ class AIController:
         if self.raid is not None:
             busy.add(self.raid["eng"])
             busy.update(self.raid["escort"])
+        if self.burn is not None:
+            busy.update(self.burn["units"])
+            busy.update(self.burn["escort"])
         self._undeploy_strays(combat, busy)
         threatened = bool(self.threats) or self.time - self.threat_t < 5.0
         self._release_repairs(threatened)
@@ -1793,6 +1946,7 @@ class AIController:
         home = self._manage_artillery(home, threatened)
         home = self._manage_snipers(home, combat)
         home = self._manage_raid(home, threatened)
+        home = self._manage_burn(home, threatened)
         self._manage_wave(home)
         self._manage_scout(home)
         # content update: abilities
@@ -1800,10 +1954,12 @@ class AIController:
         self._manage_salvos(combat)
         self._manage_ferry()
         self._manage_bombers(threatened)
+        self._manage_missiles(threatened)
         # feature update 3: abilities
         self._home_engineers(home)
         self._manage_hawks(combat)
         self._dodge_crushers()
+        self._escape_fire(combat)
 
     # -- commands (units busy with an ability are left alone) ----------------
     def _free_ids(self, ids) -> List[int]:
@@ -1821,6 +1977,8 @@ class AIController:
     def _move(self, ids, x: float, y: float) -> None:
         ids = self._free_ids(ids)
         if ids:
+            # (never into a burning field: the destination moves out of it)
+            x, y = self._unburnt(x, y)
             self.world.cmd_move(ids, x, y)
 
     def _attack(self, ids, target_id: int) -> None:
@@ -1999,6 +2157,15 @@ class AIController:
         bests = 1e18
         smart = self.prof["smart_targets"]
         sniper = self._is_sniper(u)
+        # faction update: lobbers skip targets inside their minimum range and
+        # never throw fire onto own troops; flamethrowers go for enemy oil
+        # rigs (a burning rig pumps nothing); short-range units do not pick
+        # targets standing in a fire (they would have to stand in it too)
+        lob = self._is_lobber(u)
+        flamer = self._is_flamer(u)
+        pf = self._pf()
+        short = pf is not None and bool(pf.fire_tiles) and not u.is_air and \
+            u.armor != "heavy" and u.max_range() <= 3 * TILE
         for e in cands:
             if not u.can_attack(e):
                 continue
@@ -2006,6 +2173,8 @@ class AIController:
                 continue        # a sniper's rifle only kills infantry (and shots reveal it)
             d = _dist(u.x, u.y, e.x, e.y)
             if d > max_d:
+                continue
+            if lob and d < u.min_range_vs(e) + 0.5 * TILE:
                 continue
             mult = 0.0
             for wpn in u.weapons:
@@ -2018,9 +2187,28 @@ class AIController:
                 score -= 1.5 * TILE
             if smart:
                 score *= SMART_TARGET_WEIGHT.get(e.role, 1.0)
-            if score < bests:
+            if flamer and self._ignitable(e):
+                score *= 0.4
+            if short and pf.burning(int(e.x // TILE), int(e.y // TILE)):
+                score += 6 * TILE
+            if score < bests and not (lob and not self._barrel_safe(e.x, e.y)):
                 best, bests = e, score
         return best
+
+    @staticmethod
+    def _ignitable(e) -> bool:
+        """An enemy oil rig that a flame would set on fire (not burning yet)."""
+        return e.kind == "building" and e.defn.requires_oil_field and e.complete and \
+            not e.burning
+
+    def _barrel_safe(self, x: float, y: float) -> bool:
+        """May a burning barrel come down at (x, y)?  Not where own ground
+        units (heavy armour aside: it barely burns) stand in the field."""
+        for e in self.world.entities_in_radius(x, y, BARREL_SAFE_TILES * TILE):
+            if e.owner == self.pid and e.kind == "unit" and not e.is_air and \
+                    e.armor != "heavy" and e.carried_by is None and not e.defn.is_object:
+                return False
+        return True
 
     # -- attack waves ------------------------------------------------------
     def _wave_size(self) -> int:
@@ -2439,6 +2627,9 @@ class AIController:
                 continue
             if u.immobile or u.order in ABILITY_ORDERS:
                 continue
+            if self._is_lobber(u):
+                self._lobber_fight(u, near, cx, cy)
+                continue
             if prey and u.defn.crushes and not u.is_air:
                 # run the infantry over (it cannot hurt a heavy vehicle much)
                 p = min(prey, key=lambda e: _dist(e.x, e.y, u.x, u.y))
@@ -2473,6 +2664,61 @@ class AIController:
                    and _dist(m.x, m.y, mx, my) > 4 * TILE]
             if lag:
                 self._move(lag, mx, my)
+
+    # -- lobbers (faction update: catapult trucks) -----------------------
+    def _behind(self, cx: float, cy: float, tiles: float) -> Tuple[float, float]:
+        """World point ``tiles`` from (cx, cy) toward the staging point."""
+        sx, sy = self.staging or self._compute_staging()
+        d = _dist(cx, cy, sx, sy)
+        if d < 1.0:
+            return (cx, cy)
+        k = min(1.0, tiles * TILE / d)
+        return (cx + (sx - cx) * k, cy + (sy - cy) * k)
+
+    def _lob_target(self, u, cands):
+        """Best target of ``cands`` for lobber ``u``: the densest group of
+        enemies / buildings within its reach (+3 tiles), beyond its minimum
+        range and away from own troops (the barrel's fire burns them too)."""
+        reach = u.max_range() + 3 * TILE
+        radius = 1.5 * TILE + 16.0
+        ground = [e for e in cands if not e.is_air and e.alive]
+        scored = []
+        for c in ground:
+            if not u.can_attack(c) or (c.kind == "building" and c.defn.wall):
+                continue
+            d = _dist(u.x, u.y, c.x, c.y)
+            if d > reach or d < u.min_range_vs(c) + 0.5 * TILE:
+                continue
+            val, _pts = self._cluster(ground, c.x, c.y, radius)
+            if self._ignitable(c):
+                val += 2.0          # a burning rig pumps nothing
+            scored.append((val / (1.0 + d / (20 * TILE)), c.id, c))
+        scored.sort(key=lambda t: (-t[0], t[1]))
+        for score, _i, c in scored[:6]:
+            if score < 0.5:
+                break
+            if self._barrel_safe(c.x, c.y):
+                return c
+        return None
+
+    def _lobber_fight(self, u, near, cx: float, cy: float) -> None:
+        """A wave's catapult truck throws at clusters / buildings from behind
+        the fight; with nothing safe to hit it keeps a few tiles back."""
+        w = self.world
+        cur = w.get(u.target_id) if u.order == "attack" else None
+        if cur is not None and cur.alive and cur in near and w.is_visible_to(cur, self.pid) \
+                and self._barrel_safe(cur.x, cur.y):
+            return
+        t = self._lob_target(u, near)
+        if t is not None:
+            if t.id != u.target_id or u.order != "attack":
+                self._attack([u.id], t.id)
+                if self._ignitable(t):
+                    self.rig_attacks += 1
+            return
+        bx, by = self._behind(cx, cy, 4.0)
+        if _dist(u.x, u.y, bx, by) > 3 * TILE and (u.order != "move" or not u.moving):
+            self._move([u.id], *self._snap(bx, by))
 
     # -- scouting --------------------------------------------------------
     def _manage_scout(self, home) -> None:
@@ -2579,7 +2825,7 @@ class AIController:
             back = u.repair_return
             if back is None:
                 back = w.pad_exit(st, u) if st is not None else (u.x, u.y)
-            w.cmd_move([u.id], *back)
+            w.cmd_move([u.id], *self._unburnt(*back))
 
     # -- rocket salvos -----------------------------------------------------
     @staticmethod
@@ -3042,6 +3288,10 @@ class AIController:
             scored.append((1.5 + 0.4 * roles["medic"], "medic_training"))
         if roles["light_heli"] >= 1:
             scored.append((1.2 + 0.4 * roles["light_heli"], "recon_drop"))
+        # faction update: napalm for an army that sets things on fire
+        burners = sum(1 for u in own_u if self._is_flamer(u) or self._is_lobber(u))
+        if burners >= 2 and data.upgrade_available(self.faction, "napalm"):
+            scored.append((4.0 + 0.6 * burners, "napalm"))
         scored.sort(key=lambda t: -t[0])
         return [uid for _, uid in scored]
 
@@ -3245,8 +3495,8 @@ class AIController:
         return (v[1], v[2])
 
     def _manage_recon(self) -> None:
-        if self.time - self.recon_t < self.prof["recon_pause"]:
-            return
+        if self.time - self.recon_t < self.prof["recon_pause"] or self._missile_recon:
+            return      # (a ready missile waits for the recon to show it a target)
         w = self.world
         st = None
         for b in w.buildings_of(self.pid):
@@ -3375,6 +3625,8 @@ class AIController:
                 continue
             if m.tile(tx, ty) == OIL or (comp and self._component(tx, ty) != comp):
                 continue
+            if self._burning_tile(tx, ty):
+                continue
             return (cx, cy)
         return None
 
@@ -3411,7 +3663,7 @@ class AIController:
                 continue
             if _dist(u.x, u.y, spot[0], spot[1]) > 1.5 * TILE:
                 if u.order == "idle" or not u.moving:
-                    w.cmd_move([u.id], spot[0], spot[1])
+                    w.cmd_move([u.id], *self._unburnt(spot[0], spot[1]))
             elif not u.moving:
                 w.cmd_fortify([u.id], True)
         return home
@@ -3478,16 +3730,29 @@ class AIController:
         return True
 
     # -- sieges: fortified cannon trucks + a spotting sniper -----------------
+    def _siege_kind(self, units) -> Optional[str]:
+        """How ``units`` can besiege a defence: ``"mark"`` (fortified cannon
+        trucks + a sniper's marks), ``"lob"`` (catapult trucks outranging it,
+        faction update) or None."""
+        if not self.prof["siege"]:
+            return None
+        if any(self._is_artillery_truck(u) for u in units) and \
+                any(self._is_sniper(u) for u in units):
+            return "mark"
+        if any(self._is_lobber(u) for u in units):
+            return "lob"
+        return None
+
     def _siege_capable(self, units) -> bool:
-        return bool(self.prof["siege"]) and any(
-            self._is_artillery_truck(u) for u in units) and any(
-            self._is_sniper(u) for u in units)
+        return self._siege_kind(units) is not None
 
     def _start_siege(self, units, cx: float, cy: float, max_d: float = 30 * TILE) -> bool:
         """The wave meets a defence: its cannon trucks fortify out of the
         defence's reach and shell it inside a sniper's mark (the nearest
-        known defence within ``max_d`` px of the wave centre (cx, cy))."""
-        if self.siege is not None or not self._siege_capable(units):
+        known defence within ``max_d`` px of the wave centre (cx, cy)), or
+        its catapult trucks lob barrels at it from beyond its reach."""
+        kind = self._siege_kind(units) if self.siege is None else None
+        if kind is None:
             return False
         w = self.world
         now = self.time
@@ -3501,6 +3766,8 @@ class AIController:
         if best is None:
             return False
         bid, tx, ty = best
+        if kind == "lob":
+            return self._start_lob_siege(units, bid, tx, ty, bestd, cx, cy)
         trucks = [u for u in units if self._is_artillery_truck(u)]
         snipers = [u for u in units if self._is_sniper(u)]
         wpn = next((wp for wp in trucks[0].weapons if wp.targets_ground), None)
@@ -3528,13 +3795,94 @@ class AIController:
         ssx, ssy = self._snap(tx + dx * (half + sd), ty + dy * (half + sd))
         self.siege = {"target": bid, "x": tx, "y": ty, "spot": [spot[0], spot[1]],
                       "sspot": [ssx, ssy], "trucks": [u.id for u in trucks],
-                      "snipers": [u.id for u in snipers[:1]], "t": now}
+                      "snipers": [u.id for u in snipers[:1]], "t": now, "kind": "mark"}
         self.sieges += 1
         others = [u.id for u in units if u.id not in self.siege["snipers"]]
         self._move(others, spot[0], spot[1])
         self._move(self.siege["snipers"], ssx, ssy)
         self.wave_prog_t = now
         return True
+
+    def _start_lob_siege(self, units, bid: int, tx: float, ty: float, bestd: float,
+                         cx: float, cy: float) -> bool:
+        """Catapult trucks stand beyond the reach of defence ``bid`` (at
+        (tx, ty)) but within their own and throw barrels at it; the wave unit
+        that sees furthest spots for them (catapults cannot hit what nobody
+        sees).  The rest of the wave guards the catapults."""
+        now = self.time
+        v = self.known_buildings[bid]
+        half = max(v[5], v[6]) * TILE / 2.0
+        lobbers = [u for u in units if self._is_lobber(u)]
+        reach = min(u.max_range() for u in lobbers) + half - 0.6 * TILE
+        d = max(1.0, bestd)
+        dx, dy = (cx - tx) / d, (cy - ty) / d
+        spot = None
+        for k in SIEGE_LOB_TILES:
+            if k * TILE > reach:
+                break
+            px, py = self._snap(tx + dx * k * TILE, ty + dy * k * TILE)
+            if _dist(px, py, tx, ty) <= reach and self._danger_at(px, py) <= 0.0:
+                spot = (px, py)
+                break
+        # the spotter: the non-lobber that sees furthest (helicopters first),
+        # just inside its sight of the footprint's near edge, out of reach
+        spotter, sspot = None, None
+        cands = sorted((u for u in units if not self._is_lobber(u) and u.weapons),
+                       key=lambda u: (-u.sight_px, u.id))
+        for u in cands + lobbers:
+            sd = half + u.sight_px - 0.7 * TILE
+            if u.is_air:
+                sx_, sy_ = tx + dx * sd, ty + dy * sd
+                if self._air_danger(sx_, sy_) > 0.0:
+                    continue
+            else:
+                sx_, sy_ = self._snap(tx + dx * sd, ty + dy * sd)
+                if self._danger_at(sx_, sy_) > 0.0 or _dist(sx_, sy_, tx, ty) > sd + TILE:
+                    continue
+            spotter, sspot = u, (sx_, sy_)
+            break
+        if spot is None or spotter is None:
+            self.siege_failed[bid] = now
+            return False
+        self.siege = {"target": bid, "x": tx, "y": ty, "spot": [spot[0], spot[1]],
+                      "sspot": [sspot[0], sspot[1]], "trucks": [u.id for u in lobbers],
+                      "snipers": [spotter.id], "t": now, "kind": "lob"}
+        self.sieges += 1
+        others = [u.id for u in units if u.id != spotter.id]
+        self._move(others, spot[0], spot[1])
+        self._move([spotter.id], sspot[0], sspot[1])
+        self.wave_prog_t = now
+        return True
+
+    def _drive_lob_siege(self, sg: dict, tgt, trucks, spotters, units) -> None:
+        """One step of a catapult siege (see :meth:`_start_lob_siege`)."""
+        w = self.world
+        sx, sy = sg["spot"]
+        fx, fy = sx - sg["x"], sy - sg["y"]
+        fl = max(1.0, math.hypot(fx, fy))
+        px, py = -fy / fl, fx / fl
+        seen = w.is_visible_to(tgt, self.pid)
+        for k, t in enumerate(trucks):
+            if t.order in ABILITY_ORDERS:
+                continue
+            off = ((k + 1) // 2) * (1 if k % 2 else -1) * 1.3 * TILE
+            gx, gy = sx + px * off, sy + py * off
+            dt_ = _dist(t.x, t.y, sg["x"], sg["y"])
+            if seen and dt_ <= fl + 2.0 * TILE:
+                if not (t.order == "attack" and t.target_id == tgt.id):
+                    self._attack([t.id], tgt.id)
+            elif _dist(t.x, t.y, gx, gy) > 1.5 * TILE:
+                goal = getattr(t, "goal", None)
+                # (a unit that lost sight of its target walks in toward it)
+                walking_in = goal is not None and \
+                    _dist(goal[0], goal[1], sg["x"], sg["y"]) < fl - TILE
+                if t.order in ("idle", "attack") or not t.moving or walking_in:
+                    self._move([t.id], gx, gy)
+        for s in spotters:
+            ssx, ssy = sg["sspot"]
+            if s.order not in ABILITY_ORDERS and _dist(s.x, s.y, ssx, ssy) > 1.5 * TILE and \
+                    (s.order in ("idle", "attack") or not s.moving):
+                self._move([s.id], ssx, ssy)
 
     @staticmethod
     def _siege_mark_point(tgt, sniper) -> Tuple[float, float]:
@@ -3556,7 +3904,7 @@ class AIController:
         if tgt is not None and tgt.alive:
             self.siege_failed[sg["target"]] = self.time
         trucks = [i for i in sg["trucks"] if w.get(i) is not None]
-        if trucks:
+        if trucks and sg.get("kind", "mark") == "mark":
             w.cmd_fortify(trucks, False)
 
     def _drive_siege(self, units) -> bool:
@@ -3572,6 +3920,10 @@ class AIController:
             self._end_siege()
             return False
         sx, sy = sg["spot"]
+        if sg.get("kind", "mark") == "lob":
+            self._drive_lob_siege(sg, tgt, trucks, snipers, units)
+            self._guard_siege(sg, units, sx, sy)
+            return True
         fx, fy = sx - sg["x"], sy - sg["y"]
         fl = max(1.0, math.hypot(fx, fy))
         px, py = -fy / fl, fx / fl
@@ -3585,7 +3937,7 @@ class AIController:
             gx, gy = sx + px * off, sy + py * off
             if _dist(t.x, t.y, gx, gy) > 1.5 * TILE:
                 if t.order not in ABILITY_ORDERS and (t.order == "idle" or not t.moving):
-                    w.cmd_move([t.id], gx, gy)
+                    w.cmd_move([t.id], *self._unburnt(gx, gy))
             elif not t.moving:
                 w.cmd_fortify([t.id], True)
         ready = any(t.marks_artillery for t in trucks)
@@ -3593,14 +3945,20 @@ class AIController:
             ssx, ssy = sg["sspot"]
             if _dist(s.x, s.y, ssx, ssy) > 1.5 * TILE:
                 if s.order not in ABILITY_ORDERS and (s.order == "idle" or not s.moving):
-                    w.cmd_move([s.id], ssx, ssy)
+                    w.cmd_move([s.id], *self._unburnt(ssx, ssy))
             elif ready:
                 m = w.mark_of(s.id)
                 if m is None or not w.in_mark(self.pid, tgt):
                     mx, my = self._siege_mark_point(tgt, s)
                     if w.can_mark(s.id, mx, my)[0] and w.cmd_mark(s.id, mx, my):
                         self.marks += 1
-        # the rest of the wave guards the artillery and fights what comes close
+        self._guard_siege(sg, units, sx, sy)
+        return True
+
+    def _guard_siege(self, sg: dict, units, sx: float, sy: float) -> None:
+        """The rest of a besieging wave guards the artillery at (sx, sy) and
+        fights what comes close."""
+        w = self.world
         busy = set(sg["trucks"]) | set(sg["snipers"])
         others = [u for u in units if u.id not in busy]
         enemies = [e for e in w.visible_enemies(self.pid, sx, sy, 10 * TILE)
@@ -3613,7 +3971,6 @@ class AIController:
             if stray:
                 self._move(stray, sx, sy)
         self.wave_prog_t = self.time        # a siege is progress
-        return True
 
     # -- engineers -------------------------------------------------------------
     def _sabotage_target(self, eng, blds, power: float):
@@ -3753,6 +4110,259 @@ class AIController:
             if _dist(u.x, u.y, eng.x, eng.y) > 3 * TILE and (u.order == "idle" or not u.moving):
                 self._move([u.id], eng.x, eng.y)
 
+    # -- flamethrower burn raids (faction update) -----------------------------
+    def _burn_target(self) -> Optional[int]:
+        """An exposed known enemy oil rig to set on fire (no known defence
+        covers it, seen lately, not too far), most productive / nearest first."""
+        bx, by = self._base_centre()
+        best, bests = None, 0.0
+        for bid, v in self.known_buildings.items():
+            if v[0] != "oil_rig" or self.time - v[7] > 300.0 or \
+                    self._danger_at(v[1], v[2]) > 0.0:
+                continue
+            d = _dist(v[1], v[2], bx, by)
+            if d > 55 * TILE:
+                continue
+            score = 1.0 / (1.0 + d / (20 * TILE))
+            if score > bests:
+                best, bests = bid, score
+        return best
+
+    def _manage_burn(self, home, threatened: bool):
+        """Normal / hard Raider AIs send two flamethrowers (with a small
+        escort) to set an exposed enemy oil rig on fire: it stops pumping and
+        burns down (with napalm).  Returns the home units still free."""
+        if self.burn is not None:
+            self._drive_burn()
+            return home
+        if not self.prof["burn_raids"] or threatened or self.time < 360.0 or \
+                self.time - self.burn_t < BURN_PAUSE:
+            return home
+        flamers = [u for u in home if self._is_flamer(u) and u.hp >= 0.7 * u.max_hp
+                   and u.order in ("idle", "move", "guard")]
+        if len(flamers) < BURN_FLAMERS:
+            return home
+        bid = self._burn_target()
+        if bid is None:
+            return home
+        v = self.known_buildings[bid]
+        flamers.sort(key=lambda u: (_dist(u.x, u.y, v[1], v[2]), u.id))
+        team = [u.id for u in flamers[:BURN_FLAMERS]]
+        fighters = [u for u in home if self._is_fighter(u) and not u.is_air
+                    and u.id not in team and not self._is_flamer(u)
+                    and not self._is_lobber(u)]
+        n_esc = 2 if self.difficulty == "hard" else 1
+        if len(fighters) < n_esc + 3:
+            return home                 # keep a home army
+        fighters.sort(key=lambda u: (-u.defn.speed, u.id))
+        escort = [u.id for u in fighters[:n_esc]]
+        self.burn = {"units": team, "escort": escort, "target": bid, "t": self.time}
+        self.burn_t = self.time
+        self.burn_raids += 1
+        self._drive_burn()
+        busy = set(team) | set(escort)
+        return [u for u in home if u.id not in busy]
+
+    def _drive_burn(self) -> None:
+        r = self.burn
+        w = self.world
+        team = [u for u in (w.get(i) for i in r["units"]) if u is not None and u.alive]
+        escort = [u for u in (w.get(i) for i in r["escort"]) if u is not None and u.alive]
+        r["units"] = [u.id for u in team]
+        r["escort"] = [u.id for u in escort]
+        tgt = w.get(r["target"])
+        if tgt is not None and tgt.alive and tgt.burning and tgt.hp < 0.5 * tgt.max_hp:
+            # burning down anyway: another exposed building close by?
+            near = [e for e in w.visible_enemies(self.pid, tgt.x, tgt.y, 10 * TILE)
+                    if e.kind == "building" and not e.defn.wall and e.id != tgt.id
+                    and self._danger_at(e.x, e.y) <= 0.0]
+            if near:
+                nxt = min(near, key=lambda e: (not self._ignitable(e),
+                                               _dist(e.x, e.y, tgt.x, tgt.y)))
+                r["target"], tgt = nxt.id, nxt
+        if (not team or r["target"] not in self.known_buildings or tgt is None
+                or not tgt.alive or self.time - r["t"] > BURN_TIMEOUT):
+            self.burn = None
+            sx, sy = self.staging or self._compute_staging()
+            self._move([u.id for u in team + escort], sx, sy)
+            return
+        if w.is_visible_to(tgt, self.pid):
+            # (a threatening enemy close to the team is burnt first)
+            foes = [e for e in w.visible_enemies(self.pid, team[0].x, team[0].y, 4 * TILE)
+                    if e.kind == "unit" and e.weapons and not e.is_air]
+            for u in team:
+                if u.order in ABILITY_ORDERS:
+                    continue
+                t = min(foes, key=lambda e: _dist(e.x, e.y, u.x, u.y)) if foes else tgt
+                if not (u.order == "attack" and u.target_id == t.id):
+                    self._attack([u.id], t.id)
+                    if t is tgt and self._ignitable(tgt):
+                        self.rig_attacks += 1
+            gx, gy = team[0].x, team[0].y
+        else:
+            v = self.known_buildings[r["target"]]
+            gx, gy = self._snap(v[1], v[2])
+            lag = [u.id for u in team if u.order == "idle" or not u.moving]
+            if lag:
+                self._move(lag, gx, gy)
+            gx, gy = team[0].x, team[0].y
+        # the escort keeps close and shoots what shows up
+        near = [e for e in w.visible_enemies(self.pid, gx, gy, 8 * TILE) if e.kind == "unit"]
+        for u in escort:
+            if near:
+                t = self._best_target(u, near)
+                if t is not None and (u.order != "attack" or u.target_id != t.id):
+                    self._attack([u.id], t.id)
+                    continue
+            if _dist(u.x, u.y, gx, gy) > 3 * TILE and (u.order == "idle" or not u.moving):
+                self._move([u.id], gx, gy)
+
+    # -- cruise missiles (faction update, Coalition) ---------------------------
+    def _manage_missiles(self, threatened: bool) -> None:
+        """Buy a missile from spare oil once the army stands; fire a ready one
+        at the most valuable point the AI can SEE (``can_target_missile`` -
+        never at remembered positions).  With nothing worth it in sight the
+        com station's recon looks at the best remembered target first; the
+        bar for a strike drops while the missile waits."""
+        w = self.world
+        launchers = [b for b in w.buildings_of(self.pid)
+                     if b.defn.missile is not None and b.complete]
+        if not launchers:
+            self.missile_wait_t = None
+            self._missile_recon = False
+            self.missile_save = 0.0
+            return
+        p = w.players[self.pid]
+        ready = []
+        self.missile_save = 0.0
+        for b in launchers:
+            st = b.missile_state
+            if st == "ready":
+                ready.append(b)
+            elif st == "" and not threatened and self._army_ready():
+                need = b.defn.missile.cost + self.prof["missile_reserve"]
+                if self.prof["missile_save"] and self._army_share() >= MISSILE_ARMY_SHARE:
+                    self.missile_save = float(need)     # production keeps the oil
+                if self.planned is not None and self.planned_essential:
+                    need += data.building_def(self.faction, self.planned).cost
+                if p.oil >= need and w.can_buy_missile(b.id)[0] and w.cmd_buy_missile(b.id):
+                    self.missiles_bought += 1
+                    self.missile_save = 0.0
+            elif st == "loading" and not b.enabled and b.id not in self.switched_off:
+                w.cmd_set_enabled(b.id, True)   # (loading halts while disabled)
+        if not ready:
+            self.missile_wait_t = None
+            self._missile_recon = False
+            return
+        if self.missile_wait_t is None:
+            self.missile_wait_t = self.time
+        if self.time - self._missile_check_t < MISSILE_CHECK:
+            return
+        self._missile_check_t = self.time
+        self._missile_recon = False
+        need = self.prof["missile_min"] * 0.5 ** ((self.time - self.missile_wait_t)
+                                                   / MISSILE_PATIENCE)
+        b = ready[0]
+        aim = self._missile_aim(b)
+        if aim is None or aim[2] < need:
+            self._recon_for_missile(need)
+            return
+        if not b.enabled:
+            w.cmd_set_enabled(b.id, True)       # (launching needs no power)
+        if w.cmd_launch_missile(b.id, aim[0], aim[1]):
+            self.missiles += 1
+            self.missile_wait_t = None
+
+    @staticmethod
+    def _missile_worth(e, dmg: float) -> float:
+        """Worth of ``dmg`` missile damage on enemy entity ``e`` (oil)."""
+        if e.kind == "building":
+            if e.defn.wall:
+                return 0.0
+            base = MISSILE_WORTH.get(e.role, float(e.defn.cost))
+            if not e.complete:
+                base *= 0.5
+        else:
+            if e.defn.is_object:
+                return 0.0
+            base = float(e.defn.cost)
+            if e.moving:
+                base *= 0.6         # it may be gone when the missile comes down
+        hp = max(1.0, e.hp)
+        return base * min(1.0, dmg / hp) * (1.5 if dmg >= hp else 1.0)
+
+    def _missile_aim(self, launcher) -> Optional[Tuple[float, float, float]]:
+        """(x, y, worth) of the best visible strike point for ``launcher``'s
+        missile (centres of visible enemy ground entities), or None."""
+        w = self.world
+        wpn = data.WEAPONS[launcher.defn.missile.weapon]
+        radius = wpn.splash
+        best = None
+        for c in w.visible_enemies(self.pid):
+            if c.kind == "unit" and (c.is_air or c.defn.is_object or c.carried_by is not None):
+                continue
+            if c.kind == "building" and c.defn.wall:
+                continue
+            if not w.can_target_missile(self.pid, c.x, c.y):
+                continue
+            val = 0.0
+            for e in w.entities_in_radius(c.x, c.y, radius):
+                if e.owner == self.pid or (e.kind == "unit" and (
+                        e.is_air or e.carried_by is not None)):
+                    continue
+                if not w.is_visible_to(e, self.pid):
+                    continue        # (no planning with what the AI cannot see)
+                if e.kind == "building":
+                    d = point_rect_dist(c.x, c.y, *e.rect_px())
+                else:
+                    d = _dist(c.x, c.y, e.x, e.y)
+                f = max(0.0, 1.0 - wpn.splash_falloff * d / radius)
+                val += self._missile_worth(
+                    e, wpn.damage * f * data.damage_multiplier(wpn.warhead, e.armor))
+            if best is None or val > best[2]:
+                best = (c.x, c.y, val)
+        return best
+
+    def _recon_for_missile(self, need: float) -> None:
+        """No worthy target in sight: let the com station look at the best
+        remembered enemy building (the missile flies once it is visible)."""
+        w = self.world
+        st = next((b for b in w.buildings_of(self.pid)
+                   if b.defn.recon is not None and w.can_recon(b.id)[0]), None)
+        best, bests = None, 0.0
+        for v in self.known_buildings.values():
+            if self.time - v[7] > 400.0 or \
+                    self._tile_visible(int(v[1] // TILE), int(v[2] // TILE)):
+                continue
+            val = MISSILE_WORTH.get(v[0], 500.0) * 1.5
+            if val > bests:
+                best, bests = v, val
+        if best is None or bests < need:
+            return
+        self._missile_recon = True
+        if st is not None and w.cmd_recon(st.id, best[1], best[2]):
+            self.recon_t = self.time
+            self.recons += 1
+
+    # -- burning fields (faction update) ---------------------------------------
+    def _escape_fire(self, combat) -> None:
+        """Own infantry and light / medium vehicles standing in a fire step
+        out of it, also while they fight (the simulation only moves idle
+        units; heavy armour barely burns, fortified units cannot move).
+        Their next target is picked from outside the fire."""
+        w = self.world
+        if not w.fires:
+            return
+        for u in combat:
+            if u.is_air or u.armor == "heavy" or u.immobile or u.moving or \
+                    u.order in ABILITY_ORDERS or u.carried_by is not None or \
+                    not u.in_fire(w):
+                continue
+            spot = w.fire_escape(u)
+            if spot is not None:
+                w.cmd_move([u.id], spot[0], spot[1])
+                self.fire_escapes += 1
+
     # -- crushing --------------------------------------------------------------
     def _dodge_crushers(self) -> None:
         """Own infantry in front of a moving enemy heavy vehicle steps aside
@@ -3775,7 +4385,8 @@ class AIController:
                 side = 1.0 if rx * -hy + ry * hx >= 0.0 else -1.0
                 nx = u.x - hy * side * 2 * TILE + hx * TILE * 0.5
                 ny = u.y + hx * side * 2 * TILE + hy * TILE * 0.5
-                if w.ground_passable(int(nx // TILE), int(ny // TILE)):
+                if w.ground_passable(int(nx // TILE), int(ny // TILE)) and \
+                        not self._burning_tile(int(nx // TILE), int(ny // TILE)):
                     w.cmd_move([u.id], nx, ny)
 
     # ==================================================================
@@ -3854,6 +4465,10 @@ class AIController:
             "siege": _copy_job(self.siege),
             "siege_failed": [[int(k), float(v)] for k, v in self.siege_failed.items()],
             "raid": _copy_job(self.raid),
+            # faction update
+            "burn": _copy_job(self.burn),
+            "burn_t": self.burn_t,
+            "missile_wait_t": self.missile_wait_t,
             "counters": {k: getattr(self, k) for k in COUNTERS},
         }
 
@@ -3946,6 +4561,11 @@ class AIController:
         ai.siege = _load_siege(d.get("siege"))
         ai.siege_failed = {int(k): float(v) for k, v in d.get("siege_failed", [])}
         ai.raid = _load_raid(d.get("raid"))
+        # faction update (older saves have none of these)
+        ai.burn = _load_burn(d.get("burn"))
+        ai.burn_t = float(d.get("burn_t", -1e9))
+        mw = d.get("missile_wait_t")
+        ai.missile_wait_t = None if mw is None else float(mw)
         counters = d.get("counters") or {}
         for k in COUNTERS:
             setattr(ai, k, int(counters.get(k, 0)))
@@ -3967,7 +4587,9 @@ def _load_ferry(f) -> Optional[dict]:
 
 #: statistics counters of feature update 3 (saved under "counters")
 COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "sieges",
-            "scanner_drops", "sold", "walls", "field_repairs")
+            "scanner_drops", "sold", "walls", "field_repairs",
+            # faction update
+            "missiles_bought", "missiles", "burn_raids", "rig_attacks", "fire_escapes")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:
@@ -3982,14 +4604,18 @@ def _load_siege(g) -> Optional[dict]:
     if not isinstance(g, dict):
         return None
     try:
-        return {"target": int(g["target"]), "x": float(g["x"]), "y": float(g["y"]),
-                "spot": [float(g["spot"][0]), float(g["spot"][1])],
-                "sspot": [float(g["sspot"][0]), float(g["sspot"][1])],
-                "trucks": [int(i) for i in g["trucks"]],
-                "snipers": [int(i) for i in g["snipers"]],
-                "t": float(g.get("t", 0.0))}
+        out = {"target": int(g["target"]), "x": float(g["x"]), "y": float(g["y"]),
+               "spot": [float(g["spot"][0]), float(g["spot"][1])],
+               "sspot": [float(g["sspot"][0]), float(g["sspot"][1])],
+               "trucks": [int(i) for i in g["trucks"]],
+               "snipers": [int(i) for i in g["snipers"]],
+               "t": float(g.get("t", 0.0))}
     except (KeyError, TypeError, ValueError, IndexError):
         return None
+    if "kind" in g:
+        # faction update: "lob" (catapult trucks); older saves: sniper marks
+        out["kind"] = "lob" if g["kind"] == "lob" else "mark"
+    return out
 
 
 def _load_raid(r) -> Optional[dict]:
@@ -3998,6 +4624,17 @@ def _load_raid(r) -> Optional[dict]:
         return None
     try:
         return {"eng": int(r["eng"]), "escort": [int(i) for i in r["escort"]],
+                "target": int(r["target"]), "t": float(r.get("t", 0.0))}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _load_burn(r) -> Optional[dict]:
+    """Validated flamethrower burn raid from save data (None if missing or malformed)."""
+    if not isinstance(r, dict):
+        return None
+    try:
+        return {"units": [int(i) for i in r["units"]], "escort": [int(i) for i in r["escort"]],
                 "target": int(r["target"]), "t": float(r.get("t", 0.0))}
     except (KeyError, TypeError, ValueError):
         return None

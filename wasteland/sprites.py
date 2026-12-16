@@ -164,19 +164,26 @@ class SpriteBank:
                                 self.ROTATIONS, lambda a: outlined(render(model, a, col)))
 
     def unit_turret(self, faction: str, role: str, angle: float,
-                    body_angle: Optional[float] = None) -> Optional[Sprite]:
+                    body_angle: Optional[float] = None, variant: str = "") -> Optional[Sprite]:
         """Turret sprite (or None for units without a turret).
 
         The anchor is relative to the unit centre. If ``body_angle`` is given
         the turret mount offset (rotated with the hull) is included, so the
-        turret sits exactly on its ring; otherwise it is centred.
+        turret sits exactly on its ring; otherwise it is centred. ``variant``
+        picks one of ``UnitModel.turret_variants`` (the catapult's arm
+        poses); unknown variants give the normal turret.
         """
         um = models.unit_model(faction, role)
         if um.turret is None:
             return None
         col = self.team_color(faction)
-        surf, (ax, ay) = self._cached_rot(("turret", faction, role), self.rot_index(angle),
-                                          self.ROTATIONS, lambda a: render(um.turret, a, col))
+        model = um.turret_variants.get(variant) if variant else None
+        if model is None:
+            model, key = um.turret, ("turret", faction, role)
+        else:
+            key = ("turret", faction, role, variant)
+        surf, (ax, ay) = self._cached_rot(key, self.rot_index(angle), self.ROTATIONS,
+                                          lambda a: render(model, a, col))
         if body_angle is not None:
             ox, oy = self.turret_offset(faction, role, body_angle)
             return surf, (ax + ox, ay + oy)
@@ -408,6 +415,41 @@ class SpriteBank:
         mx, my = bm.spinner_mount
         return surf, (ax + int(round(mx - w * TILE / 2)), ay + int(round(my - h * TILE / 2)))
 
+    def building_overlay(self, faction: str, role: str, stage: str) -> Optional[Sprite]:
+        """A moving part drawn over the building sprite (the missile
+        launcher's erector + missile in ``stage``, see
+        ``models.LAUNCHER_STAGES``); anchor relative to the footprint top-left.
+        None if the building has no such stage."""
+        bm = models.building_model(faction, role)
+        m = bm.overlays.get(stage)
+        if m is None:
+            return None
+        key = ("o", faction, role, stage)
+        spr = self._building_sprites.get(key)
+        if spr is None:
+            spr = _fin(render(m, 0.0, self.team_color(faction)))
+            self._building_sprites[key] = spr
+        return spr
+
+    def building_overlay_shadow(self, faction: str, role: str, stage: str) -> Optional[Sprite]:
+        """Ground shadow of :meth:`building_overlay` (an upright missile casts
+        a long one)."""
+        bm = models.building_model(faction, role)
+        m = bm.overlays.get(stage)
+        if m is None:
+            return None
+        key = ("os", faction, role, stage)
+        spr = self._building_sprites.get(key)
+        if spr is None:
+            spr = _fin(render_shadow(m, 0.0, alpha=100))
+            self._building_sprites[key] = spr
+        return spr
+
+    def building_fire_points(self, faction: str, role: str) -> List[Tuple[float, float, float]]:
+        """(x, y, z) spots in footprint coordinates where a burning oil rig
+        shows its flames (empty for other buildings)."""
+        return list(models.building_model(faction, role).fire_points)
+
     def building_tool_points(self, faction: str, role: str) -> List[Tuple[float, float, float]]:
         """(x, y, z) tips of the repair rigs in footprint coordinates."""
         return list(models.building_model(faction, role).tool_points)
@@ -504,7 +546,8 @@ class SpriteBank:
             yaw = 2.45
             if um.turret is not None:
                 mx, my = um.turret_mount
-                m.add(um.turret.move(mx, my))
+                # a dedicated pose reads better in the small picture (catapult)
+                m.add(um.turret_variants.get("icon", um.turret).move(mx, my))
             return m, yaw
         bdef = data.BUILDINGS.get((faction, role))
         if getattr(bdef, "wall", False):
@@ -518,6 +561,8 @@ class SpriteBank:
             return m, 0.0
         bm = models.building_model(faction, role)
         m = Model([bm.complete])
+        if "ready" in bm.overlays:
+            m.add(bm.overlays["ready"])        # the launcher with its missile up
         if bm.turret is not None:
             mx, my = bm.turret_mount
             m.add(bm.turret.rot_z(2.3).move(mx, my))
@@ -576,7 +621,12 @@ class SpriteBank:
         jobs: List[Callable[[], object]] = []
         n = self.ROTATIONS
         for f in facs:
+            # only what the faction can field (+ legacy units of old saves);
+            # the other faction's content renders on demand if ever needed
+            legacy = data.LEGACY_UNIT_ROLES.get(f, ())
             for role in data.UNIT_ROLES:
+                if not (data.unit_available(f, role) or role in legacy):
+                    continue
                 um = models.unit_model(f, role)
                 frames = [0] + ([1, 2] if um.walk else [])
                 for i in range(n):
@@ -591,14 +641,24 @@ class SpriteBank:
                     jobs.append(lambda f=f, r=role, a=a: self.unit_shadow(f, r, a))
                     if um.turret is not None:
                         jobs.append(lambda f=f, r=role, a=a: self.unit_turret(f, r, a))
+                    for var in um.turret_variants:
+                        if var not in um.lazy_variants:
+                            jobs.append(lambda f=f, r=role, a=a, v=var:
+                                        self.unit_turret(f, r, a, variant=v))
                 if um.rotor is not None:
                     jobs.append(lambda f=f, r=role: self.rotors(f, r, 0.0, 0.0))
                 jobs.append(lambda f=f, r=role: self.icon(f, r, self.ICON_SIZE))
             for role in data.BUILDING_ROLES:
+                if not data.building_available(f, role):
+                    continue
                 for st in BUILDING_STATES:
                     jobs.append(lambda f=f, r=role, st=st: self.building(f, r, st))
                     jobs.append(lambda f=f, r=role, st=st: self.building_shadow(f, r, st))
                 bm = models.building_model(f, role)
+                for stage in bm.overlays:
+                    jobs.append(lambda f=f, r=role, st=stage: self.building_overlay(f, r, st))
+                    jobs.append(lambda f=f, r=role, st=stage:
+                                self.building_overlay_shadow(f, r, st))
                 if bm.turret is not None:
                     for i in range(n):
                         a = i * _TWO_PI / n

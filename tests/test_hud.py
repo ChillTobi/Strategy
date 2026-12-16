@@ -94,7 +94,7 @@ def test_dozer_shows_construction_menu_with_reasons(game):
     game.input.select_ids([dozer.id])
     game.hud.update(0.0)
     roles = [b.role for b in game.hud.buttons]
-    assert roles == list(data.CONSTRUCTION_MENU)
+    assert roles == list(data.construction_menu(game.world.players[0].faction))
     by = {b.role: b for b in game.hud.buttons}
     assert by["power_plant"].enabled
     assert not by["vehicle_factory"].enabled and "Requires" in by["vehicle_factory"].reason
