@@ -846,13 +846,13 @@ class Effects:
         ux, uy = (tx - x) / d, (ty - y) / d
         col = "napalm_y" if hot else "fire_y"
         self._add(Particle("glow", x, y, z, 0.1, 5, "fire", L_GLOW))
-        for i in range(6):
+        for i in range(10):                # a dense gout, thickening towards the target
             k = rng.uniform(0.85, 1.1)
-            p = Particle("flame", x, y, z, life * rng.uniform(0.9, 1.15), 1.6 + i * 0.2, col,
-                         L_FIRE, vx=ux * sp * k + rng.uniform(-14, 14),
-                         vy=uy * sp * k + rng.uniform(-14, 14),
-                         vz=(tz - z) / life + rng.uniform(0, 10), grow=10.0, alpha=0.95,
-                         delay=i * 0.03)
+            p = Particle("flame", x, y, z, life * rng.uniform(0.95, 1.25), 3.0 + i * 0.45, col,
+                         L_FIRE, vx=ux * sp * k + rng.uniform(-16, 16),
+                         vy=uy * sp * k + rng.uniform(-16, 16),
+                         vz=(tz - z) / life + rng.uniform(0, 10), grow=16.0, alpha=0.95,
+                         delay=i * 0.02)
             self._add(p)
 
     def fire_splash(self, x: float, y: float, radius: float = 48.0, hot: bool = False) -> None:

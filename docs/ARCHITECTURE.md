@@ -1709,7 +1709,9 @@ keep working (`saveload.validate` accepts every role of `ALL_UNIT_ROLES`).
   barrel fields big, rig fires around the rig; `b.burning` rigs: flames on the
   derrick).  Projectiles: `flame` (short orange stream / fireball from the
   nozzle), `barrel` (tumbling burning barrel on its arc, shadow on the ground),
-  `missile` (big missile with a long smoke trail, climbing from the launcher).
+  `missile` (big missile with a long smoke trail, climbing from the launcher;
+  the viewer's OWN missiles are drawn after the fog so a strike over unseen
+  ground stays visible to the player who ordered it).
   Effects: `ignite`, `barrel_impact` (splash of burning oil), `missile_impact`
   (large blast, screen shake), `missile_launched` (launch plume), heavy
   vehicles in fire may show heat shimmer.  Fires are visible through the fog

@@ -382,7 +382,12 @@ class WorldRenderer:
         projs = getattr(world, "projectiles", ())
         if fx is not None and hasattr(fx, "track_projectiles"):
             fx.track_projectiles(projs)
-        self._draw_projectiles(surf, projs, ox, oy, vr)
+        # the viewer's own cruise missiles fly above the fog (drawn after it):
+        # the player follows the strike they ordered over unseen ground too
+        own_missiles = [p for p in projs if getattr(p, "kind", "") == "missile"
+                        and getattr(p, "owner", None) == viewer_pid]
+        self._draw_projectiles(surf, [p for p in projs if p not in own_missiles]
+                               if own_missiles else projs, ox, oy, vr)
 
         # ---- flames of burning fields and burning rigs ----------------------
         self._draw_fire_flames(surf, buildings, ox, oy, amb_dt)
@@ -421,6 +426,8 @@ class WorldRenderer:
                 player = None
             if player is not None:
                 self.terrain.draw_fog(surf, cam_x, cam_y, vr, player)
+        if own_missiles:
+            self._draw_projectiles(surf, own_missiles, ox, oy, vr)
 
         # ---- overlays ------------------------------------------------------
         self._draw_reveals(surf, viewer_pid, ox, oy, vr)
@@ -903,7 +910,7 @@ class WorldRenderer:
         exhaust flame and its shadow on the ground."""
         z = getattr(p, "z", 0.0)
         gx, gy = p.x + z * _SHADOW_DX * 0.5 + ox, p.y + z * _SHADOW_DY * 0.5 + oy
-        pygame.draw.line(surf, (40, 36, 30), (gx - ca * 7, gy - sa * 7), (gx + ca * 7, gy + sa * 7),
+        pygame.draw.line(surf, (40, 36, 30), (gx - ca * 10, gy - sa * 10), (gx + ca * 10, gy + sa * 10),
                          3)
         # climb rate on its arc (Projectile.update): z ~ sin(frac * pi) * apex
         total = max(1.0, float(getattr(p, "total", 1.0)))
@@ -916,17 +923,17 @@ class WorldRenderer:
         dx, dy = dx / n, dy / n
         fx = self.effects
         if fx is not None and hasattr(fx, "_glow"):
-            g = fx._glow(10, "exhaust", 8)
-            surf.blit(g, (sx - dx * 9 - 10, sy - dy * 9 - 10), special_flags=pygame.BLEND_RGB_ADD)
-        tail = (sx - dx * 7, sy - dy * 7)
-        nose = (sx + dx * 7, sy + dy * 7)
-        pygame.draw.line(surf, (30, 30, 30), tail, nose, 5)
-        pygame.draw.line(surf, _MISSILE, tail, nose, 3)
-        pygame.draw.line(surf, (60, 64, 60), (sx + dx * 4, sy + dy * 4), nose, 3)
-        pygame.draw.line(surf, (30, 30, 30), (tail[0] - dy * 3, tail[1] + dx * 3),
-                         (tail[0] + dy * 3, tail[1] - dx * 3), 2)               # fins
-        pygame.draw.line(surf, (255, 236, 180), (tail[0] - dx * 5, tail[1] - dy * 5), tail, 3)
-        pygame.draw.line(surf, (255, 255, 240), (tail[0] - dx * 3, tail[1] - dy * 3), tail, 1)
+            g = fx._glow(14, "exhaust", 8)
+            surf.blit(g, (sx - dx * 13 - 14, sy - dy * 13 - 14), special_flags=pygame.BLEND_RGB_ADD)
+        tail = (sx - dx * 10, sy - dy * 10)
+        nose = (sx + dx * 10, sy + dy * 10)
+        pygame.draw.line(surf, (30, 30, 30), tail, nose, 6)
+        pygame.draw.line(surf, _MISSILE, tail, nose, 4)
+        pygame.draw.line(surf, (60, 64, 60), (sx + dx * 6, sy + dy * 6), nose, 4)
+        pygame.draw.line(surf, (30, 30, 30), (tail[0] - dy * 4, tail[1] + dx * 4),
+                         (tail[0] + dy * 4, tail[1] - dx * 4), 2)               # fins
+        pygame.draw.line(surf, (255, 236, 180), (tail[0] - dx * 7, tail[1] - dy * 7), tail, 4)
+        pygame.draw.line(surf, (255, 255, 240), (tail[0] - dx * 4, tail[1] - dy * 4), tail, 2)
 
     @staticmethod
     def _draw_bomb(surf, p, sx, sy, ox, oy, ca, sa) -> None:

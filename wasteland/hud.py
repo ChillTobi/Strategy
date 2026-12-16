@@ -732,6 +732,8 @@ class Sidebar:
         self.missile_alert_until = -1.0
         #: ids of buildings a cruise missile destroyed in the current event batch
         self._missile_kills: set = set()
+        #: ids of buildings an engineer's charge destroyed in the current event batch
+        self._sabotage_kills: set = set()
         self._build_abilities = 1      # command rows under the construction menu
         self._ability_top = 0
         self.menu_button = Button((0, 0, 10, 10), "MENU", self.game.open_pause_menu, size=16)
@@ -889,8 +891,11 @@ class Sidebar:
         """Look at a whole event batch before its events are handled one by
         one: buildings that a cruise missile destroyed (their ``destroyed``
         event comes before the ``missile_impact`` of the same tick) get a
-        "destroyed by missile" message."""
+        "destroyed by missile" message.  Buildings blown up by an engineer's
+        charge get only the sabotage message (no second "destroyed" line)."""
         self._missile_kills = set()
+        self._sabotage_kills = {ev.get("building") for ev in events
+                                if ev.get("type") == "sabotage" and ev.get("destroyed")}
         hits = [ev for ev in events if ev.get("type") == "missile_impact"]
         if not hits:
             return
@@ -915,8 +920,8 @@ class Sidebar:
         if t == "destroyed":
             role = ev.get("role", "")
             if ev.get("kind") == "building":
-                if self._is_wall(role):
-                    return              # wall segments are not worth a message
+                if self._is_wall(role) or ev.get("id") in self._sabotage_kills:
+                    return              # walls: not worth it; sabotage: its own message
                 how = " by missile" if ev.get("id") in self._missile_kills else ""
                 if ev.get("pid") == pid:
                     self.notify(f"{self._bname(pid, role)} destroyed{how}", "bad")
@@ -2805,10 +2810,14 @@ class Sidebar:
             surf.blit(safe_icon(sp, e.faction, e.role, (50, 33)), (r.x + 6, r.y + 4))
             x, w = r.x + 62, right - r.x - 62
             name = e.defn.name if len(ents) == 1 else f"{len(ents)} units selected"
-            size = next((sz for sz in (15, 13, 12)
-                         if text(name, sz, Theme.AMBER, True).get_width() <= w), 12)
-            blit_text(surf, fit_text(name, w, size, True), (x, r.y + 3 + (15 - size) // 2), size,
-                      Theme.AMBER, bold=True)
+            size = next((sz for sz in (15, 13, 12, 11, 10)
+                         if text(name, sz, Theme.AMBER, True).get_width() <= w), None)
+            if size is not None:
+                blit_text(surf, name, (x, r.y + 3 + (15 - size) // 2), size, Theme.AMBER,
+                          bold=True)
+            else:
+                # a narrow header (commands beside it): squeeze before cutting
+                surf.blit(_squeezed_label(name, w, Theme.AMBER, 10, True, 0.75), (x, r.y + 6))
             hp = sum(u.hp for u in ents) / max(1.0, sum(u.max_hp for u in ents))
             self._draw_hp(surf, x, r.y + 24, w, hp)
             return
