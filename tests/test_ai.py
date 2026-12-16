@@ -174,6 +174,8 @@ def test_buildings_are_spaced_and_exits_free(duel_small, duel_medium):
             own = [b for b in w.buildings_of(pid) if b.role != "oil_rig"]
             for i, a in enumerate(own):
                 for b in own[i + 1:]:
+                    if a.defn.wall and b.defn.wall:
+                        continue        # wall segments join by design
                     gap_x = max(b.tx - (a.tx + a.w), a.tx - (b.tx + b.w))
                     gap_y = max(b.ty - (a.ty + a.h), a.ty - (b.ty + b.h))
                     assert max(gap_x, gap_y) >= 1, (a.role, b.role, a.tx, a.ty, b.tx, b.ty)
