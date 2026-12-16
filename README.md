@@ -232,7 +232,7 @@ The context panel shows:
 * **Barracks, factory, heliport or main building selected**: its
   production menu. Left-click queues one unit, Shift + click queues five, and
   right-click cancels the last queued unit of that type with a full refund.
-  Up to 5 units per queue.
+  Up to 10 units per queue (the strip under the buttons shows all 10 slots).
 * **Cruise missile launcher selected** (Coalition): **BUY MISSILE** (B,
   3000 oil; its tooltip says why it is unavailable: not enough oil, a missile
   is loading or already loaded; right-click cancels a loading missile with a

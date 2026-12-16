@@ -304,7 +304,8 @@ class Projectile:
   gives up with `cannot_build` "Construction site unreachable". A site has
   no sight until work on it has started. Completed refinery spawns its
   free harvester which auto-harvests the nearest own rig.
-* **Production**: buildings with `produces` hold a queue (max `MAX_QUEUE`).
+* **Production**: buildings with `produces` hold a queue (max `MAX_QUEUE` = 10;
+  a Shift-click in the HUD queues `QUEUE_BATCH` = 5).
   `cmd_train` checks `can_produce` (completed producer building owned,
   prereqs, main building **not** required for training) and oil, pays, enqueues.
   Progress `dt / build_time` × (`LOW_POWER_PRODUCTION_FACTOR` if low power).

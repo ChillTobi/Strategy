@@ -907,7 +907,8 @@ OIL_FIELD_RESERVE = 30000        # oil per field before it runs dry (25 min for 
 HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
 LOW_POWER_PRODUCTION_FACTOR = 0.5  # production speed when consumption > production
-MAX_QUEUE = 5                    # production queue length per building
+MAX_QUEUE = 10                   # production queue length per building
+QUEUE_BATCH = 5                  # units queued by one Shift-click on a production button
 HELI_ALTITUDE = 48               # px (world z) cruising altitude for aircraft
 
 # -- content update tuning -------------------------------------------------
