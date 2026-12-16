@@ -1862,7 +1862,7 @@ class Sidebar:
             if snd:
                 snd.play("click", 0.6)
         elif b.kind == "train":
-            n = data.MAX_QUEUE if shift else 1
+            n = data.QUEUE_BATCH if shift else 1
             for _ in range(n):
                 if not world.cmd_train(self._subj.id, b.role):
                     break
@@ -2058,7 +2058,8 @@ class Sidebar:
                     lines.append((b.reason, Theme.BAD))
                 else:
                     lines.append((f"Left-click [{b.hotkey_name}]: queue one", Theme.TEXT_DIM))
-                    lines.append((f"Shift-click: queue {data.MAX_QUEUE}", Theme.TEXT_DIM))
+                    lines.append((f"Shift-click: queue {data.QUEUE_BATCH} (max {data.MAX_QUEUE})",
+                                  Theme.TEXT_DIM))
                     lines.append(("Right-click: cancel (refund)", Theme.TEXT_DIM))
             elif b.kind == "research":
                 up = data.upgrade_def(b.faction, b.role)
@@ -3207,9 +3208,15 @@ class Sidebar:
         y = self._strip_y()
         blit_text(surf, "QUEUE", (r.x + 8, y + 2), 10, Theme.AMBER_DIM, bold=True, shadow=False)
         x = r.x + 8
-        sz = (40, 26)
-        for i in range(data.MAX_QUEUE):
-            cell = pygame.Rect(x + i * (sz[0] + 4), y + 14, sz[0], sz[1])
+        n = data.MAX_QUEUE
+        gap = 4 if n <= 5 else 2
+        # all slots share one row: shrink the cells so a long queue still fits
+        cw = max(14, min(40, (r.w - 16 - gap * (n - 1)) // n))
+        sz = (cw, 26)
+        blit_text(surf, f"{len(q)}/{n}", (r.x + 52, y + 2), 10,
+                  Theme.AMBER if len(q) >= n else Theme.TEXT_DIM, shadow=False)
+        for i in range(n):
+            cell = pygame.Rect(x + i * (sz[0] + gap), y + 14, sz[0], sz[1])
             if i < len(q):
                 surf.blit(safe_icon(self.game.sprites, bld.faction, q[i]["role"], sz), cell)
                 if i == 0:
