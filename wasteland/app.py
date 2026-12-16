@@ -54,6 +54,8 @@ MAX_SIM_STEPS = 5
 GAME_OVER_DELAY = 2.5
 #: seconds between two looks for visible fires (crackling ambience)
 FIRE_SOUND_EVERY = 0.5
+#: input events after which the sound acknowledges new selections / orders
+_ACK_EVENTS = (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)
 
 
 def _finite(v) -> Optional[float]:
@@ -207,6 +209,16 @@ class GameScene(Scene):
     # events
     # ------------------------------------------------------------------
     def handle_event(self, ev) -> None:
+        snd = self.sound
+        if snd is None or ev.type not in _ACK_EVENTS:
+            self._handle_event(ev)
+            return
+        # sound hook: a radio voice / engine rev answers orders and selections
+        before = snd.order_snapshot(self.world, self.input.selection, self.pid)
+        self._handle_event(ev)
+        snd.acknowledge(self.world, before, self.input.selection, self.pid)
+
+    def _handle_event(self, ev) -> None:
         if ev.type == getattr(pygame, "WINDOWFOCUSLOST", -1):
             self.reset_pointer_state()
             return
@@ -310,6 +322,7 @@ class GameScene(Scene):
             if self._fire_sound_t <= 0.0:
                 self._fire_sound_t = FIRE_SOUND_EVERY
                 self.sound.fire_ambience(self.visible_fires())
+            self.sound.update_world(self.world, self.pid, dt)    # engine / rotor loops
             self.sound.update()
         self.input.update(dt)
         self.hud.update(dt)
@@ -495,7 +508,8 @@ class App:
         self.clock = pygame.time.Clock()
         self.sound: Optional[SoundManager] = None
         if enable_sound and not self.args.no_sound:
-            self.sound = SoundManager(self.settings.sfx_volume)
+            # the effects load from the cache / synthesise in a background thread
+            self.sound = SoundManager(self.settings.sfx_volume, background=True)
             if not self.sound.enabled:
                 self.sound = None
         Widget.click_hook = (lambda: self.sound.play("click", 0.7)) if self.sound else None

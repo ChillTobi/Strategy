@@ -83,6 +83,7 @@ class UserSettings:
     edge_scroll: bool = True
     edge_margin: int = 12            # px from window border that triggers scrolling
     sfx_volume: float = 0.6          # 0..1
+    music_volume: float = 0.4        # 0..1, 0 = no music (nothing is generated)
     show_fps: bool = False
     # defaults pre-filled in the New Game screen
     difficulty: str = "normal"
@@ -143,7 +144,7 @@ class UserSettings:
             return int(min(max(n, SCROLL_SPEED_RANGE[0]), SCROLL_SPEED_RANGE[1]))
         if name == "edge_margin":
             return int(min(max(n, EDGE_MARGIN_RANGE[0]), EDGE_MARGIN_RANGE[1]))
-        if name == "sfx_volume":
+        if name in ("sfx_volume", "music_volume"):
             return min(max(n, 0.0), 1.0)
         return type(default)(n)
 

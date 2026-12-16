@@ -884,7 +884,8 @@ class SaveLoadScene(OverlayMenu):
 # ---------------------------------------------------------------------------
 
 class SettingsScene(OverlayMenu):
-    """Resolution, fullscreen, scroll speed, edge scroll, sfx volume, FPS."""
+    """Resolution, fullscreen, scroll speed, edge scroll, effects and music
+    volume, FPS."""
 
     title = "Settings"
     window_size = (640, 480)
@@ -911,6 +912,10 @@ class SettingsScene(OverlayMenu):
         y += rows
         self.ui.add(Slider((c.x, y, c.w, 36), "Effects volume", s.sfx_volume, 0.0, 1.0, 0.05,
                            lambda v: f"{int(round(v * 100))}%", self._set_vol))
+        y += rows
+        self.ui.add(Slider((c.x, y, c.w, 36), "Music volume", s.music_volume, 0.0, 1.0, 0.05,
+                           lambda v: f"{int(round(v * 100))}%" if v > 0 else "Off",
+                           self._set_music, tooltip="Background music (0 = off)"))
         y += rows
         self.ui.add(Toggle((c.x, y, c.w, 36), "Show FPS", s.show_fps, self._set_fps))
         r = self.window_rect()
@@ -944,6 +949,12 @@ class SettingsScene(OverlayMenu):
         self.app.settings.sfx_volume = round(float(v), 2)
         if self.app.sound:
             self.app.sound.set_volume(v)
+        self._changed()
+
+    def _set_music(self, v) -> None:
+        self.app.settings.music_volume = round(float(v), 2)
+        if getattr(self.app, "music", None) is not None:
+            self.app.music.set_volume(v)
         self._changed()
 
     def _set_fps(self, v) -> None:
