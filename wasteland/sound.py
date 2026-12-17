@@ -22,10 +22,10 @@ Layout
   per-sound and per-category voice limits with priorities (explosions >
   cannons > rockets > small arms; the oldest voice of a full category is
   stolen), a bus limiter that keeps the summed level below clipping and ducks
-  small arms under big blasts, looping engine beds for moving units near the
-  camera (one mixer channel per engine class, not per unit), a ~2 s rotor
-  burst when helicopters are sent to a new position (section 14: no
-  continuous rotor bed) and radio acknowledgements of the player's orders.
+  small arms under big blasts, a ~2 s engine / rotor burst when vehicles or
+  helicopters near the camera are sent to a new position (one mixer channel
+  per engine class, not per unit; no continuous engine or rotor bed) and
+  radio acknowledgements of the player's orders.
 """
 from __future__ import annotations
 
@@ -190,6 +190,10 @@ _LOOP_FADE = 1.6            # volume change per second (fade in / out)
 #: ROTOR_FADE s fading out); a group order plays one burst per rotor class
 ROTOR_LOOPS = ("rotor_light", "rotor_heavy")
 ROTOR_BURST = 2.0
+#: engines work the same way since: every vehicle sent to a new position is
+#: heard for ROTOR_BURST s (one burst per engine class for a group order), and
+#: there is no engine bed while vehicles just keep driving
+BURST_LOOPS = LOOP_NAMES
 ROTOR_FADE = 0.8
 #: a new burst of the same rotor class starts no sooner than this (s) after the last
 ROTOR_RETRIGGER = 0.6
@@ -1858,7 +1862,7 @@ class SoundManager:
         #: section 14 (R6): last destination of each helicopter, and per rotor
         #: class [burst start, burst end, attenuation, pan]
         self._heli_goal: Dict[int, Optional[tuple]] = {}
-        self._rotor_burst: Dict[str, list] = {n: [-1e9, -1e9, 0.0, 0.0] for n in ROTOR_LOOPS}
+        self._rotor_burst: Dict[str, list] = {n: [-1e9, -1e9, 0.0, 0.0] for n in BURST_LOOPS}
         self._ack_t = -1e9
         self._seq = 0
         self._loaded = False
@@ -2430,7 +2434,17 @@ class SoundManager:
                         self._rotor_start(rotor, e.x, e.y, now)
                     active = False
                 else:
-                    active = bool(e.moving)
+                    # like the rotors: no engine bed while driving - a short
+                    # burst when the vehicle is sent to a new position
+                    goal = getattr(e, "attack_pos", None) if e.order == "attack_move" \
+                        else getattr(e, "goal", None)
+                    goals[e.id] = goal
+                    old = self._heli_goal.get(e.id)
+                    if (cls is not None and goal is not None and e.id in self._heli_goal
+                            and (old is None or math.hypot(goal[0] - old[0], goal[1] - old[1])
+                                 > ROTOR_NEW_POS)):
+                        self._rotor_start(cls, e.x, e.y, now)
+                    active = False
                 if cls is not None and active:
                     a = self._attenuation(e.x, e.y)
                     if a > 0.0:
@@ -2460,7 +2474,7 @@ class SoundManager:
             self.play(name, 0.8, e.x, e.y)
         for name, (count, best, sx, sa) in targets.items():
             lp = self._loops[name]
-            if count and name in ROTOR_LOOPS:
+            if count and name in BURST_LOOPS:
                 lp.target = _LOOP_GAIN[name] * best
                 lp.pan = self._rotor_burst[name][3]
             elif count:

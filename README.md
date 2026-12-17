@@ -686,9 +686,9 @@ sound and the music are part of this project and covered by its licence
 
 **Sound effects** (`wasteland/sound.py`): weapons (rifles, machine guns,
 autocannons, cannons, artillery, rockets, missiles, bombs, flamethrowers,
-burning barrels), vehicle engines near the camera, helicopter rotors (a
-short ~2 s burst when helicopters are sent to a new position, take-off and
-landing - no continuous rotor drone), a laser beep for sniper designations,
+burning barrels), vehicle engines and helicopter rotors near the camera (a
+short ~2 s burst when a vehicle or helicopter is sent to a new position,
+plus take-off and landing - no continuous engine or rotor drone), a laser beep for sniper designations,
 soldiers' radio acknowledgements and cries, UI sounds. Every sound has
 several variants with small pitch / volume changes, is panned by its position
 on screen, attenuated by distance and mixed with voice limits and a limiter
