@@ -149,7 +149,8 @@ _DUCK = 0.6
 _DUCK_TIME = 0.35
 
 #: sound by weapon id (the soldier's rifle, the hawk's chin gun, ...)
-_WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "heli_mg": "heli_mg",
+_WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_mg": "mg",
+                 "heli_mg": "heli_mg",
                  "tower_mg": "autocannon", "hq_machine_cannon": "hq_cannon", "aa_cannon": "flak",
                  "tower_flak": "flak", "sniper_rifle": "sniper", "truck_cannon": "cannon",
                  "heavy_cannon": "tank_cannon", "tower_cannon": "tower_cannon",
@@ -174,7 +175,7 @@ _ARTILLERY_RANGE = 1.25
 _WHISTLE_LEAD = 0.85
 
 # -- looping engine / rotor beds --------------------------------------------
-_LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light",
+_LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": "loop_light",
                  "cannon_truck": "loop_truck", "rocket_truck": "loop_truck",
                  "catapult_truck": "loop_truck", "heavy": "loop_heavy",
                  "bulldozer": "loop_dozer", "harvester": "loop_harvester",
@@ -2220,9 +2221,13 @@ class SoundManager:
                 self.play("bomb_whistle", 1.0, x, y)
             elif t == "bomb_explode":
                 self.play("bomb", 1.0, x, y)
+            elif t == "unload" and event.get("bailout"):
+                # section 15: the crew of a wrecked Patrol Jeep scrambles out
+                self.play("clunk", 0.7, x, y)
             elif t in ("pickup", "unload") and event.get("infantry"):
                 # soldiers climb in / jump out of the landed transport
-                self.play("clunk", 0.45, x, y)
+                # (a Patrol Jeep: a softer door clunk)
+                self.play("clunk", 0.35 if event.get("ground") else 0.45, x, y)
             elif t == "pickup":
                 self.play("winch", 1.0, x, y)
             elif t == "unload":
@@ -2313,6 +2318,12 @@ class SoundManager:
                 self.play("dry_fire")
             elif t == "heli_mode":
                 self.play("clunk")
+            elif t == "med_vehicle":
+                # section 15: a Patrol Jeep with two trained medics is a MedVehicle
+                if event.get("active"):
+                    self.play("repaired")
+            elif t == "med_heal":
+                self.play("heal", 0.5, x, y)            # soft chime (throttled)
             elif t == "wall_placed":
                 self.play("placed")
             elif t in ("building_repaired", "field_repaired"):

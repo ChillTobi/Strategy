@@ -149,7 +149,7 @@ def test_wrap_text_keeps_numbers_with_their_unit():
 def test_start_units_and_factory_name(app):
     g = app.top
     w = g.world
-    assert own(w, "bulldozer") and own(w, "buggy")
+    assert own(w, "bulldozer") and own(w, "patrol_jeep")
     fac = data.building_def("coalition", "vehicle_factory")
     assert fac.name == "Factory"
     # the main building no longer trains harvesters
@@ -291,7 +291,7 @@ def test_a_key_scrolls_only_without_attackers(app):
     assert cam.x < x0 - 20
     assert g.input.target_mode is None
     cam.center_on(cam.map_px_w / 2, cam.map_px_h / 2)
-    select(app, own(w, "buggy"))
+    select(app, own(w, "patrol_jeep"))
     x0 = cam.x
     post(pygame.KEYDOWN, key=pygame.K_a, mod=0, unicode="a", scancode=0)
     for _ in range(10):
@@ -467,7 +467,7 @@ def test_unit_sold_on_the_repair_pad(app):
     c = hq_tile(w)
     powered(w)
     rs = place(w, "repair_station", (c[0] - 7, c[1] + 3))
-    bug = own(w, "buggy")[0]
+    bug = own(w, "patrol_jeep")[0]
     assert bug.hp >= bug.max_hp - 1e-6
     select(app, [bug])
     look_at(app, rs)
@@ -722,7 +722,7 @@ def test_fortify_toggle_progress_and_move_notice(app):
     w = g.world
     h = hq(w)
     ct = w.spawn_unit(0, "cannon_truck", h.x - 120, h.y + 120)
-    bug = own(w, "buggy")[0]
+    bug = own(w, "patrol_jeep")[0]
     select(app, [ct])
     look_at(app, ct)
     assert roles(g) == ["attack", "fortify", "stop_fire"]
@@ -789,7 +789,7 @@ def test_engineer_cursors_field_repair_and_sabotage(app):
     w = g.world
     h = hq(w)
     eng = w.spawn_unit(0, "engineer", h.x + 100, h.y + 120)
-    bug = own(w, "buggy")[0]
+    bug = own(w, "patrol_jeep")[0]
     bug.hp = bug.max_hp * 0.5
     eb = enemy_building(w)
     w.players[0].explored = [True] * len(w.players[0].explored)

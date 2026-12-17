@@ -74,8 +74,10 @@ def test_start_state(world):
     for p in world.players:
         assert p.oil == data.STARTING_OIL
         roles = sorted(e.role for e in world.entities.values() if e.owner == p.id)
-        # feature update 3: every player also starts with a buggy
-        assert roles == ["buggy", "bulldozer", "main_building"]
+        # feature update 3: every player also starts with a buggy (section 15:
+        # the Coalition's is the Patrol Jeep)
+        light = "patrol_jeep" if p.faction == "coalition" else "buggy"
+        assert roles == sorted(["bulldozer", "main_building", light])
         hq = hq_of(world, p.id)
         assert (hq.tx, hq.ty) == tuple(world.map.start_positions[p.id]) and hq.complete
     assert world.players[0].faction == "coalition" and not world.players[0].is_ai
@@ -290,7 +292,7 @@ def test_low_power_halves_production_speed_of_energy_consumers_only(world):
 
     def progress():
         world.cmd_train(bar.id, "soldier")
-        world.cmd_train(fac.id, "buggy")
+        world.cmd_train(fac.id, "patrol_jeep")      # Coalition: no buggy (section 15)
         world.cmd_train(hq.id, "bulldozer")
         run(world, 1.0)
         out = (bar.queue[0]["progress"], fac.queue[0]["progress"], hq.queue[0]["progress"])
@@ -337,12 +339,13 @@ def test_vehicle_factory_builds_vehicles(world):
     build(world, "barracks")
     fac = build(world, "vehicle_factory")
     build(world, "com_station")                      # the artillery needs it (G1)
-    before = {u.id for u in world.units_of(0)}       # bulldozer + start buggy
-    for role in ("buggy", "cannon_truck", "aa_jeep", "harvester"):
+    before = {u.id for u in world.units_of(0)}       # bulldozer + start jeep
+    # section 15: the Coalition builds the Patrol Jeep instead of the buggy
+    for role in ("patrol_jeep", "cannon_truck", "aa_jeep", "harvester"):
         assert world.cmd_train(fac.id, role)
     assert run_until(world, lambda: not fac.queue, 80)
     roles = sorted(u.role for u in world.units_of(0) if u.id not in before)
-    assert roles == ["aa_jeep", "buggy", "cannon_truck", "harvester"]
+    assert roles == ["aa_jeep", "cannon_truck", "harvester", "patrol_jeep"]
     for u in world.units_of(0):
         assert world.ground_passable(int(u.x // TILE), int(u.y // TILE))
 

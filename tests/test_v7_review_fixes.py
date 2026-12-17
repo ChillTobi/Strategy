@@ -104,7 +104,7 @@ def test_bought_units_sell_for_80_percent_of_what_was_paid_and_old_saves_load():
     hq, fac, st = base(w, 0, "vehicle_factory", "repair_station")
     p = w.players[0]
     p.oil = 5000
-    assert w.cmd_train(fac.id, "buggy")
+    assert w.cmd_train(fac.id, "patrol_jeep")      # Coalition: no buggy (section 15)
     paid = fac.queue[0]["cost"]
     evs = []
     assert run_until(w, lambda: bool(of(evs, "unit_ready")) or evs.extend(w.drain_events()),

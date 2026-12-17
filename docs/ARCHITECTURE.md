@@ -2387,3 +2387,217 @@ Raiders cannon trucks keep working (fortify, bombard if they have marks).
   "designate" to `ABILITY_ORDERS`; optional: designate a valuable unit near a
   sniper and `cmd_launch_at_designation` when a missile is ready; ammo-limited
   Hawks no longer auto-target armour (order them explicitly if needed).
+
+## 15. Patrol Jeep and MedVehicle
+
+Binding for the UI (APP), GFX, sound and AI owners after the simulation part
+(implemented: `data.py`, `world.py`, `entities.py`, `saveload.py`; tests in
+`tests/test_v9_sim.py`).  Sections 2–14 stay valid unless this section
+changes them.  Every new field has a default, old saves load.  **Two new
+event types** (`med_vehicle`, `med_heal`, 15.6) — `sound.py` must mention
+both (`tests/test_v6_sound.py::test_every_world_event_is_voiced`); boarding,
+unloading and bailing out reuse `pickup` / `unload` with extra keys.
+
+### 15.1 What changed
+
+| What | Before | Now |
+|---|---|---|
+| `buggy` | both factions ("Scout Buggy" / "Dune Buggy") | **Raiders only** (`factions=("raiders",)`): the Coalition Factory no longer lists it, `can_produce` → "Not available to the Iron Coalition".  Coalition buggies of old saves are **legacy** units (`LEGACY_UNIT_ROLES["coalition"] = ("buggy",)`: same def, model and rules, keep working). The Dune Buggy is unchanged. |
+| `patrol_jeep` | – | **Coalition only** ("Patrol Jeep"; Raiders: "Not available to the Rust Raiders"), Factory, no other prerequisite |
+| `START_UNITS` | `("bulldozer", "buggy")` for everybody | **per faction**: `{"coalition": ("bulldozer", "patrol_jeep"), "raiders": ("bulldozer", "buggy")}`; use `data.start_units(faction)` |
+| Troop transport | Atlas only (air, lands to load) | + the Patrol Jeep (ground, **2 infantry**, never vehicles, no landing); the Atlas behaves exactly as before |
+| Passengers when the carrier dies | die (Atlas) | Atlas: die (unchanged); **Patrol Jeep: bail out** alive with half their current hp |
+| MedVehicle | – | a Patrol Jeep with **exactly 2 medics** on board + **Advanced Medic Training** heals up to **5** own infantry at once |
+
+### 15.2 `data.py`
+
+```python
+WEAPONS["jeep_mg"]: "Roof Machine Gun", 10 dmg, 5 tiles, 0.25 s, mg, bullet, turret
+class MedVehicleDef: medics=2; medic_role="medic"; upgrade="medic_training";
+                     max_targets=5; range=3.0 (tiles; range_px); name="MedVehicle";
+                     scan_every=0.25 (s, target choice); pulse_every=1.0 (s, med_heal events)
+UnitDef.med_vehicle: Optional[MedVehicleDef] = None        # patrol_jeep only
+UnitDef.ground_transport -> bool    # troop_capacity > 0 and not flying (the jeep);
+                                    # can_transport stays the Atlas' "transport" ability
+"patrol_jeep": vehicle, light armour, hp 220, speed 105 (buggy 120), turn 4.0, sight 8,
+    cost 450, build 10 s, vehicle_factory, weapons ("jeep_mg",), radius 10,
+    troop_capacity 2, med_vehicle MedVehicleDef(), factions ("coalition",), crushes False
+"buggy": factions ("raiders",) (Coalition description: "No longer built ...")
+vehicle_factory.produces: + "patrol_jeep" (after "buggy"; filtered per faction as usual)
+START_UNITS: Dict[faction, Tuple[role, ...]]; start_units(faction) -> tuple
+LEGACY_UNIT_ROLES["coalition"] = ("buggy",)
+BAIL_OUT_HP_LOSS = 0.5   # share of the CURRENT hp a bailing-out passenger loses
+```
+
+### 15.3 Entity attributes (read-only for GFX / APP / AI)
+
+```python
+Unit.passengers          # also the jeep's riders (NOT in world.entities, carried_by =
+                         # jeep id, saved nested); their x / y follow the jeep
+Unit.cargo_room / has_cargo / cargo_count   # generic (jeep: capacity 2)
+Unit.board_ready         # infantry ordered to board can get in now: Atlas touchdown,
+                         # or a jeep with order "pickup" (carry_state "loading")
+Unit.med_active          # the jeep is a MedVehicle right now (saved)
+Unit.med_targets         # ids of the infantry it heals right now (saved)
+Unit.med_t, Unit.med_pulse_t   # timers (saved)
+Unit.display_name        # "MedVehicle" while med_active, else defn.name  (HUD: use this)
+Unit.status_text()       # jeep: "Waiting for passengers n/2", "Idle - n/2 on board",
+                         # "MedVehicle - healing n", "MedVehicle - ready"
+```
+
+### 15.4 World commands and queries
+
+```python
+# -- generalised troop transport (Atlas + Patrol Jeep) ---------------------------
+troop_carrier(u) -> bool        # can take infantry now: Atlas in transport mode, or a
+                                # ground troop carrier (always)
+can_load(carrier, e)            # own infantry with room (any infantry role); vehicles
+                                # only for the Atlas (can_lift: the jeep never lifts)
+cmd_load(carrier_ids, target_ids) -> int   # jeep: order "pickup", carry_state "loading"
+    # at once - it STOPS and waits (no landing); the infantry get order "board" and get
+    # in when within radius + BOARD_REACH of it (World.board); the jeep goes idle when
+    # full, when everybody is in or after BOARD_PATIENCE (20 s).  It shoots meanwhile.
+cmd_board(inf_ids, carrier_id) -> int      # also the jeep (stops it; "No room on board")
+board(carrier, inf)                        # event pickup + "ground": bool
+cmd_unload(ids, x, y)           # jeep: (x, y) IGNORED - passengers get out around the
+                                # jeep where it is, at once (unload_here); Atlas unchanged
+unload_here(jeep) -> int        # passengers out now (a waiting pickup ends, any other
+                                # order - e.g. a move - goes on); none fits: unload_failed
+cmd_unload_here(ids) -> int     # UNLOAD button for both: jeeps at once, an Atlas lands
+                                # where it hovers (= cmd_unload(ids, u.x, u.y))
+bail_spot(x, y, p, max_radius=6) -> (x, y)|None   # free walkable, non-burning spot
+troop_carriers(pid, ground=None) -> [Unit]         # carriers that can take infantry now
+carrier_of(uid)                 # finds jeep passengers too, also of a jeep under an Atlas (control groups)
+# -- right-click (cmd_smart / smart_action) ---------------------------------------
+# infantry on an own jeep with room -> "board" (smart_action "pickup"); engineers on a
+#   DAMAGED own jeep repair it instead ("field_repair"), the others board.
+# jeep on own infantry it can load -> "pickup" (cmd_load).  jeep with passengers on the
+#   ground / anything else -> the usual move / attack (NO unload by right-click).
+# -- MedVehicle ---------------------------------------------------------------------
+med_vehicle_check(u) -> (bool, reason)   # reasons: "Not a Patrol Jeep",
+    # "MedVehicle: needs 2 medics on board (n/2)" (exactly 2 medics needed),
+    # "MedVehicle: needs Advanced Medic Training" (the faction's upgrade name)
+med_vehicle_state(uid) -> {"active", "reason", "name" (display name), "medics", "needed",
+    "upgrade" (researched), "upgrade_name", "targets" [ids], "max_targets", "range" px,
+    "rate" hp/s}                         # {} for units without a MedVehicleDef
+med_heal_rate(pid, mv=None) -> hp/s      # medic heal_rate x heal_mult x heal_speed_mult
+med_heal_candidates(u) -> [Unit]         # <= 5 damaged own infantry within 3 tiles
+    # (centre distance - patient radius), lowest hp share first; never vehicles,
+    # aircraft, carried units, enemies or the jeep itself
+update_med_vehicle(u, dt)                # (Unit.update, every tick)
+med_vehicles(pid=None, active=True) -> [Unit]  # active=False: jeeps that are not (yet)
+med_heal_targets(pid=None) -> {infantry id: jeep id}   # GFX heal effect
+unit_name(uid) -> str                    # display name ("MedVehicle" when active)
+ability_state(jeep):
+    "passengers": {"count", "capacity" (2), "roles", "ids", "names", "loading" (order
+                   pickup), "boarding" (ids still expected), "can_unload"}
+    "med_vehicle": med_vehicle_state(uid)
+    "sell": reason "Unload the passengers first" while it carries anybody
+```
+
+### 15.5 Simulation rules
+
+* **Boarding** (ground): the jeep stands still with order `"pickup"` (it may be
+  nudged by the separation pass), infantry walk to it (`"board"`) and get in
+  within `radius + BOARD_REACH` (0.9 tiles); passengers leave
+  `world.entities`, ride along (their position follows the jeep), never shoot,
+  never take damage (fire, splash), are never healed by MedVehicles and are
+  saved inside the jeep.  Giving the jeep another order ends the pickup (the
+  walkers go idle, as with the Atlas).
+* **Unloading**: `cmd_unload` / `cmd_unload_here` / the UNLOAD button put the
+  passengers on free spots around the jeep (behind it first, `drop_spot`
+  within 3 tiles; who does not fit stays inside).  A jeep with passengers
+  that is right-clicked somewhere just drives there.
+* **Bail-out**: when the jeep is destroyed (`kill`, not as cargo of a dying
+  Atlas) its passengers get out alive around the wreck (`bail_spot`: passable,
+  not burning, free; else the nearest free walkable tile up to 6 / 12 tiles;
+  a jeep dying in a fire puts them outside the fire), each losing
+  `BAIL_OUT_HP_LOSS` (50 %) of its current hp (at least 1 hp left), idle.
+  Only the jeep counts as lost.  Event `unload` with `bailout: True`.  A jeep
+  carried by a dying Atlas dies with its riders (Atlas rule).  The Atlas'
+  own passengers still die with it.  A jeep killed by a projectile impact or a
+  harvester blast lets its riders out only after that impact is fully
+  resolved (direct hit, splash, new fire): they are not hit by the same
+  splash again and `bail_spot` already sees the new fire.  Riders that
+  return to the map get their upgrade factors refreshed (`apply_upgrades`),
+  and `_apply_all_upgrades` also covers the riders of a jeep in an Atlas sling.
+* **MedVehicle**: every tick `update_med_vehicle` checks the condition
+  (exactly 2 passengers of role `medic`, owner has `medic_training`): this
+  works for jeeps built before the research the moment it completes, and
+  reverts at once when a medic gets out (unload, bail-out).  Every
+  `scan_every` (0.25 s) it picks `med_heal_candidates` (most damaged first,
+  max 5); each tick every patient still in range and damaged gets
+  `med_heal_rate * dt` (10 x 1.6 x 1.4 = 22.4 hp/s for the Coalition) — while
+  standing or moving, whatever its order.  The medics inside never heal on
+  their own (they are not on the map).  It keeps its MG.  No healing of
+  vehicles, aircraft or itself.
+* **Not a crusher** (light, `crushes` False); repaired at the Repair Station
+  and by engineers; sold there for 80 % only when empty; fire avoidance /
+  force attack as every ground vehicle; can be lifted by an Atlas (with its
+  riders inside).
+
+### 15.6 Events
+
+```python
+# new types (sound.py must mention them)
+{"type": "med_vehicle", "pid", "id" (jeep), "x", "y", "active": bool, "reason"}
+    # the jeep became / stopped being a MedVehicle (APP: "MedVehicle ready")
+{"type": "med_heal", "pid", "id" (jeep), "x", "y", "targets": [ids], "count"}
+    # at most every pulse_every (1 s) while it heals (GFX: green pulse on the targets;
+    # sound: soft heal chime, throttled)
+# existing types, new keys
+{"type": "pickup", ..., "infantry": True, "passengers": n, "ground": bool}   # boarded
+{"type": "unload", ..., "infantry": True, "count": n, "ground": bool}         # got out
+{"type": "unload", ..., "bailout": True, "ground": True, "ids": [...]}        # jeep died
+{"type": "unload_failed", "pid", "id", "x", "y"}          # jeep: nobody fits outside
+{"type": "cannot_move", ..., "reason": "No room on board"}
+```
+
+### 15.7 Save games
+
+New unit fields `med_active`, `med_targets`, `med_t`, `med_pulse_t` (defaults
+when missing); jeep passengers are the existing nested `passengers` list.
+`saveload.validate_world` also checks passengers (known infantry role, finite
+hp).  Old saves: Coalition buggies load and keep working (legacy role); start
+units only matter for new games.
+
+### 15.8 Notes for the other owners
+
+* **GFX** (`models.py`): add a `patrol_jeep` builder to `_UNIT_BUILDERS` for
+  the Coalition (open jeep with a roll bar, a roof MG on a turret:
+  `turret_angle`; two seats - optionally draw small figures for
+  `len(u.passengers)`); keep `coalition_buggy` (legacy).  **Until it exists
+  every world with a Coalition player crashes the renderer (`KeyError:
+  'patrol_jeep'`)**, because the Coalition starts with one.  MedVehicle look
+  while `u.med_active`: white panels / red cross on the bonnet and roof (an
+  overlay or a model variant), and the usual heal effect on every id of
+  `world.med_heal_targets()` (or a small green pulse on `med_heal`).  The
+  passenger count badge (`View._passenger_badge`) already works through
+  `u.passengers`.
+* **APP (HUD / input)**: UNLOAD button + `U` for jeeps with `has_cargo`
+  (`cmd_unload_here(ids)` or `cmd_unload([id], u.x, u.y)`; tooltip: "Let the
+  passengers out here"); sidebar "Passengers n/2" with role icons / names
+  from `ability_state["passengers"]`; name from `u.display_name` /
+  `world.unit_name`; MedVehicle line from `ability_state["med_vehicle"]`
+  ("MedVehicle - heals up to 5 soldiers" when active, else its `reason`,
+  e.g. "MedVehicle: needs Advanced Medic Training"; show it only when the jeep
+  carries a medic or always - your choice); `smart_action` "pickup" gives the
+  load / board cursor; a jeep with passengers right-clicking the ground shows
+  the move cursor.  Messages: `med_vehicle` active → "MedVehicle ready".
+  README: the Coalition has no buggy (Patrol Jeep instead), start units per
+  faction, the jeep / MedVehicle rules.
+* **Sound**: voice `med_vehicle` (e.g. a confirmation blip) and `med_heal`
+  (soft chime, throttled); `pickup` / `unload` with `ground` may use a door
+  slam instead of the rotor / boots; `bailout` a crash + boots.
+* **AI**: the Coalition cannot train `buggy` any more (`can_produce` says
+  why) — scout / raid with `patrol_jeep` (start unit and factory); Raiders
+  unchanged.  Optional MedVehicle: once `has_upgrade(pid, "medic_training")`,
+  pick a jeep from `med_vehicles(pid, active=False)` that is empty
+  (`not u.passengers`) and two idle medics, `cmd_board([m1, m2], jeep_id)`
+  (or `cmd_load([jeep_id], [m1, m2])`); it is active as soon as both are in
+  (`u.med_active`), then keep it with the army (it heals while moving).
+  "board" and "pickup" are already in `ABILITY_ORDERS`; a jeep waiting for
+  passengers has order `"pickup"`.  The legacy `"buggy"` in `ARMY_ROLES`,
+  the infantry-mix weights and the scout candidates must get `"patrol_jeep"`
+  for the Coalition (the role check `unit_available` keeps the Raiders on the
+  buggy).

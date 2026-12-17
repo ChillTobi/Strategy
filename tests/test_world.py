@@ -54,8 +54,9 @@ def test_world_creation_all_sizes_and_factions():
         w = World(7, size, human_faction="raiders")
         assert w.map.width == {"small": 64, "medium": 96}[size]
         assert w.players[0].faction == "raiders" and w.players[1].faction == "coalition"
-        # main building + bulldozer + buggy each (feature update 3)
-        assert len(w.entities) == 2 * (1 + len(data.START_UNITS))
+        # main building + bulldozer + buggy (Coalition: Patrol Jeep) each
+        assert len(w.entities) == sum(1 + len(data.start_units(p.faction))
+                                      for p in w.players)
         for u in w.units_of(0) + w.units_of(1):
             assert on_passable(w, u)
         # revealed around the start

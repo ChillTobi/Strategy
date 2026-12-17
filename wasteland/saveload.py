@@ -279,6 +279,14 @@ def validate_world(world) -> None:
                 raise bad("entity values")
             if e.defn is None:
                 raise bad("entity type")
+            if e.kind == "unit":
+                # passengers of an Atlas / a Patrol Jeep (sections 13, 15) are
+                # saved inside their carrier: infantry of a known role
+                for pas in getattr(e, "passengers", ()) or ():
+                    if (pas.role not in data.ALL_UNIT_ROLES or pas.defn is None
+                            or not pas.is_infantry
+                            or not all(_finite(v) for v in (pas.hp, pas.max_hp))):
+                        raise bad("passengers")
     except SaveError:
         raise
     except Exception as exc:

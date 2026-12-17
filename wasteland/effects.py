@@ -52,6 +52,7 @@ _MUZZLE = {
     "rifle": (7.0, 9.0, 3),
     "rocket_launcher": (7.0, 13.0, 5),
     "buggy_mg": (8.0, 12.0, 4),
+    "jeep_mg": (6.0, 12.5, 4),
     "truck_cannon": (13.0, 12.0, 8),
     "aa_cannon": (8.0, 14.0, 5),
     "heavy_cannon": (22.0, 12.4, 10),
@@ -104,6 +105,7 @@ _GLOW_COLORS = {
     "trophy": (210, 255, 225),
     "napalm": (255, 214, 120),
     "exhaust": (255, 200, 140),
+    "medred": (255, 70, 60),
 }
 
 # draw layers
@@ -754,6 +756,21 @@ class Effects:
                                rng.uniform(0.4, 0.7), 1.6, "dust", L_LOW, vz=5, grow=4,
                                drag=2, alpha=0.5))
 
+    def heal_pulse(self, x: float, y: float) -> None:
+        """A MedVehicle's patient gets a dose: a soft green glow and a small
+        green cross rising from it (section 15)."""
+        rng = self.rng
+        self._add(Particle("glow", x, y, 7.0, 0.5, 10, "heal", L_GLOW))
+        p = Particle("cross", x + rng.uniform(-3, 3), y, 12.0, 0.9, 3.0, "heal", L_GLOW,
+                     vz=16.0, drag=0.8)
+        self._add(p)
+
+    def med_ready(self, x: float, y: float) -> None:
+        """A Patrol Jeep becomes a MedVehicle: a green flash and ring."""
+        self._add(Particle("glow", x, y, 10.0, 0.6, 18, "heal", L_GLOW))
+        self._add(Particle("ring", x, y, 0.5, 0.6, 4.0, "white", L_GROUND, grow=70.0))
+        self.sparks(x, y, 12.0, 5, 40, 0.4)
+
     def oil_fireball(self, x: float, y: float, radius: float = 80.0) -> None:
         """A loaded oil harvester exploding: a white flash, a huge rolling
         fireball of burning crude, a dust shockwave the size of the blast,
@@ -1047,6 +1064,18 @@ class Effects:
                 self._add(Particle("puff", float(event["x"]), float(event["y"]),
                                    float(event.get("z", 30.0)), 0.5, 1.6, "smoke", L_SMOKE,
                                    vz=-6, grow=3.0, drag=1.0, alpha=0.45))
+            elif t == "med_heal":
+                for tid in event.get("targets", ()) or ():
+                    e = self._entity(tid)
+                    if e is not None:
+                        self.heal_pulse(e.x, e.y)
+            elif t == "med_vehicle":
+                if event.get("active"):
+                    self.med_ready(float(event["x"]), float(event["y"]))
+            elif t == "unload" and event.get("bailout"):
+                # the crew of a wrecked Patrol Jeep scrambles out
+                self.boots_dust(float(event["x"]), float(event["y"]),
+                                len(event.get("ids", ()) or ()) or 2)
             elif t in ("pickup", "unload") and event.get("infantry"):
                 # soldiers jump in / out of a landed transport: a little dust
                 self.boots_dust(float(event["x"]), float(event["y"]),
@@ -1685,6 +1714,17 @@ class Effects:
                     lvl = max(1, int(8 * (1.0 - t)))
                     img = self._ring(r, lvl)
                     blit(img, (sx - r - 2, sy - r - 2))
+                elif kind == "cross":
+                    # small rising green cross (MedVehicle heal)
+                    a = max(1, int(p.size))
+                    k = max(0.0, 1.0 - t)
+                    col = (int(60 + 90 * k), int(120 + 135 * k), int(70 + 100 * k))
+                    ix, iy = int(sx), int(sy)
+                    if k > 0.15:
+                        pygame.draw.rect(surf, (18, 50, 26), (ix - a - 1, iy - 1, 2 * a + 3, 3))
+                        pygame.draw.rect(surf, (18, 50, 26), (ix - 1, iy - a - 1, 3, 2 * a + 3))
+                    pygame.draw.line(surf, col, (ix - a, iy), (ix + a, iy), 1)
+                    pygame.draw.line(surf, col, (ix, iy - a), (ix, iy + a), 1)
                 elif kind in ("debris", "faller"):
                     s = max(1, int(p.size))
                     surf.fill((44, 38, 32), (int(sx) - s // 2, int(sy) - s // 2, s, s))

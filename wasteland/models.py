@@ -695,6 +695,137 @@ def _buggy(f, P) -> UnitModel:
     return UnitModel(body=m, turret=t, turret_mount=(-1.0, 0.0), muzzle=(7.4, 11.8))
 
 
+def _jeep_rider(P, coal: bool, x: float, y: float) -> Model:
+    """A soldier sitting on the patrol jeep's rear bench (passenger figure)."""
+    m = Model()
+    m.add(box_at(x - 1.0, y - 1.1, 4.4, x + 0.9, y + 1.1, 7.6, P.pants if coal else P.cloth))
+    m.add(box_at(x - 0.6, y - 0.8, 7.6, x + 0.7, y + 0.8, 8.6, P.skin))
+    m.add(dome(1.05, 0.95, 6, 1, P.helmet if coal else P.rust3, x=x + 0.05, y=y, z=8.6))
+    return m
+
+
+def _jeep_medic(P) -> Model:
+    """MedVehicle markings: white panels with red crosses on the bonnet, both
+    sides and the tailgate, and a red / white light bar on the windscreen."""
+    m = Model()
+    white, red = (236, 236, 230), (214, 34, 30)
+    # bonnet: a white panel (covers the team panel) with a big red cross
+    m.add(box_at(3.8, -3.5, 7.0, 10.0, 3.5, 7.55, white))
+    m.add(box_at(5.9, -0.7, 7.55, 8.1, 0.7, 7.85, red))
+    m.add(box_at(6.3, -2.3, 7.55, 7.7, 2.3, 7.85, red))
+    # both sides of the tub between the wheels
+    for s in (-1, 1):
+        y0, y1 = (4.6, 4.95) if s > 0 else (-4.95, -4.6)
+        m.add(box_at(-2.4, y0, 3.6, 2.8, y1, 6.9, white))
+        yc0, yc1 = (4.95, 5.2) if s > 0 else (-5.2, -4.95)
+        m.add(box_at(-0.3, yc0, 3.9, 0.7, yc1, 6.6, red))
+        m.add(box_at(-1.6, yc0, 4.75, 2.0, yc1, 5.75, red))
+    # tailgate
+    m.add(box_at(-10.4, -2.8, 3.8, -10.0, 2.8, 6.9, white))
+    m.add(box_at(-10.65, -0.5, 4.0, -10.4, 0.5, 6.7, red))
+    m.add(box_at(-10.65, -1.8, 4.85, -10.4, 1.8, 5.85, red))
+    # white canvas canopy over the rear bench (stretcher cover), red cross on top
+    for s in (-1, 1):
+        m.add(beam((-9.8, s * 4.3, 7.0), (-9.8, s * 4.3, 11.2), 0.6, 0.6, (160, 160, 150)))
+    m.add(box_at(-10.3, -4.7, 11.2, -3.2, 4.7, 11.9, white))
+    m.add(box_at(-7.4, -2.6, 11.9, -5.8, 2.6, 12.15, red))
+    m.add(box_at(-9.2, -0.8, 11.9, -4.0, 0.8, 12.15, red))
+    # light bar on the windscreen frame
+    m.add(box_at(2.1, -2.6, 11.0, 2.9, 2.6, 11.5, white))
+    m.add(box_at(2.1, -2.5, 11.5, 2.9, -1.1, 12.2, (255, 60, 50), emissive=True))
+    m.add(box_at(2.1, 1.1, 11.5, 2.9, 2.5, 12.2, (255, 250, 240), emissive=True))
+    return m
+
+
+def _patrol_jeep(f, P) -> UnitModel:
+    """Patrol Jeep: an open, boxy military jeep (flat bonnet, flat fenders,
+    fold-up windscreen, roll bar) with a pintle machine gun behind the
+    front seats and a rear bench for two soldiers.  Extras: ``riders1`` /
+    ``riders2`` (passengers on the bench) and ``medic`` (MedVehicle markings).
+    """
+    coal = f == "coalition"
+    m = Model()
+    body = P.main if coal else P.rust
+    trim = P.dark if coal else P.rust2
+    m.add(box_at(-10.0, -4.4, 2.0, 10.6, 4.4, 3.4, P.gun))                 # chassis
+    for x in (6.8, -5.6):
+        for y in (-5.6, 5.6):
+            m.add(_wheel(x, y, 3.0, 2.4, P))
+    # bonnet, grille and headlights
+    m.add(box_at(3.0, -4.0, 3.4, 10.4, 4.0, 7.0, body))
+    m.add(box_at(10.4, -3.4, 3.4, 11.0, 3.4, 6.8, P.gun))
+    for y in (-2.0, -0.7, 0.7, 2.0):
+        m.add(box_at(10.95, y - 0.25, 3.9, 11.15, y + 0.25, 6.4, P.black))
+    for y in (-2.9, 2.9):
+        m.add(cyl_between((10.9, y, 6.0), (11.4, y, 6.0), 0.8, 6, P.light, emissive=True))
+    m.add(box_at(11.0, -4.4, 2.6, 11.6, 4.4, 3.6, P.metal2))               # bumper
+    m.add(box_at(5.6, -1.4, 7.0, 8.4, 1.4, 7.35, (0, 0, 0), team=True))   # team mark
+    # flat fenders over the wheels
+    for s in (-1, 1):
+        ya, yb = sorted((s * 4.0, s * 6.9))
+        m.add(box_at(3.6, ya, 5.9, 10.2, yb, 6.5, body))
+        m.add(box_at(-8.8, ya, 5.9, -2.4, yb, 6.5, body))
+    # open tub: floor, sides, tailgate
+    m.add(box_at(-10.0, -4.4, 3.4, 3.0, 4.4, 4.4, trim))
+    for s in (-1, 1):
+        ya, yb = sorted((s * 3.8, s * 4.6))
+        m.add(box_at(-10.0, ya, 3.4, 3.0, yb, 7.0, body))
+    m.add(box_at(-10.0, -4.6, 3.4, -9.2, 4.6, 7.0, body))
+    # team stripes along the tub sides (behind the front wheels)
+    for s in (-1, 1):
+        ya, yb = sorted((s * 4.6, s * 4.85))
+        m.add(box_at(-9.6, ya, 6.0, -2.6, yb, 6.8, (0, 0, 0), team=True))
+    # fold-up windscreen
+    for s in (-1, 1):
+        m.add(beam((3.0, s * 3.9, 7.0), (2.5, s * 3.9, 11.0), 0.6, 0.6, P.gun))
+    m.add(beam((2.5, -3.9, 11.0), (2.5, 3.9, 11.0), 0.6, 0.6, P.gun))
+    m.add(_glass_panel((2.95, 0, 7.2), (2.55, 0, 10.7), 7.2, P, 0.3))
+    # front seats + driver, rear bench
+    for y in (-2.1, 2.1):
+        m.add(box_at(-1.6, y - 1.3, 4.4, 0.6, y + 1.3, 5.8, P.black))
+        m.add(box_at(-2.0, y - 1.3, 5.8, -1.4, y + 1.3, 8.0, P.black))
+    m.add(box_at(-0.8, -3.0, 5.8, 0.8, -1.2, 8.8, P.pants if coal else P.cloth))
+    m.add(box_at(-0.3, -2.7, 8.8, 0.9, -1.5, 9.8, P.skin))
+    m.add(dome(1.05, 0.95, 6, 1, P.helmet if coal else P.rust3, x=0.2, y=-2.1, z=9.8))
+    m.add(beam((1.0, -2.6, 8.2), (2.2, -2.1, 7.9), 0.4, 0.4, P.skin))     # arms on the wheel
+    m.add(cyl_between((2.1, -2.1, 7.2), (2.3, -2.1, 8.4), 1.0, 8, P.black))  # steering wheel
+    m.add(box_at(-8.8, -3.8, 4.4, -5.2, 3.8, 5.6, P.black))
+    m.add(box_at(-9.4, -3.8, 5.6, -8.8, 3.8, 7.6, P.black))
+    # roll bar behind the front seats, pintle post for the MG
+    for s in (-1, 1):       # team-painted hoop: the jeep's tell from above
+        m.add(beam((-3.6, s * 4.2, 7.0), (-3.6, s * 3.6, 11.6), 0.9, 0.9, (0, 0, 0),
+                   team=True))
+    m.add(beam((-3.6, -3.6, 11.6), (-3.6, 3.6, 11.6), 0.9, 0.9, (0, 0, 0), team=True))
+    m.add(cylinder(0.55, 6.6, 6, P.metal, x=-3.6, y=0.0, z=4.4))
+    # stowage: jerry cans + spare wheel, whip antenna
+    if coal:
+        for y in (-3.2, -1.6):
+            m.add(box_at(-11.2, y - 0.7, 3.6, -10.0, y + 0.7, 6.4, P.olive))
+        m.add(cyl_between((-10.0, 2.2, 5.0), (-11.6, 2.2, 5.0), 2.2, 10, P.tire))
+        m.add(cylinder(0.22, 9.0, 4, P.gun, x=-9.2, y=-4.0, z=7.0, fragile=True))
+    else:
+        m.add(box_at(-11.0, -3.6, 3.4, -10.0, 3.6, 5.8, P.plate))
+        for y in (-3.0, 3.0):
+            m.add(_spike((11.4, y, 3.1), (14.0, y, 3.1), 0.6, P.metal2))
+        m.add(cylinder(0.7, 4.2, 6, P.metal2, x=-8.0, y=3.6, z=7.0))
+    # pintle machine gun with a gun shield (turret, pivot on the post)
+    t = Model()
+    t.add(cylinder(1.4, 0.7, 8, P.gun, z=11.0))
+    t.add(box_at(-1.8, -0.9, 11.7, 2.2, 0.9, 13.0, P.metal2))
+    t.add(cyl_between((2.2, 0.0, 12.5), (8.6, 0.0, 12.5), 0.6, 6, P.metal))
+    t.add(cyl_between((7.2, 0.0, 12.5), (8.9, 0.0, 12.5), 0.8, 6, P.gun))  # flash hider
+    t.add(box_at(-0.6, 0.9, 11.4, 1.2, 2.3, 12.6, P.olive if coal else P.dark))  # ammo can
+    t.add(box_at(-2.6, -0.3, 12.0, -1.8, 0.3, 12.8, P.dark))               # grips
+    shield = P.khaki if coal else P.plate
+    t.add(box_at(1.4, -2.3, 11.4, 1.9, 2.3, 14.2, shield))
+    t.add(box_at(1.35, -0.5, 12.2, 1.95, 0.5, 13.0, P.black))             # sight slot
+    return UnitModel(body=m, turret=t, turret_mount=(-3.6, 0.0), muzzle=(8.9, 12.5),
+                     extras={"riders1": _jeep_rider(P, coal, -7.0, -1.9),
+                             "riders2": Model([_jeep_rider(P, coal, -7.0, -1.9),
+                                               _jeep_rider(P, coal, -7.0, 1.9)]),
+                             "medic": _jeep_medic(P)})
+
+
 def _cannon_truck(f, P) -> UnitModel:
     coal = f == "coalition"
     m = Model()
@@ -1396,6 +1527,7 @@ _UNIT_BUILDERS = {
     "rocket_soldier": lambda f, P: _infantry(f, P, "rocket"),
     "medic": lambda f, P: _infantry(f, P, "medic"),
     "buggy": _buggy,
+    "patrol_jeep": _patrol_jeep,
     "cannon_truck": _cannon_truck,
     "aa_jeep": _aa_jeep,
     "heavy": _heavy,

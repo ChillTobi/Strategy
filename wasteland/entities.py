@@ -558,6 +558,14 @@ class Unit(Entity):
         #: designates for a homing cruise missile and its last known position
         self.designate_id: Optional[int] = None
         self.designate_pos: Optional[Tuple[float, float]] = None
+        # -- Patrol Jeep / MedVehicle (ARCHITECTURE.md section 15) -------------------
+        #: a Patrol Jeep with exactly 2 medics on board and the owner's Advanced
+        #: Medic Training: shown as "MedVehicle", heals up to 5 own infantry
+        self.med_active = False
+        #: MedVehicle: ids of the infantry it heals right now (GFX heal effect)
+        self.med_targets: List[int] = []
+        self.med_t = 0.0            # s until the next target choice
+        self.med_pulse_t = 0.0      # s until the next "med_heal" event
 
     _FIELDS = ("order", "path", "moving", "anim", "cargo", "harvest_state", "goal",
                "path_pending", "move_queue", "guard_pos", "stuck_t", "repaths", "last_pos",
@@ -583,7 +591,9 @@ class Unit(Entity):
                "paid", "lift_reach",
                # balance tweaks (section 14)
                "hold_fire", "left_post", "field_id", "scoop_pos", "field_auto",
-               "designate_id", "designate_pos")
+               "designate_id", "designate_pos",
+               # Patrol Jeep / MedVehicle (section 15)
+               "med_active", "med_targets", "med_t", "med_pulse_t")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
@@ -605,6 +615,7 @@ class Unit(Entity):
         u.move_queue = [_tup(p) for p in u.move_queue]
         u.build_queue = [int(i) for i in u.build_queue]
         u.load_ids = [int(i) for i in u.load_ids]
+        u.med_targets = [int(i) for i in u.med_targets]
         if d.get("carried"):
             u.carried = cls.from_dict(d["carried"])
             u.carried.carried_by = u.id
@@ -678,6 +689,25 @@ class Unit(Entity):
     @property
     def has_cargo(self) -> bool:
         return self.carried is not None or bool(self.passengers)
+
+    @property
+    def board_ready(self) -> bool:
+        """Infantry ordered to board can get in now: an Atlas landed in the
+        field (``touchdown``) or a ground troop carrier (Patrol Jeep) waiting
+        for its passengers (order ``"pickup"``, section 15)."""
+        if self.defn.flying:
+            return self.touchdown
+        return (self.defn.ground_transport and self.order == "pickup"
+                and self.carry_state == "loading")
+
+    @property
+    def display_name(self) -> str:
+        """Name for the HUD: the def's name, or ``"MedVehicle"`` while a
+        Patrol Jeep works as one (section 15)."""
+        mv = self.defn.med_vehicle
+        if mv is not None and self.med_active:
+            return mv.name
+        return self.defn.name
 
     def point_target(self, world):
         if self.order == "attack_ground" and self.fire_pos is not None:
@@ -1045,6 +1075,8 @@ class Unit(Entity):
             # position and its reload timers running from here
             v.x, v.y = self.x, self.y
             v.tick_carried(world, dt)
+        if d.med_vehicle is not None:
+            world.update_med_vehicle(self, dt)
         self.acquire_t -= dt
         scan = False
         if self.acquire_t <= 0.0:
@@ -1106,6 +1138,9 @@ class Unit(Entity):
         if self.moving or self.is_air:
             self.anim += dt
         self.last_pos = (self.x, self.y)
+        if d.ground_transport and self.passengers:
+            for p in self.passengers:       # riding along (section 15)
+                p.x, p.y = self.x, self.y
 
     def _tick_modes(self, world, dt: float) -> None:
         """Fortify deploy / undeploy timer and the trophy system's reload."""
@@ -1586,7 +1621,7 @@ class Unit(Entity):
             self.stop_moving()
             self.become_idle()
             return
-        if h.touchdown:
+        if h.board_ready:
             tx, ty = h.x, h.y
             if math.hypot(tx - self.x, ty - self.y) <= (
                     h.radius + self.radius + data.BOARD_REACH * TILE):
@@ -2635,9 +2670,36 @@ class Unit(Entity):
                        field=True, loading=self.order == "pickup")
         return True
 
+    def _update_ground_pickup(self, world, dt: float, scan: bool) -> None:
+        """Order ``pickup`` of a ground troop carrier (Patrol Jeep, section
+        15): stand still while the infantry of ``load_ids`` walk over and get
+        in (``World.board``); done when full, when everybody is in, or after
+        ``BOARD_PATIENCE``.  It keeps shooting meanwhile."""
+        cands = []
+        for i in self.load_ids:
+            e = world.get(i)
+            if (e is None or not world.can_load(self, e) or e.order != "board"
+                    or e.board_id != self.id):
+                continue
+            cands.append(e)
+        self.load_ids = [e.id for e in cands]
+        if not cands or self.cargo_room <= 0:
+            self._take_off()
+            return
+        if self.goal is not None or self.path_pending:
+            self.stop_moving()
+        self.carry_state = "loading"
+        self.cargo_t += dt
+        self._fire_at_will(world, scan, dt)
+        if self.cargo_t > data.BOARD_PATIENCE:
+            self._take_off()
+
     def _update_pickup(self, world, dt: float, scan: bool = False) -> None:
         """Order ``pickup``: fly to a free spot next to the cargo, land, lift
         the vehicle / let the infantry board (``World.board``), take off."""
+        if not self.defn.flying:
+            self._update_ground_pickup(world, dt, scan)
+            return
         if not self.load_ids and self.carry_target_id is not None:
             self.load_ids = [self.carry_target_id]      # an older save
         cands = []
@@ -2778,6 +2840,8 @@ class Unit(Entity):
         if self.defn.is_object:
             return f"Scanning {int(math.ceil(max(0.0, self.life_t)))} s" \
                 if self.defn.lifetime > 0 else "Scanning"
+        if self.order == "pickup" and not self.defn.flying:
+            return f"Waiting for passengers {len(self.passengers)}/{self.defn.troop_capacity}"
         if self.order == "pickup":
             return {"landing": "Landing", "loading": (
                 "Lifting vehicle" if self.carry_target_id is not None
@@ -2801,8 +2865,14 @@ class Unit(Entity):
             return "Healing" if self.healing else "Moving to patient"
         if self.order == "attack":
             return "Attacking"
+        if self.defn.med_vehicle is not None and self.med_active and self.med_targets:
+            return f"MedVehicle - healing {len(self.med_targets)}"
         if self.order == "move":
             return "Moving (carrying)" if self.has_cargo else "Moving"
+        if self.has_cargo and not self.defn.flying:
+            if self.med_active:
+                return "MedVehicle - ready"
+            return f"Idle - {len(self.passengers)}/{self.defn.troop_capacity} on board"
         if self.has_cargo:
             return "Hovering with cargo"
         if self.defn.stealth is not None:
