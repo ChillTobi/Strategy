@@ -81,8 +81,14 @@ mountains are extruded, and everything casts shadows.
   replaced or cleared. It can also **DESIGNATE** a single enemy vehicle or
   soldier (up to ~20 tiles, 1.5x its range) for the cruise missile: a red
   laser dot marks the target (its owner sees it too), the sniper follows it
-  when it gets out of range, and a missile launched at it tracks it. **Engineer**: repairs vehicles in the field
+  when it gets out of range, and a missile launched at it tracks it. A
+  sniper either marks or designates: a new mark ends its designation and a
+  designation removes its mark. **Engineer**: repairs vehicles in the field
   and sabotages enemy buildings. Medics and engineers carry a sidearm.
+* **Cannons fire unguided shells** (artillery, heavy tanks, cannon towers):
+  a shell flies to where the target was when it fired, so a unit that
+  drives away is missed and only the blast can still reach it. The
+  artillery's shells explode with a small blast (~0.8 tiles).
 * **Artillery** (Coalition only; needs a factory and a com station) and
   heavy tanks can **fortify**: half damage from machine guns, 1.5x range for
   the heavy tank and **2.1x** (12.6 tiles) for the artillery. Fortified
@@ -345,6 +351,8 @@ The context panel shows:
   * **LAND** (L, helicopters): land on the nearest free heliport (or queue
     up for it) to rearm and reload; shows the landing queue position.
   * **SCANNER** (C, Hawks after Recon Drop): drop the scanner box on a spot.
+    Enemies never see the box, so they cannot shoot at it (blasts and
+    fires can still destroy it).
   * **REPAIR** (K): bulldozers repair a damaged own building, engineers a
     damaged own vehicle.
   * **SABOTAGE** (J, engineers): walk to an enemy building and blow it up.

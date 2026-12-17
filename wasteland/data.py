@@ -165,12 +165,14 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("buggy_mg", "Machine Gun", 9, 5.0, 0.25, "mg", "bullet", 950, turret=True),
     # Patrol Jeep (section 15): roof machine gun, a little heavier than the buggy's
     WeaponDef("jeep_mg", "Roof Machine Gun", 10, 5.0, 0.25, "mg", "bullet", 950, turret=True),
+    # cannons fire unguided shells: aimed at the target's position at the shot,
+    # a target that drives away is missed (only the blast can still reach it)
     WeaponDef("truck_cannon", "Field Cannon", 55, 6.0, 2.0, "cannon", "shell", 420,
-              splash=16, turret=True),
+              splash=26, turret=True, homing=False, splash_falloff=0.8),
     WeaponDef("aa_cannon", "AA Cannon", 18, 7.0, 0.5, "flak", "flak", 650,
               targets_air=True, splash=12, turret=True),
     WeaponDef("heavy_cannon", "Heavy Cannon", 100, 6.5, 2.6, "cannon", "shell", 460,
-              splash=20, turret=True),
+              splash=20, turret=True, homing=False),
     WeaponDef("rocket_pods", "Twin Rocket Pods", 34, 6.5, 1.8, "rocket", "rocket", 340,
               burst=2, turret=True),
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
@@ -181,7 +183,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               targets_air=True, turret=True),
     # -- content update: towers, rocket truck, heavy helicopter ------------
     WeaponDef("tower_cannon", "Tower Cannon", 85, 7.5, 2.2, "cannon", "shell", 480,
-              splash=16, turret=True),
+              splash=16, turret=True, homing=False),
     WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
               targets_ground=False, targets_air=True, splash=16, burst=2, turret=True),
     WeaponDef("guided_rocket", "Guided Rocket", 48, 8.0, 1.8, "rocket", "rocket", 300,

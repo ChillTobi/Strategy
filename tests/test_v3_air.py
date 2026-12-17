@@ -652,7 +652,7 @@ def test_scanner_box_reveals_the_fog_and_expires():
     assert not w.is_visible_to(foe, 0)
 
 
-def test_scanner_box_can_be_destroyed_and_hawk_still_fights_with_it():
+def test_scanner_box_is_invisible_to_enemies_and_hawk_still_fights_with_it():
     w = arena()
     enemy_alive(w)
     air_base(w)
@@ -668,8 +668,14 @@ def test_scanner_box_can_be_destroyed_and_hawk_still_fights_with_it():
     box = next(u for u in w.units_of(0) if u.role == "recon_scanner")
     w.cmd_move([hawk.id], T(5), T(5))
     shooter = w.spawn_unit(1, "soldier", box.x + 2 * TILE, box.y)
-    assert run_until(w, lambda: not box.alive, 30)
-    assert shooter.alive
+    run(w, 5.0)
+    # enemies never see the box: not visible, not targeted, not damaged
+    assert not w.is_visible_to(box, 1) and w.is_visible_to(box, 0)
+    assert box.alive and box.hp == box.max_hp and shooter.target_id != box.id
+    assert w.entity_at(box.x, box.y, visible_to=1) is None
+    # blast damage still reaches it
+    w.damage(box, box.max_hp + 1, 1)
+    assert not box.alive
 
 
 def test_hawk_shoots_while_flying_to_drop_the_scanner():
