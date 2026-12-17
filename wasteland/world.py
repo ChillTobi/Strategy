@@ -50,6 +50,9 @@ SIDESTEP = 0.8
 SAVE_VERSION = 1
 #: tiles around a drop point searched for a free spot to set a vehicle down
 UNLOAD_SEARCH_TILES = 8
+#: passengers bailing out of a destroyed Patrol Jeep look this far for a
+#: walkable spot without fire (section 15)
+BAIL_SEARCH_TILES = 6
 #: a heavy helicopter hovering within this many tiles of a free own heliport
 #: pad may switch Bomb / Transport mode (it then lands on the pad; H1)
 PAD_SWITCH_TILES = 2.5
@@ -283,7 +286,7 @@ class World:
         for p in self.players:
             sx, sy = self.map.start_positions[p.id]
             hq = self.spawn_building(p.id, "main_building", sx, sy, complete=True)
-            for role in data.START_UNITS:
+            for role in data.start_units(p.faction):
                 spot = self.spawn_spot(hq)
                 if spot is None:
                     spot = (hq.x, hq.y + 2 * TILE)
@@ -1616,6 +1619,9 @@ class World:
             if e.kind == "unit":
                 if e.carried is not None:
                     self.apply_upgrades(e.carried)
+                    # a Patrol Jeep in an Atlas sling keeps its riders inside
+                    for p in e.carried.passengers:
+                        self.apply_upgrades(p)
                 for p in e.passengers:
                     self.apply_upgrades(p)
 
@@ -2349,10 +2355,27 @@ class World:
             return False
         if not e.is_infantry:
             return self.can_lift(heli, e)
-        return (heli.alive and e.alive and heli.kind == "unit" and heli.defn.can_transport
-                and heli.heli_mode == "transport" and heli.cargo_room > 0
-                and e.owner == heli.owner and e.carried_by is None
+        return (heli.alive and e.alive and self.troop_carrier(heli) and heli.cargo_room > 0
+                and e.owner == heli.owner and e.carried_by is None and e is not heli
                 and not e.defn.is_object)
+
+    @staticmethod
+    def troop_carrier(u: Optional[Entity]) -> bool:
+        """Can ``u`` take infantry on board at all now (section 15): an Atlas
+        in transport mode (lands to load) or a ground troop carrier (the
+        Patrol Jeep: ``UnitDef.ground_transport``, infantry only)?"""
+        if u is None or u.kind != "unit" or u.defn.troop_capacity <= 0:
+            return False
+        if u.defn.flying:
+            return u.defn.can_transport and u.heli_mode == "transport"
+        return True
+
+    @staticmethod
+    def _loader(u: Unit) -> bool:
+        """``u`` takes cargo orders (cmd_load): a transport-mode Atlas or a
+        ground troop carrier."""
+        d = u.defn
+        return (d.can_transport and u.heli_mode == "transport") or d.ground_transport
 
     def landing_spot(self, x: float, y: float, heli: Unit) -> Optional[Tuple[float, float]]:
         """Clear spot at / near (x, y) for transport ``heli`` to land on
@@ -2367,7 +2390,8 @@ class World:
         heli.order = "pickup"
         heli.load_ids = [e.id for e in cargo]
         heli.carry_target_id = cargo[0].id if not cargo[0].is_infantry else None
-        heli.carry_state = "to_unit"
+        # a ground carrier (Patrol Jeep) just stands still and waits
+        heli.carry_state = "to_unit" if heli.defn.flying else "loading"
         heli.land_pos = None
         for e in cargo:
             if e.is_infantry:
@@ -2386,8 +2410,7 @@ class World:
         ``"to_unit"`` -> ``"landing"`` -> ``"loading"``), the vehicle is
         lifted / the infantry walk over and board (order ``"board"``), then
         it takes off.  Returns the number of helicopters ordered."""
-        helis = [u for u in self._units(heli_ids)
-                 if u.defn.can_transport and u.heli_mode == "transport"]
+        helis = [u for u in self._units(heli_ids) if self._loader(u)]
         cargo = [e for e in self._units(target_ids) if e not in helis]
         n = 0
         used = set()
@@ -2432,13 +2455,14 @@ class World:
         inf = [e for e in self._units(inf_ids) if e.is_infantry and e is not h]
         if not inf:
             return 0
-        if (h is None or h.kind != "unit" or not h.defn.can_transport
+        if (h is None or h.kind != "unit"
+                or not (h.defn.can_transport or h.defn.ground_transport)
                 or h.owner != inf[0].owner):
             return 0
         take = [e for e in inf if self.can_load(h, e)]
         if not take:
-            reason = ("Switch to transport mode" if h.heli_mode != "transport"
-                      else "No room on board")
+            reason = ("Switch to transport mode" if h.defn.flying
+                      and h.heli_mode != "transport" else "No room on board")
             self.emit("cannot_move", pid=inf[0].owner, id=h.id, ids=[e.id for e in inf],
                       reason=reason)
             return 0
@@ -2477,7 +2501,8 @@ class World:
         if inf.id in heli.load_ids:
             heli.load_ids.remove(inf.id)
         self.emit("pickup", pid=heli.owner, id=heli.id, unit=inf.id, role=inf.role,
-                  x=heli.x, y=heli.y, infantry=True, passengers=len(heli.passengers))
+                  x=heli.x, y=heli.y, infantry=True, passengers=len(heli.passengers),
+                  ground=not heli.defn.flying)
 
     def unload_cargo(self, heli: Unit) -> bool:
         """The landed transport sets its vehicle down / lets its passengers
@@ -2502,22 +2527,97 @@ class World:
             if spot is None:
                 continue
             heli.passengers.remove(p)
-            p.carried_by = None
-            p.x, p.y = float(spot[0]), float(spot[1])
-            p.z = 0.0
-            p.last_pos = (p.x, p.y)
-            p.stop_moving()
-            p.become_idle()
-            p.chase_pos = None
-            p.guard_pos = (p.x, p.y)
-            p.angle = ang
-            self.entities[p.id] = p
-            self._buckets_dirty = True
+            self._place_passenger(p, spot, ang)
             first = first or p
         if first is not None:
             self.emit("unload", pid=heli.owner, id=heli.id, unit=first.id, role=first.role,
-                      x=heli.x, y=heli.y, infantry=True, count=n - len(heli.passengers))
+                      x=heli.x, y=heli.y, infantry=True, count=n - len(heli.passengers),
+                      ground=not heli.defn.flying)
         return not heli.passengers
+
+    def _place_passenger(self, p: Unit, spot: Tuple[float, float], ang: float) -> None:
+        """Put passenger ``p`` back on the battlefield at ``spot`` (idle)."""
+        p.carried_by = None
+        p.x, p.y = float(spot[0]), float(spot[1])
+        p.z = 0.0
+        p.last_pos = (p.x, p.y)
+        p.stop_moving()
+        p.become_idle()
+        p.chase_pos = None
+        p.guard_pos = (p.x, p.y)
+        p.angle = ang
+        # research may have finished while it was on board (cached factors)
+        self.apply_upgrades(p)
+        self.entities[p.id] = p
+        self._buckets_dirty = True
+
+    def bail_spot(self, x: float, y: float, p: Unit,
+                  max_radius: int = BAIL_SEARCH_TILES) -> Optional[Tuple[float, float]]:
+        """Nearest free walkable point at / around (x, y) for passenger ``p``
+        bailing out of a destroyed ground carrier: passable, not burning, no
+        ground unit there (section 15).  Falls back to the nearest passable
+        tile that is not burning, then to any passable tile; None only when
+        there is no passable tile within ``max_radius``."""
+        x, y = self.clamp_point(x, y)
+        tx, ty = int(x // TILE), int(y // TILE)
+        pf = self.pf
+        crowded = burning = None        # fallbacks: occupied / burning walkable spots
+
+        def ok(rx: int, ry: int, cx: float, cy: float) -> bool:
+            nonlocal crowded, burning
+            if not pf.passable(rx, ry):
+                return False
+            if pf.burning(rx, ry) or self.is_burning(cx, cy):
+                if burning is None:
+                    burning = (cx, cy)
+                return False
+            if self._spot_free(cx, cy, p):
+                return True
+            if crowded is None:
+                crowded = (cx, cy)
+            return False
+
+        if ok(tx, ty, x, y):
+            return (x, y)
+        for r in range(1, max_radius + 1):
+            ring = []
+            for oy in range(-r, r + 1):
+                for ox in range(-r, r + 1):
+                    if max(abs(ox), abs(oy)) != r:
+                        continue
+                    cx, cy = (tx + ox + 0.5) * TILE, (ty + oy + 0.5) * TILE
+                    ring.append(((cx - x) ** 2 + (cy - y) ** 2, tx + ox, ty + oy, cx, cy))
+            ring.sort()
+            for _d, rx, ry, cx, cy in ring:
+                if ok(rx, ry, cx, cy):
+                    return (cx, cy)
+        return crowded or burning
+
+    def _bail_out(self, carrier: Unit, riders: List[Unit]) -> None:
+        """The passengers of a destroyed ground carrier (Patrol Jeep) get out
+        alive around the wreck, each losing ``BAIL_OUT_HP_LOSS`` of its
+        current hp (at least 1 hp left); a wreck in fire / water puts them on
+        the nearest free walkable tile (:meth:`bail_spot`).  Event ``unload``
+        with ``bailout: True``."""
+        n = len(riders)
+        ring = carrier.radius + 0.6 * TILE
+        out = []
+        for i, p in enumerate(riders):
+            ang = carrier.angle + math.pi + (i - (n - 1) / 2.0) * (2.0 * math.pi / max(n, 6))
+            spot = self.bail_spot(carrier.x + math.cos(ang) * ring,
+                                  carrier.y + math.sin(ang) * ring, p)
+            if spot is None:
+                spot = self.bail_spot(carrier.x, carrier.y, p, max_radius=12)
+            if spot is None:
+                spot = (carrier.x, carrier.y)     # nowhere at all: on the wreck
+            p.hp = max(1.0, p.hp * (1.0 - data.BAIL_OUT_HP_LOSS))
+            self._place_passenger(p, spot, ang)
+            out.append(p)
+        if out:
+            self.emit("unload", pid=carrier.owner, id=carrier.id, unit=out[0].id,
+                      role=out[0].role, x=carrier.x, y=carrier.y, infantry=True,
+                      count=len(out), ground=True, bailout=True,
+                      ids=[p.id for p in out])
 
     def cmd_unload(self, heli_ids, x: float, y: float) -> None:
         """Transports with cargo fly to (x, y), land on a clear spot there and
@@ -2532,6 +2632,10 @@ class World:
         for u in self._units(heli_ids):
             if not u.has_cargo:
                 continue
+            if u.defn.ground_transport:
+                # a Patrol Jeep lets its passengers out where it is (section 15)
+                self.unload_here(u)
+                continue
             spot = self.landing_spot(x, y, u)
             if spot is None:
                 self.emit("unload_failed", pid=u.owner, id=u.id, x=x, y=y)
@@ -2541,6 +2645,33 @@ class World:
             u.unload_pos = spot
             u.land_pos = spot
             u.carry_state = "to_drop"
+
+    def unload_here(self, u: Unit) -> int:
+        """Ground troop carrier ``u`` lets its passengers out around its
+        current position at once (it keeps its order; a waiting pickup
+        ends).  Nobody fits: ``unload_failed``.  Returns passengers out."""
+        before = len(u.passengers)
+        if not before:
+            return 0
+        if u.order == "pickup":
+            u._take_off()
+        self.unload_cargo(u)
+        n = before - len(u.passengers)
+        if n == 0:
+            self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y)
+        return n
+
+    def cmd_unload_here(self, ids) -> int:
+        """UNLOAD button: every carrier of ``ids`` with cargo unloads where it
+        is (ground carriers at once; an Atlas lands right there, as
+        ``cmd_unload(ids, u.x, u.y)``).  Returns the carriers ordered."""
+        n = 0
+        for u in self._units(ids):
+            if not u.has_cargo:
+                continue
+            self.cmd_unload([u.id], u.x, u.y)
+            n += 1
+        return n
 
     def cmd_repair(self, ids, station_id: int, park: bool = False) -> int:
         """Send damaged vehicles / helicopters to an own repair station.
@@ -2810,13 +2941,19 @@ class World:
         return None
 
     def carrier_of(self, unit_id: int) -> Optional[Unit]:
-        """The helicopter currently carrying unit ``unit_id`` (its vehicle
-        or one of its passengers), or None."""
+        """The transport currently carrying unit ``unit_id`` (a helicopter's
+        vehicle or passenger, a Patrol Jeep's passenger - also while that
+        jeep hangs under an Atlas), or None."""
         for e in self.entities.values():
             if e.kind != "unit":
                 continue
-            if e.carried is not None and e.carried.id == unit_id:
-                return e
+            if e.carried is not None:
+                if e.carried.id == unit_id:
+                    return e
+                # a rider of a Patrol Jeep hanging under an Atlas: its jeep
+                for p in e.carried.passengers:
+                    if p.id == unit_id:
+                        return e.carried
             for p in e.passengers:
                 if p.id == unit_id:
                     return e
@@ -3529,6 +3666,15 @@ class World:
                 and self.ability_unlocked(u.owner, u.role, u.defn.ram.unlock))
 
     def harvester_blast(self, h: Unit, by_pid: Optional[int] = None) -> None:
+        """See :meth:`_harvester_blast` (riders of a jeep it destroys bail
+        out once the blast and its fire are resolved)."""
+        self._defer_bailouts()
+        try:
+            self._harvester_blast(h, by_pid)
+        finally:
+            self._flush_bailouts()
+
+    def _harvester_blast(self, h: Unit, by_pid: Optional[int] = None) -> None:
         """A harvester destroyed with oil on board explodes (``BlastDef``):
         damage to every ground unit and building around it (own too, the
         killer gets the credit), scaled by the load, plus a short burning
@@ -4111,6 +4257,19 @@ class World:
                     landed=u.landed, can_switch=ok, switch_reason=reason,
                     queue=len(pad.pad_queue) if pad is not None and pad.kind == "building"
                     else 0)
+        if d.ground_transport:
+            # Patrol Jeep (section 15): troops on board, UNLOAD
+            out["passengers"] = {
+                "count": len(u.passengers), "capacity": d.troop_capacity,
+                "roles": [p.role for p in u.passengers],
+                "ids": [p.id for p in u.passengers],
+                "names": [p.defn.name for p in u.passengers],
+                "loading": u.order == "pickup",
+                "boarding": len(u.load_ids) if u.order == "pickup" else 0,
+                "can_unload": bool(u.passengers),
+            }
+        if d.med_vehicle is not None:
+            out["med_vehicle"] = self.med_vehicle_state(u.id)
         if d.repairable and u.order == "repair":
             out["repair"] = {"state": u.repair_state, "station": u.repair_id}
         # part 3: infantry and armour
@@ -4180,6 +4339,150 @@ class World:
                                    "state": u.fix_state if active else "",
                                    "rate": d.field_repair_rate}
         return out
+
+    # -- Patrol Jeep / MedVehicle (section 15) ------------------------------------
+    def med_vehicle_check(self, u: Optional[Entity]) -> Tuple[bool, str]:
+        """Is ``u`` a MedVehicle right now: a unit with a ``MedVehicleDef``
+        carrying EXACTLY ``medics`` (2) medics while its owner has the upgrade
+        (Advanced Medic Training)?  Reasons: "Not a Patrol Jeep",
+        "MedVehicle: needs 2 medics on board (n/2)",
+        "MedVehicle: needs Advanced Medic Training" (the faction's name)."""
+        if u is None or u.kind != "unit" or u.defn.med_vehicle is None or not u.alive:
+            return False, "Not a Patrol Jeep"
+        mv = u.defn.med_vehicle
+        medics = sum(1 for p in u.passengers if p.role == mv.medic_role)
+        if medics != mv.medics:
+            return False, f"MedVehicle: needs {mv.medics} medics on board ({medics}/{mv.medics})"
+        if not self.has_upgrade(u.owner, mv.upgrade):
+            return False, f"MedVehicle: needs {self._upgrade_name(u.owner, mv.upgrade)}"
+        return True, ""
+
+    def _upgrade_name(self, pid: int, uid: str) -> str:
+        f = self.players[pid].faction
+        d = data.UPGRADES.get((f, uid))
+        return d.name if d is not None else uid
+
+    def med_heal_rate(self, pid: int, mv: Optional[data.MedVehicleDef] = None) -> float:
+        """hp / s a MedVehicle of ``pid`` gives each patient: the trained
+        medic's rate (``heal_rate x heal_mult x heal_speed_mult``)."""
+        role = mv.medic_role if mv is not None else "medic"
+        md = data.unit_def(self.players[pid].faction, role)
+        return (md.heal_rate * self.upgrade_factor(pid, role, "heal_mult")
+                * self.upgrade_factor(pid, role, "heal_speed_mult"))
+
+    def med_heal_candidates(self, u: Unit) -> List[Unit]:
+        """Up to ``max_targets`` (5) damaged own infantry within the
+        MedVehicle's range (centre distance minus the patient's radius), the
+        most damaged (lowest hp share) first.  Never vehicles, aircraft,
+        carried units or the jeep itself."""
+        mv = u.defn.med_vehicle
+        if mv is None:
+            return []
+        reach = mv.range_px
+        cands = []
+        for e in self._query(u.x, u.y, reach + TILE):
+            if (e.kind != "unit" or e is u or not e.alive or e.owner != u.owner
+                    or not e.is_infantry or e.is_air or e.defn.is_object
+                    or e.carried_by is not None or e.hp >= e.max_hp - 1e-6):
+                continue
+            d = math.hypot(e.x - u.x, e.y - u.y)
+            if d - e.radius > reach:
+                continue
+            cands.append((e.hp / max(1e-6, e.max_hp), d, e.id, e))
+        cands.sort(key=lambda c: c[:3])
+        return [c[3] for c in cands[:mv.max_targets]]
+
+    def update_med_vehicle(self, u: Unit, dt: float) -> None:
+        """(Unit.update, every tick) MedVehicle state and healing: refresh
+        ``med_active`` (event ``med_vehicle`` on a change), choose the patients
+        every ``scan_every`` s and heal each by ``med_heal_rate * dt``
+        (moving or standing; the medics inside never heal by themselves).
+        While it heals, a ``med_heal`` event every ``pulse_every`` s."""
+        mv = u.defn.med_vehicle
+        active, reason = self.med_vehicle_check(u)
+        if active != u.med_active:
+            u.med_active = active
+            u.med_t = 0.0
+            u.med_pulse_t = 0.0
+            self.emit("med_vehicle", pid=u.owner, id=u.id, x=u.x, y=u.y, active=active,
+                      reason=reason)
+        if not active:
+            u.med_targets = []
+            return
+        u.med_t -= dt
+        if u.med_t <= 0.0:
+            u.med_t = mv.scan_every
+            u.med_targets = [e.id for e in self.med_heal_candidates(u)]
+        if not u.med_targets:
+            return
+        rate = self.med_heal_rate(u.owner, mv) * dt
+        reach = mv.range_px
+        healed = []
+        for tid in u.med_targets:
+            t = self.entities.get(tid)
+            if (t is None or not t.alive or t.kind != "unit" or t.carried_by is not None
+                    or t.hp >= t.max_hp - 1e-6
+                    or math.hypot(t.x - u.x, t.y - u.y) - t.radius > reach):
+                continue
+            t.hp = min(t.max_hp, t.hp + rate)
+            healed.append(tid)
+        u.med_targets = healed
+        u.med_pulse_t -= dt
+        if healed and u.med_pulse_t <= 0.0:
+            u.med_pulse_t = mv.pulse_every
+            self.emit("med_heal", pid=u.owner, id=u.id, x=u.x, y=u.y, targets=list(healed),
+                      count=len(healed))
+
+    def med_vehicle_state(self, uid) -> dict:
+        """HUD / AI view of a Patrol Jeep's MedVehicle status ({} for other
+        units): {"active", "reason", "name" (display name), "medics" (on
+        board), "needed" (2), "upgrade" (researched), "upgrade_name",
+        "targets" (ids healed now), "max_targets", "range" px, "rate" hp/s}."""
+        u = self.get(uid)
+        if u is None or u.kind != "unit" or u.defn.med_vehicle is None:
+            return {}
+        mv = u.defn.med_vehicle
+        active, reason = self.med_vehicle_check(u)
+        return {"active": active, "reason": reason, "name": u.display_name,
+                "medics": sum(1 for p in u.passengers if p.role == mv.medic_role),
+                "needed": mv.medics, "upgrade": self.has_upgrade(u.owner, mv.upgrade),
+                "upgrade_name": self._upgrade_name(u.owner, mv.upgrade),
+                "targets": list(u.med_targets) if active else [],
+                "max_targets": mv.max_targets, "range": mv.range_px,
+                "rate": self.med_heal_rate(u.owner, mv)}
+
+    def med_vehicles(self, pid: Optional[int] = None, active: Optional[bool] = True
+                     ) -> List[Unit]:
+        """Patrol Jeeps (of ``pid``) that are (``active`` True) / are not
+        (False) MedVehicles; ``active`` None: every jeep with a MedVehicleDef."""
+        return [e for e in self.entities.values()
+                if e.kind == "unit" and e.alive and e.defn.med_vehicle is not None
+                and (pid is None or e.owner == pid)
+                and (active is None or e.med_active == active)]
+
+    def med_heal_targets(self, pid: Optional[int] = None) -> Dict[int, int]:
+        """Infantry id -> MedVehicle id for everything MedVehicles (of
+        ``pid``) heal right now (GFX: draw the heal effect on them)."""
+        out = {}
+        for u in self.med_vehicles(pid):
+            for tid in u.med_targets:
+                out.setdefault(tid, u.id)
+        return out
+
+    def troop_carriers(self, pid: int, ground: Optional[bool] = None) -> List[Unit]:
+        """Own units of ``pid`` that can take infantry on board now
+        (:meth:`troop_carrier`); ``ground`` True: only Patrol Jeeps, False:
+        only Atlases."""
+        return [e for e in self.entities.values()
+                if e.kind == "unit" and e.alive and e.owner == pid and self.troop_carrier(e)
+                and (ground is None or e.defn.ground_transport == ground)]
+
+    def unit_name(self, uid) -> str:
+        """Display name of entity ``uid`` ("MedVehicle" for an active one)."""
+        e = self.get(uid)
+        if e is None:
+            return ""
+        return e.display_name if e.kind == "unit" else e.defn.name
 
     def _building_ability_state(self, b: Building) -> dict:
         """Building part of :meth:`ability_state` (section 10.5)."""
@@ -4295,6 +4598,11 @@ class World:
                         rest.append(u)
                 else:
                     rest.append(u)
+            elif (d.ground_transport and target is not None and target.kind == "unit"
+                  and target is not u and target.owner == pid and self.can_load(u, target)):
+                # Patrol Jeep on own infantry: load it (it walks over and gets in);
+                # with passengers a ground click is a plain move (section 15)
+                plan.setdefault("pickup", []).append(u)
             elif (self._bomber_ready(u) and target is not None and target.owner != pid
                   and not target.air_layer):
                 plan.setdefault("bomb", []).append(u)
@@ -4350,12 +4658,19 @@ class World:
                 if dz:
                     plan["repair_building"] = dz
                     rest = [u for u in rest if u not in dz]
-        elif (target.kind == "unit" and target.defn.can_transport
+        elif (target.kind == "unit"
+              and (target.defn.can_transport or target.defn.ground_transport)
               and any(u.is_infantry and self.can_load(target, u) for u in rest)):
-            # infantry right-clicking an own transport: board it
+            # infantry right-clicking an own transport / Patrol Jeep: board it
+            # (engineers repair a damaged jeep first: section 15)
+            eng = [u for u in rest if self.field_repairable(target, u)]
+            if eng:
+                plan["field_repair"] = eng
+                rest = [u for u in rest if u not in eng]
             inf = [u for u in rest if u.is_infantry]
-            plan["board"] = inf
-            rest = [u for u in rest if u not in inf]
+            if inf:
+                plan["board"] = inf
+                rest = [u for u in rest if u not in inf]
         elif target.kind == "unit" and target.is_infantry and target.hp < target.max_hp:
             md = [u for u in rest if u.defn.can_heal and u.id != target.id]
             if md:
@@ -4696,8 +5011,42 @@ class World:
         if shooter.kind == "unit" and shooter.defn.stealth is not None:
             shooter.reveal(shooter.defn.stealth.shot_reveal)     # the muzzle flash gives it away
 
+    # ------------------------------------------------------------------
+    # deferred bail-out: riders of a jeep destroyed by a blast get out only
+    # once that blast (direct hit, splash, new fire) is fully resolved, so
+    # the same shot does not hit them again and bail_spot sees its fire
+    @property
+    def _bail_defer(self) -> int:
+        return self.__dict__.get("_bail_defer_n", 0)
+
+    @property
+    def _bail_queue(self) -> list:
+        q = self.__dict__.get("_bail_queue_l")
+        if q is None:
+            q = self.__dict__["_bail_queue_l"] = []
+        return q
+
+    def _defer_bailouts(self) -> None:
+        self.__dict__["_bail_defer_n"] = self._bail_defer + 1
+
+    def _flush_bailouts(self) -> None:
+        n = self.__dict__["_bail_defer_n"] = max(0, self._bail_defer - 1)
+        if n == 0:
+            q = self._bail_queue
+            while q:
+                carrier, riders = q.pop(0)
+                self._bail_out(carrier, riders)
+
     def projectile_impact(self, p: Projectile, target: Optional[Entity]) -> None:
-        """Apply direct and splash damage of a projectile that arrived."""
+        """Apply direct and splash damage of a projectile that arrived
+        (riders of a jeep it destroys bail out afterwards)."""
+        self._defer_bailouts()
+        try:
+            self._projectile_impact(p, target)
+        finally:
+            self._flush_bailouts()
+
+    def _projectile_impact(self, p: Projectile, target: Optional[Entity]) -> None:
         w = data.WEAPONS[p.weapon_id]
         # force attack (section 13): own entities are hit too, never the shooter
         force = p.force
@@ -4854,12 +5203,21 @@ class World:
                 cargo.z = max(0.0, e.z - data.CARRY_HANG_Z)
                 self.kill(cargo, by_pid, by_id, blast=False)
             if e.passengers:
-                # the infantry on board dies with the transport
                 riders, e.passengers = e.passengers, []
-                for p in riders:
-                    p.carried_by = None
-                    p.x, p.y, p.z = e.x, e.y, e.z
-                    self.kill(p, by_pid, by_id, blast=False)
+                if e.defn.ground_transport and blast:
+                    # a ground carrier's passengers bail out (section 15) -
+                    # after the blast / splash / fire that killed it is over
+                    if self._bail_defer > 0:
+                        self._bail_queue.append((e, riders))
+                    else:
+                        self._bail_out(e, riders)
+                else:
+                    # the infantry on board dies with the transport (an Atlas,
+                    # or a jeep going down with the Atlas carrying it)
+                    for p in riders:
+                        p.carried_by = None
+                        p.x, p.y, p.z = e.x, e.y, e.z
+                        self.kill(p, by_pid, by_id, blast=False)
             if e.defn.mark is not None and self.marks:
                 self.marks = [m for m in self.marks if m["sniper"] != e.id]
         shooter = self.get(by_id)

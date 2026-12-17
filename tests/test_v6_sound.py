@@ -846,7 +846,7 @@ def test_game_scene_hooks(bank, sbank, tmp_path, monkeypatch):  # noqa: F811
     clock.t = 100.0
     sm._clock = clock                                 # game time for the throttles
     sm.trace = []
-    buggy = own(g.world, "buggy")[0]
+    buggy = own(g.world, "patrol_jeep")[0]
     g.input.select_ids([buggy.id])
     g.camera.center_on(buggy.x, buggy.y)
     a.step(1 / 60)

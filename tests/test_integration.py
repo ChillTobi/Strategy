@@ -176,7 +176,7 @@ def test_full_session_through_real_input(sprites):
     w = p.world
     me = w.players[0]
     assert me.faction == "raiders" and len(w.buildings_of(0)) == 1
-    assert sorted(u.role for u in w.units_of(0)) == sorted(data.START_UNITS)
+    assert sorted(u.role for u in w.units_of(0)) == sorted(data.start_units("raiders"))
 
     hq = w.buildings_of(0)[0]
     dozer = next(u for u in w.units_of(0) if u.role == "bulldozer")

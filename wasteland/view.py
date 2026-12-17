@@ -414,6 +414,8 @@ class WorldRenderer:
         self._draw_repairs(surf, buildings, ox, oy, amb_dt)
         # ---- bulldozer / engineer work: repair sparks, sabotage charges -----
         self._draw_field_work(surf, ground, ox, oy, amb_dt)
+        # ---- MedVehicles healing their patients (section 15) ------------------
+        self._draw_med_heals(surf, ground, drawn, ox, oy)
 
         # ---- ambient emitters (smoke, dust, fire on damaged things) -----
         if fx is not None and amb_dt > 0:
@@ -615,6 +617,13 @@ class WorldRenderer:
             extras.append("scanner")
         if getattr(u, "plated", False):
             extras.append("plates")         # the Raiders' heavy armor (section 13)
+        if getattr(u.defn, "ground_transport", False):
+            # Patrol Jeep (section 15): soldiers on the rear bench, MedVehicle look
+            n = len(getattr(u, "passengers", ()) or ())
+            if n:
+                extras.append("riders2" if n >= 2 else "riders1")
+            if getattr(u, "med_active", False):
+                extras.append("medic")
         if extras:
             variant += "+" + "+".join(extras)
         return variant
@@ -695,7 +704,49 @@ class WorldRenderer:
             self._draw_scanner_box(surf, u, sx, sy, falling)
         if getattr(u, "fortify_state", "") == "fortified" and self._trophy_ready(u):
             self._trophy_light(surf, u, sx, sy)
+        if getattr(u, "med_active", False):
+            self._med_light(surf, u, sx, sy)
         return rect
+
+    #: MedVehicle light bar ends (body space x, y, z): red left, white right
+    MED_LIGHTS = ((2.5, -1.8, 12.2, (255, 70, 60)), (2.5, 1.8, 12.2, (255, 250, 240)))
+
+    def _med_light(self, surf, u, sx, sy) -> None:
+        """The MedVehicle's light bar flashes red / white in turn."""
+        phase = int(self.anim_time * 3.0 + u.id * 0.31) % 2
+        x, y, z, col = self.MED_LIGHTS[phase]
+        a = self.sprites.rot_index(u.angle) * 2 * math.pi / self.sprites.ROTATIONS
+        c, s_ = math.cos(a), math.sin(a)
+        px = sx + x * c - y * s_
+        py = sy + x * s_ + y * c - z * K
+        fx = self.effects
+        if fx is not None and hasattr(fx, "_glow"):
+            g = fx._glow(5, "medred" if phase == 0 else "white", 6)
+            surf.blit(g, (px - 5, py - 5), special_flags=pygame.BLEND_RGB_ADD)
+        pygame.draw.circle(surf, col, (int(px), int(py)), 1)
+
+    def _draw_med_heals(self, surf, ground, drawn, ox, oy) -> None:
+        """MedVehicles (section 15): a pulsing green link from the jeep to
+        every soldier it heals right now and a soft ring at the patient's
+        feet (the rising green crosses come from the ``med_heal`` events)."""
+        ents = getattr(self.world, "entities", {})
+        pulse = 0.5 + 0.5 * math.sin(self.anim_time * 6.0)
+        col = (120, 255, 150)
+        for u in ground:
+            if not getattr(u, "med_active", False) or u.id not in drawn:
+                continue
+            ux, uy = u.x + ox, u.y + oy - 6
+            for tid in getattr(u, "med_targets", ()) or ():
+                t = ents.get(tid)
+                if t is None or tid not in drawn:
+                    continue
+                tx, ty = t.x + ox, t.y + oy
+                self._dashed(surf, (ux, uy), (tx, ty - 4), (90, 200, 120), 4.0)
+                rw = 9 + int(2 * pulse)
+                pygame.draw.ellipse(surf, (40, 120, 60),
+                                    (int(tx - rw), int(ty - rw * 0.5 + 1), rw * 2, rw), 1)
+                pygame.draw.ellipse(surf, col, (int(tx - rw + 1), int(ty - rw * 0.5 + 1),
+                                                rw * 2 - 2, rw - 1), 1)
 
     #: s after a throw the catapult arm is shown slammed forward / swinging
     #: back; the barrel is loaded when this much reload time is left

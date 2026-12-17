@@ -33,17 +33,25 @@ mountains are extruded, and everything casts shadows.
   the barracks and light towers need no energy. Every other energy consumer
   can be **switched off** (DISABLE) to save power.
 * **Construction with bulldozers**: you start with a main building, one
-  bulldozer and one buggy. The main building is required for all
+  bulldozer and one fast scout (the Iron Coalition a **Patrol Jeep**, the
+  Rust Raiders a **Dune Buggy**). The main building is required for all
   construction and defends itself with a machine cannon that hits ground and
   air. Bulldozers can build **more main buildings** (4000 oil, 45 s) - also
   to replace a lost one; losing one of several is no defeat. Bulldozers also **repair** damaged buildings for a little oil (a full
   repair costs 35% of the building's price), build **concrete walls** in a
   dragged line and **ram** enemy buildings with their blade.
 * **Infantry** (soldier, rocket soldier, medic, **engineer**, plus the
-  Coalition's **sniper** or the Raiders' **flamethrower**), **vehicles** (MG
-  buggy, the Coalition's medium-armoured **artillery**, AA jeep, faction
-  heavy, rocket truck, and the Raiders' **catapult truck**), a fast **recon helicopter** (machine gun against
-  ground and air, 40 rounds, rearms on a heliport) and a **heavy helicopter**.
+  Coalition's **sniper** or the Raiders' **flamethrower**), **vehicles** (the
+  Coalition's **Patrol Jeep** or the Raiders' MG **Dune Buggy**, the
+  Coalition's medium-armoured **artillery**, AA jeep, faction heavy, rocket
+  truck, and the Raiders' **catapult truck**), a fast **recon helicopter**
+  (machine gun against ground and air, 40 rounds, rearms on a heliport) and a
+  **heavy helicopter**.
+* **Patrol Jeep** (Iron Coalition): a light jeep with a roof machine gun that
+  carries **two soldiers** of any infantry type. With **two medics** on board
+  and **Advanced Medic Training** researched it becomes a **MedVehicle**
+  (white panels, red crosses, flashing light bar) that heals **up to 5**
+  wounded soldiers within 3 tiles at once - while it stands or drives.
 * **ATTACK command** (A) for every armed unit and tower: a **force attack** -
   click anything (an enemy, a neutral object, even your own unit or
   building) or a plain ground point, and the units move into range and keep
@@ -221,7 +229,7 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
 | Left-drag | Box-select your own units (never buildings). The box stays anchored on the map, so you can edge-scroll while dragging to select a large group |
 | Shift + left-click / drag | Add units to the selection, or remove them |
 | Double-click a unit | Select all your units of that type on screen |
-| Right-click | Context command for the selected units: **move**, **attack** an enemy, **harvest** (harvesters on an oil rig, or directly on a shallow oil field - slow),  **unload** (loaded harvesters on a refinery), **resume construction** (bulldozers on an unfinished building), **repair building** (bulldozers on a damaged own building), **heal** (medics on wounded infantry), **field repair** (engineers on a damaged own vehicle), **sabotage** (engineers on an enemy building), **repair** (damaged vehicles / helicopters on your repair station; a single undamaged vehicle parks on the pad, where it can be sold), **land** (helicopters on your heliport), **load** (a heavy helicopter in transport mode on one of your vehicles or infantry: it lands next to them and they board), **board** (infantry on your heavy helicopter in transport mode), **unload** (a loaded heavy helicopter on open ground: it lands there - the landing spot is previewed - and sets the vehicle down or lets the troops out), **bomb** (a loaded heavy helicopter in bomber mode on an enemy ground target; on empty ground a bomber just moves - use ATTACK to bomb a spot), **bombard** (fortified artillery on your sniper mark), **ram** (bulldozers on an enemy building; Raiders' bulldozers with Scrap Plating also on light vehicles). The cursor shows which command a right-click gives. A right-click on the minimap is a move. |
+| Right-click | Context command for the selected units: **move**, **attack** an enemy, **harvest** (harvesters on an oil rig, or directly on a shallow oil field - slow),  **unload** (loaded harvesters on a refinery), **resume construction** (bulldozers on an unfinished building), **repair building** (bulldozers on a damaged own building), **heal** (medics on wounded infantry), **field repair** (engineers on a damaged own vehicle), **sabotage** (engineers on an enemy building), **repair** (damaged vehicles / helicopters on your repair station; a single undamaged vehicle parks on the pad, where it can be sold), **land** (helicopters on your heliport), **load** (a heavy helicopter in transport mode on one of your vehicles or infantry: it lands next to them and they board; a Patrol Jeep on your infantry: it stops and they walk over and get in), **board** (infantry on your heavy helicopter in transport mode or on your Patrol Jeep with free seats; engineers right-clicking a damaged own jeep repair it instead), **unload** (a loaded heavy helicopter on open ground: it lands there - the landing spot is previewed - and sets the vehicle down or lets the troops out; a loaded Patrol Jeep right-clicking the ground just drives there - use UNLOAD (U)), **bomb** (a loaded heavy helicopter in bomber mode on an enemy ground target; on empty ground a bomber just moves - use ATTACK to bomb a spot), **bombard** (fortified artillery on your sniper mark), **ram** (bulldozers on an enemy building; Raiders' bulldozers with Scrap Plating also on light vehicles). The cursor shows which command a right-click gives. A right-click on the minimap is a move. |
 | Ctrl + right-click | Plain move, whatever is under the cursor (also on the minimap) |
 | Right-click with a factory selected | Set the rally point for new units |
 | Right-click with a tower selected | Attack the enemy under the cursor if it is in range |
@@ -331,8 +339,9 @@ The context panel shows:
     carrying helicopter must unload first. In bomber mode the button shows
     the loaded bombs.
   * **REARM** (R, bombers): fly back to the nearest heliport now to reload.
-  * **UNLOAD** (U, transports): land and set the vehicle down / let the
-    passengers out next to the helicopter.
+  * **UNLOAD** (U, transports and Patrol Jeeps): land and set the vehicle
+    down / let the passengers out next to the helicopter; a Patrol Jeep
+    lets its passengers out around itself where it is.
   * **LAND** (L, helicopters): land on the nearest free heliport (or queue
     up for it) to rearm and reload; shows the landing queue position.
   * **SCANNER** (C, Hawks after Recon Drop): drop the scanner box on a spot.
@@ -342,7 +351,10 @@ The context panel shows:
   * **SELL** (Del): sell the unit parked on your repair pad (two clicks).
 * The selection info shows the ability state: "Salvo ready" or the reload
   time, the helicopter mode, "Carrying: Artillery (100%)", "Passengers 5/8"
-  (also a small number badge on the helicopter), "Landed - boarding",
+  (also a small number badge on the helicopter or jeep; a Patrol Jeep shows
+  its two seats with the riders' icons and names), "MedVehicle: healing
+  3/5 soldiers" / "MedVehicle: needs Advanced Medic Training", "Landed -
+  boarding",
   "Bombs: 6/6", "Bombarding the mark", "Dead zone: 4 tiles", "Ramming",
   "Ammo 12/40", "Landing queue #2", "Reloading 40%", "Repairing: 75%",
   "Fortified" / "Deploying 40%", "Holding fire", "Designating Bastion
@@ -371,7 +383,7 @@ The context panel shows:
 | T | Fortified artillery: fire at the sniper mark |
 | W | Artillery / heavy tanks: STOP FIRING on / off |
 | G | Heavy helicopters: switch Transport / Bomber (landed on a heliport) |
-| U | Heavy helicopters: land and unload the vehicle or the passengers |
+| U | Heavy helicopters: land and unload the vehicle or the passengers; Patrol Jeeps: let the passengers out |
 | R | Heavy helicopters (bomber): fly home and rearm; com station: RECON targeting |
 | L | Helicopters: land on a heliport |
 | C | Hawks (Recon Drop): drop the scanner box |
@@ -392,8 +404,9 @@ The context panel shows:
 
 ## Gameplay
 
-1. **Start**: you have a main building, one bulldozer, one buggy and 3,500
-   oil. The enemy starts in the opposite corner.
+1. **Start**: you have a main building, one bulldozer, one scout vehicle
+   (Coalition: Patrol Jeep, Raiders: Dune Buggy) and 3,500 oil. The enemy
+   starts in the opposite corner.
 2. **Economy**: build a **power plant**, then an **oil rig** on one of the
    black oil pools near your base. A rig only fits where all 4 of its tiles
    are oil, and only one rig fits per field. Then build a **refinery**, which
@@ -443,8 +456,8 @@ destroyed, the oil for its unfinished queue is refunded.
   AI likes to raid them, and it sends an escort to claim them itself once
   its own fields run low.
 * Rocket soldiers, AA jeeps and Hawks are your answer to helicopters.
-  Mobile ground-only units (MG buggy, artillery, heavy) cannot shoot at
-  aircraft. Your main building's machine cannon and light towers can.
+  Mobile ground-only units (Patrol Jeep, MG buggy, artillery, heavy) cannot
+  shoot at aircraft. Your main building's machine cannon and light towers can.
 * Hawks carry 40 rounds. When they run dry they fly to a heliport, land
   (one at a time per pad), rearm and return.
 * Snipers stay invisible to the enemy while they stand still and after small
@@ -457,6 +470,22 @@ destroyed, the oil for its unfinished queue is refunded.
   See the damage table below and mix your army.
 * Medics heal nearby wounded infantry on their own. Right-click a wounded
   soldier with medics selected to send them there.
+* **Patrol Jeep (Coalition)**: select infantry and right-click your jeep (or
+  select the jeep and right-click your infantry) - the jeep stops, they walk
+  over and get in (2 seats). Engineers right-clicking a damaged jeep repair
+  it first instead of boarding (the BOARD label says so); the other infantry
+  get in. Passengers ride along unharmed but do not shoot.
+  Right-clicking the ground with a loaded jeep just drives there; UNLOAD (U)
+  lets them out around the jeep. If the jeep is destroyed the passengers
+  bail out alive, losing half of their current health. Sell a jeep at the
+  repair station only when it is empty.
+* **MedVehicle**: put exactly two medics into a Patrol Jeep after
+  researching Advanced Medic Training at the barracks and it heals the 5
+  most wounded own soldiers within 3 tiles at once, each at the trained
+  medic rate (22.4 hp/s), also while driving. It keeps its machine gun; it
+  heals no vehicles or itself, and the medics inside do not heal on their
+  own. Without the upgrade the sidebar says "MedVehicle: needs Advanced Medic
+  Training"; when a medic gets out it is a normal jeep again.
 * A bulldozer that was pulled away from a construction site can finish it
   later: select it and right-click the site.
 * Hold Ctrl while placing to plan a whole base at once: the bulldozer works
@@ -538,14 +567,14 @@ exist for one side only:
 | | Iron Coalition | Rust Raiders |
 |---|---|---|
 | Barracks | **Sniper**: hidden while standing still, one-shots infantry, marks areas for artillery | **Torcher** (flamethrower): devastating against infantry and buildings, sets oil rigs on fire, leaves small fires |
-| Factory | **Artillery** (cannon truck): fortifies to 2.1x range, bombards sniper marks | **Barrel Slinger** (catapult truck): lobs burning oil barrels, area damage and a burning field |
+| Factory | **Artillery** (cannon truck): fortifies to 2.1x range, bombards sniper marks; **Patrol Jeep**: roof MG, carries 2 infantry, MedVehicle with 2 medics | **Barrel Slinger** (catapult truck): lobs burning oil barrels, area damage and a burning field; **Dune Buggy**: fast MG buggy |
 | Buildings | **Cruise Missile Launcher**: 3000 oil per missile, 5 min load, strikes any visible spot | - |
 | Science center | **Trophy System**: fortified heavy tanks and artillery shoot down rockets | **Napalm**: fires do 40% more damage and burn 50% longer; **Scrap Plating**: armoured bulldozers |
 | Character | more hit points and firepower, pricier | 90% cost, 112% speed, 85% hit points |
 
 Old saves in which the Raiders still own snipers or Boomstick Trucks (their
-former artillery) keep them working; the Raiders simply cannot train new
-ones. A Trophy System researched by the Raiders in an old save is dropped
+former artillery), or the Coalition still owns Scout Buggies, keep them
+working; they simply cannot train new ones. A Trophy System researched by the Raiders in an old save is dropped
 (a running research of it is refunded).
 
 ### Units
@@ -559,7 +588,8 @@ ones. A Trophy System researched by the Raiders in an old save is dropped
 | medic | Field Medic | Patcher | barracks | 150 / 140 | 45 / 38 | infantry | 38 / 43 | Heals 10 hp/s within 2.5 tiles (Advanced Medic Training: x1.6, 40% faster); Sidearm (3.2 dmg, 4 tiles, ground) |
 | sniper (Coalition only) | Sniper | - | barracks | 400 / 360 | 40 / 34 | infantry | 34 / 38 | Sniper Rifle (70 dmg, 13.5 tiles, ground, every 3 s; sniper warhead: deadly to infantry only); sight 14 tiles; hidden while standing still; **Mark** (2.5 tiles, stays until replaced or cleared) for fortified artillery; **Designate** one enemy ground unit within 20 tiles for a homing cruise missile (red laser dot; follows the target out of range) |
 | engineer | Combat Engineer | Wrecker | barracks | 500 / 450 | 50 / 42 | infantry | 36 / 40 | Sidearm (3.2 dmg, 4 tiles, ground); field repair of own vehicles 7.5 hp/s (free); **Sabotage**: destroys an enemy building after 5 s next to it (main building: -40% hp) |
-| buggy | Scout Buggy | Dune Buggy | factory (one at the start) | 400 / 360 | 180 / 153 | light | 120 / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
+| buggy (Raiders only) | - | Dune Buggy | factory (one at the start) | - / 360 | - / 153 | light | - / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
+| patrol jeep (Coalition only) | Patrol Jeep | - | factory (one at the start) | 450 / - | 220 / - | light | 105 / - | Roof Machine Gun (10 dmg, 5 tiles, ground, turret); carries **2 infantry** (any type; bail out with half their health when it is destroyed); **MedVehicle** with exactly 2 medics on board + Advanced Medic Training: heals up to 5 own infantry within 3 tiles at 22.4 hp/s each; does not crush infantry |
 | cannon truck (artillery, Coalition only) | Artillery | - | factory (needs com station) | 700 / - | 420 / - | medium | 70 / - | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 2.1x range (12.6 tiles), half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 27 tiles, shells scatter over the mark (25% tighter than on a plain spot); **Stop Firing** toggle; crushes infantry |
 | aa jeep | Skyguard Jeep | Flak Jeep | factory | 600 / 540 | 260 / 221 | light | 95 / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
 | heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1200 / 1080 | 800 / 680 | heavy | 50 / 56 | C: Heavy Cannon (100 dmg, 6.5 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 6.5 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
@@ -580,7 +610,7 @@ ones. A Trophy System researched by the Raiders in an old save is dropped
 | oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 20 oil/s, stores 1500, must sit on an oil field |
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Combat Engineer, Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training |
 | light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Tower Autocannon (12 dmg, 7 tiles, ground+air); fires without power |
-| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Scout Buggy, Skyguard Jeep, Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Artillery, Raiders the Barrel Slinger |
+| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Skyguard Jeep, Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy and the Barrel Slinger |
 | heliport | Heliport | Rotor Pad | 2x2 | 1000 / 900 | 900 / 810 | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
 | com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; **Recon**: reveals 6 tiles anywhere for 10 s, reload 2 min; unlocks flak tower, rocket truck and (Coalition) artillery |
 | repair station | Repair Depot | Grease Pit | 3x3 | 900 / 810 | 1000 / 900 | -30 | factory | repairs vehicles and helicopters on its pad, 30 hp/s; costs 1/4 of the unit's cost per full repair; units parked on the pad can be sold for 80% |
@@ -609,7 +639,7 @@ cancelled research is refunded in full.
 | Drill Improvement | science center | 1000 | 45 s | oil rigs on deep oil fields pump 60% more |
 | Recon Drop | science center | 800 | 40 s | every Hawk carries one recon scanner box (DROP SCANNER, C), reloaded on a heliport |
 | Trophy System (Coalition only) | science center | 1200 | 50 s | fortified heavy tanks and artillery shoot down an incoming rocket within 1.5 tiles, then reload for 3 s |
-| Advanced Medic Training | barracks (needs a science center) | 600 | 30 s | medics heal 60% more per tick and 40% faster |
+| Advanced Medic Training | barracks (needs a science center) | 600 | 30 s | medics heal 60% more per tick and 40% faster; a Coalition Patrol Jeep with 2 medics on board becomes a MedVehicle |
 | Napalm (Raiders only) | science center | 1200 | 45 s | fires of Torchers, Barrel Slingers and burning oil rigs do 40% more damage and burn 50% longer |
 | Scrap Plating (Raiders only) | science center | 1000 | 40 s | every Raiders bulldozer takes 40% less damage, rams buildings 50% harder and can also ram light vehicles (buggies, jeeps) on order; plated bulldozers carry welded armour plates |
 

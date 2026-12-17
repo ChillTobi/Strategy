@@ -706,6 +706,14 @@ def upgrade_icon(uid: str, faction: str, size: Tuple[int, int]) -> pygame.Surfac
 _fallback_icons: Dict[tuple, pygame.Surface] = {}
 
 
+def _med_badge(surf, cx: int, cy: int) -> None:
+    """A small white plate with a red cross (MedVehicle icon mark)."""
+    pygame.draw.rect(surf, (20, 18, 16), (cx - 7, cy - 7, 15, 15))
+    pygame.draw.rect(surf, (236, 236, 228), (cx - 6, cy - 6, 13, 13))
+    pygame.draw.rect(surf, (210, 34, 30), (cx - 1, cy - 5, 3, 11))
+    pygame.draw.rect(surf, (210, 34, 30), (cx - 5, cy - 1, 11, 3))
+
+
 def safe_icon(sprites, faction: str, role: str, size: Tuple[int, int]) -> pygame.Surface:
     """``SpriteBank.icon`` - or, for a role whose 3D model does not exist yet,
     a plain plate with the role's initials (the HUD must never crash on it)."""
@@ -1041,6 +1049,16 @@ class Sidebar:
             self.notify("No heliport to rearm", "warn")
         elif t == "unload_failed":
             self.notify("No room to set down", "warn")
+        elif t == "unload" and ev.get("bailout"):
+            n = int(ev.get("count", 0) or 0)
+            self.notify(f"Jeep destroyed - {n} soldier{'s' if n != 1 else ''} bailed out",
+                        "warn")
+        elif t == "med_vehicle":
+            if ev.get("active"):
+                self.notify("MedVehicle ready", "good")
+            elif ev.get("reason"):
+                self.notify(f"MedVehicle offline - {str(ev['reason']).split(': ', 1)[-1]}",
+                            "info")
         elif t == "unload" and ev.get("infantry"):
             n = int(ev.get("count", 0) or 0)
             self.notify(f"{n} soldier{'s' if n != 1 else ''} disembarked", "info")
@@ -1434,6 +1452,8 @@ class Sidebar:
             transport = (any(h.has_cargo for h in helis)
                          or all(h.heli_mode == "transport" for h in helis))
             out.add("unload" if transport else "rearm")
+        if any(getattr(u.defn, "ground_transport", False) for u in units):
+            out.add("unload")           # Patrol Jeep (section 15)
         return [a for a in ABILITY_ORDER if a in out]
 
     def _refresh_buttons(self) -> None:
@@ -1525,6 +1545,9 @@ class Sidebar:
             return [u for u in units if u.defn.can_sabotage]
         if ability == "sell_unit":
             return [u for u in units if u.defn.repairable and getattr(u, "parked", False)]
+        if ability == "unload":
+            return [u for u in units if u.defn.can_transport or u.defn.can_bomb
+                    or getattr(u.defn, "ground_transport", False)]
         return [u for u in units if u.defn.can_transport or u.defn.can_bomb]
 
     def _confirming(self, role: str, units) -> bool:
@@ -2034,6 +2057,7 @@ class Sidebar:
                 refuse(b.reason or "Nothing on board")
                 return
             for u in carrying:
+                # a Patrol Jeep lets them out where it is; an Atlas lands there
                 world.cmd_unload([u.id], u.x, u.y)
         elif b.role == "fire_mark":
             ok = [u.id for u in units if world.artillery_can_fire_at_mark(u.id)[0]]
@@ -2492,8 +2516,15 @@ class Sidebar:
                 lines.append((b.reason, Theme.WARN))
             return f"Mode: {b.name.title()}"
         if b.role == "unload":
-            lines.append(("Land right here and set the vehicle down / let the passengers "
-                          "out. Right-click the ground to land and unload elsewhere.", T))
+            units = self._ability_units("unload")
+            jeeps = [u for u in units if getattr(u.defn, "ground_transport", False)]
+            if jeeps and len(jeeps) == len(units):
+                lines.append(("Let the passengers out here, around the jeep.", T))
+                lines.append(("Right-click the ground just drives there with the passengers "
+                              "on board.", D))
+            else:
+                lines.append(("Land right here and set the vehicle down / let the passengers "
+                              "out. Right-click the ground to land and unload elsewhere.", T))
             lines.append((key.strip(), D))
             return "Unload"
         if b.role == "land":
@@ -3003,7 +3034,8 @@ class Sidebar:
                 return
             surf.blit(safe_icon(sp, e.faction, e.role, (50, 33)), (r.x + 6, r.y + 4))
             x, w = r.x + 62, right - r.x - 62
-            name = e.defn.name if len(ents) == 1 else f"{len(ents)} units selected"
+            name = (getattr(e, "display_name", e.defn.name) if len(ents) == 1
+                    else f"{len(ents)} units selected")
             size = next((sz for sz in (15, 13, 12, 11, 10)
                          if text(name, sz, Theme.AMBER, True).get_width() <= w), None)
             if size is not None:
@@ -3033,6 +3065,8 @@ class Sidebar:
         e = subj
         icon = safe_icon(sp, e.faction, e.role, (76, 50))
         surf.blit(icon, (r.x + 6, r.y + 6))
+        if getattr(e, "med_active", False):
+            _med_badge(surf, r.x + 72, r.y + 14)        # section 15: a MedVehicle
         self._entity_lines(surf, e, r.x + 88, r.y + 6, r.right - 8)
         if mode in ("building", "unit"):
             self._draw_details(surf, e, r.x + 10, r.y + self._header_h() + 8)
@@ -3071,9 +3105,10 @@ class Sidebar:
         world = self.game.world
         pid = self.game.pid
         w = right - x
+        name = getattr(e, "display_name", e.defn.name)     # "MedVehicle" (section 15)
         size = next((sz for sz in (15, 13, 12)
-                     if text(e.defn.name, sz, Theme.AMBER, True).get_width() <= w), 13)
-        blit_text(surf, fit_text(e.defn.name, w, size, True), (x, y - 2 + (15 - size) // 2), size,
+                     if text(name, sz, Theme.AMBER, True).get_width() <= w), 13)
+        blit_text(surf, fit_text(name, w, size, True), (x, y - 2 + (15 - size) // 2), size,
                   Theme.AMBER, bold=True)
         owner = world.players[e.owner]
         tag = data.FACTIONS[owner.faction].name if e.owner == pid else f"Enemy - {data.FACTIONS[owner.faction].name}"
@@ -3178,13 +3213,14 @@ class Sidebar:
                                   Theme.TEXT_DIM))
         rows: List[Tuple[str, tuple]] = []
         for item, col in lines:
-            if item == "bar":
+            if item in ("bar", "seats"):
                 rows.append((item, col))
             else:
                 rows.extend((ln, col) for ln in wrap_text(item, r.w - 22, 13))
         # the role description comes last and gives way to the state lines:
         # as many whole sentences as fit below them, none if not even one does
-        used = sum(14 if item == "bar" else 17 for item, _ in rows)
+        used = sum(14 if item == "bar" else 21 if item == "seats" else 17
+                   for item, _ in rows)
         rows.extend((ln, Theme.TEXT_DIM) for ln in
                     description_rows(e.defn.description, r.w - 22, bottom - y - used))
         for i, (item, col) in enumerate(rows):
@@ -3195,6 +3231,12 @@ class Sidebar:
                 pygame.draw.rect(surf, Theme.AMBER_DIM, (x + 1, y + 2, int((r.w - 26) * max(0.0, min(1.0, col))), 6))
                 y += 14
                 continue
+            if item == "seats":
+                if y + 19 > bottom:
+                    break
+                self._draw_seats(surf, x, y, r.w - 24, *col)
+                y += 21
+                continue
             if y + 16 > bottom:
                 return
             if i + 1 < len(rows) and y + 17 + 16 > bottom:
@@ -3202,6 +3244,66 @@ class Sidebar:
                 item = fit_text(item.rstrip(" .,") + " ...", r.w - 22, 13)
             blit_text(surf, item, (x, y), 13, col, shadow=False)
             y += 17
+
+    def _draw_seats(self, surf, x: int, y: int, w: int, faction: str, roles, cap: int) -> None:
+        """Passenger seats of a Patrol Jeep (section 15): a small icon per
+        rider, an empty slot per free seat, then the riders' names."""
+        sp = self.game.sprites
+        cx = x
+        for i in range(max(cap, len(roles))):
+            slot = pygame.Rect(cx, y, 28, 19)
+            pygame.draw.rect(surf, (58, 54, 46), slot)
+            if i < len(roles):
+                surf.blit(safe_icon(sp, faction, roles[i], (26, 17)), (cx + 1, y + 1))
+                pygame.draw.rect(surf, Theme.AMBER_DIM, slot, 1)
+            else:
+                pygame.draw.rect(surf, (70, 66, 58), slot, 1)
+            cx += 31
+        names = []
+        for role in roles:
+            try:
+                names.append(data.unit_def(faction, role).name)
+            except KeyError:
+                names.append(str(role))
+        label = ", ".join(names) if names else "empty"
+        room = x + w - cx - 2
+        if room > 20:
+            blit_text(surf, fit_text(label, room, 11), (cx + 2, y + 3), 11,
+                      Theme.AMBER_GLOW if names else Theme.TEXT_DIM, shadow=False)
+
+    def _jeep_lines(self, u, st: dict) -> List[Tuple[str, object]]:
+        """Patrol Jeep (section 15): passengers and the MedVehicle state."""
+        lines: List[Tuple[str, object]] = []
+        ps = st.get("passengers")
+        if ps:
+            cnt, cap = int(ps.get("count", 0) or 0), int(ps.get("capacity", 0) or 0)
+            lines.append((f"Passengers {cnt}/{cap}", Theme.AMBER_GLOW if cnt else Theme.TEXT_DIM))
+            lines.append(("seats", (u.faction, list(ps.get("roles", ()) or ()), cap)))
+            if ps.get("loading"):
+                bd = ps.get("boarding", 0) or 0
+                waiting = bd if isinstance(bd, int) else len(bd)
+                lines.append((f"Waiting for passengers ({waiting} to come)" if waiting
+                              else "Waiting for passengers", Theme.AMBER))
+            elif cnt == 0 and u.owner == self.game.pid:
+                lines.append(("Right-click it with infantry to board (2 seats)",
+                              Theme.TEXT_DIM))
+            if cnt and u.owner == self.game.pid:
+                lines.append(("UNLOAD (U): out around the jeep", Theme.TEXT_DIM))
+        mv = st.get("med_vehicle")
+        if mv:
+            if mv.get("active"):
+                n = len(mv.get("targets", ()) or ())
+                mx = int(mv.get("max_targets", 5) or 5)
+                rate = float(mv.get("rate", 0.0) or 0.0)
+                if n:
+                    lines.append((f"MedVehicle: healing {n}/{mx} soldiers "
+                                  f"({rate:.0f} hp/s each)", Theme.GOOD))
+                else:
+                    lines.append((f"MedVehicle - heals up to {mx} soldiers "
+                                  f"within {mv.get('range', 96) / TILE:g} tiles", Theme.GOOD))
+            elif int(mv.get("medics", 0) or 0) > 0 and mv.get("reason"):
+                lines.append((mv["reason"], Theme.WARN))
+        return lines
 
     def _ability_lines(self, u) -> List[Tuple[str, object]]:
         """Selection-info lines for a unit's abilities and special states."""
@@ -3278,6 +3380,8 @@ class Sidebar:
                     pad = self._bname(self.game.pid, "heliport", "Heliport")
                     lines.append((hs.get("switch_reason") or f"Land on a {pad} to switch mode",
                                   Theme.TEXT_DIM))
+        if getattr(u.defn, "ground_transport", False) or st.get("med_vehicle"):
+            lines.extend(self._jeep_lines(u, st))
         ld = st.get("land")
         if ld:
             if ld.get("landed") and not hs:

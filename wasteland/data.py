@@ -163,6 +163,8 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("rocket_launcher", "Rocket Launcher", 45, 6.0, 2.2, "rocket", "rocket", 320,
               targets_air=True),
     WeaponDef("buggy_mg", "Machine Gun", 9, 5.0, 0.25, "mg", "bullet", 950, turret=True),
+    # Patrol Jeep (section 15): roof machine gun, a little heavier than the buggy's
+    WeaponDef("jeep_mg", "Roof Machine Gun", 10, 5.0, 0.25, "mg", "bullet", 950, turret=True),
     WeaponDef("truck_cannon", "Field Cannon", 55, 6.0, 2.0, "cannon", "shell", 420,
               splash=16, turret=True),
     WeaponDef("aa_cannon", "AA Cannon", 18, 7.0, 0.5, "flak", "flak", 650,
@@ -462,6 +464,28 @@ HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
 
 
 @dataclass(frozen=True)
+class MedVehicleDef:
+    """Patrol Jeep turned ambulance (section 15): with exactly ``medics``
+    passengers of role ``medic_role`` on board and the owner's ``upgrade``
+    researched, the jeep is shown as ``name`` and heals up to ``max_targets``
+    own infantry within ``range`` tiles at once (most damaged first), each at
+    the trained medic rate (``heal_rate x heal_mult x heal_speed_mult`` of the
+    owner's medic)."""
+    medics: int = 2
+    medic_role: str = "medic"
+    upgrade: str = "medic_training"
+    max_targets: int = 5
+    range: float = 3.0              # tiles (centre distance minus the patient's radius)
+    name: str = "MedVehicle"
+    scan_every: float = 0.25        # s between target choices (healing itself is per tick)
+    pulse_every: float = 1.0        # s between "med_heal" events while it heals
+
+    @property
+    def range_px(self) -> float:
+        return self.range * TILE
+
+
+@dataclass(frozen=True)
 class MissileDef:
     """Cruise missile launcher (faction update): buy a missile for ``cost``
     oil, it loads ``load_time`` s (paused while the launcher is disabled or
@@ -529,6 +553,8 @@ class UnitDef:
     troop_capacity: int = 0        # infantry a transport carries (instead of a vehicle)
     ram: Optional[RamDef] = None   # bulldozer blade (ordered attacks only)
     blast: Optional[BlastDef] = None  # explodes when destroyed with cargo (harvester)
+    # -- Patrol Jeep (ARCHITECTURE.md section 15) ---------------------------------
+    med_vehicle: Optional[MedVehicleDef] = None  # becomes a MedVehicle with 2 medics
 
     @property
     def sight_px(self) -> float:
@@ -541,6 +567,12 @@ class UnitDef:
     @property
     def can_carry_troops(self) -> bool:
         return self.troop_capacity > 0
+
+    @property
+    def ground_transport(self) -> bool:
+        """A ground vehicle that carries ``troop_capacity`` infantry (the
+        Patrol Jeep, section 15): no landing, no mode switch, never vehicles."""
+        return self.troop_capacity > 0 and not self.flying
 
     @property
     def is_object(self) -> bool:
@@ -647,8 +679,18 @@ _UNIT_BASE = {
                   description="Heals nearby infantry. Carries a light sidearm."),
     "buggy": dict(category="vehicle", armor="light", hp=180, speed=120, turn_rate=4.5,
                   sight=8, cost=400, build_time=9, produced_at=("vehicle_factory",),
-                  weapons=("buggy_mg",), radius=9,
+                  weapons=("buggy_mg",), radius=9, factions=("raiders",),
                   description="Fast light vehicle with a machine gun."),
+    # Patrol Jeep (section 15): Coalition only; its buggy is Raiders only
+    "patrol_jeep": dict(category="vehicle", armor="light", hp=220, speed=105, turn_rate=4.0,
+                        sight=8, cost=450, build_time=10, produced_at=("vehicle_factory",),
+                        weapons=("jeep_mg",), radius=10, troop_capacity=2,
+                        med_vehicle=MedVehicleDef(),
+                        factions=("coalition",),
+                        description="Light jeep with a roof machine gun. Carries 2 infantry. "
+                                    "With 2 medics on board and Advanced Medic Training it "
+                                    "becomes a MedVehicle that heals up to 5 soldiers at "
+                                    "once."),
     # artillery rework: the cannon truck is the ARTILLERY (needs a com station)
     "cannon_truck": dict(category="vehicle", armor="medium", hp=420, speed=70, turn_rate=2.6,
                          sight=7, cost=700, build_time=14, produced_at=("vehicle_factory",),
@@ -748,7 +790,8 @@ _UNIT_NAMES = {
                       light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Truck",
                       heavy_heli="Atlas Heavy Copter", sniper="Sniper",
                       engineer="Combat Engineer", recon_scanner="Recon Scanner",
-                      flamethrower="Flame Trooper", catapult_truck="Catapult Truck"),
+                      flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
+                      patrol_jeep="Patrol Jeep"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
                     buggy="Dune Buggy", cannon_truck="Boomstick Truck",
@@ -756,7 +799,7 @@ _UNIT_NAMES = {
                     light_heli="Vulture Copter", rocket_truck="Screamer Truck",
                     heavy_heli="Scrap Condor", sniper="Deadeye", engineer="Wrecker",
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
-                    catapult_truck="Barrel Slinger"),
+                    catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep"),
 }
 
 # faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
@@ -787,6 +830,13 @@ _ARTILLERY_DESC = {
 }
 
 
+#: the Coalition's buggy (section 15): legacy buggies of old saves keep this text
+_BUGGY_DESC = {
+    "coalition": "Fast light vehicle with a machine gun. No longer built by the Iron "
+                 "Coalition (replaced by the Patrol Jeep).",
+}
+
+
 def _round_cost(c: float) -> int:
     return int(round(c / 10.0)) * 10
 
@@ -808,6 +858,8 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                 kw["description"] = _HEAVY_DESC[fid]
             elif role == "cannon_truck" and fid in _ARTILLERY_DESC:
                 kw["description"] = _ARTILLERY_DESC[fid]
+            elif role == "buggy" and fid in _BUGGY_DESC:
+                kw["description"] = _BUGGY_DESC[fid]
             if kw.get("trophy") is not None and fid not in _UPGRADE_BASE["trophy_system"].get(
                     "factions", FACTION_IDS):
                 kw["trophy"] = None     # no Trophy System for this faction (section 14)
@@ -935,7 +987,7 @@ _BUILDING_BASE = {
                                     "against ground and air. Needs no energy."),
     "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=1200, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
-                            produces=("buggy", "cannon_truck", "aa_jeep", "rocket_truck",
+                            produces=("buggy", "patrol_jeep", "cannon_truck", "aa_jeep", "rocket_truck",
                                       "heavy", "harvester", "catapult_truck"),
                             description="Builds light and heavy armoured vehicles and "
                                         "harvesters. Requires {barracks}."),
@@ -1096,7 +1148,17 @@ BOMB_LEAD_PX = 14.0              # bombs are released this far before their drop
 AI_INCOME_MULT = {"easy": 0.75, "normal": 1.0, "hard": 1.3}
 
 # -- feature update 3 tuning (ARCHITECTURE.md section 10) -------------------
-START_UNITS = ("bulldozer", "buggy")   # every player's units next to the main building
+#: every player's units next to the main building, per faction (section 15:
+#: "a buggy is always available at the start" - the Coalition's is the Patrol Jeep)
+START_UNITS: Dict[str, Tuple[str, ...]] = {"coalition": ("bulldozer", "patrol_jeep"),
+                                           "raiders": ("bulldozer", "buggy")}
+
+
+def start_units(faction: str) -> Tuple[str, ...]:
+    """The start units of ``faction`` (``START_UNITS``)."""
+    return START_UNITS.get(faction, ("bulldozer",))
+
+
 WALL_ROLE = "concrete_wall"      # the building role cmd_build_wall places
 SELL_RATIO = 0.8                 # buildings: refund of the price paid
 UNIT_SELL_RATIO = 0.8            # units sold on a repair station pad: refund of the price
@@ -1129,6 +1191,11 @@ LANDED_ALTITUDE = 3              # px: a transport landed in the field (loading 
 BOARD_REACH = 0.9                # tiles from a landed transport's edge at which infantry boards
 BOARD_PATIENCE = 20.0            # s a landed transport waits for infantry that does not come
 CARGO_DWELL = 0.5                # s a landed transport sits while its cargo gets in / out
+
+# -- Patrol Jeep (ARCHITECTURE.md section 15) ------------------------------------
+#: passengers bailing out of a destroyed Patrol Jeep lose this share of their
+#: current hp (an Atlas' passengers die with it)
+BAIL_OUT_HP_LOSS = 0.5
 
 # -- balance tweaks (ARCHITECTURE.md section 14) ---------------------------------
 #: harvesters scooping a SHALLOW field directly (no rig) load at this share of
@@ -1281,8 +1348,9 @@ def upgrades_at(faction: str, role: str) -> List[UpgradeDef]:
 # ---------------------------------------------------------------------------
 
 #: roles a faction can no longer train that may still exist in old saves
-#: (they keep working and must stay renderable): the Raiders' snipers
-LEGACY_UNIT_ROLES: Dict[str, Tuple[str, ...]] = {"coalition": (),
+#: (they keep working and must stay renderable): the Raiders' snipers and
+#: artillery, the Coalition's buggy (section 15)
+LEGACY_UNIT_ROLES: Dict[str, Tuple[str, ...]] = {"coalition": ("buggy",),
                                                  "raiders": ("sniper", "cannon_truck")}
 
 

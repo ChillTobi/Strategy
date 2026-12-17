@@ -186,7 +186,11 @@ def test_every_player_starts_with_a_bulldozer_and_a_buggy():
     w = World(3, "small", human_faction="raiders")
     for p in w.players:
         roles = sorted(u.role for u in w.units_of(p.id))
-        assert roles == sorted(data.START_UNITS) == ["buggy", "bulldozer"]
+        # section 15: start units per faction (the Coalition's "buggy" is the
+        # Patrol Jeep)
+        assert roles == sorted(data.start_units(p.faction))
+        assert roles == (["buggy", "bulldozer"] if p.faction == "raiders"
+                         else ["bulldozer", "patrol_jeep"])
         hq = next(b for b in w.buildings_of(p.id))
         for u in w.units_of(p.id):
             assert w.ground_passable(*u.tile())
@@ -221,7 +225,7 @@ def test_disabled_building_draws_no_energy_and_does_nothing():
     p = w.players[0]
     p.oil = 5000
     assert p.power_consumed == 40
-    assert w.cmd_train(fac.id, "buggy")
+    assert w.cmd_train(fac.id, "patrol_jeep")       # Coalition: no buggy (section 15)
     run(w, 1.0)
     prog = fac.queue[0]["progress"]
     w.drain_events()
@@ -324,7 +328,7 @@ def test_sell_refunds_the_queue_and_a_construction_site():
     hq, fac = base(w, 0, "vehicle_factory")
     p = w.players[0]
     p.oil = 5000
-    w.cmd_train(fac.id, "buggy")
+    w.cmd_train(fac.id, "patrol_jeep")             # Coalition: no buggy (section 15)
     w.cmd_train(fac.id, "cannon_truck")
     run(w, 1.0)
     queued = sum(q["cost"] for q in fac.queue)

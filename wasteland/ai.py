@@ -101,7 +101,7 @@ PROFILES: Dict[str, dict] = {
         missile_reserve=2500.0,  # oil kept besides the missile's price when buying one
         missile_min=1500.0,     # least worth (oil) of a missile strike when it is ready
         counter_hunters=0,      # units sent after a glimpsed long-range shooter
-        weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0,
+        weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
                      rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
                      catapult_truck=0.3),
@@ -122,7 +122,7 @@ PROFILES: Dict[str, dict] = {
         catapults=3, burn_raids=True, launcher_after=720.0, launcher_oil=4000.0,
         launcher_wait=360.0, missile_save=True, missile_reserve=1000.0, missile_min=1200.0,
         counter_hunters=3,
-        weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0,
+        weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
                      rocket_truck=2.0, sniper=0.9, engineer=0.6, flamethrower=1.2,
                      catapult_truck=0.9),
@@ -143,7 +143,7 @@ PROFILES: Dict[str, dict] = {
         catapults=4, burn_raids=True, launcher_after=540.0, launcher_oil=3000.0,
         launcher_wait=180.0, missile_save=True, missile_reserve=500.0, missile_min=1000.0,
         counter_hunters=4,
-        weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0,
+        weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
                      rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
                      catapult_truck=1.8),
@@ -154,7 +154,11 @@ PROFILES: Dict[str, dict] = {
 ARMY_ROLES = ("soldier", "rocket_soldier", "medic", "buggy", "cannon_truck", "aa_jeep",
               "heavy", "light_heli", "rocket_truck", "sniper", "engineer",
               # faction update (Raiders only; production filters by faction)
-              "flamethrower", "catapult_truck")
+              "flamethrower", "catapult_truck",
+              # section 15: the Coalition's Patrol Jeep (its buggy is gone)
+              "patrol_jeep")
+#: fast ground scouts / raiders: the Raiders' buggy, the Coalition's Patrol Jeep
+SCOUT_ROLES = ("light_heli", "buggy", "patrol_jeep")
 
 #: hard AI target preference (multiplies the distance-based target score)
 SMART_TARGET_WEIGHT = {"harvester": 0.35, "oil_rig": 0.5, "power_plant": 0.55,
@@ -188,6 +192,9 @@ ABILITY_ORDERS = frozenset(("salvo", "repair", "bomb", "rearm", "pickup", "unloa
                             "designate"))
 #: section 14: a designation that no missile follows within this many s is dropped
 DESIGNATE_PATIENCE = 30.0
+#: section 15: medics that crew a MedVehicle, s between two crewing checks
+MED_CREW = 2
+MED_CHECK_EVERY = 6.0
 #: a designated unit is worth a homing missile from this share of the profile's bar
 DESIGNATE_WORTH = 0.6
 #: a rich AI (this much oil, after ``SECOND_HQ_AFTER`` s) adds a second main building;
@@ -576,6 +583,7 @@ class AIController:
         self.homing_missiles = 0                     # ... at a sniper's designation
         self.designations_made = 0                   # section 14: laser designations
         self.burn_raids = 0
+        self.med_t = 0.0            # next MedVehicle crewing check (section 15)
         self.rig_attacks = 0                         # flamer / barrel orders on enemy rigs
         self.fire_escapes = 0                        # units moved out of a fire
         # --- artillery / transport update (ARCHITECTURE.md section 13) ---
@@ -1892,6 +1900,7 @@ class AIController:
         weights["cannon_truck"] *= 1 + 2 * mix["armored"] + mix["light"]
         weights["heavy"] *= 1 + 2 * mix["armored"]
         weights["buggy"] *= 1 + 2.5 * mix["infantry"]
+        weights["patrol_jeep"] = weights.get("patrol_jeep", 0.0) * (1 + 2.5 * mix["infantry"])
         weights["soldier"] *= 1 + 1.5 * mix["infantry"]
         weights["light_heli"] *= 1 + 1.5 * mix["infantry"] - 0.8 * mix["air"]
         # faction update: against flamethrowers / burning barrels infantry
@@ -1899,7 +1908,7 @@ class AIController:
         if mix["fire"] > 0:
             for r in ("soldier", "rocket_soldier", "medic"):
                 weights[r] = weights.get(r, 0.0) * max(0.3, 1 - 1.5 * mix["fire"])
-            for r in ("buggy", "cannon_truck", "heavy", "light_heli"):
+            for r in ("buggy", "patrol_jeep", "cannon_truck", "heavy", "light_heli"):
                 weights[r] = weights.get(r, 0.0) * (1 + 3 * mix["fire"])
         # rocket trucks: guided rockets hit air, the salvo cracks clusters and bases
         trucks = sum(1 for u in combat if u.defn.salvo is not None)
@@ -1910,6 +1919,9 @@ class AIController:
         inf = sum(1 for u in combat if u.is_infantry and not self._is_support(u))
         medics = sum(1 for u in combat if u.defn.can_heal)
         weights["medic"] = weights["medic"] * 2 if inf >= 4 and medics * 4 < inf else 0.0
+        if self._med_crew_wanted() > medics:
+            # section 15: two medics to crew a MedVehicle
+            weights["medic"] = max(weights["medic"], 2.0 * self.prof["weights"].get("medic", 1.0))
         # feature update 3: a few snipers (vs infantry, spotters for the
         # artillery) and engineers (field repair, sabotage); losses are
         # replaced only after ``specialist_gap``
@@ -2041,6 +2053,7 @@ class AIController:
         home = self._manage_snipers(home, combat)
         home = self._manage_raid(home, threatened)
         home = self._manage_burn(home, threatened)
+        home = self._manage_med_vehicle(home, threatened)
         self._manage_wave(home)
         self._manage_scout(home)
         # content update: abilities
@@ -2888,6 +2901,56 @@ class AIController:
         if _dist(u.x, u.y, bx, by) > 3 * TILE and (u.order != "move" or not u.moving):
             self._move([u.id], *self._snap(bx, by))
 
+    # -- MedVehicle (section 15) ------------------------------------------
+    def _med_crew_wanted(self) -> int:
+        """Medics the AI wants on its feet to crew one MedVehicle (2 while it
+        has Advanced Medic Training and a Patrol Jeep that is not one yet)."""
+        w = self.world
+        if not hasattr(w, "med_vehicles") or not w.has_upgrade(self.pid, "medic_training"):
+            return 0
+        jeeps = w.med_vehicles(self.pid, active=None)
+        if not jeeps or any(j.med_active for j in jeeps):
+            return 0
+        inside = max(sum(1 for p in j.passengers if p.role == "medic") for j in jeeps)
+        return max(0, MED_CREW - inside)
+
+    def _manage_med_vehicle(self, home, threatened: bool) -> list:
+        """Once Advanced Medic Training is researched, crew ONE Patrol Jeep
+        with two medics from the home army (``cmd_board``): it becomes a
+        MedVehicle and goes with the army like any other unit (it heals while
+        it moves).  Checked every ``MED_CHECK_EVERY`` s, never while the base
+        is under attack; a failed attempt is simply retried later."""
+        w = self.world
+        if threatened or self.time < self.med_t or not hasattr(w, "med_vehicles"):
+            return home
+        self.med_t = self.time + MED_CHECK_EVERY
+        if not w.has_upgrade(self.pid, "medic_training"):
+            return home
+        jeeps = w.med_vehicles(self.pid, active=None)
+        if not jeeps or any(j.med_active for j in jeeps):
+            return home
+        jids = {j.id for j in jeeps}
+        if any(u.order == "board" and u.board_id in jids for u in w.units_of(self.pid)):
+            return home                     # a crew is already on its way
+        sx, sy = self.staging
+        cands = [j for j in jeeps if j.id != self.scout_id and j.carried_by is None
+                 and all(p.role == "medic" for p in j.passengers)
+                 and j.order not in ABILITY_ORDERS and not j.immobile]
+        if not cands:
+            return home
+        jeep = min(cands, key=lambda j: (-len(j.passengers), _dist(j.x, j.y, sx, sy)))
+        need = MED_CREW - len(jeep.passengers)
+        medics = sorted((u for u in home if u.role == "medic" and u.defn.can_heal
+                         and u.carried_by is None),
+                        key=lambda u: _dist(u.x, u.y, jeep.x, jeep.y))
+        if len(medics) < need or need <= 0:
+            return home
+        crew = medics[:need]
+        if w.cmd_board([u.id for u in crew], jeep.id) <= 0:
+            return home
+        taken = {u.id for u in crew} | {jeep.id}
+        return [u for u in home if u.id not in taken]
+
     # -- scouting --------------------------------------------------------
     def _manage_scout(self, home) -> None:
         w = self.world
@@ -2899,8 +2962,10 @@ class AIController:
                 self.scout_id = None
             return
         if self.scout_id is None:
-            # the starting buggy (feature update 3) sets off at once
-            cands = [u for u in home if u.role in ("light_heli", "buggy")]
+            # the starting buggy / Patrol Jeep (feature update 3) sets off at
+            # once (never a jeep with passengers: a MedVehicle stays with the army)
+            cands = [u for u in home if u.role in SCOUT_ROLES
+                     and not getattr(u, "passengers", None)]
             if not cands and self.time > (200.0 if self.difficulty == "easy" else 120.0):
                 cands = [u for u in home if u.weapons and u.is_infantry]
             if not cands:
@@ -4777,6 +4842,7 @@ class AIController:
             "threats": list(self.threats),
             "threat_pos": list(self.threat_pos) if self.threat_pos else None,
             "threat_t": self.threat_t,
+            "med_t": self.med_t,
             "enemy_guess": list(self.enemy_guess),
             "search_done": list(self.search_done),
             "own_rigs": [[int(k), int(v)] for k, v in self.own_rigs.items()],
@@ -4867,6 +4933,7 @@ class AIController:
         ai.threats = [int(i) for i in d.get("threats", [])]
         ai.threat_pos = tup(d.get("threat_pos"))
         ai.threat_t = float(d.get("threat_t", -1e9))
+        ai.med_t = float(d.get("med_t", 0.0))
         ai.enemy_guess = tup(d.get("enemy_guess")) or ai.enemy_guess
         ai.search_done = [int(i) for i in d.get("search_done", [])]
         ai.own_rigs = {int(k): int(v) for k, v in d.get("own_rigs", [])}

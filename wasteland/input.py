@@ -2048,7 +2048,10 @@ class InputController:
         helis = [u for u in units if u.defn.can_transport and u.heli_mode == "transport"]
         cam = self.camera
         pos = self.game.app.mouse_pos
-        if not helis or not cam.view_rect.collidepoint(pos) or self.game.app.ctrl_held():
+        if not cam.view_rect.collidepoint(pos) or self.game.app.ctrl_held():
+            return
+        if not helis:
+            self._draw_jeep_preview(surf, units, pos)
             return
         w = self.world
         wx, wy = cam.screen_to_world(*pos)
@@ -2092,6 +2095,45 @@ class InputController:
                         what = f"{n} passenger{'s' if n != 1 else ''}"
                     self._plate(surf, (sx, sy), [("LAND & UNLOAD", 13, col, True),
                                                  (what, 11, Theme.TEXT_DIM, False)], below=r + 6)
+        surf.set_clip(old)
+
+    def _draw_jeep_preview(self, surf: pygame.Surface, units, pos) -> None:
+        """Patrol Jeep boarding (section 15): "BOARD" when infantry hover an
+        own jeep with free seats, "LOAD" when a jeep hovers own infantry."""
+        if not units:
+            return
+        w = self.world
+        wx, wy = self.camera.screen_to_world(*pos)
+        target = self._target_entity(wx, wy)
+        if target is None or target.owner != self.pid or target.kind != "unit":
+            return
+        if w.smart_action([u.id for u in units], wx, wy) != "pickup":
+            return
+        col = _MARK_COLORS["pickup"]
+        if getattr(target.defn, "ground_transport", False):
+            # engineers on a damaged jeep repair it first (World._smart_plan)
+            fr = getattr(w, "field_repairable", None)
+            rep = [u for u in units if u.is_infantry and fr is not None
+                   and fr(target, u)]
+            inf = [u for u in units if u.is_infantry and u not in rep]
+            free = max(0, int(getattr(target, "cargo_room", 0) or 0))
+            n = min(len(inf), free)
+            lines = [("BOARD", 13, col, True),
+                     (f"{n} of {len(inf)} infantry get in ({free} seat"
+                      f"{'s' if free != 1 else ''} free)", 11, Theme.TEXT_DIM, False)]
+            if rep:
+                lines.append((f"{len(rep)} engineer{'s' if len(rep) != 1 else ''}"
+                              f" repair it first", 11, Theme.TEXT_DIM, False))
+        elif target.is_infantry and any(getattr(u.defn, "ground_transport", False)
+                                        for u in units):
+            lines = [("LOAD", 13, col, True),
+                     ("the jeep stops - the infantry walk over and get in", 11,
+                      Theme.TEXT_DIM, False)]
+        else:
+            return
+        old = surf.get_clip()
+        surf.set_clip(self.camera.view_rect)
+        self._plate(surf, pos, lines, below=22)
         surf.set_clip(old)
 
     # -- target previews ------------------------------------------------------

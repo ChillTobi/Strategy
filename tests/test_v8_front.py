@@ -187,7 +187,7 @@ def test_stop_firing_toggle_on_artillery(app):
     assert not arty.hold_fire
     assert abil(g, "stop_fire").status == "FIRING"
     # units that cannot hold fire have no button; W scrolls again for them
-    buggy = own(w, "buggy")[0]
+    buggy = own(w, "patrol_jeep")[0]
     select(app, [buggy])
     assert abil(g, "stop_fire") is None
     app.keys_down.add(pygame.K_w)

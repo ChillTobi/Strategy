@@ -275,7 +275,7 @@ def test_rings_and_dead_zone_are_drawn(make_app):
     r = g.renderer
     rings = w.mark_rings(mark)
     assert r._mark_focus([u.id for u in arts], 0) and r._mark_focus([sn.id], 0)
-    assert not r._mark_focus([own(w, "buggy")[0].id], 0)
+    assert not r._mark_focus([own(w, "patrol_jeep")[0].id], 0)
     # the rings: pixels along the inner ring change when the mark is cleared
     select(app, arts)
     vr = g.camera.view_rect
@@ -315,7 +315,7 @@ def test_force_attack_on_own_units_and_the_ground(make_app):
     app = make_app()
     g = app.top
     w = g.world
-    buggy = own(w, "buggy")[0]
+    buggy = own(w, "patrol_jeep")[0]
     dozer = own(w, "bulldozer")[0]
     view(app, dozer.x, dozer.y)
     select(app, [buggy])
@@ -391,7 +391,7 @@ def test_atlas_loads_a_vehicle_by_right_click(make_app):
     g = app.top
     w = g.world
     atlas, _troops = transport_scene(app, n=2)
-    buggy = own(w, "buggy")[0]
+    buggy = own(w, "patrol_jeep")[0]
     select(app, [atlas])
     view(app, buggy.x, buggy.y)
     p = screen_of(g, buggy)
