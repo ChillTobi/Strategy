@@ -81,9 +81,12 @@ def test_transport_round_trip():
     run(w, 1)
     assert w.find_target(rifle) is None and rifle.target_id is None
     w.kill(rifle)
-    # right-click on the ground: fly there and set the vehicle down
-    assert w.smart_action([heli.id], T(30), T(30)) == "unload"
+    # right-click on the ground: a loaded Atlas just flies there (no unload)
+    assert w.smart_action([heli.id], T(30), T(30)) == "move"
     w.cmd_smart([heli.id], T(30), T(30))
+    assert heli.order == "move" and heli.carried is tank
+    # the unload order (UNLOAD button / AI): fly there and set the vehicle down
+    w.cmd_unload([heli.id], T(30), T(30))
     assert heli.order == "unload" and heli.status_text() == "Flying to drop zone"
     assert run_until(w, lambda: heli.carried is None, 20)
     assert w.get(tank.id) is tank and tank.carried_by is None and tank.z == 0.0

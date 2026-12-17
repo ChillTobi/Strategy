@@ -373,13 +373,14 @@ def test_infantry_board_a_landed_atlas_and_unload(make_app):
     app.draw()                                   # passenger badge
     u = abil(g, "unload")
     assert u is not None and u.enabled
-    # unload by right-click on open ground: preview, then land and unload
-    hx, hy = hq_tile(w)
+    # a right-click on open ground only moves it; UNLOAD lands and unloads
     spot = at(g, atlas.x + 150, atlas.y + 60)
     motion(app, spot)
-    assert g.input.cursor_kind(spot) == "unload"
-    app.draw()                                   # LAND & UNLOAD preview
+    assert g.input.cursor_kind(spot) != "unload"
     click(app, spot, 3)
+    assert atlas.order == "move" and len(atlas.passengers) == 8
+    assert run_until(app, lambda: atlas.order != "move", 30)
+    click(app, u.rect.center)                    # the UNLOAD button
     assert run_until(app, lambda: not atlas.passengers, 90)
     out = [t for t in troops if t.alive and t.carried_by is None]
     assert len(out) == 8
