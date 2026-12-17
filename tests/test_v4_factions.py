@@ -103,10 +103,14 @@ def test_availability_is_per_faction():
     assert data.upgrade_available("raiders", "napalm")
     assert not data.upgrade_available("coalition", "napalm")
     # shared content stays shared
-    for role in ("soldier", "engineer", "cannon_truck", "heavy"):
+    for role in ("soldier", "engineer", "heavy"):
         assert data.unit_available("raiders", role) and data.unit_available("coalition", role)
-    for uid in ("cannon_150mm", "drill_improvement", "recon_drop", "medic_training",
-                "trophy_system"):
+    # v8 (section 14): the artillery and the Trophy System are Coalition only
+    assert data.unit_available("coalition", "cannon_truck")
+    assert not data.unit_available("raiders", "cannon_truck")
+    assert data.upgrade_available("coalition", "trophy_system")
+    assert not data.upgrade_available("raiders", "trophy_system")
+    for uid in ("cannon_150mm", "drill_improvement", "recon_drop", "medic_training"):
         assert data.upgrade_available("raiders", uid) and data.upgrade_available("coalition", uid)
     assert data.faction_upgrades("coalition") == tuple(
         u for u in data.UPGRADE_IDS if u not in ("napalm", "heavy_armor"))
@@ -117,7 +121,7 @@ def test_availability_is_per_faction():
     assert "napalm" not in data.building_def("coalition", "science_center").researches
     assert "sniper" not in data.faction_units("raiders")
     assert "sniper" in data.faction_units("coalition")
-    assert data.LEGACY_UNIT_ROLES["raiders"] == ("sniper",)
+    assert data.LEGACY_UNIT_ROLES["raiders"] == ("sniper", "cannon_truck")     # (v8)
     for f in data.FACTION_IDS:
         assert set(data.construction_menu(f)) <= set(data.CONSTRUCTION_MENU)
         assert all(data.building_available(f, r) for r in data.construction_menu(f))

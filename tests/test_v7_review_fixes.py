@@ -96,7 +96,7 @@ def test_selling_the_refinery_does_not_hand_out_a_cheap_harvester():
     p.oil = 0
     w.cmd_sell(ref.id)
     # keeping the harvester costs (at least) the harvester's price
-    assert harv.alive and p.oil <= 1000 - harv.defn.cost * data.SELL_RATIO + 1
+    assert harv.alive and p.oil <= ref.defn.cost - harv.defn.cost * data.SELL_RATIO + 1
 
 
 def test_bought_units_sell_for_80_percent_of_what_was_paid_and_old_saves_load():

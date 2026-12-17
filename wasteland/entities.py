@@ -21,6 +21,11 @@ TAU = 2.0 * math.pi
 
 #: seconds between target-acquisition scans
 ACQUIRE_INTERVAL = 0.4
+#: an idle unit drops its auto target for one scoring this much better
+#: (``World.target_score``, section 14)
+TARGET_SWITCH_MARGIN = 1.5 * TILE
+#: a turreted unit chasing a target keeps closing in to this share of its range
+CHASE_STOP = 0.85
 #: how far (px) an idle unit chases an auto-acquired target from its guard post
 LEASH_PX = 6 * TILE
 #: extra px an idle unit will chase beyond its weapon range
@@ -536,6 +541,23 @@ class Unit(Entity):
         #: transport pickup: how far the vehicle may be from the landed
         #: transport and still be lifted (0 = the default reach)
         self.lift_reach = 0.0
+        # -- balance tweaks (ARCHITECTURE.md section 14) ---------------------------
+        #: STOP FIRING toggle (units with ``UnitDef.can_hold_fire``): no shots at all
+        self.hold_fire = False
+        #: an idle unit moved away from its guard post to fight: it walks back
+        #: once nothing is left to shoot
+        self.left_post = False
+        #: harvester scooping a shallow oil field directly (no rig): the field
+        #: and the spot on it
+        self.field_id: Optional[int] = None
+        self.scoop_pos: Optional[Tuple[float, float]] = None
+        #: the field was chosen automatically (no rig available): such a
+        #: harvester switches to an own rig as soon as one can be worked
+        self.field_auto = False
+        #: sniper laser designation (order "designate"): the enemy unit it
+        #: designates for a homing cruise missile and its last known position
+        self.designate_id: Optional[int] = None
+        self.designate_pos: Optional[Tuple[float, float]] = None
 
     _FIELDS = ("order", "path", "moving", "anim", "cargo", "harvest_state", "goal",
                "path_pending", "move_queue", "guard_pos", "stuck_t", "repaths", "last_pos",
@@ -558,10 +580,14 @@ class Unit(Entity):
                "fire_pos", "mark_id", "ram_t", "load_ids", "land_pos", "cargo_t", "board_id",
                "attack_force",
                # review fixes
-               "paid", "lift_reach")
+               "paid", "lift_reach",
+               # balance tweaks (section 14)
+               "hold_fire", "left_post", "field_id", "scoop_pos", "field_auto",
+               "designate_id", "designate_pos")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
-                     "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos")
+                     "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
+                     "scoop_pos", "designate_pos")
 
     def to_dict(self) -> dict:
         d = super().to_dict()
@@ -812,6 +838,10 @@ class Unit(Entity):
         self.mark_id = None
         self.board_id = None
         self.attack_force = False
+        self.left_post = False
+        self.field_id = None
+        self.scoop_pos = None
+        self.designate_id = None        # a new order ends a designation (section 14)
         self._clear_ability_orders()
         self.stop_moving()
         self.guard_pos = (self.x, self.y)
@@ -864,6 +894,8 @@ class Unit(Entity):
         self.target_id = None
         self.auto_target = False
         self.attack_force = False
+        self.left_post = False
+        self.designate_id = None
         self.guard_pos = (self.x, self.y)
         self.idle_t = 0.0
 
@@ -1059,10 +1091,12 @@ class Unit(Entity):
             self._update_ram(world, dt)
         elif order == "board":
             self._update_board(world, dt)
+        elif order == "designate":
+            self._update_designate(world, dt)
         else:
             self._update_idle(world, dt, scan)
         if self.weapons and not self.salvo_launching():
-            self.update_weapons(world, dt)
+            self.update_weapons(world, dt, can_fire=not self.hold_fire)
             if (self.ammo_max > 0 and self.ammo <= 0 and self.order in AUTO_REARM_ORDERS
                     and self.carried_by is None):
                 # out of ammunition: back to a heliport, then to where it was
@@ -1192,18 +1226,35 @@ class Unit(Entity):
                         target = t2
                         self.target_id = t2.id
                         self.auto_target = True
+                elif self.auto_target:
+                    # section 14: an auto target is re-evaluated - a much
+                    # better one (a threat, a target the weapons actually
+                    # hurt) replaces it; the margin keeps it from flip-flopping
+                    t2 = self.acquire(world)
+                    if (t2 is not None and t2 is not target
+                            and world.target_score(self, t2) + TARGET_SWITCH_MARGIN
+                            < world.target_score(self, target)):
+                        target = t2
+                        self.target_id = t2.id
             if target is not None:
                 self._engage(world, target, dt, leash=True)
+                if self.goal is not None or self.path_pending:
+                    self.left_post = True
                 return
-            # nothing to shoot: walk back to the guard post if we chased away
-            if self.chase_pos is not None:
+            # nothing to shoot: walk back to the guard post if we left it to
+            # fight (whatever ended the fight: the target died, fled out of
+            # sight or out of the leash)
+            if self.chase_pos is not None or self.left_post:
                 gx, gy = self.guard_pos
                 if math.hypot(gx - self.x, gy - self.y) > 24.0:
-                    if self.goal is None and not self.path_pending:
-                        self.set_goal(world, gx, gy)
+                    g = self.goal
+                    if ((g is None and not self.path_pending)
+                            or (g is not None and math.hypot(g[0] - gx, g[1] - gy) > 4.0)):
+                        self.set_goal(world, gx, gy)     # (replaces a stale chase goal)
                 else:
                     self.stop_moving()
                     self.chase_pos = None
+                    self.left_post = False
         if (scan and d.bomb_load is not None and self.heli_mode == "bomber"
                 and self.bombs < d.bomb_load.count and self.carried is None):
             # an empty bomber flies home to reload on its own (with no
@@ -1219,6 +1270,7 @@ class Unit(Entity):
         if self.goal is not None or self.path_pending:
             if self.step_move(world, dt):
                 self.chase_pos = None
+                self.left_post = False
                 if not self.weapons:
                     self.guard_pos = (self.x, self.y)
 
@@ -1239,6 +1291,13 @@ class Unit(Entity):
             self._back_off(world, target, dt)
             return
         if dist <= rng:
+            if (leash and self.goal is not None and self.chase_pos is not None
+                    and self.has_turret and not self.is_air and dist > CHASE_STOP * rng):
+                # section 14: a turreted unit chasing a receding target keeps
+                # closing in a little (it fires meanwhile) instead of stopping
+                # on the range edge and losing the target again at once
+                self.step_move(world, dt)
+                return
             if self.goal is not None:
                 self.stop_moving()
             if not self.has_turret and not self.fortify_state:
@@ -1320,10 +1379,13 @@ class Unit(Entity):
             self._next_queued_or_idle(world)
 
     def _turret_targets(self, world, scan: bool) -> None:
-        """Turreted units shoot at enemies in range while busy with something else."""
-        if self.weapons and self.has_turret:
+        """Turreted units shoot at enemies in range while busy with something
+        else; so does a flying helicopter's chin gun (within ``AIR_FIRE_CONE``
+        of its heading, see ``update_weapons``) while it has ammunition."""
+        if self.weapons and (self.has_turret or self.is_air) and not (
+                self.ammo_max > 0 and self.ammo <= 0):
             t = world.get(self.target_id) if self.target_id is not None else None
-            if t is not None and (not world.is_visible_to(t, self.owner)
+            if t is not None and (not t.alive or not world.is_visible_to(t, self.owner)
                                   or gap(self, t) > self.reach_vs(world, t)):
                 t = None
                 self.target_id = None
@@ -1488,6 +1550,31 @@ class Unit(Entity):
             return
         self.step_move(world, dt)
 
+    # -- sniper laser designation (section 14) -----------------------------------
+    def _update_designate(self, world, dt: float) -> None:
+        """Order ``designate``: keep the laser on ``designate_id`` (a red dot
+        for the cruise missile).  The sniper does not shoot; it follows the
+        target when it gets beyond ``World.designate_range`` (closing in to
+        ``DESIGNATE_FOLLOW_STOP`` of it).  Ends (idle) when the target is
+        gone, hidden or no longer designatable (``World.designation_valid``)."""
+        t = world.get(self.designate_id) if self.designate_id is not None else None
+        if not world.designation_valid(self, t):
+            world.end_designation(self, "lost")
+            return
+        self.designate_pos = (t.x, t.y)
+        self.target_id = None
+        rng = world.designate_range(self)
+        dist = gap(self, t)
+        following = self.goal is not None or self.path_pending
+        if dist > rng or (following and dist > rng * data.DESIGNATE_FOLLOW_STOP):
+            self._chase(world, t, rng, dt)
+            return
+        if following:
+            self.stop_moving()
+            self.chase_pos = None
+        self.angle = turn_toward(self.angle, math.atan2(t.y - self.y, t.x - self.x),
+                                 self.defn.turn_rate * dt)
+
     # -- infantry boarding a transport (section 13) ------------------------------
     def _update_board(self, world, dt: float) -> None:
         """Order ``board``: walk to the transport's landing spot and get in
@@ -1536,7 +1623,7 @@ class Unit(Entity):
             self.build_id = site.id
             self.tries = 0
             self.stop_moving()
-        problem = world.construction_problem(self.owner)
+        problem = world.construction_problem(self.owner, site.role)
         if problem:
             # the main building is gone: no construction is possible any more
             world.emit("cannot_build", pid=self.owner, reason=problem)
@@ -1754,6 +1841,9 @@ class Unit(Entity):
             if self.wait_t >= 1.0:
                 self._go_refinery(world)
             return
+        if st in ("to_field", "scooping"):
+            self._update_scoop(world, dt, cap)
+            return
         if st in ("to_rig", "loading") or (st == "waiting" and self.refinery_id is None):
             rig = world.get(self.rig_id) if self.rig_id is not None else None
             if rig is None or not world.rig_usable(rig, self.owner):
@@ -1783,6 +1873,87 @@ class Unit(Entity):
             return
         # unknown state: start over
         world.harvester_seek_work(self)
+
+    def _update_scoop(self, world, dt: float, cap: float) -> None:
+        """Direct field harvesting (section 14): drive to ``scoop_pos`` on
+        the shallow field ``field_id`` and load oil there at half the rig
+        rate until full (or the surface oil is gone)."""
+        field = world.oil_field(self.field_id)
+        if field is None or not world.field_scoopable(field.id):
+            # deep / surface oil used up / a rig was put on it
+            self.stop_moving()
+            self.scoop_pos = None
+            if self.cargo > 0:
+                self._go_refinery(world)
+            else:
+                world.harvester_seek_work(self)
+            return
+        if self.scoop_pos is None:
+            self.scoop_pos = world.field_spot(self, field)
+            if self.scoop_pos is None:
+                world.harvester_seek_work(self)
+                return
+        if self.field_auto:
+            # a rig beats the slow scooping: look for one now and then
+            self.wait_t += dt
+            if self.wait_t >= HARVESTER_IDLE_SEEK:
+                self.wait_t = 0.0
+                rig = world.rig_for(self)
+                if rig is not None:
+                    self.harvest_rig(world, rig)
+                    return
+        sx, sy = self.scoop_pos
+        if self.harvest_state == "scooping":
+            world.scoop_field(self, field, dt)
+            self.anim += dt
+            if self.cargo >= cap - 1e-6:
+                self.cargo = float(cap)
+                self._go_refinery(world)
+            return
+        dist = math.hypot(sx - self.x, sy - self.y)
+        on_field = world.field_at_px(self.x, self.y) is field
+        if dist <= DOCK_EPS or (on_field and self.goal is None and not self.path_pending):
+            # there (or stopped somewhere on the field): start scooping
+            self.stop_moving()
+            self.harvest_state = "scooping"
+            self.tries = 0
+            return
+        if self.goal is None and not self.path_pending:
+            if self.tries >= MAX_BUILD_TRIES:
+                # cannot get onto the field: look for other work
+                self.tries = 0
+                self.scoop_pos = None
+                world.harvester_seek_work(self)
+                return
+            self.tries += 1
+            self.set_goal(world, sx, sy)
+        self.step_move(world, dt)
+
+    def harvest_field(self, world, field, auto: bool = False) -> None:
+        """Start (or redirect) the harvest cycle scooping the shallow oil
+        field ``field`` directly (section 14).  ``auto``: picked by
+        ``World.harvester_seek_work`` (no rig available) - the harvester
+        moves on to a rig once there is one."""
+        self.release_dock(world)
+        self.target_id = None
+        self.build_id = None
+        self.heal_id = None
+        self.move_queue = []
+        self.order = "harvest"
+        self.rig_id = None
+        self.field_id = field.id
+        self.field_auto = bool(auto)
+        self.wait_t = 0.0
+        self.tries = 0
+        if self.cargo >= self.defn.cargo_capacity - 1e-6:
+            self._go_refinery(world)
+            return
+        self.refinery_id = None
+        self.scoop_pos = world.field_spot(self, field)
+        self.harvest_state = "to_field"
+        self.stop_moving()
+        if self.scoop_pos is not None:
+            self.set_goal(world, *self.scoop_pos)
 
     def _approach_dock(self, world, b, dt: float, next_state: str) -> None:
         dx, dy = b.dock
@@ -1893,6 +2064,15 @@ class Unit(Entity):
             self.delivered = 0.0
             self.release_dock(world)
             self.refinery_id = None
+            if (self.field_id is not None and not self.field_auto
+                    and world.field_scoopable(self.field_id)):
+                self.harvest_field(world, world.oil_field(self.field_id))   # back to the field
+                return
+            if self.field_id is not None:
+                self.field_id = None
+                world.harvester_seek_work(self)     # a rig if there is one, else a field
+                return
+            self.field_id = None
             rig = world.get(self.rig_id) if self.rig_id is not None else None
             if rig is not None and world.rig_usable(rig, self.owner):
                 self.harvest_state = "to_rig"
@@ -1910,6 +2090,9 @@ class Unit(Entity):
         self.move_queue = []
         self.order = "harvest"
         self.rig_id = rig.id
+        self.field_id = None
+        self.scoop_pos = None
+        self.field_auto = False
         self.wait_t = 0.0
         if self.cargo >= self.defn.cargo_capacity - 1e-6:
             self._go_refinery(world)
@@ -2540,7 +2723,8 @@ class Unit(Entity):
             cap = self.defn.cargo_capacity
             txt = {"to_rig": "Driving to oil rig", "loading": "Loading oil",
                    "to_refinery": "Returning to refinery", "unloading": "Unloading oil",
-                   "waiting": "Waiting"}.get(self.harvest_state, "Idle")
+                   "waiting": "Waiting", "to_field": "Driving to oil field",
+                   "scooping": "Collecting oil (slow)"}.get(self.harvest_state, "Idle")
             return f"{txt} {int(self.cargo)}/{cap}"
         if self.order == "repair":
             return {"to_station": "Driving to repair", "waiting": "Waiting for repair",
@@ -2550,6 +2734,11 @@ class Unit(Entity):
         if self.order == "repair_building":
             return "Repairing building" if self.fix_state == "repairing" else \
                 "Driving to repair"
+        if self.hold_fire and self.order in ("idle", "guard", "bombard"):
+            if self.fortify_state == "fortified":
+                return "Fortified - holding fire"
+            if not self.fortify_state:
+                return "Holding fire"
         if self.fortify_state:
             f = self.defn.fortify
             total = f.deploy_time if f is not None and f.deploy_time > 0 else 1.0
@@ -2559,6 +2748,9 @@ class Unit(Entity):
         if self.order == "field_repair":
             return "Repairing vehicle" if self.fix_state == "repairing" else \
                 "Moving to repair"
+        if self.order == "designate":
+            return "Designating target" if not (self.goal is not None or self.path_pending) \
+                else "Following the designated target"
         if self.order == "sabotage":
             sd = self.defn.sabotage
             if self.sabotage_t > 0.0 and sd is not None:
@@ -2653,7 +2845,9 @@ class Building(Entity):
         self.scan_t = (eid % 12) * SIM_DT   # repair station: next look for idle units on the pad
         # -- feature update 3 (ARCHITECTURE.md section 10) ---------------------
         self.enabled = True         # DISABLE button: False = switched off (no energy, idle)
-        self.paid = float(defn.cost)   # oil paid for it (sell refund basis)
+        # oil paid for it (sell refund basis); a pre-placed main building
+        # (the start) was free (section 14: built ones cost 4000)
+        self.paid = 0.0 if (complete and role == "main_building") else float(defn.cost)
         #: running research: {"id": upgrade id, "progress": 0..1, "cost": oil paid}
         self.research: Optional[dict] = None
         self.recon_cd = 0.0         # com station: s until the recon ability is ready
@@ -2828,9 +3022,11 @@ class Projectile:
 
     _FIELDS = ("x", "y", "z", "angle", "kind", "owner", "alive", "weapon_id", "target_id",
                "tx", "ty", "tz", "speed", "damage", "shooter_id", "sx", "sy", "sz", "air",
-               "travelled", "total", "fall_t", "fall_time", "force", "splash")
+               "travelled", "total", "fall_t", "fall_time", "force", "splash",
+               "track_id", "track_pid")
     #: fields added after the first release: (name, default) for old saves
-    _DEFAULTS = {"fall_t": 0.0, "fall_time": 0.0, "force": False, "splash": None}
+    _DEFAULTS = {"fall_t": 0.0, "fall_time": 0.0, "force": False, "splash": None,
+                 "track_id": None, "track_pid": None}
 
     def __init__(self, x: float, y: float, z: float, weapon: data.WeaponDef, owner: int,
                  target: Optional[Entity], tx: float, ty: float, tz: float,
@@ -2861,6 +3057,11 @@ class Projectile:
         # bombs fall for ``fall_time`` s (``fall_t`` = seconds fallen so far)
         self.fall_t = 0.0
         self.fall_time = data.BOMB_FALL_TIME if self.kind == "bomb" else 0.0
+        #: homing cruise missile (section 14): the unit designated by a sniper
+        #: of ``track_pid`` it follows while the designation lasts (then it
+        #: flies on to the last designated position); splash damage only
+        self.track_id: Optional[int] = None
+        self.track_pid: Optional[int] = None
 
     @property
     def weapon(self) -> data.WeaponDef:
@@ -2875,6 +3076,12 @@ class Projectile:
         if t is not None:
             self.tx, self.ty = t.x, t.y
             self.tz = t.z + (4.0 if t.kind == "unit" else 10.0)
+        if self.track_id is not None:
+            tr = world.get(self.track_id)
+            if tr is not None and world.is_designated(tr.id, self.track_pid):
+                self.tx, self.ty = tr.x, tr.y
+            else:
+                self.track_id = None    # designation gone: on to the last position
         dx = self.tx - self.x
         dy = self.ty - self.y
         dist = math.hypot(dx, dy)
@@ -2898,7 +3105,7 @@ class Projectile:
             if arc > 0.0:
                 base += math.sin(frac * math.pi) * min(arc, (self.travelled + dist) * 0.25)
         self.z = base
-        if self.travelled > 4000:       # safety net
+        if self.travelled > (4000 if self.kind != "missile" else 12000):   # safety net
             self.alive = False
 
     def _fall(self, world, dt: float) -> None:

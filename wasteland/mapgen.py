@@ -65,6 +65,10 @@ class OilField:
         self.cy = cy
         self.tiles: List[Tuple[int, int]] = sorted(tiles)
         self.reserve = float(reserve)
+        #: the field's original reserve (section 14: harvesters may scoop a
+        #: shallow field directly only while it holds more than
+        #: ``(1 - data.SURFACE_OIL_SHARE) * capacity``)
+        self.capacity = float(reserve)
         #: deep field: rigs pump more after the "drill_improvement" upgrade
         #: (decided by :func:`mark_deep_fields`, not part of the generation)
         self.deep = False
@@ -78,6 +82,19 @@ class OilField:
     def depleted(self) -> bool:
         """True once the reserve has run dry."""
         return self.reserve <= 0
+
+    @property
+    def surface_floor(self) -> float:
+        """Reserve below which the surface oil is gone (section 14): from
+        then on only an oil rig can pump the rest."""
+        return self.capacity * (1.0 - data.SURFACE_OIL_SHARE)
+
+    @property
+    def surface_oil(self) -> float:
+        """Oil harvesters can still scoop directly (0 on deep fields)."""
+        if self.deep:
+            return 0.0
+        return max(0.0, self.reserve - self.surface_floor)
 
     def __repr__(self) -> str:
         return f"OilField(id={self.id}, c=({self.cx},{self.cy}), n={len(self.tiles)}, reserve={self.reserve:.0f})"
@@ -268,13 +285,16 @@ class GameMap:
     def to_dict(self) -> dict:
         """JSON-safe description; the terrain is regenerated from the seed."""
         return {"seed": self.seed, "size": self.width, "num_players": self.num_players,
-                "reserves": [f.reserve for f in self.oil_fields]}
+                "reserves": [f.reserve for f in self.oil_fields],
+                "capacities": [f.capacity for f in self.oil_fields]}
 
     @classmethod
     def from_dict(cls, d: dict) -> "GameMap":
         m = cls.generate(int(d["seed"]), int(d["size"]), int(d.get("num_players", 2)))
         for f, r in zip(m.oil_fields, d.get("reserves", [])):
             f.reserve = float(r)
+        for f, c in zip(m.oil_fields, d.get("capacities", [])):
+            f.capacity = float(c)
         return m
 
     # -- generation --------------------------------------------------------

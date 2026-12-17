@@ -183,7 +183,18 @@ ABILITY_ORDERS = frozenset(("salvo", "repair", "bomb", "rearm", "pickup", "unloa
                             "land", "drop_scanner", "repair_building", "field_repair",
                             "sabotage",
                             # artillery / transport update (section 13)
-                            "bombard", "board", "attack_ground", "ram"))
+                            "bombard", "board", "attack_ground", "ram",
+                            # balance tweaks (section 14): sniper laser designation
+                            "designate"))
+#: section 14: a designation that no missile follows within this many s is dropped
+DESIGNATE_PATIENCE = 30.0
+#: a designated unit is worth a homing missile from this share of the profile's bar
+DESIGNATE_WORTH = 0.6
+#: a rich AI (this much oil, after ``SECOND_HQ_AFTER`` s) adds a second main building;
+#: a lost one is rebuilt from ``data`` cost + this much spare oil
+SECOND_HQ_OIL = 9000.0
+SECOND_HQ_AFTER = 900.0
+HQ_REBUILD_SPARE = 1500.0
 #: below this much oil, repairs that are not running (no oil / queued) are called off
 REPAIR_GIVE_UP_OIL = 40.0
 #: a queued / approaching unit at least this healthy leaves the repair to defend the base
@@ -562,6 +573,8 @@ class AIController:
         #: counters (statistics / tests)
         self.missiles_bought = 0
         self.missiles = 0                            # missiles launched
+        self.homing_missiles = 0                     # ... at a sniper's designation
+        self.designations_made = 0                   # section 14: laser designations
         self.burn_raids = 0
         self.rig_attacks = 0                         # flamer / barrel orders on enemy rigs
         self.fire_escapes = 0                        # units moved out of a fire
@@ -583,6 +596,7 @@ class AIController:
         self.missile_save = 0.0                      # oil production keeps for a missile
         self.emergency_need = 0                      # oil kept to restart the economy
         self.emergency_t = -1e9                      # last emergency sale (world time)
+        self._desig_t: Dict[int, float] = {}         # sniper -> start of its designation
 
     # ------------------------------------------------------------------
     # main entry
@@ -801,6 +815,15 @@ class AIController:
     def _is_fighter(cls, u) -> bool:
         """Armed units that fight (everything in the army but the support)."""
         return bool(u.weapons) and not cls._is_support(u)
+
+    def _home_gun(self, u) -> bool:
+        """A unit that may hold a fortified spot at the front of the base: the
+        artillery - or, for a faction without it (the Rust Raiders, section
+        14), a heavy tank that can fortify."""
+        if self._is_artillery_truck(u):
+            return True
+        return (u.defn.can_fortify and not self._is_lobber(u)
+                and not data.unit_available(self.faction, "cannon_truck"))
 
     @staticmethod
     def _is_artillery_truck(u) -> bool:
@@ -1230,6 +1253,15 @@ class AIController:
         if c["barracks"] < 2 and t > 480 and self.difficulty != "easy" and \
                 self.world.players[self.pid].oil > 2500:
             want.append(("barracks", False))
+        # section 14: bulldozers build main buildings - rebuild a lost one, add a
+        # second one when rich (never from early oil: optional, spare oil only)
+        hq_cost = data.building_def(self.faction, "main_building").cost
+        oil = self.world.players[self.pid].oil
+        if c["main_building"] == 0 and t > 300 and oil >= hq_cost + HQ_REBUILD_SPARE:
+            want.append(("main_building", False))
+        elif c["main_building"] == 1 and t > SECOND_HQ_AFTER and oil >= SECOND_HQ_OIL \
+                and self.difficulty != "easy":
+            want.append(("main_building", False))
         if self._power_balance(own_b) < 30 and c["power_plant"] and t > 300:
             want.append(("power_plant", False))      # keep some power headroom
         self.planned_essential = False
@@ -1900,6 +1932,12 @@ class AIController:
             weights["flamethrower"] = weights.get("flamethrower", 0.0) * (
                 1 + 2 * mix["infantry"]) * max(0.3, 1 - 0.8 * mix["armored"]) \
                 if flamers < 2 + len(combat) // 3 else 0.0
+        if not data.unit_available(self.faction, "cannon_truck"):
+            # section 14: the Rust Raiders have no artillery - heavies and
+            # catapult trucks (still capped below) take a part of its share
+            share = self.prof["weights"].get("cannon_truck", 0.0)
+            weights["heavy"] = weights.get("heavy", 0.0) + 0.25 * share
+            weights["catapult_truck"] = weights.get("catapult_truck", 0.0) + 0.25 * share
         if "catapult_truck" in avail:
             lobbers = sum(1 for u in combat if self._is_lobber(u)) + queued["catapult_truck"]
             defences = any(v[0] in DEFENSE_VALUE for v in self.known_buildings.values())
@@ -1908,7 +1946,7 @@ class AIController:
                 if lobbers < self.prof["catapults"] else 0.0
         # once vehicles are available, infantry becomes the cheap filler;
         # before that, cheap riflemen make up the numbers
-        if "cannon_truck" in avail:
+        if "cannon_truck" in avail or "catapult_truck" in avail:
             weights["soldier"] *= 0.6
         elif mix["armored"] + mix["air"] < 0.3:
             weights["rocket_soldier"] *= 0.5
@@ -1968,6 +2006,11 @@ class AIController:
         if self.counter is not None:
             busy.update(self.counter["units"])
         self._undeploy_strays(combat, busy)
+        # section 14: the AI never holds fire - a unit holding it (e.g. a save
+        # handed over from a player) fires at will again
+        holding = [u.id for u in combat if getattr(u, "hold_fire", False)]
+        if holding:
+            w.cmd_hold_fire(holding, False)
         threatened = bool(self.threats) or self.time - self.threat_t < 5.0
         self._release_repairs(threatened)
         # units busy with an ability (salvo, repair) rejoin once it is done;
@@ -3450,7 +3493,8 @@ class AIController:
             scored.append((5.0 + deep, "drill_improvement"))
         if cannons >= 2:
             scored.append((3.0 + 0.4 * cannons, "cannon_150mm"))
-        if trophies >= 2 and (rockets or self.artillery or self.siege is not None):
+        if trophies >= 2 and (rockets or self.artillery or self.siege is not None) and \
+                data.upgrade_available(self.faction, "trophy_system"):
             scored.append((2.0 + 0.3 * trophies + 0.2 * min(rockets, 10), "trophy_system"))
         if roles["medic"] >= 1:
             scored.append((1.5 + 0.4 * roles["medic"], "medic_training"))
@@ -3492,7 +3536,8 @@ class AIController:
         wanted = self._wanted_upgrades()
         if p.oil > SPARE_OIL:
             # rich: anything left is better than idle oil
-            wanted += [u for u in SPARE_UPGRADES if u not in wanted]
+            wanted += [u for u in SPARE_UPGRADES if u not in wanted
+                       and data.upgrade_available(self.faction, u)]
         for uid in wanted:
             for b in labs:
                 if uid not in b.defn.researches or not w.can_research(b.id, uid)[0]:
@@ -3832,7 +3877,7 @@ class AIController:
         want = self.prof["artillery"]
         if want > len(self.artillery) and not threatened and self.time >= ARTILLERY_AFTER:
             fighters = [u for u in home if self._is_fighter(u)]
-            trucks = [u for u in fighters if self._is_artillery_truck(u)
+            trucks = [u for u in fighters if self._home_gun(u)
                       and u.hp >= 0.6 * u.max_hp and u.order in ("idle", "move", "guard")]
             spot = self._artillery_spot(len(self.artillery)) \
                 if trucks and len(fighters) - 1 >= ARTILLERY_MIN_HOME else None
@@ -4504,6 +4549,7 @@ class AIController:
         if not ready:
             self.missile_wait_t = None
             self._missile_recon = False
+            self._drop_designations()
             return
         if self.missile_wait_t is None:
             self.missile_wait_t = self.time
@@ -4514,8 +4560,20 @@ class AIController:
         need = self.prof["missile_min"] * 0.5 ** ((self.time - self.missile_wait_t)
                                                    / MISSILE_PATIENCE)
         b = ready[0]
+        if w.designations(self.pid):
+            # section 14: a sniper holds a laser on a target - a homing missile
+            if not b.enabled:
+                w.cmd_set_enabled(b.id, True)
+            if w.cmd_launch_at_designation(b.id):
+                self.missiles += 1
+                self.homing_missiles += 1
+                self.missile_wait_t = None
+                self._desig_t.clear()
+                return
         aim = self._missile_aim(b)
         if aim is None or aim[2] < need:
+            if self._designate_for_missile(b, need * DESIGNATE_WORTH):
+                return
             self._recon_for_missile(need)
             return
         if not b.enabled:
@@ -4523,6 +4581,65 @@ class AIController:
         if w.cmd_launch_missile(b.id, aim[0], aim[1]):
             self.missiles += 1
             self.missile_wait_t = None
+
+    def _drop_designations(self) -> None:
+        """No missile is coming: own designations that waited too long end
+        (the sniper would otherwise follow its target forever)."""
+        w = self.world
+        live = {d["sniper"] for d in w.designations(self.pid)}
+        for sid in list(self._desig_t):
+            if sid not in live:
+                del self._desig_t[sid]
+            elif self.time - self._desig_t[sid] > DESIGNATE_PATIENCE:
+                w.cmd_clear_designation(sid)
+                del self._desig_t[sid]
+
+    def _designate_for_missile(self, launcher, need: float) -> bool:
+        """Optional (section 14): no worthy strike point in sight, but an own
+        sniper is close to a valuable enemy ground unit - laser-designate it
+        (a homing missile follows on the next check).  True if designated."""
+        w = self.world
+        snipers = [u for u in w.units_of(self.pid)
+                   if getattr(u.defn, "can_designate", False) and u.order != "designate"
+                   and u.carried_by is None and u.id not in self.retreating]
+        if not snipers:
+            return False
+        wpn = data.WEAPONS[launcher.defn.missile.weapon]
+        best = None
+        for t in w.visible_enemies(self.pid):
+            if t.kind != "unit" or t.is_air or t.defn.is_object or t.carried_by is not None:
+                continue
+            sn = next((u for u in snipers if w.can_designate(u.id, t.id)[0]), None)
+            if sn is None:
+                continue
+            val = 0.0
+            for e in w.entities_in_radius(t.x, t.y, wpn.splash):
+                if e.owner == self.pid or not w.is_visible_to(e, self.pid) or (
+                        e.kind == "unit" and (e.is_air or e.carried_by is not None)):
+                    continue
+                if e.owner is None or e.owner < 0:
+                    continue
+                d = point_rect_dist(t.x, t.y, *e.rect_px()) if e.kind == "building" \
+                    else _dist(t.x, t.y, e.x, e.y)
+                f = max(0.0, 1.0 - wpn.splash_falloff * d / wpn.splash)
+                dmg = wpn.damage * f * data.damage_multiplier(wpn.warhead, e.armor)
+                if e is t:
+                    # homing: the target does not get away
+                    hp = max(1.0, e.hp)
+                    val += float(e.defn.cost) * min(1.0, dmg / hp) * (1.5 if dmg >= hp else 1.0)
+                else:
+                    val += self._missile_worth(e, dmg)
+            if val >= need and (best is None or val > best[0]):
+                best = (val, sn, t)
+        if best is None:
+            return False
+        _, sn, t = best
+        if w.cmd_designate(sn.id, t.id):
+            self._desig_t[sn.id] = self.time
+            self.designations_made += 1
+            self._missile_check_t = self.time - MISSILE_CHECK + 1.0    # launch soon
+            return True
+        return False
 
     @staticmethod
     def _missile_worth(e, dmg: float) -> float:

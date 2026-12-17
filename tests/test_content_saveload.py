@@ -57,6 +57,7 @@ def busy_content_world():
     # transport: lifted and on the way to the drop zone
     lifter = w.spawn_unit(0, "heavy_heli", T(6), T(12))
     lifter.heli_mode = "transport"  # switching needs a heliport (10.1)
+    lifter.bombs = 0                # as the mode switch does: a transport carries no bombs
     buggy = w.spawn_unit(0, "buggy", T(12), T(12))
     buggy.hp = 99.0
     w.cmd_pickup([lifter.id], buggy.id)

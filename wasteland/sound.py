@@ -22,9 +22,10 @@ Layout
   per-sound and per-category voice limits with priorities (explosions >
   cannons > rockets > small arms; the oldest voice of a full category is
   stolen), a bus limiter that keeps the summed level below clipping and ducks
-  small arms under big blasts, looping engine / rotor beds for moving units
-  near the camera (one mixer channel per engine class, not per unit) and
-  radio acknowledgements of the player's orders.
+  small arms under big blasts, looping engine beds for moving units near the
+  camera (one mixer channel per engine class, not per unit), a ~2 s rotor
+  burst when helicopters are sent to a new position (section 14: no
+  continuous rotor bed) and radio acknowledgements of the player's orders.
 """
 from __future__ import annotations
 
@@ -43,6 +44,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import pygame
 
 from . import data
+from .settings import TILE
 
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
@@ -182,6 +184,18 @@ LOOP_NAMES = ("loop_light", "loop_truck", "loop_heavy", "loop_dozer", "loop_harv
 _LOOP_GAIN = {"loop_light": 0.2, "loop_truck": 0.22, "loop_heavy": 0.28, "loop_dozer": 0.22,
               "loop_harvester": 0.16, "rotor_light": 0.26, "rotor_heavy": 0.32}
 _LOOP_FADE = 1.6            # volume change per second (fade in / out)
+#: section 14 (R6): rotors are no continuous bed any more - a helicopter given
+#: a move order to a new position is heard for ROTOR_BURST s (the last
+#: ROTOR_FADE s fading out); a group order plays one burst per rotor class
+ROTOR_LOOPS = ("rotor_light", "rotor_heavy")
+ROTOR_BURST = 2.0
+ROTOR_FADE = 0.8
+#: a new burst of the same rotor class starts no sooner than this (s) after the last
+ROTOR_RETRIGGER = 0.6
+#: a new destination (px) closer than this to the old one is no new position
+ROTOR_NEW_POS = 1.5 * TILE
+#: helicopter orders that count as a move to a new position
+_ROTOR_ORDERS = ("move", "attack_move", "unload", "pickup", "rearm", "land")
 _AMBIENT_EVERY = 0.15       # s between two scans of the units near the camera
 #: engine "rev" played when vehicles of this loop class are ordered to move
 _REV_OF_LOOP = {"loop_light": "rev_light", "loop_truck": "rev_truck",
@@ -1840,6 +1854,10 @@ class SoundManager:
         self._update_t: Optional[float] = None
         self._ambient_t = 0.0
         self._heli_landed: Dict[int, bool] = {}
+        #: section 14 (R6): last destination of each helicopter, and per rotor
+        #: class [burst start, burst end, attenuation, pan]
+        self._heli_goal: Dict[int, Optional[tuple]] = {}
+        self._rotor_burst: Dict[str, list] = {n: [-1e9, -1e9, 0.0, 0.0] for n in ROTOR_LOOPS}
         self._ack_t = -1e9
         self._seq = 0
         self._loaded = False
@@ -2243,6 +2261,10 @@ class SoundManager:
             elif t == "sabotage":
                 if not event.get("destroyed"):
                     self.play("explosion_large", 1.0, x, y)   # the charge blows, it stands
+            elif t == "mark" and event.get("designate") and \
+                    event.get("target_pid") == self.human_pid and \
+                    event.get("pid") != self.human_pid:
+                self.play("lock")                       # an enemy laser is on a unit
             elif event.get("pid") != self.human_pid:
                 return
             elif t == "repair_started":
@@ -2282,7 +2304,8 @@ class SoundManager:
             elif t == "expired":
                 self.play("switch_off", 0.6, x, y)
             elif t == "mark":
-                self.play("mark")
+                # section 14: a sniper's target designation beeps like a laser lock
+                self.play("lock" if event.get("designate") else "mark")
             elif t == "fortify":
                 if event.get("state") in ("deploying", "undeploying"):
                     self.play("hydraulic", 1.0, x, y)
@@ -2360,6 +2383,8 @@ class SoundManager:
         lr = self.listener
         targets = {n: [0, 0.0, 0.0, 0.0] for n in LOOP_NAMES}   # count, best att, sum x*a, sum a
         seen: Dict[int, bool] = {}
+        goals: Dict[int, Optional[tuple]] = {}
+        now = self._clock()
         work = {}
         if lr is not None:
             reach = lr.inflate(lr.w, lr.h)
@@ -2378,10 +2403,21 @@ class SoundManager:
                     cls = {"vehicle": "loop_truck", "air": "rotor_light"}.get(d.category)
                 if d.category == "air":
                     landed = bool(e.landed) or e.z < 2.0
+                    rotor = cls if cls in ROTOR_LOOPS else "rotor_light"
                     if self._heli_landed.get(e.id) and not landed:
                         self.play("heli_takeoff", 0.9, e.x, e.y)
+                        self._rotor_start(rotor, e.x, e.y, now)    # (it lifts off to go)
                     seen[e.id] = landed
-                    active = not landed
+                    # R6: no rotor bed - a burst when sent to a new position
+                    goal = getattr(e, "attack_pos", None) if e.order == "attack_move" \
+                        else getattr(e, "goal", None)
+                    goals[e.id] = goal
+                    old = self._heli_goal.get(e.id)
+                    if (goal is not None and e.order in _ROTOR_ORDERS and e.id in self._heli_goal
+                            and (old is None or math.hypot(goal[0] - old[0], goal[1] - old[1])
+                                 > ROTOR_NEW_POS)):
+                        self._rotor_start(rotor, e.x, e.y, now)
+                    active = False
                 else:
                     active = bool(e.moving)
                 if cls is not None and active:
@@ -2402,15 +2438,47 @@ class SoundManager:
                         and e.goal is None and not e.moving:
                     work.setdefault("construct", e)
         self._heli_landed = seen
+        self._heli_goal = goals
+        for name, (start, end, att, pan) in self._rotor_burst.items():
+            if now < end:
+                t = targets[name]
+                t[0] = max(t[0], 1)
+                fade = min(1.0, max(0.0, (end - now) / ROTOR_FADE))
+                t[1] = max(t[1], att * fade)
         for name, e in work.items():
             self.play(name, 0.8, e.x, e.y)
         for name, (count, best, sx, sa) in targets.items():
             lp = self._loops[name]
-            if count:
+            if count and name in ROTOR_LOOPS:
+                lp.target = _LOOP_GAIN[name] * best
+                lp.pan = self._rotor_burst[name][3]
+            elif count:
                 lp.target = _LOOP_GAIN[name] * best * (0.75 + 0.25 * min(1.0, (count - 1) / 3.0))
                 lp.pan = self._pan(sx / sa) if sa > 0 else 0.0
             else:
                 lp.target = 0.0
+
+    def _rotor_start(self, name: str, x: float, y: float, now: float) -> None:
+        """Start (or, for a later order, restart) the ~2 s rotor burst of rotor
+        class ``name`` for a helicopter at (x, y); several helicopters of one
+        group order share one burst (the loudest one sets the level)."""
+        b = self._rotor_burst.get(name)
+        if b is None:
+            return
+        att = self._attenuation(x, y)
+        if now - b[0] < ROTOR_RETRIGGER and now < b[1]:
+            if att > b[2]:                       # the same order: the nearest one counts
+                b[2], b[3] = att, self._pan(x)
+            return
+        if att <= 0.0:
+            return
+        b[0], b[1], b[2], b[3] = now, now + ROTOR_BURST, att, self._pan(x)
+        self._trace("rotor_burst", now, name)
+
+    def rotor_burst_left(self, name: str = "rotor_light") -> float:
+        """Seconds left of the current rotor burst of ``name`` (tests, debug)."""
+        b = self._rotor_burst.get(name)
+        return max(0.0, b[1] - self._clock()) if b is not None else 0.0
 
     def _run_loops(self, dt: float) -> None:
         step = _LOOP_FADE * max(0.0, dt)

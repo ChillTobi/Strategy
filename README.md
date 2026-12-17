@@ -23,7 +23,10 @@ mountains are extruded, and everything casts shadows.
   rubble and burnt-out ruins. Each map comes from a seed, in three sizes
   (64, 96 and 128 tiles).
 * **Oil economy**: plant oil rigs on oil fields, and harvesters carry the
-  crude to your refinery. Fields run dry over time.
+  crude to your refinery. Harvesters can also scoop **shallow** fields
+  directly without a rig (half the load rate, only the first 30% of a
+  field's capacity); **deep** fields always need a rig. Fields run dry over
+  time.
 * **Energy**: power plants supply energy. On low power, production in
   buildings that consume energy runs at half speed and the cannon and flak
   towers stop firing. The main building,
@@ -32,13 +35,14 @@ mountains are extruded, and everything casts shadows.
 * **Construction with bulldozers**: you start with a main building, one
   bulldozer and one buggy. The main building is required for all
   construction and defends itself with a machine cannon that hits ground and
-  air. Bulldozers also **repair** damaged buildings for a little oil (a full
+  air. Bulldozers can build **more main buildings** (4000 oil, 45 s) - also
+  to replace a lost one; losing one of several is no defeat. Bulldozers also **repair** damaged buildings for a little oil (a full
   repair costs 35% of the building's price), build **concrete walls** in a
   dragged line and **ram** enemy buildings with their blade.
 * **Infantry** (soldier, rocket soldier, medic, **engineer**, plus the
   Coalition's **sniper** or the Raiders' **flamethrower**), **vehicles** (MG
-  buggy, medium-armoured **artillery**, AA jeep, faction heavy, rocket truck,
-  and the Raiders' **catapult truck**), a fast **recon helicopter** (machine gun against
+  buggy, the Coalition's medium-armoured **artillery**, AA jeep, faction
+  heavy, rocket truck, and the Raiders' **catapult truck**), a fast **recon helicopter** (machine gun against
   ground and air, 40 rounds, rearms on a heliport) and a **heavy helicopter**.
 * **ATTACK command** (A) for every armed unit and tower: a **force attack** -
   click anything (an enemy, a neutral object, even your own unit or
@@ -50,7 +54,8 @@ mountains are extruded, and everything casts shadows.
   passengers must unload them first).
 * **Science center** with one-time upgrades: 150mm Cannon, Drill Improvement
   (deep oil fields pump 60% more), Recon Drop (Hawks drop a scanner box),
-  Trophy System (fortified tanks and artillery shoot down rockets),
+  Trophy System (Coalition only: fortified tanks and artillery shoot down
+  rockets),
   Napalm and Scrap Plating (Raiders only: hotter, longer fires; armoured
   bulldozers) and, bought in the barracks, Advanced Medic Training.
 * **Fire** (Raiders): the flamethrower burns infantry and buildings and sets
@@ -61,17 +66,24 @@ mountains are extruded, and everything casts shadows.
 * **Cruise missile** (Coalition): buy a missile for 3000 oil, it loads for 5
   minutes, then strike any spot you can currently see. It cannot be shot
   down and destroys a power plant, heliport or repair station in one hit;
-  the main building survives. The enemy is warned at the launch.
+  the main building survives. The enemy is warned at the launch. Fired at a
+  unit a sniper **designates**, it becomes a **homing** missile.
 * **Sniper** (Coalition): hidden while standing still, one-shots infantry
   from 13.5 tiles and sets an **artillery mark** that stays until it is
-  replaced or cleared. **Engineer**: repairs vehicles in the field
+  replaced or cleared. It can also **DESIGNATE** a single enemy vehicle or
+  soldier (up to ~20 tiles, 1.5x its range) for the cruise missile: a red
+  laser dot marks the target (its owner sees it too), the sniper follows it
+  when it gets out of range, and a missile launched at it tracks it. **Engineer**: repairs vehicles in the field
   and sabotages enemy buildings. Medics and engineers carry a sidearm.
-* **Artillery** (needs a factory and a com station) and heavy tanks can
-  **fortify**: 1.5x range, half damage from machine guns. Fortified
+* **Artillery** (Coalition only; needs a factory and a com station) and
+  heavy tanks can **fortify**: half damage from machine guns, 1.5x range for
+  the heavy tank and **2.1x** (12.6 tiles) for the artillery. Fortified
   artillery has a 4-tile dead zone around it and, on **FIRE AT MARK**,
-  bombards a sniper mark from up to three times its range: it must stand
-  between the two range rings drawn around the mark. The shells scatter over
-  the whole mark, so several artillery units cover the area.
+  bombards a sniper mark from up to **4.5 times** its range (27 tiles): it
+  must stand between the two range rings drawn around the mark. The shells
+  scatter over the whole mark (25% tighter than on a plain spot), so several
+  artillery units cover the area. **STOP FIRING** (W) makes artillery and
+  heavy tanks hold their fire (a barrage pauses) until you press it again.
 * **Muzzle flash**: whoever is hit from 7 tiles or more by a shooter they
   cannot see gets a 3-second glimpse of it (a pulsing red ring marks the
   spot) - hunt down snipers and artillery that shell you from afar. The AI
@@ -106,10 +118,12 @@ mountains are extruded, and everything casts shadows.
   clustered targets, flies bomb runs against valuable buildings and ferries
   vehicles to the front with its heavy helicopters. It researches upgrades,
   trains snipers and engineers, fortifies its artillery between the rings of
-  its snipers' marks and bombards them, repairs its buildings, demolishes
+  its snipers' marks and bombards them (the Raiders fortify heavy tanks at
+  the front instead), repairs its buildings, demolishes
   undefended enemy walls with bulldozers and uses recon. The Raiders' AI burns enemy rigs and bases with
   flamethrowers and catapult trucks, the Coalition's AI fires cruise missiles
-  at valuable buildings it can see.
+  at valuable buildings it can see - or, homing, at a valuable unit its
+  sniper designates.
 * **Effects**: muzzle flashes, tracers, rocket smoke trails, shells, flak
   bursts, explosions with debris and shockwaves, burning wrecks, scorch marks
   and helicopter crashes.
@@ -207,7 +221,7 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
 | Left-drag | Box-select your own units (never buildings). The box stays anchored on the map, so you can edge-scroll while dragging to select a large group |
 | Shift + left-click / drag | Add units to the selection, or remove them |
 | Double-click a unit | Select all your units of that type on screen |
-| Right-click | Context command for the selected units: **move**, **attack** an enemy, **harvest** (harvesters on an oil rig), **unload** (loaded harvesters on a refinery), **resume construction** (bulldozers on an unfinished building), **repair building** (bulldozers on a damaged own building), **heal** (medics on wounded infantry), **field repair** (engineers on a damaged own vehicle), **sabotage** (engineers on an enemy building), **repair** (damaged vehicles / helicopters on your repair station; a single undamaged vehicle parks on the pad, where it can be sold), **land** (helicopters on your heliport), **load** (a heavy helicopter in transport mode on one of your vehicles or infantry: it lands next to them and they board), **board** (infantry on your heavy helicopter in transport mode), **unload** (a loaded heavy helicopter on open ground: it lands there - the landing spot is previewed - and sets the vehicle down or lets the troops out), **bomb** (a loaded heavy helicopter in bomber mode on an enemy ground target; on empty ground a bomber just moves - use ATTACK to bomb a spot), **bombard** (fortified artillery on your sniper mark), **ram** (bulldozers on an enemy building; Raiders' bulldozers with Scrap Plating also on light vehicles). The cursor shows which command a right-click gives. A right-click on the minimap is a move. |
+| Right-click | Context command for the selected units: **move**, **attack** an enemy, **harvest** (harvesters on an oil rig, or directly on a shallow oil field - slow),  **unload** (loaded harvesters on a refinery), **resume construction** (bulldozers on an unfinished building), **repair building** (bulldozers on a damaged own building), **heal** (medics on wounded infantry), **field repair** (engineers on a damaged own vehicle), **sabotage** (engineers on an enemy building), **repair** (damaged vehicles / helicopters on your repair station; a single undamaged vehicle parks on the pad, where it can be sold), **land** (helicopters on your heliport), **load** (a heavy helicopter in transport mode on one of your vehicles or infantry: it lands next to them and they board), **board** (infantry on your heavy helicopter in transport mode), **unload** (a loaded heavy helicopter on open ground: it lands there - the landing spot is previewed - and sets the vehicle down or lets the troops out), **bomb** (a loaded heavy helicopter in bomber mode on an enemy ground target; on empty ground a bomber just moves - use ATTACK to bomb a spot), **bombard** (fortified artillery on your sniper mark), **ram** (bulldozers on an enemy building; Raiders' bulldozers with Scrap Plating also on light vehicles). The cursor shows which command a right-click gives. A right-click on the minimap is a move. |
 | Ctrl + right-click | Plain move, whatever is under the cursor (also on the minimap) |
 | Right-click with a factory selected | Set the rally point for new units |
 | Right-click with a tower selected | Attack the enemy under the cursor if it is in range |
@@ -220,10 +234,11 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
 | Catapult trucks | With catapult trucks selected, the cursor shows their minimum range rings and "TOO CLOSE" for targets inside it, and "GROUND TARGETS ONLY" over aircraft |
 | Flamethrowers on an oil rig | The cursor turns into a flame (**Ignite**): a right-click sets the rig on fire |
 | Hover a fire | After a moment a plate shows "Burning ground" or "Burning oil rig" and the seconds left |
-| Target modes | After **ATTACK** (A), **REPAIR** (K), **SABOTAGE** (J), **MARK** (M), **DROP SCANNER** (C), **RECON** (R) or **LAUNCH** (N) the cursor changes and the area or target is previewed (range circles, red when out of reach). Left-click gives the order, Shift + left-click keeps the mode, right-click or Esc cancels. ATTACK is a **force attack**: left-click any target - an enemy, a neutral object or your own unit or building (friendly fire on purpose) - or a ground point; the units move until it is in range and fire at it until it is destroyed, the order is replaced or STOP (S). The cursor shows what happens: attack, force attack (own / neutral target, amber with a warning sign), fire at the ground, bomb run (bombers), ram (bulldozers, buildings only) or bombard (fortified artillery inside a sniper mark); a crossed-out cursor means nobody selected can attack that. Units without a weapon for the target ignore the order and a notice says so. ATTACK, MARK, DROP SCANNER, RECON and LAUNCH also take a left-click on the minimap |
+| Target modes | After **ATTACK** (A), **REPAIR** (K), **SABOTAGE** (J), **MARK** (M), **DESIGNATE** (D), **DROP SCANNER** (C), **RECON** (R) or **LAUNCH** (N) the cursor changes and the area or target is previewed (range circles, red when out of reach). Left-click gives the order, Shift + left-click keeps the mode, right-click or Esc cancels. ATTACK is a **force attack**: left-click any target - an enemy, a neutral object or your own unit or building (friendly fire on purpose) - or a ground point; the units move until it is in range and fire at it until it is destroyed, the order is replaced or STOP (S). The cursor shows what happens: attack, force attack (own / neutral target, amber with a warning sign), fire at the ground, bomb run (bombers), ram (bulldozers, buildings only) or bombard (fortified artillery inside a sniper mark); a crossed-out cursor means nobody selected can attack that. Units without a weapon for the target ignore the order and a notice says so. ATTACK, MARK, DROP SCANNER, RECON and LAUNCH also take a left-click on the minimap |
 | Concrete wall | Pick the wall in the construction menu, then press the left button on the first tile, drag and release: a straight line (horizontal, vertical or diagonal, up to 24 segments) is previewed with every segment green or red and the total cost; the selected bulldozers build the valid segments one after another. Shift keeps the wall tool, Ctrl + drag adds the line to the bulldozer's build queue, right-click or Esc cancels |
 | Ctrl + left-click (placing a building) | **Build queue**: the site is placed and paid at once, but a bulldozer that is already constructing finishes its current job first and then drives to the queued sites in order. Placement stays active while Ctrl is held, so you can queue several buildings in a row (pick another type in the menu with Ctrl still held to keep queueing); releasing Ctrl, right-click or Esc ends it. With the bulldozer selected its sites show their order (1, 2, 3 ...) and a dashed route, and the panel reads "Building X - Queue: n". A plain click (no Ctrl) or STOP clears the queue; the queued sites stay as foundations |
-| Hover an oil field | After a moment a plate shows whether it is a **deep field** and how much oil is left |
+| Hover an oil field | After a moment a plate shows whether it is a **shallow** or **deep field**, how much oil is left and "Shallow field - harvesters can collect directly (slow)", "Deep field - needs an oil rig" or "Surface oil depleted - build an oil rig" |
+| Designate targeting | After **DESIGNATE** (D, snipers): the snipers' designation range is drawn; left-click an enemy vehicle or soldier in range to put the laser on it. Press D again (the button reads LASER OFF) or right-click the button to clear it. In **LAUNCH** targeting a designated unit shows "HOMING MISSILE"; lock and confirm as usual, the missile follows the unit |
 
 ### Sidebar (navigation panel)
 
@@ -289,15 +304,27 @@ The context panel shows:
     undeploy (3 s each way, progress on the button). A fortified unit cannot
     move: a move order shows "Fortified - undeploy first". Selected fortified
     artillery shows its 4-tile dead zone (red hatched circle) and its range.
+  * **STOP FIRING** (W, artillery and heavy tanks): a toggle - lit with
+    HOLDING while on: the units fire at nothing (no own targets, no shots
+    back, a barrage into a mark pauses). Press again to fire at will (a
+    paused barrage goes on if the mark still exists); an ATTACK or FIRE AT
+    MARK order also switches it off. The selection info says "Holding
+    fire".
   * **FIRE AT MARK** (T, artillery, while you have a sniper mark): bombard
     the nearest mark in reach until stopped. Disabled with the reason
     "Fortify first" or "Out of range - place between the rings and fortify".
   * **MARK** (M, snipers): place the sniper's artillery mark (one per sniper;
     a new one replaces the old). Around every own mark two rings are drawn:
-    fortified artillery between the outer (3x range) and the inner ring
+    fortified artillery between the outer (4.5x range) and the inner ring
     (its 4-tile dead zone plus the shell scatter over the mark, ~7 tiles) can
     fire at it. Hover a mark to see the labels.
   * **CLEAR MARK** (X, snipers with a mark): remove the mark.
+  * **DESIGNATE / LASER OFF** (D, snipers): laser-designate an enemy unit
+    for a homing cruise missile (target mode), or clear the designation.
+    The button shows ON TARGET or FOLLOWING.
+  * **TARGET DESIGNATED** (E, cruise missile launcher while a sniper
+    designates): launch the ready missile at the designated unit (the one
+    nearest to the launcher) as a homing missile.
   * **BOMBER / TRANSPORT** (G): switch the heavy helicopter's mode. Only
     possible while it is landed on a heliport (greyed out with "Land on a
     Heliport to switch mode" in the air), also with bombs still loaded; a
@@ -318,7 +345,8 @@ The context panel shows:
   (also a small number badge on the helicopter), "Landed - boarding",
   "Bombs: 6/6", "Bombarding the mark", "Dead zone: 4 tiles", "Ramming",
   "Ammo 12/40", "Landing queue #2", "Reloading 40%", "Repairing: 75%",
-  "Fortified" / "Deploying 40%", "Hidden from the enemy" / "Revealed",
+  "Fortified" / "Deploying 40%", "Holding fire", "Designating Bastion
+  Tank - following", "Hidden from the enemy" / "Revealed",
   "Planting charge 60%", "Disabled", "Research 45%"; a repair station shows
   the unit on its pad, a heliport the landed and waiting helicopters, a com
   station whether the radar is online and the recon reload, an oil rig
@@ -331,16 +359,17 @@ The context panel shows:
 
 | Key | Effect |
 |---|---|
-| Arrow keys, W A S D | Scroll the map (**S** scrolls only when none of your units are selected, **A** only when nothing that can attack is selected) |
+| Arrow keys, W A S D | Scroll the map (**S** scrolls only when none of your units are selected, **A** only when nothing that can attack is selected, **W** not while artillery / heavy tanks and **D** not while snipers are selected) |
 | S | Stop the selected units |
 | A | Force attack target mode (armed units, bulldozers and towers) |
 | H or Space | Jump to your main building |
 | Ctrl + 1..9 | Store the selection as a control group |
 | 1..9 | Recall a control group (press twice to centre the camera on it) |
 | Shift + 1..9 | Add a control group to the selected units (a building group, or a selected building or enemy, is replaced instead: buildings are always selected on their own) |
-| Z X C V B N M Q E R T Y I O | Sidebar buttons by position (build, train or research) |
+| Z X C V B N M Q E R T Y I O U | Sidebar buttons by position (build, train or research) |
 | F | Rocket trucks: salvo targeting; artillery / heavy tanks: fortify or undeploy |
 | T | Fortified artillery: fire at the sniper mark |
+| W | Artillery / heavy tanks: STOP FIRING on / off |
 | G | Heavy helicopters: switch Transport / Bomber (landed on a heliport) |
 | U | Heavy helicopters: land and unload the vehicle or the passengers |
 | R | Heavy helicopters (bomber): fly home and rearm; com station: RECON targeting |
@@ -348,11 +377,13 @@ The context panel shows:
 | C | Hawks (Recon Drop): drop the scanner box |
 | M | Snipers: artillery mark |
 | X | Snipers: clear the artillery mark |
+| D | Snipers: designate a target for the cruise missile / clear the designation |
 | K | Bulldozers: repair a building; engineers: repair a vehicle |
 | J | Engineers: sabotage |
 | O | Selected building: DISABLE / ENABLE |
 | B | Cruise missile launcher: buy a missile |
 | N | Cruise missile launcher: launch targeting |
+| E | Cruise missile launcher: launch at the designated target (homing) |
 | Enter | Missile targeting: fire at the locked target |
 | Delete | Sell the selected building, or the unit parked on the repair pad (press twice) |
 | Esc | Cancel building or wall placement, a target mode (and a locked missile target), a sell confirmation or a selection box, otherwise open the pause menu |
@@ -361,19 +392,22 @@ The context panel shows:
 
 ## Gameplay
 
-1. **Start**: you have a main building, one bulldozer, one buggy and 2,500
+1. **Start**: you have a main building, one bulldozer, one buggy and 3,500
    oil. The enemy starts in the opposite corner.
 2. **Economy**: build a **power plant**, then an **oil rig** on one of the
    black oil pools near your base. A rig only fits where all 4 of its tiles
    are oil, and only one rig fits per field. Then build a **refinery**, which
-   comes with a free harvester. The harvester shuttles oil from the rig to
-   the refinery automatically.
+   (2000 oil), which comes with a free harvester. The harvester shuttles oil
+   from the rig to the refinery automatically. Without a free rig it scoops
+   a nearby **shallow** field directly (half as fast, only the field's first
+   30%; right-click a shallow field to send harvesters there).
 3. **Army**: **barracks** train infantry and unlock the **factory**, the
    **heliport** and the **com station** (radar for the minimap). The factory
    builds vehicles and harvesters and unlocks the **cannon tower**, the
    **repair station** and the **science center** (which unlocks the heavy
    tank and the Coalition's **cruise missile launcher**); the com station
-   unlocks the **flak tower**, the **rocket truck** and the **artillery**. Defend your base with light,
+   unlocks the **flak tower**, the **rocket truck** and the Coalition's
+   **artillery**. Defend your base with light,
    cannon and flak towers and concrete walls.
 4. **Win**: destroy every enemy building and armed unit (a side left with only
    bulldozers, harvesters or medics can never fight back and is defeated). If
@@ -381,15 +415,16 @@ The context panel shows:
 
 The buttons are always available while you have a bulldozer and your main
 building: power plant, refinery, oil rig, barracks, light tower and concrete
-wall. The factory, heliport and com station unlock once a barracks is
+wall. A further **main building** (Command Center / Stronghold, 4000 oil)
+can be built at any time, even without one. The factory, heliport and com station unlock once a barracks is
 complete, the repair station, cannon tower and science center with a
 factory, the flak tower with a com station, and (Coalition only) the cruise
 missile launcher with a science center.
 
 Buildings can only be placed on explored land that your bulldozer can drive
 to (the area around your start and its oil fields are known from the
-beginning). Without the main building, bulldozers stop working, even on
-sites that were started earlier. When a barracks, factory or heliport is
+beginning). Without a main building, bulldozers can only build a new main
+building; other sites wait until one stands again. When a barracks, factory or heliport is
 destroyed, the oil for its unfinished queue is refunded.
 
 ### Tips
@@ -400,7 +435,9 @@ destroyed, the oil for its unfinished queue is refunded.
 * A rig pumps 20 oil/s into its storage (max 1500). One harvester per rig
   keeps up with that on short routes. Build extra harvesters in the factory
   for distant fields. About half of the oil fields are **deep**: with Drill
-  Improvement their rigs pump 60% more.
+  Improvement their rigs pump 60% more. Harvesters can scoop the **shallow**
+  fields without a rig, at half the speed of a rig, until 30% of the field
+  is gone ("Surface oil depleted - build an oil rig"); a rig pumps the rest.
 * Each oil field holds 30,000 oil, so a rig runs dry after about 25 minutes.
   Expand to the fields in the middle of the map, and guard those rigs: the
   AI likes to raid them, and it sends an escort to claim them itself once
@@ -447,7 +484,13 @@ destroyed, the oil for its unfinished queue is refunded.
   then place your artillery between the rings around the mark, FORTIFY and
   FIRE AT MARK. The shells scatter over the whole mark (your own units
   there are hit too), so bring several guns. Fortified artillery cannot hit
-  anything inside its 4-tile dead zone: guard it.
+  anything inside its 4-tile dead zone: guard it. Use **STOP FIRING** (W) to
+  keep a hidden battery silent until the moment comes.
+* **Homing missile**: DESIGNATE (D) a valuable enemy unit with a sniper, then
+  LAUNCH at it (or TARGET DESIGNATED, E, at the launcher). The missile
+  follows it; if the laser goes off in flight it hits the last designated
+  spot. The target's owner sees the red dot and gets "You are being
+  targeted!" - kill or blind the sniper.
 * A full **harvester** is a bomb: if it is destroyed with oil on board it
   explodes (up to 2.5 tiles, 250 damage at the centre, a short fire), and
   that can set off the next loaded harvester. Keep harvester routes away
@@ -495,13 +538,15 @@ exist for one side only:
 | | Iron Coalition | Rust Raiders |
 |---|---|---|
 | Barracks | **Sniper**: hidden while standing still, one-shots infantry, marks areas for artillery | **Torcher** (flamethrower): devastating against infantry and buildings, sets oil rigs on fire, leaves small fires |
-| Factory | - | **Barrel Slinger** (catapult truck): lobs burning oil barrels, area damage and a burning field |
+| Factory | **Artillery** (cannon truck): fortifies to 2.1x range, bombards sniper marks | **Barrel Slinger** (catapult truck): lobs burning oil barrels, area damage and a burning field |
 | Buildings | **Cruise Missile Launcher**: 3000 oil per missile, 5 min load, strikes any visible spot | - |
-| Science center | - | **Napalm**: fires do 40% more damage and burn 50% longer; **Scrap Plating**: armoured bulldozers |
+| Science center | **Trophy System**: fortified heavy tanks and artillery shoot down rockets | **Napalm**: fires do 40% more damage and burn 50% longer; **Scrap Plating**: armoured bulldozers |
 | Character | more hit points and firepower, pricier | 90% cost, 112% speed, 85% hit points |
 
-Old saves in which the Raiders still own snipers keep them working; the
-Raiders simply cannot train new ones.
+Old saves in which the Raiders still own snipers or Boomstick Trucks (their
+former artillery) keep them working; the Raiders simply cannot train new
+ones. A Trophy System researched by the Raiders in an old save is dropped
+(a running research of it is refunded).
 
 ### Units
 
@@ -512,12 +557,12 @@ Raiders simply cannot train new ones.
 | soldier | Trooper | Raider | barracks | 100 / 90 | 60 / 51 | infantry | 36 / 40 | Assault Rifle (8 dmg, 4.5 tiles, ground) |
 | rocket soldier | Rocket Trooper | Tube Gunner | barracks | 250 / 220 | 50 / 42 | infantry | 32 / 36 | Rocket Launcher (45 dmg, 6 tiles, ground+air) |
 | medic | Field Medic | Patcher | barracks | 150 / 140 | 45 / 38 | infantry | 38 / 43 | Heals 10 hp/s within 2.5 tiles (Advanced Medic Training: x1.6, 40% faster); Sidearm (3.2 dmg, 4 tiles, ground) |
-| sniper (Coalition only) | Sniper | - | barracks | 400 / 360 | 40 / 34 | infantry | 34 / 38 | Sniper Rifle (70 dmg, 13.5 tiles, ground, every 3 s; sniper warhead: deadly to infantry only); sight 14 tiles; hidden while standing still; **Mark** (2.5 tiles, stays until replaced or cleared) for fortified artillery |
+| sniper (Coalition only) | Sniper | - | barracks | 400 / 360 | 40 / 34 | infantry | 34 / 38 | Sniper Rifle (70 dmg, 13.5 tiles, ground, every 3 s; sniper warhead: deadly to infantry only); sight 14 tiles; hidden while standing still; **Mark** (2.5 tiles, stays until replaced or cleared) for fortified artillery; **Designate** one enemy ground unit within 20 tiles for a homing cruise missile (red laser dot; follows the target out of range) |
 | engineer | Combat Engineer | Wrecker | barracks | 500 / 450 | 50 / 42 | infantry | 36 / 40 | Sidearm (3.2 dmg, 4 tiles, ground); field repair of own vehicles 7.5 hp/s (free); **Sabotage**: destroys an enemy building after 5 s next to it (main building: -40% hp) |
 | buggy | Scout Buggy | Dune Buggy | factory (one at the start) | 400 / 360 | 180 / 153 | light | 120 / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
-| cannon truck (artillery) | Artillery | Boomstick Truck | factory (needs com station) | 700 / 630 | 420 / 357 | medium | 70 / 78 | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 18 tiles, shells scatter over the mark; crushes infantry |
+| cannon truck (artillery, Coalition only) | Artillery | - | factory (needs com station) | 700 / - | 420 / - | medium | 70 / - | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 2.1x range (12.6 tiles), half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 27 tiles, shells scatter over the mark (25% tighter than on a plain spot); **Stop Firing** toggle; crushes infantry |
 | aa jeep | Skyguard Jeep | Flak Jeep | factory | 600 / 540 | 260 / 221 | light | 95 / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
-| heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1200 / 1080 | 800 / 680 | heavy | 50 / 56 | C: Heavy Cannon (100 dmg, 6.5 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 6.5 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; crushes infantry |
+| heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1200 / 1080 | 800 / 680 | heavy | 50 / 56 | C: Heavy Cannon (100 dmg, 6.5 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 6.5 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
 | light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop: one scanner box |
 | rocket truck | Longbow Rocket Truck | Screamer Truck | factory (needs com station) | 1100 / 990 | 320 / 272 | medium | 72 / 80 | Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s; crushes infantry |
 | heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; the mode is switched on a heliport (also with bombs loaded) |
@@ -529,15 +574,15 @@ Raiders simply cannot train new ones.
 
 | Role | Iron Coalition | Rust Raiders | Size | Cost (C / R) | HP (C / R) | Power | Requires | Produces / function |
 |---|---|---|---|---|---|---|---|---|
-| main building | Command Center | Stronghold | 3x3 | 0 / 0 | 3000 / 2700 | +40 | start building | Dozer; Machine Cannon (22 dmg, 8 tiles, ground+air); cannot be sold |
+| main building | Command Center | Stronghold | 3x3 | 4000 / 4000 (45 s; free at the start) | 3000 / 2700 | +40 | - (start building; bulldozers build more, also without one) | Dozer; Machine Cannon (22 dmg, 8 tiles, ground+air); cannot be sold; losing one of several is no defeat |
 | power plant | Power Plant | Scrap Generator | 2x2 | 300 / 270 | 700 / 630 | +100 | - | Generates energy for the base. |
-| refinery | Refinery | Crude Refinery | 3x2 | 1000 / 1000 | 1100 / 990 | -30 | - | comes with a free harvester |
+| refinery | Refinery | Crude Refinery | 3x2 | 2000 / 2000 | 1100 / 990 | -30 | - | comes with a free harvester; sells for 1600 |
 | oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 20 oil/s, stores 1500, must sit on an oil field |
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Combat Engineer, Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training |
 | light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Tower Autocannon (12 dmg, 7 tiles, ground+air); fires without power |
-| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Scout Buggy, Artillery, Skyguard Jeep, Longbow Rocket Truck, Bastion Tank, Oil Harvester; Raiders also the Barrel Slinger |
+| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Scout Buggy, Skyguard Jeep, Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Artillery, Raiders the Barrel Slinger |
 | heliport | Heliport | Rotor Pad | 2x2 | 1000 / 900 | 900 / 810 | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
-| com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; **Recon**: reveals 6 tiles anywhere for 10 s, reload 2 min; unlocks flak tower, rocket truck and artillery |
+| com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; **Recon**: reveals 6 tiles anywhere for 10 s, reload 2 min; unlocks flak tower, rocket truck and (Coalition) artillery |
 | repair station | Repair Depot | Grease Pit | 3x3 | 900 / 810 | 1000 / 900 | -30 | factory | repairs vehicles and helicopters on its pad, 30 hp/s; costs 1/4 of the unit's cost per full repair; units parked on the pad can be sold for 80% |
 | cannon tower | Cannon Tower | Thumper Tower | 1x1 | 700 / 630 | 900 / 810 | -25 | factory | Tower Cannon (85 dmg, 7.5 tiles, ground, splash 16 px); needs power to fire |
 | flak tower | Flak Tower | Sky Shredder | 1x1 | 600 / 540 | 600 / 540 | -20 | com station | Flak Battery (2 x 24 dmg, 9 tiles, air, splash 16 px); needs power to fire |
@@ -560,10 +605,10 @@ cancelled research is refunded in full.
 
 | Upgrade | Bought at | Cost | Time | Effect |
 |---|---|---|---|---|
-| 150mm Cannon | science center | 1500 | 60 s | +25% damage and +20% range for the cannon tower, the heavy tank and the artillery |
+| 150mm Cannon | science center | 1500 | 60 s | +25% damage and +20% range for the cannon tower, the heavy tank and (Coalition) the artillery |
 | Drill Improvement | science center | 1000 | 45 s | oil rigs on deep oil fields pump 60% more |
 | Recon Drop | science center | 800 | 40 s | every Hawk carries one recon scanner box (DROP SCANNER, C), reloaded on a heliport |
-| Trophy System | science center | 1200 | 50 s | fortified heavy tanks and artillery shoot down an incoming rocket within 1.5 tiles, then reload for 3 s |
+| Trophy System (Coalition only) | science center | 1200 | 50 s | fortified heavy tanks and artillery shoot down an incoming rocket within 1.5 tiles, then reload for 3 s |
 | Advanced Medic Training | barracks (needs a science center) | 600 | 30 s | medics heal 60% more per tick and 40% faster |
 | Napalm (Raiders only) | science center | 1200 | 45 s | fires of Torchers, Barrel Slingers and burning oil rigs do 40% more damage and burn 50% longer |
 | Scrap Plating (Raiders only) | science center | 1000 | 40 s | every Raiders bulldozer takes 40% less damage, rams buildings 50% harder and can also ram light vehicles (buggies, jeeps) on order; plated bulldozers carry welded armour plates |
@@ -611,7 +656,9 @@ sound and the music are part of this project and covered by its licence
 
 **Sound effects** (`wasteland/sound.py`): weapons (rifles, machine guns,
 autocannons, cannons, artillery, rockets, missiles, bombs, flamethrowers,
-burning barrels), vehicle engines and helicopter rotors near the camera,
+burning barrels), vehicle engines near the camera, helicopter rotors (a
+short ~2 s burst when helicopters are sent to a new position, take-off and
+landing - no continuous rotor drone), a laser beep for sniper designations,
 soldiers' radio acknowledgements and cries, UI sounds. Every sound has
 several variants with small pitch / volume changes, is panned by its position
 on screen, attenuated by distance and mixed with voice limits and a limiter

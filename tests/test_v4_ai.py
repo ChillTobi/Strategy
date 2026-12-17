@@ -122,13 +122,15 @@ def duel_fire():
 
 @pytest.fixture(scope="module")
 def duel_medium():
-    """normal vs normal on a medium map (Raiders vs Coalition), 25 simulated
+    """normal vs normal on a medium map (Raiders vs Coalition), 28 simulated
     minutes (a normal AI plans the launcher after ``launcher_after`` +
     ``launcher_wait`` = 18 min, then has to pay for it and a missile).  Seed
     14: with the AI counter-fire (section 13, muzzle flash) the Raiders kill
     the Coalition's sniper early on seed 11, and its economy collapses
-    before it can afford a missile."""
-    return V4Duel(14, "medium", "normal", "normal", faction="raiders").run(25)
+    before it can afford a missile.  28 minutes since the balance tweaks
+    (section 14): with the refinery at 2000 oil the Coalition first rebuilds
+    the refineries the Raiders burn down and buys the missile at ~26 min."""
+    return V4Duel(14, "medium", "normal", "normal", faction="raiders").run(28)
 
 
 # ---------------------------------------------------------------------------

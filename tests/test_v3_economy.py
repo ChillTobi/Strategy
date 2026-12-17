@@ -145,7 +145,8 @@ def test_balance_numbers_of_the_request():
     for role in ("buggy", "aa_jeep", "soldier", "light_heli"):
         assert not data.unit_def(c, role).crushes
     # fortify: both trucks / tanks, only the cannon truck strikes sniper marks
-    assert data.unit_def(c, "cannon_truck").fortify.mark_range_mult == 3.0
+    # (v8 balance tweaks, section 14: 3x -> 4.5x)
+    assert data.unit_def(c, "cannon_truck").fortify.mark_range_mult == 4.5
     assert data.unit_def(c, "heavy").fortify.mark_range_mult == 0.0
     assert data.unit_def(c, "heavy").fortify.deploy_time == 3.0
     # energy
