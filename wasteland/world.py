@@ -38,6 +38,9 @@ START_FIELD_TILES = 17
 PATH_BUDGET = 3000
 #: seconds between two "under_attack" events for the same player
 UNDER_ATTACK_THROTTLE = 8.0
+#: unguided shells (cannons, artillery): a unit within its body radius + this
+#: (px) of the impact point takes the direct hit
+SHELL_HIT_SLACK = 6.0
 #: spatial bucket size (px) for target / radius queries
 BUCKET = 128
 #: ground units push-out speed (px/s) when standing on a blocked tile
@@ -621,6 +624,8 @@ class World:
             return True
         if entity.kind == "unit" and entity.hidden:
             return False
+        if entity.kind == "unit" and entity.defn.is_object:
+            return False            # a recon scanner box is never seen by enemies
         if not self.fog_of_war:
             return True
         if entity.kind == "unit":
@@ -3186,6 +3191,9 @@ class World:
                 self.emit("cannot_build", pid=u.owner, reason=reason)
             return False
         md = u.defn.mark
+        # a sniper either marks or designates: a new mark ends its designation
+        if u.order == "designate":
+            self.end_designation(u, "marked")
         self.marks = [m for m in self.marks if m["sniper"] != u.id]
         mid = self.next_mark_id
         self.next_mark_id += 1
@@ -3254,6 +3262,8 @@ class World:
                 self.emit("cannot_move", pid=u.owner, id=u.id, ids=[u.id], reason=reason)
             return False
         t = self.get(target_id)
+        # a sniper either marks or designates: designating removes its mark
+        self.cmd_clear_mark(u.id)
         u.clear_orders(self)
         u.order = "designate"
         u.designate_id = t.id
@@ -5050,6 +5060,10 @@ class World:
         w = data.WEAPONS[p.weapon_id]
         # force attack (section 13): own entities are hit too, never the shooter
         force = p.force
+        if target is None and not w.homing and w.projectile == "shell":
+            # unguided shell: it hits whatever stands where it lands (the target
+            # only if it did not drive away in the meantime)
+            target = self._shell_hit(p, force)
         if target is not None and target.alive and (target.owner != p.owner or force):
             if target.air_layer == p.air:
                 self.damage(target, p.damage * self.warhead_factor(w.warhead, target),
@@ -5083,6 +5097,30 @@ class World:
             self.emit("missile_impact", pid=p.owner, id=p.shooter_id, x=p.x, y=p.y,
                       radius=w.splash)
             self._missile_hit_designations(p, splash)
+
+    def _shell_hit(self, p: Projectile, force: bool) -> Optional[Entity]:
+        """The ground entity an unguided shell landing at (p.x, p.y) hits
+        directly: a unit whose body covers the point (nearest first) or a
+        building whose footprint contains it; None: only the blast."""
+        best, bestd = None, None
+        for e in self.entities_in_radius(p.x, p.y, 2 * TILE):
+            if not e.alive or e.air_layer != p.air:
+                continue
+            if e.id == p.shooter_id or (e.owner == p.owner and not force):
+                continue
+            if e.kind == "unit":
+                if e.defn.is_object or e.carried_by is not None:
+                    continue
+                d = math.hypot(e.x - p.x, e.y - p.y)
+                if d > e.defn.radius + SHELL_HIT_SLACK:
+                    continue
+            else:
+                d = point_rect_dist(p.x, p.y, *e.rect_px())
+                if d > 0.0:
+                    continue
+            if bestd is None or d < bestd:
+                best, bestd = e, d
+        return best
 
     def damage(self, target: Entity, amount: float, by_pid: Optional[int] = None,
                by_id: Optional[int] = None) -> None:
