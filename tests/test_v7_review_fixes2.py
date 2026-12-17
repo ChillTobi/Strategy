@@ -7,6 +7,7 @@ the sale value of a missile launcher, "Base under attack" for a building
 killed in one hit, the Raiders AI's bulldozer rams / plating and the loading
 screen tips.
 """
+import dataclasses
 import math
 
 import pygame
@@ -203,8 +204,11 @@ def test_compact_production_counts_do_not_cover_the_names(make_app):  # noqa: F8
     for k in range(3):
         w.spawn_building(0, "power_plant", mb.tx - 6, mb.ty + 3 + 3 * k)
     fac = w.spawn_building(0, "vehicle_factory", mb.tx + 6, mb.ty + 3)
+    # (v8, section 14: the Raiders lost their artillery - seven buttons as
+    # before, the legacy truck just cannot be trained)
+    fac.defn = dataclasses.replace(fac.defn, produces=fac.defn.produces + ("cannon_truck",))
     w.update(SIM_DT)
-    roles = list(fac.defn.produces)
+    roles = [r for r in fac.defn.produces if w.can_produce(0, r)[0]]
     i = 0
     while len(fac.queue) < data.MAX_QUEUE and i < 60:
         w.cmd_train(fac.id, roles[i % len(roles)])

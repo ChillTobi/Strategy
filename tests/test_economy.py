@@ -107,7 +107,8 @@ def test_build_prerequisites(world):
     ok, reason = world.can_build_role(0, "vehicle_factory")
     assert not ok and "Barracks" in reason
     assert not world.can_build_role(0, "heliport")[0]
-    assert not world.can_build_role(0, "main_building")[0]
+    # v8 (section 14, R9): bulldozers can build another main building
+    assert world.can_build_role(0, "main_building") == (True, "")
     for role in ("power_plant", "refinery", "oil_rig", "barracks", "light_tower"):
         assert world.can_build_role(0, role)[0], role
     # incomplete barracks don't count
@@ -125,6 +126,9 @@ def test_nothing_buildable_without_main_building(world):
     world.kill(hq_of(world))
     for role in data.CONSTRUCTION_MENU:
         ok, reason = world.can_build_role(0, role)
+        if role == "main_building":
+            assert ok       # v8 (section 14): a new one can always be built
+            continue
         assert not ok and "Command Center" in reason
     oil = world.players[0].oil
     assert not world.cmd_build(dozer_of(world).id, "power_plant", *s)
@@ -424,7 +428,9 @@ def test_harvester_moves_on_from_dry_rig(world):
     world.map.oil_fields[rig.field_id].reserve = 0
     rig.stored_oil = 0
     assert run_until(world, lambda: hv.rig_id != rig.id or hv.order != "harvest", 10)
-    assert hv.harvest_state in ("", "to_refinery", "waiting", "unloading")
+    # (v8, section 14: or it scoops another shallow field directly)
+    assert hv.harvest_state in ("", "to_refinery", "waiting", "unloading", "to_field",
+                                "scooping")
 
 
 def test_right_click_rig_with_harvester(world):

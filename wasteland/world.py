@@ -23,7 +23,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from . import data
 from .entities import (FIRE_HOLD, FORTIFIED_REASON, Building, Entity, Projectile, Unit, gap,
                        point_rect_dist)
-from .mapgen import OIL, GameMap
+from .mapgen import OIL, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
 from .settings import HEIGHT_SCALE, MAP_SIZES, SIM_DT, TILE
 
@@ -58,7 +58,18 @@ MIN_RANGE_REASON = "Too close - inside the minimum range"
 FORTIFY_FIRST_REASON = "Fortify first"
 MARK_RANGE_REASON = "Out of range - place between the rings and fortify"
 #: right-click actions shown with an existing cursor (``World.smart_action``)
-_SMART_ALIASES = {"park": "repair", "board": "pickup", "bombard": "attack", "ram": "attack"}
+_SMART_ALIASES = {"park": "repair", "board": "pickup", "bombard": "attack", "ram": "attack",
+                  "harvest_field": "harvest"}
+#: px added to a target's score (``World.target_score``) when the weapons
+#: do no damage to it at all (scaled by the missing effectiveness)
+TARGET_EFF_WEIGHT = 4 * TILE
+#: oil field tooltip lines / refusal reasons (section 14)
+SHALLOW_FIELD_NOTE = "Shallow field - harvesters can collect directly (slow)"
+DEEP_FIELD_NOTE = "Deep field - needs an oil rig"
+SURFACE_DEPLETED_NOTE = "Surface oil depleted - build an oil rig"
+#: sniper designation refusals (section 14)
+DESIGNATE_RANGE_REASON = "Out of range"
+DESIGNATE_TARGET_REASON = "Designate an enemy vehicle or soldier"
 #: burning fields damage / slow what stands in them every this many ticks
 FIRE_EVERY = 6
 assert FIRE_EVERY * SIM_DT < FIRE_HOLD
@@ -167,7 +178,11 @@ class Player:
         p.stats.update(d.get("stats", {}))
         p.was_low_power = bool(d.get("was_low_power", False))
         p.had_radar = bool(d.get("had_radar", False))
-        p.upgrades = [str(u) for u in d.get("upgrades", [])]
+        # an upgrade the faction can no longer research (old Raiders saves:
+        # the Trophy System, section 14) is dropped
+        p.upgrades = [str(u) for u in d.get("upgrades", [])
+                      if data.UPGRADES.get((p.faction, str(u))) is None
+                      or data.UPGRADES[(p.faction, str(u))].available]
         return p
 
 
@@ -213,6 +228,10 @@ class World:
         self._hq_tick = -1
         self._hq: List[bool] = []
         self._dozer_tiles = None
+        #: sniper designations (section 14): target id -> pids designating
+        #: it, rebuilt once per tick (``_designated``)
+        self._desig_tick = -1
+        self._desig: Dict[int, set] = {}
         #: a game was decided (also set for a draw, when ``winner`` stays None)
         self.game_over = False
         #: entities have existed (an empty sandbox world never ends)
@@ -601,6 +620,11 @@ class World:
             return False
         if not self.fog_of_war:
             return True
+        if entity.kind == "unit":
+            # a unit a sniper of ``pid`` designates is seen (section 14)
+            desig = self._desig if self._desig_tick == self.tick else self._designated()
+            if desig and pid in desig.get(entity.id, ()):
+                return True
         vis = self.players[pid].visible
         W = self.map.width
         if entity.kind == "unit":
@@ -729,7 +753,7 @@ class World:
             return False, f"Not available to the {p.name}"
         if not defn.buildable:
             return False, f"{defn.name} cannot be built"
-        if not self.has_building(pid, "main_building"):
+        if role != "main_building" and not self.has_building(pid, "main_building"):
             name = data.building_def(p.faction, "main_building").name
             return False, f"Requires {name}"
         for pre in defn.prereqs:
@@ -866,9 +890,11 @@ class World:
             self._hq = hq
         return self._hq[pid]
 
-    def construction_problem(self, pid: int) -> str:
-        """Why bulldozers of ``pid`` cannot work at all right now ("" if they can)."""
-        if self.has_main_building(pid):
+    def construction_problem(self, pid: int, role: Optional[str] = None) -> str:
+        """Why bulldozers of ``pid`` cannot work (on a site of ``role``) right
+        now ("" if they can).  A main building can always be built (section
+        14: a player who lost the last one may rebuild it)."""
+        if role == "main_building" or self.has_main_building(pid):
             return ""
         return f"Requires {data.building_def(self.players[pid].faction, 'main_building').name}"
 
@@ -1044,6 +1070,7 @@ class World:
                     u.auto_target = False
                     u.attack_force = force
                     u.lost_t = 0.0
+                    u.hold_fire = False     # an attack order ends STOP FIRING
                     n += 1
             elif u.can_attack(target):
                 u.clear_orders(self)
@@ -1053,6 +1080,7 @@ class World:
                 u.attack_force = force
                 u.lost_t = 0.0
                 u.chase_t = 0.0
+                u.hold_fire = False
                 n += 1
             elif force:
                 refused.append((u, "Cannot attack that target"))
@@ -1107,6 +1135,7 @@ class World:
             u.order = "attack_ground"
             u.fire_pos = (x, y)
             u.attack_force = True
+            u.hold_fire = False
             u.chase_t = 0.0
             u.tries = 0
             n += 1
@@ -1150,6 +1179,7 @@ class World:
                 u.order = "attack_move"
                 u.attack_pos = (sx, sy)
                 u.tries = 0
+                u.hold_fire = False
             else:
                 u.order = "move"
             u.set_goal(self, sx, sy)
@@ -1344,6 +1374,10 @@ class World:
                 h.return_cargo(self, target)
         elif plan.get("harvest"):
             self.cmd_harvest(ids_of("harvest"), target.id)
+        if plan.get("harvest_field"):
+            f = self.field_at_px(x, y)
+            if f is not None:
+                self.cmd_harvest_field(ids_of("harvest_field"), f.id)
         if plan.get("build"):
             self.cmd_resume_build(ids_of("build"), target.id)
         if plan.get("heal"):
@@ -1460,7 +1494,7 @@ class World:
         site = self.get(site_id)
         if site is None or site.kind != "building" or site.complete:
             return
-        problem = self.construction_problem(site.owner)
+        problem = self.construction_problem(site.owner, site.role)
         if problem:
             if any(u.defn.can_build and u.owner == site.owner for u in self._units(dozer_ids)):
                 self.emit("cannot_build", pid=site.owner, reason=problem)
@@ -1546,8 +1580,10 @@ class World:
         if not 0 <= pid < len(self.players):
             return []
         p = self.players[pid]
+        # an upgrade the faction cannot research (old saves: the Raiders'
+        # Trophy System, section 14) has no effect
         return [data.UPGRADES[(p.faction, u)] for u in p.upgrades
-                if (p.faction, u) in data.UPGRADES]
+                if (p.faction, u) in data.UPGRADES and data.UPGRADES[(p.faction, u)].available]
 
     def upgrade_factor(self, pid: int, role: str, attr: str) -> float:
         """Product of the ``UpgradeDef`` multiplier ``attr`` (e.g. ``"damage_mult"``)
@@ -2939,6 +2975,43 @@ class World:
             self.emit("fortify", pid=u.owner, id=u.id, state=u.fortify_state, x=u.x, y=u.y)
         return n
 
+    def cmd_hold_fire(self, ids, on: Optional[bool] = True) -> int:
+        """STOP FIRING toggle (section 14): units with ``UnitDef.can_hold_fire``
+        (artillery, heavy tank) stop firing at anything while ``hold_fire``
+        is on - no auto targets, no retaliation, no bombardment shells.
+        ``on`` None toggles each unit.  Switching it on ends ``attack`` /
+        ``attack_ground`` orders (the unit stays where it is) and turns an
+        attack-move into a plain move; a ``bombard`` order is kept and the
+        barrage continues once it is switched off again (if the mark still
+        exists).  An attack order given later switches it off.  Returns the
+        number of units switched (no event)."""
+        n = 0
+        for u in self._units(ids):
+            if not u.defn.can_hold_fire:
+                continue
+            want = (not u.hold_fire) if on is None else bool(on)
+            if want == u.hold_fire:
+                continue
+            u.hold_fire = want
+            n += 1
+            if not want:
+                continue
+            u.target_id = None
+            u.auto_target = False
+            u.chase_pos = None
+            if u.order in ("attack", "attack_ground"):
+                u.fire_pos = None
+                u.attack_force = False
+                u.stop_moving()
+                u.become_idle()
+            elif u.order == "attack_move":
+                dest = u.attack_pos
+                u.attack_pos = None
+                u.order = "move"
+                if dest is not None and u.goal is None and not u.path_pending:
+                    u.set_goal(self, *dest)
+        return n
+
     def warhead_factor(self, warhead: str, target: Entity) -> float:
         """Damage multiplier of ``warhead`` on ``target``: the armour table,
         x ``FortifyDef.resist_mult`` vs bullets on a fortified unit."""
@@ -2992,6 +3065,158 @@ class World:
         n = len(self.marks)
         self.marks = [m for m in self.marks if m["sniper"] != sniper_id]
         return len(self.marks) != n
+
+    # sniper: laser designation for the cruise missile (section 14) -----------------
+    def designate_range(self, u: Unit) -> float:
+        """How far (px, gap) sniper ``u`` designates: ``DESIGNATE_RANGE_MULT``
+        x its weapon range."""
+        return u.ground_range() * data.DESIGNATE_RANGE_MULT
+
+    def _designatable(self, u: Unit, t: Optional[Entity]) -> str:
+        """Why ``u`` cannot keep / get a designation on ``t`` ("" if it can;
+        range and visibility not checked)."""
+        if t is None or not t.alive or t.kind != "unit" or t.carried_by is not None:
+            return DESIGNATE_TARGET_REASON
+        if t.owner == u.owner or t.is_air or t.defn.is_object:
+            return DESIGNATE_TARGET_REASON
+        if t.hidden:
+            return "Target not visible"
+        return ""
+
+    def can_designate(self, sniper_id, target_id) -> Tuple[bool, str]:
+        """May sniper ``sniper_id`` designate unit ``target_id``?  A VISIBLE
+        enemy ground unit (no aircraft, no buildings) within
+        :meth:`designate_range`."""
+        u = self.get(sniper_id)
+        if u is None or u.kind != "unit" or not u.defn.can_designate:
+            return False, "Cannot designate"
+        t = self.get(target_id) if target_id is not None else None
+        problem = self._designatable(u, t)
+        if problem:
+            return False, problem
+        if not self.is_visible_to(t, u.owner):
+            return False, "Target not visible"
+        if gap(u, t) > self.designate_range(u):
+            return False, DESIGNATE_RANGE_REASON
+        return True, ""
+
+    def cmd_designate(self, sniper_id, target_id) -> bool:
+        """Sniper ``sniper_id`` laser-designates enemy unit ``target_id`` for
+        the cruise missile (order ``designate``; replaces its old
+        designation).  The target shows a red dot (:meth:`designations`) and
+        counts as visible to the sniper's owner; the sniper stops shooting
+        and follows it when it gets out of :meth:`designate_range`.  Ends on
+        a new order / :meth:`cmd_clear_designation`, the death of either,
+        the target hiding, or a cruise missile hitting it.  Designating does
+        not reveal the sniper.  Refused: one ``cannot_move`` with the
+        :meth:`can_designate` reason.  Event ``mark`` with ``designate``."""
+        u = self.get(sniper_id)
+        ok, reason = self.can_designate(sniper_id, target_id)
+        if not ok:
+            if u is not None and u.kind == "unit":
+                self.emit("cannot_move", pid=u.owner, id=u.id, ids=[u.id], reason=reason)
+            return False
+        t = self.get(target_id)
+        u.clear_orders(self)
+        u.order = "designate"
+        u.designate_id = t.id
+        u.designate_pos = (t.x, t.y)
+        self._desig_tick = -1
+        self.emit("mark", pid=u.owner, id=u.id, mark=None, x=t.x, y=t.y, radius=0.0,
+                  duration=0.0, designate=True, target=t.id, target_pid=t.owner)
+        return True
+
+    def cmd_designate_at(self, sniper_id, x: float, y: float) -> bool:
+        """DESIGNATE target mode: designate the enemy unit under (x, y)."""
+        u = self.get(sniper_id)
+        if u is None or u.kind != "unit":
+            return False
+        t = self.entity_at(x, y, visible_to=u.owner)
+        return self.cmd_designate(sniper_id, t.id if t is not None else None)
+
+    def cmd_clear_designation(self, sniper_id) -> bool:
+        """CLEAR the designation of sniper ``sniper_id`` (it stays where it
+        is, idle).  True if it had one."""
+        u = self.get(sniper_id)
+        if u is None or u.kind != "unit" or u.order != "designate":
+            return False
+        self.end_designation(u, "cleared")
+        return True
+
+    def end_designation(self, u: Unit, reason: str = "") -> None:
+        """(entities) Sniper ``u``'s designation ends: idle on the spot."""
+        u.stop_moving()
+        u.chase_pos = None
+        u.become_idle()
+        self._desig_tick = -1
+
+    def designation_valid(self, u: Unit, t: Optional[Entity]) -> bool:
+        """(entities) Does ``u``'s designation of ``t`` still hold?"""
+        return u.alive and self._designatable(u, t) == ""
+
+    def _designated(self) -> Dict[int, set]:
+        """Target id -> pids designating it (rebuilt once per tick)."""
+        out: Dict[int, set] = {}
+        for u in self.entities.values():
+            if (u.kind == "unit" and u.alive and u.order == "designate"
+                    and u.designate_id is not None):
+                t = self.entities.get(u.designate_id)
+                if t is not None and self._designatable(u, t) == "":
+                    out.setdefault(t.id, set()).add(u.owner)
+        self._desig = out
+        self._desig_tick = self.tick
+        return out
+
+    def is_designated(self, target_id, pid: Optional[int] = None) -> bool:
+        """Is unit ``target_id`` designated (by a sniper of ``pid``)?"""
+        desig = self._desig if self._desig_tick == self.tick else self._designated()
+        pids = desig.get(target_id)
+        return bool(pids) and (pid is None or pid in pids)
+
+    def designations(self, pid: Optional[int] = None) -> List[dict]:
+        """Active designations (of snipers of ``pid``, or all): dicts
+        ``{"sniper", "pid", "target", "target_pid", "role", "x", "y"}``.
+        GFX: a pulsing RED DOT on the target for its owner AND the
+        sniper's owner (and the laser line for the sniper's owner)."""
+        out = []
+        for u in self.entities.values():
+            if (u.kind == "unit" and u.alive and u.order == "designate"
+                    and (pid is None or u.owner == pid)):
+                t = self.get(u.designate_id)
+                if t is not None and self._designatable(u, t) == "":
+                    out.append({"sniper": u.id, "pid": u.owner, "target": t.id,
+                                "target_pid": t.owner, "role": t.role, "x": t.x, "y": t.y})
+        return out
+
+    def designations_seen_by(self, pid: int) -> List[dict]:
+        """The designations player ``pid`` sees a red dot for: its own and
+        those on its units (a warning)."""
+        return [d for d in self.designations() if pid in (d["pid"], d["target_pid"])]
+
+    def designation_of(self, sniper_id) -> Optional[dict]:
+        """The designation of one sniper (or None)."""
+        for d in self.designations():
+            if d["sniper"] == sniper_id:
+                return d
+        return None
+
+    def designated_at(self, pid: int, x: float, y: float) -> Optional[Entity]:
+        """The unit designated by a sniper of ``pid`` under (x, y) (or None)."""
+        t = self.entity_at(x, y, visible_to=pid)
+        if t is not None and t.kind == "unit" and self.is_designated(t.id, pid):
+            return t
+        return None
+
+    def _missile_hit_designations(self, p: Projectile, splash: float) -> None:
+        """A cruise missile hit: designations of targets in its blast (or
+        the one it tracked) end (section 14)."""
+        for u in list(self.entities.values()):
+            if u.kind != "unit" or u.order != "designate" or u.designate_id is None:
+                continue
+            t = self.entities.get(u.designate_id)
+            if u.designate_id == p.track_id or (
+                    t is not None and math.hypot(t.x - p.x, t.y - p.y) <= splash + t.radius):
+                self.end_designation(u, "missile")
 
     def marks_of(self, pid: int) -> List[dict]:
         """Artillery marks of player ``pid`` (drawn for their owner only)."""
@@ -3058,15 +3283,23 @@ class World:
         ``mark_range_mult`` x its normal ground range (the 150mm upgrade
         included); the inner ring keeps every shell - scattered over the
         mark radius plus the ``mark_scatter`` growth with distance - out of
-        the fortified minimum range (G4: nothing lands in the dead zone)."""
+        the fortified minimum range (G4: nothing lands in the dead zone).
+        Section 14: the inner ring is computed for the reference reach
+        ``mark_inner_ref`` with unscaled scatter when set, so the longer
+        reach and the more precise shells leave it where it was."""
         f = defn.fortify
         weapons = [data.WEAPONS[w] for w in defn.weapons]
         rng = max((w.range_px for w in weapons if w.targets_ground), default=0.0)
-        outer = rng * self.upgrade_factor(pid, defn.role, "range_mult") * f.mark_range_mult
+        upg = self.upgrade_factor(pid, defn.role, "range_mult")
+        outer = rng * upg * f.mark_range_mult
         inner = max([f.min_range_px] + [w.min_range_px for w in weapons if w.targets_ground])
-        if radius > 0.0 and outer > 0.0:
-            # d - radius * (1 + scatter * d / outer) >= inner, solved for d
-            inner = (inner + radius) / max(0.5, 1.0 - radius * f.mark_scatter / outer)
+        if f.mark_inner_ref > 0.0:
+            ref, spread = rng * upg * f.mark_inner_ref, radius
+        else:
+            ref, spread = outer, radius * f.mark_precision
+        if spread > 0.0 and ref > 0.0:
+            # d - spread * (1 + scatter * d / ref) >= inner, solved for d
+            inner = (inner + spread) / max(0.5, 1.0 - spread * f.mark_scatter / ref)
         return inner, outer
 
     def mark_rings(self, mark: dict) -> dict:
@@ -3149,6 +3382,7 @@ class World:
             u.order = "bombard"
             u.mark_id = m["id"]
             u.attack_force = True
+            u.hold_fire = False
             n += 1
         if refused:
             u, reason = refused[0]
@@ -3169,7 +3403,8 @@ class World:
             f = shooter.defn.fortify
             reach = shooter.mark_range(weapon) or 1.0
             d = math.hypot(x - shooter.x, y - shooter.y)
-            spread = mark["radius"] * (1.0 + f.mark_scatter * min(1.0, d / reach))
+            spread = (mark["radius"] * (1.0 + f.mark_scatter * min(1.0, d / reach))
+                      * f.mark_precision)       # section 14: 25 % more precise
             ang = self.rng.uniform(0.0, 2.0 * math.pi)
             r = spread * math.sqrt(self.rng.random())
             x, y = x + math.cos(ang) * r, y + math.sin(ang) * r
@@ -3690,18 +3925,36 @@ class World:
             return False
         return self.tile_visible(pid, int(x // TILE), int(y // TILE))
 
-    def cmd_launch_missile(self, bid, x: float, y: float) -> bool:
+    def cmd_launch_missile(self, bid, x: float, y: float,
+                           target_id: Optional[int] = None) -> bool:
         """Launch the ready missile of ``bid`` at the VISIBLE point (x, y).
 
         The missile flies fast and cannot be intercepted; the enemy gets a
         ``missile_warning``.  Refused (``cannot_build`` with the reason) when
         not ready or the target is not visible.
+
+        Section 14: ``target_id`` (or, without it, a unit under (x, y)) that
+        a sniper of the owner DESIGNATES makes it a homing missile: it
+        tracks the unit while the designation lasts, then flies on to the
+        last designated position (blast as before).
         """
         b = self._launcher(bid)
         if b is None:
             return False
+        if target_id is None:
+            t = self.designated_at(b.owner, x, y)
+        else:
+            t = self.get(target_id)
+            if t is None or not self.is_designated(t.id, b.owner):
+                t = None
+                ok, reason = self.can_launch_missile(bid)
+                self.emit("cannot_build", pid=b.owner,
+                          reason=reason if not ok else "Target not designated")
+                return False
+        if t is not None:
+            x, y = t.x, t.y
         ok, reason = self.can_launch_missile(bid)
-        if ok and not self.can_target_missile(b.owner, x, y):
+        if ok and not self.can_target_missile(b.owner, x, y) and t is None:
             ok, reason = False, "Target not visible"
         if not ok:
             self.emit("cannot_build", pid=b.owner, reason=reason)
@@ -3709,17 +3962,36 @@ class World:
         w = data.WEAPONS[b.defn.missile.weapon]
         p = Projectile(b.x, b.y, 24.0, w, b.owner, None, float(x), float(y), 0.0,
                        w.damage, b.id)
+        if t is not None:
+            p.track_id = t.id
+            p.track_pid = b.owner
         self.projectiles.append(p)
         b.missile_state = ""
         b.missile_progress = 0.0
         b.missile_paid = 0.0
         eta = math.hypot(x - b.x, y - b.y) / max(1.0, w.projectile_speed)
         self.emit("missile_launched", pid=b.owner, id=b.id, x=b.x, y=b.y, tx=float(x),
-                  ty=float(y), eta=eta)
+                  ty=float(y), eta=eta, target=t.id if t is not None else None,
+                  homing=t is not None)
         for o in self.players:
             if o.id != b.owner:
                 self.emit("missile_warning", pid=o.id, by=b.owner, id=b.id, eta=eta)
         return True
+
+    def cmd_launch_at_designation(self, bid, sniper_id=None) -> bool:
+        """TARGET DESIGNATED quick option: launch the ready missile of
+        ``bid`` at the unit designated by ``sniper_id`` (None: the owner's
+        designation nearest to the launcher) as a homing missile."""
+        b = self._launcher(bid)
+        if b is None:
+            return False
+        ds = [d for d in self.designations(b.owner)
+              if sniper_id is None or d["sniper"] == sniper_id]
+        if not ds:
+            self.emit("cannot_build", pid=b.owner, reason="No designated target")
+            return False
+        d = min(ds, key=lambda d: (d["x"] - b.x) ** 2 + (d["y"] - b.y) ** 2)
+        return self.cmd_launch_missile(bid, d["x"], d["y"], target_id=d["target"])
 
     def missiles_in_flight(self, pid: Optional[int] = None) -> List[Projectile]:
         """Cruise missiles on their way (of ``pid``, or everyone's)."""
@@ -3743,7 +4015,10 @@ class World:
                 "ready": b.missile_state == "ready", "halted": loading and not b.operational,
                 "can_buy": can_buy, "buy_reason": buy_reason, "can_launch": can_launch,
                 "launch_reason": launch_reason, "radius": w.splash, "damage": w.damage,
-                "in_flight": len(self.missiles_in_flight(b.owner))}
+                "in_flight": len(self.missiles_in_flight(b.owner)),
+                # section 14: TARGET DESIGNATED quick option
+                "designations": self.designations(b.owner),
+                "can_launch_designated": can_launch and bool(self.designations(b.owner))}
 
     def has_radar(self, pid: int) -> bool:
         """Does ``pid`` own a completed, powered radar building (com station)?
@@ -3862,6 +4137,10 @@ class World:
                                   "marks": len(self.marks_of(u.owner)),
                                   "mark": u.mark_id if u.order == "bombard" else None,
                                   "inner": inner, "outer": outer}
+        if d.can_hold_fire:
+            out["hold_fire"] = {"on": u.hold_fire,
+                                "paused": u.order if u.hold_fire and u.order == "bombard"
+                                else ""}
         if d.trophy is not None:
             unlocked = self.ability_unlocked(u.owner, u.role, "trophy")
             out["trophy"] = {"unlocked": unlocked, "cooldown": u.trophy_cd,
@@ -3870,6 +4149,14 @@ class World:
                                        and (u.fortified or not d.trophy.needs_fortified))}
         if d.stealth is not None:
             out["stealth"] = {"hidden": u.hidden, "reveal": u.reveal_t}
+        if d.can_designate:
+            ds = self.designation_of(u.id)
+            out["designate"] = {"active": ds is not None,
+                                "target": ds["target"] if ds else None,
+                                "x": ds["x"] if ds else None, "y": ds["y"] if ds else None,
+                                "following": bool(ds) and (u.goal is not None
+                                                           or u.path_pending),
+                                "range": self.designate_range(u)}
         if d.mark is not None:
             m = self.mark_of(u.id)
             out["mark"] = {"active": m is not None, "x": m["x"] if m else None,
@@ -3936,7 +4223,7 @@ class World:
         target = self._smart_target(units, self.entity_at(x, y, visible_to=pid), x, y)
         plan = self._smart_plan(units, target, x, y)
         for kind in ("bomb", "pickup", "board", "unload", "repair", "park", "land", "harvest",
-                     "build", "repair_building", "heal", "field_repair", "sabotage",
+                     "harvest_field", "build", "repair_building", "heal", "field_repair", "sabotage",
                      "bombard", "ram", "attack"):
             if plan.get(kind):
                 return _SMART_ALIASES.get(kind, kind)
@@ -4014,6 +4301,16 @@ class World:
             else:
                 rest.append(u)
         if target is None:
+            if x is not None and y is not None:
+                # harvesters on a shallow oil field: scoop it (section 14)
+                hv = [u for u in rest if u.defn.can_harvest]
+                f = self.field_at_px(x, y) if hv else None
+                if f is not None and (self.field_scoopable(f.id) or (
+                        self.field_rig(f.id) is not None
+                        and self.field_rig(f.id).owner == pid
+                        and self.rig_usable(self.field_rig(f.id), pid))):
+                    plan["harvest_field"] = hv
+                    rest = [u for u in rest if u not in hv]
             plan["move"] = rest
             return plan
         if target.owner != pid:
@@ -4278,7 +4575,12 @@ class World:
         Targets inside the minimum range (lobbed weapons, a fortified
         artillery's dead zone) are skipped.  Snipers only pick infantry (their
         rifle is useless against anything else and every shot reveals them).
+        Units with a magazine (the Hawk) skip targets their weapons barely
+        hurt (``data.AMMO_MIN_EFF``); a unit holding fire picks nothing.
+        The best target has the lowest :meth:`target_score` (section 14).
         """
+        if getattr(ent, "hold_fire", False):
+            return None
         rmax = radius if radius is not None else ent.max_range()
         if rmax <= 0:
             return None
@@ -4286,6 +4588,7 @@ class World:
         bests = 1e18
         owner = ent.owner
         picky = self._infantry_hunter(ent)
+        ammo = ent.ammo_max > 0
         for e in self._query(ent.x, ent.y, rmax + TILE):
             if e.owner == owner or not e.alive:
                 continue
@@ -4295,6 +4598,8 @@ class World:
                 continue        # walls are only attacked on explicit orders
             if picky and not (e.kind == "unit" and e.is_infantry):
                 continue
+            if ammo and self.effectiveness(ent, e) < data.AMMO_MIN_EFF:
+                continue        # no magazine dumps on armour / buildings
             rng = ent.reach_vs(self, e) if radius is None else radius
             d = gap(ent, e)
             if d > rng:
@@ -4303,14 +4608,44 @@ class World:
                 continue        # too close for a lobbed shot
             if not self.is_visible_to(e, owner):
                 continue
-            score = d
-            if e.kind == "building":
-                score += 2 * TILE
-            elif e.weapons:
-                score -= TILE
+            score = self.target_score(ent, e, d)
             if score < bests:
                 best, bests = e, score
         return best
+
+    @staticmethod
+    def effectiveness(ent: Entity, e: Entity) -> float:
+        """Best armour multiplier (``data.damage_multiplier``) of ``ent``'s
+        weapons that can hit ``e`` (0: none can)."""
+        air = e.air_layer
+        best = 0.0
+        for w in ent.weapons:
+            if w.targets_air if air else w.targets_ground:
+                f = data.damage_multiplier(w.warhead, e.armor)
+                if f > best:
+                    best = f
+        return best
+
+    def target_score(self, ent: Entity, e: Entity, d: Optional[float] = None) -> float:
+        """How good a target ``e`` is for ``ent`` (px, lower is better;
+        section 14): the gap, plus up to ``TARGET_EFF_WEIGHT`` for weapons
+        that barely hurt it, +2 tiles for buildings, -1 tile for armed units
+        and another -1 tile if it can hurt ``ent`` (a threat), -1 tile for
+        the last attacker.  Slow specialised weapons (cannons, rockets) so
+        prefer the tank shooting at them over the infantry next to them."""
+        if d is None:
+            d = gap(ent, e)
+        eff = self.effectiveness(ent, e)
+        score = d + (1.0 - min(1.0, eff)) * TARGET_EFF_WEIGHT
+        if e.kind == "building":
+            score += 2 * TILE
+        elif e.weapons:
+            score -= TILE
+            if e.can_attack(ent):
+                score -= TILE
+        if e.id == ent.last_attacker:
+            score -= TILE
+        return score
 
     @staticmethod
     def _infantry_hunter(ent: Entity) -> bool:
@@ -4398,6 +4733,7 @@ class World:
         elif p.kind == "missile":
             self.emit("missile_impact", pid=p.owner, id=p.shooter_id, x=p.x, y=p.y,
                       radius=w.splash)
+            self._missile_hit_designations(p, splash)
 
     def damage(self, target: Entity, amount: float, by_pid: Optional[int] = None,
                by_id: Optional[int] = None) -> None:
@@ -4450,17 +4786,26 @@ class World:
     def _retaliate(self, victim: Entity, attacker: Entity) -> None:
         if not victim.weapons or not victim.can_attack(attacker):
             return
+        if getattr(victim, "hold_fire", False):
+            return          # STOP FIRING (section 14)
         if not self.is_visible_to(attacker, victim.owner):
             return          # a hidden sniper is not seen: nobody can shoot back
         if self._infantry_hunter(victim) and not (attacker.kind == "unit"
                                                   and attacker.is_infantry):
             return          # a sniper does not give itself away shooting at armour
+        if victim.ammo_max > 0 and self.effectiveness(victim, attacker) < data.AMMO_MIN_EFF:
+            return          # a Hawk does not empty its magazine into armour
         if victim.kind == "unit":
             if victim.order not in ("idle", "guard"):
                 return
             cur = self.get(victim.target_id)
-            if cur is not None and gap(victim, cur) <= victim.reach_vs(self, cur):
-                return
+            if (cur is not None and cur.alive and cur is not attacker
+                    and gap(victim, cur) <= victim.reach_vs(self, cur)):
+                # keep an ordered target or one that is a threat itself;
+                # a harmless auto target gives way to an attacker in range
+                if (not victim.auto_target or (cur.weapons and cur.can_attack(victim))
+                        or gap(victim, attacker) > victim.reach_vs(self, attacker)):
+                    return
             victim.target_id = attacker.id
             victim.auto_target = True
         else:
@@ -4590,7 +4935,7 @@ class World:
         """One bulldozer works ``dt`` seconds on ``site``."""
         if site.complete or not site.alive:
             return
-        if not self.has_main_building(site.owner):
+        if site.role != "main_building" and not self.has_main_building(site.owner):
             return          # the main building is required for all construction
         bt = max(0.1, site.defn.build_time)
         dp = min(dt / bt, 1.0 - site.build_progress)
@@ -4603,6 +4948,8 @@ class World:
         """Finish construction (free unit, events, stats)."""
         b.complete = True
         b.build_progress = 1.0
+        if b.role == "main_building":
+            self._hq_tick = -1          # has_main_building: a new one (section 14)
         p = self.players[b.owner]
         p.stats["buildings_built"] += 1
         self.emit("building_complete", pid=b.owner, id=b.id, role=b.role)
@@ -4722,6 +5069,187 @@ class World:
         if u.cargo >= cap - 1e-6:
             u._go_refinery(self)
             return
+        best = self.rig_for(u, exclude)
+        if best is not None:
+            u.harvest_rig(self, best)
+            return
+        # no rig: the nearest shallow field with surface oil left (section 14;
+        # only worth it with a refinery to bring the oil to)
+        field = (self.field_for(u) if self.nearest_refinery(u.owner, u.x, u.y) is not None
+                 else None)
+        if field is not None:
+            u.harvest_field(self, field, auto=True)
+            return
+        if u.cargo > 0 and self.nearest_refinery(u.owner, u.x, u.y) is not None:
+            u._go_refinery(self)
+            return
+        u.release_dock(self)
+        if u.order != "idle":
+            u.stop_moving()
+            u.become_idle()
+        u.harvest_state = ""
+        u.rig_id = None
+        u.field_id = None
+        u.scoop_pos = None
+        u.refinery_id = None
+        u.idle_t = 0.0
+
+    # -- direct field harvesting (section 14) ------------------------------
+    def oil_field(self, field_id) -> Optional[OilField]:
+        """The oil field with id ``field_id`` (or None)."""
+        if field_id is None:
+            return None
+        fields = self.map.oil_fields
+        try:
+            i = int(field_id)
+        except (TypeError, ValueError):
+            return None
+        return fields[i] if 0 <= i < len(fields) else None
+
+    def field_rig(self, field_id) -> Optional[Building]:
+        """The oil rig (or rig construction site, any owner) on a field."""
+        for e in self.entities.values():
+            if (e.kind == "building" and e.alive and e.defn.requires_oil_field
+                    and e.field_id == field_id):
+                return e
+        return None
+
+    def field_problem(self, field_id) -> str:
+        """Why harvesters cannot scoop oil field ``field_id`` directly ("" if
+        they can): deep fields need a rig, the surface oil (the first
+        ``data.SURFACE_OIL_SHARE`` of its capacity) may be used up, or a rig
+        stands on it (harvest at the rig instead)."""
+        f = self.oil_field(field_id)
+        if f is None:
+            return "No oil field"
+        if f.reserve <= 0:
+            return "Oil field is depleted"
+        if f.deep:
+            return DEEP_FIELD_NOTE
+        if f.surface_oil <= 1e-6:
+            return SURFACE_DEPLETED_NOTE
+        if self.field_rig(f.id) is not None:
+            return "Oil field has a rig"
+        return ""
+
+    def field_scoopable(self, field_id) -> bool:
+        """Can harvesters collect oil from field ``field_id`` without a rig?"""
+        return self.field_problem(field_id) == ""
+
+    def oil_field_note(self, field_id) -> str:
+        """Tooltip line of an oil field (section 14)."""
+        f = self.oil_field(field_id)
+        if f is None:
+            return ""
+        if f.reserve <= 0:
+            return "Oil field is depleted"
+        if f.deep:
+            return DEEP_FIELD_NOTE
+        if f.surface_oil <= 1e-6:
+            return SURFACE_DEPLETED_NOTE
+        return SHALLOW_FIELD_NOTE
+
+    def field_info(self, field_id) -> dict:
+        """State of an oil field for the HUD / AI (section 14)."""
+        f = self.oil_field(field_id)
+        if f is None:
+            return {}
+        rig = self.field_rig(f.id)
+        return {"id": f.id, "deep": f.deep, "reserve": f.reserve, "capacity": f.capacity,
+                "surface_left": f.surface_oil, "scoopable": self.field_scoopable(f.id),
+                "rig": rig.id if rig is not None else None, "note": self.oil_field_note(f.id),
+                "harvesters": sum(1 for e in self.entities.values()
+                                  if e.kind == "unit" and e.alive and e.defn.can_harvest
+                                  and e.order == "harvest" and e.field_id == f.id)}
+
+    def field_at_px(self, x: float, y: float):
+        """The oil field under world point (x, y) (or None)."""
+        return self.map.field_at(int(x // TILE), int(y // TILE))
+
+    def field_for(self, u: Unit, exclude: Optional[int] = None):
+        """Nearest shallow field harvester ``u`` can scoop (fields already
+        worked by other harvesters count as a little further away)."""
+        best = None
+        bests = 1e18
+        for f in self.map.oil_fields:
+            if f.id == exclude or not self.field_scoopable(f.id):
+                continue
+            n = sum(1 for e in self.entities.values()
+                    if e.kind == "unit" and e is not u and e.alive and e.defn.can_harvest
+                    and e.order == "harvest" and e.field_id == f.id)
+            s = math.hypot((f.cx + 0.5) * TILE - u.x, (f.cy + 0.5) * TILE - u.y) + n * 4 * TILE
+            if s < bests:
+                best, bests = f, s
+        return best
+
+    def field_spot(self, u: Unit, f) -> Optional[Tuple[float, float]]:
+        """Where on field ``f`` harvester ``u`` scoops: a free field tile
+        (passable, no building), the least crowded by other harvesters
+        working the field, then the nearest."""
+        taken: Dict[Tuple[int, int], int] = {}
+        for e in self.entities.values():
+            if (e.kind == "unit" and e is not u and e.alive and e.defn.can_harvest
+                    and e.order == "harvest" and e.field_id == f.id and e.scoop_pos):
+                t = (int(e.scoop_pos[0] // TILE), int(e.scoop_pos[1] // TILE))
+                taken[t] = taken.get(t, 0) + 1
+        W = self.map.width
+        best = None
+        bests = 1e18
+        for (tx, ty) in f.tiles:
+            if self.building_grid[ty * W + tx] or not self.pf.passable(tx, ty):
+                continue
+            cx, cy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+            s = math.hypot(cx - u.x, cy - u.y) + taken.get((tx, ty), 0) * 40 * TILE
+            if s < bests:
+                best, bests = (cx, cy), s
+        return best
+
+    def cmd_harvest_field(self, harvester_ids, field_id) -> int:
+        """Harvest oil field ``field_id`` (section 14): own harvesters drive
+        onto it and scoop oil directly at half the rig load rate (shallow
+        fields only, while surface oil is left).  A field with an own rig:
+        they work the rig instead.  Refused (deep field, surface oil gone,
+        an enemy rig): one ``cannot_move`` with the reason.  Returns the
+        number of harvesters ordered."""
+        units = [u for u in self._units(harvester_ids) if u.defn.can_harvest]
+        if not units:
+            return 0
+        f = self.oil_field(field_id)
+        rig = self.field_rig(f.id) if f is not None else None
+        if (rig is not None and rig.owner == units[0].owner and rig.complete
+                and self.rig_usable(rig, rig.owner)):
+            self.cmd_harvest([u.id for u in units], rig.id)
+            return len(units)
+        problem = self.field_problem(field_id)
+        if problem:
+            self.emit("cannot_move", pid=units[0].owner, id=units[0].id,
+                      ids=[u.id for u in units], reason=problem)
+            return 0
+        for u in units:
+            u.harvest_field(self, f)
+        return len(units)
+
+    def scoop_field(self, u: Unit, f, dt: float) -> float:
+        """One tick of direct harvesting: ``u`` takes oil from the surface
+        of field ``f`` (``HARVEST_LOAD_RATE x FIELD_LOAD_FACTOR``).  Returns
+        the amount loaded."""
+        cap = u.defn.cargo_capacity
+        amt = min(data.HARVEST_LOAD_RATE * data.FIELD_LOAD_FACTOR * dt,
+                  cap - u.cargo, f.surface_oil)
+        if amt <= 0.0:
+            return 0.0
+        f.reserve -= amt
+        u.cargo += amt
+        if f.reserve <= 1e-9:
+            f.reserve = 0.0
+            if f.id not in self.depleted_fields:
+                self.depleted_fields.append(f.id)
+                self.emit("field_depleted", field_id=f.id)
+        return amt
+
+    def rig_for(self, u: Unit, exclude: Optional[int] = None) -> Optional[Building]:
+        """The best usable own rig for harvester ``u`` (near, with oil
+        waiting, few other harvesters assigned) or None."""
         assigned: Dict[int, int] = {}
         for e in self.entities.values():
             if e.kind == "unit" and e is not u and e.defn.can_harvest and e.order == "harvest" \
@@ -4738,20 +5266,7 @@ class World:
                  + assigned.get(e.id, 0) * 12 * TILE - e.stored_oil * 0.05)
             if s < bests:
                 best, bests = e, s
-        if best is not None:
-            u.harvest_rig(self, best)
-            return
-        if u.cargo > 0 and self.nearest_refinery(u.owner, u.x, u.y) is not None:
-            u._go_refinery(self)
-            return
-        u.release_dock(self)
-        if u.order != "idle":
-            u.stop_moving()
-            u.become_idle()
-        u.harvest_state = ""
-        u.rig_id = None
-        u.refinery_id = None
-        u.idle_t = 0.0
+        return best
 
     def rig_with_oil(self, u: Unit, need: float, exclude: Optional[int] = None
                      ) -> Optional[Building]:
@@ -5066,10 +5581,15 @@ class World:
         # bulldozer / harvester / medic can neither build without a main
         # building nor ever destroy anything)
         assets = [0] * len(self.players)
+        # section 14: a bulldozer whose owner can pay for a new main building
+        # may still rebuild the base
+        rich = [p.oil >= data.building_def(p.faction, "main_building").cost
+                for p in self.players]
         for e in self.entities.values():
             if e.alive:
                 counts[e.owner] += 1
-                if (e.defn.counts_for_victory if e.kind == "building" else e.armed):
+                if (e.defn.counts_for_victory if e.kind == "building"
+                        else e.armed or (e.defn.can_build and rich[e.owner])):
                     assets[e.owner] += 1
         if any(counts):
             self._populated = True
@@ -5170,6 +5690,15 @@ class World:
             f = dict(f)
             w.fires.append(f)
             w._mark_fire(f)
+        for e in w.entities.values():
+            r = getattr(e, "research", None) if e.kind == "building" else None
+            if r and 0 <= e.owner < len(w.players):
+                fac = w.players[e.owner].faction
+                up = data.UPGRADES.get((fac, r.get("id")))
+                if up is not None and not up.available:
+                    # research the faction no longer has (section 14): refunded
+                    e.research = None
+                    w.players[e.owner].oil += float(r.get("cost", 0)) * data.RESEARCH_REFUND
         w._apply_all_upgrades()
         w._populated = bool(d.get("populated", bool(w.entities)))
         w._buckets_dirty = True

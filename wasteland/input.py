@@ -65,7 +65,7 @@ CURSORS = ("arrow", "select", "move", "attack", "harvest", "build", "heal", "inv
            "rally", "pan", "repair", "pickup", "unload", "bomb", "salvo", "attack_move", "land",
            "repair_building", "field_repair", "sabotage", "mark", "recon", "scanner",
            "missile", "missile_off", "ignite", "force_attack", "attack_ground", "bombard",
-           "ram") + \
+           "ram", "designate") + \
     tuple(SCROLL_CURSORS.values())
 
 #: ``World.smart_action`` results shown with their own cursor / command marker
@@ -74,14 +74,15 @@ SMART_CURSORS = ("bomb", "pickup", "unload", "repair", "land", "harvest", "build
                  "ram")
 
 #: ability target modes of :attr:`InputController.target_mode`
-TARGET_MODES = ("salvo", "attack", "repair", "sabotage", "mark", "scanner", "recon", "launch")
+TARGET_MODES = ("salvo", "attack", "repair", "sabotage", "mark", "scanner", "recon", "launch",
+                "designate")
 #: target modes that also accept a left click on the minimap (area targets)
 MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon", "launch")
 #: cursor of each target mode (``"attack"`` / ``"repair"`` / ``"launch"`` pick
 #: theirs per target: ``"launch"`` is ``"missile_off"`` over spots not visible)
 TARGET_CURSORS = {"salvo": "salvo", "attack": "attack_ground", "repair": "repair_building",
                   "sabotage": "sabotage", "mark": "mark", "scanner": "scanner",
-                  "recon": "recon", "launch": "missile"}
+                  "recon": "recon", "launch": "missile", "designate": "designate"}
 #: seconds a cruise missile target lock waits for its confirming click
 MISSILE_LOCK_TIME = 5.0
 
@@ -100,7 +101,7 @@ _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242,
                 "mark": (255, 214, 70), "recon": (120, 230, 255), "scanner": (120, 230, 255),
                 "ignite": (255, 120, 40), "launch": (255, 60, 40),
                 "force_attack": (255, 196, 40), "attack_ground": (255, 90, 50),
-                "bombard": (255, 120, 50), "ram": (255, 150, 60)}
+                "bombard": (255, 120, 50), "ram": (255, 150, 60), "designate": (255, 50, 40)}
 #: :meth:`World.attack_action` result -> ATTACK-mode cursor (section 13)
 ATTACK_CURSORS = {"attack": "attack", "force_attack": "force_attack",
                   "attack_ground": "attack_ground", "bomb": "bomb", "ram": "ram",
@@ -469,6 +470,21 @@ def _make_cursor(kind: str) -> Tuple[pygame.Surface, Tuple[int, int]]:
         pygame.draw.polygon(s, col, dia, 2)
         pygame.draw.circle(s, (255, 90, 40), (c, c), 2)
         return s, (c, c)
+    if kind == "designate":
+        # a laser crosshair with a red dot in its centre (sniper designation)
+        col = (255, 60, 50)
+        pygame.draw.circle(s, dark, (c, c), 13, 4)
+        pygame.draw.circle(s, col, (c, c), 12, 2)
+        for ang in (0, 90, 180, 270):
+            a = math.radians(ang)
+            p0 = (c + math.cos(a) * 6, c + math.sin(a) * 6)
+            p1 = (c + math.cos(a) * 16, c + math.sin(a) * 16)
+            pygame.draw.line(s, dark, p0, p1, 4)
+            pygame.draw.line(s, (255, 220, 210), p0, p1, 2)
+        pygame.draw.circle(s, dark, (c, c), 5)
+        pygame.draw.circle(s, (255, 30, 20), (c, c), 4)
+        pygame.draw.circle(s, (255, 210, 190), (c - 1, c - 1), 1)
+        return s, (c, c)
     if kind == "recon":
         # radar ring with sweep arcs (com station recon)
         col = (120, 230, 255)
@@ -607,6 +623,8 @@ class InputController:
         self.drag_rect: Optional[pygame.Rect] = None
         #: cruise missile target waiting for its confirming click: (wx, wy, deadline)
         self.missile_lock: Optional[Tuple[float, float, float]] = None
+        #: section 14: the designated unit a missile lock follows (homing missile)
+        self.missile_lock_target: Optional[int] = None
         self._target_minimap = False         # the target click came from the minimap
         self._last_click: Tuple[float, Optional[int]] = (-10.0, None)
         self._last_group: Tuple[Optional[int], float] = (None, -10.0)
@@ -897,6 +915,9 @@ class InputController:
         if mode == "launch":
             b = self.own_command_building("missile")
             return [b] if b is not None else []
+        if mode == "designate":
+            return [u for u in units if getattr(u.defn, "can_designate", False)
+                    and getattr(u, "carried_by", None) is None]
         return []
 
     def begin_target(self, mode: str) -> bool:
@@ -923,6 +944,7 @@ class InputController:
         self.cancel_drag()
         self.target_mode = mode
         self.missile_lock = None
+        self.missile_lock_target = None
         return True
 
     def begin_salvo(self) -> bool:
@@ -937,6 +959,7 @@ class InputController:
     def cancel_target_mode(self) -> None:
         self.target_mode = None
         self.missile_lock = None
+        self.missile_lock_target = None
 
     def fire_salvo(self, wx: float, wy: float) -> int:
         """Left click in salvo targeting: the ready trucks fire at (wx, wy)."""
@@ -964,7 +987,8 @@ class InputController:
         handler = {"salvo": self.fire_salvo, "attack": self._target_attack,
                    "repair": self._target_repair, "sabotage": self._target_sabotage,
                    "mark": self._target_mark, "scanner": self._target_scanner,
-                   "recon": self._target_recon, "launch": self._target_launch}[mode]
+                   "recon": self._target_recon, "launch": self._target_launch,
+                   "designate": self._target_designate}[mode]
         self._target_minimap = minimap
         res = handler(wx, wy)
         if res is None:
@@ -1150,6 +1174,39 @@ class InputController:
         self._ui_sound()
         return True
 
+    def designate_target(self, wx: float, wy: float):
+        """(target unit under (wx, wy) or None, refusal reason, snipers that can
+        designate it) for the DESIGNATE target mode (section 14)."""
+        w = self.world
+        snipers = self.target_actors("designate")
+        t = self._target_entity(wx, wy)
+        if not snipers:
+            return None, "No sniper", []
+        if t is None:
+            return None, "Click an enemy vehicle or soldier", []
+        ok, reason = [], ""
+        for u in snipers:
+            can, why = w.can_designate(u.id, t.id)
+            if can:
+                ok.append(u)
+            elif not reason:
+                reason = why
+        return (t if ok else None), ("" if ok else reason or "Cannot designate"), ok
+
+    def _target_designate(self, wx: float, wy: float) -> bool:
+        """Left click in DESIGNATE mode: the snipers in range designate the
+        enemy unit there (the others keep what they do)."""
+        t, reason, snipers = self.designate_target(wx, wy)
+        if t is None:
+            self.game.notify(reason or "Cannot designate", "warn")
+            return False
+        n = sum(1 for u in snipers if self.world.cmd_designate(u.id, t.id))
+        if not n:
+            return False
+        self._add_marker(t.x, t.y, "designate")
+        self._ui_sound()
+        return True
+
     def _target_scanner(self, wx: float, wy: float) -> bool:
         ids = [u.id for u in self.target_actors("scanner")]
         if not ids or not self.world.cmd_drop_scanner(ids, wx, wy):
@@ -1185,8 +1242,20 @@ class InputController:
         acts = self.target_actors("launch")
         if not acts:
             return False
+        desig = self.world.designated_at(self.pid, wx, wy)
+        if desig is not None:
+            # section 14: a unit an own sniper designates - a homing missile
+            if self.missile_lock is not None and self.missile_lock_target == desig.id:
+                return self.launch_locked()
+            self.missile_lock = (float(desig.x), float(desig.y), self.time + MISSILE_LOCK_TIME)
+            self.missile_lock_target = desig.id
+            snd = getattr(self.game, "sound", None)
+            if snd is not None:
+                snd.play("lock")
+            return None
         if not self.missile_target_ok(wx, wy):
             self.missile_lock = None
+            self.missile_lock_target = None
             self.game.notify("Target must be visible", "warn")
             return False
         lock = self.missile_lock
@@ -1198,6 +1267,7 @@ class InputController:
         if lock is not None and math.hypot(wx - lock[0], wy - lock[1]) <= tol:
             return self.launch_locked()
         self.missile_lock = (float(wx), float(wy), self.time + MISSILE_LOCK_TIME)
+        self.missile_lock_target = None
         snd = getattr(self.game, "sound", None)
         if snd is not None:
             snd.play("lock")
@@ -1207,11 +1277,17 @@ class InputController:
         """Fire the missile at the locked target (the confirming click / Enter)."""
         lock = self.missile_lock
         acts = self.target_actors("launch")
+        tid = self.missile_lock_target
         self.missile_lock = None
+        self.missile_lock_target = None
         if lock is None or not acts:
             return False
         x, y, _ = lock
-        if not self.world.cmd_launch_missile(acts[0].id, x, y):
+        if tid is not None and self.world.is_designated(tid, self.pid):
+            ok = self.world.cmd_launch_missile(acts[0].id, x, y, target_id=tid)
+        else:
+            ok = self.world.cmd_launch_missile(acts[0].id, x, y)
+        if not ok:
             return False                # refused: the world explains (cannot_build)
         self._add_marker(x, y, "launch")
         self._ui_sound()
@@ -1256,7 +1332,9 @@ class InputController:
         """Cursor for the current target mode at world point (wx, wy)."""
         mode = self.target_mode
         if mode == "launch":
-            return "missile" if self.missile_target_ok(wx, wy) else "missile_off"
+            return "missile" if (self.missile_target_ok(wx, wy)
+                                 or self.world.designated_at(self.pid, wx, wy) is not None) \
+                else "missile_off"
         if mode == "attack":
             return self.attack_cursor(wx, wy)
         if mode == "repair":
@@ -1265,19 +1343,30 @@ class InputController:
             return "sabotage" if self.sabotage_target(wx, wy) is not None else "invalid"
         if mode == "mark":
             return "mark" if self.mark_sniper(wx, wy)[0] is not None else "invalid"
+        if mode == "designate":
+            return "designate" if self.designate_target(wx, wy)[0] is not None else "invalid"
         if mode == "recon":
             return "recon" if self.world.map.in_bounds(int(wx // TILE), int(wy // TILE)) \
                 else "invalid"
         return TARGET_CURSORS.get(mode, "arrow")
 
     def go_home(self) -> None:
-        """Centre the camera on the main building (or any own building/unit)."""
+        """Centre the camera on the main building (or any own building/unit).
+        With several main buildings (section 14) pressing it again cycles
+        through them."""
         w = self.world
         bs = w.buildings_of(self.pid)
-        main = [b for b in bs if b.role == "main_building"]
+        main = sorted((b for b in bs if b.role == "main_building"), key=lambda b: b.id)
+        cam = self.camera
+        last = getattr(self, "_home_last", None)
+        if len(main) > 1 and last is not None and (cam.x, cam.y) == last[1:]:
+            at = next((i for i, b in enumerate(main) if b.id == last[0]), None)
+            if at is not None:
+                main = main[at + 1:] + main[:at + 1]
         target = (main or bs or w.units_of(self.pid) or [None])[0]
         if target is not None:
-            self.camera.center_on(target.x, target.y)
+            cam.center_on(target.x, target.y)
+            self._home_last = (target.id, cam.x, cam.y)
 
     def _ui_sound(self) -> None:
         snd = getattr(self.game, "sound", None)
@@ -1742,6 +1831,15 @@ class InputController:
         self.markers = [m for m in self.markers if m[3] < MARKER_TIME]
         if self.missile_lock is not None and self.time > self.missile_lock[2]:
             self.missile_lock = None          # the confirming click did not come
+            self.missile_lock_target = None
+        if self.missile_lock is not None and self.missile_lock_target is not None:
+            # a lock on a designated unit moves with it (or drops with the designation)
+            t = self.world.get(self.missile_lock_target)
+            if t is None or not self.world.is_designated(t.id, self.pid):
+                self.missile_lock = None
+                self.missile_lock_target = None
+            else:
+                self.missile_lock = (float(t.x), float(t.y), self.missile_lock[2])
 
     def _dozers_fix(self, target) -> bool:
         """Do the selected (undamaged) bulldozers repair the damaged own building
@@ -2100,6 +2198,20 @@ class InputController:
                 lines.append((f"{n} fortified artillery between the rings"
                               if n else "no fortified artillery between the rings", 11,
                               Theme.GOOD if n else dim, False))
+        elif mode == "designate":
+            t, reason, ok = self.designate_target(wx, wy)
+            for s_ in acts:
+                rng = w.designate_range(s_)
+                _dashed_circle(surf, (255, 70, 55, 120), cam.world_to_screen(s_.x, s_.y),
+                               rng)
+            lines.append(("DESIGNATE TARGET", 13, (255, 90, 70), True))
+            if t is None:
+                lines.append((reason, 11, Theme.BAD, False))
+            else:
+                lines.append((f"laser on the {t.defn.name} - missile homes in", 11, dim, False))
+                if len(ok) < len(acts):
+                    lines.append((f"{len(ok)} of {len(acts)} snipers in range", 11,
+                                  Theme.WARN, False))
         elif mode == "recon":
             rd = acts[0].defn.recon
             self._area(surf, pos, rd.radius_px, (120, 230, 255),
@@ -2184,25 +2296,35 @@ class InputController:
         near_lock = False
         inside = cam.view_rect.collidepoint(pos)
         wx = wy = 0.0
+        desig = None
         if inside:
             wx, wy = cam.screen_to_world(*pos)
-            near_lock = lock is not None and math.hypot(wx - lock[0], wy - lock[1]) <= 1.5 * TILE
+            desig = self.world.designated_at(self.pid, wx, wy)
+            near_lock = lock is not None and (
+                (desig is not None and desig.id == self.missile_lock_target)
+                or (desig is None and math.hypot(wx - lock[0], wy - lock[1]) <= 1.5 * TILE))
         if lock is not None:
             lp = cam.world_to_screen(lock[0], lock[1])
             _dashed_line(surf, (255, 90, 60), cam.world_to_screen(b.x, b.y), lp, 10)
             self._missile_area(surf, lp, radius, True, locked=True)
             left = max(0.0, lock[2] - self.time)
             if not near_lock:
-                self._plate(surf, lp, [("TARGET LOCKED", 13, (255, 90, 60), True),
+                self._plate(surf, lp, [("HOMING - TARGET LOCKED" if self.missile_lock_target
+                                        is not None else "TARGET LOCKED", 13, (255, 90, 60),
+                                        True),
                                        ("click it again or Enter: LAUNCH", 11, Theme.AMBER,
                                         False),
                                        (f"right-click / Esc: cancel  ({int(math.ceil(left))} s)",
                                         11, Theme.TEXT_DIM, False)], below=int(radius) + 14)
         if inside:
-            ok = self.missile_target_ok(wx, wy)
+            ok = desig is not None or self.missile_target_ok(wx, wy)
             if not near_lock:
                 self._missile_area(surf, pos, radius, ok)
-            lines = [("CRUISE MISSILE", 13, (255, 180, 80) if ok else Theme.BAD, True)]
+            lines = [("HOMING MISSILE" if desig is not None else "CRUISE MISSILE", 13,
+                      (255, 180, 80) if ok else Theme.BAD, True)]
+            if desig is not None:
+                lines.append((f"follows the designated {desig.defn.name}", 11, (255, 90, 60),
+                              True))
             if not ok:
                 lines.append(("Target must be visible", 12, Theme.BAD, True))
             else:
@@ -2378,9 +2500,23 @@ class InputController:
         if field is None or not w.players[self.pid].explored[ty * m.width + tx]:
             return
         deep = bool(getattr(field, "deep", False))
-        lines = [("Deep field" if deep else "Oil field", 13,
+        lines = [("Deep field" if deep else "Shallow field", 13,
                   Theme.AMBER_GLOW if deep else Theme.AMBER, True),
                  (f"Reserve {int(field.reserve):,}", 11, Theme.TEXT_DIM, False)]
+        # section 14: can harvesters scoop it directly (shallow, surface oil left)?
+        note_fn = getattr(w, "oil_field_note", None)
+        note = note_fn(field.id) if note_fn is not None else ""
+        if note:
+            depleted = "depleted" in note.lower() or field.reserve <= 0
+            lines.append((note, 11, Theme.WARN if depleted else
+                          (Theme.TEXT_DIM if deep else Theme.GOOD), not deep))
+            info = w.field_info(field.id) if hasattr(w, "field_info") else {}
+            if not deep and info.get("surface_left", 0.0) > 0:
+                lines.append((f"Surface oil left {int(info['surface_left']):,}"
+                              + (f"  |  {info['harvesters']} harvester"
+                                 f"{'s' if info['harvesters'] != 1 else ''}"
+                                 if info.get("harvesters") else ""), 11, Theme.TEXT_DIM,
+                              False))
         if deep:
             lines.append(("rigs pump +60% with the drill upgrade" if not w.has_upgrade(
                 self.pid, "drill_improvement") else "drill upgrade: +60% oil", 11,

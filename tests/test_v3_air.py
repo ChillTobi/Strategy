@@ -678,7 +678,9 @@ def test_hawk_shoots_while_flying_to_drop_the_scanner():
     air_base(w)
     w.complete_research(0, "recon_drop")
     hawk = w.spawn_unit(0, "light_heli", T(10), T(20))
-    foe = w.spawn_unit(1, "heavy", T(25), T(22))
+    # (a buggy: since v8 the Hawk does not waste its magazine on heavy
+    # armour on its own, section 14)
+    foe = w.spawn_unit(1, "buggy", T(25), T(22))
     disarm(foe)
     w.cmd_drop_scanner([hawk.id], T(45), T(20))
     assert run_until(w, lambda: hawk.order != "drop_scanner", 20)

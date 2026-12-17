@@ -2169,3 +2169,221 @@ permanent; old hooking / lowering transports land instead.
   values changed); troop transport via `cmd_load` / `cmd_board` is optional.
   (5) Add "bombard", "board", "attack_ground" and "ram" to `ABILITY_ORDERS`
   where the AI must not re-task such units.
+
+## 14. Balance tweaks
+
+Binding for the UI (APP), GFX, sound and AI owners after the simulation part
+(implemented: `data.py`, `world.py`, `entities.py`, `mapgen.py` (field
+capacity only, no generation change); tests in `tests/test_v8_sim.py`).
+Sections 2–13 stay valid unless this section changes them.  Every new field
+has a default, old saves load.  **No new event types** (the sound test voices
+every event type): the new situations reuse `mark`, `cannot_move`,
+`cannot_build` and `missile_launched` with extra keys (14.6).
+
+### 14.1 What changed
+
+| What | Before | Now |
+|---|---|---|
+| Fortified artillery (`cannon_truck`) | 1.5x range | **2.1x** (`FortifyDef.range_mult`; +40 %); dead zone unchanged (4 tiles); the heavy tank stays 1.5x |
+| Shells into a sniper mark | scatter `R x (1 + 0.35 d / reach)` from up to 3x range | scatter **x0.75** (`FortifyDef.mark_precision`), outer ring **4.5x** range (`mark_range_mult`); the inner ring stays where it was (`mark_inner_ref = 3.0`: computed for the old reach and unscaled scatter, so still no shell can land in the dead zone) |
+| STOP FIRING | – | toggle on units with `UnitDef.can_hold_fire` (abilities `"hold_fire"`: artillery and heavy tank) |
+| Target choice of idle / guarding / attack-moving units | nearest (armed -1 tile, buildings +2 tiles) | `World.target_score` (14.4): weapon effectiveness and threats count; ammo-limited units (Hawk) skip armour and buildings |
+| Harvesters | only at oil rigs | also **directly on SHALLOW fields** (no rig) at half the load rate, only the first 30 % of a field's capacity |
+| Rust Raiders | Boomstick Truck (artillery), Trophy System | **neither** (`UnitDef.available` / `UpgradeDef.available` False; legacy trucks of old saves keep working, a researched Trophy System of an old save is dropped, a running one is refunded) |
+| Main building | start only, not buildable | **bulldozers build it** (4000 oil, 45 s, no prerequisite, both factions the same cost; buildable without an own main building); several per player are fine; never sellable |
+| Refinery | 1000 | **2000** (still with its free harvester; sells for 1600) |
+| `STARTING_OIL` | 2500 | **3500** (the usual opening stays affordable) |
+| Sniper | MARK (area) | + **DESIGNATE** a single enemy ground unit for a **homing** cruise missile |
+
+### 14.2 `data.py`
+
+```python
+FortifyDef.mark_precision = 1.0 (artillery 0.75), FortifyDef.mark_inner_ref = 0.0 (artillery 3.0)
+cannon_truck: FortifyDef(range_mult=2.1, mark_range_mult=4.5, min_range=4.0,
+              mark_precision=0.75, mark_inner_ref=3.0), factions=("coalition",),
+              abilities ("fortify", "hold_fire")
+heavy: abilities ("fortify", "hold_fire"); UnitDef.trophy is None for factions without
+       the Trophy System upgrade (the Raiders)
+sniper: abilities ("mark", "designate")
+UnitDef.can_hold_fire ("hold_fire" in abilities), UnitDef.can_designate ("designate")
+UpgradeDef "trophy_system": factions ("coalition",); Raiders texts never promise the
+       artillery / the Trophy System (cannon_150mm: tower + heavy tank)
+LEGACY_UNIT_ROLES["raiders"] = ("sniper", "cannon_truck")
+main_building: cost 4000, build_time 45, buildable (in CONSTRUCTION_MENU before the wall),
+       sellable False, flat cost (both factions)
+refinery: cost 2000
+STARTING_OIL = 3500
+FIELD_LOAD_FACTOR = 0.5          # scooping a shallow field: x HARVEST_LOAD_RATE
+SURFACE_OIL_SHARE = 0.3          # share of a field's capacity harvesters may scoop
+AMMO_MIN_EFF = 0.3               # ammo-limited units never AUTO-target below this
+DESIGNATE_RANGE_MULT = 1.5       # x the sniper's weapon range (20.25 tiles)
+DESIGNATE_FOLLOW_STOP = 0.8      # a following sniper closes in to this share of it
+```
+
+`mapgen.OilField.capacity` (the original reserve; saved in `GameMap.to_dict`
+as `"capacities"`, old saves: the generated reserve), `.surface_floor`
+(`capacity x (1 - SURFACE_OIL_SHARE)`), `.surface_oil` (reserve above the
+floor; 0 on deep fields).  Oil pumped by rigs counts too.
+
+### 14.3 Entity attributes (read-only for GFX / APP / AI)
+
+```python
+Unit.hold_fire          # STOP FIRING is on (no shot at all: no auto target, no
+                        # retaliation, no bombardment shell, no ordered fire)
+Unit.left_post          # an idle unit moved off its guard post to fight (walks back)
+Unit.field_id           # harvester scooping a shallow field directly: the field id
+Unit.scoop_pos          # ... the spot on it (one tile, spread over the field)
+Unit.field_auto         # ... picked automatically (switches to an own rig when one is free)
+Unit.harvest_state      # new values "to_field", "scooping" (status "Collecting oil (slow)")
+Unit.designate_id       # sniper, order "designate": the designated enemy unit
+Unit.designate_pos      # its last designated position
+Projectile.track_id / .track_pid   # homing cruise missile: the designated unit / the
+                        # player whose designation it follows (None: plain missile)
+New order: "designate" (status "Designating target" / "Following the designated target";
+    AI: add it to ABILITY_ORDERS).
+Building.paid: 0 for a pre-placed (start) main building.
+```
+
+### 14.4 World commands and queries
+
+```python
+# -- STOP FIRING (R3) ---------------------------------------------------------
+cmd_hold_fire(ids, on=True) -> int       # on=None toggles each unit; only units with
+    # can_hold_fire (others ignored); returns units switched.  ON: the target is
+    # dropped, attack / attack_ground orders end (idle on the spot), attack-move
+    # becomes a move; a "bombard" order is KEPT (paused: no shells) and goes on
+    # when switched OFF while the mark exists.  cmd_attack / cmd_attack_ground /
+    # cmd_attack_move / cmd_fire_at_mark switch it OFF and execute.
+ability_state(uid)["hold_fire"] = {"on": bool, "paused": "bombard" | ""}
+    # APP: toggle button "STOP FIRING" (active look while on; hotkey suggestion W),
+    # selection info shows status_text() "Holding fire" / "Fortified - holding fire".
+# -- target choice (R4) ---------------------------------------------------------
+target_score(ent, e, d=None) -> px      # lower is better: gap + (1 - min(1, eff)) x
+    # 4 tiles (eff = effectiveness: best data.damage_multiplier of ent's weapons that
+    # can hit e's layer) + 2 tiles for buildings - 1 tile for armed units - 1 more
+    # if it can hurt ent (a threat) - 1 tile for ent.last_attacker
+effectiveness(ent, e) -> float
+find_target(ent, radius=None)            # best target_score; None while hold_fire;
+    # ammo-limited units (ammo_max > 0) skip targets with effectiveness < AMMO_MIN_EFF
+    # (heavy armour, buildings) - explicit cmd_attack still allowed
+# Simulation: an idle unit re-evaluates its AUTO target every scan and switches when
+# another scores TARGET_SWITCH_MARGIN (1.5 tiles) better (ordered targets are never
+# replaced); retaliation replaces a harmless auto target by the attacker in range
+# (keeps ordered targets and threats); a unit that left its guard post to fight
+# walks back once nothing is left to shoot (also when the target died / fled out of
+# sight); a turreted ground unit chasing a target closes in to 85 % of its range
+# instead of stopping on the edge; a flying helicopter's chin gun fires on a move
+# order within AIR_FIRE_CONE (with ammunition, effectiveness filter as above).
+# -- direct field harvesting (R5 / R11) ------------------------------------------
+cmd_harvest_field(harvester_ids, field_id) -> int
+    # own harvesters drive onto the field (field_spot spreads them over its free
+    # tiles) and scoop at HARVEST_LOAD_RATE x FIELD_LOAD_FACTOR until full, then
+    # unload at a refinery and come back.  Own complete rig on it: = cmd_harvest at
+    # the rig.  Refused (one cannot_move with field_problem): deep field
+    # (DEEP_FIELD_NOTE), surface oil gone (SURFACE_DEPLETED_NOTE), depleted, a rig.
+field_problem(field_id) -> str, field_scoopable(field_id) -> bool
+oil_field(field_id) -> OilField|None, field_rig(field_id) -> Building|None
+field_at_px(x, y) -> OilField|None, field_for(u) -> OilField|None, field_spot(u, f)
+oil_field_note(field_id) -> str          # field TOOLTIP line:
+    # SHALLOW_FIELD_NOTE "Shallow field - harvesters can collect directly (slow)"
+    # DEEP_FIELD_NOTE "Deep field - needs an oil rig"
+    # SURFACE_DEPLETED_NOTE "Surface oil depleted - build an oil rig"
+field_info(field_id) -> {"id", "deep", "reserve", "capacity", "surface_left",
+                         "scoopable", "rig", "note", "harvesters"}
+scoop_field(u, f, dt), rig_for(u, exclude=None)        # (entities)
+harvester_seek_work(u): own rig first, else (with a refinery) the nearest
+    scoopable shallow field (field_auto); nothing: idle as before.
+cmd_smart / smart_action: harvesters right-clicking a scoopable shallow field (or
+    one with an own rig) -> harvest there; smart_action says "harvest".
+# -- main building (R9) -----------------------------------------------------------
+can_build_role(pid, "main_building") needs no main building; construction_problem(
+    pid, role=None) is "" for role "main_building"; a site of it is built without
+    one.  has_main_building: any complete one.  Victory: a bulldozer counts as an
+    asset while its owner has the oil for a main building.
+# -- sniper designation (R12) -------------------------------------------------------
+designate_range(u) -> px                 # 1.5 x the sniper's weapon range (gap)
+can_designate(sniper_id, target_id) -> (bool, reason)
+    # a VISIBLE enemy ground unit (no aircraft, buildings, scanner boxes, hidden
+    # snipers, carried units) within designate_range.  Reasons: "Cannot designate",
+    # DESIGNATE_TARGET_REASON "Designate an enemy vehicle or soldier",
+    # "Target not visible", DESIGNATE_RANGE_REASON "Out of range"
+cmd_designate(sniper_id, target_id) -> bool     # order "designate" (replaces the old
+    # designation); refused: one cannot_move with the reason.  Does not reveal the
+    # sniper; it does not shoot; it FOLLOWS the target beyond designate_range (moving
+    # reveals it per the stealth rules).  Ends (sniper idle): a new order / STOP,
+    # cmd_clear_designation, target or sniper dead, the target hidden / carried, a
+    # cruise missile hit (the tracked target or anything designated in the blast).
+cmd_designate_at(sniper_id, x, y) -> bool       # DESIGNATE target mode: unit under (x, y)
+cmd_clear_designation(sniper_id) -> bool        # CLEAR (no event)
+designations(pid=None) -> [{"sniper", "pid", "target", "target_pid", "role", "x", "y"}]
+designations_seen_by(pid)                # own designations + those on pid's units
+designation_of(sniper_id), is_designated(target_id, pid=None), designated_at(pid, x, y)
+is_visible_to(unit, pid): True while a sniper of pid designates it (fog only;
+    hidden snipers stay hidden)
+ability_state(sniper)["designate"] = {"active", "target", "x", "y", "following", "range"}
+# -- homing cruise missile ----------------------------------------------------------
+cmd_launch_missile(bid, x, y, target_id=None) -> bool
+    # target_id (or, without it, a unit under (x, y) designated by the owner): homing
+    # missile (Projectile.track_id) - follows the unit while the designation lasts,
+    # then flies on to the last designated position; blast as before (splash only).
+    # A target_id that is not designated: cannot_build "Target not designated".
+cmd_launch_at_designation(bid, sniper_id=None) -> bool   # TARGET DESIGNATED quick
+    # option (None: the owner's designation nearest to the launcher); no
+    # designation: cannot_build "No designated target"
+missile_state(bid) += {"designations": designations(owner), "can_launch_designated"}
+```
+
+### 14.5 Save games
+
+New unit fields (`hold_fire`, `left_post`, `field_id`, `scoop_pos`,
+`field_auto`, `designate_id`, `designate_pos`), projectile fields
+(`track_id`, `track_pid`), map `capacities`.  Old saves: defaults (no hold
+fire, no designation, capacity = generated reserve); a Raiders player's
+`trophy_system` upgrade is dropped (a running research of it refunded);
+Raiders cannon trucks keep working (fortify, bombard if they have marks).
+
+### 14.6 Events (existing types, new keys)
+
+```python
+{"type": "mark", "pid", "id": sniper, "mark": None, "x", "y", "radius": 0, "duration": 0,
+ "designate": True, "target": unit id, "target_pid"}            # designation placed
+{"type": "missile_launched", ..., "target": id | None, "homing": bool}
+{"type": "cannot_move", "pid", "id", "ids", "reason"}           # designation / field
+                                                                # harvesting refusals
+{"type": "cannot_build", "pid", "reason"}   # "Target not designated", "No designated
+                                            # target" (launch)
+```
+
+### 14.7 Notes for the other owners
+
+* **APP (input / HUD)**: STOP FIRING toggle (14.4, suggested key `W`, check it
+  is free); sniper **DESIGNATE** (target mode, suggested key `D`; click an
+  enemy unit = `cmd_designate_at`; button state from
+  `ability_state["designate"]`, CLEAR = `cmd_clear_designation`, refusal
+  reasons from `can_designate`); LAUNCH target mode: a click on a designated
+  unit already makes a homing missile (`cmd_launch_missile` resolves it), plus
+  a **TARGET DESIGNATED** quick button when `missile_state()["designations"]`
+  is not empty (`cmd_launch_at_designation`).  Harvester cursor on scoopable
+  shallow fields (`smart_action` "harvest"); oil field tooltip
+  `oil_field_note` / `field_info`.  The main building in the bulldozer menu
+  (4000); no SELL for it.  The Raiders' factory / science center lists come
+  from `data` (no artillery, no Trophy System; lock text "Not available to
+  the Rust Raiders" via `can_produce` / `can_research`).  README: artillery
+  2.1x / 4.5x / precise, STOP FIRING, Raiders without artillery and Trophy
+  System, main building 4000, refinery 2000, starting oil 3500, shallow
+  fields, designation.
+* **GFX**: the pulsing **red dot** on every target of
+  `designations_seen_by(player)` (and a faint laser line from the sniper for
+  its owner); a homing missile is a normal `missile` projectile (it just
+  turns); harvesters scooping on a field (state "scooping": use the loading
+  animation).
+* **Sound**: `mark` with `designate` may use a laser beep; the helicopter
+  rotor change (R6) is sound-only.
+* **AI**: the Raiders cannot train `cannon_truck` or research
+  `trophy_system` (use catapult trucks / heavies); the refinery costs 2000 and
+  the start oil is 3500; harvesters may scoop shallow fields early
+  (`cmd_harvest_field`, `field_info`); a second main building only when rich;
+  more than one main building may exist and losing one is no defeat; add
+  "designate" to `ABILITY_ORDERS`; optional: designate a valuable unit near a
+  sniper and `cmd_launch_at_designation` when a missile is ready; ammo-limited
+  Hawks no longer auto-target armour (order them explicitly if needed).

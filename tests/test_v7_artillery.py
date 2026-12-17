@@ -104,7 +104,10 @@ def test_the_coalition_cannon_truck_is_called_artillery_and_needs_a_com_station(
         assert "rtillery" in d.description
         for up in ("cannon_150mm", "trophy_system"):
             text = data.upgrade_def(faction, up).description
-            assert "artillery" in text.lower() and "cannon truck" not in text.lower()
+            assert "cannon truck" not in text.lower()
+            # v8 (R7 / R8): only the Coalition has the artillery and the trophy
+            # system, the Raiders' texts must not promise them
+            assert ("artillery" in text.lower()) == (faction == "coalition")
     w = arena()
     keep_alive(w)
     w.spawn_building(0, "vehicle_factory", 10, 10)
@@ -203,7 +206,7 @@ def test_marks_are_saved_and_old_saves_marks_become_permanent():
 # G3: range rings
 # ---------------------------------------------------------------------------
 
-def test_mark_rings_are_the_fortified_minimum_range_and_three_times_the_range():
+def test_mark_rings_are_the_fortified_minimum_range_and_four_and_a_half_times_the_range():
     w = arena()
     keep_alive(w)
     _sniper, m = marked(w)
@@ -213,20 +216,23 @@ def test_mark_rings_are_the_fortified_minimum_range_and_three_times_the_range():
     f = d.fortify
     assert f.min_range_px == pytest.approx(4 * TILE)
     assert rings["outer"] == pytest.approx(rng * f.mark_range_mult)
-    assert rings["outer"] == pytest.approx(3 * rng)
-    # the inner ring keeps the scattered shells out of the dead zone (COMBAT-5)
+    # v8 balance tweaks (R2): 3x -> 4.5x the normal range
+    assert rings["outer"] == pytest.approx(4.5 * rng)
+    # the inner ring keeps the scattered shells out of the dead zone (COMBAT-5);
+    # it stays where it was before R2 (computed for the old 3x reach)
     r = m["radius"]
+    ref = 3 * rng
     assert rings["inner"] == pytest.approx(
-        (f.min_range_px + r) / (1.0 - r * f.mark_scatter / rings["outer"]))
-    assert rings["inner"] - r * (1 + f.mark_scatter * rings["inner"] / rings["outer"]) \
+        (f.min_range_px + r) / (1.0 - r * f.mark_scatter / ref))
+    assert rings["inner"] - r * (1 + f.mark_scatter * rings["inner"] / ref) \
         == pytest.approx(f.min_range_px)
     w.complete_research(0, "cannon_150mm")
     up = data.upgrade_def("coalition", "cannon_150mm")
-    assert w.mark_rings(m)["outer"] == pytest.approx(3 * rng * up.range_mult)
+    assert w.mark_rings(m)["outer"] == pytest.approx(4.5 * rng * up.range_mult)
     truck = w.spawn_unit(0, "cannon_truck", T(20), T(20))
     st = w.ability_state(truck.id)["bombard"]
     assert st["inner"] == pytest.approx(w.mark_rings(m)["inner"])
-    assert st["outer"] == pytest.approx(3 * rng * up.range_mult)
+    assert st["outer"] == pytest.approx(4.5 * rng * up.range_mult)
     assert st["marks"] == 1 and not st["can"] and st["reason"] == FORTIFY_FIRST_REASON
 
 
@@ -292,7 +298,7 @@ def test_fire_at_mark_refusals_name_the_reason():
     assert w.artillery_can_fire_at_mark(truck.id, m["id"]) == (True, "")
     assert w.mark_for(truck.id) is m
     # too far (beyond the outer ring) and too close (inside the inner ring)
-    far = fortified(w, "cannon_truck", T(40) - 20 * TILE, T(30))
+    far = fortified(w, "cannon_truck", T(40) - 28 * TILE, T(30))
     near = fortified(w, "cannon_truck", T(40) - 3 * TILE, T(21))
     for u in (far, near):
         assert w.artillery_can_fire_at_mark(u.id) == (False, MARK_RANGE_REASON)

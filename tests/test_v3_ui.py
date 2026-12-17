@@ -725,7 +725,7 @@ def test_fortify_toggle_progress_and_move_notice(app):
     bug = own(w, "buggy")[0]
     select(app, [ct])
     look_at(app, ct)
-    assert roles(g) == ["attack", "fortify"]
+    assert roles(g) == ["attack", "fortify", "stop_fire"]
     press(app, pygame.K_f)
     assert ct.fortify_state == "deploying"
     fast_forward(app, 1.5)
@@ -761,7 +761,7 @@ def test_sniper_hidden_state_and_mark_mode(app):
     fast_forward(app, 3)
     select(app, [sn])
     look_at(app, sn)
-    assert roles(g) == ["attack", "mark"]
+    assert roles(g) == ["attack", "mark", "designate"]
     assert "Hidden from the enemy" in info(g, sn)
     press(app, pygame.K_m)
     assert g.input.target_mode == "mark"

@@ -264,7 +264,7 @@ class FortifyDef:
     of ``mark_splash`` px.
     """
     deploy_time: float = 3.0
-    range_mult: float = 1.5
+    range_mult: float = 1.5         # weapon range while fortified (artillery: 2.1)
     resist_warheads: Tuple[str, ...] = ("mg", "autocannon", "sniper")   # bullets
     resist_mult: float = 0.5
     mark_range_mult: float = 0.0
@@ -272,6 +272,15 @@ class FortifyDef:
     min_range: float = 0.0          # tiles: fortified dead zone (ground targets)
     mark_splash: float = 32.0       # px splash of a shell fired at a mark
     mark_scatter: float = 0.35      # extra scatter (x mark radius) at the outer ring
+    # -- balance tweaks (ARCHITECTURE.md section 14) -----------------------------
+    #: every scatter radius of a shell fired at a mark is multiplied by this
+    #: (0.75: 25 % more precise)
+    mark_precision: float = 1.0
+    #: the INNER mark ring is computed as for an outer ring of this multiple
+    #: of the normal range and unscaled scatter (0: ``mark_range_mult`` and
+    #: ``mark_precision``).  Keeps the inner ring where it was before the
+    #: longer reach / the more precise shells: it only gets safer.
+    mark_inner_ref: float = 0.0
 
     @property
     def min_range_px(self) -> float:
@@ -553,6 +562,17 @@ class UnitDef:
         return self.mark is not None
 
     @property
+    def can_designate(self) -> bool:
+        """Sniper laser designation for the cruise missile (section 14)."""
+        return "designate" in self.abilities
+
+    @property
+    def can_hold_fire(self) -> bool:
+        """Gets the STOP FIRING (hold fire) toggle (section 14): the units
+        that can fortify (artillery, heavy tank)."""
+        return "hold_fire" in self.abilities
+
+    @property
     def can_sabotage(self) -> bool:
         return self.sabotage is not None
 
@@ -634,13 +654,18 @@ _UNIT_BASE = {
                          sight=7, cost=700, build_time=14, produced_at=("vehicle_factory",),
                          prereqs=("com_station",),
                          weapons=("truck_cannon",), radius=12, crushes=True,
-                         abilities=("fortify",),
-                         fortify=FortifyDef(mark_range_mult=3.0, min_range=4.0),
-                         trophy=TrophyDef(),
+                         abilities=("fortify", "hold_fire"),
+                         # balance tweaks (section 14): fortified range 1.5x -> 2.1x
+                         # (+40 %), mark reach 3x -> 4.5x (+50 %), shells into a
+                         # mark 25 % more precise; Coalition only since v8 (R7)
+                         fortify=FortifyDef(range_mult=2.1, mark_range_mult=4.5,
+                                            min_range=4.0, mark_precision=0.75,
+                                            mark_inner_ref=3.0),
+                         trophy=TrophyDef(), factions=("coalition",),
                          description="Artillery: medium armour, cannon. Good vs vehicles and "
-                                     "buildings. Fortify: 1.5x range but a 4-tile dead zone; "
-                                     "bombards sniper marks from up to 3x range. Requires "
-                                     "{com_station}."),
+                                     "buildings. Fortify: 2.1x range but a 4-tile dead zone; "
+                                     "bombards sniper marks precisely from up to 4.5x range. "
+                                     "Can hold fire. Requires {com_station}."),
     "aa_jeep": dict(category="vehicle", armor="light", hp=260, speed=95, turn_rate=3.8,
                     sight=8, cost=600, build_time=12, produced_at=("vehicle_factory",),
                     weapons=("aa_cannon",), radius=10,
@@ -648,7 +673,8 @@ _UNIT_BASE = {
     "heavy": dict(category="vehicle", armor="heavy", hp=800, speed=50, turn_rate=1.9,
                   sight=7, cost=1200, build_time=22, produced_at=("vehicle_factory",),
                   prereqs=("science_center", "power_plant"), radius=14, crushes=True,
-                  abilities=("fortify",), fortify=FortifyDef(), trophy=TrophyDef(),
+                  abilities=("fortify", "hold_fire"), fortify=FortifyDef(),
+                  trophy=TrophyDef(),
                   description="Heavy armoured vehicle."),
     "light_heli": dict(category="air", armor="air", hp=220, speed=170, turn_rate=4.0,
                        sight=12, cost=900, build_time=18, produced_at=("heliport",),
@@ -675,12 +701,13 @@ _UNIT_BASE = {
     # -- feature update 3 ----------------------------------------------------
     "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
                    sight=14, cost=400, build_time=12, produced_at=("barracks",),
-                   weapons=("sniper_rifle",), radius=5, abilities=("mark",),
+                   weapons=("sniper_rifle",), radius=5, abilities=("mark", "designate"),
                    stealth=StealthDef(), mark=MarkDef(), factions=("coalition",),
                    description="Long-range rifle that kills infantry with a single shot; "
                                "useless vs vehicles, buildings and aircraft. Hidden while "
                                "standing still. Mark: target area fortified artillery "
-                               "can bombard."),
+                               "can bombard. Designate: laser-marks an enemy vehicle or "
+                               "soldier for a homing cruise missile."),
     "engineer": dict(category="infantry", armor="infantry", hp=50, speed=36, turn_rate=8.0,
                      sight=6, cost=500, build_time=10, produced_at=("barracks",),
                      weapons=("sidearm",), radius=5,
@@ -741,7 +768,7 @@ _FACTION_MODS = {
 }
 # the oil economy costs the same for both factions (no faction discount)
 _FLAT_COST_UNITS = ("harvester",)
-_FLAT_COST_BUILDINGS = ("oil_rig", "refinery")
+_FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building")
 
 # faction-unique heavy weapons
 _HEAVY_WEAPONS = {"coalition": ("heavy_cannon",), "raiders": ("rocket_pods",)}
@@ -752,10 +779,11 @@ _HEAVY_DESC = {
 }
 
 
-#: the Raiders have no snipers (no marks): their artillery's text says so
+#: the Raiders have no snipers (no marks) and, since the balance tweaks
+#: (section 14), no artillery at all: legacy trucks of old saves keep this text
 _ARTILLERY_DESC = {
     "raiders": "Artillery: medium armour, cannon. Good vs vehicles and buildings. Fortify: "
-               "1.5x range but a 4-tile dead zone. Requires {com_station}.",
+               "2.1x range but a 4-tile dead zone. No longer built by the Rust Raiders.",
 }
 
 
@@ -780,6 +808,9 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                 kw["description"] = _HEAVY_DESC[fid]
             elif role == "cannon_truck" and fid in _ARTILLERY_DESC:
                 kw["description"] = _ARTILLERY_DESC[fid]
+            if kw.get("trophy") is not None and fid not in _UPGRADE_BASE["trophy_system"].get(
+                    "factions", FACTION_IDS):
+                kw["trophy"] = None     # no Trophy System for this faction (section 14)
             kw["description"] = _faction_text(fid, kw.get("description", ""))
             out[(fid, role)] = UnitDef(role=role, faction=fid, name=_UNIT_NAMES[fid][role], **kw)
     return out
@@ -876,15 +907,18 @@ class BuildingDef:
 
 
 _BUILDING_BASE = {
-    "main_building": dict(footprint=(3, 3), hp=3000, cost=0, build_time=0, power=40, sight=9,
-                          produces=("bulldozer",),
-                          weapons=("hq_machine_cannon",), buildable=False, sellable=False,
+    # balance tweaks (section 14): bulldozers can build more (4000 oil, 45 s)
+    "main_building": dict(footprint=(3, 3), hp=3000, cost=4000, build_time=45, power=40,
+                          sight=9, produces=("bulldozer",),
+                          weapons=("hq_machine_cannon",), sellable=False,
                           repair_value=3000,
-                          description="Heart of the base. Required for all construction. "
-                                      "Machine cannon defends against ground and air."),
+                          description="Heart of the base. Required for all construction; "
+                                      "builds bulldozers. Machine cannon defends against "
+                                      "ground and air. A bulldozer can build another one "
+                                      "(also without one). Cannot be sold."),
     "power_plant": dict(footprint=(2, 2), hp=700, cost=300, build_time=10, power=100, sight=5,
                         description="Generates energy for the base."),
-    "refinery": dict(footprint=(3, 2), hp=1100, cost=1000, build_time=18, power=-30, sight=5,
+    "refinery": dict(footprint=(3, 2), hp=1100, cost=2000, build_time=18, power=-30, sight=5,
                      free_unit="harvester",
                      description="Harvesters unload crude oil here. Comes with one harvester."),
     "oil_rig": dict(footprint=(2, 2), hp=600, cost=500, build_time=12, power=-10, sight=5,
@@ -953,9 +987,11 @@ _BUILDING_BASE = {
                              sight=5, prereqs=("science_center",), abilities=("missile",),
                              missile=MissileDef(), factions=("coalition",),
                              description="Cruise missile: buy one for 3000 oil, it loads for "
-                                         "5 min, then strike any spot you can see. Destroys a "
-                                         "{power_plant}, {heliport} or {repair_station} in one "
-                                         "hit. Requires {science_center}."),
+                                         "5 min, then strike any spot you can see - or a unit "
+                                         "a sniper designates (the missile tracks it). "
+                                         "Destroys a {power_plant}, {heliport} or "
+                                         "{repair_station} in one hit. Requires "
+                                         "{science_center}."),
 }
 
 #: every building role the simulation knows (incl. roles still waiting for models)
@@ -965,7 +1001,7 @@ ALL_BUILDING_ROLES = tuple(_BUILDING_BASE)
 _CONSTRUCTION_ORDER = ("power_plant", "refinery", "oil_rig", "barracks", "light_tower",
                        "vehicle_factory", "heliport", "com_station", "repair_station",
                        "cannon_tower", "flak_tower", "science_center", "missile_launcher",
-                       "concrete_wall")
+                       "main_building", "concrete_wall")
 
 #: Roles whose 3D models / icons the GFX owner still has to add
 #: (``models.py``).  Such roles are fully defined (``unit_def`` /
@@ -1015,7 +1051,7 @@ def _build_buildings() -> Dict[Tuple[str, str], BuildingDef]:
             kw["hp"] = round(kw["hp"] * hp_m)
             if role not in _FLAT_COST_BUILDINGS:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
-                kw["repair_value"] = _round_cost(kw.get("repair_value", 0) * cost_m)
+            kw["repair_value"] = _round_cost(kw.get("repair_value", 0) * cost_m)
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             kw["produces"] = tuple(r for r in kw.get("produces", ())
                                    if r not in PENDING_MODEL_ROLES
@@ -1036,7 +1072,9 @@ def building_def(faction: str, role: str) -> BuildingDef:
 # Economy / misc tuning
 # ---------------------------------------------------------------------------
 
-STARTING_OIL = 2500
+#: 3500 since the refinery costs 2000 (section 14): the opening (power plant,
+#: refinery, rig, barracks) is as affordable as before
+STARTING_OIL = 3500
 OIL_FIELD_RESERVE = 30000        # oil per field before it runs dry (25 min for one rig)
 HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
@@ -1091,6 +1129,24 @@ LANDED_ALTITUDE = 3              # px: a transport landed in the field (loading 
 BOARD_REACH = 0.9                # tiles from a landed transport's edge at which infantry boards
 BOARD_PATIENCE = 20.0            # s a landed transport waits for infantry that does not come
 CARGO_DWELL = 0.5                # s a landed transport sits while its cargo gets in / out
+
+# -- balance tweaks (ARCHITECTURE.md section 14) ---------------------------------
+#: harvesters scooping a SHALLOW field directly (no rig) load at this share of
+#: ``HARVEST_LOAD_RATE`` (0.5: it takes 100 % longer)
+FIELD_LOAD_FACTOR = 0.5
+#: without a rig only this share of a field's capacity can be extracted: once
+#: its reserve is below (1 - share) x capacity harvesters cannot scoop it any
+#: more (oil pumped by rigs counts too); a rig still pumps the rest
+SURFACE_OIL_SHARE = 0.3
+#: a sniper designates (laser-marks) enemy ground units for the cruise missile
+#: within this multiple of its weapon range (section 14)
+DESIGNATE_RANGE_MULT = 1.5
+#: a designating sniper that follows its target closes in to this share of
+#: the designation range before it stops again
+DESIGNATE_FOLLOW_STOP = 0.8
+#: ammo-limited units (the Hawk) never auto-target what their weapons hurt
+#: less than this (heavy armour, buildings): explicit attack orders still do
+AMMO_MIN_EFF = 0.3
 
 
 # ---------------------------------------------------------------------------
@@ -1149,8 +1205,10 @@ _UPGRADE_BASE = {
                            heal_mult=1.6, heal_speed_mult=1.4,
                            description="Medics heal 60 % more per tick and 40 % faster. "
                                        "Requires a {science_center}."),
+    # Coalition only since the balance tweaks (section 14)
     "trophy_system": dict(cost=1200, time=50.0, researched_at="science_center",
                           roles=("heavy", "cannon_truck"), unlocks=("trophy",),
+                          factions=("coalition",),
                           description="Fortified heavy tanks and artillery shoot down "
                                       "an incoming rocket, then reload for 3 s."),
     # -- faction update (Raiders only) ------------------------------------------
@@ -1184,13 +1242,22 @@ _UPGRADE_NAMES = {
 }
 
 
+#: per-faction upgrade texts: the Raiders have no artillery (section 14)
+_UPGRADE_DESC = {
+    ("raiders", "cannon_150mm"): "+25 % damage and +20 % range for the {cannon_tower} and "
+                                 "the heavy tank.",
+    ("raiders", "trophy_system"): "Not available to the Rust Raiders.",
+}
+
+
 def _build_upgrades() -> Dict[Tuple[str, str], UpgradeDef]:
     out = {}
     for fid in FACTION_IDS:
         for uid, base in _UPGRADE_BASE.items():
             kw = dict(base)
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
-            kw["description"] = _faction_text(fid, kw.get("description", ""))
+            kw["description"] = _faction_text(
+                fid, _UPGRADE_DESC.get((fid, uid), kw.get("description", "")))
             out[(fid, uid)] = UpgradeDef(id=uid, name=_UPGRADE_NAMES[fid][uid], **kw)
     return out
 
@@ -1215,7 +1282,8 @@ def upgrades_at(faction: str, role: str) -> List[UpgradeDef]:
 
 #: roles a faction can no longer train that may still exist in old saves
 #: (they keep working and must stay renderable): the Raiders' snipers
-LEGACY_UNIT_ROLES: Dict[str, Tuple[str, ...]] = {"coalition": (), "raiders": ("sniper",)}
+LEGACY_UNIT_ROLES: Dict[str, Tuple[str, ...]] = {"coalition": (),
+                                                 "raiders": ("sniper", "cannon_truck")}
 
 
 def unit_available(faction: str, role: str) -> bool:

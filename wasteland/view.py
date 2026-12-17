@@ -445,6 +445,7 @@ class WorldRenderer:
             r = drawn.get(e.id)
             if r is not None:
                 self._unit_overlay(surf, e, r, viewer_pid, selection, hover_id)
+        self._draw_designations(surf, viewer_pid, ox, oy, vr, selection, drawn)
         for e in buildings:
             if e.id in selection and e.owner == viewer_pid:
                 self._draw_rally(surf, e, ox, oy)
@@ -1907,6 +1908,69 @@ class WorldRenderer:
                 self._ring(surf, c, rad * (2.2 - 1.2 * k), (255, int(200 * (1 - k)) + 40, 60), 2)
             if hovered:
                 self._label(surf, "ARTILLERY MARK", (c[0], c[1] - rad - 6), (255, 214, 90))
+
+    def _draw_designations(self, surf, pid, ox, oy, vr, selection=(), drawn=None) -> None:
+        """Sniper target designations (section 14): a pulsing RED laser DOT on
+        every designated unit the viewer may know about - its own snipers'
+        targets and its own units an enemy sniper designates (a warning) -
+        and, for its own selected (or hovered-target) snipers, a thin laser
+        line from the sniper to the dot."""
+        ds = self._query("designations_seen_by", pid)
+        if not ds:
+            return
+        ents = self.world.entities
+        drawn = drawn or {}
+        t = self.anim_time
+        for d in ds:
+            try:
+                tgt = ents.get(d["target"])
+                sn = ents.get(d["sniper"])
+            except (KeyError, TypeError):
+                continue
+            if tgt is None:
+                continue
+            z = getattr(tgt, "z", 0.0)
+            r = drawn.get(tgt.id)
+            if r is not None:
+                cx, cy = r.centerx, r.centery
+            else:
+                cx, cy = tgt.x + ox, tgt.y + oy - z * K
+            if not vr.inflate(80, 80).collidepoint(cx, cy):
+                if not (sn is not None and d.get("pid") == pid and sn.id in (selection or ())):
+                    continue
+            # the dot wanders a little over the hull (a hand-held laser)
+            jx = math.sin(t * 7.3 + tgt.id) * 1.5
+            jy = math.cos(t * 5.1 + tgt.id * 0.7) * 1.5
+            dot = (int(cx + jx), int(cy + jy))
+            own = d.get("pid") == pid
+            if own and sn is not None and sn.id in (selection or ()):
+                sx, sy = sn.x + ox, sn.y + oy - 6
+                pygame.draw.line(surf, (120, 10, 8), (sx, sy), dot, 3)
+                pygame.draw.line(surf, (255, 60, 45), (sx, sy), dot, 1)
+            pulse = 0.5 + 0.5 * math.sin(t * 9.0 + tgt.id)
+            glow = self._laser_glow(int(6 + 4 * pulse))
+            surf.blit(glow, (dot[0] - glow.get_width() // 2, dot[1] - glow.get_height() // 2))
+            pygame.draw.circle(surf, (90, 0, 0), dot, 4)
+            pygame.draw.circle(surf, (255, 30, 20), dot, 3)
+            pygame.draw.circle(surf, (255, 220, 200), dot, 1)
+            if not own:
+                # the target's owner: a warning bracket around the unit
+                rr = (r.inflate(6, 6) if r is not None
+                      else pygame.Rect(int(cx) - 14, int(cy) - 14, 28, 28))
+                if int(t * 4) % 2 == 0:
+                    self._brackets(surf, rr, (255, 50, 40), 6, 2)
+
+    def _laser_glow(self, r: int) -> pygame.Surface:
+        """Cached soft red glow disc of radius ``r`` (the laser dot)."""
+        cache = self.__dict__.setdefault("_glow_cache", {})
+        g = cache.get(r)
+        if g is None:
+            g = pygame.Surface((2 * r + 2, 2 * r + 2), pygame.SRCALPHA)
+            for i in range(r, 0, -1):
+                a = int(150 * (1 - i / (r + 1)) ** 1.5)
+                pygame.draw.circle(g, (255, 40, 30, a), (r + 1, r + 1), i)
+            cache[r] = g
+        return g
 
     def _draw_dead_zones(self, surf, selection, pid, ox, oy, vr) -> None:
         """Selected own fortified artillery: its minimum-range dead zone (a

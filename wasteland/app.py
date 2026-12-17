@@ -271,6 +271,21 @@ class GameScene(Scene):
     # ------------------------------------------------------------------
     # simulation
     # ------------------------------------------------------------------
+    def _scroll_keys(self):
+        """The held keys that scroll the camera: W (STOP FIRING) and D (the
+        sniper's DESIGNATE) do not scroll while a unit with that command is
+        selected (section 14), just as S (stop) and A (attack) do not."""
+        keys = self.app.keys_down
+        if pygame.K_w not in keys and pygame.K_d not in keys:
+            return keys
+        units = self.input.own_units()
+        drop = set()
+        if any(getattr(u.defn, "can_hold_fire", False) for u in units):
+            drop.add(pygame.K_w)
+        if any(getattr(u.defn, "can_designate", False) for u in units):
+            drop.add(pygame.K_d)
+        return [k for k in keys if k not in drop] if drop else keys
+
     def sim_tick(self) -> None:
         """Advance the world and the AIs by one fixed step."""
         self.world.update(SIM_DT)
@@ -320,7 +335,7 @@ class GameScene(Scene):
         self.effects.update(dt)
         app = self.app
         self.edge_dir = self.camera.update(dt, app.settings, app.mouse_pos, app.screen.get_size(),
-                                           app.mouse_focused(), app.keys_down,
+                                           app.mouse_focused(), self._scroll_keys(),
                                            s_scrolls=not self.input.own_units(),
                                            a_scrolls=not self.input.target_actors("attack"))
         if self.sound is not None:

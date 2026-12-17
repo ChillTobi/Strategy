@@ -157,7 +157,7 @@ def test_undeploying_takes_three_seconds_and_a_switch_can_be_reversed():
     assert run_until(w, lambda: tank.x > T(13), 6.0)
 
 
-def test_fortified_range_is_one_and_a_half_times_and_stacks_with_the_150mm_cannon():
+def test_fortified_range_is_2_1_times_and_stacks_with_the_150mm_cannon():
     w = arena()
     keep_alive(w)
     truck = w.spawn_unit(0, "cannon_truck", T(10), T(10))
@@ -165,10 +165,11 @@ def test_fortified_range_is_one_and_a_half_times_and_stacks_with_the_150mm_canno
     assert truck.weapon_range(w_) == pytest.approx(w_.range_px)
     w.cmd_fortify([truck.id], True)
     run(w, 3.1)
-    assert truck.weapon_range(w_) == pytest.approx(w_.range_px * 1.5)
+    # v8 balance tweaks (section 14): the artillery 1.5x -> 2.1x, marks 3x -> 4.5x
+    assert truck.weapon_range(w_) == pytest.approx(w_.range_px * 2.1)
     w.complete_research(0, "cannon_150mm")
-    assert truck.weapon_range(w_) == pytest.approx(w_.range_px * 1.5 * 1.2)
-    assert truck.mark_range(w_) == pytest.approx(w_.range_px * 1.2 * 3.0)
+    assert truck.weapon_range(w_) == pytest.approx(w_.range_px * 2.1 * 1.2)
+    assert truck.mark_range(w_) == pytest.approx(w_.range_px * 1.2 * 4.5)
 
 
 def test_a_fortified_truck_hits_targets_at_its_extended_range_but_never_chases():
@@ -179,9 +180,9 @@ def test_a_fortified_truck_hits_targets_at_its_extended_range_but_never_chases()
     near = w.spawn_unit(1, "buggy", T(10) + rng * 1.35, T(10))
     disarm(near)
     hp0 = near.hp
-    assert run_until(w, lambda: near.hp < hp0, 5.0)  # 8.1 tiles: within 1.5x
+    assert run_until(w, lambda: near.hp < hp0, 5.0)  # 8.1 tiles: within 2.1x (v8)
     near.hp = near.max_hp
-    near.x = T(10) + rng * 2.0                       # out of reach: dropped, no chase
+    near.x = T(10) + rng * 2.4                       # out of reach: dropped, no chase
     run(w, 3.0)
     assert truck.target_id is None and not truck.moving
     assert (truck.x, truck.y) == (T(10), T(10))
