@@ -684,7 +684,7 @@ _UNIT_BASE = {
                   weapons=("buggy_mg",), radius=9, factions=("raiders",),
                   description="Fast light vehicle with a machine gun."),
     # Patrol Jeep (section 15): Coalition only; its buggy is Raiders only
-    "patrol_jeep": dict(category="vehicle", armor="light", hp=220, speed=105, turn_rate=4.0,
+    "patrol_jeep": dict(category="vehicle", armor="light", hp=220, speed=112, turn_rate=4.0,
                         sight=8, cost=450, build_time=10, produced_at=("vehicle_factory",),
                         weapons=("jeep_mg",), radius=10, troop_capacity=2,
                         med_vehicle=MedVehicleDef(),
@@ -712,7 +712,7 @@ _UNIT_BASE = {
                                      "Can hold fire. Requires {com_station}."),
     "aa_jeep": dict(category="vehicle", armor="light", hp=260, speed=95, turn_rate=3.8,
                     sight=8, cost=600, build_time=12, produced_at=("vehicle_factory",),
-                    weapons=("aa_cannon",), radius=10,
+                    weapons=("aa_cannon",), radius=10, factions=("raiders",),
                     description="AA cannon. Deadly vs aircraft, also hits ground units."),
     "heavy": dict(category="vehicle", armor="heavy", hp=800, speed=50, turn_rate=1.9,
                   sight=7, cost=1200, build_time=22, produced_at=("vehicle_factory",),

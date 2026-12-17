@@ -43,8 +43,8 @@ mountains are extruded, and everything casts shadows.
 * **Infantry** (soldier, rocket soldier, medic, **engineer**, plus the
   Coalition's **sniper** or the Raiders' **flamethrower**), **vehicles** (the
   Coalition's **Patrol Jeep** or the Raiders' MG **Dune Buggy**, the
-  Coalition's medium-armoured **artillery**, AA jeep, faction heavy, rocket
-  truck, and the Raiders' **catapult truck**), a fast **recon helicopter**
+  Coalition's medium-armoured **artillery**, faction heavy, rocket truck,
+  and the Raiders' **catapult truck** and **Flak Jeep**), a fast **recon helicopter**
   (machine gun against ground and air, 40 rounds, rearms on a heliport) and a
   **heavy helicopter**.
 * **Patrol Jeep** (Iron Coalition): a light jeep with a roof machine gun that
@@ -463,7 +463,9 @@ destroyed, the oil for its unfinished queue is refunded.
   Expand to the fields in the middle of the map, and guard those rigs: the
   AI likes to raid them, and it sends an escort to claim them itself once
   its own fields run low.
-* Rocket soldiers, AA jeeps and Hawks are your answer to helicopters.
+* Rocket soldiers, rocket trucks, flak towers and Hawks are your answer to
+  helicopters (the Raiders also have the Flak Jeep). Buggies and Patrol
+  Jeeps cannot shoot at aircraft.
   Mobile ground-only units (Patrol Jeep, MG buggy, artillery, heavy) cannot
   shoot at aircraft. Your main building's machine cannon and light towers can.
 * Hawks carry 40 rounds. When they run dry they fly to a heliport, land
@@ -597,9 +599,9 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | sniper (Coalition only) | Sniper | - | barracks | 400 / 360 | 40 / 34 | infantry | 34 / 38 | Sniper Rifle (70 dmg, 13.5 tiles, ground, every 3 s; sniper warhead: deadly to infantry only); sight 14 tiles; hidden while standing still; **Mark** (2.5 tiles, stays until replaced or cleared) for fortified artillery; **Designate** one enemy ground unit within 20 tiles for a homing cruise missile (red laser dot; follows the target out of range) |
 | engineer | Combat Engineer | Wrecker | barracks | 500 / 450 | 50 / 42 | infantry | 36 / 40 | Sidearm (3.2 dmg, 4 tiles, ground); field repair of own vehicles 7.5 hp/s (free); **Sabotage**: destroys an enemy building after 5 s next to it (main building: -40% hp) |
 | buggy (Raiders only) | - | Dune Buggy | factory (one at the start) | - / 360 | - / 153 | light | - / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
-| patrol jeep (Coalition only) | Patrol Jeep | - | factory (one at the start) | 450 / - | 220 / - | light | 105 / - | Roof Machine Gun (10 dmg, 5 tiles, ground, turret); carries **2 infantry** (any type; bail out with half their health when it is destroyed); **MedVehicle** with exactly 2 medics on board + Advanced Medic Training: heals up to 5 own infantry within 3 tiles at 22.4 hp/s each; does not crush infantry |
+| patrol jeep (Coalition only) | Patrol Jeep | - | factory (one at the start) | 450 / - | 220 / - | light | 112 / - | Roof Machine Gun (10 dmg, 5 tiles, ground, turret); carries **2 infantry** (any type; bail out with half their health when it is destroyed); **MedVehicle** with exactly 2 medics on board + Advanced Medic Training: heals up to 5 own infantry within 3 tiles at 22.4 hp/s each; does not crush infantry |
 | cannon truck (artillery, Coalition only) | Artillery | - | factory (needs com station) | 700 / - | 420 / - | medium | 70 / - | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 2.1x range (12.6 tiles), half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 27 tiles, shells scatter over the mark (25% tighter than on a plain spot); **Stop Firing** toggle; crushes infantry |
-| aa jeep | Skyguard Jeep | Flak Jeep | factory | 600 / 540 | 260 / 221 | light | 95 / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
+| aa jeep (Raiders only) | - | Flak Jeep | factory | - / 540 | - / 221 | light | - / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
 | heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1200 / 1080 | 800 / 680 | heavy | 50 / 56 | C: Heavy Cannon (100 dmg, 6.5 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 6.5 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
 | light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop: one scanner box |
 | rocket truck | Longbow Rocket Truck | Screamer Truck | factory (needs com station) | 1100 / 990 | 320 / 272 | medium | 72 / 80 | Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s; crushes infantry |
@@ -618,7 +620,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 20 oil/s, stores 1500, must sit on an oil field |
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Combat Engineer, Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training |
 | light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Tower Autocannon (12 dmg, 7 tiles, ground+air); fires without power |
-| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Skyguard Jeep, Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy and the Barrel Slinger |
+| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy, the Flak Jeep and the Barrel Slinger |
 | heliport | Heliport | Rotor Pad | 2x2 | 1000 / 900 | 900 / 810 | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
 | com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; **Recon**: reveals 6 tiles anywhere for 10 s, reload 2 min; unlocks flak tower, rocket truck and (Coalition) artillery |
 | repair station | Repair Depot | Grease Pit | 3x3 | 900 / 810 | 1000 / 900 | -30 | factory | repairs vehicles and helicopters on its pad, 30 hp/s; costs 1/4 of the unit's cost per full repair; units parked on the pad can be sold for 80% |
