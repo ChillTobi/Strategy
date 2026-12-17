@@ -97,7 +97,7 @@ def test_buggy_is_raiders_only_and_the_patrol_jeep_coalition_only():
 def test_patrol_jeep_stats():
     d = data.unit_def("coalition", "patrol_jeep")
     assert d.name == "Patrol Jeep" and d.category == "vehicle" and d.armor == "light"
-    assert d.cost == 450 and d.hp == 220 and d.speed == 105
+    assert d.cost == 450 and d.hp == 220 and d.speed == 112
     assert d.speed < data.unit_def("raiders", "buggy").speed
     assert d.speed < data.unit_def("coalition", "buggy").speed
     assert d.produced_at == ("vehicle_factory",) and d.prereqs == ()

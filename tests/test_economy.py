@@ -341,11 +341,13 @@ def test_vehicle_factory_builds_vehicles(world):
     build(world, "com_station")                      # the artillery needs it (G1)
     before = {u.id for u in world.units_of(0)}       # bulldozer + start jeep
     # section 15: the Coalition builds the Patrol Jeep instead of the buggy
-    for role in ("patrol_jeep", "cannon_truck", "aa_jeep", "harvester"):
+    # (the flak truck is Raiders only: the Coalition has no aa_jeep)
+    assert not world.cmd_train(fac.id, "aa_jeep")
+    for role in ("patrol_jeep", "cannon_truck", "rocket_truck", "harvester"):
         assert world.cmd_train(fac.id, role)
     assert run_until(world, lambda: not fac.queue, 80)
     roles = sorted(u.role for u in world.units_of(0) if u.id not in before)
-    assert roles == ["aa_jeep", "cannon_truck", "harvester", "patrol_jeep"]
+    assert roles == ["cannon_truck", "harvester", "patrol_jeep", "rocket_truck"]
     for u in world.units_of(0):
         assert world.ground_passable(int(u.x // TILE), int(u.y // TILE))
 
