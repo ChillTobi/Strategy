@@ -178,8 +178,9 @@ def test_panels_fit_at_every_resolution(app, res):
         h = hq(w)
         sel = [[own(w, "bulldozer")[0]], [bar], [sc], [cs],
                [w.spawn_unit(0, "heavy_heli", h.x, h.y - 120)],
+               [w.spawn_unit(0, "sniper", h.x, h.y + 140)],
                [w.spawn_unit(0, r, h.x + 40 * i, h.y + 140)
-                for i, r in enumerate(("sniper", "engineer", "cannon_truck", "light_heli",
+                for i, r in enumerate(("engineer", "cannon_truck", "light_heli",
                                        "rocket_truck", "heavy_heli", "bulldozer"))]]
         for ents in sel:
             select(app, ents)
@@ -761,7 +762,7 @@ def test_sniper_hidden_state_and_mark_mode(app):
     fast_forward(app, 3)
     select(app, [sn])
     look_at(app, sn)
-    assert roles(g) == ["attack", "patrol", "mark", "designate"]
+    assert roles(g) == ["attack", "patrol", "mark", "designate", "fire_on_sight"]
     assert "Hidden from the enemy" in info(g, sn)
     press(app, pygame.K_m)
     assert g.input.target_mode == "mark"

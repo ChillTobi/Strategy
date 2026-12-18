@@ -77,7 +77,7 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     "he":         dict(infantry=1.00, light=0.90, medium=0.80, heavy=0.60, building=0.80, air=0.00),
     "bomb":       dict(infantry=0.80, light=1.00, medium=1.00, heavy=1.00, building=1.00, air=0.00),
     # feature update 3: precision rifle, deadly to infantry, useless vs armour
-    "sniper":     dict(infantry=1.00, light=0.10, medium=0.05, heavy=0.03, building=0.02, air=0.00),
+    "sniper":     dict(infantry=1.00, light=0.10, medium=0.05, heavy=0.03, building=0.15, air=0.00),
     # faction update: flame stream (Raiders' flamethrower), burning oil barrel
     # (catapult truck) and the Coalition's cruise missile
     "flame":      dict(infantry=1.00, light=0.45, medium=0.25, heavy=0.12, building=0.90, air=0.00),
@@ -603,6 +603,12 @@ class UnitDef:
         return "designate" in self.abilities
 
     @property
+    def can_fire_on_sight(self) -> bool:
+        """Gets the FIRE ON SIGHT toggle (the sniper): off = it never opens fire on
+        its own, it stays hidden and shoots only what it is ordered to."""
+        return "fire_on_sight" in self.abilities
+
+    @property
     def can_hold_fire(self) -> bool:
         """Gets the STOP FIRING (hold fire) toggle (section 14): the units
         that can fortify (artillery, heavy tank)."""
@@ -749,13 +755,16 @@ _UNIT_BASE = {
     # -- feature update 3 ----------------------------------------------------
     "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
                    sight=14, cost=400, build_time=12, produced_at=("barracks",),
-                   weapons=("sniper_rifle",), radius=5, abilities=("mark", "designate"),
+                   weapons=("sniper_rifle",), radius=5,
+                   abilities=("mark", "designate", "fire_on_sight"),
                    stealth=StealthDef(), mark=MarkDef(), factions=("coalition",),
                    description="Long-range rifle that kills infantry with a single shot; "
                                "useless vs vehicles, buildings and aircraft. Hidden while "
                                "standing still. Mark: target area fortified artillery "
                                "can bombard. Designate: laser-marks an enemy vehicle or "
-                               "soldier for a homing cruise missile."),
+                               "soldier for a homing cruise missile. FIRE ON SIGHT "
+                               "(on by default): off, it never fires by itself and "
+                               "stays hidden until ordered."),
     "engineer": dict(category="infantry", armor="infantry", hp=50, speed=36, turn_rate=8.0,
                      sight=6, cost=500, build_time=10, produced_at=("barracks",),
                      weapons=("sidearm",), radius=5,

@@ -54,7 +54,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: tank), D the sniper's DESIGNATE (W / D no longer scroll the camera while
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
 ABILITY_ORDER = ("attack", "patrol", "salvo", "fortify", "stop_fire", "fire_mark", "mark", "clear_mark",
-                 "designate", "mode", "unload", "rearm", "land", "scanner", "repair", "sabotage",
+                 "designate", "fire_on_sight", "mode", "unload", "rearm", "land", "scanner", "repair", "sabotage",
                  "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "power",
                  "sell")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
@@ -65,12 +65,13 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "recon": pygame.K_r, "power": pygame.K_o, "sell": pygame.K_DELETE,
                 "fire_mark": pygame.K_t, "clear_mark": pygame.K_x,
                 "stop_fire": pygame.K_w, "designate": pygame.K_d,
+                "fire_on_sight": pygame.K_v,
                 "launch_designated": pygame.K_e}
 ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
-                     "clear_mark": "X", "stop_fire": "W", "designate": "D",
+                     "clear_mark": "X", "stop_fire": "W", "designate": "D", "fire_on_sight": "V",
                      "launch_designated": "E"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
@@ -1446,6 +1447,8 @@ class Sidebar:
                 out.add("stop_fire")
             if getattr(d, "can_designate", False):
                 out.add("designate")
+            if getattr(d, "can_fire_on_sight", False):
+                out.add("fire_on_sight")
             if d.can_mark:
                 out.add("mark")
                 if world.mark_of(u.id) is not None:
@@ -1549,6 +1552,8 @@ class Sidebar:
             return [u for u in units if getattr(u.defn, "can_hold_fire", False)]
         if ability == "designate":
             return [u for u in units if getattr(u.defn, "can_designate", False)]
+        if ability == "fire_on_sight":
+            return [u for u in units if getattr(u.defn, "can_fire_on_sight", False)]
         if ability in ("mark", "clear_mark"):
             return [u for u in units if u.defn.can_mark]
         if ability == "fire_mark":
@@ -1742,6 +1747,18 @@ class Sidebar:
             b.status, b.status_col = f"{len(on)}/{len(units)} HOLD", Theme.AMBER
         else:
             b.status, b.status_col = "FIRING", Theme.GOOD
+
+    def _refresh_fire_on_sight(self, b: ActionButton, units) -> None:
+        """FIRE ON SIGHT toggle of the sniper: lit while it fires on its own."""
+        b.name, b.glyph = "FIRE ON SIGHT", "attack"
+        on = [u for u in units if u.fire_on_sight]
+        b.active = bool(units) and len(on) == len(units)
+        if b.active:
+            b.status, b.status_col = "ON", Theme.GOOD
+        elif on:
+            b.status, b.status_col = f"{len(on)}/{len(units)} ON", Theme.AMBER
+        else:
+            b.status, b.status_col = "OFF - HIDDEN", Theme.WARN
 
     def _designating(self, units) -> list:
         """The selected snipers that designate a target right now."""
@@ -2114,6 +2131,11 @@ class Sidebar:
         elif b.role == "fortify":
             deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
             world.cmd_fortify([u.id for u in units], not deployed)
+        elif b.role == "fire_on_sight":
+            on = not all(u.fire_on_sight for u in units)
+            world.cmd_fire_on_sight([u.id for u in units], on)
+            self.notify("Fire on sight" if on else "Holding fire until ordered - stays hidden",
+                        "info")
         elif b.role == "stop_fire":
             on = not all(u.hold_fire for u in units)
             world.cmd_hold_fire([u.id for u in units], on)
