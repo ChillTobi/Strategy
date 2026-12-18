@@ -26,7 +26,12 @@ mountains are extruded, and everything casts shadows.
   crude to your refinery. Harvesters can also scoop **shallow** fields
   directly without a rig (half the load rate, only the first 30% of a
   field's capacity); **deep** fields always need a rig. Fields run dry over
-  time.
+  time. **Oil barrels** lie scattered over the map (200-1000 oil each, in
+  mirrored pairs so both sides get the same): drive a harvester over one
+  (or right-click it) and the oil is yours at once, no refinery needed.
+  Barrels are fragile: shells, bullets, fire and burning wrecks set them
+  off, and a big one blows up nearby units and buildings, and its
+  neighbours too.
 * **Energy**: power plants supply energy. On low power, production in
   buildings that consume energy runs at half speed and the cannon and flak
   towers stop firing. The main building,
@@ -459,6 +464,8 @@ destroyed, the oil for its unfinished queue is refunded.
   Improvement their rigs pump 60% more. Harvesters can scoop the **shallow**
   fields without a rig, at half the speed of a rig, until 30% of the field
   is gone ("Surface oil depleted - build an oil rig"); a rig pumps the rest.
+* Oil barrels only show once you have explored their tile. Keep a harvester
+  nearby to grab them, but watch for enemies: the AI collects them too.
 * Each oil field holds 30,000 oil, so a rig runs dry after about 25 minutes.
   Expand to the fields in the middle of the map, and guard those rigs: the
   AI likes to raid them, and it sends an escort to claim them itself once

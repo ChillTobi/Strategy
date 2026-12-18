@@ -315,6 +315,7 @@ class WorldRenderer:
         if fx is not None and hasattr(fx, "draw_decals"):
             fx.draw_decals(surf, cam_x, cam_y, vr)
         self._draw_deep_fields(surf, viewer_pid, ox, oy, vr)
+        self._draw_barrels(surf, viewer_pid, ox, oy, vr)
         self._draw_fire_beds(surf, viewer_pid, cam_x, cam_y, ox, oy, vr)
         if hasattr(self.terrain, "draw_ruins"):
             self.terrain.draw_ruins(surf, cam_x, cam_y, vr)
@@ -2121,6 +2122,39 @@ class WorldRenderer:
             sx = (spot[0] + 0.5) * TILE + ox
             sy = (spot[1] + 0.5) * TILE + oy
             self._deep_marker(surf, sx, sy, boosted, f.id)
+
+    def _draw_barrels(self, surf, pid, ox, oy, vr) -> None:
+        """Loose oil barrels the viewer has seen (their tile is explored): a
+        small red barrel with steel hoops; a set-off one flashes white."""
+        world = self.world
+        barrels = getattr(world, "barrels", None)
+        if not barrels:
+            return
+        seen = getattr(world, "barrel_seen", None)
+        x0, y0 = vr.x - ox - TILE, vr.y - oy - TILE
+        x1, y1 = x0 + vr.w + 2 * TILE, y0 + vr.h + 2 * TILE
+        for b in barrels:
+            if not (x0 < b["x"] < x1 and y0 < b["y"] < y1):
+                continue
+            if seen is not None and not seen(b, pid):
+                continue
+            sx, sy = int(b["x"] + ox), int(b["y"] + oy)
+            big = b["oil"] >= 600
+            w, h = (11, 14) if big else (9, 12)
+            lit = "fuse" in b and int(self.anim_time * 14) % 2 == 0
+            pygame.draw.ellipse(surf, (74, 60, 44),
+                                (sx - w // 2 - 1, sy - 2, w + 4, 6))        # shadow
+            body = (235, 235, 225) if lit else (150, 52, 36)
+            dark = (210, 205, 195) if lit else (104, 34, 24)
+            rect = pygame.Rect(sx - w // 2, sy - h, w, h)
+            pygame.draw.rect(surf, body, rect, border_radius=3)
+            pygame.draw.rect(surf, dark, (rect.x, rect.y, 3, h), border_radius=3)
+            for hy in (rect.y + 3, rect.bottom - 4):
+                pygame.draw.line(surf, (60, 58, 56), (rect.x, hy), (rect.right - 1, hy), 1)
+            pygame.draw.ellipse(surf, (190, 120, 60) if not lit else (255, 255, 255),
+                                (rect.x, rect.y - 2, w, 5))                  # lid
+            if b["oil"] >= 800:
+                pygame.draw.circle(surf, (255, 200, 60), (sx, rect.y + h // 2 + 1), 2)
 
     def _deep_marker(self, surf, sx: float, sy: float, boosted: bool, seed: int) -> None:
         base = (64, 150, 140) if boosted else (52, 96, 92)

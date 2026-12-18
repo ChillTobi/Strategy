@@ -2603,6 +2603,25 @@ units only matter for new games.
   buggy).
 
 
+## 16. Oil barrels
+
+* `GameMap.barrels` is a list of `(tx, ty, oil)`, made by `place_barrels` from
+  its own RNG (`wasteland-barrels:<seed>:<size>`), so existing maps do not
+  change. Mirrored pairs, 4 / 8 / 14 / 24 on small / medium / large / huge,
+  oil 200-1000 in steps of 10. Barrels are not entities (owners are always
+  players): `World.barrels` holds dicts `id, x, y, oil, hp, burn[, fuse]`
+  and is saved as `"barrels"` / `"next_barrel_id"` (old saves have none).
+* A harvester within `BARREL_PICKUP` px takes the oil at once
+  (`players[pid].oil += oil`, event `barrel_collected`). `cmd_collect_barrel`
+  is a move; `cmd_smart` picks it for harvesters clicking near a seen barrel.
+* Barrels take damage from this tick's `impact` / blast `explosion` events
+  and from fire (`BARREL_FIRE_FUSE`). A barrel at zero hp or with a spent
+  fuse explodes (`_explode_barrel`, event `barrel_explode` plus a blast
+  `explosion`): radius and damage scale with its oil, no kill credit, loaded
+  harvesters take extra, neighbours get a short fuse (chain reaction).
+* AI: an idle, empty harvester fetches the nearest seen barrel within 22
+  tiles when no enemy unit is in sight near it (`_fetch_barrel`).
+
 ## 17. Walls block direct fire
 
 * `WeaponDef.indirect` (truck_cannon, guided_rocket, salvo_rocket, fire_barrel,

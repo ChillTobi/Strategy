@@ -2238,6 +2238,11 @@ class SoundManager:
                 self.play("zap", 1.0, x, y)
             elif t == "barrel_impact":
                 self.play("barrel_impact", 1.0, x, y)
+            elif t == "barrel_collected":
+                # a harvester loads a loose barrel (oil at once): a heavy clunk
+                self.play("clunk", 0.9, x, y)
+            elif t == "barrel_explode":
+                pass       # (its "explosion" event, flagged blast, is the voice)
             elif t == "ignite":
                 self.play("crackle", 0.8, x, y)
             elif t == "rig_burning":
