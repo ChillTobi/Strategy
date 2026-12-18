@@ -123,6 +123,12 @@ mountains are extruded, and everything casts shadows.
 * **Defences**: light tower (ground + air), **cannon tower** (heavy cannon,
   ground only) and **flak tower** (air only). **Repair station**: damaged
   vehicles and helicopters are repaired on its pad for a little oil.
+* **Map resources** (New Game screen: Low / Mid / High): how much oil the
+  map holds. Mid is the classic map (30000 oil per field). Low gives every
+  field 60% of that and two fewer mid-map fields (about 40% of the oil in
+  total); High gives 160% and two more fields (about double). Every player
+  keeps their two start fields; the terrain stays the same. The choice is
+  saved with the game and remembered for the next one.
 * **Fog of war**: explored-but-unseen areas are darkened, and enemy
   structures are remembered where you last saw them.
 * **A computer opponent** on three difficulty levels. It builds a base,
@@ -220,6 +226,7 @@ environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`
 | `--seed N` | map seed for `--quickstart` (default: random) |
 | `--difficulty {easy,normal,hard}` | AI difficulty for `--quickstart` |
 | `--map-size {small,medium,large}` | map size for `--quickstart` |
+| `--resources {low,mid,high}` | oil on the map for `--quickstart` |
 | `--no-sound` | disable audio (effects and music) |
 
 Settings and save games are stored in `~/.wasteland_command`. Set the

@@ -27,7 +27,8 @@ from collections import deque
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import data
-from .settings import MAP_SIZES
+from .settings import (MAP_SIZES, RESOURCE_EXTRA_FIELDS, RESOURCE_LEVELS,
+                       RESOURCE_RESERVE_MULT)
 
 # ---------------------------------------------------------------------------
 # Tile types
@@ -231,6 +232,7 @@ class GameMap:
         self.num_players = 2
         self.tiles = bytearray(width * height)
         self.heights: List[float] = [0.0] * (width * height)
+        self.resources = "mid"          # "low" / "mid" / "high" (see ``generate``)
         self.oil_fields: List[OilField] = []
         self.ruins: List[Ruin] = []
         self.start_positions: List[Tuple[int, int]] = []
@@ -285,12 +287,14 @@ class GameMap:
     def to_dict(self) -> dict:
         """JSON-safe description; the terrain is regenerated from the seed."""
         return {"seed": self.seed, "size": self.width, "num_players": self.num_players,
+                "resources": self.resources,
                 "reserves": [f.reserve for f in self.oil_fields],
                 "capacities": [f.capacity for f in self.oil_fields]}
 
     @classmethod
     def from_dict(cls, d: dict) -> "GameMap":
-        m = cls.generate(int(d["seed"]), int(d["size"]), int(d.get("num_players", 2)))
+        m = cls.generate(int(d["seed"]), int(d["size"]), int(d.get("num_players", 2)),
+                         resources=d.get("resources", "mid"))
         for f, r in zip(m.oil_fields, d.get("reserves", [])):
             f.reserve = float(r)
         for f, c in zip(m.oil_fields, d.get("capacities", [])):
@@ -299,15 +303,23 @@ class GameMap:
 
     # -- generation --------------------------------------------------------
     @classmethod
-    def generate(cls, seed: int, size, num_players: int = 2) -> "GameMap":
-        """Generate the map for ``seed`` and ``size`` (tiles, or a MAP_SIZES key)."""
+    def generate(cls, seed: int, size, num_players: int = 2,
+                 resources: str = "mid") -> "GameMap":
+        """Generate the map for ``seed`` and ``size`` (tiles, or a MAP_SIZES key).
+
+        ``resources`` ("low" / "mid" / "high", see ``settings.RESOURCE_LEVELS``):
+        "mid" is the classic map; the others scale every oil field's reserve and
+        change the number of mid-map fields; the terrain stays the same."""
         if isinstance(size, str):
             size = MAP_SIZES[size]
         size = int(size)
         num_players = max(1, min(4, int(num_players)))
         m = cls(size, size, seed)
         m.num_players = num_players
-        _Generator(m, random.Random(seed), num_players).run()
+        m.resources = resources if resources in RESOURCE_LEVELS else "mid"
+        if resources not in RESOURCE_LEVELS:
+            resources = "mid"
+        _Generator(m, random.Random(seed), num_players, resources).run()
         mark_deep_fields(m)
         return m
 
@@ -349,7 +361,9 @@ def mark_deep_fields(m: GameMap) -> None:
 # ---------------------------------------------------------------------------
 
 class _Generator:
-    def __init__(self, m: GameMap, rng: random.Random, num_players: int):
+    def __init__(self, m: GameMap, rng: random.Random, num_players: int,
+                 resources: str = "mid"):
+        self.resources = resources
         self.m = m
         self.rng = rng
         self.n = m.width
@@ -771,6 +785,7 @@ class _Generator:
 
         # extra fields mid-map, mirrored through the centre for fairness
         extra = {64: 2, 96: rng.choice((2, 3)), 128: rng.choice((3, 4))}.get(n, 3)
+        extra = max(0, extra + RESOURCE_EXTRA_FIELDS[self.resources])
         placed = 0
         tries = 0
         if extra % 2 == 1:
@@ -884,7 +899,8 @@ class _Generator:
                         self.t[yy * n + xx] = ROCK
         cx = int(round(sum(x for x, _ in tiles) / len(tiles)))
         cy = int(round(sum(y for _, y in tiles) / len(tiles)))
-        return OilField(fid, cx, cy, tiles)
+        return OilField(fid, cx, cy, tiles,
+                        reserve=data.OIL_FIELD_RESERVE * RESOURCE_RESERVE_MULT[self.resources])
 
     def force_field(self, scx: float, scy: float, fid: int) -> OilField:
         """Fallback: carve a field near a start regardless of terrain."""

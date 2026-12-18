@@ -44,7 +44,8 @@ from .input import (MINIMAP_TARGET_MODES, SCROLL_CURSORS, TARGET_CURSORS, InputC
                     draw_cursor)
 from .menus import (TIPS, Backdrop, GameOverScene, MainMenuScene, MessageScene, NewGameScene,
                     PauseScene, draw_loading)
-from .settings import DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, SIM_DT, TILE, UserSettings
+from .settings import (DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, RESOURCE_LEVELS, SIM_DT, TILE,
+                       UserSettings)
 from .music import CombatMeter, MusicPlayer
 from .sound import SoundManager
 from .ui_widgets import Scene, Theme, Widget, blit_text
@@ -445,7 +446,7 @@ class LoadingScene(Scene):
             yield
             world = World(int(o["seed"]), o.get("map_size", "medium"),
                           o.get("faction", "coalition"), o.get("difficulty", "normal"),
-                          bool(o.get("fog_of_war", True)))
+                          bool(o.get("fog_of_war", True)), resources=o.get("resources", "mid"))
             ais = [make_ai(world, p.id, world.difficulty) for p in world.players if p.is_ai]
             meta = {"human_pid": 0}
         else:
@@ -560,6 +561,7 @@ class App:
             self.start_new_game({"faction": fac,
                                  "difficulty": self.args.difficulty or self.settings.difficulty,
                                  "map_size": self.args.map_size or self.settings.map_size,
+                                 "resources": self.args.resources or self.settings.resources,
                                  "seed": self.args.seed if self.args.seed is not None
                                  else random.randrange(1, 999999),
                                  "fog_of_war": self.settings.fog_of_war})
@@ -674,6 +676,8 @@ class App:
             o["difficulty"] = "normal"
         if o.get("map_size") not in MAP_SIZES:
             o["map_size"] = "medium"
+        if o.get("resources") not in RESOURCE_LEVELS:
+            o["resources"] = "mid"
         if o.get("faction") not in data.FACTIONS:
             o["faction"] = "coalition"
         self.set_root(LoadingScene(self, new_game=o))
@@ -822,6 +826,8 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=None, help="map seed for --quickstart (default: random)")
     p.add_argument("--difficulty", choices=DIFFICULTIES, default=None,
                    help="AI difficulty for --quickstart (default: from settings)")
+    p.add_argument("--resources", choices=RESOURCE_LEVELS, default=None,
+                   help="oil on the map for --quickstart (default: from settings)")
     p.add_argument("--map-size", dest="map_size", choices=tuple(MAP_SIZES), default=None,
                    help="map size for --quickstart (default: from settings)")
     p.add_argument("--no-sound", dest="no_sound", action="store_true", help="disable audio")

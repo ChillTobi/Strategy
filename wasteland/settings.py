@@ -33,6 +33,13 @@ MAP_SIZES = {"small": 64, "medium": 96, "large": 128}
 
 DIFFICULTIES = ("easy", "normal", "hard")
 
+#: map resources (New Game screen): how much oil the map holds.  "mid" is the
+#: classic generation; "low" / "high" scale every field's reserve (x0.6 / x1.6)
+#: and remove / add two mid-map fields (mirrored, so it stays fair)
+RESOURCE_LEVELS = ("low", "mid", "high")
+RESOURCE_RESERVE_MULT = {"low": 0.6, "mid": 1.0, "high": 1.6}
+RESOURCE_EXTRA_FIELDS = {"low": -2, "mid": 0, "high": 2}
+
 RESOLUTIONS = [(1280, 720), (1366, 768), (1600, 900), (1920, 1080)]
 
 
@@ -88,6 +95,7 @@ class UserSettings:
     # defaults pre-filled in the New Game screen
     difficulty: str = "normal"
     map_size: str = "medium"
+    resources: str = "mid"
     fog_of_war: bool = True
 
     @classmethod
@@ -137,6 +145,8 @@ class UserSettings:
             return v if v in DIFFICULTIES else None
         if name == "map_size":
             return v if isinstance(v, str) and v in MAP_SIZES else None
+        if name == "resources":
+            return v if isinstance(v, str) and v in RESOURCE_LEVELS else None
         n = _number(v)
         if n is None:
             return None

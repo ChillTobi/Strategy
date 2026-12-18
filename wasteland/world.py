@@ -25,7 +25,7 @@ from .entities import (FIRE_HOLD, FORTIFIED_REASON, Building, Entity, Projectile
                        point_rect_dist)
 from .mapgen import OIL, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
-from .settings import HEIGHT_SCALE, MAP_SIZES, SIM_DT, TILE
+from .settings import HEIGHT_SCALE, MAP_SIZES, RESOURCE_LEVELS, SIM_DT, TILE
 
 #: fog of war is recomputed every this many ticks (~0.27 s at 30 Hz)
 FOG_EVERY = 8
@@ -201,7 +201,7 @@ class World:
 
     def __init__(self, seed: int, map_size="medium", human_faction: str = "coalition",
                  difficulty: str = "normal", fog_of_war: bool = True, _empty: bool = False,
-                 _map: Optional[GameMap] = None):
+                 _map: Optional[GameMap] = None, resources: str = "mid"):
         """Create a new game.
 
         ``_empty=True`` creates the map and the players but no entities (used
@@ -218,7 +218,9 @@ class World:
         self.human_faction = human_faction
         self.difficulty = difficulty
         self.fog_of_war = bool(fog_of_war)
-        self.map: GameMap = _map if _map is not None else GameMap.generate(self.seed, size)
+        self.resources = resources if resources in RESOURCE_LEVELS else "mid"
+        self.map: GameMap = _map if _map is not None else \
+            GameMap.generate(self.seed, size, resources=self.resources)
         m = self.map
         W, H = m.width, m.height
         self.rng = random.Random(self.seed * 7919 + 17)
@@ -6014,6 +6016,7 @@ class World:
             "human_faction": self.human_faction,
             "difficulty": self.difficulty,
             "fog_of_war": self.fog_of_war,
+            "resources": self.resources,
             "map": self.map.to_dict(),
             "time": self.time,
             "tick": self.tick,
@@ -6048,7 +6051,7 @@ class World:
         game_map = GameMap.from_dict(d["map"])
         w = cls(d["seed"], d.get("map_size", game_map.width), d.get("human_faction", "coalition"),
                 d.get("difficulty", "normal"), d.get("fog_of_war", True), _empty=True,
-                _map=game_map)
+                _map=game_map, resources=d.get("resources", "mid"))
         w.time = float(d["time"])
         w.tick = int(d["tick"])
         w.winner = d.get("winner")

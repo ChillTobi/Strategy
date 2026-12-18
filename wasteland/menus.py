@@ -18,7 +18,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import pygame
 
 from . import data, saveload
-from .settings import DIFFICULTIES, GAME_TITLE, MAP_SIZES, RESOLUTIONS
+from .settings import DIFFICULTIES, GAME_TITLE, MAP_SIZES, RESOLUTIONS, RESOURCE_LEVELS
 from .ui_widgets import (Button, Dropdown, Scene, Segmented, Slider, TextInput, Theme, Toggle,
                          WidgetGroup, blit_text, dim_overlay, draw_window, fit_text, inset_panel,
                          metal_panel, text, wrap_text)
@@ -454,13 +454,14 @@ class NewGameScene(OverlayMenu):
     """Faction choice, difficulty, map size, seed, fog of war, Start."""
 
     title = "New Game"
-    window_size = (900, 590)
+    window_size = (900, 636)
 
     def __init__(self, app):
         s = app.settings
         self.faction = getattr(app, "last_faction", "coalition")
         self.difficulty = s.difficulty if s.difficulty in DIFFICULTIES else "normal"
         self.map_size = s.map_size if s.map_size in MAP_SIZES else "medium"
+        self.resources = s.resources if s.resources in RESOURCE_LEVELS else "mid"
         self.fog = bool(s.fog_of_war)
         self.seed_text = str(random.randrange(1, 999999))
         super().__init__(app)
@@ -481,6 +482,10 @@ class NewGameScene(OverlayMenu):
                               [(k, f"{k.title()} {v}x{v}") for k, v in MAP_SIZES.items()],
                               self.map_size, self._set_size, label_w=lw))
         y += 46
+        self.ui.add(Segmented((c.x, y, c.w, 34), "Resources",
+                              [(k, k.title()) for k in RESOURCE_LEVELS], self.resources,
+                              self._set_resources, label_w=lw))
+        y += 46
         self.seed_input = self.ui.add(TextInput((c.x + lw, y, 160, 34), self.seed_text, 9,
                                                 numeric=True, on_change=self._set_seed,
                                                 placeholder="random"))
@@ -498,6 +503,9 @@ class NewGameScene(OverlayMenu):
 
     def _set_size(self, v):
         self.map_size = v
+
+    def _set_resources(self, v):
+        self.resources = v
 
     def _set_seed(self, v):
         self.seed_text = v
@@ -530,11 +538,13 @@ class NewGameScene(OverlayMenu):
         except ValueError:
             seed = random.randrange(1, 999999)
         return {"faction": self.faction, "difficulty": self.difficulty,
-                "map_size": self.map_size, "seed": seed, "fog_of_war": self.fog}
+                "map_size": self.map_size, "resources": self.resources, "seed": seed,
+                "fog_of_war": self.fog}
 
     def start(self) -> None:
         s = self.app.settings
         s.difficulty, s.map_size, s.fog_of_war = self.difficulty, self.map_size, self.fog
+        s.resources = self.resources
         s.save()
         self.app.last_faction = self.faction
         self.app.start_new_game(self.options())
@@ -570,7 +580,7 @@ class NewGameScene(OverlayMenu):
             if sel:
                 blit_text(surf, "SELECTED", (rc.right - 12, rc.bottom - 10), 13, Theme.AMBER,
                           bold=True, anchor="bottomright")
-        y = c.y + 248 + 2 * 46
+        y = c.y + 248 + 3 * 46
         blit_text(surf, "Map seed", (c.x, y + 17), 17, Theme.TEXT, anchor="midleft")
         # summary of the chosen opponent
         opp = data.FACTIONS[data.other_faction(self.faction)]
