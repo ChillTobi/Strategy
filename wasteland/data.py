@@ -1133,6 +1133,19 @@ def building_def(faction: str, role: str) -> BuildingDef:
 STARTING_OIL = 3500
 OIL_FIELD_RESERVE = 30000        # oil per field before it runs dry (25 min for one rig)
 HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
+
+# -- oil barrels (loose barrels lying around the map) ---------------------------
+#: a harvester that drives up to one takes its oil at once (no refinery trip)
+BARREL_OIL = (200, 1000)         # oil in a barrel: random, multiples of 10
+BARREL_HP = 35.0                 # a bullet burst, a shell or any blast sets it off
+BARREL_PICKUP = 20.0             # px from the barrel to the harvester's rim
+#: barrels per map: about one per 1100 tiles, in point-mirrored pairs
+BARREL_PER_TILE = 1.0 / 1100.0
+BARREL_KEEP_CLEAR = 13.0         # tiles around every start: no barrels
+BARREL_FIRE_FUSE = 1.5           # s a barrel may stand in a burning field
+BARREL_BLAST_RADIUS = 2.6        # tiles for a full barrel (1000 oil)
+BARREL_BLAST_MIN_RADIUS = 1.1    # tiles for the smallest one
+BARREL_BLAST_DAMAGE = 230.0      # at the centre of a full barrel; linear falloff
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
 LOW_POWER_PRODUCTION_FACTOR = 0.5  # production speed when consumption > production
 MAX_QUEUE = 10                   # production queue length per building

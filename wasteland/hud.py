@@ -1104,6 +1104,9 @@ class Sidebar:
         elif t == "mark":
             self.notify("Target designated" if ev.get("designate") else "Artillery mark set",
                         "info")
+        elif t == "barrel_collected":
+            if ev.get("pid") == self.game.pid:
+                self.notify(f"Oil barrel collected: +{int(ev.get('oil', 0))} oil", "good")
         elif t == "sabotage_started":
             self.notify("Engineer is planting a charge", "info")
         elif t == "sabotage":
@@ -2884,6 +2887,13 @@ class Sidebar:
         pid = game.pid
         m = world.map
         flick = 0.5 + 0.5 * math.sin(self.time * 11.0)
+        for b in getattr(world, "barrels", ()):
+            # loose oil barrels the player has seen: small amber dots
+            if world.barrel_seen(b, pid):
+                pygame.draw.rect(surf, (20, 14, 8), (int(ox + b["x"] * k) - 1,
+                                                     int(oy + b["y"] * k) - 1, 3, 3))
+                pygame.draw.rect(surf, (255, 176, 40), (int(ox + b["x"] * k) - 1,
+                                                        int(oy + b["y"] * k) - 1, 2, 2))
         for f in getattr(world, "fires", ()):
             tx, ty = int(f["x"] // TILE), int(f["y"] // TILE)
             if not m.in_bounds(tx, ty) or not world.tile_visible(pid, tx, ty):

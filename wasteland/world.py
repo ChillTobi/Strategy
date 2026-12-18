@@ -65,7 +65,7 @@ FORTIFY_FIRST_REASON = "Fortify first"
 MARK_RANGE_REASON = "Out of range - place between the rings and fortify"
 #: right-click actions shown with an existing cursor (``World.smart_action``)
 _SMART_ALIASES = {"park": "repair", "board": "pickup", "bombard": "attack", "ram": "attack",
-                  "harvest_field": "harvest"}
+                  "harvest_field": "harvest", "collect": "harvest"}
 #: px added to a target's score (``World.target_score``) when the weapons
 #: do no damage to it at all (scaled by the missing effectiveness)
 TARGET_EFF_WEIGHT = 4 * TILE
@@ -255,6 +255,18 @@ class World:
         #: stay, ``until`` is ``placed + MARK_PERMANENT``; section 13)
         self.marks: List[dict] = []
         self.next_mark_id = 1
+        #: loose oil barrels lying around the map (section 16): dicts with "id",
+        #: "x", "y" (px), "oil", "hp", "burn" (s in a burning field) and, once
+        #: set off, "fuse" (s until it blows).  A harvester that drives up to
+        #: one takes its oil at once; blasts / fire / fire set them off.
+        self.barrels: List[dict] = []
+        self.next_barrel_id = 1
+        if not _empty:
+            for (tx, ty, oil) in m.barrels:
+                self.barrels.append({"id": self.next_barrel_id, "x": (tx + 0.5) * TILE,
+                                     "y": (ty + 0.5) * TILE, "oil": float(oil),
+                                     "hp": data.BARREL_HP, "burn": 0.0})
+                self.next_barrel_id += 1
         #: burning fields (faction update, section 11): dicts with "id", "pid"
         #: (who started it), "x", "y", "radius" (px), "start", "until" (world
         #: time), "duration" (s), "intensity" (x data.FIRE_DPS, napalm included),
@@ -1386,6 +1398,10 @@ class World:
             f = self.field_at_px(x, y)
             if f is not None:
                 self.cmd_harvest_field(ids_of("harvest_field"), f.id)
+        if plan.get("collect"):
+            b = self.barrel_at(x, y, pid)
+            if b is not None:
+                self.cmd_collect_barrel(ids_of("collect"), b["id"])
         if plan.get("build"):
             self.cmd_resume_build(ids_of("build"), target.id)
         if plan.get("heal"):
@@ -4536,7 +4552,7 @@ class World:
         target = self._smart_target(units, self.entity_at(x, y, visible_to=pid), x, y)
         plan = self._smart_plan(units, target, x, y)
         for kind in ("bomb", "pickup", "board", "unload", "repair", "park", "land", "harvest",
-                     "harvest_field", "build", "repair_building", "heal", "field_repair", "sabotage",
+                     "collect", "harvest_field", "build", "repair_building", "heal", "field_repair", "sabotage",
                      "bombard", "ram", "attack"):
             if plan.get(kind):
                 return _SMART_ALIASES.get(kind, kind)
@@ -4577,6 +4593,13 @@ class World:
         pid = units[0].owner
         plan: Dict[str, list] = {}
         rest = []
+        if target is None and x is not None and y is not None and self.barrels:
+            # harvesters: a right-click on a seen loose barrel fetches its oil
+            if self.barrel_at(x, y, pid) is not None:
+                hv = [u for u in units if u.defn.can_harvest]
+                if hv:
+                    plan["collect"] = hv
+                    units = [u for u in units if u not in hv]
         if x is not None and y is not None and (target is None or target.owner != pid):
             # fortified artillery: a right-click into an own sniper mark bombards it
             arty, _mark = self._bombarding(units, x, y)
@@ -5731,6 +5754,7 @@ class World:
         """Advance the simulation by ``dt`` seconds (one fixed tick)."""
         self.tick += 1
         self.time += dt
+        ev0 = len(self._events)
         self._rebuild_buckets()
         self._update_power()
         self._serve_paths()
@@ -5770,9 +5794,147 @@ class World:
                 if p.alive:
                     p.update(self, dt)
             self.projectiles = [p for p in self.projectiles if p.alive]
+        if self.barrels:
+            self._update_barrels(dt, ev0)
         if self.tick % FOG_EVERY == 0:
             self._update_fog()
         self._check_victory()
+
+    # ------------------------------------------------------------------
+    # loose oil barrels
+    # ------------------------------------------------------------------
+    def barrel_at(self, x: float, y: float, pid: Optional[int] = None,
+                  r: float = 22.0) -> Optional[dict]:
+        """The loose barrel within ``r`` px of (x, y) that player ``pid`` has
+        seen (its tile is explored; fog off: any), nearest first."""
+        best, bd = None, r
+        for b in self.barrels:
+            d = math.hypot(b["x"] - x, b["y"] - y)
+            if d <= bd and (pid is None or self.barrel_seen(b, pid)):
+                best, bd = b, d
+        return best
+
+    def barrel_seen(self, b: dict, pid: int) -> bool:
+        """Has player ``pid`` explored the tile of barrel ``b`` (always with the fog off)?"""
+        if not self.fog_of_war:
+            return True
+        m = self.map
+        tx, ty = int(b["x"] // TILE), int(b["y"] // TILE)
+        if not m.in_bounds(tx, ty) or not 0 <= pid < len(self.players):
+            return False
+        return bool(self.players[pid].explored[ty * m.width + tx])
+
+    def cmd_collect_barrel(self, harvester_ids, barrel_id: int) -> int:
+        """Send harvesters to a barrel; the first to arrive takes its oil
+        (a plain move: they pick it up by driving close).  Returns the number sent."""
+        b = next((b for b in self.barrels if b["id"] == barrel_id), None)
+        if b is None:
+            return 0
+        hv = [u.id for u in self._units(harvester_ids) if u.defn.can_harvest]
+        if hv:
+            self.cmd_move(hv, b["x"], b["y"])
+        return len(hv)
+
+    def damage_barrels(self, x: float, y: float, radius: float, amount: float,
+                       delay: float = 0.05) -> None:
+        """Hurt the barrels within ``radius`` px of (x, y) by ``amount`` hp
+        (linear falloff to 0 at ``radius``; at the centre in full); one that
+        reaches 0 hp blows after ``delay`` s."""
+        for b in self.barrels:
+            if "fuse" in b:
+                continue
+            d = math.hypot(b["x"] - x, b["y"] - y)
+            if d > radius:
+                continue
+            f = 1.0 if radius <= 0 else max(0.35, 1.0 - 0.65 * d / radius)
+            b["hp"] -= amount * f
+            if b["hp"] <= 0:
+                b["fuse"] = delay
+
+    def _update_barrels(self, dt: float, ev0: int) -> None:
+        """Pick-ups by harvesters, damage from this tick's impacts / blasts and
+        burning fields, and the fuses of set-off barrels."""
+        barrels = self.barrels
+        # 1. a harvester drives up to a barrel and takes its oil (no refinery trip)
+        for b in list(barrels):
+            if "fuse" in b:
+                continue
+            for e in self._query(b["x"], b["y"], 48.0):
+                if (e.kind != "unit" or not e.alive or not e.defn.can_harvest
+                        or e.carried_by is not None or e.air_layer):
+                    continue
+                if math.hypot(e.x - b["x"], e.y - b["y"]) <= data.BARREL_PICKUP + e.radius * 0.5:
+                    self.players[e.owner].oil += b["oil"]
+                    barrels.remove(b)
+                    self.emit("barrel_collected", pid=e.owner, id=e.id, x=b["x"], y=b["y"],
+                              oil=b["oil"])
+                    break
+        # 2. blasts of this tick (shell / rocket / bomb impacts, harvester fireballs)
+        if barrels:
+            for ev in self._events[ev0:]:
+                if ev.get("barrel"):
+                    continue
+                t = ev["type"]
+                if t == "impact":
+                    s = float(ev.get("splash", 0.0))
+                    self.damage_barrels(ev["x"], ev["y"], s + 8.0 if s > 0 else 10.0,
+                                        60.0 if s > 0 else 20.0)
+                elif t == "explosion" and ev.get("blast") and ev.get("radius"):
+                    self.damage_barrels(ev["x"], ev["y"], float(ev["radius"]), 100.0)
+        # 3. burning fields
+        if barrels and self.fires:
+            for b in barrels:
+                if "fuse" in b:
+                    continue
+                burning = any(math.hypot(f["x"] - b["x"], f["y"] - b["y"]) <= f["radius"]
+                              for f in self.fires)
+                b["burn"] = b["burn"] + dt if burning else max(0.0, b["burn"] - dt)
+                if b["burn"] >= data.BARREL_FIRE_FUSE:
+                    b["fuse"] = 0.05
+        # 4. fuses
+        for b in list(barrels):
+            if "fuse" in b:
+                b["fuse"] -= dt
+                if b["fuse"] <= 0.0 and b in barrels:
+                    barrels.remove(b)
+                    self._explode_barrel(b)
+
+    def _explode_barrel(self, b: dict) -> None:
+        """A barrel blows: damage to every ground unit and building around it
+        (own too), scaled by its oil; a loaded harvester caught in it ruptures
+        like in any fireball; other barrels in the blast go off a moment later."""
+        load = max(0.0, min(1.0, b["oil"] / float(data.BARREL_OIL[1])))
+        radius = max(data.BARREL_BLAST_MIN_RADIUS, data.BARREL_BLAST_RADIUS * load) * TILE
+        dmg = data.BARREL_BLAST_DAMAGE * load
+        x, y = b["x"], b["y"]
+        self.emit("explosion", x=x, y=y, z=0.0, size="large", air=False, blast=True,
+                  radius=radius, barrel=True)
+        self.emit("barrel_explode", x=x, y=y, radius=radius, oil=b["oil"], id=b["id"])
+        for e in self.entities_in_radius(x, y, radius + TILE):
+            if not e.alive or e.air_layer:
+                continue
+            if e.kind == "unit":
+                if e.defn.is_object:
+                    continue
+                d = max(0.0, math.hypot(e.x - x, e.y - y) - e.radius * 0.5)
+            else:
+                d = point_rect_dist(x, y, *e.rect_px())
+            if d > radius:
+                continue
+            f = 1.0 - d / radius
+            hit = dmg * f * self.warhead_factor("blast", e)
+            eb = e.defn.blast if e.kind == "unit" else None
+            if eb is not None and e.cargo > 0.0 and e.carried_by is None:
+                own = min(1.0, e.cargo / max(1, e.defn.cargo_capacity))
+                hit += eb.chain * f * own * e.max_hp
+            self.damage(e, hit, None, None)
+        for o in self.barrels:
+            if "fuse" in o:
+                continue
+            d = math.hypot(o["x"] - x, o["y"] - y)
+            if d <= radius:
+                o["hp"] = 0.0
+                o["fuse"] = 0.15 + 0.35 * d / max(1.0, radius)
 
     def _crush(self, movers: List[Tuple[Unit, float, float]]) -> None:
         """Heavy ground vehicles that drove this tick kill the enemy infantry
@@ -6030,6 +6192,8 @@ class World:
             "depleted_fields": list(self.depleted_fields),
             "reveals": [dict(r) for r in self.reveals],
             "marks": [dict(m) for m in self.marks],
+            "barrels": [dict(b) for b in self.barrels],
+            "next_barrel_id": self.next_barrel_id,
             "next_mark_id": self.next_mark_id,
             "fires": [dict(f) for f in self.fires],
             "next_fire_id": self.next_fire_id,
@@ -6071,6 +6235,9 @@ class World:
         w.depleted_fields = [int(i) for i in d.get("depleted_fields", [])]
         w.reveals = [dict(r) for r in d.get("reveals", [])]
         w.marks = [dict(m) for m in d.get("marks", [])]
+        w.barrels = [dict(b) for b in d.get("barrels", [])]       # (old saves: none)
+        w.next_barrel_id = int(d.get("next_barrel_id", 1 + max((b["id"] for b in w.barrels),
+                                                               default=0)))
         w.next_mark_id = int(d.get("next_mark_id", 1))
         for m in w.marks:
             if "id" not in m:
