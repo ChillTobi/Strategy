@@ -663,52 +663,52 @@ def test_every_world_event_is_voiced(mixer):
 # engine / rotor loops and work sounds
 # ---------------------------------------------------------------------------
 
-def test_engine_loops_follow_moving_units(mixer):
+def test_engine_bursts_on_new_destinations(mixer):
+    """Vehicles are heard only briefly (~ROTOR_BURST s) after they are sent to
+    a new position - no engine bed while they keep driving."""
     sm, clock, chans = mixer
     buggy = unit(1, "buggy", 700, 400)
     tank = unit(2, "heavy", 900, 500)
     enemy = unit(3, "cannon_truck", 1000, 500, owner=1, faction="raiders", moving=True)
     far = unit(4, "harvester", 9000, 9000, moving=True)
     w = FakeWorld(buggy, tank, enemy, far, hidden=(3,))
-    for _ in range(30):
-        clock.t += 1 / 30
-        sm.update_world(w, 0, 1 / 30)
-    assert all(sm.loop_volume(n) == 0.0 for n in sound.LOOP_NAMES)   # nothing audible moves
+
+    def run(n, world=w):
+        for _ in range(n):
+            clock.t += 1 / 30
+            sm.update_world(world, 0, 1 / 30)
+
+    run(30)
+    assert all(sm.loop_volume(n) == 0.0 for n in sound.LOOP_NAMES)   # nothing ordered yet
     assert not any(c.loops == -1 and c.get_busy() for c in chans)
     buggy.moving = tank.moving = True
-    for _ in range(45):
-        clock.t += 1 / 30
-        sm.update_world(w, 0, 1 / 30)
-    # one buggy in view: three quarters of the class level (more units add a little)
-    assert sm.loop_volume("loop_light") == pytest.approx(0.75 * sound._LOOP_GAIN["loop_light"],
-                                                         0.05)
-    assert sm.loop_volume("loop_heavy") > 0.2
-    assert sm.loop_volume("loop_truck") == 0.0          # the enemy truck is hidden
-    assert sm.loop_volume("loop_harvester") == 0.0      # far away
+    buggy.goal, tank.goal = (2000.0, 400.0), (2000.0, 500.0)
+    enemy.goal = (5.0, 5.0)                            # hidden: not heard
+    far.goal = (9500.0, 9500.0)                        # far away: not heard
+    run(30)
+    assert sm.loop_volume("loop_light") > 0.0
+    assert sm.loop_volume("loop_heavy") > 0.0
+    assert sm.loop_volume("loop_truck") == 0.0
+    assert sm.loop_volume("loop_harvester") == 0.0
     looping = [c for c in chans if c.loops == -1 and c.get_busy()]
     assert len(looping) == 2                            # one channel per engine class
-    # the buggy (left of the centre) pans left
     lc = sm._loops["loop_light"].ch
-    assert lc.vol[0] > lc.vol[1]
-    # stopping fades the bed out and frees the channel
-    buggy.moving = tank.moving = False
-    for _ in range(45):
-        clock.t += 1 / 30
-        sm.update_world(w, 0, 1 / 30)
-    assert sm.loop_volume("loop_light") == 0.0
+    assert lc.vol[0] > lc.vol[1]                        # the buggy pans left
+    # still driving, but the burst is over: silence
+    run(int(30 * (sound.ROTOR_BURST + 1.5)))
+    assert buggy.moving and sm.loop_volume("loop_light") == 0.0
     assert not any(c.loops == -1 and c.get_busy() for c in chans)
-    # many units of a class do not add channels, only a little level
+    # a group order: one channel for many trucks, level capped
     trucks = [unit(10 + i, "rocket_truck", 800 + i * 10, 450, moving=True) for i in range(12)]
     w2 = FakeWorld(*trucks)
-    for _ in range(60):
-        clock.t += 1 / 30
-        sm.update_world(w2, 0, 1 / 30)
+    run(2, w2)
+    for t in trucks:
+        t.goal = (3000.0, 450.0)
+    run(20, w2)
     assert sum(1 for c in chans if c.loops == -1 and c.get_busy()) == 1
-    assert sm.loop_volume("loop_truck") <= sound._LOOP_GAIN["loop_truck"] + 1e-6
+    assert 0.0 < sm.loop_volume("loop_truck") <= sound._LOOP_GAIN["loop_truck"] + 1e-6
     sm.set_volume(0.0)
-    for _ in range(60):
-        clock.t += 1 / 30
-        sm.update_world(w2, 0, 1 / 30)
+    run(60, w2)
     assert sm.loop_volume("loop_truck") == 0.0
 
 
@@ -809,7 +809,10 @@ def test_stop_all_leaves_other_channels_alone(mixer, sbank):
     music = sm.sounds["click"]
     foreign.play(music, loops=-1)                      # e.g. the music's combat layer
     sm.play("cannon", 1.0, 800, 450)
-    w = FakeWorld(unit(1, "buggy", 800, 450, moving=True))
+    bug = unit(1, "buggy", 800, 450, moving=True)
+    w = FakeWorld(bug)
+    sm.update_world(w, 0, 1 / 30)
+    bug.goal = (2000.0, 450.0)                         # sent somewhere: engine burst
     for _ in range(10):
         clock.t += 1 / 30
         sm.update_world(w, 0, 1 / 30)
