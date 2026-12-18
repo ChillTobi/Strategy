@@ -466,7 +466,7 @@ destroyed, the oil for its unfinished queue is refunded.
 * Keep an eye on the energy bar. Most buildings draw power, and on **low
   power** production is halved, research halts and the cannon and flak
   towers stop firing. Switch off what you do not need right now (O).
-* A rig pumps 20 oil/s into its storage (max 1500). One harvester per rig
+* A rig pumps 26 oil/s into its storage (max 1500). One harvester per rig
   keeps up with that on short routes. Build extra harvesters in the factory
   for distant fields. About half of the oil fields are **deep**: with Drill
   Improvement their rigs pump 60% more. Harvesters can scoop the **shallow**
@@ -638,7 +638,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | main building | Command Center | Stronghold | 3x3 | 4000 / 4000 (45 s; free at the start) | 3000 / 2700 | +40 | - (start building; bulldozers build more, also without one) | Dozer; Machine Cannon (22 dmg, 8 tiles, ground+air); cannot be sold; losing one of several is no defeat |
 | power plant | Power Plant | Scrap Generator | 2x2 | 300 / 270 | 700 / 630 | +100 | - | Generates energy for the base. |
 | refinery | Refinery | Crude Refinery | 3x2 | 2000 / 2000 | 1100 / 990 | -30 | - | comes with a free harvester; sells for 1600 |
-| oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 20 oil/s, stores 1500, must sit on an oil field |
+| oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 26 oil/s, stores 1500, must sit on an oil field |
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Combat Engineer, Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training |
 | light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Tower Autocannon (12 dmg, 7 tiles, ground+air); fires without power |
 | factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy, the Flak Jeep and the Barrel Slinger |
