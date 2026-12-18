@@ -148,6 +148,8 @@ class WeaponDef:
     fire: Optional[FireDef] = None  # burning field left where it hits
     ignites: bool = False        # sets an enemy oil rig it hits on fire
     splash_falloff: float = 1.0  # splash factor = 1 - falloff * d / splash (1: down to 0)
+    indirect: bool = False       # lobbed over walls (artillery, rocket truck, catapult,
+                                 # bombs, missiles); every other weapon is blocked by walls
 
     @property
     def range_px(self) -> float:
@@ -168,7 +170,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # cannons fire unguided shells: aimed at the target's position at the shot,
     # a target that drives away is missed (only the blast can still reach it)
     WeaponDef("truck_cannon", "Field Cannon", 55, 6.0, 2.0, "cannon", "shell", 420,
-              splash=26, turret=True, homing=False, splash_falloff=0.8),
+              splash=26, turret=True, homing=False, splash_falloff=0.8, indirect=True),
     WeaponDef("aa_cannon", "AA Cannon", 18, 7.0, 0.5, "flak", "flak", 650,
               targets_air=True, splash=12, turret=True),
     WeaponDef("heavy_cannon", "Heavy Cannon", 100, 8.45, 2.6, "cannon", "shell", 460,
@@ -187,12 +189,12 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
               targets_ground=False, targets_air=True, splash=16, burst=2, turret=True),
     WeaponDef("guided_rocket", "Guided Rocket", 48, 8.0, 1.8, "rocket", "rocket", 300,
-              targets_air=True, turret=True),
+              targets_air=True, turret=True, indirect=True),
     # not auto-fired: used by the salvo ability (SalvoDef) and the bomb load (BombDef)
     WeaponDef("salvo_rocket", "Salvo Rocket", 75, 12.0, 0.0, "he", "rocket", 420,
-              splash=28, arc=90.0),
+              splash=28, arc=90.0, indirect=True),
     WeaponDef("heavy_bomb", "Heavy Bomb", 110, 0.0, 0.0, "bomb", "bomb", 0,
-              splash=40),
+              splash=40, indirect=True),
     # -- feature update 3 ------------------------------------------------------
     # sniper: 3x the soldier's range (13.5 tiles since the artillery rework:
     # 9 x 1.5), one-shots (nearly) any infantry, slow
@@ -207,12 +209,12 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # reload, area damage and a burning field (ground only, not homing)
     WeaponDef("fire_barrel", "Burning Oil Barrel", 70, 11.0, 5.5, "fire", "barrel", 240,
               splash=48, turret=True, arc=110.0, min_range=3.0, homing=False,
-              fire=BARREL_FIRE, ignites=True),
+              fire=BARREL_FIRE, ignites=True, indirect=True),
     # Coalition: cruise missile (not auto-fired: MissileDef); 1300 at the
     # centre destroys a power plant / heliport / repair station, not the main
     # building; cannot be intercepted (projectile kind "missile")
     WeaponDef("cruise_missile", "Cruise Missile", 1300, 0.0, 0.0, "missile", "missile", 1100,
-              splash=80, arc=160.0, homing=False, splash_falloff=0.6),
+              splash=80, arc=160.0, homing=False, splash_falloff=0.6, indirect=True),
 ]}
 
 
@@ -1133,6 +1135,19 @@ def building_def(faction: str, role: str) -> BuildingDef:
 STARTING_OIL = 3500
 OIL_FIELD_RESERVE = 30000        # oil per field before it runs dry (25 min for one rig)
 HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
+
+# -- oil barrels (loose barrels lying around the map) ---------------------------
+#: a harvester that drives up to one takes its oil at once (no refinery trip)
+BARREL_OIL = (200, 1000)         # oil in a barrel: random, multiples of 10
+BARREL_HP = 35.0                 # a bullet burst, a shell or any blast sets it off
+BARREL_PICKUP = 20.0             # px from the barrel to the harvester's rim
+#: barrels per map: about one per 1100 tiles, in point-mirrored pairs
+BARREL_PER_TILE = 1.0 / 1100.0
+BARREL_KEEP_CLEAR = 13.0         # tiles around every start: no barrels
+BARREL_FIRE_FUSE = 1.5           # s a barrel may stand in a burning field
+BARREL_BLAST_RADIUS = 2.6        # tiles for a full barrel (1000 oil)
+BARREL_BLAST_MIN_RADIUS = 1.1    # tiles for the smallest one
+BARREL_BLAST_DAMAGE = 230.0      # at the centre of a full barrel; linear falloff
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
 LOW_POWER_PRODUCTION_FACTOR = 0.5  # production speed when consumption > production
 MAX_QUEUE = 10                   # production queue length per building

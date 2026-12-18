@@ -1655,6 +1655,8 @@ class AIController:
                        and getattr(h, "dock_id", None) is None)
             if not idle and not heading:
                 continue
+            if idle and h.cargo <= 0.0 and self._fetch_barrel(h):
+                continue
             best = max(rigs, key=lambda r: rate(h, r))
             best_rate = rate(h, best)
             if h.cargo >= 200:
@@ -1673,6 +1675,28 @@ class AIController:
                 claimed[cur.id] -= cap - h.cargo
             w.cmd_harvest([h.id], best.id)
             claimed[best.id] += cap - h.cargo
+
+    def _fetch_barrel(self, h) -> bool:
+        """Send an idle, empty harvester to the nearest loose oil barrel it can
+        reach (seen, within 22 tiles, no enemy unit close to it); the oil comes
+        at once, no refinery trip.  True if it was sent."""
+        w = self.world
+        best, bd = None, 22.0 * TILE
+        for b in getattr(w, "barrels", ()):
+            if "fuse" in b or not w.barrel_seen(b, self.pid):
+                continue
+            d = _dist(h.x, h.y, b["x"], b["y"])
+            if d >= bd:
+                continue
+            if any(e.owner != self.pid and e.kind == "unit" and not e.defn.is_object
+                   and _dist(e.x, e.y, b["x"], b["y"]) < 9 * TILE and w.is_visible_to(e, self.pid)
+                   for e in w.entities_in_radius(b["x"], b["y"], 9 * TILE)):
+                continue
+            best, bd = b, d
+        if best is None:
+            return False
+        w.cmd_collect_barrel([h.id], best["id"])
+        return True
 
     def _wanted_harvesters(self) -> int:
         """Harvesters needed to keep up with the rigs' pump rate (1-2 per rig)."""

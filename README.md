@@ -20,13 +20,18 @@ mountains are extruded, and everything casts shadows.
   and the **Napalm** upgrade (see [Faction differences](#faction-differences)).
 * **Procedural post-apocalyptic maps**: desert and dunes, rocky ground,
   lakes, impassable mountain ridges, and destroyed cities with cracked roads,
-  rubble and burnt-out ruins. Each map comes from a seed, in three sizes
-  (64, 96 and 128 tiles).
+  rubble and burnt-out ruins. Each map comes from a seed, in four sizes
+  (64, 96, 128 and 160 tiles).
 * **Oil economy**: plant oil rigs on oil fields, and harvesters carry the
   crude to your refinery. Harvesters can also scoop **shallow** fields
   directly without a rig (half the load rate, only the first 30% of a
   field's capacity); **deep** fields always need a rig. Fields run dry over
-  time.
+  time. **Oil barrels** lie scattered over the map (200-1000 oil each, in
+  mirrored pairs so both sides get the same): drive a harvester over one
+  (or right-click it) and the oil is yours at once, no refinery needed.
+  Barrels are fragile: shells, bullets, fire and burning wrecks set them
+  off, and a big one blows up nearby units and buildings, and its
+  neighbours too.
 * **Energy**: power plants supply energy. On low power, production in
   buildings that consume energy runs at half speed and the cannon and flak
   towers stop firing. The main building,
@@ -225,7 +230,7 @@ environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`
 | `--quickstart FACTION` | skip the menus and start as `coalition` or `raiders` |
 | `--seed N` | map seed for `--quickstart` (default: random) |
 | `--difficulty {easy,normal,hard}` | AI difficulty for `--quickstart` |
-| `--map-size {small,medium,large}` | map size for `--quickstart` |
+| `--map-size {small,medium,large,huge}` | map size for `--quickstart` |
 | `--resources {low,mid,high}` | oil on the map for `--quickstart` |
 | `--no-sound` | disable audio (effects and music) |
 
@@ -466,6 +471,8 @@ destroyed, the oil for its unfinished queue is refunded.
   Improvement their rigs pump 60% more. Harvesters can scoop the **shallow**
   fields without a rig, at half the speed of a rig, until 30% of the field
   is gone ("Surface oil depleted - build an oil rig"); a rig pumps the rest.
+* Oil barrels only show once you have explored their tile. Keep a harvester
+  nearby to grab them, but watch for enemies: the AI collects them too.
 * Each oil field holds 30,000 oil, so a rig runs dry after about 25 minutes.
   Expand to the fields in the middle of the map, and guard those rigs: the
   AI likes to raid them, and it sends an escort to claim them itself once
@@ -541,6 +548,12 @@ destroyed, the oil for its unfinished queue is refunded.
   explodes (up to 2.5 tiles, 250 damage at the centre, a short fire), and
   that can set off the next loaded harvester. Keep harvester routes away
   from the front.
+* **Walls block direct fire.** Rifles, machine guns, tank cannons, tower
+  guns and rocket launchers cannot shoot over a wall, yours or the enemy's;
+  units don't pick targets behind one. Only lobbed weapons fly over: the
+  Coalition **Artillery**, the **Rocket Truck**, the Raiders' **catapult**,
+  bombs and cruise missiles. Aircraft and shots at aircraft ignore walls.
+  Bring artillery, or ram the wall down with a bulldozer.
 * **Bulldozers** can demolish enemy walls and buildings with their blade
   (25 damage/s each); the Raiders' Scrap Plating makes them tougher, hit
   harder and lets them ram light vehicles too.

@@ -233,6 +233,9 @@ class GameMap:
         self.tiles = bytearray(width * height)
         self.heights: List[float] = [0.0] * (width * height)
         self.resources = "mid"          # "low" / "mid" / "high" (see ``generate``)
+        #: loose oil barrels ``(tx, ty, oil)`` (see :func:`place_barrels`); the
+        #: world copies them at the start of a game and saves their live state
+        self.barrels: List[Tuple[int, int, int]] = []
         self.oil_fields: List[OilField] = []
         self.ruins: List[Ruin] = []
         self.start_positions: List[Tuple[int, int]] = []
@@ -321,7 +324,52 @@ class GameMap:
             resources = "mid"
         _Generator(m, random.Random(seed), num_players, resources).run()
         mark_deep_fields(m)
+        place_barrels(m)
         return m
+
+
+def place_barrels(m: GameMap) -> None:
+    """Scatter loose oil barrels over the map (``GameMap.barrels``).
+
+    Like :func:`mark_deep_fields` this has its own string-seeded random
+    stream, so the terrain, cities and oil fields are exactly as before.
+    Barrels lie on open ground away from the starts and oil fields, in
+    pairs mirrored through the map centre with the same amount (fair).
+    """
+    rng = random.Random(f"wasteland-barrels:{m.seed}:{m.width}")
+    n = m.width
+    pairs = max(1, int(round(n * n * data.BARREL_PER_TILE / 2.0)))
+    starts = [(sx + 1.5, sy + 1.5) for sx, sy in m.start_positions[:m.num_players]]
+    field_tiles = {t for f in m.oil_fields for t in f.tiles}
+    taken: List[Tuple[int, int]] = []
+    out: List[Tuple[int, int, int]] = []
+
+    def free(tx: int, ty: int) -> bool:
+        if not (3 <= tx < n - 3 and 3 <= ty < n - 3) or not m.ground_passable(tx, ty):
+            return False
+        if m.tiles[ty * n + tx] == OIL or (tx, ty) in field_tiles:
+            return False
+        if any(math.hypot(tx - sx, ty - sy) < data.BARREL_KEEP_CLEAR for sx, sy in starts):
+            return False
+        return all(abs(tx - ax) + abs(ty - ay) > 3 for ax, ay in taken)
+
+    lo, hi = data.BARREL_OIL
+    tries = 0
+    while len(out) < 2 * pairs and tries < 4000:
+        tries += 1
+        tx, ty = rng.randint(3, n - 4), rng.randint(3, n - 4)
+        mx, my = n - 1 - tx, n - 1 - ty
+        if (tx, ty) == (mx, my) or not free(tx, ty):
+            continue
+        taken.append((tx, ty))
+        if not free(mx, my):
+            taken.pop()
+            continue
+        oil = rng.randrange(lo, hi + 1, 10)
+        out.append((tx, ty, oil))
+        out.append((mx, my, oil))
+        taken.append((mx, my))
+    m.barrels = out
 
 
 def mark_deep_fields(m: GameMap) -> None:
@@ -527,7 +575,8 @@ class _Generator:
     # 3. cities --------------------------------------------------------------
     def place_cities(self) -> None:
         n, rng = self.n, self.rng
-        lo, hi = {64: (2, 2), 96: (2, 3), 128: (3, 4)}.get(n, (2, 3) if n < 112 else (3, 4))
+        lo, hi = {64: (2, 2), 96: (2, 3), 128: (3, 4), 160: (4, 5)}.get(
+            n, (2, 3) if n < 112 else (3, 4))
         count = rng.randint(lo, hi)
         centres: List[Tuple[int, int, int, int]] = []
         tries = 0
@@ -784,7 +833,7 @@ class _Generator:
                 made += 1
 
         # extra fields mid-map, mirrored through the centre for fairness
-        extra = {64: 2, 96: rng.choice((2, 3)), 128: rng.choice((3, 4))}.get(n, 3)
+        extra = {64: 2, 96: rng.choice((2, 3)), 128: rng.choice((3, 4)), 160: 5}.get(n, 3)
         extra = max(0, extra + RESOURCE_EXTRA_FIELDS[self.resources])
         placed = 0
         tries = 0
