@@ -472,7 +472,10 @@ destroyed, the oil for its unfinished queue is refunded.
   Improvement their rigs pump 60% more. Harvesters can scoop the **shallow**
   fields without a rig, at half the speed of a rig, until 30% of the field
   is gone ("Surface oil depleted - build an oil rig"); a rig pumps the rest.
-* Oil barrels only show once you have explored their tile. Keep a harvester
+* Select a harvester and move the mouse over a barrel: the cursor turns into an
+  oil drop with a plus, a plate shows its oil, and a right-click sends the
+  harvester to pick it up. Oil barrels only show once you have explored their
+  tile. Keep a harvester
   nearby to grab them, but watch for enemies: the AI collects them too.
 * Each oil field holds 30,000 oil, so a rig runs dry after about 25 minutes.
   Expand to the fields in the middle of the map, and guard those rigs: the

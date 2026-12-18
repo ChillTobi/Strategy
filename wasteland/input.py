@@ -65,7 +65,7 @@ CURSORS = ("arrow", "select", "move", "attack", "harvest", "build", "heal", "inv
            "rally", "pan", "repair", "pickup", "unload", "bomb", "salvo", "attack_move", "land",
            "repair_building", "field_repair", "sabotage", "mark", "recon", "scanner",
            "missile", "missile_off", "ignite", "force_attack", "attack_ground", "bombard",
-           "ram", "designate") + \
+           "ram", "designate", "collect") + \
     tuple(SCROLL_CURSORS.values())
 
 #: ``World.smart_action`` results shown with their own cursor / command marker
@@ -103,6 +103,7 @@ _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242,
                 "ignite": (255, 120, 40), "launch": (255, 60, 40),
                 "force_attack": (255, 196, 40), "attack_ground": (255, 90, 50),
                 "bombard": (255, 120, 50), "ram": (255, 150, 60), "designate": (255, 50, 40),
+                "collect": (242, 172, 52),
                 "patrol": (120, 200, 255)}
 #: colour of patrol routes and the numbers of the control groups over selected units
 PATROL_COLOR = (120, 200, 255)
@@ -178,6 +179,24 @@ def _make_cursor(kind: str) -> Tuple[pygame.Surface, Tuple[int, int]]:
         pygame.draw.polygon(s, col, drop)
         pygame.draw.polygon(s, dark, drop, 2)
         pygame.draw.line(s, (255, 236, 180), (c - 3, c), (c - 3, c + 5), 2)
+        return s, (c, c)
+    if kind == "collect":
+        # the oil drop of HARVEST, with a plus badge: fetch a loose oil barrel
+        col = (242, 172, 52)
+        drop = [(c - 3, c - 13)]
+        for i in range(13):
+            a = math.pi * i / 12
+            drop.append((c - 3 + math.cos(a) * 8, c + 3 + math.sin(a) * 8))
+        drop.append((c - 11, c + 3))
+        pygame.draw.polygon(s, dark, [(x + 1, y + 1) for x, y in drop])
+        pygame.draw.polygon(s, col, drop)
+        pygame.draw.polygon(s, dark, drop, 2)
+        pygame.draw.line(s, (255, 236, 180), (c - 6, c), (c - 6, c + 5), 2)
+        bx, by = c + 9, c + 9
+        pygame.draw.circle(s, dark, (bx, by), 7)
+        pygame.draw.circle(s, (120, 220, 110), (bx, by), 5)
+        pygame.draw.line(s, dark, (bx - 3, by), (bx + 3, by), 2)
+        pygame.draw.line(s, dark, (bx, by - 3), (bx, by + 3), 2)
         return s, (c, c)
     if kind == "build":
         col = (250, 210, 70)
@@ -833,6 +852,9 @@ class InputController:
                 self._add_marker(target.x, target.y, kind)
             elif kind in ("bomb", "unload", "pickup", "bombard"):
                 self._add_marker(wx, wy, kind)
+            elif kind == "collect":
+                b = w.barrel_at(wx, wy, self.pid)
+                self._add_marker(b["x"] if b else wx, b["y"] if b else wy, "collect")
             else:
                 self._add_marker(wx, wy, "move")
             self._ui_sound()
@@ -1946,6 +1968,8 @@ class InputController:
                 special = self._smart_attack_kind(units, target, wx, wy)
                 if special:
                     return special
+            if act == "harvest" and self.world.barrel_at(wx, wy, self.pid) is not None:
+                return "collect"            # a loose oil barrel: oil drop with a plus
             if act in SMART_CURSORS:
                 return act
         if target is None or self.game.app.ctrl_held():
@@ -2014,7 +2038,8 @@ class InputController:
         elif self.placement_role == "oil_rig" or (
                 not self.placement_role and not self.target_mode and self._press is None
                 and self.hover_id is None and self._hover_still > 0.45):
-            if self.placement_role or not self._draw_fire_label(surf):
+            if self.placement_role or not (self._draw_barrel_label(surf)
+                                           or self._draw_fire_label(surf)):
                 self._draw_field_label(surf)
         if not self.markers:
             return
@@ -2651,6 +2676,26 @@ class InputController:
         surf.set_clip(old)
 
     # -- oil field label --------------------------------------------------------
+    def _draw_barrel_label(self, surf: pygame.Surface) -> bool:
+        """"Oil barrel +640" plate over a seen loose barrel under the mouse (a
+        harvester drives there and takes it on a right-click)."""
+        cam = self.camera
+        pos = self.game.app.mouse_pos
+        if not cam.view_rect.collidepoint(pos):
+            return False
+        wx, wy = cam.screen_to_world(*pos)
+        b = self.world.barrel_at(wx, wy, self.pid)
+        if b is None:
+            return False
+        harv = any(u.defn.can_harvest for u in self.own_units())
+        lines = [(f"Oil barrel  +{int(b['oil'])}", 13, Theme.AMBER_GLOW, True),
+                 ("Right-click with a harvester to collect" if harv
+                  else "A harvester can collect it - no refinery needed", 11,
+                  Theme.GOOD if harv else Theme.TEXT_DIM, False),
+                 ("Explodes when hit!", 11, Theme.WARN, False)]
+        self._plate(surf, pos, lines, below=22)
+        return True
+
     def _draw_field_label(self, surf: pygame.Surface) -> None:
         """"Deep field" / "Oil field" label for the explored oil field under the
         mouse (hover, and while placing an oil rig)."""
