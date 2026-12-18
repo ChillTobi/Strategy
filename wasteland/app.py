@@ -363,6 +363,7 @@ class GameScene(Scene):
         mp = self.app.mouse_pos
         self.renderer.mouse_world = (self.camera.screen_to_world(*mp)
                                      if self.camera.view_rect.collidepoint(mp) else None)
+        self.renderer.group_labels = inp.group_labels()
         self.renderer.draw(surf, self.camera, self.pid, inp.selection, inp.hover_id,
                            inp.placement_info(), inp.drag_rect)
         inp.draw_overlay(surf)

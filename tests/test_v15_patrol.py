@@ -108,7 +108,6 @@ import pytest
 sys.path.insert(0, os.path.dirname(__file__))
 from test_content_ui import bank, click, key, motion, screen_of  # noqa: E402,F401
 from test_v7_front import abil, make_app, select  # noqa: E402,F401
-from wasteland import input as input_mod  # noqa: E402
 
 
 def two_soldiers(app):
@@ -166,25 +165,39 @@ def test_escape_cancels_without_a_patrol(make_app):
     assert all(u.order != "patrol" for u in us)
 
 
-def test_group_numbers_show_only_over_selected_units(make_app, monkeypatch):
+def test_group_numbers_show_only_for_selected_units(make_app):
     app = make_app()
     g, w, us = two_soldiers(app)
     select(app, us)
     g.input.store_group(3)
-    drawn = []
-    real = input_mod.text
-    monkeypatch.setattr(input_mod, "text",
-                        lambda s, *a, **k: (drawn.append(s), real(s, *a, **k))[1])
-    surf = app.screen if hasattr(app, "screen") else pygame.display.get_surface()
-    g.input.draw_overlay(surf)
-    assert drawn.count("3") == 2                  # one badge per selected grouped unit
-    drawn.clear()
-    g.input.select_ids([])
-    g.input.draw_overlay(surf)
-    assert "3" not in drawn                       # nothing selected: no badges
     g.input.select_ids([us[0].id])
-    g.input.draw_overlay(surf)
-    assert drawn.count("3") == 1                  # only the selected one
+    g.input.store_group(5)
+    g.input.select_ids(u.id for u in us)
+    assert g.input.group_labels() == {us[0].id: "3,5", us[1].id: "3"}
+    g.input.select_ids([us[1].id])
+    assert g.input.group_labels() == {us[1].id: "3"}     # only the selected one
+    g.input.select_ids([])
+    assert g.input.group_labels() == {}                  # nothing selected: no numbers
+
+
+def test_group_number_is_a_small_white_number_at_the_bottom_right_corner(make_app):
+    app = make_app()
+    g, w, us = two_soldiers(app)
+    us[1].x += 300                                   # apart, so the areas do not overlap
+    select(app, us[:1])
+    g.input.store_group(4)
+    app.draw()
+    surf = pygame.display.get_surface()
+    sx, sy = screen_of(g, us[0])
+    area = pygame.Rect(int(sx) - 4, int(sy) - 4, 34, 34)       # right / below the unit
+    def whites():
+        return sum(1 for x in range(area.left, area.right) for y in range(area.top, area.bottom)
+                   if surf.get_at((x, y))[:3] == (255, 255, 255))
+    with_label = whites()
+    g.input.select_ids([us[0].id])
+    g.input.groups.clear()
+    app.draw()
+    assert with_label > whites()                      # the number adds white pixels
 
 
 def test_patrol_needs_a_mobile_selection(make_app):

@@ -104,9 +104,8 @@ _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242,
                 "force_attack": (255, 196, 40), "attack_ground": (255, 90, 50),
                 "bombard": (255, 120, 50), "ram": (255, 150, 60), "designate": (255, 50, 40),
                 "patrol": (120, 200, 255)}
-#: colour of patrol routes and the numbers of the control groups over selected units
+#: colour of patrol routes
 PATROL_COLOR = (120, 200, 255)
-GROUP_BADGE_COLOR = (255, 214, 70)
 #: :meth:`World.attack_action` result -> ATTACK-mode cursor (section 13)
 ATTACK_CURSORS = {"attack": "attack", "force_attack": "force_attack",
                   "attack_ground": "attack_ground", "bomb": "bomb", "ram": "ram",
@@ -2006,7 +2005,6 @@ class InputController:
             self._draw_min_range(surf)
         self._draw_build_queue(surf)
         self._draw_patrol(surf)
-        self._draw_group_badges(surf)
         if not self.placement_role and not self.target_mode and self._press is None:
             self._draw_transport_preview(surf)
         if self.wall_mode():
@@ -2102,33 +2100,18 @@ class InputController:
                 route([(cx, cy)] + list(pending), False, True, True)
         surf.set_clip(old)
 
-    def _draw_group_badges(self, surf: pygame.Surface) -> None:
-        """The control group number(s) over every selected own unit that is in
-        a group - only while units are selected."""
+    def group_labels(self) -> Dict[int, str]:
+        """``{id: "2,5"}``: the control group number(s) of every selected own
+        entity that is in a group (empty while nothing is selected); the
+        renderer shows them at the corner of the selection brackets."""
         if not self.groups or not self.selection:
-            return
-        w = self.world
-        cam = self.camera
-        mine = {}
+            return {}
+        mine: Dict[int, List[int]] = {}
         for n in sorted(self.groups):
             for i in self.groups[n]:
                 mine.setdefault(i, []).append(n)
-        old = surf.get_clip()
-        surf.set_clip(cam.view_rect)
-        for e in self.own_units():
-            ns = mine.get(e.id)
-            if not ns or getattr(e, "carried_by", None) is not None:
-                continue
-            sx, sy = cam.world_to_screen(e.x, e.y)
-            lift = (e.radius if hasattr(e, "radius") else 10) + (26 if e.is_air else 14)
-            label = ",".join(str(n) for n in ns[:3])
-            img = text(label, 12, (20, 16, 10), True)
-            r = img.get_rect(center=(int(sx), int(sy - lift)))
-            box = r.inflate(8, 3)
-            pygame.draw.rect(surf, (20, 16, 10), box.inflate(2, 2), border_radius=4)
-            pygame.draw.rect(surf, GROUP_BADGE_COLOR, box, border_radius=3)
-            surf.blit(img, r)
-        surf.set_clip(old)
+        return {e.id: ",".join(str(n) for n in mine[e.id][:3])
+                for e in self.entities() if e.owner == self.pid and e.id in mine}
 
     def _draw_build_queue(self, surf: pygame.Surface) -> None:
         """Dashed route from each selected bulldozer through its construction

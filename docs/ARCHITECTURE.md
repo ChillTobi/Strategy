@@ -2650,5 +2650,8 @@ units only matter for new games.
   `"patrol"`: Shift+click adds a point, a plain click / Enter / right-click starts.
   `InputController.patrol_points` holds the pending route.  Routes of selected
   patrolling units and the pending route are drawn dashed with numbered points.
-* Control group numbers (`InputController._draw_group_badges`) show a gold badge
-  over every selected own unit that is in a group, only while units are selected.
+* Control group numbers: `InputController.group_labels()` gives `{id: "2,5"}` for
+  the selected own entities that are in a group; the game scene hands it to
+  `Renderer.group_labels` and `Renderer._group_label` draws a small white number at
+  the bottom right corner of the selection brackets (units and buildings), only
+  while they are selected.

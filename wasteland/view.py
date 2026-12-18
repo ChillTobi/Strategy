@@ -159,9 +159,13 @@ class WorldRenderer:
         #: their smoke trails: id(projectile) -> [last seen, [(x, y, z), ...]]
         self._trails: Dict[int, list] = {}
         self._font: Optional[pygame.font.Font] = None
+        self._group_font: Optional[pygame.font.Font] = None
         #: world position of the mouse (set by the game scene before ``draw``;
         #: hovered sniper marks show their ring labels)
         self.mouse_world: Optional[Tuple[float, float]] = None
+        #: control group numbers of the selected own entities ({id: "2,5"}), set by the
+        #: game scene before each draw; shown at the corner of the selection brackets
+        self.group_labels: Dict[int, str] = {}
         self._fires_vis: list = []                # burning fields drawn this frame
         self._fire_layout: Dict[tuple, list] = {} # (fire id, n) -> flame tongue spots
         self._fire_acc: Dict[object, float] = {}  # smoke emission accumulators
@@ -1465,6 +1469,22 @@ class WorldRenderer:
             pygame.draw.line(surf, color, (cx, cy), (cx + dx * ln, cy), width)
             pygame.draw.line(surf, color, (cx, cy), (cx, cy + dy * ln), width)
 
+    def _group_label(self, surf, ent_id: int, rect: pygame.Rect) -> None:
+        """The control group number(s) of a selected entity: a small white number
+        just inside the bottom right corner of its selection brackets."""
+        label = self.group_labels.get(ent_id)
+        if not label or not pygame.font.get_init():
+            return
+        if self._group_font is None:
+            self._group_font = pygame.font.Font(None, 15)
+        img = self._group_font.render(label, True, (255, 255, 255))
+        shade = self._group_font.render(label, True, (10, 10, 8))
+        x = rect.right - img.get_width() - 2
+        y = rect.bottom - img.get_height() - 1
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            surf.blit(shade, (x + dx, y + dy))
+        surf.blit(img, (x, y))
+
     @staticmethod
     def _bar(surf, x: int, y: int, w: int, h: int, ratio: float, color=None) -> None:
         ratio = max(0.0, min(1.0, ratio))
@@ -1500,6 +1520,8 @@ class WorldRenderer:
         r = rect.inflate(-2, -2)
         if sel:
             self._brackets(surf, r, _OWN_SEL if own else _ENEMY_SEL, 5)
+            if own:
+                self._group_label(surf, u.id, r)
         elif hov:
             self._brackets(surf, r, _HOVER, 4)
         bw = max(14, min(30, r.w))
@@ -1625,6 +1647,8 @@ class WorldRenderer:
             br = pygame.Rect(fx0 + 1, rect.top + 2, fw - 2, fy0 + fh - rect.top - 3)
             col = (_OWN_SEL if own else _ENEMY_SEL) if sel else _HOVER
             self._brackets(surf, br, col, 9 if sel else 6, 2 if sel else 1)
+            if sel and own:
+                self._group_label(surf, b.id, br)
         if sel or hov or ratio < 0.999:
             bw = max(24, int(fw * 0.7))
             self._bar(surf, int(fx0 + (fw - bw) / 2), max(rect.top - 6, fy0 - 80), bw, 3, ratio)
