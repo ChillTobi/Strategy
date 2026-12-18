@@ -228,6 +228,7 @@ class World:
         self.entities: Dict[int, Entity] = {}
         self.projectiles: List[Projectile] = []
         self.building_grid: List[int] = [0] * (W * H)
+        self._has_walls = False      # any wall ever placed (cheap line-of-fire exit)
         self.next_id = 1
         self._events: List[dict] = []
         self.path_queue: List[int] = []
@@ -355,6 +356,8 @@ class World:
     def _occupy(self, b: Building) -> None:
         """Put a building on the grid: all footprint tiles, blocking all but its pad."""
         W = self.map.width
+        if b.defn.wall:
+            self._has_walls = True
         for (x, y) in b.tiles():
             if self.map.in_bounds(x, y):
                 self.building_grid[y * W + x] = b.id
@@ -4933,10 +4936,67 @@ class World:
                 continue        # too close for a lobbed shot
             if not self.is_visible_to(e, owner):
                 continue
+            if self._has_walls and not self._can_shoot_over(ent, e):
+                continue        # a wall is in the way of every weapon that could hit
             score = self.target_score(ent, e, d)
             if score < bests:
                 best, bests = e, score
         return best
+
+    def wall_between(self, x0: float, y0: float, x1: float, y1: float,
+                     ignore: Tuple[int, ...] = ()) -> bool:
+        """True if a standing wall lies on the straight line (x0, y0)-(x1, y1).
+
+        Walls of every side block; the tiles of the ``ignore`` entities (the
+        shooter's and the target's own) never do."""
+        if not self._has_walls:
+            return False
+        W = self.map.width
+        grid = self.building_grid
+        dx, dy = x1 - x0, y1 - y0
+        steps = max(1, int(math.hypot(dx, dy) / (TILE * 0.4)))
+        last = None
+        for i in range(steps + 1):
+            t = i / steps
+            tx = int((x0 + dx * t) // TILE)
+            ty = int((y0 + dy * t) // TILE)
+            if (tx, ty) == last or not self.map.in_bounds(tx, ty):
+                continue
+            last = (tx, ty)
+            bid = grid[ty * W + tx]
+            if bid and bid not in ignore:
+                b = self.entities.get(bid)
+                if b is not None and b.alive and b.kind == "building" and b.defn.wall:
+                    return True
+        return False
+
+    def line_blocked(self, shooter: Entity, weapon: data.WeaponDef, x: float, y: float,
+                     target: Optional[Entity] = None) -> bool:
+        """Does a wall stop a shot of ``weapon`` from ``shooter`` to (x, y)?
+
+        Only direct-fire weapons on the ground are blocked; lobbed weapons
+        (``WeaponDef.indirect``), air shooters and air targets are not."""
+        if (not self._has_walls or weapon.indirect or shooter.air_layer
+                or (target is not None and target.air_layer)):
+            return False
+        ign = (shooter.id,) if target is None else (shooter.id, target.id)
+        return self.wall_between(shooter.x, shooter.y, x, y, ign)
+
+    def _can_shoot_over(self, ent: Entity, e: Entity) -> bool:
+        """Some weapon of ``ent`` that can hit ``e`` is not stopped by a wall."""
+        if ent.air_layer or e.air_layer:
+            return True
+        blocked = None
+        for w in ent.weapons:
+            if not w.targets_ground:
+                continue
+            if w.indirect:
+                return True
+            if blocked is None:
+                blocked = self.wall_between(ent.x, ent.y, e.x, e.y, (ent.id, e.id))
+            if not blocked:
+                return True
+        return not ent.weapons
 
     @staticmethod
     def effectiveness(ent: Entity, e: Entity) -> float:

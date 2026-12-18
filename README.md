@@ -534,6 +534,12 @@ destroyed, the oil for its unfinished queue is refunded.
   explodes (up to 2.5 tiles, 250 damage at the centre, a short fire), and
   that can set off the next loaded harvester. Keep harvester routes away
   from the front.
+* **Walls block direct fire.** Rifles, machine guns, tank cannons, tower
+  guns and rocket launchers cannot shoot over a wall, yours or the enemy's;
+  units don't pick targets behind one. Only lobbed weapons fly over: the
+  Coalition **Artillery**, the **Rocket Truck**, the Raiders' **catapult**,
+  bombs and cruise missiles. Aircraft and shots at aircraft ignore walls.
+  Bring artillery, or ram the wall down with a bulldozer.
 * **Bulldozers** can demolish enemy walls and buildings with their blade
   (25 damage/s each); the Raiders' Scrap Plating makes them tougher, hit
   harder and lets them ram light vehicles too.

@@ -373,6 +373,12 @@ class Entity:
                 continue
             if magazine > 0 and self.ammo <= 0:
                 break           # out of ammunition: rearm on a heliport
+            if world.line_blocked(self, w, tx, ty, target):
+                # a wall is in the way: direct fire is held; a unit that picked
+                # the target itself looks for another one
+                if target is not None and self.auto_target:
+                    self.target_id = None
+                continue
             if target is not None:
                 world.fire(self, w, target)
             else:

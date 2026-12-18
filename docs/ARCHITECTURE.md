@@ -2601,3 +2601,17 @@ units only matter for new games.
   the infantry-mix weights and the scout candidates must get `"patrol_jeep"`
   for the Coalition (the role check `unit_available` keeps the Raiders on the
   buggy).
+
+
+## 17. Walls block direct fire
+
+* `WeaponDef.indirect` (truck_cannon, guided_rocket, salvo_rocket, fire_barrel,
+  heavy_bomb, cruise_missile) shoots over walls; every other weapon is direct.
+* `World.wall_between(x0, y0, x1, y1, ignore)` samples the line over
+  `building_grid` (any wall of any side, standing, except the `ignore` ids);
+  it exits at once while no wall was ever built (`_has_walls`).
+  `World.line_blocked(shooter, weapon, x, y, target)` adds the exceptions:
+  indirect weapons, air shooters and air targets are never blocked.
+* `find_target` skips targets for which every ground weapon is blocked;
+  `Entity.update_weapons` holds a blocked direct shot and an auto-targeting
+  unit drops that target and looks for another one.
