@@ -238,13 +238,5 @@ def test_only_snipers_get_the_toggle_and_it_does_not_call_for_help():
     assert sn.target_id is None and sn.help_home is None
 
 
-def test_sniper_does_visible_damage_to_a_building():
-    w = arena()
-    enemy_alive(w)
-    sn = w.spawn_unit(0, "sniper", T(10), T(20))
-    b = w.spawn_building(1, "power_plant", 20, 18)
-    hp0 = b.hp
-    w.cmd_attack([sn.id], b.id)
-    run(w, 30.0)
-    assert hp0 - b.hp > 25            # roughly 8 hp per 3 s shot - weak, but not nothing
-    assert data.damage_multiplier("sniper", "building") == 0.15
+def test_sniper_barely_scratches_a_building():
+    assert data.damage_multiplier("sniper", "building") == 0.02

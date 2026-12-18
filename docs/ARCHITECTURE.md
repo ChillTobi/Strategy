@@ -856,7 +856,7 @@ three parts exist with defaults and are saved and loaded.
 
 | Role | Coalition | Raiders | Kind | Cost C/R | HP C/R | Notes |
 |---|---|---|---|---|---|---|
-| `sniper` | Sniper | Deadeye | infantry | 400 / 360 | 40 / 34 | barracks, speed 34/38, sight 10, build 12 s. `sniper_rifle`: 70 dmg (Raiders 64), 9 tiles (2x rifle), 3.0 s, warhead `sniper`, ground only. One shot kills any soldier / rocket soldier / medic of either faction; vs vehicles x0.03–0.10, buildings x0.15 (about 3.5 dps - slow, but it works). `stealth` + `mark` (10.7). |
+| `sniper` | Sniper | Deadeye | infantry | 400 / 360 | 40 / 34 | barracks, speed 34/38, sight 10, build 12 s. `sniper_rifle`: 70 dmg (Raiders 64), 9 tiles (2x rifle), 3.0 s, warhead `sniper`, ground only. One shot kills any soldier / rocket soldier / medic of either faction; vs vehicles x0.03–0.10, buildings x0.02. `stealth` + `mark` (10.7). |
 | `engineer` | Combat Engineer | Wrecker | infantry | 500 / 450 | 50 / 42 | barracks, speed 36/40, sight 6, build 10 s, `sidearm`. Field repair 7.5 hp/s (1/4 of the repair station, free), range 1.5 tiles. Sabotage: 5 s next to an enemy building destroys it; main building instead loses 40 % of its max hp. |
 | `recon_scanner` | Recon Scanner | Junk Scanner | category `"object"` | – | 60 / 51 | dropped by a Hawk (upgrade `recon_drop`), never produced, speed 0, sight 7 (its fog reveal), armour light, `lifetime` 240 s; it may be dropped into water (exact spot, no `drop_spot`). |
 | `concrete_wall` | Concrete Wall | Scrap Wall | building 1x1 | 30 / 30 | 600 / 540 | power 0, sight 1, build 2.5 s per segment, no prereq. `wall`, `auto_target False`, `counts_for_victory False`. Drag-placed (10.5). |
@@ -901,7 +901,7 @@ World validation uses the `ALL_*` tuples.
 ### 10.3 `data.py` — new fields and constants
 
 ```python
-# warhead "sniper": inf 1.0, light 0.10, medium 0.05, heavy 0.03, building 0.15, air 0
+# warhead "sniper": inf 1.0, light 0.10, medium 0.05, heavy 0.03, building 0.02, air 0
 # weapons "sniper_rifle", "sidearm"; heli_mg.targets_air = True
 class FortifyDef:  deploy_time=3.0; range_mult=1.5; resist_warheads=("mg","autocannon","sniper");
                    resist_mult=0.5; mark_range_mult=0.0 (cannon truck 3.0)
@@ -2674,4 +2674,4 @@ units only matter for new games.
 
 ### 19.x Sniper FIRE ON SIGHT
 
-`Unit.fire_on_sight` (default True, saved). `World.cmd_fire_on_sight(ids, on=None)` toggles it for snipers (hotkey V). While off, `find_target`, `_retaliate` and `_call_for_help` skip the sniper, so it stays hidden until it gets an order; ordered attacks, designations and marks still work. Switching it off drops an automatic target. The sniper's building multiplier is 0.15, so an ordered attack on a building has a visible effect.
+`Unit.fire_on_sight` (default True, saved). `World.cmd_fire_on_sight(ids, on=None)` toggles it for snipers (hotkey V). While off, `find_target`, `_retaliate` and `_call_for_help` skip the sniper, so it stays hidden until it gets an order; ordered attacks, designations and marks still work. Switching it off drops an automatic target.

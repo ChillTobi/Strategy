@@ -77,7 +77,7 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     "he":         dict(infantry=1.00, light=0.90, medium=0.80, heavy=0.60, building=0.80, air=0.00),
     "bomb":       dict(infantry=0.80, light=1.00, medium=1.00, heavy=1.00, building=1.00, air=0.00),
     # feature update 3: precision rifle, deadly to infantry, useless vs armour
-    "sniper":     dict(infantry=1.00, light=0.10, medium=0.05, heavy=0.03, building=0.15, air=0.00),
+    "sniper":     dict(infantry=1.00, light=0.10, medium=0.05, heavy=0.03, building=0.02, air=0.00),
     # faction update: flame stream (Raiders' flamethrower), burning oil barrel
     # (catapult truck) and the Coalition's cruise missile
     "flame":      dict(infantry=1.00, light=0.45, medium=0.25, heavy=0.12, building=0.90, air=0.00),
