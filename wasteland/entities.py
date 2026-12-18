@@ -211,8 +211,15 @@ class Entity:
         return self._weapon_min
 
     @property
+    def sight_tiles(self) -> float:
+        """Field of view (tiles): the unit's own sight, but never less than its
+        longest weapon reach plus ``data.SIGHT_RANGE_MARGIN`` (5%) - a fortified
+        artillery or a tower with more range sees correspondingly further."""
+        return max(self.defn.sight, self.max_range() / TILE * data.SIGHT_RANGE_MARGIN)
+
+    @property
     def sight_px(self) -> float:
-        return self.defn.sight * TILE
+        return self.sight_tiles * TILE
 
     @property
     def selected_radius(self) -> float:
@@ -562,6 +569,11 @@ class Unit(Entity):
         #: an idle unit moved away from its guard post to fight: it walks back
         #: once nothing is left to shoot
         self.left_post = False
+        #: called to help a friend under attack: the post to return to afterwards
+        #: and the time until which the unit stays out at the fight (see
+        #: ``World._call_for_help``)
+        self.help_home: Optional[Tuple[float, float]] = None
+        self.help_until = 0.0
         #: harvester scooping a shallow oil field directly (no rig): the field
         #: and the spot on it
         self.field_id: Optional[int] = None
@@ -606,7 +618,7 @@ class Unit(Entity):
                # review fixes
                "paid", "lift_reach",
                # balance tweaks (section 14)
-               "hold_fire", "left_post", "field_id", "scoop_pos", "field_auto",
+               "hold_fire", "left_post", "help_home", "help_until", "field_id", "scoop_pos", "field_auto",
                "designate_id", "designate_pos",
                # Patrol Jeep / MedVehicle (section 15)
                "med_active", "med_targets", "med_t", "med_pulse_t")
@@ -630,6 +642,8 @@ class Unit(Entity):
         u.path = [_tup(p) for p in u.path]
         u.move_queue = [_tup(p) for p in u.move_queue]
         u.patrol_pts = [_tup(p) for p in u.patrol_pts]
+        if u.help_home is not None:
+            u.help_home = _tup(u.help_home)
         u.build_queue = [int(i) for i in u.build_queue]
         u.load_ids = [int(i) for i in u.load_ids]
         u.med_targets = [int(i) for i in u.med_targets]
@@ -878,6 +892,7 @@ class Unit(Entity):
         self.patrol_pts = []
         self.patrol_i = 0
         self.patrol_wait = 0.0
+        self.help_home = None           # a new order ends a call for help
         self.build_queue = []
         self.fix_id = None
         self.fix_state = ""
@@ -1301,6 +1316,11 @@ class Unit(Entity):
             # nothing to shoot: walk back to the guard post if we left it to
             # fight (whatever ended the fight: the target died, fled out of
             # sight or out of the leash)
+            if self.help_home is not None and world.time >= self.help_until:
+                # called to a friend's help: back to the original post
+                self.guard_pos = self.help_home
+                self.help_home = None
+                self.left_post = True
             if self.chase_pos is not None or self.left_post:
                 gx, gy = self.guard_pos
                 if math.hypot(gx - self.x, gy - self.y) > 24.0:

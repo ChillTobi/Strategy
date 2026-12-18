@@ -38,6 +38,13 @@ START_FIELD_TILES = 17
 PATH_BUDGET = 3000
 #: seconds between two "under_attack" events for the same player
 UNDER_ATTACK_THROTTLE = 8.0
+#: friends under attack call idle armed units: within this many tiles of a
+#: building / a unit, at most once per ``HELP_COOLDOWN`` s per victim
+HELP_RADIUS_BUILDING = 20.0
+HELP_RADIUS_UNIT = 12.0
+HELP_COOLDOWN = 2.0
+#: seconds a helper stays out at the fight before it may go back to its post
+HELP_STAY = 6.0
 #: unguided shells (cannons, artillery): a unit within its body radius + this
 #: (px) of the impact point takes the direct hit
 SHELL_HIT_SLACK = 6.0
@@ -248,6 +255,7 @@ class World:
         #: sliced path search in progress: (unit id, goal, PathSearch)
         self._active_search = None
         self.under_attack_t: List[float] = [-1e9, -1e9]
+        self._help_t: Dict[int, float] = {}     # victim id -> last call for help
         self.depleted_fields: List[int] = [f.id for f in m.oil_fields if f.reserve <= 0]
         #: temporary fog reveals: dicts with "pid", "x", "y" (world px),
         #: "radius" (px), "until" (world time), "kind" ("recon": com station;
@@ -717,7 +725,7 @@ class World:
             p = self.players[e.owner]
             vis, exp = p.visible, p.explored
             cx, cy = int(e.x // TILE), int(e.y // TILE)
-            r = int(e.defn.sight + (max(e.w, e.h) // 2 if e.kind == "building" else 0))
+            r = int(e.sight_tiles + (max(e.w, e.h) // 2 if e.kind == "building" else 0))
             if e.kind == "building" and not e.complete:
                 if e.build_progress <= 0.0:
                     continue    # a bare site sees nothing until a bulldozer works on it
@@ -3107,11 +3115,12 @@ class World:
         return 1
 
     def drop_scanner(self, heli: Unit, x: float, y: float) -> Optional[Unit]:
-        """Drop one scanner box of ``heli`` onto the ground at / near (x, y)."""
+        """Drop one scanner box of ``heli`` at (x, y) - exactly there, also
+        into water (the box is a static object, it needs no passable ground)."""
         sd = heli.defn.scanner
         if sd is None or heli.scanners <= 0:
             return None
-        spot = self.drop_spot(x, y, None, max_radius=3) or self.clamp_point(x, y)
+        spot = self.clamp_point(x, y)
         box = self.spawn_unit(heli.owner, sd.role, spot[0], spot[1])
         heli.scanners -= 1
         heli.last_fire = self.time
@@ -5252,6 +5261,8 @@ class World:
                 self._muzzle_flash(target.owner, attacker, target)
             if attacker is not None and target.hp > 0:
                 self._retaliate(target, attacker)
+            if attacker is not None:
+                self._call_for_help(target, attacker)
         if target.hp <= 0:
             self.kill(target, by_pid, by_id)
 
@@ -5275,6 +5286,49 @@ class World:
                                  "radius": mf.radius_px, "until": until, "kind": "flash",
                                  "src": shooter.id})
         self._reveal_circle(pid, shooter.x, shooter.y, mf.radius_px)    # seen at once
+
+    def _call_for_help(self, victim: Entity, attacker: Entity) -> None:
+        """A building or unit is hit: the idle armed units of its owner nearby
+        go to its help.  They attack the attacker when they can see it (else they
+        walk to the victim and look around), fight on a leash around the fight
+        and walk back to their post afterwards.  Support units, harvesters,
+        builders, units holding fire and units busy with an order stay out."""
+        now = self.time
+        if self._help_t.get(victim.id, -1e9) > now - HELP_COOLDOWN:
+            return
+        self._help_t[victim.id] = now
+        owner = victim.owner
+        radius = (HELP_RADIUS_BUILDING if victim.kind == "building" else HELP_RADIUS_UNIT) * TILE
+        seen = self.is_visible_to(attacker, owner)
+        vx, vy = victim.x, victim.y
+        for u in self._query(vx, vy, radius):
+            if (u is victim or u.kind != "unit" or u.owner != owner or not u.alive
+                    or u.order not in ("idle", "guard") or not u.weapons or u.immobile):
+                continue
+            d = u.defn
+            if (d.can_heal or d.can_field_repair or d.can_harvest or d.can_build
+                    or u.carried_by is not None or getattr(u, "hold_fire", False)):
+                continue
+            cur = self.get(u.target_id) if u.target_id is not None else None
+            if cur is not None and cur.alive:
+                continue                    # busy fighting already
+            if seen:
+                if not u.can_attack(attacker):
+                    continue
+                if self._infantry_hunter(u) and not (attacker.kind == "unit"
+                                                     and attacker.is_infantry):
+                    continue
+                if u.ammo_max > 0 and self.effectiveness(u, attacker) < data.AMMO_MIN_EFF:
+                    continue
+                u.target_id = attacker.id
+                u.auto_target = True
+            if u.help_home is None:
+                u.help_home = u.guard_pos or (u.x, u.y)
+            u.guard_pos = (attacker.x, attacker.y) if seen else (vx, vy)
+            u.help_until = now + HELP_STAY
+            u.left_post = True
+            if not seen:
+                u.set_goal(self, vx, vy)
 
     def _retaliate(self, victim: Entity, attacker: Entity) -> None:
         if not victim.weapons or not victim.can_attack(attacker):

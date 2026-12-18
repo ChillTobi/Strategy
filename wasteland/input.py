@@ -2178,9 +2178,9 @@ class InputController:
 
     # -- heavy helicopter transport (section 13) --------------------------------
     def _draw_transport_preview(self, surf: pygame.Surface) -> None:
-        """Right-click preview of selected transports: where a loaded one
-        would land to unload (an H ring on the landing spot, red "NO PLACE
-        TO LAND" when there is none) and "LAND & LOAD" over own cargo."""
+        """Right-click preview of selected transports: BOARD / "LAND & LOAD" over
+        own cargo.  Open ground shows nothing: a loaded transport just moves
+        there (unloading is the UNLOAD button)."""
         units = self.own_units()
         helis = [u for u in units if u.defn.can_transport and u.heli_mode == "transport"]
         cam = self.camera
@@ -2208,30 +2208,6 @@ class InputController:
                 lines = [("LAND & LOAD", 13, col, True),
                          (f"lands next to the {what}", 11, Theme.TEXT_DIM, False)]
             self._plate(surf, pos, lines, below=22)
-        elif target is None:
-            loaded = [h for h in helis if h.has_cargo]
-            if loaded:
-                h = min(loaded, key=lambda u: (u.x - wx) ** 2 + (u.y - wy) ** 2)
-                spot = w.landing_spot(wx, wy, h)
-                if spot is None:
-                    self._plate(surf, pos, [("NO PLACE TO LAND", 13, Theme.BAD, True)],
-                                below=22)
-                else:
-                    sx, sy = cam.world_to_screen(*spot)
-                    r = int(max(h.defn.radius, 12) + 4)
-                    _dashed_line(surf, col, cam.world_to_screen(h.x, h.y, getattr(h, "z", 0.0)),
-                                 (sx, sy), 6, 1)
-                    _dashed_circle(surf, col, (sx, sy), r, 24)
-                    for x in (sx - 5, sx + 5):
-                        pygame.draw.line(surf, col, (x, sy - 6), (x, sy + 6), 2)
-                    pygame.draw.line(surf, col, (sx - 5, sy), (sx + 5, sy), 2)
-                    if h.carried is not None:
-                        what = h.carried.defn.name
-                    else:
-                        n = len(h.passengers)
-                        what = f"{n} passenger{'s' if n != 1 else ''}"
-                    self._plate(surf, (sx, sy), [("LAND & UNLOAD", 13, col, True),
-                                                 (what, 11, Theme.TEXT_DIM, False)], below=r + 6)
         surf.set_clip(old)
 
     def _draw_jeep_preview(self, surf: pygame.Surface, units, pos) -> None:
@@ -2403,7 +2379,7 @@ class InputController:
                 sd = data.unit_def(heli.faction, role)
                 radius, life = sd.sight_px, sd.lifetime
             except KeyError:
-                radius, life = 7 * TILE, 120.0
+                radius, life = 7 * TILE, 240.0
             _dashed_line(surf, (120, 230, 255), cam.world_to_screen(heli.x, heli.y,
                                                                    getattr(heli, "z", 0.0)), pos)
             self._area(surf, pos, radius, (120, 230, 255))
