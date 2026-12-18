@@ -2634,7 +2634,7 @@ class Sidebar:
             return "Fire at Mark"
         if b.role == "scanner":
             lines.append(("Fly to a spot and drop a recon scanner box: it reveals the area "
-                          "for 2 minutes. One box per helicopter, reloaded on a heliport.", T))
+                          "for 4 minutes, also in water. One box per helicopter, reloaded on a heliport.", T))
             lines.append((f"{key}then left-click the spot. {cancel}", D))
             if b.reason:
                 lines.append((b.reason, Theme.WARN))

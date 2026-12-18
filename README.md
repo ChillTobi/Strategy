@@ -466,7 +466,7 @@ destroyed, the oil for its unfinished queue is refunded.
 * Keep an eye on the energy bar. Most buildings draw power, and on **low
   power** production is halved, research halts and the cannon and flak
   towers stop firing. Switch off what you do not need right now (O).
-* A rig pumps 26 oil/s into its storage (max 1500). One harvester per rig
+* A rig pumps 30 oil/s into its storage (max 1500). One harvester per rig
   keeps up with that on short routes. Build extra harvesters in the factory
   for distant fields. About half of the oil fields are **deep**: with Drill
   Improvement their rigs pump 60% more. Harvesters can scoop the **shallow**
@@ -632,7 +632,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; the mode is switched on a heliport (also with bombs loaded) |
 | flamethrower (Raiders only) | - | Torcher | barracks | - / 270 | - / 60 | infantry | - / 38 | Flamethrower (12 dmg every 0.3 s, 2.5 tiles, ground, flame warhead); leaves burning patches (0.75 tiles, 2.5 s); attacking an oil rig sets it on fire |
 | catapult truck (Raiders only) | - | Barrel Slinger | factory | - / 900 | - / 255 | medium | - / 65 | Burning Oil Barrel (70 dmg, 3 to 11 tiles, ground incl. buildings, every 5.5 s, splash 48 px); leaves a burning field (2 tiles, 8 s); crushes infantry |
-| recon scanner | Recon Scanner | Junk Scanner | dropped by a Hawk (Recon Drop) | - | 60 / 51 | light | - | Reveals 7 tiles around it for 2 min, then expires |
+| recon scanner | Recon Scanner | Junk Scanner | dropped by a Hawk (Recon Drop) | - | 60 / 51 | light | - | Reveals 7 tiles around it for 4 min (also when dropped into water), then expires |
 
 ### Buildings
 
@@ -641,14 +641,14 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | main building | Command Center | Stronghold | 3x3 | 4000 / 4000 (45 s; free at the start) | 3000 / 2700 | +40 | - (start building; bulldozers build more, also without one) | Dozer; Machine Cannon (22 dmg, 8 tiles, ground+air); cannot be sold; losing one of several is no defeat |
 | power plant | Power Plant | Scrap Generator | 2x2 | 300 / 270 | 700 / 630 | +100 | - | Generates energy for the base. |
 | refinery | Refinery | Crude Refinery | 3x2 | 2000 / 2000 | 1100 / 990 | -30 | - | comes with a free harvester; sells for 1600 |
-| oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 26 oil/s, stores 1500, must sit on an oil field |
+| oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 30 oil/s, stores 1500, must sit on an oil field |
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Combat Engineer, Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training |
 | light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Tower Autocannon (12 dmg, 7 tiles, ground+air); fires without power |
 | factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy, the Flak Jeep and the Barrel Slinger |
 | heliport | Heliport | Rotor Pad | 2x2 | 1000 / 900 | 900 / 810 | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
 | com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; **Recon**: reveals 6 tiles anywhere for 10 s, reload 2 min; unlocks flak tower, rocket truck and (Coalition) artillery |
 | repair station | Repair Depot | Grease Pit | 3x3 | 900 / 810 | 1000 / 900 | -30 | factory | repairs vehicles and helicopters on its pad, 30 hp/s; costs 1/4 of the unit's cost per full repair; units parked on the pad can be sold for 80% |
-| cannon tower | Cannon Tower | Thumper Tower | 1x1 | 700 / 630 | 900 / 810 | -25 | factory | Tower Cannon (85 dmg, 7.5 tiles, ground, splash 16 px); needs power to fire |
+| cannon tower | Cannon Tower | Thumper Tower | 1x1 | 700 / 630 | 900 / 810 | -25 | factory | Tower Cannon (85 dmg, 9.4 tiles, ground, splash 16 px); needs power to fire |
 | flak tower | Flak Tower | Sky Shredder | 1x1 | 600 / 540 | 600 / 540 | -20 | com station | Flak Battery (2 x 24 dmg, 9 tiles, air, splash 16 px); needs power to fire |
 | concrete wall | Concrete Wall | Scrap Wall | 1x1 | 30 / 30 | 600 / 540 | 0 | - | blocks ground units (not aircraft); placed as a dragged line of up to 24 segments |
 | science center | Science Center | Tinker Lab | 3x3 | 1500 / 1350 | 1200 / 1080 | -50 | factory | researches the upgrades below; unlocks the heavy tank; research halts while disabled or on low power |

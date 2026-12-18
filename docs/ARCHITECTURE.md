@@ -858,7 +858,7 @@ three parts exist with defaults and are saved and loaded.
 |---|---|---|---|---|---|---|
 | `sniper` | Sniper | Deadeye | infantry | 400 / 360 | 40 / 34 | barracks, speed 34/38, sight 10, build 12 s. `sniper_rifle`: 70 dmg (Raiders 64), 9 tiles (2x rifle), 3.0 s, warhead `sniper`, ground only. One shot kills any soldier / rocket soldier / medic of either faction; vs vehicles x0.03–0.10, buildings x0.02. `stealth` + `mark` (10.7). |
 | `engineer` | Combat Engineer | Wrecker | infantry | 500 / 450 | 50 / 42 | barracks, speed 36/40, sight 6, build 10 s, `sidearm`. Field repair 7.5 hp/s (1/4 of the repair station, free), range 1.5 tiles. Sabotage: 5 s next to an enemy building destroys it; main building instead loses 40 % of its max hp. |
-| `recon_scanner` | Recon Scanner | Junk Scanner | category `"object"` | – | 60 / 51 | dropped by a Hawk (upgrade `recon_drop`), never produced, speed 0, sight 7 (its fog reveal), armour light, `lifetime` 120 s. |
+| `recon_scanner` | Recon Scanner | Junk Scanner | category `"object"` | – | 60 / 51 | dropped by a Hawk (upgrade `recon_drop`), never produced, speed 0, sight 7 (its fog reveal), armour light, `lifetime` 240 s; it may be dropped into water (exact spot, no `drop_spot`). |
 | `concrete_wall` | Concrete Wall | Scrap Wall | building 1x1 | 30 / 30 | 600 / 540 | power 0, sight 1, build 2.5 s per segment, no prereq. `wall`, `auto_target False`, `counts_for_victory False`. Drag-placed (10.5). |
 | `science_center` | Science Center | Tinker Lab | building 3x3 | 1500 / 1350 | 1200 / 1080 | power -50, sight 6, build 24 s, needs the **Factory**. Researches `cannon_150mm`, `drill_improvement`, `recon_drop`, `trophy_system`. |
 
@@ -2655,3 +2655,19 @@ units only matter for new games.
   `Renderer.group_labels` and `Renderer._group_label` draws a small white number at
   the bottom right corner of the selection brackets (units and buildings), only
   while they are selected.
+
+
+## 19. Calls for help, field of view, scanner
+
+* `World._call_for_help(victim, attacker)` (from `damage`, throttled per victim):
+  idle / guarding armed units of the victim's owner within 12 tiles (20 for a
+  building) go to its help - attack a visible attacker, else walk to the victim -
+  on a leash, then back to their old post (`Unit.help_home`, `help_until`).
+  Medics, engineers, harvesters, builders, units holding fire or busy stay out.
+  The AI's `_detect_threats` also watches every own armed unit not in a wave (not
+  only workers) and reaches 16 tiles; its base radius is 12 tiles (10 at outposts).
+* Field of view: `Entity.sight_tiles` = max(defn.sight, longest weapon range x
+  `SIGHT_RANGE_MARGIN` 1.05); the fog uses it, so a fortified artillery and the
+  cannon tower see 5% past their reach.
+* Recon scanner: `lifetime` 240 s; `drop_scanner` places the box exactly where it
+  is aimed, also on water.

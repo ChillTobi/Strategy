@@ -790,6 +790,7 @@ def test_missile_flight_warning_and_blast():
                (("power_plant", 30), ("heliport", 38), ("repair_station", 46))}
     hq = w.spawn_building(1, "main_building", 30, 40)
     tank = w.spawn_unit(1, "heavy", T(40), T(46))
+    tank.hold_fire = True        # (an idle tank would drive off to help the buildings hit before)
     for b in list(targets.values()) + [hq]:
         assert b.hp == b.max_hp
     shots = [(b, b.x, b.y) for b in targets.values()] + [(hq, hq.x, hq.y), (tank, tank.x,

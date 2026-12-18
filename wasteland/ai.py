@@ -991,14 +991,19 @@ class AIController:
         blind: Optional[Tuple[float, float]] = None
         # 1) property that lost hp: the attacker is a threat (seen or not)
         new_mem: Dict[int, float] = {}
+        wave_ids = set(self.wave)
         for e in list(own_b) + [u for u in w.units_of(self.pid)
-                                if u.defn.can_harvest or u.defn.can_build]:
+                                if u.defn.can_harvest or u.defn.can_build
+                                or (u.id not in wave_ids and u.weapons)]:
             last = self.hp_memory.get(e.id)
             new_mem[e.id] = e.hp
             if last is not None and e.hp < last - 0.5:
                 att = w.get(getattr(e, "last_attacker", None))
+                # (any own building or unit that is hit, not only workers: an
+                # attacked guard or outpost counts too; 16 tiles reach artillery
+                # and rocket trucks as well)
                 if att is not None and att.alive and att.owner != self.pid and \
-                        _dist(att.x, att.y, e.x, e.y) < 11 * TILE and self._in_zone(att):
+                        _dist(att.x, att.y, e.x, e.y) < 16 * TILE and self._in_zone(att):
                     if att.kind == "unit" and att.hidden:
                         # a camouflaged sniper: its position is unknown, the
                         # army can only go where the damage happened
@@ -1010,7 +1015,7 @@ class AIController:
         if own_b:
             if hq is not None:
                 cx, cy = hq.x, hq.y
-                radius = 10 * TILE
+                radius = 12 * TILE
                 for b in own_b:
                     if b.role != "oil_rig":
                         radius = max(radius, _dist(b.x, b.y, cx, cy) + 6 * TILE)
@@ -1025,7 +1030,7 @@ class AIController:
                     threats[e.id] = e
                     continue
                 for b in far:
-                    if _dist(e.x, e.y, b.x, b.y) <= 8 * TILE:
+                    if _dist(e.x, e.y, b.x, b.y) <= 10 * TILE:
                         threats[e.id] = e
                         break
         self.threats = list(threats)

@@ -184,7 +184,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
               targets_air=True, turret=True),
     # -- content update: towers, rocket truck, heavy helicopter ------------
-    WeaponDef("tower_cannon", "Tower Cannon", 85, 7.5, 2.2, "cannon", "shell", 480,
+    WeaponDef("tower_cannon", "Tower Cannon", 85, 9.4, 2.2, "cannon", "shell", 480,
               splash=16, turret=True, homing=False),
     WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
               targets_ground=False, targets_air=True, splash=16, burst=2, turret=True),
@@ -767,8 +767,9 @@ _UNIT_BASE = {
     # recon scanner box dropped by a helicopter (upgrade "recon_drop"); not produced
     "recon_scanner": dict(category="object", armor="light", hp=60, speed=0, turn_rate=0.0,
                           sight=7, cost=0, build_time=0, produced_at=(), radius=6,
-                          lifetime=120.0,
-                          description="Recon scanner: reveals the area around it for 2 min."),
+                          lifetime=240.0,
+                          description="Recon scanner: reveals the area around it for 4 min "
+                                      "(it can also be dropped into water)."),
     # -- faction update (Raiders only) ------------------------------------------
     "flamethrower": dict(category="infantry", armor="infantry", hp=70, speed=34, turn_rate=8.0,
                          sight=5, cost=300, build_time=8, produced_at=("barracks",),
@@ -980,7 +981,7 @@ _BUILDING_BASE = {
                      free_unit="harvester",
                      description="Harvesters unload crude oil here. Comes with one harvester."),
     "oil_rig": dict(footprint=(2, 2), hp=600, cost=500, build_time=12, power=-10, sight=5,
-                    requires_oil_field=True, pump_rate=26.0, storage=1500,
+                    requires_oil_field=True, pump_rate=30.0, storage=1500,
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
     "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=0, sight=5,
                      produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer",
@@ -1134,6 +1135,8 @@ def building_def(faction: str, role: str) -> BuildingDef:
 #: refinery, rig, barracks) is as affordable as before
 STARTING_OIL = 3500
 OIL_FIELD_RESERVE = 30000        # oil per field before it runs dry (25 min for one rig)
+#: the field of view reaches at least the longest weapon range x this (5% further)
+SIGHT_RANGE_MARGIN = 1.05
 HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
 
 # -- oil barrels (loose barrels lying around the map) ---------------------------

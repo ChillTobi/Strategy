@@ -641,7 +641,7 @@ def test_scanner_box_reveals_the_fog_and_expires():
     assert box.order == "idle" and not box.moving
     assert box not in w.units_in_rect((0, 0, w.map.width * TILE, w.map.height * TILE), 0)
     assert box.status_text().startswith("Scanning")
-    assert w.ability_state(box.id)["lifetime"]["total"] == 120.0
+    assert w.ability_state(box.id)["lifetime"]["total"] == 240.0
     life = data.unit_def("coalition", "recon_scanner").lifetime
     evs = collect(w, life, lambda: not box.alive)
     assert not box.alive and box.id not in w.entities
@@ -745,7 +745,7 @@ def test_save_mid_landing_queue_recon_and_scanner():
         assert (a.x, a.y, a.ammo, a.order) == pytest.approx((b.x, b.y, b.ammo, b.order))
     assert all(w2.get(h.id).ammo == 40 for h in helis)
     box = [u for u in w2.units_of(0) if u.role == "recon_scanner"]
-    assert len(box) == 1 and box[0].life_t < 120
+    assert len(box) == 1 and box[0].life_t < 240
     box1 = next(u for u in w.units_of(0) if u.role == "recon_scanner")
     assert box[0].life_t == pytest.approx(box1.life_t)
     assert w2.reveals == [] and w2.get(st.id).recon_cd == pytest.approx(st.recon_cd)
