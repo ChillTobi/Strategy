@@ -80,7 +80,11 @@ ATTACK_MOVE_ARRIVE_PX = 1.0 * TILE
 #: px from the drop point at which a helicopter releases a scanner box
 SCANNER_DROP_PX = 6.0
 #: orders after which a helicopter that ran out of ammunition rearms on its own
-AUTO_REARM_ORDERS = ("idle", "guard", "attack", "attack_move", "attack_ground")
+AUTO_REARM_ORDERS = ("idle", "guard", "attack", "attack_move", "attack_ground", "patrol")
+#: seconds a patrolling unit waits at each of its patrol points
+PATROL_WAIT = 3.0
+#: most points of one patrol route (the start point included)
+PATROL_MAX_POINTS = 9
 #: s a stealth unit (sniper) must stand still before the point it stands on
 #: becomes the new reference of its free movement (``still_pos``)
 STEALTH_SETTLE = 1.0
@@ -458,6 +462,11 @@ class Unit(Entity):
         self.goal: Optional[Tuple[float, float]] = None
         self.path_pending = False
         self.move_queue: List[Tuple[float, float]] = []
+        #: patrol route (the unit's start point first), index of the point it heads
+        #: for / waits at, and the seconds left of the wait there
+        self.patrol_pts: List[Tuple[float, float]] = []
+        self.patrol_i = 0
+        self.patrol_wait = 0.0
         self.guard_pos: Optional[Tuple[float, float]] = (self.x, self.y)
         self.stuck_t = 0.0
         self.repaths = 0
@@ -574,7 +583,8 @@ class Unit(Entity):
         self.med_pulse_t = 0.0      # s until the next "med_heal" event
 
     _FIELDS = ("order", "path", "moving", "anim", "cargo", "harvest_state", "goal",
-               "path_pending", "move_queue", "guard_pos", "stuck_t", "repaths", "last_pos",
+               "path_pending", "move_queue", "patrol_pts", "patrol_i", "patrol_wait",
+               "guard_pos", "stuck_t", "repaths", "last_pos",
                "chase_t", "chase_pos", "lost_t", "build_id", "heal_id", "rig_id",
                "refinery_id", "dock_id", "wait_t", "idle_t", "delivered", "healing", "tries",
                "heli_mode", "bombs", "reload", "rearm_id", "rearm_state", "bomb_target",
@@ -619,6 +629,7 @@ class Unit(Entity):
         u._load_fields(d)
         u.path = [_tup(p) for p in u.path]
         u.move_queue = [_tup(p) for p in u.move_queue]
+        u.patrol_pts = [_tup(p) for p in u.patrol_pts]
         u.build_queue = [int(i) for i in u.build_queue]
         u.load_ids = [int(i) for i in u.load_ids]
         u.med_targets = [int(i) for i in u.med_targets]
@@ -864,6 +875,9 @@ class Unit(Entity):
         self.healing = False
         self.harvest_state = ""
         self.move_queue = []
+        self.patrol_pts = []
+        self.patrol_i = 0
+        self.patrol_wait = 0.0
         self.build_queue = []
         self.fix_id = None
         self.fix_state = ""
@@ -1111,6 +1125,8 @@ class Unit(Entity):
             self._update_rearm(world, dt, scan)
         elif order == "attack_move":
             self._update_attack_move(world, dt, scan)
+        elif order == "patrol":
+            self._update_patrol(world, dt, scan)
         elif order == "drop_scanner":
             self._update_drop_scanner(world, dt, scan)
         elif order == "pickup":
@@ -2623,6 +2639,63 @@ class Unit(Entity):
             self.set_goal(world, *dest)
         self.step_move(world, dt)
 
+    # -- patrol ----------------------------------------------------------------
+    def _update_patrol(self, world, dt: float, scan: bool) -> None:
+        """Walk the patrol route in a loop, waiting ``PATROL_WAIT`` s at each
+        point; visible enemies met on the way (or at a point) are fought
+        like in attack-move, then the route goes on."""
+        pts = self.patrol_pts
+        if len(pts) < 2:
+            self.stop_moving()
+            self.become_idle()
+            return
+        target = world.get(self.target_id) if self.target_id is not None else None
+        if target is not None and (not target.alive or target.owner == self.owner
+                                   or not self.can_attack(target)
+                                   or not world.is_visible_to(target, self.owner)):
+            target = None
+        if self.ammo_max > 0 and self.ammo <= 0:
+            target = None
+        if target is None and self.target_id is not None:
+            self.target_id = None
+            self.chase_pos = None
+            self.stop_moving()          # back on the route
+        if scan and (self.ammo_max <= 0 or self.ammo > 0) and (
+                target is None or gap(self, target) > self.range_vs(target)):
+            t2 = world.find_target(self, self.max_range() + CHASE_MARGIN_PX)
+            if t2 is not None and t2 is not target:
+                if target is None:
+                    self.guard_pos = (self.x, self.y)   # leash anchor on the route
+                target = t2
+                self.target_id = t2.id
+                self.auto_target = True
+        if target is not None:
+            self.tries = 0
+            self._engage(world, target, dt, leash=True)
+            if self.target_id is None:
+                self.chase_pos = None
+                self.stop_moving()
+            return
+        if self.patrol_wait > 0.0:
+            self.patrol_wait -= dt
+            if self.patrol_wait <= 0.0:
+                self.patrol_wait = 0.0
+                self.patrol_i = (self.patrol_i + 1) % len(pts)
+                self.tries = 0
+            return
+        dest = pts[self.patrol_i % len(pts)]
+        if self.goal is None and not self.path_pending:
+            arrive = max(ATTACK_MOVE_ARRIVE_PX, self.radius * 2.5 + 12.0)
+            if (math.hypot(dest[0] - self.x, dest[1] - self.y) <= arrive
+                    or self.tries >= MAX_REPATHS):
+                self.stop_moving()
+                self.patrol_wait = PATROL_WAIT      # wait here, then go on
+                self.tries = 0
+                return
+            self.tries += 1
+            self.set_goal(world, *dest)
+        self.step_move(world, dt)
+
     # -- recon drop ------------------------------------------------------------
     def _update_drop_scanner(self, world, dt: float, scan: bool) -> None:
         """Fly to ``scanner_target`` (shooting what is in range) and drop the box."""
@@ -2839,6 +2912,13 @@ class Unit(Entity):
                     "landed": "Landed",
                     "no_pad": "No heliport to land on" if land else "No heliport to rearm",
                     }.get(self.rearm_state, "Landing" if land else "Rearming")
+        if self.order == "patrol":
+            n = max(1, len(self.patrol_pts))
+            if self.target_id is not None:
+                return "Patrol: engaging"
+            if self.patrol_wait > 0.0:
+                return f"Patrol: waiting {int(math.ceil(self.patrol_wait))} s"
+            return f"Patrol: to point {self.patrol_i % n + 1}/{n}"
         if self.order == "attack_move":
             return "Attack-move: engaging" if self.target_id is not None else "Attack-move"
         if self.order == "drop_scanner":

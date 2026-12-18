@@ -21,7 +21,7 @@ import random
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
-from .entities import (FIRE_HOLD, FORTIFIED_REASON, Building, Entity, Projectile, Unit, gap,
+from .entities import (FIRE_HOLD, FORTIFIED_REASON, PATROL_MAX_POINTS, Building, Entity, Projectile, Unit, gap,
                        point_rect_dist)
 from .mapgen import OIL, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
@@ -1178,6 +1178,30 @@ class World:
             u.clear_orders(self)
 
     # -- feature update 3, part 2: attack mode (section 10.5) -----------------
+    def cmd_patrol(self, ids, points) -> int:
+        """Patrol: each unit walks from where it stands through ``points``
+        (up to ``PATROL_MAX_POINTS - 1`` world points; groups keep their
+        formation at each point) and back to its start, again and again,
+        waiting ``PATROL_WAIT`` s at every point and fighting what it meets
+        (order ``"patrol"``).  Bomber-mode heavy helicopters and immobile
+        units are not sent.  Returns the number of units on patrol."""
+        pts = [self.clamp_point(float(x), float(y)) for x, y in points][:PATROL_MAX_POINTS - 1]
+        units = self._mobile(self._units(ids))
+        units = [u for u in units if not self._bomber_ready(u, need_bombs=False)]
+        if not units or not pts:
+            return 0
+        slots = [self._formation(units, x, y) for x, y in pts]
+        for u in units:
+            u.clear_orders(self)
+            u.order = "patrol"
+            u.patrol_pts = [(u.x, u.y)] + [s[u.id] for s in slots]
+            u.patrol_i = 1
+            u.patrol_wait = 0.0
+            u.tries = 0
+            u.hold_fire = False
+            u.set_goal(self, *u.patrol_pts[1])
+        return len(units)
+
     def cmd_attack_move(self, ids, x: float, y: float) -> None:
         """Attack-move: armed units move to (x, y) in formation and fight the
         visible enemies they meet on the way (order ``"attack_move"``).

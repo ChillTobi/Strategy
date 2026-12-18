@@ -132,8 +132,8 @@ def test_new_ability_buttons_have_conflict_free_hotkeys():
     assert ABILITY_KEYS["clear_mark"] == pygame.K_x and ABILITY_KEY_NAMES["clear_mark"] == "X"
     keys = [ABILITY_KEYS[r] for r in ABILITY_ORDER if r in ABILITY_KEYS]
     # (abilities that share a key never appear on the same unit: FORTIFY /
-    # SALVO, REARM / RECON, the building pair SELL / SELL unit)
-    shared = {pygame.K_f, pygame.K_r, pygame.K_DELETE}
+    # SALVO, REARM / RECON, the building pair SELL / SELL unit, and POWER / PATROL)
+    shared = {pygame.K_f, pygame.K_r, pygame.K_DELETE, pygame.K_o}
     for k in set(keys) - shared:
         assert keys.count(k) == 1, pygame.key.name(k)
     assert "fire_mark" in WIDE_ABILITIES

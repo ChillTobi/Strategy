@@ -407,7 +407,7 @@ def test_heavy_heli_mode_toggle_pickup_and_unload(app):
     heli, truck = _heli_and_truck(app)
     assert heli.heli_mode == "bomber"
     # feature update 3: bombers attack (A) and every helicopter can LAND (L)
-    assert [b.role for b in g.hud.ability_buttons] == ["attack", "mode", "rearm", "land"]
+    assert [b.role for b in g.hud.ability_buttons] == ["attack", "patrol", "mode", "rearm", "land"]
     mode = ability(g, "mode")
     assert mode.name == "BOMBER" and mode.pips == (heli.bombs_max, heli.bombs_max)
     assert f"Bombs: {heli.bombs_max}/{heli.bombs_max}" in lines_of(g, heli)
@@ -419,7 +419,7 @@ def test_heavy_heli_mode_toggle_pickup_and_unload(app):
     key(app, pygame.K_g)
     assert heli.heli_mode == "transport"
     assert "Transport mode" in g.hud.notifications.texts()
-    assert [b.role for b in g.hud.ability_buttons] == ["mode", "unload", "land"]
+    assert [b.role for b in g.hud.ability_buttons] == ["patrol", "mode", "unload", "land"]
     assert not ability(g, "unload").enabled
     assert "Mode: Transport" in lines_of(g, heli)
     # pickup through a right click (context cursor first)
@@ -578,7 +578,7 @@ def test_ability_row_draws_in_every_state(app):
     rt = w.spawn_unit(0, "rocket_truck", h.x, h.y + 3 * TILE)
     g.input.select_ids([heli.id, rt.id])
     g.hud.update(0.0)
-    assert [b.role for b in g.hud.ability_buttons] == ["attack", "salvo", "mode", "rearm",
+    assert [b.role for b in g.hud.ability_buttons] == ["attack", "patrol", "salvo", "mode", "rearm",
                                                        "land"]
     for b in g.hud.ability_buttons:
         motion(app, b.rect.center)                           # tooltips
