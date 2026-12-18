@@ -4653,12 +4653,9 @@ class World:
                 if (target is not None and target.kind == "unit" and target is not u
                         and self.can_load(u, target)):
                     plan.setdefault("pickup", []).append(u)
-                elif u.has_cargo:
-                    if x is None or y is None or self.landing_spot(x, y, u) is not None:
-                        plan.setdefault("unload", []).append(u)
-                    else:
-                        rest.append(u)
                 else:
+                    # a loaded Atlas moves normally on a ground click; it
+                    # unloads only with the UNLOAD button (it lands where it is)
                     rest.append(u)
             elif (d.ground_transport and target is not None and target.kind == "unit"
                   and target is not u and target.owner == pid and self.can_load(u, target)):

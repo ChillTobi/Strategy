@@ -440,16 +440,16 @@ def test_heavy_heli_mode_toggle_pickup_and_unload(app):
     key(app, pygame.K_g)
     assert heli.heli_mode == "transport"
     assert "Unload the vehicle first" in g.hud.notifications.texts()
-    # right click on open ground -> unload cursor; U sets it down where the heli is
+    # right click on open ground is a plain move; U sets it down where the heli is
     spot = (g.camera.view_rect.x + 200, g.camera.view_rect.centery)
     motion(app, spot)
-    assert g.cursor_kind(spot) == "unload"
+    assert g.cursor_kind(spot) != "unload"
     key(app, pygame.K_u)
     assert run_until(app, lambda: heli.carried is None and truck.id in w.entities, 20)
     assert truck.alive and w.carrier_of(truck.id) is None
 
 
-def test_heavy_heli_unload_by_right_click(app):
+def test_loaded_heavy_heli_right_click_moves_then_unload_button(app):
     g = app.top
     w = g.world
     heli, truck = _heli_and_truck(app)
@@ -460,9 +460,13 @@ def test_heavy_heli_unload_by_right_click(app):
     look_at(app, heli)
     spot = (g.camera.view_rect.centerx - 5 * TILE, g.camera.view_rect.centery)
     wx, wy = g.camera.screen_to_world(*spot)
+    assert g.cursor_kind(spot) != "unload"
     click(app, spot, button=3)
+    assert heli.order == "move" and heli.carried is truck   # flies there loaded
+    assert run_until(app, lambda: heli.order != "move", 25)
+    assert heli.carried is truck and abs(heli.x - wx) < 2 * TILE
+    key(app, pygame.K_u)                                    # UNLOAD: land right here
     assert heli.order == "unload"
-    assert any(m[2] == "unload" for m in g.input.markers)
     assert run_until(app, lambda: truck.id in w.entities, 25)
     assert abs(truck.x - wx) < 4 * TILE and abs(truck.y - wy) < 4 * TILE
 

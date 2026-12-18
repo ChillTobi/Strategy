@@ -2554,7 +2554,8 @@ class Sidebar:
                               "on board.", D))
             else:
                 lines.append(("Land right here and set the vehicle down / let the passengers "
-                              "out. Right-click the ground to land and unload elsewhere.", T))
+                              "out. A right-click on the ground just flies there with the "
+                              "cargo on board.", T))
             lines.append((key.strip(), D))
             return "Unload"
         if b.role == "land":

@@ -408,8 +408,12 @@ def test_new_content_through_the_real_app(game):
     assert cargo.id not in w.entities and w.carrier_of(cargo.id) is hh
     dest = ((bx + 0.5) * TILE, (by + 0.5) * TILE)
     gm.right_click(*dest)
+    assert hh.order == "move" and hh.carried is not None      # a plain move
+    assert gm.until(lambda: hh.order != "move", 40)            # arrives still loaded
+    assert hh.carried is not None
+    gm.key(pygame.K_u)                                         # UNLOAD where it is
     assert hh.order == "unload"
-    gm.ff(1.0)
+    gm.ff(0.3)
     gm.quick_save_load()                                       # carrying, mid-flight
     w = gm.world
     hh = w.get(hh.id)
