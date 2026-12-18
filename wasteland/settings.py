@@ -29,7 +29,7 @@ HEIGHT_SCALE = 0.75
 LIGHT_DIR = (-0.45, -0.55, 0.70)
 
 # --- map sizes (tiles) ----------------------------------------------------
-MAP_SIZES = {"small": 64, "medium": 96, "large": 128}
+MAP_SIZES = {"small": 64, "medium": 96, "large": 128, "huge": 160}
 
 DIFFICULTIES = ("easy", "normal", "hard")
 
