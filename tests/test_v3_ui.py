@@ -351,7 +351,7 @@ def test_atlas_mode_buttons_disabled_while_airborne_then_land(app):
     h = hq(w)
     heli = w.spawn_unit(0, "heavy_heli", h.x + 200, h.y - 120)
     select(app, [heli])
-    assert roles(g) == ["attack", "mode", "rearm", "land"]
+    assert roles(g) == ["attack", "patrol", "mode", "rearm", "land"]
     mode = abil(g, "mode")
     assert not mode.enabled and "Land on a Heliport" in mode.reason
     motion(app, mode.rect.center)
@@ -381,7 +381,7 @@ def test_hawk_ammo_land_queue_and_scanner_drop(app):
     hawk = w.spawn_unit(0, "light_heli", h.x + 120, h.y - 80)
     hawk.ammo = 12
     select(app, [hawk])
-    assert roles(g) == ["attack", "land"]                  # no scanner before the upgrade
+    assert roles(g) == ["attack", "patrol", "land"]                  # no scanner before the upgrade
     assert abil(g, "attack").status == f"AMMO 12/{hawk.ammo_max}"
     assert f"Ammo 12/{hawk.ammo_max}" in info(g, hawk)
     # Recon Drop: one scanner box, dropped in target mode
@@ -725,7 +725,7 @@ def test_fortify_toggle_progress_and_move_notice(app):
     bug = own(w, "patrol_jeep")[0]
     select(app, [ct])
     look_at(app, ct)
-    assert roles(g) == ["attack", "fortify", "stop_fire"]
+    assert roles(g) == ["attack", "patrol", "fortify", "stop_fire"]
     press(app, pygame.K_f)
     assert ct.fortify_state == "deploying"
     fast_forward(app, 1.5)
@@ -761,7 +761,7 @@ def test_sniper_hidden_state_and_mark_mode(app):
     fast_forward(app, 3)
     select(app, [sn])
     look_at(app, sn)
-    assert roles(g) == ["attack", "mark", "designate"]
+    assert roles(g) == ["attack", "patrol", "mark", "designate"]
     assert "Hidden from the enemy" in info(g, sn)
     press(app, pygame.K_m)
     assert g.input.target_mode == "mark"
@@ -794,7 +794,7 @@ def test_engineer_cursors_field_repair_and_sabotage(app):
     eb = enemy_building(w)
     w.players[0].explored = [True] * len(w.players[0].explored)
     select(app, [eng])
-    assert roles(g) == ["attack", "repair", "sabotage"]
+    assert roles(g) == ["attack", "patrol", "repair", "sabotage"]
     look_at(app, bug)
     assert g.cursor_kind(screen_of(g, bug)) == "field_repair"
     click(app, screen_of(g, bug), button=3)

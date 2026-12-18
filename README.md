@@ -394,7 +394,7 @@ The context panel shows:
 | Arrow keys, W A S D | Scroll the map (**S** scrolls only when none of your units are selected, **A** only when nothing that can attack is selected, **W** not while artillery / heavy tanks and **D** not while snipers are selected) |
 | S | Stop the selected units |
 | A | Force attack target mode (armed units, bulldozers and towers) |
-| O | **Patrol** target mode (any mobile unit, also the PATROL button): click a point and the selected units walk there, wait 3 s, return to where they started and keep looping. Shift + click adds more points (up to 8): the route runs through them in order, with a 3 s wait at each point. A plain click, Enter or a right-click starts the patrol. Patrolling units fight enemies they meet, then carry on; any new order ends the patrol. Routes of selected units are drawn as numbered dashed loops |
+| O | **Patrol** target mode (any mobile unit except bulldozers, also the PATROL button): click a point and the selected units walk there, wait 3 s, return to where they started and keep looping. Shift + click adds more points (up to 8): the route runs through them in order, with a 3 s wait at each point. A plain click, Enter or a right-click starts the patrol. Patrolling units fight enemies they meet, then carry on; any new order ends the patrol. Routes of selected units are drawn as numbered dashed loops |
 | H or Space | Jump to your main building |
 | Ctrl + 1..9 | Store the selection as a control group; its number is shown over each selected unit of the group (nothing is shown while no unit is selected) |
 | 1..9 | Recall a control group (press twice to centre the camera on it) |

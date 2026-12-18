@@ -1436,7 +1436,7 @@ class Sidebar:
                 continue
             if inp.can_attack_now(u):
                 out.add("attack")
-            if not u.immobile:
+            if inp.can_patrol(u):
                 out.add("patrol")
             if d.salvo is not None:
                 out.add("salvo")
