@@ -171,9 +171,9 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=26, turret=True, homing=False, splash_falloff=0.8),
     WeaponDef("aa_cannon", "AA Cannon", 18, 7.0, 0.5, "flak", "flak", 650,
               targets_air=True, splash=12, turret=True),
-    WeaponDef("heavy_cannon", "Heavy Cannon", 100, 6.5, 2.6, "cannon", "shell", 460,
+    WeaponDef("heavy_cannon", "Heavy Cannon", 100, 8.45, 2.6, "cannon", "shell", 460,
               splash=20, turret=True, homing=False),
-    WeaponDef("rocket_pods", "Twin Rocket Pods", 34, 6.5, 1.8, "rocket", "rocket", 340,
+    WeaponDef("rocket_pods", "Twin Rocket Pods", 34, 8.45, 1.8, "rocket", "rocket", 340,
               burst=2, turret=True),
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
     WeaponDef("heli_mg", "Chin Gun", 9, 5.0, 0.2, "mg", "bullet", 1000, targets_air=True),
@@ -713,7 +713,9 @@ _UNIT_BASE = {
     "aa_jeep": dict(category="vehicle", armor="light", hp=260, speed=95, turn_rate=3.8,
                     sight=8, cost=600, build_time=12, produced_at=("vehicle_factory",),
                     weapons=("aa_cannon",), radius=10, factions=("raiders",),
-                    description="AA cannon. Deadly vs aircraft, also hits ground units."),
+                    prereqs=("com_station",),
+                    description="AA cannon. Deadly vs aircraft, also hits ground units. "
+                                "Requires {com_station}."),
     "heavy": dict(category="vehicle", armor="heavy", hp=800, speed=50, turn_rate=1.9,
                   sight=7, cost=1200, build_time=22, produced_at=("vehicle_factory",),
                   prereqs=("science_center", "power_plant"), radius=14, crushes=True,

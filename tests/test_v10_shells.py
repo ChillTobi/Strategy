@@ -29,8 +29,8 @@ def test_shell_misses_a_target_that_drives_away_but_hits_a_standing_one():
     enemy_alive(w2)
     tank2 = w2.spawn_unit(0, "heavy", T(10), T(20))
     fast = w2.spawn_unit(1, "buggy", T(15), T(20))
-    tank2.weapon_cooldown = 0.0
     w2.fire(tank2, data.WEAPONS["heavy_cannon"], fast)  # shell aimed where it is now
+    tank2.cooldowns = [30.0] * len(tank2.cooldowns)     # (no second shot meanwhile)
     fast.x += 3 * TILE                                  # ... and it is gone at impact
     hp0 = fast.hp
     run(w2, 1.0)
