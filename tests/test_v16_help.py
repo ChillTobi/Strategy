@@ -248,3 +248,9 @@ def test_sniper_does_visible_damage_to_a_building():
     run(w, 30.0)
     assert hp0 - b.hp > 25            # roughly 8 hp per 3 s shot - weak, but not nothing
     assert data.damage_multiplier("sniper", "building") == 0.15
+
+
+def test_hawk_and_vulture_gun_reaches_6_5_tiles():
+    assert abs(data.WEAPONS["heli_mg"].range - 6.5 * 64) < 1 or abs(data.WEAPONS["heli_mg"].range - 6.5) < 0.01
+    for fac in ("coalition", "raiders"):
+        assert "heli_mg" in data.unit_def(fac, "light_heli").weapons

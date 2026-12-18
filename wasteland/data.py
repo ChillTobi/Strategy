@@ -178,7 +178,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("rocket_pods", "Twin Rocket Pods", 34, 8.45, 1.8, "rocket", "rocket", 340,
               burst=2, turret=True),
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
-    WeaponDef("heli_mg", "Chin Gun", 9, 5.0, 0.2, "mg", "bullet", 1000, targets_air=True),
+    WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
     WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 8.0, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
