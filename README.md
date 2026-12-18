@@ -88,7 +88,10 @@ mountains are extruded, and everything casts shadows.
   laser dot marks the target (its owner sees it too), the sniper follows it
   when it gets out of range, and a missile launched at it tracks it. A
   sniper either marks or designates: a new mark ends its designation and a
-  designation removes its mark. **Engineer**: repairs vehicles in the field
+  designation removes its mark. The **FIRE ON SIGHT** button (V) is on by
+  default; switched off, the sniper never opens fire by itself and stays hidden
+  until you order an attack (an ordered attack on a building does about 8
+  damage a shot - weak, but it works). **Engineer**: repairs vehicles in the field
   and sabotages enemy buildings. Medics and engineers carry a sidearm.
 * **Cannons fire unguided shells** (artillery, heavy tanks, cannon towers):
   a shell flies to where the target was when it fired, so a unit that

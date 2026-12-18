@@ -3171,6 +3171,30 @@ class World:
             self.emit("fortify", pid=u.owner, id=u.id, state=u.fortify_state, x=u.x, y=u.y)
         return n
 
+    def cmd_fire_on_sight(self, ids, on: Optional[bool] = None) -> int:
+        """FIRE ON SIGHT toggle of units with ``UnitDef.can_fire_on_sight`` (the
+        sniper): ``on`` False = the unit never fires by itself (an automatic
+        target is dropped; an ordered attack, designation or mark is kept),
+        True = it fires at what it sees again; ``None`` toggles each.  Returns
+        the number of units switched."""
+        n = 0
+        for u in self._units(ids):
+            if not u.defn.can_fire_on_sight:
+                continue
+            want = (not u.fire_on_sight) if on is None else bool(on)
+            if want == u.fire_on_sight:
+                continue
+            u.fire_on_sight = want
+            n += 1
+            if not want and u.auto_target:
+                u.target_id = None
+                u.auto_target = False
+                u.chase_pos = None
+                if u.order == "attack":
+                    u.stop_moving()
+                    u.become_idle()
+        return n
+
     def cmd_hold_fire(self, ids, on: Optional[bool] = True) -> int:
         """STOP FIRING toggle (section 14): units with ``UnitDef.can_hold_fire``
         (artillery, heavy tank) stop firing at anything while ``hold_fire``
@@ -4360,6 +4384,8 @@ class World:
                                   "marks": len(self.marks_of(u.owner)),
                                   "mark": u.mark_id if u.order == "bombard" else None,
                                   "inner": inner, "outer": outer}
+        if d.can_fire_on_sight:
+            out["fire_on_sight"] = {"on": u.fire_on_sight}
         if d.can_hold_fire:
             out["hold_fire"] = {"on": u.hold_fire,
                                 "paused": u.order if u.hold_fire and u.order == "bombard"
@@ -4962,7 +4988,7 @@ class World:
         hurt (``data.AMMO_MIN_EFF``); a unit holding fire picks nothing.
         The best target has the lowest :meth:`target_score` (section 14).
         """
-        if getattr(ent, "hold_fire", False):
+        if getattr(ent, "hold_fire", False) or not getattr(ent, "fire_on_sight", True):
             return None
         rmax = radius if radius is not None else ent.max_range()
         if rmax <= 0:
@@ -5307,7 +5333,8 @@ class World:
                 continue
             d = u.defn
             if (d.can_heal or d.can_field_repair or d.can_harvest or d.can_build
-                    or u.carried_by is not None or getattr(u, "hold_fire", False)):
+                    or u.carried_by is not None or getattr(u, "hold_fire", False)
+                    or not u.fire_on_sight):
                 continue
             cur = self.get(u.target_id) if u.target_id is not None else None
             if cur is not None and cur.alive:
@@ -5333,8 +5360,8 @@ class World:
     def _retaliate(self, victim: Entity, attacker: Entity) -> None:
         if not victim.weapons or not victim.can_attack(attacker):
             return
-        if getattr(victim, "hold_fire", False):
-            return          # STOP FIRING (section 14)
+        if getattr(victim, "hold_fire", False) or not getattr(victim, "fire_on_sight", True):
+            return          # STOP FIRING (section 14) / FIRE ON SIGHT off
         if not self.is_visible_to(attacker, victim.owner):
             return          # a hidden sniper is not seen: nobody can shoot back
         if self._infantry_hunter(victim) and not (attacker.kind == "unit"

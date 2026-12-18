@@ -182,3 +182,69 @@ def test_scanner_lasts_four_minutes_and_can_be_dropped_in_water():
     box = w.drop_scanner(heli, px, py)
     assert box is not None and (box.x, box.y) == (px, py)      # exactly there, in the water
     assert heli.scanners == 0
+
+
+# ---------------------------------------------------------------------------
+# sniper FIRE ON SIGHT
+# ---------------------------------------------------------------------------
+
+def test_sniper_fires_on_sight_by_default_and_not_when_switched_off():
+    w = arena()
+    enemy_alive(w)
+    sn = w.spawn_unit(0, "sniper", T(10), T(20))
+    foe = w.spawn_unit(1, "soldier", T(18), T(20))
+    assert sn.fire_on_sight
+    run(w, 6.0)
+    assert not foe.alive                              # fires on sight
+
+    w2 = arena()
+    enemy_alive(w2)
+    sn2 = w2.spawn_unit(0, "sniper", T(10), T(20))
+    foe2 = w2.spawn_unit(1, "soldier", T(18), T(20))
+    assert w2.cmd_fire_on_sight([sn2.id], False) == 1
+    run(w2, 8.0)
+    assert foe2.alive and foe2.hp == foe2.max_hp and sn2.hidden   # stays quiet and hidden
+    assert "fire on sight off" in sn2.status_text()
+    # an ordered attack still fires
+    w2.cmd_attack([sn2.id], foe2.id)
+    run(w2, 6.0)
+    assert not foe2.alive
+
+
+def test_fire_on_sight_off_drops_the_auto_target_and_survives_save_load():
+    w = arena()
+    enemy_alive(w)
+    sn = w.spawn_unit(0, "sniper", T(10), T(20))
+    foe = w.spawn_unit(1, "soldier", T(30), T(20))
+    sn.target_id, sn.auto_target = foe.id, True
+    w.cmd_fire_on_sight([sn.id], False)
+    assert sn.target_id is None and not sn.auto_target
+    w2 = type(w).from_dict(w.to_dict())
+    assert w2.get(sn.id).fire_on_sight is False
+    assert w2.ability_state(sn.id)["fire_on_sight"]["on"] is False
+    assert w2.cmd_fire_on_sight([sn.id], None) == 1 and w2.get(sn.id).fire_on_sight
+
+
+def test_only_snipers_get_the_toggle_and_it_does_not_call_for_help():
+    w = arena()
+    enemy_alive(w)
+    sol = w.spawn_unit(0, "soldier", T(10), T(20))
+    assert w.cmd_fire_on_sight([sol.id], False) == 0 and sol.fire_on_sight
+    victim = w.spawn_unit(0, "soldier", T(10), T(24))
+    sn = w.spawn_unit(0, "sniper", T(12), T(24))
+    w.cmd_fire_on_sight([sn.id], False)
+    foe = w.spawn_unit(1, "soldier", T(16), T(24))
+    w.damage(victim, 5.0, 1, foe.id)
+    assert sn.target_id is None and sn.help_home is None
+
+
+def test_sniper_does_visible_damage_to_a_building():
+    w = arena()
+    enemy_alive(w)
+    sn = w.spawn_unit(0, "sniper", T(10), T(20))
+    b = w.spawn_building(1, "power_plant", 20, 18)
+    hp0 = b.hp
+    w.cmd_attack([sn.id], b.id)
+    run(w, 30.0)
+    assert hp0 - b.hp > 25            # roughly 8 hp per 3 s shot - weak, but not nothing
+    assert data.damage_multiplier("sniper", "building") == 0.15

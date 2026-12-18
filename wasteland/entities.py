@@ -566,6 +566,9 @@ class Unit(Entity):
         # -- balance tweaks (ARCHITECTURE.md section 14) ---------------------------
         #: STOP FIRING toggle (units with ``UnitDef.can_hold_fire``): no shots at all
         self.hold_fire = False
+        #: FIRE ON SIGHT toggle (the sniper): False = never fires on its own (no auto
+        #: targets, no retaliation); ordered attacks still fire
+        self.fire_on_sight = True
         #: an idle unit moved away from its guard post to fight: it walks back
         #: once nothing is left to shoot
         self.left_post = False
@@ -618,7 +621,7 @@ class Unit(Entity):
                # review fixes
                "paid", "lift_reach",
                # balance tweaks (section 14)
-               "hold_fire", "left_post", "help_home", "help_until", "field_id", "scoop_pos", "field_auto",
+               "hold_fire", "fire_on_sight", "left_post", "help_home", "help_until", "field_id", "scoop_pos", "field_auto",
                "designate_id", "designate_pos",
                # Patrol Jeep / MedVehicle (section 15)
                "med_active", "med_targets", "med_t", "med_pulse_t")
@@ -2895,6 +2898,10 @@ class Unit(Entity):
         if self.order == "repair_building":
             return "Repairing building" if self.fix_state == "repairing" else \
                 "Driving to repair"
+        if (not self.fire_on_sight and self.order in ("idle", "guard") and self.defn.stealth
+                is not None):
+            return "Idle - hidden, fire on sight off" if self.hidden else \
+                "Idle - fire on sight off"
         if self.hold_fire and self.order in ("idle", "guard", "bombard"):
             if self.fortify_state == "fortified":
                 return "Fortified - holding fire"
