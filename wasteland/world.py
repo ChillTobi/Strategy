@@ -5887,7 +5887,7 @@ class World:
     # loose oil barrels
     # ------------------------------------------------------------------
     def barrel_at(self, x: float, y: float, pid: Optional[int] = None,
-                  r: float = 22.0) -> Optional[dict]:
+                  r: float = 30.0) -> Optional[dict]:
         """The loose barrel within ``r`` px of (x, y) that player ``pid`` has
         seen (its tile is explored; fog off: any), nearest first."""
         best, bd = None, r

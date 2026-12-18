@@ -129,3 +129,100 @@ def test_barrels_are_saved_and_old_saves_have_none():
     d = w.to_dict()
     del d["barrels"], d["next_barrel_id"]
     assert World.from_dict(d).barrels == []
+
+
+# ---------------------------------------------------------------------------
+# UI: the oil-drop cursor, the hover plate and the right-click collect
+# ---------------------------------------------------------------------------
+import sys
+
+import pygame
+import pytest
+
+sys.path.insert(0, os.path.dirname(__file__))
+from test_content_ui import bank, click, motion  # noqa: E402,F401
+from test_v7_front import make_app  # noqa: E402,F401
+from wasteland.input import CURSORS, _make_cursor  # noqa: E402
+
+
+def barrel_scene(app):
+    g = app.top
+    w = g.world
+    b = w.barrels[0]
+    m = w.map
+    p = w.players[0]
+    tx, ty = int(b["x"] // TILE), int(b["y"] // TILE)
+    for dx in range(-4, 5):
+        for dy in range(-4, 5):
+            if m.in_bounds(tx + dx, ty + dy):
+                p.explored[(ty + dy) * m.width + tx + dx] = True
+    h = w.spawn_unit(0, "harvester", b["x"] + 4 * TILE, b["y"])
+    motion(app, (500, 360))
+    g.camera.center_on(b["x"], b["y"])
+    app.step(1 / 60)
+    g.input.select_ids([h.id])
+    app.step(1 / 60)
+    return g, w, b, h
+
+
+def screen_at(g, b, dx=0):
+    cam = g.camera
+    return (int(b["x"] - cam.x + cam.view_rect.x) + dx, int(b["y"] - cam.y + cam.view_rect.y))
+
+
+def test_collect_cursor_is_drawn_and_listed():
+    assert "collect" in CURSORS
+    surf, hot = _make_cursor("collect")
+    assert surf.get_width() >= 16 and 0 <= hot[0] < surf.get_width()
+
+
+def test_hover_shows_the_oil_drop_cursor_and_right_click_fetches_the_barrel(make_app):
+    app = make_app()
+    g, w, b, h = barrel_scene(app)
+    oil_id = b["id"]
+    for dx in (0, 10, 25):                         # a generous hit area
+        pos = screen_at(g, b, dx)
+        motion(app, pos)
+        assert g.input.cursor_kind(pos) == "collect"
+    far = screen_at(g, b, 80)
+    motion(app, far)
+    assert g.input.cursor_kind(far) == "move"
+    pos = screen_at(g, b, 6)
+    motion(app, pos)
+    oil0 = w.players[0].oil
+    click(app, pos, 3)
+    assert h.order == "move"
+    for _ in range(900):
+        w.update(1 / 30)
+        if not any(x["id"] == oil_id for x in w.barrels):
+            break
+    assert w.players[0].oil >= oil0 + 200
+    assert not any(x["id"] == oil_id for x in w.barrels)
+
+
+def test_no_oil_drop_cursor_for_units_that_cannot_collect_or_unseen_barrels(make_app):
+    app = make_app()
+    g, w, b, h = barrel_scene(app)
+    soldier = w.spawn_unit(0, "soldier", b["x"] + 3 * TILE, b["y"])
+    g.input.select_ids([soldier.id])
+    pos = screen_at(g, b)
+    motion(app, pos)
+    assert g.input.cursor_kind(pos) != "collect"
+    g.input.select_ids([h.id])
+    w.players[0].explored[:] = bytearray(len(w.players[0].explored)) \
+        if isinstance(w.players[0].explored, bytearray) else [False] * len(w.players[0].explored)
+    if w.fog_of_war:
+        motion(app, pos)
+        assert g.input.cursor_kind(pos) != "collect"
+
+
+def test_hover_plate_names_the_barrel_and_its_oil(make_app, monkeypatch):
+    app = make_app()
+    g, w, b, h = barrel_scene(app)
+    pos = screen_at(g, b)
+    motion(app, pos)
+    seen = []
+    monkeypatch.setattr(g.input, "_plate", lambda surf, p, lines, below=18: seen.extend(
+        t for t, *_ in lines))
+    assert g.input._draw_barrel_label(pygame.display.get_surface())
+    assert any(f"+{int(b['oil'])}" in t for t in seen)
