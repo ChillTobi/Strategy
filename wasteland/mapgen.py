@@ -513,7 +513,8 @@ class _Generator:
     # 3. cities --------------------------------------------------------------
     def place_cities(self) -> None:
         n, rng = self.n, self.rng
-        lo, hi = {64: (2, 2), 96: (2, 3), 128: (3, 4)}.get(n, (2, 3) if n < 112 else (3, 4))
+        lo, hi = {64: (2, 2), 96: (2, 3), 128: (3, 4), 160: (4, 5)}.get(
+            n, (2, 3) if n < 112 else (3, 4))
         count = rng.randint(lo, hi)
         centres: List[Tuple[int, int, int, int]] = []
         tries = 0
@@ -770,7 +771,7 @@ class _Generator:
                 made += 1
 
         # extra fields mid-map, mirrored through the centre for fairness
-        extra = {64: 2, 96: rng.choice((2, 3)), 128: rng.choice((3, 4))}.get(n, 3)
+        extra = {64: 2, 96: rng.choice((2, 3)), 128: rng.choice((3, 4)), 160: 5}.get(n, 3)
         placed = 0
         tries = 0
         if extra % 2 == 1:

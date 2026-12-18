@@ -20,8 +20,8 @@ mountains are extruded, and everything casts shadows.
   and the **Napalm** upgrade (see [Faction differences](#faction-differences)).
 * **Procedural post-apocalyptic maps**: desert and dunes, rocky ground,
   lakes, impassable mountain ridges, and destroyed cities with cracked roads,
-  rubble and burnt-out ruins. Each map comes from a seed, in three sizes
-  (64, 96 and 128 tiles).
+  rubble and burnt-out ruins. Each map comes from a seed, in four sizes
+  (64, 96, 128 and 160 tiles).
 * **Oil economy**: plant oil rigs on oil fields, and harvesters carry the
   crude to your refinery. Harvesters can also scoop **shallow** fields
   directly without a rig (half the load rate, only the first 30% of a
@@ -219,7 +219,7 @@ environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`
 | `--quickstart FACTION` | skip the menus and start as `coalition` or `raiders` |
 | `--seed N` | map seed for `--quickstart` (default: random) |
 | `--difficulty {easy,normal,hard}` | AI difficulty for `--quickstart` |
-| `--map-size {small,medium,large}` | map size for `--quickstart` |
+| `--map-size {small,medium,large,huge}` | map size for `--quickstart` |
 | `--no-sound` | disable audio (effects and music) |
 
 Settings and save games are stored in `~/.wasteland_command`. Set the
