@@ -976,7 +976,7 @@ _BUILDING_BASE = {
                      free_unit="harvester",
                      description="Harvesters unload crude oil here. Comes with one harvester."),
     "oil_rig": dict(footprint=(2, 2), hp=600, cost=500, build_time=12, power=-10, sight=5,
-                    requires_oil_field=True, pump_rate=20.0, storage=1500,
+                    requires_oil_field=True, pump_rate=26.0, storage=1500,
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
     "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=0, sight=5,
                      produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer",
