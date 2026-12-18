@@ -53,11 +53,11 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: recon for a com station.  Section 14: W is STOP FIRING (artillery / heavy
 #: tank), D the sniper's DESIGNATE (W / D no longer scroll the camera while
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
-ABILITY_ORDER = ("attack", "salvo", "fortify", "stop_fire", "fire_mark", "mark", "clear_mark",
+ABILITY_ORDER = ("attack", "patrol", "salvo", "fortify", "stop_fire", "fire_mark", "mark", "clear_mark",
                  "designate", "mode", "unload", "rearm", "land", "scanner", "repair", "sabotage",
                  "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "power",
                  "sell")
-ABILITY_KEYS = {"attack": pygame.K_a, "salvo": pygame.K_f, "fortify": pygame.K_f,
+ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "unload": pygame.K_u,
                 "rearm": pygame.K_r, "land": pygame.K_l, "scanner": pygame.K_c,
                 "repair": pygame.K_k, "sabotage": pygame.K_j, "sell_unit": pygame.K_DELETE,
@@ -66,15 +66,15 @@ ABILITY_KEYS = {"attack": pygame.K_a, "salvo": pygame.K_f, "fortify": pygame.K_f
                 "fire_mark": pygame.K_t, "clear_mark": pygame.K_x,
                 "stop_fire": pygame.K_w, "designate": pygame.K_d,
                 "launch_designated": pygame.K_e}
-ABILITY_KEY_NAMES = {"attack": "A", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G",
+ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
                      "clear_mark": "X", "stop_fire": "W", "designate": "D",
                      "launch_designated": "E"}
 #: command buttons that start a target mode of the InputController
-TARGET_ABILITIES = ("attack", "salvo", "mark", "scanner", "repair", "sabotage", "recon",
-                    "launch", "designate")
+TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
+                    "recon", "launch", "designate")
 #: building commands that act on the single selected own building
 BUILDING_ABILITIES = ("buy_missile", "launch", "launch_designated", "recon", "power", "sell")
 #: height of one command button row, and the most buttons per row
@@ -501,6 +501,18 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
         pygame.draw.circle(surf, dark, (cx + 6, cy - 6), 7)
         pygame.draw.circle(surf, col, (cx + 6, cy - 6), 5, 2)
         pygame.draw.line(surf, dark, (cx + 6, cy - 6), (cx + 12, cy - 12), 4)
+        return
+    if kind == "patrol":
+        # two points joined by arrows both ways
+        for px in (cx - 9, cx + 9):
+            pygame.draw.circle(surf, dark, (px, cy), 5)
+            pygame.draw.circle(surf, col, (px, cy), 3)
+        pygame.draw.line(surf, dark, (cx - 5, cy - 4), (cx + 5, cy - 4), 4)
+        pygame.draw.line(surf, col, (cx - 5, cy - 4), (cx + 5, cy - 4), 2)
+        pygame.draw.polygon(surf, col, [(cx + 6, cy - 4), (cx + 1, cy - 8), (cx + 1, cy)])
+        pygame.draw.line(surf, dark, (cx - 5, cy + 5), (cx + 5, cy + 5), 4)
+        pygame.draw.line(surf, col, (cx - 5, cy + 5), (cx + 5, cy + 5), 2)
+        pygame.draw.polygon(surf, col, [(cx - 6, cy + 5), (cx - 1, cy + 1), (cx - 1, cy + 9)])
         return
     if kind == "sabotage":
         for i, x in enumerate((cx - 7, cx - 2, cx + 3)):
@@ -1424,6 +1436,8 @@ class Sidebar:
                 continue
             if inp.can_attack_now(u):
                 out.add("attack")
+            if not u.immobile:
+                out.add("patrol")
             if d.salvo is not None:
                 out.add("salvo")
             if d.can_fortify:
@@ -1525,6 +1539,8 @@ class Sidebar:
             return [b] if b is not None and b.owner == self.game.pid else []
         if ability == "attack":
             return inp.target_actors("attack")
+        if ability == "patrol":
+            return inp.target_actors("patrol")
         if ability == "salvo":
             return [u for u in units if u.defn.salvo is not None]
         if ability == "fortify":
@@ -1868,6 +1884,17 @@ class Sidebar:
             b.status, b.status_col = "REPAIRING", Theme.GOOD
         elif busy:
             b.status, b.status_col = "MOVING", Theme.AMBER
+        else:
+            b.status = "TARGET"
+
+    def _refresh_patrol(self, b: ActionButton, units) -> None:
+        inp = self.game.input
+        b.name, b.glyph = "PATROL", "patrol"
+        n = len(inp.patrol_points) if inp.target_mode == "patrol" else 0
+        if n:
+            b.status, b.status_col = f"{n} POINT{'S' if n != 1 else ''}", Theme.AMBER
+        elif any(u.order == "patrol" for u in units):
+            b.status, b.status_col = "PATROLLING", Theme.GOOD
         else:
             b.status = "TARGET"
 

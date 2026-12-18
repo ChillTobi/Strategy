@@ -2634,3 +2634,21 @@ units only matter for new games.
 * `find_target` skips targets for which every ground weapon is blocked;
   `Entity.update_weapons` holds a blocked direct shot and an auto-targeting
   unit drops that target and looks for another one.
+
+
+## 18. Patrol and group numbers
+
+* Order `"patrol"` (`World.cmd_patrol(ids, points)`): `Unit.patrol_pts` holds the
+  route (the unit's start point first), `patrol_i` the point it heads for,
+  `patrol_wait` the seconds left of the `PATROL_WAIT` (3 s) wait at a point.
+  `Unit._update_patrol` works like attack-move (engages visible enemies with the
+  leash, then goes on), loops through the points in order and waits at each.
+  Up to `PATROL_MAX_POINTS - 1` clicked points; groups keep their formation per
+  point.  Bomber-mode heavy helicopters and immobile units are not sent; any other
+  order (`clear_orders`) ends the patrol.  Saved in the unit's fields.
+* UI: ability `patrol` (button PATROL, key O; P is the pause key), target mode
+  `"patrol"`: Shift+click adds a point, a plain click / Enter / right-click starts.
+  `InputController.patrol_points` holds the pending route.  Routes of selected
+  patrolling units and the pending route are drawn dashed with numbered points.
+* Control group numbers (`InputController._draw_group_badges`) show a gold badge
+  over every selected own unit that is in a group, only while units are selected.

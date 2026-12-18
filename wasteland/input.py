@@ -75,14 +75,15 @@ SMART_CURSORS = ("bomb", "pickup", "unload", "repair", "land", "harvest", "build
 
 #: ability target modes of :attr:`InputController.target_mode`
 TARGET_MODES = ("salvo", "attack", "repair", "sabotage", "mark", "scanner", "recon", "launch",
-                "designate")
+                "designate", "patrol")
 #: target modes that also accept a left click on the minimap (area targets)
-MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon", "launch")
+MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon", "launch", "patrol")
 #: cursor of each target mode (``"attack"`` / ``"repair"`` / ``"launch"`` pick
 #: theirs per target: ``"launch"`` is ``"missile_off"`` over spots not visible)
 TARGET_CURSORS = {"salvo": "salvo", "attack": "attack_ground", "repair": "repair_building",
                   "sabotage": "sabotage", "mark": "mark", "scanner": "scanner",
-                  "recon": "recon", "launch": "missile", "designate": "designate"}
+                  "recon": "recon", "launch": "missile", "designate": "designate",
+                  "patrol": "attack_move"}
 #: seconds a cruise missile target lock waits for its confirming click
 MISSILE_LOCK_TIME = 5.0
 
@@ -101,7 +102,11 @@ _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242,
                 "mark": (255, 214, 70), "recon": (120, 230, 255), "scanner": (120, 230, 255),
                 "ignite": (255, 120, 40), "launch": (255, 60, 40),
                 "force_attack": (255, 196, 40), "attack_ground": (255, 90, 50),
-                "bombard": (255, 120, 50), "ram": (255, 150, 60), "designate": (255, 50, 40)}
+                "bombard": (255, 120, 50), "ram": (255, 150, 60), "designate": (255, 50, 40),
+                "patrol": (120, 200, 255)}
+#: colour of patrol routes and the numbers of the control groups over selected units
+PATROL_COLOR = (120, 200, 255)
+GROUP_BADGE_COLOR = (255, 214, 70)
 #: :meth:`World.attack_action` result -> ATTACK-mode cursor (section 13)
 ATTACK_CURSORS = {"attack": "attack", "force_attack": "force_attack",
                   "attack_ground": "attack_ground", "bomb": "bomb", "ram": "ram",
@@ -606,6 +611,10 @@ class InputController:
         self.placement_tile: Optional[Tuple[int, int]] = None
         #: ability targeting in progress (one of :data:`TARGET_MODES`), or None
         self.target_mode: Optional[str] = None
+        #: patrol route being set up (world points; Shift+click adds one, a plain
+        #: click or Enter / right-click starts the patrol)
+        self.patrol_points: List[Tuple[float, float]] = []
+        self._apply_keep = False
         #: wall placement: first tile of the line being dragged (None: no drag)
         self.wall_start: Optional[Tuple[int, int]] = None
         self._wall_shift = False
@@ -918,6 +927,9 @@ class InputController:
         if mode == "designate":
             return [u for u in units if getattr(u.defn, "can_designate", False)
                     and getattr(u, "carried_by", None) is None]
+        if mode == "patrol":
+            return [u for u in units if not u.immobile and not u.defn.is_object
+                    and getattr(u, "carried_by", None) is None]
         return []
 
     def begin_target(self, mode: str) -> bool:
@@ -958,6 +970,7 @@ class InputController:
 
     def cancel_target_mode(self) -> None:
         self.target_mode = None
+        self.patrol_points = []
         self.missile_lock = None
         self.missile_lock_target = None
 
@@ -988,8 +1001,9 @@ class InputController:
                    "repair": self._target_repair, "sabotage": self._target_sabotage,
                    "mark": self._target_mark, "scanner": self._target_scanner,
                    "recon": self._target_recon, "launch": self._target_launch,
-                   "designate": self._target_designate}[mode]
+                   "designate": self._target_designate, "patrol": self._target_patrol}[mode]
         self._target_minimap = minimap
+        self._apply_keep = keep
         res = handler(wx, wy)
         if res is None:
             return False                # a missile target locked: waits for the confirm
@@ -1192,6 +1206,36 @@ class InputController:
             elif not reason:
                 reason = why
         return (t if ok else None), ("" if ok else reason or "Cannot designate"), ok
+
+    def _target_patrol(self, wx: float, wy: float) -> bool:
+        """Left click in PATROL mode: a point of the route.  Shift keeps
+        adding points; a plain click is the last one and starts the patrol."""
+        from .entities import PATROL_MAX_POINTS
+        if len(self.patrol_points) >= PATROL_MAX_POINTS - 1:
+            self.game.notify("The patrol route is full", "warn")
+            self._apply_keep = False
+        else:
+            self.patrol_points.append(self.world.clamp_point(wx, wy))
+        if self._apply_keep:
+            self._ui_sound()
+            self.game.notify(f"Patrol point {len(self.patrol_points)} set - Shift+click "
+                             "for more, click or right-click to start", "info")
+            return True
+        return self.commit_patrol() > 0
+
+    def commit_patrol(self) -> int:
+        """Send the selected units on the patrol route set so far."""
+        pts = list(self.patrol_points)
+        self.patrol_points = []
+        ids = [u.id for u in self.target_actors("patrol")]
+        n = self.world.cmd_patrol(ids, pts) if ids and pts else 0
+        if n:
+            for x, y in pts:
+                self._add_marker(x, y, "patrol")
+            self._ui_sound()
+            self.game.notify(f"Patrol: {n} unit{'s' if n != 1 else ''}, {len(pts)} point"
+                             f"{'s' if len(pts) != 1 else ''}", "info")
+        return n
 
     def _target_designate(self, wx: float, wy: float) -> bool:
         """Left click in DESIGNATE mode: the snipers in range designate the
@@ -1660,6 +1704,8 @@ class InputController:
                     self.cancel_placement()
                     return True
                 if self.target_mode:
+                    if self.target_mode == "patrol" and self.patrol_points:
+                        self.commit_patrol()        # right-click: start what is set
                     self.cancel_target_mode()
                     return True
                 wx, wy = self.camera.screen_to_world(*ev.pos)
@@ -1776,6 +1822,11 @@ class InputController:
             return True
         if k in (pygame.K_h, pygame.K_SPACE):
             self.go_home()
+            return True
+        if k in (pygame.K_RETURN, pygame.K_KP_ENTER) and self.target_mode == "patrol":
+            if self.patrol_points:
+                self.commit_patrol()
+            self.cancel_target_mode()
             return True
         if k in (pygame.K_RETURN, pygame.K_KP_ENTER) and self.target_mode == "launch" \
                 and self.missile_lock is not None:
@@ -1948,6 +1999,8 @@ class InputController:
         if not self.placement_role and self.target_mode in (None, "attack"):
             self._draw_min_range(surf)
         self._draw_build_queue(surf)
+        self._draw_patrol(surf)
+        self._draw_group_badges(surf)
         if not self.placement_role and not self.target_mode and self._press is None:
             self._draw_transport_preview(surf)
         if self.wall_mode():
@@ -2000,6 +2053,76 @@ class InputController:
             if sites:
                 out.append((u, sites))
         return out
+
+    def _draw_patrol(self, surf: pygame.Surface) -> None:
+        """Patrol routes: dashed loop through the points of every selected
+        patrolling unit (numbered), and the route being set up (PATROL mode)."""
+        cam = self.camera
+        units = [u for u in self.own_units() if u.order == "patrol" and len(u.patrol_pts) > 1]
+        pending = self.patrol_points if self.target_mode == "patrol" else []
+        if not units and not pending:
+            return
+        old = surf.get_clip()
+        surf.set_clip(cam.view_rect)
+        dark = (14, 18, 24)
+
+        def route(pts, loop: bool, numbers: bool, skip_first: bool) -> None:
+            sp = [cam.world_to_screen(x, y) for x, y in pts]
+            seg = list(zip(sp, sp[1:] + ([sp[0]] if loop else [])))
+            for a, b in seg:
+                _dashed_line(surf, dark, (a[0] + 1, a[1] + 1), (b[0] + 1, b[1] + 1), 6, 1)
+                _dashed_line(surf, PATROL_COLOR, a, b, 6, 1)
+            if numbers:
+                for n, (sx, sy) in enumerate(sp, 1):
+                    if skip_first and n == 1:
+                        continue
+                    k = n - 1 if skip_first else n
+                    img = text(str(k), 12, dark, True)
+                    r = max(8, img.get_width() // 2 + 4)
+                    pygame.draw.circle(surf, dark, (int(sx), int(sy)), r + 1)
+                    pygame.draw.circle(surf, PATROL_COLOR, (int(sx), int(sy)), r)
+                    surf.blit(img, img.get_rect(center=(int(sx), int(sy) + 1)))
+
+        shown = set()
+        for u in units[:12]:
+            key = tuple((round(x), round(y)) for x, y in u.patrol_pts[1:])
+            route(u.patrol_pts, True, key not in shown, True)
+            shown.add(key)
+        if pending:
+            acts = self.target_actors("patrol")
+            if acts:
+                cx = sum(u.x for u in acts) / len(acts)
+                cy = sum(u.y for u in acts) / len(acts)
+                route([(cx, cy)] + list(pending), False, True, True)
+        surf.set_clip(old)
+
+    def _draw_group_badges(self, surf: pygame.Surface) -> None:
+        """The control group number(s) over every selected own unit that is in
+        a group - only while units are selected."""
+        if not self.groups or not self.selection:
+            return
+        w = self.world
+        cam = self.camera
+        mine = {}
+        for n in sorted(self.groups):
+            for i in self.groups[n]:
+                mine.setdefault(i, []).append(n)
+        old = surf.get_clip()
+        surf.set_clip(cam.view_rect)
+        for e in self.own_units():
+            ns = mine.get(e.id)
+            if not ns or getattr(e, "carried_by", None) is not None:
+                continue
+            sx, sy = cam.world_to_screen(e.x, e.y)
+            lift = (e.radius if hasattr(e, "radius") else 10) + (26 if e.is_air else 14)
+            label = ",".join(str(n) for n in ns[:3])
+            img = text(label, 12, (20, 16, 10), True)
+            r = img.get_rect(center=(int(sx), int(sy - lift)))
+            box = r.inflate(8, 3)
+            pygame.draw.rect(surf, (20, 16, 10), box.inflate(2, 2), border_radius=4)
+            pygame.draw.rect(surf, GROUP_BADGE_COLOR, box, border_radius=3)
+            surf.blit(img, r)
+        surf.set_clip(old)
 
     def _draw_build_queue(self, surf: pygame.Surface) -> None:
         """Dashed route from each selected bulldozer through its construction
