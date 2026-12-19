@@ -72,7 +72,7 @@ FORTIFY_FIRST_REASON = "Fortify first"
 MARK_RANGE_REASON = "Out of range - place between the rings and fortify"
 #: right-click actions shown with an existing cursor (``World.smart_action``)
 _SMART_ALIASES = {"park": "repair", "board": "pickup", "bombard": "attack", "ram": "attack",
-                  "harvest_field": "harvest", "collect": "harvest"}
+                  "harvest_field": "harvest", "collect": "harvest", "remote": "sabotage"}
 #: px added to a target's score (``World.target_score``) when the weapons
 #: do no damage to it at all (scaled by the missing effectiveness)
 TARGET_EFF_WEIGHT = 4 * TILE
@@ -286,6 +286,9 @@ class World:
         #: target marks of cruise missiles that already hit: they stay visible
         #: ``MISSILE_MARK_AFTER`` s after the impact (not saved)
         self.missile_afterglow: List[dict] = []
+        #: timed charges of Sand Mutants on buildings (section 21):
+        #: {"bid", "by", "pid", "t", "resistant", "resistant_damage", "reveal", "reveal_dug"}
+        self.charges: List[dict] = []
         self.next_fire_id = 1
         #: fire id -> tiles it adds to the path finder's cost overlay (derived)
         self._fire_cells: Dict[int, List[Tuple[int, int]]] = {}
@@ -651,7 +654,8 @@ class World:
         if entity.owner == pid:
             return True
         if entity.kind == "unit" and entity.hidden:
-            return False
+            if not self._defence_sees(entity, pid):
+                return False
         if entity.kind == "unit" and entity.defn.is_object:
             return False            # a recon scanner box is never seen by enemies
         if not self.fog_of_war:
@@ -673,6 +677,20 @@ class World:
             for x in range(entity.tx, entity.tx + entity.w):
                 if vis[row + x]:
                     return True
+        return False
+
+    def _defence_sees(self, entity: Entity, pid: int) -> bool:
+        """Does an armed building of ``pid`` stand close enough
+        (``StealthDef.defense_detect``) to see a hidden unit?  Sensors never do."""
+        sd = entity.defn.stealth
+        if sd is None or sd.defense_detect <= 0.0:
+            return False
+        r = sd.defense_detect_px
+        for b in self.entities_in_radius(entity.x, entity.y, r + 3 * TILE):
+            if (b.kind == "building" and b.owner == pid and b.alive and b.complete
+                    and b.defn.weapons
+                    and point_rect_dist(entity.x, entity.y, *b.rect_px()) <= r):
+                return True
         return False
 
     def visible_enemies(self, pid: int, x: Optional[float] = None, y: Optional[float] = None,
@@ -1450,6 +1468,8 @@ class World:
             self.cmd_field_repair(ids_of("field_repair"), target.id)
         if plan.get("sabotage"):
             self.cmd_sabotage(ids_of("sabotage"), target.id)
+        if plan.get("remote"):
+            self.cmd_remote_charge(ids_of("remote"), target.id)
         if plan.get("move"):
             if target is not None and target.owner != pid:
                 # units that cannot hit the enemy move toward it
@@ -3728,6 +3748,133 @@ class World:
             n += 1
         return n
 
+    # -- Sand Mutant (ARCHITECTURE.md section 21) ------------------------------
+    def cmd_dig(self, ids, on: Optional[bool] = None) -> int:
+        """DIG: dig in / climb out (``None`` toggles each).  Returns the number
+        of units that started."""
+        n = 0
+        for u in self._units(ids):
+            if u.defn.dig is None:
+                continue
+            want = (u.dig_state not in ("dug", "digging")) if on is None else bool(on)
+            if u.start_dig(self, want):
+                n += 1
+        return n
+
+    def cmd_knife(self, ids) -> int:
+        """KNIFE: rush the nearest visible enemy infantry (up to 5 in a row)."""
+        return sum(1 for u in self._units(ids) if u.start_knife(self))
+
+    def cmd_remote_charge(self, ids, tid) -> int:
+        """Walk to a visible ground vehicle (any owner) and set the remote charge."""
+        t = self.get(tid)
+        if (t is None or t.kind != "unit" or not t.alive or t.is_infantry or t.is_air
+                or t.defn.is_object or t.carried_by is not None):
+            return 0
+        n = 0
+        for u in self._units(ids):
+            if (u.defn.remote_charge is None or t is u
+                    or not self.is_visible_to(t, u.owner)):
+                continue
+            u.clear_orders(self)
+            if u.dig_state == "dug":
+                u.dig_state = ""
+            u.order = "remote_plant"
+            u.remote_target = t.id
+            u.remote_t = 0.0
+            u.knife_repath = 0.0
+            n += 1
+        return n
+
+    def cmd_detonate(self, ids) -> int:
+        """DETONATE: set off the remote charges (within range of the mutant)."""
+        return sum(1 for u in self._units(ids)
+                   if u.defn.remote_charge is not None and u.detonate_remote(self))
+
+    def plant_charge(self, u: Unit, b: Building) -> None:
+        """A timed charge on ``b`` (it goes off after ``SabotageDef.fuse`` s)."""
+        sd = u.defn.sabotage
+        if sd is None or not b.alive:
+            return
+        for c in self.charges:
+            if c["bid"] == b.id:
+                return                  # already rigged
+        self.charges.append({"bid": b.id, "by": u.id, "pid": u.owner, "t": sd.fuse,
+                             "resistant": list(sd.resistant),
+                             "resistant_damage": sd.resistant_damage,
+                             "reveal": sd.blast_reveal, "reveal_dug": sd.blast_reveal_dug})
+        self.emit("charge_planted", pid=u.owner, id=u.id, building=b.id, role=b.role,
+                  owner=b.owner, x=b.x, y=b.y, fuse=sd.fuse)
+
+    def _tick_charges(self, dt: float) -> None:
+        keep = []
+        for c in self.charges:
+            b = self.get(c["bid"])
+            if b is None or not b.alive:
+                continue
+            c["t"] -= dt
+            if c["t"] > 0.0:
+                keep.append(c)
+                continue
+            u = self.get(c["by"])
+            if b.role in c["resistant"]:
+                self.damage(b, c["resistant_damage"] * b.max_hp, c["pid"], c["by"])
+            else:
+                self.kill(b, c["pid"], c["by"])
+            self.emit("sabotage", pid=c["pid"], id=c["by"], building=b.id, role=b.role,
+                      owner=b.owner, x=b.x, y=b.y, destroyed=not b.alive)
+            if u is not None and u.alive:
+                # the blast gives the planter away; dug in, only briefly
+                u.reveal(c["reveal_dug"] if u.dig_state == "dug" else c["reveal"])
+        self.charges = keep
+
+    def charges_of(self, pid: int) -> List[dict]:
+        """Own timed charges (x, y, seconds left) for the display."""
+        out = []
+        for c in self.charges:
+            if c["pid"] != pid:
+                continue
+            b = self.get(c["bid"])
+            if b is not None and b.alive:
+                out.append({"x": b.x, "y": b.y, "left": max(0.0, c["t"]), "id": b.id})
+        return out
+
+    def remote_charges_of(self, pid: int) -> List[dict]:
+        """Own remote charges: the vehicle carrying it, the mutant and its range."""
+        out = []
+        for u in self.entities.values():
+            if (u.kind == "unit" and u.owner == pid and u.alive and u.remote_id is not None
+                    and u.defn.remote_charge is not None):
+                t = self.get(u.remote_id)
+                if t is not None and t.alive:
+                    out.append({"x": t.x, "y": t.y, "mutant": u.id, "target": t.id,
+                                "range": u.defn.remote_charge.range_px,
+                                "in_range": math.hypot(t.x - u.x, t.y - u.y)
+                                <= u.defn.remote_charge.range_px})
+        return out
+
+    def remote_blast(self, u: Unit, t: Entity) -> None:
+        """The remote charge on vehicle ``t`` goes off: it takes the full damage,
+        everything within the splash radius half of it."""
+        rc = u.defn.remote_charge
+        r = rc.splash * TILE
+        x, y = t.x, t.y
+        victims = [e for e in self.entities_in_radius(x, y, r + 24)
+                   if e is not t and e.alive and not (e.kind == "unit" and e.is_air)]
+        self._defer_bailouts()
+        try:
+            self.damage(t, rc.damage, u.owner, u.id)
+            for e in victims:
+                d = math.hypot(e.x - x, e.y - y)
+                if d <= r + e.radius:
+                    self.damage(e, 0.5 * rc.damage * max(0.0, 1.0 - d / (r + 24)),
+                                u.owner, u.id)
+        finally:
+            self._flush_bailouts()
+        self.emit("impact", x=x, y=y, z=0.0, warhead="bomb", splash=r)
+        self.emit("bomb_explode", pid=u.owner, x=x, y=y, radius=r)
+        self.emit("remote_detonated", pid=u.owner, id=u.id, target=t.id, x=x, y=y)
+
     def detonate(self, eng: Unit, b: Building) -> None:
         """The engineer's charge goes off: ``b`` is destroyed, a resistant
         building (main building) loses ``resistant_damage`` of its max hp."""
@@ -4640,7 +4787,7 @@ class World:
         plan = self._smart_plan(units, target, x, y)
         for kind in ("bomb", "pickup", "board", "unload", "repair", "park", "land", "harvest",
                      "collect", "harvest_field", "build", "repair_building", "heal", "field_repair", "sabotage",
-                     "bombard", "ram", "attack"):
+                     "remote", "bombard", "ram", "attack"):
             if plan.get(kind):
                 return _SMART_ALIASES.get(kind, kind)
         return "move"
@@ -4738,6 +4885,13 @@ class World:
                     rest = [u for u in rest if u not in hv]
             plan["move"] = rest
             return plan
+        if (target.owner != pid and target.kind == "unit" and not target.is_infantry
+                and not target.is_air and not target.defn.is_object
+                and target.carried_by is None):
+            rem = [u for u in rest if u.defn.remote_charge is not None]
+            if rem:
+                plan["remote"] = rem                # Sand Mutants rig an enemy vehicle
+                rest = [u for u in rest if u not in rem]
         if target.owner != pid:
             if target.kind == "building":
                 sab = [u for u in rest if u.defn.can_sabotage]
@@ -5973,6 +6127,8 @@ class World:
         self._separate(ground, air, dt)
         if self.fires:
             self._update_fires(dt)
+        if self.charges:
+            self._tick_charges(dt)
         if self.reveals:
             self.reveals = [r for r in self.reveals if r["until"] > self.time]
         if self.marks:
@@ -6384,6 +6540,7 @@ class World:
             "reveals": [dict(r) for r in self.reveals],
             "marks": [dict(m) for m in self.marks],
             "barrels": [dict(b) for b in self.barrels],
+            "charges": [dict(c) for c in self.charges],
             "next_barrel_id": self.next_barrel_id,
             "next_mark_id": self.next_mark_id,
             "fires": [dict(f) for f in self.fires],
@@ -6427,6 +6584,7 @@ class World:
         w.reveals = [dict(r) for r in d.get("reveals", [])]
         w.marks = [dict(m) for m in d.get("marks", [])]
         w.barrels = [dict(b) for b in d.get("barrels", [])]       # (old saves: none)
+        w.charges = [dict(c) for c in d.get("charges", [])]       # (old saves: none)
         w.next_barrel_id = int(d.get("next_barrel_id", 1 + max((b["id"] for b in w.barrels),
                                                                default=0)))
         w.next_mark_id = int(d.get("next_mark_id", 1))

@@ -156,7 +156,8 @@ _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_
                  "heavy_cannon": "tank_cannon", "tower_cannon": "tower_cannon",
                  "rocket_launcher": "rocket", "guided_rocket": "guided_rocket",
                  "rocket_pods": "rocket_pods", "ifv_rocket": "rocket", "salvo_rocket": "salvo_rocket",
-                 "flamethrower": "flame", "fire_barrel": "barrel_throw"}
+                 "flamethrower": "flame", "fire_barrel": "barrel_throw",
+                 "mutant_rifle": "rifle"}
 #: fallback by warhead for weapons not listed above
 _WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
                   "rocket": "rocket", "flak": "flak", "he": "salvo_rocket", "flame": "flame",
@@ -214,7 +215,7 @@ _ORDER_FIELDS = ("order", "goal", "target_id", "attack_pos", "build_id", "fix_id
                  "salvo_target", "scanner_target", "unload_pos", "fortify_state", "heli_mode",
                  "rearm_state", "rig_id", "heal_id")
 _ATTACK_ORDERS = ("attack", "attack_move", "bomb", "salvo", "sabotage", "attack_ground",
-                  "bombard", "ram")
+                  "bombard", "ram", "knife", "remote_plant")
 ACK_KINDS = ("select", "move", "attack")
 _ACK_GAP = 0.25
 
@@ -2267,6 +2268,19 @@ class SoundManager:
             elif t == "missile_impact":
                 att = self._attenuation(x, y)
                 self.play("missile_blast", max(_BLAST_MIN_VOLUME, att))
+            elif t == "charge_planted":
+                if event.get("owner") == self.human_pid:
+                    self.play("alarm")                  # a charge ticks on our building
+                elif event.get("pid") == self.human_pid:
+                    self.play("tick", 1.0, x, y)
+            elif t in ("dug_in", "dug_out", "remote_charge_set"):
+                self.play("tick", 0.6, x, y)
+            elif t == "knife_rush":
+                self.play("pistol", 0.5, x, y)
+            elif t == "knife_kill":
+                self.play("pistol", 0.8, x, y)
+            elif t == "remote_detonated":
+                self.play("explosion_large", 1.0, x, y)
             elif t == "sabotage_started":
                 if event.get("owner") == self.human_pid:
                     self.play("alarm")                  # an enemy plants a charge
@@ -2299,7 +2313,7 @@ class SoundManager:
             elif t == "under_attack":
                 self.play("alert")
             elif t in ("insufficient_oil", "cannot_build", "unload_failed", "no_rearm_pad",
-                       "repair_aborted"):
+                       "repair_aborted", "cannot_dig", "cannot_knife", "cannot_detonate"):
                 self.play("error")
             elif t == "low_power":
                 self.play("power_down")

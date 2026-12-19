@@ -445,6 +445,7 @@ class WorldRenderer:
         self._draw_dead_zones(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_stealth_ranges(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_missile_marks(surf, viewer_pid, ox, oy, vr)
+        self._draw_mutant_overlays(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_scanner_rings(surf, ground, viewer_pid, ox, oy)
         for e in buildings:
             r = drawn.get(e.id)
@@ -2076,6 +2077,63 @@ class WorldRenderer:
             for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 pygame.draw.line(surf, col, (int(c[0] + dx * (r - 6)), int(c[1] + dy * (r - 6))),
                                  (int(c[0] + dx * (r + 4)), int(c[1] + dy * (r + 4))), 1)
+
+    def _draw_mutant_overlays(self, surf, selection, pid, ox, oy, vr) -> None:
+        """Sand Mutant (section 21), the viewer's own: a blinking charge with a
+        countdown on every rigged building, the remote range ring around a
+        vehicle carrying a remote charge (green while the mutant is in range)
+        and a sand mound under every dug-in mutant."""
+        pulse = 0.5 + 0.5 * math.sin(self.anim_time * 10.0)
+        for c in self._query("charges_of", pid):
+            try:
+                p = (float(c["x"]) + ox, float(c["y"]) + oy)
+                left = float(c["left"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not vr.inflate(60, 60).collidepoint(p):
+                continue
+            col = (255, int(50 + 120 * pulse), 40)
+            pygame.draw.circle(surf, (20, 8, 6), (int(p[0]), int(p[1])), 8)
+            pygame.draw.circle(surf, col, (int(p[0]), int(p[1])), 6)
+            pygame.draw.circle(surf, (255, 240, 200), (int(p[0]), int(p[1])), 2)
+            if pygame.font.get_init():
+                if self._group_font is None:
+                    self._group_font = pygame.font.Font(None, 15)
+                lab = f"{left:.1f}"
+                img = self._group_font.render(lab, True, (255, 235, 200))
+                shade = self._group_font.render(lab, True, (10, 6, 4))
+                pos = (int(p[0]) - img.get_width() // 2, int(p[1]) - 22)
+                surf.blit(shade, (pos[0] + 1, pos[1] + 1))
+                surf.blit(img, pos)
+        sel = set(selection or ())
+        for r in self._query("remote_charges_of", pid):
+            try:
+                p = (float(r["x"]) + ox, float(r["y"]) + oy)
+                rad = float(r["range"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not vr.inflate(2 * rad + 8, 2 * rad + 8).collidepoint(p):
+                continue
+            strong = r.get("mutant") in sel
+            ok = bool(r.get("in_range"))
+            col = (120, 235, 130) if ok else (255, 90, 60)
+            self._ring(surf, p, rad, (20, 24, 20), 3 if strong else 2, 72, self.anim_time * 0.06)
+            self._ring(surf, p, rad, col, 2 if strong else 1, 72, self.anim_time * 0.06)
+            pygame.draw.circle(surf, (20, 8, 6), (int(p[0]), int(p[1]) - 18), 6)
+            pygame.draw.circle(surf, (255, int(60 + 120 * pulse), 40),
+                               (int(p[0]), int(p[1]) - 18), 4)
+        for e in self.world.entities.values():
+            if (e.kind != "unit" or e.owner != pid or not e.alive
+                    or getattr(e, "dig_state", "") not in ("digging", "dug", "undigging")):
+                continue
+            p = (int(e.x + ox), int(e.y + oy))
+            if not vr.inflate(40, 40).collidepoint(p):
+                continue
+            k = 1.0 if e.dig_state == "dug" else 0.5
+            w, h = int(22 * k) + 4, int(10 * k) + 2
+            pygame.draw.ellipse(surf, (122, 98, 58), (p[0] - w // 2, p[1] - h // 2 + 3, w, h))
+            pygame.draw.ellipse(surf, (170, 140, 86), (p[0] - w // 2 + 2, p[1] - h // 2 + 3,
+                                                        w - 4, max(2, h - 4)))
 
     def _draw_stealth_ranges(self, surf, selection, pid, ox, oy, vr) -> None:
         """Selected own snipers (and other camouflaged shooters): a dashed

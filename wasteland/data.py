@@ -206,6 +206,8 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("sniper_rifle", "Sniper Rifle", 70, 13.5, 3.0, "sniper", "bullet", 1400),
     # medic / engineer: 40 % of the soldier's rifle (damage per shot and per second)
     WeaponDef("sidearm", "Sidearm", 3.2, 4.0, 0.7, "mg", "bullet", 900),
+    # Sand Mutant: the soldier's rifle with double damage and +10 % range
+    WeaponDef("mutant_rifle", "Mutant Rifle", 16, 4.95, 0.7, "mg", "bullet", 900),
     # -- faction update ---------------------------------------------------------
     # Raiders: short flame stream (40 dps vs infantry / buildings), small fires
     WeaponDef("flamethrower", "Flamethrower", 12, 2.5, 0.3, "flame", "flame", 360,
@@ -388,6 +390,52 @@ class SabotageDef:
     reach: float = 1.05             # tiles from the footprint edge (like a bulldozer)
     resistant: Tuple[str, ...] = ("main_building",)
     resistant_damage: float = 0.4   # fraction of max hp
+    #: > 0: a timed charge - after ``plant_time`` s the planter may leave and
+    #: the building goes off ``fuse`` s later (the Sand Mutant)
+    fuse: float = 0.0
+    #: how long the planter is uncovered after the blast (s), and when it is dug in
+    blast_reveal: float = 5.0
+    blast_reveal_dug: float = 2.0
+
+    @property
+    def reach_px(self) -> float:
+        return self.reach * TILE
+
+
+@dataclass(frozen=True)
+class DigDef:
+    """Sand Mutant: dig into the ground.  Dug in, it crawls at ``speed_mult``
+    of its speed, never gives itself away by moving and regenerates
+    ``regen`` hp/s while it stands still.  Only on sand / dirt."""
+    dig_time: float = 1.5           # s to dig in / climb out
+    speed_mult: float = 0.12
+    regen: float = 6.0              # hp/s (dug in and not moving)
+
+
+@dataclass(frozen=True)
+class KnifeDef:
+    """Sand Mutant knife rush: kills up to ``count`` enemy infantry within
+    ``radius`` tiles in a row, very fast; then ``cooldown`` s to recharge."""
+    count: int = 5
+    radius: float = 7.0             # tiles
+    cooldown: float = 30.0          # s
+    speed_mult: float = 5.0         # run speed during the rush
+    reveal: float = 3.0             # s uncovered afterwards
+
+
+@dataclass(frozen=True)
+class RemoteChargeDef:
+    """Sand Mutant remote charge on a vehicle (any owner, one at a time),
+    detonated by hand while the mutant is within ``range`` tiles (a sniper shot)."""
+    range: float = 13.5             # tiles (= the sniper rifle)
+    damage: float = 450.0
+    splash: float = 1.2             # tiles
+    reach: float = 1.2              # tiles: it must be this close to place it
+    plant_time: float = 1.0
+
+    @property
+    def range_px(self) -> float:
+        return self.range * TILE
 
     @property
     def reach_px(self) -> float:
@@ -563,6 +611,10 @@ class UnitDef:
     field_repair_rate: float = 0.0  # hp / s restored to an own vehicle (engineer)
     field_repair_range: float = 0.0  # tiles
     sabotage: Optional[SabotageDef] = None  # destroys enemy buildings (engineer)
+    # -- Sand Mutant (ARCHITECTURE.md section 21) ------------------------------
+    dig: Optional[DigDef] = None            # dig in
+    knife: Optional[KnifeDef] = None        # knife rush
+    remote_charge: Optional[RemoteChargeDef] = None  # remote charge on a vehicle
     building_repair_rate: float = 0.0  # hp / s on own buildings (bulldozer), x size factor
     trophy: Optional[TrophyDef] = None      # rocket interception (needs its upgrade)
     scanner: Optional[ScannerDef] = None    # recon drop (needs its upgrade)
@@ -797,6 +849,23 @@ _UNIT_BASE = {
                      description="Repairs vehicles in the field (free, slower than a "
                                  "{repair_station}). Sabotage: destroys an enemy building "
                                  "after 5 s next to it. Light sidearm."),
+    # -- Sand Mutant (Raiders only) ------------------------------------------------
+    "sand_mutant": dict(category="infantry", armor="infantry", hp=200, speed=36, turn_rate=8.0,
+                        sight=6, cost=1000, build_time=60, produced_at=("barracks",),
+                        prereqs=("science_center",), weapons=("mutant_rifle",), radius=5,
+                        abilities=("dig", "knife", "detonate", "remote", "fire_on_sight"),
+                        stealth=StealthDef(free_move=3.5, detect_range=1.5, move_reveal=2.0,
+                                           shot_reveal=3.0, shot_gap=5.0, defense_detect=2.0),
+                        sabotage=SabotageDef(plant_time=1.0, fuse=3.0),
+                        dig=DigDef(), knife=KnifeDef(), remote_charge=RemoteChargeDef(),
+                        factions=("raiders",),
+                        description="Hidden infantry that digs into the sand. Plants a charge "
+                                    "on a building (3 s fuse, then it is destroyed; the main "
+                                    "building is badly damaged) or a remote charge on a "
+                                    "vehicle, own or enemy, set off by hand within sniper "
+                                    "range. Dug in: crawls, regenerates, harder to spot. "
+                                    "Knife rush kills 5 soldiers (30 s recharge). Rifle: "
+                                    "double soldier damage. Needs a {science_center}."),
     # recon scanner box dropped by a helicopter (upgrade "recon_drop"); not produced
     "recon_scanner": dict(category="object", armor="light", hp=60, speed=0, turn_rate=0.0,
                           sight=7, cost=0, build_time=0, produced_at=(), radius=6,
@@ -831,7 +900,7 @@ _UNIT_NAMES = {
                       heavy_heli="Atlas Heavy Copter", sniper="Sniper",
                       engineer="Combat Engineer", recon_scanner="Recon Scanner",
                       flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
-                      patrol_jeep="Patrol Jeep"),
+                      patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
                     buggy="Dune Buggy", cannon_truck="Boomstick Truck",
@@ -839,7 +908,8 @@ _UNIT_NAMES = {
                     light_heli="Vulture Copter", rocket_truck="Screamer Truck",
                     heavy_heli="Scrap Condor", sniper="Deadeye", engineer="Wrecker",
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
-                    catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV"),
+                    catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
+                    sand_mutant="Sand Mutant"),
 }
 
 # faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
@@ -850,7 +920,7 @@ _FACTION_MODS = {
     "raiders": (0.85, 1.12, 0.90, 0.92),
 }
 # the oil economy costs the same for both factions (no faction discount)
-_FLAT_COST_UNITS = ("harvester",)
+_FLAT_COST_UNITS = ("harvester", "sand_mutant")
 _FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building")
 
 # faction-unique heavy weapons
@@ -1030,7 +1100,7 @@ _BUILDING_BASE = {
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
     "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=0, sight=5,
                      produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer",
-                               "flamethrower"),
+                               "flamethrower", "sand_mutant"),
                      researches=("medic_training",),
                      description="Trains infantry. Needs no energy."),
     "light_tower": dict(footprint=(1, 1), hp=500, cost=350, build_time=8, power=0, sight=11,

@@ -75,7 +75,7 @@ SMART_CURSORS = ("bomb", "pickup", "unload", "repair", "land", "harvest", "build
 
 #: ability target modes of :attr:`InputController.target_mode`
 TARGET_MODES = ("salvo", "attack", "repair", "sabotage", "mark", "scanner", "recon", "launch",
-                "designate", "patrol")
+                "designate", "patrol", "remote")
 #: target modes that also accept a left click on the minimap (area targets)
 MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon", "launch", "patrol")
 #: cursor of each target mode (``"attack"`` / ``"repair"`` / ``"launch"`` pick
@@ -83,7 +83,7 @@ MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon", "launch",
 TARGET_CURSORS = {"salvo": "salvo", "attack": "attack_ground", "repair": "repair_building",
                   "sabotage": "sabotage", "mark": "mark", "scanner": "scanner",
                   "recon": "recon", "launch": "missile", "designate": "designate",
-                  "patrol": "attack_move"}
+                  "patrol": "attack_move", "remote": "sabotage"}
 #: seconds a cruise missile target lock waits for its confirming click
 MISSILE_LOCK_TIME = 5.0
 
@@ -934,6 +934,8 @@ class InputController:
             return [u for u in units if u.defn.can_repair_buildings or u.defn.can_field_repair]
         if mode == "sabotage":
             return [u for u in units if u.defn.can_sabotage]
+        if mode == "remote":
+            return [u for u in units if u.defn.remote_charge is not None]
         if mode == "mark":
             return [u for u in units if u.defn.can_mark]
         if mode == "scanner":
@@ -1028,7 +1030,8 @@ class InputController:
                    "repair": self._target_repair, "sabotage": self._target_sabotage,
                    "mark": self._target_mark, "scanner": self._target_scanner,
                    "recon": self._target_recon, "launch": self._target_launch,
-                   "designate": self._target_designate, "patrol": self._target_patrol}[mode]
+                   "designate": self._target_designate, "patrol": self._target_patrol,
+                   "remote": self._target_remote}[mode]
         self._target_minimap = minimap
         self._apply_keep = keep
         res = handler(wx, wy)
@@ -1187,6 +1190,25 @@ class InputController:
         n = self.world.cmd_sabotage(ids, t.id) if t is not None and ids else 0
         if not n:
             self.game.notify("Click an enemy building", "warn")
+            return False
+        self._add_marker(t.x, t.y, "sabotage")
+        self._ui_sound()
+        return True
+
+    def remote_target(self, wx: float, wy: float):
+        """Visible ground vehicle (any owner) under (wx, wy) a mutant can rig."""
+        t = self._target_entity(wx, wy)
+        if (t is not None and t.kind == "unit" and not t.is_infantry and not t.is_air
+                and not t.defn.is_object and t.carried_by is None):
+            return t
+        return None
+
+    def _target_remote(self, wx: float, wy: float) -> bool:
+        t = self.remote_target(wx, wy)
+        ids = [u.id for u in self.target_actors("remote")]
+        n = self.world.cmd_remote_charge(ids, t.id) if t is not None and ids else 0
+        if not n:
+            self.game.notify("Click a ground vehicle", "warn")
             return False
         self._add_marker(t.x, t.y, "sabotage")
         self._ui_sound()
@@ -1412,6 +1434,8 @@ class InputController:
             return self.repair_cursor(wx, wy)
         if mode == "sabotage":
             return "sabotage" if self.sabotage_target(wx, wy) is not None else "invalid"
+        if mode == "remote":
+            return "sabotage" if self.remote_target(wx, wy) is not None else "invalid"
         if mode == "mark":
             return "mark" if self.mark_sniper(wx, wy)[0] is not None else "invalid"
         if mode == "designate":

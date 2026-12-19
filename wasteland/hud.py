@@ -55,7 +55,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
 ABILITY_ORDER = ("attack", "patrol", "salvo", "fortify", "stop_fire", "fire_mark", "mark", "clear_mark",
                  "designate", "fire_on_sight", "mode", "unload", "rearm", "land", "scanner", "repair", "sabotage",
-                 "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "power",
+                 "dig", "knife", "remote", "detonate", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "power",
                  "sell")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "unload": pygame.K_u,
@@ -65,17 +65,19 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "recon": pygame.K_r, "power": pygame.K_o, "sell": pygame.K_DELETE,
                 "fire_mark": pygame.K_t, "clear_mark": pygame.K_x,
                 "stop_fire": pygame.K_w, "designate": pygame.K_d,
-                "fire_on_sight": pygame.K_v,
+                "fire_on_sight": pygame.K_v, "dig": pygame.K_i, "knife": pygame.K_y,
+                "detonate": pygame.K_h, "remote": pygame.K_z,
                 "launch_designated": pygame.K_e}
 ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
                      "clear_mark": "X", "stop_fire": "W", "designate": "D", "fire_on_sight": "V",
+                     "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
                      "launch_designated": "E"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
-                    "recon", "launch", "designate")
+                    "recon", "launch", "designate", "remote")
 #: building commands that act on the single selected own building
 BUILDING_ABILITIES = ("buy_missile", "launch", "launch_designated", "recon", "power", "sell")
 #: height of one command button row, and the most buttons per row
@@ -992,6 +994,15 @@ class Sidebar:
         if t == "field_depleted":
             self.notify("An oil field has run dry", "info")
             return
+        if t in ("cannot_dig", "cannot_knife", "cannot_detonate") and ev.get("pid") == pid:
+            self.notify(ev.get("reason", "Not possible"), "warn")
+            return
+        if t == "charge_planted" and ev.get("owner") == pid and ev.get("pid") != pid:
+            self.notify(f"A charge ticks on your {self._bname(pid, ev.get('role', ''))}!",
+                        "bad")
+            if "x" in ev and "y" in ev:
+                self.ping(float(ev["x"]), float(ev["y"]))
+            return
         # events about the player's things caused by the enemy ("owner" = victim)
         if t in ("sabotage_started", "sabotage", "crush") and ev.get("owner") == pid \
                 and ev.get("pid") != pid:
@@ -1463,6 +1474,13 @@ class Sidebar:
                 out.add("repair")
             if d.can_sabotage:
                 out.add("sabotage")
+            if d.dig is not None:
+                out.add("dig")
+            if d.knife is not None:
+                out.add("knife")
+            if d.remote_charge is not None:
+                out.add("remote")
+                out.add("detonate")
             if d.repairable and getattr(u, "parked", False):
                 out.add("sell_unit")
         helis = [u for u in units if u.defn.can_transport or u.defn.can_bomb]
@@ -1567,6 +1585,12 @@ class Sidebar:
             return [u for u in units if u.defn.can_repair_buildings or u.defn.can_field_repair]
         if ability == "sabotage":
             return [u for u in units if u.defn.can_sabotage]
+        if ability == "dig":
+            return [u for u in units if u.defn.dig is not None]
+        if ability == "knife":
+            return [u for u in units if u.defn.knife is not None]
+        if ability in ("remote", "detonate"):
+            return [u for u in units if u.defn.remote_charge is not None]
         if ability == "sell_unit":
             return [u for u in units if u.defn.repairable and getattr(u, "parked", False)]
         if ability == "unload":
@@ -1929,6 +1953,61 @@ class Sidebar:
         else:
             b.status = "TARGET"
 
+    def _refresh_dig(self, b: ActionButton, units) -> None:
+        """DIG IN / CLIMB OUT toggle of the Sand Mutant (section 21)."""
+        b.glyph = "fortify"
+        busy = [u for u in units if u.dig_state in ("digging", "undigging")]
+        dug = [u for u in units if u.dig_state in ("dug", "digging")]
+        b.name = "DIG IN" if len(dug) < len(units) else "CLIMB OUT"
+        b.active = bool(units) and len(dug) == len(units)
+        if busy:
+            b.status, b.status_col = "DIGGING", Theme.AMBER
+        elif b.active:
+            b.status, b.status_col = "DUG IN", Theme.GOOD
+        else:
+            b.status = "SAND / DIRT"
+
+    def _refresh_knife(self, b: ActionButton, units) -> None:
+        """KNIFE RUSH: kills up to 5 soldiers in a row, 30 s to recharge."""
+        b.name, b.glyph = "KNIFE", "attack"
+        ready = [u for u in units if u.knife_cd <= 0.0 and u.order != "knife"]
+        if any(u.order == "knife" for u in units):
+            b.status, b.status_col = "RUSHING", Theme.WARN
+            b.active = True
+        elif ready:
+            b.status, b.status_col = "READY", Theme.GOOD
+        else:
+            left = min((u.knife_cd for u in units), default=0.0)
+            cd = units[0].defn.knife.cooldown if units else 30.0
+            b.progress = max(0.0, min(1.0, 1.0 - left / cd))
+            b.status, b.status_col = f"{int(left + 0.99)} s", Theme.TEXT_DIM
+            b.enabled, b.reason = False, "Knife is recharging"
+
+    def _refresh_remote(self, b: ActionButton, units) -> None:
+        """REMOTE CHARGE: a target mode on any ground vehicle (own or enemy)."""
+        b.name, b.glyph = "REMOTE CHARGE", "sabotage"
+        if any(u.remote_id is not None for u in units):
+            b.status, b.status_col = "SET", Theme.AMBER
+        else:
+            b.status = "TARGET"
+
+    def _refresh_detonate(self, b: ActionButton, units) -> None:
+        """DETONATE: set off the remote charge (within sniper range)."""
+        world = self.game.world
+        b.name, b.glyph = "DETONATE", "sabotage"
+        rem = [u for u in units if u.remote_id is not None]
+        if not rem:
+            b.enabled, b.reason = False, "No remote charge set"
+            b.status = "NO CHARGE"
+            return
+        near = [r for r in world.remote_charges_of(units[0].owner) if r["in_range"]
+                and any(r["mutant"] == u.id for u in rem)]
+        if near:
+            b.status, b.status_col = "IN RANGE", Theme.GOOD
+        else:
+            b.status, b.status_col = "OUT OF RANGE", Theme.WARN
+            b.enabled, b.reason = False, "Out of range - move closer"
+
     def _refresh_sell_unit(self, b: ActionButton, units) -> None:
         world = self.game.world
         b.glyph = "sell"
@@ -2131,6 +2210,19 @@ class Sidebar:
         elif b.role == "fortify":
             deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
             world.cmd_fortify([u.id for u in units], not deployed)
+        elif b.role == "dig":
+            dug = all(u.dig_state in ("dug", "digging") for u in units)
+            if not world.cmd_dig([u.id for u in units], not dug):
+                refuse("Needs sand or dirt" if not dug else "Already climbing out")
+                return
+        elif b.role == "knife":
+            if not b.enabled or not world.cmd_knife([u.id for u in units]):
+                refuse(b.reason or "No soldiers nearby")
+                return
+        elif b.role == "detonate":
+            if not b.enabled or not world.cmd_detonate([u.id for u in units]):
+                refuse(b.reason or "Out of range - move closer")
+                return
         elif b.role == "fire_on_sight":
             on = not all(u.fire_on_sight for u in units)
             world.cmd_fire_on_sight([u.id for u in units], on)
@@ -2671,6 +2763,27 @@ class Sidebar:
                               "free, slower than a repair station.", T))
             lines.append((f"{key}Also: right-click the target. {cancel}", D))
             return "Repair"
+        if b.role == "dig":
+            lines.append(("Dig into sand or dirt: hidden from sensors, crawls very slowly "
+                          "without giving itself away and regenerates while still.", T))
+            lines.append((f"{key}Press again to climb out.", D))
+            return "Dig in"
+        if b.role == "knife":
+            lines.append(("Rush the nearest visible enemy soldiers and kill up to 5 in a "
+                          "row, very fast. 30 s to recharge. Afterwards it is uncovered "
+                          "for 3 s.", T))
+            lines.append((f"{key}Needs soldiers within 7 tiles.", D))
+            return "Knife rush"
+        if b.role == "remote":
+            lines.append(("Left-click any ground vehicle, enemy or own: the mutant walks "
+                          "next to it and sets a remote charge. Only one at a time.", T))
+            lines.append((f"{key}Also: right-click an enemy vehicle. {cancel}", D))
+            return "Remote charge"
+        if b.role == "detonate":
+            lines.append(("Set off the remote charge. The mutant must be within sniper "
+                          "range (the ring around the charged vehicle).", T))
+            lines.append((f"{key}Heavy damage to the vehicle, some to its surroundings.", D))
+            return "Detonate"
         if b.role == "sabotage":
             lines.append(("Left-click an enemy building: the engineer walks there and plants "
                           "a charge (5 s next to it) that destroys it. The main building "

@@ -2701,3 +2701,13 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
 - A designated unit stays visible to the sniper's owner inside the fog (`World.is_visible_to`) for as long as the designation lasts, i.e. while it is within the designate range.
 - `World.missile_marks(pid)`: target marks of cruise missiles from the launch until `data.MISSILE_MARK_AFTER` (3 s) after the impact (`missile_afterglow`, not saved); drawn on the map (`_draw_missile_marks`) and the minimap.
 
+## 21. Sand Mutant (Rust Raiders)
+
+- Unit `sand_mutant` (Raiders only, Barracks, prerequisite Science Center, flat cost 1000, build time 60 s, 170 hp so exactly three sniper shots kill it); weapon `mutant_rifle` (2x the soldier's rifle damage, +10 % range).
+- `StealthDef(free_move=3.5, detect_range=1.5, shot_gap=5.0, defense_detect=2.0)`: `World.is_visible_to` lets an armed, completed building of the viewer see a hidden unit within `defense_detect` tiles (`World._defence_sees`); sensors, the fog and reveals never do.
+- `DigDef`: `Unit.start_dig` (sand / dirt only; `dig_state` "" / "digging" / "dug" / "undigging", `dig_t`), `World.cmd_dig`. Dug in: speed x`speed_mult` (0.12), moving never reveals, `regen` hp/s while still, climbs out by itself on other terrain. Busy digging it does not walk.
+- Timed charge: `SabotageDef.fuse` > 0 (3 s) makes `Unit._update_sabotage` call `World.plant_charge` after `plant_time` and the planter may leave; `World.charges` (saved) are ticked by `_tick_charges`; at 0 the building is killed (`resistant` roles lose `resistant_damage` of max hp) and the planter is revealed `blast_reveal` s (`blast_reveal_dug` if dug in). The owner sees blinking countdowns (`World.charges_of`); the victim gets a "charge_planted" event.
+- `RemoteChargeDef` (range 13.5 tiles = sniper rifle): `World.cmd_remote_charge(ids, vehicle_id)` (order "remote_plant"; any visible ground vehicle, own too), `Unit.remote_id` (one per mutant, cleared when the vehicle dies), `World.cmd_detonate` -> `Unit.detonate_remote` -> `World.remote_blast` (450 damage, half splash within 1.2 tiles); `World.remote_charges_of(pid)` feeds the range ring around the charged vehicle (green in range, red out of range). Right-click on an enemy vehicle = remote charge (`smart_action` "sabotage" cursor); REMOTE CHARGE (Z) is a target mode for any vehicle.
+- `KnifeDef`: `Unit.start_knife` / `_update_knife` (order "knife", 5x speed, kills up to `count` visible enemy infantry within `radius` tiles one after another, `cooldown` 30 s, uncovered `reveal` s afterwards); `World.cmd_knife`.
+- Buttons (sidebar): DIG IN / CLIMB OUT (I), KNIFE (Y), REMOTE CHARGE (Z), DETONATE (H), SABOTAGE (J, timed charge), FIRE ON SIGHT (V). The AI does not train or use it.
+
