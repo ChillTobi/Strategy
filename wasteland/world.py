@@ -72,7 +72,8 @@ FORTIFY_FIRST_REASON = "Fortify first"
 MARK_RANGE_REASON = "Out of range - place between the rings and fortify"
 #: right-click actions shown with an existing cursor (``World.smart_action``)
 _SMART_ALIASES = {"park": "repair", "board": "pickup", "bombard": "attack", "ram": "attack",
-                  "harvest_field": "harvest", "collect": "harvest"}
+                  "harvest_field": "harvest", "collect": "harvest", "remote": "sabotage",
+                  "garrison": "pickup"}
 #: px added to a target's score (``World.target_score``) when the weapons
 #: do no damage to it at all (scaled by the missing effectiveness)
 TARGET_EFF_WEIGHT = 4 * TILE
@@ -120,6 +121,10 @@ BUILDING_RISE: Dict[Tuple[str, str], Tuple[float, float]] = {
     ("raiders", "science_center"): (4, 15), ("raiders", "concrete_wall"): (0, 0),
     # faction update (the raised missile stays inside the footprint)
     ("coalition", "missile_launcher"): (14, 12), ("raiders", "missile_launcher"): (14, 12),
+    # neutral fortified ruins (section 22)
+    ("coalition", "garrison_low"): (18, 16), ("raiders", "garrison_low"): (18, 16),
+    ("coalition", "garrison_mid"): (29, 21), ("raiders", "garrison_mid"): (29, 21),
+    ("coalition", "garrison_high"): (40, 24), ("raiders", "garrison_high"): (40, 24),
 }
 _MAX_RISE = max(max(v) for v in BUILDING_RISE.values())
 
@@ -272,6 +277,13 @@ class World:
         #: one takes its oil at once; blasts / fire / fire set them off.
         self.barrels: List[dict] = []
         self.next_barrel_id = 1
+        #: neutral fortified ruins infantry can occupy (section 22): dicts with
+        #: "id", "kind" ("low" | "mid" | "high"), "tx", "ty", "w", "h" (the
+        #: building footprint, at the ruin's corner) and "bid" (the garrison
+        #: building while somebody holds it, else None)
+        self.sites: List[dict] = []
+        if not _empty:
+            self._make_sites()
         if not _empty:
             for (tx, ty, oil) in m.barrels:
                 self.barrels.append({"id": self.next_barrel_id, "x": (tx + 0.5) * TILE,
@@ -286,6 +298,9 @@ class World:
         #: target marks of cruise missiles that already hit: they stay visible
         #: ``MISSILE_MARK_AFTER`` s after the impact (not saved)
         self.missile_afterglow: List[dict] = []
+        #: timed charges of Sand Mutants on buildings (section 21):
+        #: {"bid", "by", "pid", "t", "resistant", "resistant_damage", "reveal", "reveal_dug"}
+        self.charges: List[dict] = []
         self.next_fire_id = 1
         #: fire id -> tiles it adds to the path finder's cost overlay (derived)
         self._fire_cells: Dict[int, List[Tuple[int, int]]] = {}
@@ -651,7 +666,8 @@ class World:
         if entity.owner == pid:
             return True
         if entity.kind == "unit" and entity.hidden:
-            return False
+            if not self._defence_sees(entity, pid):
+                return False
         if entity.kind == "unit" and entity.defn.is_object:
             return False            # a recon scanner box is never seen by enemies
         if not self.fog_of_war:
@@ -673,6 +689,20 @@ class World:
             for x in range(entity.tx, entity.tx + entity.w):
                 if vis[row + x]:
                     return True
+        return False
+
+    def _defence_sees(self, entity: Entity, pid: int) -> bool:
+        """Does an armed building of ``pid`` stand close enough
+        (``StealthDef.defense_detect``) to see a hidden unit?  Sensors never do."""
+        sd = entity.defn.stealth
+        if sd is None or sd.defense_detect <= 0.0:
+            return False
+        r = sd.defense_detect_px
+        for b in self.entities_in_radius(entity.x, entity.y, r + 3 * TILE):
+            if (b.kind == "building" and b.owner == pid and b.alive and b.complete
+                    and b.defn.weapons
+                    and point_rect_dist(entity.x, entity.y, *b.rect_px()) <= r):
+                return True
         return False
 
     def visible_enemies(self, pid: int, x: Optional[float] = None, y: Optional[float] = None,
@@ -1448,8 +1478,15 @@ class World:
             self.cmd_heal(ids_of("heal"), target.id)
         if plan.get("field_repair"):
             self.cmd_field_repair(ids_of("field_repair"), target.id)
+        if plan.get("garrison"):
+            st = (self.site_of_building(target.id) if target is not None
+                  else self.site_at(x, y))
+            if st is not None:
+                self.cmd_garrison(ids_of("garrison"), st["id"])
         if plan.get("sabotage"):
             self.cmd_sabotage(ids_of("sabotage"), target.id)
+        if plan.get("remote"):
+            self.cmd_remote_charge(ids_of("remote"), target.id)
         if plan.get("move"):
             if target is not None and target.owner != pid:
                 # units that cannot hit the enemy move toward it
@@ -3728,6 +3765,347 @@ class World:
             n += 1
         return n
 
+    # -- Sand Mutant (ARCHITECTURE.md section 21) ------------------------------
+    def cmd_dig(self, ids, on: Optional[bool] = None) -> int:
+        """DIG: dig in / climb out (``None`` toggles each).  Returns the number
+        of units that started."""
+        n = 0
+        for u in self._units(ids):
+            if u.defn.dig is None:
+                continue
+            want = (u.dig_state not in ("dug", "digging")) if on is None else bool(on)
+            if u.start_dig(self, want):
+                n += 1
+        return n
+
+    def cmd_knife(self, ids) -> int:
+        """KNIFE: rush the nearest visible enemy infantry (up to 5 in a row)."""
+        return sum(1 for u in self._units(ids) if u.start_knife(self))
+
+    def cmd_remote_charge(self, ids, tid) -> int:
+        """Walk to a visible ground vehicle (any owner) and set the remote charge."""
+        t = self.get(tid)
+        if (t is None or t.kind != "unit" or not t.alive or t.is_infantry or t.is_air
+                or t.defn.is_object or t.carried_by is not None):
+            return 0
+        n = 0
+        for u in self._units(ids):
+            if (u.defn.remote_charge is None or t is u
+                    or not self.is_visible_to(t, u.owner)):
+                continue
+            u.clear_orders(self)
+            if u.dig_state == "dug":
+                u.dig_state = ""
+            u.order = "remote_plant"
+            u.remote_target = t.id
+            u.remote_t = 0.0
+            u.knife_repath = 0.0
+            n += 1
+        return n
+
+    def cmd_detonate(self, ids) -> int:
+        """DETONATE: set off the remote charges (within range of the mutant)."""
+        return sum(1 for u in self._units(ids)
+                   if u.defn.remote_charge is not None and u.detonate_remote(self))
+
+    # -- neutral fortified ruins (ARCHITECTURE.md section 22) ----------------------
+    def _make_sites(self) -> None:
+        """Pick a few of the map's destroyed buildings as occupiable sites
+        (deterministic per seed; never near a start).  Low (2x2) holds 5,
+        mid (3x2) 8, high (3x3) 12 infantry."""
+        m = self.map
+        rng = random.Random(self.seed * 104729 + 31)
+        starts = [(sx + 1.5, sy + 1.5) for sx, sy in m.start_positions[:m.num_players]]
+        pools = {"low": [], "mid": [], "high": []}
+        for r in m.ruins:
+            cx, cy = r.tx + r.w / 2.0, r.ty + r.h / 2.0
+            if any(math.hypot(cx - sx, cy - sy) < data.SITE_KEEP_CLEAR for sx, sy in starts):
+                continue
+            if r.w >= 3 and r.h >= 3:
+                pools["high"].append(r)
+            elif r.w >= 3 and r.h >= 2:
+                pools["mid"].append(r)
+            elif r.w >= 2 and r.h >= 2:
+                pools["low"].append(r)
+        foot = {"low": (2, 2), "mid": (3, 2), "high": (3, 3)}
+        quota = data.SITE_QUOTA.get(m.width, (2, 1, 1))
+        self.sites = []
+        for kind, n in zip(("low", "mid", "high"), quota):
+            pool = list(pools[kind])
+            rng.shuffle(pool)
+            for r in pool[:n]:
+                fw, fh = foot[kind]
+                self.sites.append({"id": len(self.sites) + 1, "kind": kind, "tx": r.tx,
+                                   "ty": r.ty, "w": fw, "h": fh, "bid": None})
+
+    def site(self, sid) -> Optional[dict]:
+        for st in self.sites:
+            if st["id"] == sid:
+                return st
+        return None
+
+    def site_of_building(self, bid: int) -> Optional[dict]:
+        for st in self.sites:
+            if st["bid"] == bid:
+                return st
+        return None
+
+    def site_at(self, x: float, y: float) -> Optional[dict]:
+        """The FREE (unoccupied) site whose footprint covers the px point."""
+        tx, ty = int(x // TILE), int(y // TILE)
+        for st in self.sites:
+            if (st["bid"] is None and st["tx"] <= tx < st["tx"] + st["w"]
+                    and st["ty"] <= ty < st["ty"] + st["h"]):
+                return st
+        return None
+
+    @staticmethod
+    def site_rect_px(st: dict) -> Tuple[float, float, float, float]:
+        return (st["tx"] * TILE, st["ty"] * TILE, (st["tx"] + st["w"]) * TILE,
+                (st["ty"] + st["h"]) * TILE)
+
+    def site_capacity(self, st: dict) -> int:
+        return data.building_def(self.players[0].faction, "garrison_" + st["kind"]).garrison
+
+    def site_spot(self, st: dict, u: Unit) -> Optional[Tuple[float, float]]:
+        """A walkable tile next to the site's footprint, the nearest to ``u``."""
+        best, bd = None, 1e18
+        x0, y0, w, h = st["tx"], st["ty"], st["w"], st["h"]
+        for ty in range(y0 - 1, y0 + h + 1):
+            for tx in range(x0 - 1, x0 + w + 1):
+                if x0 <= tx < x0 + w and y0 <= ty < y0 + h:
+                    continue
+                if not self.map.in_bounds(tx, ty) or not self.pf.passable(tx, ty):
+                    continue
+                if self.building_grid[ty * self.map.width + tx]:
+                    continue
+                px, py = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+                d = math.hypot(px - u.x, py - u.y)
+                if d < bd:
+                    best, bd = (px, py), d
+        return best
+
+    def cmd_garrison(self, ids, sid: int) -> int:
+        """Infantry walk to site ``sid`` (a free one, or one their side holds
+        that still has room) and get in.  Returns the number sent."""
+        st = self.site(sid)
+        if st is None:
+            return 0
+        units = [u for u in self._units(ids) if u.is_infantry and not u.defn.is_object
+                 and u.carried_by is None]
+        if not units:
+            return 0
+        b = self.entities.get(st["bid"]) if st["bid"] is not None else None
+        pid = units[0].owner
+        if b is not None and b.owner != pid:
+            self.emit("cannot_move", pid=pid, ids=[u.id for u in units],
+                      reason="The enemy holds it - destroy it first")
+            return 0
+        room = self.site_capacity(st) - (len(b.passengers) if b is not None else 0)
+        pending = sum(1 for e in self.entities.values()
+                      if e.kind == "unit" and e.garrison_site == sid and e.owner == pid)
+        if room - pending <= 0:
+            self.emit("cannot_move", pid=pid, ids=[u.id for u in units], reason="It is full")
+            return 0
+        units.sort(key=lambda u: math.hypot(u.x - (st["tx"] + st["w"] / 2) * TILE,
+                                            u.y - (st["ty"] + st["h"] / 2) * TILE))
+        n = 0
+        for u in units[:room - pending]:
+            u.clear_orders(self)
+            if u.dig_state == "dug":
+                u.dig_state = ""
+            u.order = "garrison"
+            u.garrison_site = sid
+            u.tries = 0
+            n += 1
+        return n
+
+    def enter_site(self, u: Unit, st: dict) -> bool:
+        """``u`` steps into the site: the first one turns the ruin into a
+        garrison building of its owner (:attr:`Building.passengers` holds the
+        garrison); False when it is held by the enemy or full."""
+        b = self.entities.get(st["bid"]) if st["bid"] is not None else None
+        if b is not None and (b.owner != u.owner or b.garrison_room <= 0):
+            return False
+        if b is None:
+            b = self.spawn_building(u.owner, "garrison_" + st["kind"], st["tx"], st["ty"])
+            st["bid"] = b.id
+            self.emit("garrison_taken", pid=u.owner, id=b.id, role=b.role, x=b.x, y=b.y)
+        u.clear_orders(self)
+        u.release_dock(self)
+        self.entities.pop(u.id, None)
+        self._buckets_dirty = True
+        u.carried_by = b.id
+        u.x, u.y = b.x, b.y
+        u.target_id = None
+        b.passengers.append(u)
+        self.emit("garrison_enter", pid=u.owner, id=b.id, unit=u.id, role=u.role, x=b.x, y=b.y,
+                  count=len(b.passengers))
+        return True
+
+    def _release_site(self, b: Building) -> None:
+        st = self.site_of_building(b.id)
+        if st is not None:
+            st["bid"] = None
+
+    def _garrison_exit_spots(self, b: Building, n: int):
+        ring = max(b.w, b.h) * TILE / 2.0 + 0.9 * TILE
+        for i in range(n):
+            ang = (i / max(n, 1)) * 2.0 * math.pi + 0.4
+            yield ang, (b.x + math.cos(ang) * ring, b.y + math.sin(ang) * ring)
+
+    def cmd_evacuate(self, bid: int) -> int:
+        """EVACUATE: the garrison of building ``bid`` gets out; the empty
+        building turns back into a neutral site.  Returns the number out."""
+        b = self.entities.get(bid)
+        if b is None or b.kind != "building" or not b.alive or not b.passengers:
+            return 0
+        riders, b.passengers = b.passengers, []
+        n = len(riders)
+        out = 0
+        for p, (ang, (sx, sy)) in zip(riders, self._garrison_exit_spots(b, n)):
+            spot = self.bail_spot(sx, sy, p, max_radius=8) or (sx, sy)
+            self._place_passenger(p, spot, ang)
+            out += 1
+        if out:
+            self.emit("unload", pid=b.owner, id=b.id, unit=riders[0].id, role=riders[0].role,
+                      x=b.x, y=b.y, infantry=True, count=out, ground=True,
+                      ids=[p.id for p in riders])
+        self._release_empty_garrison(b)
+        return out
+
+    def _release_empty_garrison(self, b: Building) -> None:
+        """No garrison left: the building goes away, the ruin is neutral again."""
+        if b.passengers or not b.alive:
+            return
+        b.alive = False
+        self._unregister_building(b)
+        self.entities.pop(b.id, None)
+        self._buckets_dirty = True
+        self._release_site(b)
+        self.emit("garrison_left", pid=b.owner, id=b.id, role=b.role, x=b.x, y=b.y)
+
+    def _garrison_collapse(self, b: Building, riders: List[Unit]) -> None:
+        """The garrison building was destroyed: the occupants get out hurt
+        (like a destroyed Patrol Jeep's riders) and the ruin is neutral again."""
+        self._release_site(b)
+        n = len(riders)
+        for p, (ang, (sx, sy)) in zip(riders, self._garrison_exit_spots(b, n)):
+            spot = self.bail_spot(sx, sy, p, max_radius=10) or (sx, sy)
+            p.hp = max(1.0, p.hp * (1.0 - data.BAIL_OUT_HP_LOSS))
+            self._place_passenger(p, spot, ang)
+        if riders:
+            self.emit("unload", pid=b.owner, id=b.id, unit=riders[0].id, role=riders[0].role,
+                      x=b.x, y=b.y, infantry=True, count=n, ground=True, bailout=True,
+                      ids=[p.id for p in riders])
+
+    def _garrison_tick(self, b: Building, dt: float) -> None:
+        """The occupants shoot out of the building with their own weapons."""
+        b.garrison_t -= dt
+        scan = b.garrison_t <= 0.0
+        if scan:
+            b.garrison_t += 0.3
+        for p in b.passengers:
+            p.x, p.y = b.x, b.y
+            if not p.weapons:
+                continue
+            t = self.get(p.target_id) if p.target_id is not None else None
+            if scan:
+                if (t is None or not t.alive or t.owner == p.owner
+                        or not self.is_visible_to(t, p.owner)
+                        or gap(p, t) > p.reach_vs(self, t)):
+                    t = self.find_target(p)
+                    p.target_id = t.id if t is not None else None
+                    p.auto_target = True
+            if t is not None:
+                p.angle = math.atan2(t.y - p.y, t.x - p.x)
+            p.update_weapons(self, dt, can_fire=True)
+
+
+    def plant_charge(self, u: Unit, b: Building) -> None:
+        """A timed charge on ``b`` (it goes off after ``SabotageDef.fuse`` s)."""
+        sd = u.defn.sabotage
+        if sd is None or not b.alive:
+            return
+        for c in self.charges:
+            if c["bid"] == b.id:
+                return                  # already rigged
+        self.charges.append({"bid": b.id, "by": u.id, "pid": u.owner, "t": sd.fuse,
+                             "resistant": list(sd.resistant),
+                             "resistant_damage": sd.resistant_damage,
+                             "reveal": sd.blast_reveal, "reveal_dug": sd.blast_reveal_dug})
+        self.emit("charge_planted", pid=u.owner, id=u.id, building=b.id, role=b.role,
+                  owner=b.owner, x=b.x, y=b.y, fuse=sd.fuse)
+
+    def _tick_charges(self, dt: float) -> None:
+        keep = []
+        for c in self.charges:
+            b = self.get(c["bid"])
+            if b is None or not b.alive:
+                continue
+            c["t"] -= dt
+            if c["t"] > 0.0:
+                keep.append(c)
+                continue
+            u = self.get(c["by"])
+            if b.role in c["resistant"]:
+                self.damage(b, c["resistant_damage"] * b.max_hp, c["pid"], c["by"])
+            else:
+                self.kill(b, c["pid"], c["by"])
+            self.emit("sabotage", pid=c["pid"], id=c["by"], building=b.id, role=b.role,
+                      owner=b.owner, x=b.x, y=b.y, destroyed=not b.alive)
+            if u is not None and u.alive:
+                # the blast gives the planter away; dug in, only briefly
+                u.reveal(c["reveal_dug"] if u.dig_state == "dug" else c["reveal"])
+        self.charges = keep
+
+    def charges_of(self, pid: int) -> List[dict]:
+        """Own timed charges (x, y, seconds left) for the display."""
+        out = []
+        for c in self.charges:
+            if c["pid"] != pid:
+                continue
+            b = self.get(c["bid"])
+            if b is not None and b.alive:
+                out.append({"x": b.x, "y": b.y, "left": max(0.0, c["t"]), "id": b.id})
+        return out
+
+    def remote_charges_of(self, pid: int) -> List[dict]:
+        """Own remote charges: the vehicle carrying it, the mutant and its range."""
+        out = []
+        for u in self.entities.values():
+            if (u.kind == "unit" and u.owner == pid and u.alive and u.remote_id is not None
+                    and u.defn.remote_charge is not None):
+                t = self.get(u.remote_id)
+                if t is not None and t.alive:
+                    out.append({"x": t.x, "y": t.y, "mutant": u.id, "target": t.id,
+                                "range": u.defn.remote_charge.range_px,
+                                "in_range": math.hypot(t.x - u.x, t.y - u.y)
+                                <= u.defn.remote_charge.range_px})
+        return out
+
+    def remote_blast(self, u: Unit, t: Entity) -> None:
+        """The remote charge on vehicle ``t`` goes off: it takes the full damage,
+        everything within the splash radius half of it."""
+        rc = u.defn.remote_charge
+        r = rc.splash * TILE
+        x, y = t.x, t.y
+        victims = [e for e in self.entities_in_radius(x, y, r + 24)
+                   if e is not t and e.alive and not (e.kind == "unit" and e.is_air)]
+        self._defer_bailouts()
+        try:
+            self.damage(t, rc.damage, u.owner, u.id)
+            for e in victims:
+                d = math.hypot(e.x - x, e.y - y)
+                if d <= r + e.radius:
+                    self.damage(e, 0.5 * rc.damage * max(0.0, 1.0 - d / (r + 24)),
+                                u.owner, u.id)
+        finally:
+            self._flush_bailouts()
+        self.emit("impact", x=x, y=y, z=0.0, warhead="bomb", splash=r)
+        self.emit("bomb_explode", pid=u.owner, x=x, y=y, radius=r)
+        self.emit("remote_detonated", pid=u.owner, id=u.id, target=t.id, x=x, y=y)
+
     def detonate(self, eng: Unit, b: Building) -> None:
         """The engineer's charge goes off: ``b`` is destroyed, a resistant
         building (main building) loses ``resistant_damage`` of its max hp."""
@@ -4640,7 +5018,7 @@ class World:
         plan = self._smart_plan(units, target, x, y)
         for kind in ("bomb", "pickup", "board", "unload", "repair", "park", "land", "harvest",
                      "collect", "harvest_field", "build", "repair_building", "heal", "field_repair", "sabotage",
-                     "bombard", "ram", "attack"):
+                     "garrison", "remote", "bombard", "ram", "attack"):
             if plan.get(kind):
                 return _SMART_ALIASES.get(kind, kind)
         return "move"
@@ -4727,6 +5105,10 @@ class World:
                 rest.append(u)
         if target is None:
             if x is not None and y is not None:
+                inf = [u for u in rest if u.is_infantry and not u.defn.is_object]
+                if inf and self.site_at(x, y) is not None:
+                    plan["garrison"] = inf              # a free fortified ruin (section 22)
+                    rest = [u for u in rest if u not in inf]
                 # harvesters on a shallow oil field: scoop it (section 14)
                 hv = [u for u in rest if u.defn.can_harvest]
                 f = self.field_at_px(x, y) if hv else None
@@ -4738,6 +5120,13 @@ class World:
                     rest = [u for u in rest if u not in hv]
             plan["move"] = rest
             return plan
+        if (target.owner != pid and target.kind == "unit" and not target.is_infantry
+                and not target.is_air and not target.defn.is_object
+                and target.carried_by is None):
+            rem = [u for u in rest if u.defn.remote_charge is not None]
+            if rem:
+                plan["remote"] = rem                # Sand Mutants rig an enemy vehicle
+                rest = [u for u in rest if u not in rem]
         if target.owner != pid:
             if target.kind == "building":
                 sab = [u for u in rest if u.defn.can_sabotage]
@@ -4754,6 +5143,11 @@ class World:
             plan["move"] = [u for u in rest if not u.can_attack(target)]
             return plan
         if target.kind == "building":
+            if target.defn.garrison > 0:
+                inf = [u for u in rest if u.is_infantry and not u.defn.is_object]
+                if inf and target.garrison_room > 0:
+                    plan["garrison"] = inf              # join an own garrison (section 22)
+                    rest = [u for u in rest if u not in inf]
             if target.role == "oil_rig" and target.complete:
                 hv = [u for u in rest if u.defn.can_harvest]
                 if hv:
@@ -5436,6 +5830,9 @@ class World:
             # production / research are prepaid: give back what was not yet done
             self._refund_production(e, full=False)
             self._unregister_building(e)
+            if e.passengers:
+                riders, e.passengers = e.passengers, []
+                self._garrison_collapse(e, riders)       # they jump out hurt (section 22)
         else:
             if e.is_infantry:
                 size = "small"
@@ -5973,6 +6370,13 @@ class World:
         self._separate(ground, air, dt)
         if self.fires:
             self._update_fires(dt)
+        if self.charges:
+            self._tick_charges(dt)
+        if self.sites:
+            for st in self.sites:
+                gb = self.entities.get(st["bid"]) if st["bid"] is not None else None
+                if gb is not None and gb.passengers:
+                    self._garrison_tick(gb, dt)
         if self.reveals:
             self.reveals = [r for r in self.reveals if r["until"] > self.time]
         if self.marks:
@@ -6384,6 +6788,8 @@ class World:
             "reveals": [dict(r) for r in self.reveals],
             "marks": [dict(m) for m in self.marks],
             "barrels": [dict(b) for b in self.barrels],
+            "charges": [dict(c) for c in self.charges],
+            "sites": [dict(s) for s in self.sites],
             "next_barrel_id": self.next_barrel_id,
             "next_mark_id": self.next_mark_id,
             "fires": [dict(f) for f in self.fires],
@@ -6427,6 +6833,11 @@ class World:
         w.reveals = [dict(r) for r in d.get("reveals", [])]
         w.marks = [dict(m) for m in d.get("marks", [])]
         w.barrels = [dict(b) for b in d.get("barrels", [])]       # (old saves: none)
+        w.charges = [dict(c) for c in d.get("charges", [])]       # (old saves: none)
+        if "sites" in d:
+            w.sites = [dict(s) for s in d["sites"]]
+        else:
+            w._make_sites()                                         # (old saves: fresh ruins)
         w.next_barrel_id = int(d.get("next_barrel_id", 1 + max((b["id"] for b in w.barrels),
                                                                default=0)))
         w.next_mark_id = int(d.get("next_mark_id", 1))

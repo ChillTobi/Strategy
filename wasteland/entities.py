@@ -545,6 +545,17 @@ class Unit(Entity):
         self.still_t = 0.0          # s it has been standing still (stealth)
         self.sabotage_id: Optional[int] = None
         self.sabotage_t = 0.0       # s the charge has been planted so far
+        # -- Sand Mutant (ARCHITECTURE.md section 21) -------------------------------
+        self.dig_state = ""         # "" | "digging" | "dug" | "undigging"
+        self.dig_t = 0.0            # s left in the current dig transition
+        self.knife_cd = 0.0         # s until the knife rush is ready again
+        self.knife_left = 0         # kills left in the running rush
+        self.knife_id: Optional[int] = None   # the victim it is running at
+        self.knife_repath = 0.0
+        self.remote_id: Optional[int] = None  # vehicle carrying its remote charge
+        self.remote_target: Optional[int] = None  # vehicle it is walking to
+        self.remote_t = 0.0         # s the remote charge has been planted so far
+        self.garrison_site: Optional[int] = None   # neutral ruin it walks to (section 22)
         self.life_t = d.lifetime    # s until a unit with a lifetime expires (0: never)
         # faction update: world.time when the burn pass last found it in a fire
         self.fire_t = -1e9
@@ -626,6 +637,9 @@ class Unit(Entity):
                # balance tweaks (section 14)
                "hold_fire", "fire_on_sight", "left_post", "help_home", "help_until", "field_id", "scoop_pos", "field_auto",
                "designate_id", "designate_pos",
+               # Sand Mutant (section 21)
+               "dig_state", "dig_t", "knife_cd", "knife_left", "knife_id", "remote_id",
+               "remote_target", "remote_t", "garrison_site",
                # Patrol Jeep / MedVehicle (section 15)
                "med_active", "med_targets", "med_t", "med_pulse_t")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
@@ -768,6 +782,11 @@ class Unit(Entity):
         return self.defn.category == "infantry"
 
     @property
+    def is_dug(self) -> bool:
+        """Dug in (Sand Mutant): crawling, regenerating, never uncovered by moving."""
+        return self.dig_state == "dug"
+
+    @property
     def armed(self) -> bool:
         """Can fight: has weapons or a bomb load (heavy helicopter)."""
         return bool(self.weapons) or self.defn.bomb_load is not None
@@ -904,6 +923,11 @@ class Unit(Entity):
         self.fix_state = ""
         self.sabotage_id = None
         self.sabotage_t = 0.0
+        self.garrison_site = None
+        self.knife_id = None            # a new order ends a knife rush / a charge walk
+        self.knife_left = 0
+        self.remote_target = None
+        self.remote_t = 0.0
         self.attack_pos = None
         self.fire_pos = None
         self.mark_id = None
@@ -1016,6 +1040,10 @@ class Unit(Entity):
             return True
         speed = self.defn.speed
         air = self.is_air
+        if self.dig_state == "dug" and self.defn.dig is not None:
+            speed *= self.defn.dig.speed_mult           # crawling through the sand
+        elif self.order == "knife" and self.defn.knife is not None:
+            speed *= self.defn.knife.speed_mult         # the knife rush
         if not air:
             speed *= world.speed_mult_at(self.x, self.y)
             if world.time - self.fire_t <= FIRE_HOLD:
@@ -1102,6 +1130,15 @@ class Unit(Entity):
         if d.is_object:
             return          # a static object (recon scanner box): no orders, no weapons
         x0, y0 = self.x, self.y
+        if d.dig is not None:
+            self._update_dig(world, dt)
+            if self.dig_state in ("digging", "undigging"):
+                # busy digging: no walking until it is done
+                if self.goal is not None or self.path_pending:
+                    self.stop_moving()
+                if d.stealth is not None:
+                    self._update_stealth(world, dt, x0, y0)
+                return
         self._tick_modes(world, dt)
         if self.is_air:
             alt = self.target_altitude()
@@ -1158,6 +1195,12 @@ class Unit(Entity):
             self._update_field_repair(world, dt)
         elif order == "sabotage":
             self._update_sabotage(world, dt)
+        elif order == "garrison":
+            self._update_garrison(world, dt)
+        elif order == "knife":
+            self._update_knife(world, dt)
+        elif order == "remote_plant":
+            self._update_remote_plant(world, dt)
         elif order == "attack_ground":
             self._update_attack_ground(world, dt)
         elif order == "bombard":
@@ -1217,7 +1260,9 @@ class Unit(Entity):
             if self.still_pos is None:
                 self.still_pos = (x0, y0)
             sx, sy = self.still_pos
-            if (math.hypot(self.x - sx, self.y - sy) > sd.free_move_px
+            if self.dig_state == "dug":
+                pass                    # crawling in the sand gives nothing away
+            elif (math.hypot(self.x - sx, self.y - sy) > sd.free_move_px
                     or world.enemy_near(self, sd.detect_range_px)):
                 self.reveal_t = max(self.reveal_t, sd.move_reveal)
         else:
@@ -1882,6 +1927,204 @@ class Unit(Entity):
         self.fix_state = "to_site"
         self._chase(world, v, reach * 0.8, dt)
 
+    # -- Sand Mutant (ARCHITECTURE.md section 21) ------------------------------
+    def can_dig_here(self, world) -> bool:
+        """Sand or dirt under the unit (the only ground it can dig into)."""
+        from .mapgen import DIRT, SAND
+        return world.map.tile(int(self.x // TILE), int(self.y // TILE)) in (SAND, DIRT)
+
+    def start_dig(self, world, on: bool) -> bool:
+        """Dig in / climb out.  Digging needs sand or dirt; True if it started."""
+        dg = self.defn.dig
+        if dg is None or self.dig_state in ("digging", "undigging"):
+            return False
+        if on and self.dig_state == "":
+            if not self.can_dig_here(world):
+                world.emit("cannot_dig", pid=self.owner, id=self.id, reason="Needs sand or dirt")
+                return False
+            self.clear_orders(world)
+            self.dig_state, self.dig_t = "digging", dg.dig_time
+            return True
+        if not on and self.dig_state == "dug":
+            self.dig_state, self.dig_t = "undigging", dg.dig_time
+            return True
+        return False
+
+    def _update_dig(self, world, dt: float) -> None:
+        dg = self.defn.dig
+        if self.knife_cd > 0.0:
+            self.knife_cd = max(0.0, self.knife_cd - dt)
+        if self.dig_state in ("digging", "undigging"):
+            self.dig_t -= dt
+            if self.dig_t <= 0.0:
+                self.dig_state = "dug" if self.dig_state == "digging" else ""
+                self.dig_t = 0.0
+                world.emit("dug_in" if self.dig_state == "dug" else "dug_out",
+                           pid=self.owner, id=self.id, x=self.x, y=self.y)
+            return
+        if self.dig_state == "dug":
+            if not self.can_dig_here(world):
+                self.dig_state, self.dig_t = "undigging", dg.dig_time   # rock / road: out
+                return
+            if self.hp < self.max_hp and self.still_t >= 0.5:
+                self.hp = min(self.max_hp, self.hp + dg.regen * dt)     # self-regeneration
+        if self.remote_id is not None:
+            t = world.get(self.remote_id)
+            if t is None or not t.alive:
+                self.remote_id = None                                   # charge gone with it
+
+    # neutral fortified ruins (section 22) --------------------------------------------
+    def _update_garrison(self, world, dt: float) -> None:
+        """Order ``garrison``: walk next to the ruin and get in."""
+        st = world.site(self.garrison_site) if self.garrison_site is not None else None
+        b = world.get(st["bid"]) if st is not None and st["bid"] is not None else None
+        if st is None or (b is not None and b.owner != self.owner):
+            self.garrison_site = None
+            self.stop_moving()
+            self.become_idle()
+            return
+        if point_rect_dist(self.x, self.y, *world.site_rect_px(st)) <= 1.4 * TILE:
+            self.stop_moving()
+            if not world.enter_site(self, st):
+                world.emit("cannot_move", pid=self.owner, ids=[self.id], reason="It is full")
+                self.garrison_site = None
+                self.become_idle()
+            return
+        if self.goal is None and not self.path_pending:
+            if self.tries >= MAX_BUILD_TRIES:
+                world.emit("cannot_move", pid=self.owner, ids=[self.id],
+                           reason="Cannot reach it")
+                self.garrison_site = None
+                self.tries = 0
+                self.become_idle()
+                return
+            spot = world.site_spot(st, self)
+            if spot is None:
+                self.tries = MAX_BUILD_TRIES
+                return
+            self.set_goal(world, spot[0], spot[1])
+            self.tries += 1
+            return
+        self.step_move(world, dt)
+
+    # knife rush ------------------------------------------------------------------
+    def knife_victims(self, world) -> list:
+        """Visible enemy infantry within the rush radius, nearest first."""
+        kd = self.defn.knife
+        if kd is None:
+            return []
+        out = []
+        r = kd.radius * TILE
+        for e in world.entities_in_radius(self.x, self.y, r):
+            if (e.kind == "unit" and e.alive and e.owner != self.owner and e.is_infantry
+                    and e.carried_by is None and world.is_visible_to(e, self.owner)):
+                out.append((math.hypot(e.x - self.x, e.y - self.y), e.id, e))
+        out.sort(key=lambda v: (v[0], v[1]))
+        return [v[2] for v in out]
+
+    def start_knife(self, world) -> bool:
+        kd = self.defn.knife
+        if kd is None or self.knife_cd > 0.0 or self.dig_state in ("digging", "undigging"):
+            return False
+        if not self.knife_victims(world):
+            world.emit("cannot_knife", pid=self.owner, id=self.id, reason="No soldiers nearby")
+            return False
+        self.clear_orders(world)
+        if self.dig_state == "dug":
+            self.dig_state = ""                 # springs out of the sand at once
+        self.order = "knife"
+        self.knife_left = kd.count
+        self.knife_cd = kd.cooldown
+        self.knife_id = None
+        self.knife_repath = 0.0
+        world.emit("knife_rush", pid=self.owner, id=self.id, x=self.x, y=self.y)
+        return True
+
+    def _end_knife(self, world) -> None:
+        kd = self.defn.knife
+        self.knife_id = None
+        self.knife_left = 0
+        self.stop_moving()
+        self.reveal(kd.reveal if kd is not None else 3.0)
+        self.become_idle()
+
+    def _update_knife(self, world, dt: float) -> None:
+        if self.knife_left <= 0:
+            self._end_knife(world)
+            return
+        t = world.get(self.knife_id) if self.knife_id is not None else None
+        if t is None or not t.alive or t.owner == self.owner:
+            vict = self.knife_victims(world)
+            if not vict:
+                self._end_knife(world)
+                return
+            t = vict[0]
+            self.knife_id = t.id
+            self.goal = None
+            self.knife_repath = 0.0
+        dist = math.hypot(t.x - self.x, t.y - self.y)
+        self.angle = math.atan2(t.y - self.y, t.x - self.x)
+        if dist <= 1.0 * TILE:
+            self.stop_moving()
+            self.last_fire = world.time
+            world.kill(t, self.owner, self.id)
+            world.emit("knife_kill", pid=self.owner, id=self.id, target=t.id, x=t.x, y=t.y)
+            self.knife_left -= 1
+            self.knife_id = None
+            return
+        self.knife_repath -= dt
+        if self.knife_repath <= 0.0 or (self.goal is None and not self.path_pending):
+            self.knife_repath = 0.4
+            self.set_goal(world, t.x, t.y)
+        self.step_move(world, dt)
+
+    # remote charge -----------------------------------------------------------------
+    def _update_remote_plant(self, world, dt: float) -> None:
+        rc = self.defn.remote_charge
+        t = world.get(self.remote_target) if self.remote_target is not None else None
+        if (rc is None or t is None or not t.alive or t.kind != "unit"
+                or not world.is_visible_to(t, self.owner)):
+            self.remote_target = None
+            self.remote_t = 0.0
+            self.stop_moving()
+            self.become_idle()
+            return
+        dist = math.hypot(t.x - self.x, t.y - self.y)
+        if dist <= rc.reach_px + t.radius:
+            self.stop_moving()
+            self.angle = math.atan2(t.y - self.y, t.x - self.x)
+            self.remote_t += dt
+            self.last_fire = world.time
+            if self.remote_t >= rc.plant_time:
+                self.remote_id = t.id               # only one at a time: replaces the old
+                self.remote_target = None
+                self.remote_t = 0.0
+                world.emit("remote_charge_set", pid=self.owner, id=self.id, target=t.id,
+                           x=t.x, y=t.y)
+                self.become_idle()
+            return
+        self.remote_t = 0.0
+        self.knife_repath -= dt
+        if self.knife_repath <= 0.0 or (self.goal is None and not self.path_pending):
+            self.knife_repath = 0.4
+            self.set_goal(world, t.x, t.y)
+        self.step_move(world, dt)
+
+    def detonate_remote(self, world) -> bool:
+        """Set off the remote charge if the vehicle is within range."""
+        rc = self.defn.remote_charge
+        t = world.get(self.remote_id) if self.remote_id is not None else None
+        if rc is None or t is None or not t.alive:
+            self.remote_id = None
+            return False
+        if math.hypot(t.x - self.x, t.y - self.y) > rc.range_px:
+            world.emit("cannot_detonate", pid=self.owner, id=self.id, reason="Out of range")
+            return False
+        self.remote_id = None
+        world.remote_blast(self, t)
+        self.reveal(3.0)
+        return True
+
     def _update_sabotage(self, world, dt: float) -> None:
         """Walk next to an enemy building and plant a charge for
         ``SabotageDef.plant_time`` s; leaving its reach loses the progress."""
@@ -1906,7 +2149,10 @@ class Unit(Entity):
             self.sabotage_t += dt
             self.last_fire = world.time
             if self.sabotage_t >= sd.plant_time:
-                world.detonate(self, b)
+                if sd.fuse > 0.0:
+                    world.plant_charge(self, b)     # timed charge: it may leave now
+                else:
+                    world.detonate(self, b)
                 self.sabotage_id = None
                 self.sabotage_t = 0.0
                 self.become_idle()
@@ -3055,6 +3301,18 @@ class Building(Entity):
         self.missile_state = ""     # missile launcher: "" | "loading" | "ready"
         self.missile_progress = 0.0  # 0..1 loading progress
         self.missile_paid = 0.0     # oil paid for the missile in the launcher
+        # -- neutral fortified ruins (ARCHITECTURE.md section 22) ----------------------
+        self.passengers: List["Unit"] = []   # the garrison (not in world.entities)
+        self.garrison_t = 0.0       # s until the garrison looks for targets again
+
+    def to_dict(self) -> dict:
+        d = super().to_dict()
+        d["passengers"] = [p.to_dict() for p in self.passengers]
+        return d
+
+    @property
+    def garrison_room(self) -> int:
+        return max(0, self.defn.garrison - len(self.passengers))
 
     _FIELDS = ("tx", "ty", "w", "h", "complete", "build_progress", "queue", "rally",
                "powered", "stored_oil", "field_id", "dock", "docked_id", "free_unit_given",
@@ -3074,6 +3332,10 @@ class Building(Entity):
         b.research = dict(b.research) if b.research else None
         b.pad_queue = [int(i) for i in b.pad_queue]
         b.paid = float(b.paid)
+        for pd in d.get("passengers") or ():
+            p = Unit.from_dict(pd)
+            p.carried_by = b.id
+            b.passengers.append(p)
         return b
 
     @property

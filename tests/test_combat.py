@@ -97,7 +97,7 @@ def test_ground_only_weapons_never_target_aircraft():
     # (passive: since v8 the Hawk would pick off the soldier first, section 14)
     heli.weapons, heli.cooldowns = [], []
     shooters = [w.spawn_unit(0, r, T(18) + i * 10, T(22)) for i, r in
-                enumerate(["soldier", "buggy", "cannon_truck", "heavy"])]
+                enumerate(["soldier", "cannon_truck", "heavy"])]   # (the buggy's MG hits air since PR 26)
     run(w, 3.0)
     assert heli.hp == heli.max_hp
     for s in shooters:

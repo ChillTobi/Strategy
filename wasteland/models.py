@@ -318,6 +318,12 @@ def _humanoid(f, P, kind: str, stride: float = 0.0, kneel: bool = False) -> Mode
         _ghillie(m, P, coal, hip, top)
     elif kind == "flame":
         _fuel_tanks(m, P, coal, hip, top)
+    elif kind == "mutant":
+        # sand-coloured bedroll and charge satchel on the back
+        m.add(box_at(-3.4, -2.0, hip + 0.8, -1.3, 2.0, top - 0.3, mix(P.cloth, P.khaki, 0.5)))
+        m.add(box_at(-3.7, -1.2, hip + 0.4, -3.3, 1.2, hip + 2.6, P.rust3))
+        for y in (-1.0, 1.0):
+            m.add(_spike((-3.4, y, top - 0.8), (-5.0, y * 1.5, top + 0.6), 0.5, P.metal2))
     else:
         m.add(box_at(-2.6, -1.6, hip + 1.2, -1.3, 1.6, top - 0.3, P.dark if coal else P.cloth))
     # neck + head
@@ -350,6 +356,13 @@ def _humanoid(f, P, kind: str, stride: float = 0.0, kneel: bool = False) -> Mode
             # welding mask flipped up over the forehead
             m.add(box_at(0.4, -1.2, top + 2.2, 1.6, 1.2, top + 3.3, P.gun))
             m.add(box_at(1.45, -0.8, top + 2.5, 1.7, 0.8, top + 2.9, (60, 130, 90), shine=0.6))
+        elif kind == "mutant":
+            # bald, sand-grey head with bone horns and heavy goggles
+            m.add(box_at(-1.0, -1.1, top + 2.3, 1.0, 1.1, top + 2.6, mix(P.skin, P.khaki, 0.5)))
+            for y in (-1.0, 1.0):
+                m.add(_spike((0.0, y, top + 2.4), (-0.4, y * 1.5, top + 4.2), 0.55, P.white))
+            m.add(box_at(1.0, -1.3, top + 1.0, 1.6, 1.3, top + 1.9, (30, 26, 20)))
+            m.add(box_at(1.5, -1.0, top + 1.2, 1.75, 1.0, top + 1.7, (200, 150, 40), shine=0.7))
         elif kind != "flame":
             m.add(box_at(-1.0, -0.35, top + 2.4, 1.0, 0.35, top + 3.6, P.dark))
         m.add(box_at(1.05, -0.9, top + 1.2, 1.3, 0.9, top + 1.6, (40, 40, 40), shine=0.6))
@@ -386,6 +399,11 @@ def _humanoid(f, P, kind: str, stride: float = 0.0, kneel: bool = False) -> Mode
     elif kind == "flame":
         _gas_mask(m, P, top)
         _flame_gun(m, P, coal, top)
+    elif kind == "mutant":
+        # crude heavy rifle and a long knife on the belt
+        m.add(beam((-0.6, 1.5, top - 2.0), (6.4, 1.2, top - 2.3), 1.0, 1.3, P.gun))
+        m.add(box_at(1.0, 1.0, top - 3.6, 2.2, 1.7, top - 2.4, P.rust3))
+        m.add(beam((1.0, -2.4, hip + 0.7), (2.6, -2.7, hip - 1.9), 0.5, 0.3, P.metal2))
     return m
 
 
@@ -497,7 +515,8 @@ def _infantry(f, P, kind) -> UnitModel:
     body = _humanoid(f, P, kind, kneel=kind == "sniper").scale(k)
     walk = [_humanoid(f, P, kind, 0.45).scale(k), _humanoid(f, P, kind, -0.45).scale(k)]
     mx, mz = {"soldier": (6.0, 7.6), "rocket": (6.0, 11.0), "medic": (4.2, 8.0),
-              "engineer": (4.2, 7.9), "sniper": (8.1, 6.5), "flame": (7.0, 7.6)}[kind]
+              "engineer": (4.2, 7.9), "sniper": (8.1, 6.5), "flame": (7.0, 7.6),
+              "mutant": (6.4, 7.6)}[kind]
     return UnitModel(body=body, walk=walk, muzzle=(mx * k, mz * k))
 
 
@@ -1574,6 +1593,7 @@ _UNIT_BUILDERS = {
     "engineer": lambda f, P: _infantry(f, P, "engineer"),
     "recon_scanner": _recon_scanner,
     "flamethrower": lambda f, P: _infantry(f, P, "flame"),
+    "sand_mutant": lambda f, P: _infantry(f, P, "mutant"),
     "catapult_truck": _catapult_truck,
 }
 
@@ -3009,6 +3029,54 @@ def _norm_building(res):
     return res
 
 
+def _garrison(floors: int):
+    """A fortified ruin that infantry can occupy (neutral sites, section 22):
+    concrete shell with firing slits, sandbags, a parapet and a team banner."""
+    def build(f, P):
+        w, h = {1: (2, 2), 2: (3, 2), 3: (3, 3)}[floors]
+        W, H = 32.0 * w, 32.0 * h
+        wall = mix(P.concrete, P.dark, 0.3)
+        m = Model()
+        m.add(box_at(1, 1, 0, W - 1, H - 1, 1.2, P.concrete3))
+        z = 1.2
+        for fl in range(floors):
+            z1 = z + 15.0
+            m.add(box_at(5, 5, z, W - 5, H - 5, z1, wall))
+            # firing slits: front and right faces
+            n = max(2, w * 2 - 1)
+            for i in range(n):
+                x = 8 + i * (W - 16) / n
+                m.add(box_at(x, H - 5.4, z + 6.0, x + 4.0, H - 4.6, z + 10.5, (14, 14, 12)))
+            for j in range(max(1, h * 2 - 2)):
+                y = 9 + j * (H - 18) / max(1, h * 2 - 2)
+                m.add(box_at(W - 5.4, y, z + 6.0, W - 4.6, y + 4.0, z + 10.5, (14, 14, 12)))
+            # a band of exposed rebar-grey where the shell is cracked
+            m.add(box_at(5, 5, z1 - 1.0, W - 5, H - 5, z1, P.concrete2))
+            z = z1
+        m.add(box_at(3, 3, z, W - 3, H - 3, z + 1.6, P.roof, tag="roof"))
+        m.add(box_at(3, 3, z + 1.6, W - 3, 5, z + 4.0, P.concrete2))      # parapet
+        m.add(box_at(3, H - 5, z + 1.6, W - 3, H - 3, z + 4.0, P.concrete2))
+        # sandbagged roof edge, hatch and aerial: reads as a fortified position from above
+        sandr = mix(P.khaki, P.cloth, 0.4)
+        for i in range(int((W - 6) // 7)):
+            m.add(box_at(4 + i * 7, 4, z + 4.0, 10 + i * 7, 8, z + 7.0, sandr))
+            m.add(box_at(4 + i * 7, H - 8, z + 4.0, 10 + i * 7, H - 4, z + 7.0, sandr))
+        for j in range(int((H - 6) // 7)):
+            m.add(box_at(4, 4 + j * 7, z + 4.0, 8, 10 + j * 7, z + 7.0, sandr))
+            m.add(box_at(W - 8, 4 + j * 7, z + 4.0, W - 4, 10 + j * 7, z + 7.0, sandr))
+        m.add(box_at(W / 2 - 6, H / 2 - 5, z + 1.6, W / 2 + 6, H / 2 + 5, z + 5.0, P.dark))
+        m.add(box_at(W / 2 - 4, H / 2 - 3, z + 5.0, W / 2 + 4, H / 2 + 3, z + 5.6, P.metal))
+        # sandbag wall along the front
+        sand = mix(P.khaki, P.cloth, 0.4)
+        for i in range(int((W - 8) // 6)):
+            m.add(box_at(4 + i * 6, H - 3.2, 1.2, 9.4 + i * 6, H + 0.8, 4.4, sand))
+        # flagpole with the owner's banner
+        m.add(beam((W - 8, 8, z + 1.6), (W - 8, 8, z + 17.0), 0.7, 0.7, P.metal))
+        m.add(box_at(W - 8, 8.0, z + 11.0, W - 8.6 + 9.0, 8.5, z + 16.4, (0, 0, 0), team=True))
+        return m, None, None, [], z + 17.0, {}
+    return build
+
+
 _BUILDING_BUILDERS = {
     "main_building": _main_building,
     "power_plant": _power_plant,
@@ -3025,6 +3093,9 @@ _BUILDING_BUILDERS = {
     "concrete_wall": _concrete_wall,
     "science_center": _science_center,
     "missile_launcher": _missile_launcher,
+    "garrison_low": _garrison(1),
+    "garrison_mid": _garrison(2),
+    "garrison_high": _garrison(3),
 }
 
 
