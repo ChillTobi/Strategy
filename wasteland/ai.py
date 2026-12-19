@@ -177,6 +177,17 @@ NEAR_EXPANSION_TILES = 34
 RESERVOIR_MAX = 3
 RESERVOIR_FULL = 0.10
 
+#: tanker mode (AI): spare bulldozers pump the first 10 % of free fields.  Not before
+#: TANKER_AFTER s, at most TANKER_MAX tankers, only fields within TANKER_RANGE_TILES of a
+#: refinery with at least TANKER_MIN_LEFT oil in the tanker share; no switch for
+#: TANKER_DANGER_S s after a threat; TANKER_SWITCH_S s between two mode switches
+TANKER_AFTER = 420.0
+TANKER_MAX = 1
+TANKER_RANGE_TILES = 28.0
+TANKER_MIN_LEFT = 150.0
+TANKER_DANGER_S = 25.0
+TANKER_SWITCH_S = 40.0
+
 #: a rig further than this (tiles) from every refinery gets its own refinery
 FAR_RIG_TILES = 18
 
@@ -598,6 +609,10 @@ class AIController:
         self.hq_garrisons = 0                        # infantry sent into the main building
         self.dozer_hides = 0                         # bulldozers hidden in it
         self.reservoirs = 0                          # oil reservoirs started
+        self.tanker_modes = 0                        # bulldozers switched to tanker mode
+        self.tanker_trips = 0                        # tanker orders to a field
+        self.tanker_list: List = []                  # bulldozers in tanker mode (this tick)
+        self.tanker_t: Dict[int, float] = {}         # uid -> last mode switch (flip-flop guard)
         self.hq_quiet_t = -1e9                       # last time an enemy was close to the HQ
         self.rams = 0                                # bulldozers sent to ram a building
         self.walls_seen = 0                          # most enemy wall segments seen at once
@@ -796,11 +811,14 @@ class AIController:
     def _classify_units(self):
         """(dozers, harvesters, combat units) of this player."""
         dozers, harvesters, combat = [], [], []
+        self.tanker_list = []
         for u in self.world.units_of(self.pid):
             if not u.alive:
                 continue
             d = u.defn
-            if d.can_build:
+            if u.tanker:                 # a bulldozer in tanker mode: neither builder nor harvester
+                self.tanker_list.append(u)
+            elif d.can_build:
                 dozers.append(u)
             elif d.can_harvest:
                 harvesters.append(u)
@@ -1064,6 +1082,7 @@ class AIController:
         dozers, harvesters, _ = self._classify_units()
         self._manage_harvesters(harvesters)
         own_b = w.buildings_of(self.pid)
+        self._manage_tankers(dozers, own_b)
         self._manage_power(own_b)
         self._manage_research(own_b)
         self._sell_spent_rigs(own_b)
@@ -1307,6 +1326,80 @@ class AIController:
             self.planned_essential = essential
             return role
         return None
+
+    # -- tanker mode (section 23) ----------------------------------------
+    def _tanker_field(self, u, refs):
+        """Best oil field for a tanker: a free field (no rig) that still has a tanker share
+        left, near an own refinery, nobody armed close; nearest to the unit first."""
+        w = self.world
+        best, best_d = None, 1e18
+        for f in w.map.oil_fields:
+            if f.reserve <= 0 or w.tanker_field_left(f) < TANKER_MIN_LEFT:
+                continue
+            if w.field_rig(f.id) is not None:
+                continue
+            fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
+            back = min(_dist(fx, fy, r.dock[0], r.dock[1]) for r in refs)
+            if back > TANKER_RANGE_TILES * TILE or self._enemy_armed_near(fx, fy, 9 * TILE):
+                continue
+            d = _dist(u.x, u.y, fx, fy) + back
+            if d < best_d:
+                best, best_d = f, d
+        return best
+
+    def _manage_tankers(self, builders, own_b) -> None:
+        """Spare bulldozers pump oil in tanker mode (10 % of a free field, no rig needed).
+
+        * A builder switches only when at least two exist, it is idle, nothing is planned
+          or unfinished, the storage has room, no enemy is about and a field is free.
+        * A tanker with oil goes to the refinery; an empty one takes the next field.
+        * It switches back when builders are missing, something essential is to be built,
+          danger shows up, or no field is left (always empty first: loaded ones explode)."""
+        w = self.world
+        refs = [b for b in own_b if b.role == "refinery" and b.complete]
+        t = self.time
+        danger = t - self.threat_t < TANKER_DANGER_S
+        tankers = [u for u in self.tanker_list if u.alive]
+        # --- the tankers ---------------------------------------------------
+        for u in tankers:
+            if u.order in ("harvest",) or (u.order == "move" and u.moving):
+                if danger and u.cargo > 0 and refs and u.order == "harvest" and \
+                        u.harvest_state in ("to_field", "loading"):
+                    w.harvester_seek_work(u)          # take the oil home
+                continue
+            need_builder = (not builders) or (self.planned is not None and self.planned_essential
+                                              and not any(d.order in ("idle", "guard") for d in builders))
+            if u.cargo > 0:
+                if refs:
+                    w.harvester_seek_work(u)          # idle with oil: unload first
+                continue
+            field = None if (danger or need_builder or not refs or w.oil_room(self.pid) < 200) \
+                else self._tanker_field(u, refs)
+            if field is not None:
+                w.cmd_harvest_field([u.id], field.id)
+                self.tanker_trips += 1
+            elif t - self.tanker_t.get(u.id, -1e9) > TANKER_SWITCH_S:
+                if w.cmd_tanker([u.id], False):
+                    self.tanker_t[u.id] = t
+        # --- builders that become tankers ------------------------------------
+        if self.difficulty == "easy" or t < TANKER_AFTER or not refs or danger:
+            return
+        if len(builders) < 2 or len(tankers) >= TANKER_MAX or self.planned is not None:
+            return
+        if w.oil_room(self.pid) < 600 or any(not b.complete for b in own_b):
+            return
+        # keep one builder that is not hiding / building: pick an idle one
+        for d in builders:
+            if d.order not in ("idle", "guard") or d.carried_by is not None or d.moving:
+                continue
+            if t - self.tanker_t.get(d.id, -1e9) < TANKER_SWITCH_S:
+                continue
+            if self._tanker_field(d, refs) is None:
+                return
+            if w.cmd_tanker([d.id], True):
+                self.tanker_t[d.id] = t
+                self.tanker_modes += 1
+            return
 
     def _reservoir_wanted(self, c: Dict[str, int]) -> bool:
         """Build an oil reservoir? Only while the storage is (nearly) full, i.e. income
@@ -1848,7 +1941,8 @@ class AIController:
         w = self.world
         player = w.players[self.pid]
         hidden = sum(1 for b in own_b for p in b.passengers if p.defn.can_build)
-        n_dozers = len(dozers) + hidden + queued("bulldozer")     # (hidden ones count)
+        # (hidden ones and tankers count: both are bulldozers that can build again)
+        n_dozers = len(dozers) + hidden + len(self.tanker_list) + queued("bulldozer")
         has_ref = any(b.role == "refinery" and b.complete for b in own_b)
         want_dozers = 1
         if has_ref and self.time > 300:
@@ -5172,7 +5266,8 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             # artillery / transport update
             "rams", "walls_seen", "counter_hunts",
             # main building overhaul (section 23)
-            "detections", "hq_garrisons", "dozer_hides", "reservoirs")
+            "detections", "hq_garrisons", "dozer_hides", "reservoirs",
+            "tanker_modes", "tanker_trips")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:

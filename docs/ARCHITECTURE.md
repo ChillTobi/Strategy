@@ -2765,3 +2765,13 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   adds an oil reservoir (an essential, cheap build) whenever less than 10 % of its storage is free,
   because income is lost then; at most 3 (one on easy). It is placed deep behind the main building,
   in a row (`_anchor`), so an exploding full reservoir does not take the base core along.
+- **AI tanker mode** (`AIController._manage_tankers`, `_tanker_field`; constants `TANKER_*`; counters
+  `tanker_modes`, `tanker_trips`). Tankers are classified apart (`tanker_list`): neither builders nor
+  harvesters, and they count toward the bulldozer total so none is trained to replace them.
+  A builder switches (not on easy, not before 420 s, at most 1 tanker, never the last builder) when it is
+  idle, nothing is planned or unfinished, the storage has 600+ room, no threat for 25 s, and a free
+  field (no rig, 150+ oil left in the 10 % tanker share, within 28 tiles of a refinery, no armed enemy
+  within 9 tiles) exists. An idle tanker with oil goes to the refinery, an empty one takes the next
+  field; it switches back (always empty first) when builders are missing, something essential is
+  to be built, danger shows, or no field is left; 40 s between two switches. On normal maps this
+  is opportunistic: the AI's own rigs use up the 10 % share of its fields quickly.
