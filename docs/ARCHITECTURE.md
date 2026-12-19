@@ -2709,7 +2709,7 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
 - Timed charge: `SabotageDef.fuse` > 0 (3 s) makes `Unit._update_sabotage` call `World.plant_charge` after `plant_time` and the planter may leave; `World.charges` (saved) are ticked by `_tick_charges`; at 0 the building is killed (`resistant` roles lose `resistant_damage` of max hp) and the planter is revealed `blast_reveal` s (`blast_reveal_dug` if dug in). The owner sees blinking countdowns (`World.charges_of`); the victim gets a "charge_planted" event.
 - `RemoteChargeDef` (range 13.5 tiles = sniper rifle): `World.cmd_remote_charge(ids, vehicle_id)` (order "remote_plant"; any visible ground vehicle, own too), `Unit.remote_id` (one per mutant, cleared when the vehicle dies), `World.cmd_detonate` -> `Unit.detonate_remote` -> `World.remote_blast` (450 damage, half splash within 1.2 tiles); `World.remote_charges_of(pid)` feeds the range ring around the charged vehicle (green in range, red out of range). Right-click on an enemy vehicle = remote charge (`smart_action` "sabotage" cursor); REMOTE CHARGE (Z) is a target mode for any vehicle.
 - `KnifeDef`: `Unit.start_knife` / `_update_knife` (order "knife", 5x speed, kills up to `count` visible enemy infantry within `radius` tiles one after another, `cooldown` 30 s, uncovered `reveal` s afterwards); `World.cmd_knife`.
-- Buttons (sidebar): DIG IN / CLIMB OUT (I), KNIFE (Y), REMOTE CHARGE (Z), DETONATE (H), SABOTAGE (J, timed charge), FIRE ON SIGHT (V). The AI does not train or use it.
+- Buttons (sidebar): DIG IN / CLIMB OUT (I), KNIFE (Y), REMOTE CHARGE (Z), DETONATE (H), SABOTAGE (J, timed charge), FIRE ON SIGHT (V). The AI trains and uses it (see section 23, AI Sand Mutants).
 
 ## 22. Neutral fortified ruins (garrisons)
 
@@ -2775,3 +2775,18 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   field; it switches back (always empty first) when builders are missing, something essential is
   to be built, danger shows, or no field is left; 40 s between two switches. On normal maps this
   is opportunistic: the AI's own rigs use up the 10 % share of its fields quickly.
+- **AI Sand Mutants** (`AIController._manage_mutants`, `_is_mutant`, constants `MUTANT_*`, profile `mutants`
+  = 0 easy / 1 medium / 2 hard; counters `mutant_raids`, `mutant_knives`, `mutant_charges`,
+  `mutant_blasts`). `sand_mutant` is in `ARMY_ROLES`; the production weight is 3 only while fewer than
+  `mutants` live, after `MUTANT_AFTER` (600 s), `specialist_gap` since the last one and oil above the
+  price + `MUTANT_SPARE_OIL`. Mutants are no engineers / snipers for the AI (`_is_engineer` and
+  `_is_sniper` exclude units with `defn.dig`) and are kept out of attack waves. Each mutant:
+  1. detonates its remote charge once the vehicle is within 95 % of the range and no own unit
+     stands in the blast (`splash + 0.8` tiles); standing in the blast itself it first walks out;
+  2. knife-rushes when `MUTANT_KNIFE_MIN` (3) visible enemy infantry are inside the knife radius;
+  3. sets a remote charge on an enemy ground vehicle within 12 tiles that no armed enemy guards
+     (7 tiles), at most every 12 s;
+  4. on hard (`raids`): sneaks to an exposed building (`_raid_target`) and plants the timed charge
+     (climbs out of the sand first);
+  5. otherwise waits dug in at the ambush point 9 tiles in front of the staging area.
+  Training is opportunistic: in 25-minute AI-vs-AI games on medium maps only some games afford one.

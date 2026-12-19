@@ -79,6 +79,7 @@ PROFILES: Dict[str, dict] = {
         research_slots=1,       # researches running at once
         snipers=1,              # snipers kept alive
         engineers=1,            # engineers kept alive
+        mutants=0,              # Sand Mutants (Raiders) kept alive: ambush, raids, knife
         specialist_gap=300.0,   # least time between two sniper / engineer orders
         wave_engineers=1,       # engineers that go with an attack wave
         raids=False,            # engineers sabotage exposed buildings on their own
@@ -116,7 +117,7 @@ PROFILES: Dict[str, dict] = {
         salvo_min=3.0, heavy_helis=2, heavy_after=600.0, heavy_gap=240.0, bomb_danger=80.0, bomb_pause=45.0,
         ferry=True,
         science_after=600.0, upgrades=4, research_pause=90.0, research_slots=1,
-        snipers=2, engineers=2, specialist_gap=150.0, wave_engineers=1, raids=False, artillery=1, siege=True,
+        snipers=2, engineers=2, mutants=1, specialist_gap=150.0, wave_engineers=1, raids=False, artillery=1, siege=True,
         recon_pause=0.0, dozer_repair_hp=0.65, manage_power=True, dodge=True,
         crush_hunt=False, walls=0, sell_spent=True,
         catapults=3, burn_raids=True, launcher_after=720.0, launcher_oil=4000.0,
@@ -137,7 +138,7 @@ PROFILES: Dict[str, dict] = {
         salvo_min=2.5, heavy_helis=3, heavy_after=480.0, heavy_gap=150.0, bomb_danger=110.0, bomb_pause=20.0,
         ferry=True,
         science_after=450.0, upgrades=5, research_pause=30.0, research_slots=2,
-        snipers=3, engineers=3, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
+        snipers=3, engineers=3, mutants=2, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
         recon_pause=0.0, dozer_repair_hp=0.75, manage_power=True, dodge=True,
         crush_hunt=True, walls=1, sell_spent=True,
         catapults=4, burn_raids=True, launcher_after=540.0, launcher_oil=3000.0,
@@ -156,7 +157,9 @@ ARMY_ROLES = ("soldier", "rocket_soldier", "medic", "buggy", "cannon_truck", "aa
               # faction update (Raiders only; production filters by faction)
               "flamethrower", "catapult_truck",
               # section 15: the Coalition's Patrol Jeep (its buggy is gone)
-              "patrol_jeep")
+              "patrol_jeep",
+              # section 21: the Raiders' Sand Mutant (a few, from spare oil)
+              "sand_mutant")
 #: fast ground scouts / raiders: the Raiders' buggy, the Coalition's Patrol Jeep
 SCOUT_ROLES = ("light_heli", "buggy", "patrol_jeep")
 
@@ -181,6 +184,18 @@ RESERVOIR_FULL = 0.10
 #: TANKER_AFTER s, at most TANKER_MAX tankers, only fields within TANKER_RANGE_TILES of a
 #: refinery with at least TANKER_MIN_LEFT oil in the tanker share; no switch for
 #: TANKER_DANGER_S s after a threat; TANKER_SWITCH_S s between two mode switches
+#: Sand Mutants (AI): not before MUTANT_AFTER s, from oil above the unit price plus
+#: MUTANT_SPARE_OIL; ambush point MUTANT_PICKET_TILES in front of the staging area; a knife
+#: rush needs MUTANT_KNIFE_MIN enemy infantry within the knife radius; a remote charge is
+#: set on enemy vehicles within MUTANT_CHARGE_TILES and blown up when it hurts
+MUTANT_AFTER = 600.0
+MUTANT_SPARE_OIL = 200.0
+MUTANT_PICKET_TILES = 9.0
+MUTANT_KNIFE_MIN = 3
+MUTANT_CHARGE_TILES = 12.0
+MUTANT_CHARGE_PAUSE = 12.0       # s between two remote-charge orders of one mutant
+MUTANT_GUARD_TILES = 7.0         # armed enemies this close to a vehicle protect it
+MUTANT_RAID_PAUSE = 150.0
 TANKER_AFTER = 420.0
 TANKER_MAX = 1
 TANKER_RANGE_TILES = 28.0
@@ -566,6 +581,15 @@ class AIController:
         self.raid_t = -1e9                           # last sabotage raid launched
         self.artillery_t = -1e9                      # last artillery re-positioning
         self.sniper_t = -1e9                         # last sniper ordered
+        self.mutant_t = -1e9                         # last Sand Mutant ordered
+        self.mutant_jobs: Dict[int, dict] = {}       # mutant id -> {"target": building id, "t"}
+        self.mutant_raid_t = -1e9                    # last mutant raid launched
+        self.mutant_dig_t: Dict[int, float] = {}     # uid -> last dig-in attempt
+        self.mutant_cmd_t: Dict[int, float] = {}     # uid -> last remote-charge order
+        self.mutant_raids = 0                        # sabotage raids sent
+        self.mutant_knives = 0                       # knife rushes
+        self.mutant_charges = 0                      # remote charges set
+        self.mutant_blasts = 0                       # remote charges detonated
         self.engineer_t = -1e9                       # last engineer ordered
         self.switched_off: List[int] = []            # buildings the AI disabled (low power)
         #: home cannon trucks fortified at the front: id -> [x, y] of their spot
@@ -828,11 +852,16 @@ class AIController:
 
     @staticmethod
     def _is_engineer(u) -> bool:
-        return u.defn.sabotage is not None or u.defn.field_repair_rate > 0
+        return (u.defn.sabotage is not None and u.defn.dig is None) or u.defn.field_repair_rate > 0
+
+    @staticmethod
+    def _is_mutant(u) -> bool:
+        """A Sand Mutant (Raiders): digs in, knife rush, charges - handled apart."""
+        return u.defn.dig is not None
 
     @staticmethod
     def _is_sniper(u) -> bool:
-        return u.defn.stealth is not None
+        return u.defn.stealth is not None and u.defn.dig is None
 
     @staticmethod
     def _is_flamer(u) -> bool:
@@ -1931,6 +1960,8 @@ class AIController:
             self.next_unit = None
             if role in ("sniper", "engineer"):
                 setattr(self, role + "_t", self.time)
+            elif role == "sand_mutant":
+                self.mutant_t = self.time
             n_army += 1
             if n_army >= self.prof["army_cap"]:
                 return
@@ -2094,6 +2125,14 @@ class AIController:
         weights["engineer"] = weights.get("engineer", 0.0) * (4.0 if engineers == 0 else 2.0) \
             if engineers < self.prof["engineers"] and self.time > 300.0 and \
             self.time - self.engineer_t >= gap else 0.0
+        # Sand Mutants (Raiders, needs the science center): a couple, from spare oil
+        if "sand_mutant" in avail:
+            mut = sum(1 for u in combat if self._is_mutant(u)) + queued["sand_mutant"]
+            mcost = data.unit_def(self.faction, "sand_mutant").cost
+            weights["sand_mutant"] = 3.0 if (
+                mut < self.prof["mutants"] and self.time > MUTANT_AFTER
+                and self.time - self.mutant_t >= gap
+                and self.world.players[self.pid].oil >= mcost + MUTANT_SPARE_OIL) else 0.0
         # faction update (Raiders): flamethrowers burn infantry and buildings
         # (useless against armour); catapult trucks crack clusters and bases
         # from afar - a few of them, behind the wave
@@ -2211,6 +2250,7 @@ class AIController:
         home = self._manage_artillery(home, threatened)
         home = self._manage_snipers(home, combat)
         home = self._manage_raid(home, threatened)
+        home = self._manage_mutants(home, threatened)
         home = self._manage_burn(home, threatened)
         home = self._manage_med_vehicle(home, threatened)
         self._manage_wave(home)
@@ -4622,6 +4662,120 @@ class AIController:
                 best, bests = bid, score
         return best
 
+    # -- Sand Mutants (Raiders, section 21) ---------------------------------------
+    def _mutant_picket(self) -> Tuple[float, float]:
+        """Ambush point in front of the staging area (a mutant digs in there)."""
+        sx, sy = self.staging or self._compute_staging()
+        fx, fy = self._front_dir()
+        return self._snap(sx + fx * MUTANT_PICKET_TILES * TILE,
+                          sy + fy * MUTANT_PICKET_TILES * TILE)
+
+    def _manage_mutants(self, home, threatened: bool):
+        """Sand Mutants are not part of the waves: each one
+        1. detonates its remote charge when the vehicle is in range and no own unit stands in the
+           blast (or the mutant itself is badly hurt),
+        2. knife-rushes a group of enemy infantry (``MUTANT_KNIFE_MIN``+) within its knife radius,
+        3. sets a remote charge on an enemy ground vehicle that comes close,
+        4. sneaks to an exposed enemy building (``_raid_target``) and plants a timed charge,
+        5. otherwise waits dug in at the ambush point in front of the base.
+        Returns the home units without the mutants."""
+        w = self.world
+        muts = [u for u in w.units_of(self.pid) if u.alive and self._is_mutant(u)]
+        for jid in list(self.mutant_jobs):
+            if jid not in {u.id for u in muts}:
+                del self.mutant_jobs[jid]
+        if not muts:
+            return home
+        ids = {u.id for u in muts}
+        px, py = self._mutant_picket()
+        for u in muts:
+            if u.order in ("knife", "remote_plant") or u.dig_state in ("digging", "undigging"):
+                continue
+            rc, kd = u.defn.remote_charge, u.defn.knife
+            # 1. the remote charge
+            v = w.get(u.remote_id) if u.remote_id is not None else None
+            if v is not None and v.alive:
+                if _dist(u.x, u.y, v.x, v.y) <= rc.range_px * 0.95:
+                    safe = (rc.splash + 0.8) * TILE
+                    own_near = any(e.kind == "unit" and e.owner == self.pid and e is not v
+                                   and e is not u and not e.is_air
+                                   for e in w.entities_in_radius(v.x, v.y, safe))
+                    if _dist(u.x, u.y, v.x, v.y) < safe and u.hp >= 0.5 * u.max_hp:
+                        # first step out of the blast (the charge works from 13 tiles)
+                        d = max(1.0, _dist(u.x, u.y, v.x, v.y))
+                        self._move([u.id], *self._snap(v.x + (u.x - v.x) / d * (safe + 2 * TILE),
+                                                       v.y + (u.y - v.y) / d * (safe + 2 * TILE)))
+                    elif (not own_near or u.hp < 0.5 * u.max_hp) and w.cmd_detonate([u.id]):
+                        self.mutant_blasts += 1
+                continue
+            # 2. knife rush
+            if kd is not None and u.knife_cd <= 0.0:
+                inf = [e for e in w.visible_enemies(self.pid, u.x, u.y, kd.radius * TILE)
+                       if e.kind == "unit" and e.is_infantry and not e.is_air]
+                if len(inf) >= MUTANT_KNIFE_MIN and w.cmd_knife([u.id]):
+                    self.mutant_knives += 1
+                    self.mutant_jobs.pop(u.id, None)
+                    continue
+            # 3. a remote charge on a passing enemy vehicle
+            if rc is not None and u.remote_id is None and \
+                    self.time - self.mutant_cmd_t.get(u.id, -1e9) > MUTANT_CHARGE_PAUSE:
+                cars = [e for e in w.visible_enemies(self.pid, u.x, u.y, MUTANT_CHARGE_TILES * TILE)
+                        if e.kind == "unit" and not e.is_infantry and not e.is_air
+                        and not e.defn.is_object and e.carried_by is None
+                        # nobody armed guards it (the mutant would be shot on its way)
+                        and not any(g.kind == "unit" and g.weapons and g is not e
+                                    for g in w.visible_enemies(self.pid, e.x, e.y,
+                                                               MUTANT_GUARD_TILES * TILE))]
+                if cars:
+                    t = max(cars, key=lambda e: e.defn.cost / (1.0 + _dist(u.x, u.y, e.x, e.y) / (6 * TILE)))
+                    self.mutant_cmd_t[u.id] = self.time
+                    if w.cmd_remote_charge([u.id], t.id):
+                        self.mutant_charges += 1
+                        self.mutant_jobs.pop(u.id, None)
+                        continue
+            # 4. a sabotage raid
+            job = self.mutant_jobs.get(u.id)
+            if job is not None:
+                b = w.get(job["target"])
+                if (b is None or not b.alive or job["target"] not in self.known_buildings
+                        or self.time - job["t"] > RAID_TIMEOUT):
+                    del self.mutant_jobs[u.id]
+                    job = None
+            if job is None and u.order == "idle" and not u.moving and not threatened \
+                    and u.hp >= 0.8 * u.max_hp and self.prof["raids"] and self.time > MUTANT_AFTER \
+                    and self.time - self.mutant_raid_t > MUTANT_RAID_PAUSE:
+                bid = self._raid_target(u)
+                if bid is not None:
+                    job = self.mutant_jobs[u.id] = {"target": bid, "t": self.time}
+                    self.mutant_raid_t = self.time
+                    self.mutant_raids += 1
+            if job is not None:
+                if u.dig_state == "dug":
+                    w.cmd_dig([u.id], False)           # climb out first (dug in it crawls)
+                    continue
+                b = w.get(job["target"])
+                if u.order == "sabotage":
+                    continue
+                if w.is_visible_to(b, self.pid):
+                    w.cmd_sabotage([u.id], b.id)
+                elif u.order == "idle" or not u.moving:
+                    v = self.known_buildings[job["target"]]
+                    self._move([u.id], *self._snap(v[1], v[2]))
+                continue
+            # 5. wait dug in at the ambush point
+            if u.order in ABILITY_ORDERS:
+                continue
+            if _dist(u.x, u.y, px, py) > 3 * TILE:
+                if u.dig_state == "dug":
+                    w.cmd_dig([u.id], False)
+                elif u.order == "idle" or not u.moving:
+                    self._move([u.id], px, py)
+            elif u.order == "idle" and u.dig_state == "" and \
+                    self.time - self.mutant_dig_t.get(u.id, -1e9) > 20.0:
+                self.mutant_dig_t[u.id] = self.time
+                w.cmd_dig([u.id], True)
+        return [u for u in home if u.id not in ids]
+
     def _manage_raid(self, home, threatened: bool):
         """Hard AIs send an engineer with a small escort to blow up an exposed
         enemy building (oil rigs, power plants ...).  Returns free home units."""
@@ -5119,6 +5273,7 @@ class AIController:
             "artillery_t": self.artillery_t,
             "sniper_t": self.sniper_t,
             "engineer_t": self.engineer_t,
+            "mutant_t": self.mutant_t,
             "switched_off": list(self.switched_off),
             "artillery": [[int(k), float(v[0]), float(v[1])] for k, v in self.artillery.items()],
             "picket_id": self.picket_id,
@@ -5213,7 +5368,7 @@ class AIController:
         ai.ferries = int(d.get("ferries", 0))
         # feature update 3 (older saves have none of these)
         for k in ("research_t", "recon_t", "scanner_t", "wall_t", "raid_t", "artillery_t",
-                  "sniper_t", "engineer_t"):
+                  "sniper_t", "engineer_t", "mutant_t"):
             setattr(ai, k, float(d.get(k, -1e9)))
         ai.switched_off = [int(i) for i in d.get("switched_off", [])]
         try:
@@ -5267,7 +5422,8 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             "rams", "walls_seen", "counter_hunts",
             # main building overhaul (section 23)
             "detections", "hq_garrisons", "dozer_hides", "reservoirs",
-            "tanker_modes", "tanker_trips")
+            "tanker_modes", "tanker_trips",
+            "mutant_raids", "mutant_knives", "mutant_charges", "mutant_blasts")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:

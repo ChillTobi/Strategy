@@ -191,3 +191,101 @@ def test_ai_does_not_switch_during_danger_or_early():
     w.time = 100.0                                  # too early
     ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
     assert ai.tanker_modes == 0
+
+
+# ---------------------------------------------------------------- Sand Mutants (AI)
+def _mut_world():
+    w = arena()
+    w.spawn_building(1, "main_building", 30, 30)
+    w.spawn_building(1, "barracks", 24, 30)
+    w.spawn_building(1, "science_center", 24, 24)
+    w.spawn_building(0, "main_building", 80, 80)
+    ai = AIController(w, 1, "hard")
+    w.time = 700.0
+    return w, ai
+
+
+def test_ai_classifies_mutants_apart_from_snipers_and_engineers():
+    w, ai = _mut_world()
+    m = w.spawn_unit(1, "sand_mutant", T(30), T(36))
+    assert ai._is_mutant(m) and not ai._is_sniper(m) and not ai._is_engineer(m)
+
+
+def test_ai_trains_a_mutant_only_from_spare_oil_and_keeps_it_out_of_waves():
+    w, ai = _mut_world()
+    assert ai.prof["mutants"] == 2
+    easy = AIController(w, 1, "easy")
+    assert easy.prof["mutants"] == 0
+    m = w.spawn_unit(1, "sand_mutant", T(30), T(36))
+    home = [m]
+    assert ai._manage_mutants(home, False) == []         # not handed to the waves
+
+
+def test_ai_mutant_digs_in_at_the_ambush_point():
+    w, ai = _mut_world()
+    px, py = ai._mutant_picket()
+    m = w.spawn_unit(1, "sand_mutant", px, py)
+    for _ in range(40):
+        ai._manage_mutants([m], False)
+        run(w, 1)
+        if m.dig_state == "dug":
+            break
+    assert m.dig_state == "dug"
+
+
+def test_ai_mutant_knife_rushes_a_group_of_infantry():
+    w, ai = _mut_world()
+    m = w.spawn_unit(1, "sand_mutant", T(30), T(40))
+    foes = [w.spawn_unit(0, "soldier", T(30 + i), T(43)) for i in range(4)]
+    for f in foes:
+        f.hold_fire = True
+    ai._manage_mutants([m], False)
+    assert ai.mutant_knives == 1 and m.order == "knife"
+    run(w, 6)
+    assert sum(1 for f in foes if f.alive) <= 1
+
+
+def test_ai_mutant_sets_a_charge_on_a_vehicle_and_detonates_it():
+    w, ai = _mut_world()
+    m = w.spawn_unit(1, "sand_mutant", T(30), T(56))
+    m.hold_fire = True                  # only the charge hurts the vehicle
+    m.fire_on_sight = False
+    car = w.spawn_unit(0, "buggy", T(34), T(56))
+    car.hold_fire = True
+    ai._manage_mutants([m], False)
+    assert ai.mutant_charges == 1
+    for _ in range(60):
+        run(w, 1)
+        ai._manage_mutants([m], False)
+        if ai.mutant_blasts:
+            break
+    assert m.remote_id is None and ai.mutant_blasts == 1
+    assert not car.alive or car.hp < car.max_hp
+
+
+def test_ai_mutant_waits_with_the_detonation_while_an_own_unit_stands_in_the_blast():
+    w, ai = _mut_world()
+    m = w.spawn_unit(1, "sand_mutant", T(30), T(56))
+    m.hold_fire = True                  # only the charge hurts the vehicle
+    m.fire_on_sight = False
+    car = w.spawn_unit(0, "buggy", T(34), T(56))
+    car.hold_fire = True
+    ai._manage_mutants([m], False)
+    for _ in range(40):
+        run(w, 1)
+        if m.remote_id is not None and m.order != "remote_plant":
+            break
+    own = w.spawn_unit(1, "soldier", car.x + 20, car.y)
+    ai._manage_mutants([m], False)
+    assert ai.mutant_blasts == 0 and m.remote_id is not None
+
+
+def test_ai_mutant_raids_an_exposed_building():
+    w, ai = _mut_world()
+    w.time = 800.0
+    ai.update(0.0) if hasattr(ai, "update") else None
+    rig = w.spawn_building(0, "power_plant", 60, 30)
+    ai.known_buildings[rig.id] = (rig.role, rig.x, rig.y, 0, 0, 0, 0, w.time)
+    m = w.spawn_unit(1, "sand_mutant", T(30), T(36))
+    ai._manage_mutants([m], False)
+    assert ai.mutant_raids == 1 and m.id in ai.mutant_jobs
