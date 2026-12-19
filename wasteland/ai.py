@@ -189,7 +189,9 @@ ABILITY_ORDERS = frozenset(("salvo", "repair", "bomb", "rearm", "pickup", "unloa
                             # artillery / transport update (section 13)
                             "bombard", "board", "attack_ground", "ram",
                             # balance tweaks (section 14): sniper laser designation
-                            "designate"))
+                            "designate",
+                            # main building garrison (section 23)
+                            "garrison"))
 #: section 14: a designation that no missile follows within this many s is dropped
 DESIGNATE_PATIENCE = 30.0
 #: section 15: medics that crew a MedVehicle, s between two crewing checks
@@ -587,6 +589,10 @@ class AIController:
         self.rig_attacks = 0                         # flamer / barrel orders on enemy rigs
         self.fire_escapes = 0                        # units moved out of a fire
         # --- artillery / transport update (ARCHITECTURE.md section 13) ---
+        self.detections = 0                          # DETECTOR pulses fired
+        self.hq_garrisons = 0                        # infantry sent into the main building
+        self.dozer_hides = 0                         # bulldozers hidden in it
+        self.hq_quiet_t = -1e9                       # last time an enemy was close to the HQ
         self.rams = 0                                # bulldozers sent to ram a building
         self.walls_seen = 0                          # most enemy wall segments seen at once
         #: counter-fire: glimpsed long-range shooters {id: [x, y, time seen]}
@@ -1813,7 +1819,8 @@ class AIController:
         """Replace / add bulldozers and harvesters. True if something was queued."""
         w = self.world
         player = w.players[self.pid]
-        n_dozers = len(dozers) + queued("bulldozer")
+        hidden = sum(1 for b in own_b for p in b.passengers if p.defn.can_build)
+        n_dozers = len(dozers) + hidden + queued("bulldozer")     # (hidden ones count)
         has_ref = any(b.role == "refinery" and b.complete for b in own_b)
         want_dozers = 1
         if has_ref and self.time > 300:
@@ -2067,6 +2074,7 @@ class AIController:
         if self.prof["retreat_hp"] > 0:
             self._retreat_damaged()
         home = self._manage_counterfire(home)
+        home = self._manage_main_building(home, threatened)
         if threatened:
             self._defend(home)
         elif self.defending:
@@ -3827,6 +3835,73 @@ class AIController:
         v = min(old, key=lambda v: (v[0] != "main_building", v[7]))
         return (v[1], v[2])
 
+    # -- main building: detector, garrison, engineers, hidden bulldozer ------------
+    HQ_DANGER_TILES = 14.0
+
+    def _manage_main_building(self, home, threatened: bool):
+        """Use the main building's new features (section 23): the DETECTOR when
+        something unseen hurts us, infantry (and engineers once the building is
+        damaged) move in when the enemy closes in, a bulldozer hides in it, and
+        everybody comes out again when it is quiet.  Returns ``home`` without
+        the units sent in."""
+        w = self.world
+        hqs = [b for b in w.buildings_of(self.pid)
+               if b.role == "main_building" and b.alive and b.complete]
+        if not hqs:
+            return home
+        # 1. DETECTOR: hurt by something we cannot see, near a main building
+        if self.time - self.threat_t < 6.0 and not self.threats and self.threat_pos is not None:
+            for b in hqs:
+                dd = b.defn.detector
+                if (dd is not None and w.can_detect(b.id)[0]
+                        and _dist(b.x, b.y, *self.threat_pos) <= dd.radius_px * 1.4):
+                    if w.cmd_detect(b.id):
+                        self.detections += 1
+                    break
+        threats = [t for t in (w.get(i) for i in self.threats) if t is not None and t.alive
+                   and w.is_visible_to(t, self.pid) and not t.is_air]
+        sent = set()
+        for b in hqs:
+            close = [t for t in threats
+                     if _dist(t.x, t.y, b.x, b.y) < self.HQ_DANGER_TILES * TILE]
+            if close:
+                self.hq_quiet_t = self.time
+                # 2. riflemen move in (the garrison shoots out of it)
+                room = b.garrison_room - sum(
+                    1 for u in w.units_of(self.pid) if u.order == "garrison")
+                inf = [u for u in home if u.is_infantry and u.weapons and not u.defn.is_object
+                       and not self._is_support(u) and u.defn.stealth is None
+                       and u.order in ("idle", "move", "attack")
+                       and _dist(u.x, u.y, b.x, b.y) < 12 * TILE]
+                # engineers repair it from the inside once it is damaged
+                if b.hp < 0.95 * b.max_hp:
+                    inf = [u for u in home if self._is_engineer(u) and u.is_infantry
+                           and u.order == "idle"
+                           and _dist(u.x, u.y, b.x, b.y) < 16 * TILE][:2] + inf
+                inf.sort(key=lambda u: _dist(u.x, u.y, b.x, b.y))
+                go = [u.id for u in inf[:max(0, room)]]
+                if go:
+                    n = w.cmd_garrison(go, -b.id)
+                    self.hq_garrisons += n
+                    sent.update(go)
+                # 3. a bulldozer in danger hides while the main building stands at full health
+                if b.dozer_room > 0 and b.hp >= b.max_hp - 1e-6:
+                    for u in w.units_of(self.pid):
+                        if (u.defn.can_build and u.carried_by is None
+                                and u.order in ("idle", "build", "repair_building", "move")
+                                and not u.tanker
+                                and _dist(u.x, u.y, b.x, b.y) < 10 * TILE
+                                and any(_dist(t.x, t.y, u.x, u.y) < 9 * TILE for t in close)):
+                            if w.cmd_garrison([u.id], -b.id):
+                                self.dozer_hides += 1
+                            break
+            elif b.passengers and self.time - self.hq_quiet_t > 12.0 and (
+                    b.hp >= 0.98 * b.max_hp or self.time - self.hq_quiet_t > 45.0):
+                w.cmd_evacuate(b.id)         # quiet again (and repaired): out they come
+        if sent:
+            home = [u for u in home if u.id not in sent]
+        return home
+
     def _manage_recon(self) -> None:
         if self.time - self.recon_t < self.prof["recon_pause"] or self._missile_recon:
             return      # (a ready missile waits for the recon to show it a target)
@@ -5067,7 +5142,9 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             # faction update
             "missiles_bought", "missiles", "burn_raids", "rig_attacks", "fire_escapes",
             # artillery / transport update
-            "rams", "walls_seen", "counter_hunts")
+            "rams", "walls_seen", "counter_hunts",
+            # main building overhaul (section 23)
+            "detections", "hq_garrisons", "dozer_hides")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:
