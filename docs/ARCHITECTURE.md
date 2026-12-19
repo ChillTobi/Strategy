@@ -2747,3 +2747,16 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   build menu (key L, the menu has 16 entries; the tiny-window fallback uses 2 px gaps).
   `World._reservoir_burst`: its share of the stock (`oil * store / capacity`) is lost and burns as
   `RESERVOIR_BLAST` scaled by the fill (`_oil_blast`, shared with the harvester fireball).
+- **AI use of the main building** (`AIController._manage_main_building`, tests in
+  `tests/test_v23_ai_main_building.py`). Counters `detections`, `hq_garrisons`, `dozer_hides`.
+  1. *Detector:* fired when an attacker was hit-detected recently (`threat_t` < 6 s), is not visible
+     (`threats` empty) and `threat_pos` lies within 1.4 x the detector radius of an HQ.
+  2. *Garrison:* a visible ground threat within 14 tiles of an HQ sends armed, non-support, non-stealth
+     infantry (idle or moving, within 12 tiles) into the free garrison room; idle engineers
+     (within 16 tiles) go in too while the HQ is damaged (< 95 % hp). Garrisoned units are removed
+     from the attack/defend groups.
+  3. *Hiding:* one bulldozer (idle or busy building/repairing/moving, within 10 tiles of the HQ,
+     threat within 9 tiles of it) hides in the free dozer slot, only while the HQ is at full health.
+     Hidden dozers count toward the economy's bulldozer total, so no extra one is queued.
+  4. *Coming out:* `cmd_evacuate` once no close threat has been seen for 12 s and the HQ is repaired
+     (or 45 s of quiet).
