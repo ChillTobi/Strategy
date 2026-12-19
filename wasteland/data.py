@@ -1029,7 +1029,7 @@ _BUILDING_BASE = {
     "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=1200, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
                             produces=("buggy", "patrol_jeep", "cannon_truck", "aa_jeep", "rocket_truck",
-                                      "heavy", "harvester", "catapult_truck"),
+                                      "heavy", "harvester", "catapult_truck", "ifv"),
                             description="Builds light and heavy armoured vehicles and "
                                         "harvesters. Requires {barracks}."),
     "heliport": dict(footprint=(2, 2), hp=900, cost=1000, build_time=18, power=-30, sight=6,
