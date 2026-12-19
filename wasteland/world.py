@@ -25,7 +25,8 @@ from .entities import (FIRE_HOLD, FORTIFIED_REASON, PATROL_MAX_POINTS, Building,
                        point_rect_dist)
 from .mapgen import OIL, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
-from .settings import HEIGHT_SCALE, MAP_SIZES, RESOURCE_LEVELS, SIM_DT, TILE
+from .settings import (HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, RESOURCE_LEVELS, SIM_DT, TILE,
+                       WEATHERS)
 
 #: fog of war is recomputed every this many ticks (~0.27 s at 30 Hz)
 FOG_EVERY = 8
@@ -215,7 +216,9 @@ class World:
 
     def __init__(self, seed: int, map_size="medium", human_faction: str = "coalition",
                  difficulty: str = "normal", fog_of_war: bool = True, _empty: bool = False,
-                 _map: Optional[GameMap] = None, resources: str = "mid"):
+                 _map: Optional[GameMap] = None, resources: str = "mid",
+                 players: Optional[List[dict]] = None, map_type: str = "mixed",
+                 weather: str = "clear"):
         """Create a new game.
 
         ``_empty=True`` creates the map and the players but no entities (used
@@ -233,6 +236,9 @@ class World:
         self.difficulty = difficulty
         self.fog_of_war = bool(fog_of_war)
         self.resources = resources if resources in RESOURCE_LEVELS else "mid"
+        #: map type (settings.MAP_TYPES) and weather option (settings.WEATHERS)
+        self.map_type = map_type if map_type in MAP_TYPES else "mixed"
+        self.weather = weather if weather in WEATHERS else "clear"
         self.map: GameMap = _map if _map is not None else \
             GameMap.generate(self.seed, size, resources=self.resources)
         m = self.map

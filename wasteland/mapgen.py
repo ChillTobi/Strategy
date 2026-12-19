@@ -307,7 +307,7 @@ class GameMap:
     # -- generation --------------------------------------------------------
     @classmethod
     def generate(cls, seed: int, size, num_players: int = 2,
-                 resources: str = "mid") -> "GameMap":
+                 resources: str = "mid", map_type: str = "mixed") -> "GameMap":
         """Generate the map for ``seed`` and ``size`` (tiles, or a MAP_SIZES key).
 
         ``resources`` ("low" / "mid" / "high", see ``settings.RESOURCE_LEVELS``):
