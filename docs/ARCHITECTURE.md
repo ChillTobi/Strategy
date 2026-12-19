@@ -2694,3 +2694,10 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
 
 `UNITS[("coalition", "ifv")]`: medium armour, 520 hp, speed 80, 950 oil, built at the Factory with no extra requirement, `troop_capacity` 5 (boards and unloads like the Atlas and the Patrol Jeep). Weapons: `hq_machine_cannon` (air + ground) and `ifv_rocket` (60 dmg, 7 tiles, 4 s reload, air + ground). Model `models._ifv` (tracked hull, turret with machine cannon and twin rocket pod); `loop_heavy` engine bed; AI weight in every army mix. Coalition only; the Raiders never see it.
 
+### 20.1 Sniper and cruise missile marks
+
+- `StealthDef.shot_gap` (sniper 5.0 s, `shot_reveal` 3.0 s): `Unit.shot_fired(world)` only reveals a stealth unit when its previous shot was fired less than `shot_gap` s earlier; `Unit.last_shot_t` is saved. `StealthDef.defense_detect` (tiles) lets armed enemy buildings see a hidden unit that close even while it stands still (Sand Mutant).
+- The selected sniper shows its weapon range as a dashed ring (`Renderer._draw_stealth_ranges`).
+- A designated unit stays visible to the sniper's owner inside the fog (`World.is_visible_to`) for as long as the designation lasts, i.e. while it is within the designate range.
+- `World.missile_marks(pid)`: target marks of cruise missiles from the launch until `data.MISSILE_MARK_AFTER` (3 s) after the impact (`missile_afterglow`, not saved); drawn on the map (`_draw_missile_marks`) and the minimap.
+

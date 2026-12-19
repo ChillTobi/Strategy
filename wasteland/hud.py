@@ -2951,6 +2951,15 @@ class Sidebar:
             rad = max(1, int(f["radius"] * k))
             pygame.draw.circle(surf, (255, int(110 + 80 * flick), 30),
                                (int(ox + f["x"] * k), int(oy + f["y"] * k)), rad)
+        marks = getattr(world, "missile_marks", None)
+        if marks is not None:
+            for mk in marks(pid):
+                if mk.get("flying"):
+                    continue            # (the flight marker is drawn below)
+                fade = max(0.0, min(1.0, float(mk["left"]) / 3.0))
+                pygame.draw.circle(surf, (int(120 + 135 * fade), int(40 + 30 * fade), 30),
+                                   (int(ox + mk["x"] * k), int(oy + mk["y"] * k)),
+                                   max(3, int(mk["radius"] * k)), 1)
         inflight = getattr(world, "missiles_in_flight", None)
         if inflight is not None:
             for p in inflight(pid):

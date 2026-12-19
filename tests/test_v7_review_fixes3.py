@@ -250,7 +250,7 @@ def test_a_long_range_hit_gives_the_victim_a_glimpse_of_the_shooter():
     w, sn, foe = _sniper_duel(12)
     flashes = [r for r in w.reveals_of(1) if r.get("kind") == "flash"]
     assert len(flashes) == 1 and flashes[0]["src"] == sn.id
-    assert w.is_visible_to(sn, 1)                       # seen during its shot reveal
+    assert not w.is_visible_to(sn, 1)    # a first shot after a rest keeps it hidden (shot gap)
     assert not [r for r in w.reveals_of(0) if r.get("kind") == "flash"]
     w.cmd_stop([sn.id])
     run(w, data.MUZZLE_FLASH.duration + 0.5)

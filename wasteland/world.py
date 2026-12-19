@@ -283,6 +283,9 @@ class World:
         #: time), "duration" (s), "intensity" (x data.FIRE_DPS, napalm included),
         #: "kind" ("patch" | "barrel" | "rig"), "source" (burning rig id or None)
         self.fires: List[dict] = []
+        #: target marks of cruise missiles that already hit: they stay visible
+        #: ``MISSILE_MARK_AFTER`` s after the impact (not saved)
+        self.missile_afterglow: List[dict] = []
         self.next_fire_id = 1
         #: fire id -> tiles it adds to the path finder's cost overlay (derived)
         self._fire_cells: Dict[int, List[Tuple[int, int]]] = {}
@@ -3666,7 +3669,7 @@ class World:
                   owner=shooter.owner, z=shooter.z, tz=0.0, id=shooter.id, ground=True,
                   mark=mark["id"] if mark is not None else None)
         if shooter.kind == "unit" and shooter.defn.stealth is not None:
-            shooter.reveal(shooter.defn.stealth.shot_reveal)
+            shooter.shot_fired(self)
 
     # engineer: field repair and sabotage -----------------------------------------
     def field_repairable(self, v: Optional[Entity], eng: Optional[Unit] = None) -> bool:
@@ -4231,6 +4234,21 @@ class World:
             return False
         d = min(ds, key=lambda d: (d["x"] - b.x) ** 2 + (d["y"] - b.y) ** 2)
         return self.cmd_launch_missile(bid, d["x"], d["y"], target_id=d["target"])
+
+    def missile_marks(self, pid: Optional[int] = None) -> List[dict]:
+        """Target marks of ``pid``'s cruise missiles: ``{"x", "y", "radius",
+        "pid", "flying", "left"}``.  A mark shows from the launch until
+        ``MISSILE_MARK_AFTER`` s after the impact (``left``: s still to go,
+        None while the missile flies)."""
+        now = self.time
+        self.missile_afterglow = [m for m in self.missile_afterglow if m["until"] > now]
+        out = [{"x": p.tx, "y": p.ty, "radius": p.weapon.splash, "pid": p.owner,
+                "flying": True, "left": None}
+               for p in self.missiles_in_flight(pid)]
+        out += [{"x": m["x"], "y": m["y"], "radius": m["radius"], "pid": m["pid"],
+                 "flying": False, "left": m["until"] - now}
+                for m in self.missile_afterglow if pid is None or m["pid"] == pid]
+        return out
 
     def missiles_in_flight(self, pid: Optional[int] = None) -> List[Projectile]:
         """Cruise missiles on their way (of ``pid``, or everyone's)."""
@@ -5165,7 +5183,7 @@ class World:
         self.emit("shot", x=shooter.x, y=shooter.y, tx=target.x, ty=target.y,
                   weapon=weapon.id, owner=shooter.owner, z=shooter.z, tz=tz, id=shooter.id)
         if shooter.kind == "unit" and shooter.defn.stealth is not None:
-            shooter.reveal(shooter.defn.stealth.shot_reveal)     # the muzzle flash gives it away
+            shooter.shot_fired(self)     # a quick second shot gives it away
 
     # ------------------------------------------------------------------
     # deferred bail-out: riders of a jeep destroyed by a blast get out only
@@ -5242,6 +5260,9 @@ class World:
         elif p.kind == "missile":
             self.emit("missile_impact", pid=p.owner, id=p.shooter_id, x=p.x, y=p.y,
                       radius=w.splash)
+            self.missile_afterglow.append({"x": p.x, "y": p.y, "pid": p.owner,
+                                           "radius": w.splash,
+                                           "until": self.time + data.MISSILE_MARK_AFTER})
             self._missile_hit_designations(p, splash)
 
     def _shell_hit(self, p: Projectile, force: bool) -> Optional[Entity]:
