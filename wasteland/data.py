@@ -183,6 +183,9 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
     WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 8.0, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
+    # IFV: anti-air and anti-armour rocket, reloads in 4 s
+    WeaponDef("ifv_rocket", "IFV Rocket", 60, 7.0, 4.0, "rocket", "rocket", 320,
+              targets_air=True, turret=True),
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
               targets_air=True, turret=True),
     # -- content update: towers, rocket truck, heavy helicopter ------------
@@ -695,6 +698,13 @@ _UNIT_BASE = {
                   weapons=("buggy_mg",), radius=9, factions=("raiders",),
                   description="Fast light vehicle with a machine gun."),
     # Patrol Jeep (section 15): Coalition only; its buggy is Raiders only
+    "ifv": dict(category="vehicle", armor="medium", hp=520, speed=80, turn_rate=2.8,
+                sight=9, cost=950, build_time=16, produced_at=("vehicle_factory",),
+                weapons=("hq_machine_cannon", "ifv_rocket"), radius=13, troop_capacity=5,
+                factions=("coalition",),
+                description="Infantry fighting vehicle: medium armour, a machine cannon and "
+                            "a rocket launcher (reloads in 4 s) that hits aircraft and "
+                            "armour. Carries 5 infantry."),
     "patrol_jeep": dict(category="vehicle", armor="light", hp=220, speed=112, turn_rate=4.0,
                         sight=8, cost=450, build_time=10, produced_at=("vehicle_factory",),
                         weapons=("jeep_mg",), radius=10, troop_capacity=2,
@@ -804,7 +814,7 @@ ALL_UNIT_ROLES = tuple(_UNIT_BASE)
 _UNIT_NAMES = {
     "coalition": dict(bulldozer="Dozer", harvester="Oil Harvester", soldier="Trooper",
                       rocket_soldier="Rocket Trooper", medic="Field Medic",
-                      buggy="Scout Buggy", cannon_truck="Artillery",
+                      buggy="Scout Buggy", cannon_truck="Artillery", ifv="IFV",
                       aa_jeep="Skyguard Jeep", heavy="Bastion Tank",
                       light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Truck",
                       heavy_heli="Atlas Heavy Copter", sniper="Sniper",
@@ -818,7 +828,7 @@ _UNIT_NAMES = {
                     light_heli="Vulture Copter", rocket_truck="Screamer Truck",
                     heavy_heli="Scrap Condor", sniper="Deadeye", engineer="Wrecker",
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
-                    catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep"),
+                    catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV"),
 }
 
 # faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).

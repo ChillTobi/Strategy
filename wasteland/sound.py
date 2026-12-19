@@ -155,7 +155,7 @@ _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_
                  "tower_flak": "flak", "sniper_rifle": "sniper", "truck_cannon": "cannon",
                  "heavy_cannon": "tank_cannon", "tower_cannon": "tower_cannon",
                  "rocket_launcher": "rocket", "guided_rocket": "guided_rocket",
-                 "rocket_pods": "rocket_pods", "salvo_rocket": "salvo_rocket",
+                 "rocket_pods": "rocket_pods", "ifv_rocket": "rocket", "salvo_rocket": "salvo_rocket",
                  "flamethrower": "flame", "fire_barrel": "barrel_throw"}
 #: fallback by warhead for weapons not listed above
 _WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
@@ -176,7 +176,7 @@ _WHISTLE_LEAD = 0.85
 
 # -- looping engine / rotor beds --------------------------------------------
 _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": "loop_light",
-                 "cannon_truck": "loop_truck", "rocket_truck": "loop_truck",
+                 "cannon_truck": "loop_truck", "rocket_truck": "loop_truck", "ifv": "loop_heavy",
                  "catapult_truck": "loop_truck", "heavy": "loop_heavy",
                  "bulldozer": "loop_dozer", "harvester": "loop_harvester",
                  "light_heli": "rotor_light", "heavy_heli": "rotor_heavy"}

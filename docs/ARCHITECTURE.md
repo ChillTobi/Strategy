@@ -2690,3 +2690,7 @@ Raiders-only overrides in `data._build_units` (`_RAIDER_ARMOR`, `_RAIDER_IMMUNE`
 
 Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy helicopter (Scrap Condor) gets `abilities` + `"scanner"` and a `ScannerDef`, and the Raiders' `recon_drop` upgrade lists `heavy_heli` in its `roles`. The Coalition's Atlas and its Recon Drop are unchanged.
 
+### 19.v Coalition IFV
+
+`UNITS[("coalition", "ifv")]`: medium armour, 520 hp, speed 80, 950 oil, built at the Factory with no extra requirement, `troop_capacity` 5 (boards and unloads like the Atlas and the Patrol Jeep). Weapons: `hq_machine_cannon` (air + ground) and `ifv_rocket` (60 dmg, 7 tiles, 4 s reload, air + ground). Model `models._ifv` (tracked hull, turret with machine cannon and twin rocket pod); `loop_heavy` engine bed; AI weight in every army mix. Coalition only; the Raiders never see it.
+
