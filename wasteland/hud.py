@@ -126,6 +126,17 @@ def sidebar_metrics(window_h: int) -> Tuple[int, int]:
     return w, w - 2 * PAD
 
 
+def _mmss(t: float) -> str:
+    """``m:ss`` (rounded up): the sandstorm countdowns."""
+    t = max(0, int(math.ceil(t - 1e-6)))
+    return f"{t // 60}:{t % 60:02d}"
+
+
+#: sandstorm colours (section 26)
+STORM_COL = (232, 182, 104)
+STORM_BG = (34, 24, 10, 185)
+
+
 def format_clock(t: float) -> str:
     t = max(0, int(t))
     h, rem = divmod(t, 3600)
@@ -899,6 +910,18 @@ class Sidebar:
     def notify(self, msg: str, kind: str = "info") -> None:
         self.notifications.push(msg, kind)
 
+    def _storm_event(self, ev: dict) -> None:
+        """Sandstorm warning / start / end messages (global events)."""
+        t = ev.get("type")
+        if t == "storm_warning":
+            eta = int(round(float(ev.get("eta", 30.0) or 0.0)))
+            self.notify(f"Sandstorm in {eta} s - land your aircraft", "bad")
+        elif t == "storm_start":
+            self.notify("Sandstorm! Radar and recon down, sight halved, aircraft grounded",
+                        "bad")
+        elif t == "storm_end":
+            self.notify("The sandstorm is over - radar and aircraft back", "good")
+
     def ping(self, wx: float, wy: float) -> None:
         self.pings.append([wx, wy, 0.0])
         if len(self.pings) > 8:
@@ -920,9 +943,17 @@ class Sidebar:
                 return d.name
         return "Com Station"
 
+    def storm_info(self) -> dict:
+        """``World.storm_info()`` (clear for worlds without weather)."""
+        f = getattr(self.game.world, "storm_info", None)
+        return f() if f is not None else {"state": "clear", "remaining": 0.0, "eta": None}
+
     def radar_hint(self) -> str:
         """Why the minimap shows no signal (second line of the placeholder)."""
         world = self.game.world
+        info = self.storm_info()
+        if info["state"] == "storm":
+            return f"Sandstorm - radar jammed {_mmss(info['remaining'])}"
         name = self._radar_name()
         stations = [b for b in world.buildings_of(self.game.pid)
                     if getattr(b.defn, "provides_radar", False)]
@@ -997,6 +1028,9 @@ class Sidebar:
         if t == "field_depleted":
             self.notify("An oil field has run dry", "info")
             return
+        if t in ("storm_warning", "storm_start", "storm_end"):
+            self._storm_event(ev)
+            return
         if t in ("cannot_dig", "cannot_knife", "cannot_detonate") and ev.get("pid") == pid:
             self.notify(ev.get("reason", "Not possible"), "warn")
             return
@@ -1057,6 +1091,9 @@ class Sidebar:
             self.notify(str(ev.get("reason", "Cannot build" if t == "cannot_build"
                                    else "Cannot move")), "warn")
         elif t == "radar":
+            if ev.get("reason") == "sandstorm":
+                # (section 26: the storm start / end notifications say it)
+                return
             if ev.get("online"):
                 self.notify("Radar online", "good")
             else:
@@ -2577,6 +2614,7 @@ class Sidebar:
 
     def draw_notifications(self, surf: pygame.Surface, view_rect: pygame.Rect) -> None:
         self.notifications.draw(surf, view_rect.x + 12, view_rect.y + 10)
+        self._draw_storm_banner(surf, view_rect)
         if self.time < self.missile_alert_until and int(self.time * 3) % 3 != 2:
             # an enemy cruise missile is in the air: a flashing banner, top centre
             img = text("MISSILE LAUNCH DETECTED", 22, Theme.BAD, bold=True, shadow=True)
@@ -2585,6 +2623,28 @@ class Sidebar:
             surf.blit(_overlay(band.size, (20, 4, 2, 170)), band.topleft)
             pygame.draw.rect(surf, Theme.BAD, band, 2)
             surf.blit(img, img.get_rect(center=band.center))
+
+    def _draw_storm_banner(self, surf: pygame.Surface, view_rect: pygame.Rect) -> None:
+        """Top centre: "SANDSTORM 1:43" while it rages, a flashing "SANDSTORM
+        IN 0:25" countdown during the warning (section 26)."""
+        info = self.storm_info()
+        state = info["state"]
+        if state == "storm":
+            label = f"SANDSTORM  {_mmss(info['remaining'])}"
+            size, col = 20, STORM_COL
+        elif state == "warning" and info.get("eta") is not None:
+            if int(self.time * 2) % 2:
+                return
+            label = f"SANDSTORM IN {_mmss(info['eta'])}"
+            size, col = 16, STORM_COL
+        else:
+            return
+        img = text(label, size, col, bold=True, shadow=True)
+        band = pygame.Rect(0, 0, img.get_width() + 30, img.get_height() + 8)
+        band.midtop = (view_rect.centerx, view_rect.y + 8)
+        surf.blit(_overlay(band.size, STORM_BG), band.topleft)
+        pygame.draw.rect(surf, col, band, 1)
+        surf.blit(img, img.get_rect(center=band.center))
 
     def draw_tooltip(self, surf: pygame.Surface) -> None:
         """Tooltip for the hovered sidebar element (drawn over the map)."""
@@ -2676,9 +2736,14 @@ class Sidebar:
                               "disable buildings!", Theme.BAD))
             draw_tooltip(surf, (self.rect.x, self.energy_rect.centery), lines, 260, "Energy")
         elif self.hover_area == "minimap":
-            lines = [(f"The minimap needs radar: a completed, powered {self._radar_name()}.",
-                      Theme.TEXT),
-                     (self.radar_hint(), Theme.AMBER)]
+            if self.storm_info()["state"] == "storm":
+                lines = [("A sandstorm disturbs every radar: the minimap shows nothing "
+                          "until it is over.", Theme.TEXT),
+                         (self.radar_hint(), STORM_COL)]
+            else:
+                lines = [(f"The minimap needs radar: a completed, powered "
+                          f"{self._radar_name()}.", Theme.TEXT),
+                         (self.radar_hint(), Theme.AMBER)]
             draw_tooltip(surf, (self.rect.x, self.minimap_rect.centery), lines, 260,
                          "No signal")
         elif self.hover_area == "oil":
@@ -3066,6 +3131,8 @@ class Sidebar:
         surf.blit(frames[int(self.time * 14) % len(frames)], r)
         old_clip = surf.get_clip()
         surf.set_clip(r)
+        if self.storm_info()["state"] == "storm":
+            surf.blit(_overlay(r.size, (200, 150, 80, 70)), r.topleft)   # sand in the static
         # a brighter band rolling down the screen
         band_y = r.y + int((self.time * 46) % (r.h + 40)) - 20
         surf.blit(_overlay((r.w, 14), (190, 230, 190, 22)), (r.x, band_y))
@@ -3082,12 +3149,22 @@ class Sidebar:
         pygame.draw.circle(surf, (255, 64, 40) if on else (110, 26, 18), led, 4)
         if on:
             pygame.draw.circle(surf, (255, 190, 170), (led[0] - 1, led[1] - 1), 1)
-        flicker = (255, 92, 60) if int(self.time * 9) % 11 else (150, 60, 44)
-        blit_text(surf, "NO SIGNAL", (plate.centerx + 8, plate.y + 19), 20, flicker, bold=True,
-                  anchor="center")
-        hint = fit_text(self.radar_hint(), plate.w - 16, 12)
-        blit_text(surf, hint, (plate.centerx, plate.y + 45), 12, Theme.AMBER, anchor="center",
-                  shadow=False)
+        info = self.storm_info()
+        if info["state"] == "storm":
+            # section 26: the sandstorm jams the radar - and says for how long
+            flicker = STORM_COL if int(self.time * 9) % 11 else (150, 110, 60)
+            blit_text(surf, "SANDSTORM", (plate.centerx + 8, plate.y + 19), 20, flicker,
+                      bold=True, anchor="center")
+            hint = fit_text(f"Radar jammed - {_mmss(info['remaining'])}", plate.w - 16, 12)
+            blit_text(surf, hint, (plate.centerx, plate.y + 45), 12, STORM_COL,
+                      anchor="center", shadow=False)
+        else:
+            flicker = (255, 92, 60) if int(self.time * 9) % 11 else (150, 60, 44)
+            blit_text(surf, "NO SIGNAL", (plate.centerx + 8, plate.y + 19), 20, flicker,
+                      bold=True, anchor="center")
+            hint = fit_text(self.radar_hint(), plate.w - 16, 12)
+            blit_text(surf, hint, (plate.centerx, plate.y + 45), 12, Theme.AMBER,
+                      anchor="center", shadow=False)
         surf.set_clip(old_clip)
         pygame.draw.rect(surf, Theme.AMBER_DIM, r.inflate(2, 2), 1)
 
@@ -3615,6 +3692,13 @@ class Sidebar:
             slow = data.FIRE_SLOW.get(u.defn.armor)
             lines.append(("IN FIRE - taking damage" + (f", slowed to {int(slow * 100)}%"
                                                          if slow else ""), Theme.BAD))
+        sg = st.get("storm")
+        if sg:
+            # section 26: held on the ground by the sandstorm
+            lines.append((("Emergency landing - " if sg.get("landing") else "Grounded - ")
+                          + f"sandstorm {_mmss(sg.get('left', 0.0))}", STORM_COL))
+            if sg.get("passengers"):
+                lines.append(("UNLOAD lets the passengers out here", Theme.TEXT_DIM))
         lt = st.get("lifetime")
         if lt:
             lines.append((f"Scanning: {int(math.ceil(lt.get('left', 0.0)))} s left", Theme.AMBER))
@@ -3835,14 +3919,20 @@ class Sidebar:
         if getattr(d, "provides_radar", False):
             if own:
                 on = world.has_radar(b.owner)
-                lines.append(("Radar online - minimap active" if on else
-                              "Radar offline" + (" - disabled" if not b.enabled
-                                                 else " - not enough energy"),
-                              Theme.GOOD if on else Theme.BAD))
+                if not on and getattr(b, "jammed", False):
+                    lines.append(("Radar jammed by the sandstorm "
+                                  f"({_mmss(self.storm_info()['remaining'])})", Theme.BAD))
+                else:
+                    lines.append(("Radar online - minimap active" if on else
+                                  "Radar offline" + (" - disabled" if not b.enabled
+                                                     else " - not enough energy"),
+                                  Theme.GOOD if on else Theme.BAD))
         rc = st.get("recon")
         if rc:
             if rc.get("ready"):
                 lines.append(("Recon ready (R)", Theme.GOOD))
+            elif rc.get("reason") == "Sandstorm":
+                lines.append(("Recon blind - sandstorm", Theme.BAD))
             elif rc.get("cooldown", 0.0) > 0:
                 lines.append((f"Recon reloading {int(math.ceil(rc['cooldown']))} s",
                               Theme.AMBER))

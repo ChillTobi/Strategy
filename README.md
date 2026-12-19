@@ -38,6 +38,12 @@ mountains are extruded, and everything casts shadows.
   towers stop firing. The main building,
   the barracks and light towers need no energy. Every other energy consumer
   can be **switched off** (DISABLE) to save power.
+* **Weather: sandstorms** (New Game option *Weather: Sandstorms*): every
+  10-15 minutes a heavy sandstorm sweeps over the map for two minutes. It
+  jams every radar, blinds recon, halves the sight of all units and
+  buildings, makes cruise missile strikes and artillery marks imprecise and
+  grounds all aircraft - only the Raiders' Sand Mutant does not care (see
+  [Sandstorms](#sandstorms)).
 * **Construction with bulldozers**: you start with a main building, one
   bulldozer and one fast scout (the Iron Coalition a **Patrol Jeep**, the
   Rust Raiders a **Dune Buggy**). The main building is required for all
@@ -465,6 +471,41 @@ beginning). Without a main building, bulldozers can only build a new main
 building; other sites wait until one stands again. When a barracks, factory or heliport is
 destroyed, the oil for its unfinished queue is refunded.
 
+### Sandstorms
+
+With the New Game option **Weather: Sandstorms** a heavy sandstorm hits the
+map for **two minutes**, the first one after 7-11 minutes, then again 9-15
+minutes after the last one ended. A warning comes **30 seconds** before it
+hits ("Sandstorm in 30 s - land your aircraft", a flashing countdown at the
+top of the screen); while it rages a banner shows the time left
+("SANDSTORM 1:43"), the view turns into a haze of blowing sand and the wind
+howls.
+
+* **Radar disturbed**: the minimap shows nothing but sandy static.
+* **Recon does not work**: the com station's RECON is unavailable (a scan
+  that is running stops revealing), scanner boxes see nothing and no scanner
+  can be dropped. The main building's DETECTOR still works.
+* **Sight halved** for every unit and building - the fog closes in.
+* **Marks are imprecise**: snipers designate and place artillery marks at
+  only **50%** of their normal range, artillery shells into a mark scatter
+  twice as wide, and a cruise missile launched in the storm (or homing on a
+  designated unit) misses by up to 1.5 times its blast radius - its target
+  circle shows the possible miss.
+* **Aircraft cannot fly.** Every helicopter still in the air when the storm
+  hits must come down on the spot (the nearest clear patch of ground). The
+  landing is rough: it may crash (passengers jump out hurt, a vehicle on the
+  sling is set down damaged) or be heavily damaged. Helicopters that are
+  already down - on a heliport or repair pad, or a transport landed in the
+  field - are safe. Grounded aircraft cannot take off, move or shoot until the
+  storm is over (they are ground targets meanwhile); on a pad they still
+  reload and repair. A landed transport can let its passengers out
+  (UNLOAD). Finished helicopters wait in the heliport's queue. Land your
+  aircraft on heliports during the warning!
+* The **Sand Mutant** knows the desert: it keeps its full sight in the storm.
+
+The computer opponent also lands its aircraft when the warning comes and
+sits the storm out.
+
 ### Tips
 
 * Keep an eye on the energy bar. Most buildings draw power, and on **low
@@ -786,10 +827,12 @@ wasteland/
   pathfinding.py          A* on the tile grid with connected regions and path smoothing
   entities.py             Entity / Unit / Building / Projectile behaviour
   world.py                World + Player: rules, commands, events, fog, save data
+  weather.py              sandstorm schedule and rules (StormMixin, a base of World)
   render3d.py             small software 3D renderer (flat shading, shadows)
   models.py               3D models of every unit and building for both factions
   sprites.py              SpriteBank: cached pre-rendered rotations, shadows, icons
   effects.py              explosions, muzzle flashes, tracers, smoke, wrecks, decals
+  stormfx.py              sandstorm haze and blowing sand over the battlefield
   view.py                 WorldRenderer: draws the battlefield and its overlays
   ai.py                   AIController: the computer opponent
   app.py                  App: window, scene stack, main loop, loading, game scene

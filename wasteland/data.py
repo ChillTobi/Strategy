@@ -1394,7 +1394,7 @@ BOMB_LEAD_PX = 14.0              # bombs are released this far before their drop
 # AI economy bonus per difficulty (multiplies oil delivered to AI refineries)
 AI_INCOME_MULT = {"easy": 0.75, "normal": 1.0, "hard": 1.3}
 
-# --- weather: sandstorm (option "sandstorm", ARCHITECTURE.md section 24) ------
+# --- weather: sandstorm (option "sandstorm", ARCHITECTURE.md section 26) ------
 STORM_DURATION = 120.0            # s a sandstorm rages
 STORM_WARNING = 30.0              # s of warning before it hits (land the aircraft!)
 STORM_FIRST = (420.0, 660.0)      # s game time of the first storm (uniform)
