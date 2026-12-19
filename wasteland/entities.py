@@ -53,6 +53,8 @@ VETERANCY_BONUS = 0.12
 HARVESTER_IDLE_SEEK = 1.5
 #: altitude change rate (px/s) for aircraft
 CLIMB_RATE = 60.0
+#: descent rate (px/s): slower than the climb, so a landing is seen
+DESCEND_RATE = 26.0
 #: px from a repair station's / heliport's pad at which a unit claims it or
 #: waits for its turn
 PAD_CLAIM_PX = 3.0 * TILE
@@ -1105,7 +1107,7 @@ class Unit(Entity):
             if self.z < alt:
                 self.z = min(alt, self.z + CLIMB_RATE * dt)
             elif self.z > alt:
-                self.z = max(alt, self.z - CLIMB_RATE * dt)
+                self.z = max(alt, self.z - DESCEND_RATE * dt)
         self._tick_salvo(world, dt)
         v = self.carried
         if v is not None:
@@ -3124,8 +3126,12 @@ class Building(Entity):
         if not self.enabled:
             return "Disabled"
         if self.missile_state == "loading":
-            halted = "" if self.operational else " (halted)"
-            return f"Loading missile {int(self.missile_progress * 100)}%{halted}"
+            note = ""
+            if not self.enabled:
+                note = " (halted)"
+            elif not self.powered:
+                note = " (slowed - low power)"
+            return f"Loading missile {int(self.missile_progress * 100)}%{note}"
         if self.missile_state == "ready":
             return "Missile ready"
         if self.role == "oil_rig":

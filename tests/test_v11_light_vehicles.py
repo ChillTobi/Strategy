@@ -8,16 +8,16 @@ from wasteland import data
 from tests.test_v3_air import arena, enemy_alive, run, T
 
 
-def test_buggy_and_patrol_jeep_cannot_shoot_aircraft():
+def test_buggy_and_patrol_jeep_machine_guns_shoot_aircraft():
     for faction, role in (("raiders", "buggy"), ("coalition", "patrol_jeep")):
         d = data.unit_def(faction, role)
-        assert d.weapons and not any(data.WEAPONS[w].targets_air for w in d.weapons)
+        assert d.weapons and any(data.WEAPONS[w].targets_air for w in d.weapons)
     w = arena()
     enemy_alive(w)
     jeep = w.spawn_unit(0, "patrol_jeep", T(20), T(20))
     hawk = w.spawn_unit(1, "light_heli", T(22), T(20))
     run(w, 3.0)
-    assert hawk.hp == hawk.max_hp and jeep.target_id != hawk.id
+    assert hawk.hp < hawk.max_hp and jeep.target_id == hawk.id
 
 
 def test_buggy_is_20_percent_faster_than_the_jeep():

@@ -661,7 +661,9 @@ class WorldRenderer:
         z = getattr(u, "z", 0.0)
         anim = getattr(u, "anim", 0.0)
         flying = getattr(u.defn, "flying", False)
-        grounded = bool(getattr(u, "touchdown", False))
+        grounded = bool(getattr(u, "touchdown", False)) or (
+            getattr(u, "dock_id", None) is not None and flying
+            and hasattr(u, "target_altitude") and z <= u.target_altitude() + 0.5)
         if z > 0 and flying and not grounded:
             z += math.sin(anim * 2.3 + u.id) * 1.2          # gentle hover bob
         falling = self._scanner_fall(u)

@@ -2676,6 +2676,12 @@ units only matter for new games.
 
 `Unit.fire_on_sight` (default True, saved). `World.cmd_fire_on_sight(ids, on=None)` toggles it for snipers (hotkey V). While off, `find_target`, `_retaliate` and `_call_for_help` skip the sniper, so it stays hidden until it gets an order; ordered attacks, designations and marks still work. Switching it off drops an automatic target. The sniper's building multiplier is 0.15, so an ordered attack on a building has a visible effect.
 
+### 19.z Landing, low power and air-capable machine guns
+
+- **Landing on a pad:** `PAD_ALTITUDE` is 1 px (the skids touch the pad); aircraft descend at `DESCEND_RATE` (26 px/s, slower than the 60 px/s climb). On the pad the sprite stops bobbing and the rotor slows (`View`'s `grounded`).
+- **Low power:** the cruise missile keeps loading at `LOW_POWER_MISSILE_FACTOR` (0.5) instead of pausing; only a disabled or unfinished launcher halts. The repair station keeps repairing at `LOW_POWER_REPAIR_FACTOR` (0.5), as before.
+- **Air targets:** the Buggy's and Patrol Jeep's machine guns (`buggy_mg`, `jeep_mg`) now have `targets_air`. The Light / Lamp Tower's `tower_mg` already did.
+
 ### 19.y Raiders armour classes and flame immunity
 
 Raiders-only overrides in `data._build_units` (`_RAIDER_ARMOR`, `_RAIDER_IMMUNE`): the Scrap Crawler (`heavy`) and the Guzzler (`harvester`) are **medium** armour, the Barrel Slinger (`catapult_truck`) is **light**. The Coalition keeps heavy armour for its Bastion Tank and Oil Harvester; the Screamer Truck and the Scrap Dozer were already medium. `UnitDef.immune_warheads`: the Torcher (`flamethrower`) takes no flame damage, from direct hits (`World.warhead_factor` returns 0) or from burning ground (`World._burn` skips it).
