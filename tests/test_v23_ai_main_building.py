@@ -1,5 +1,6 @@
 """The AI uses the main building's garrison, hidden bulldozer and DETECTOR (section 23)."""
 import os
+from wasteland import data
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -119,3 +120,74 @@ def test_ai_reservoir_limit_and_spot():
     own = [b for b in w.buildings_of(1) if b.alive]
     w.players[1].oil = w.oil_capacity(1)
     assert not ai._reservoir_wanted(ai._role_counts(own))
+
+
+# ---------------------------------------------------------------- tanker mode (AI)
+def _tank_world(second_dozer=True, fields_near=True):
+    """Raiders AI with a refinery next to an unclaimed oil field and two bulldozers."""
+    w = arena()
+    m = w.map
+    f = m.oil_fields[0]
+    hq = w.spawn_building(1, "main_building", f.cx - 8, f.cy)
+    w.spawn_building(1, "refinery", f.cx - 8, f.cy + 5)
+    w.spawn_building(1, "power_plant", f.cx - 14, f.cy)
+    w.spawn_building(0, "main_building", 90, 90)
+    ds = [w.spawn_unit(1, "bulldozer", (f.cx - 4) * 64, (f.cy + 4) * 64)]
+    if second_dozer:
+        ds.append(w.spawn_unit(1, "bulldozer", (f.cx - 5) * 64, (f.cy + 4) * 64))
+    w.time = 500.0
+    ai = AIController(w, 1, "hard")
+    ai.planned = None
+    return w, ai, f, ds
+
+
+def test_ai_switches_a_spare_bulldozer_to_tanker_mode_and_pumps():
+    w, ai, f, ds = _tank_world()
+    w.players[1].oil = 100.0                       # room in the storage
+    ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
+    assert ai.tanker_modes == 1 and sum(1 for d in ds if d.tanker) == 1
+    # the tanker is not counted as a builder or harvester; the other dozer stays a builder
+    dozers, harv, _ = ai._classify_units()
+    assert len(dozers) == 1 and not harv and len(ai.tanker_list) == 1
+    # it is sent to the free field and brings oil home
+    got0 = w.players[1].oil
+    for _ in range(40):
+        ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
+        run(w, 5)
+        if w.players[1].oil > got0 + 50:
+            break
+    assert ai.tanker_trips >= 1 and w.players[1].oil > got0 + 50
+
+
+def test_ai_keeps_its_only_bulldozer_a_builder():
+    w, ai, f, ds = _tank_world(second_dozer=False)
+    w.players[1].oil = 100.0
+    ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
+    assert ai.tanker_modes == 0 and not any(d.tanker for d in ds)
+
+
+def test_ai_tanker_goes_back_to_building_when_it_is_in_danger_or_nothing_is_left():
+    w, ai, f, ds = _tank_world()
+    w.players[1].oil = 100.0
+    ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
+    tk = [d for d in ds if d.tanker][0]
+    # the field's tanker share is used up: an empty tanker changes back
+    for g in w.map.oil_fields:
+        g.reserve = g.capacity * (1.0 - data.TANKER_FIELD_SHARE) - 1
+    ai.tanker_t[tk.id] = -1e9
+    tk.cargo = 0.0
+    tk.order = "idle"
+    ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
+    assert not tk.tanker
+
+
+def test_ai_does_not_switch_during_danger_or_early():
+    w, ai, f, ds = _tank_world()
+    w.players[1].oil = 100.0
+    ai.threat_t = w.time - 5.0                      # attacked a moment ago
+    ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
+    assert ai.tanker_modes == 0
+    ai.threat_t = -1e9
+    w.time = 100.0                                  # too early
+    ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
+    assert ai.tanker_modes == 0
