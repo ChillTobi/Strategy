@@ -1,0 +1,28 @@
+PS L:\Git\Scripts\others\Strategy> .\start.bat
+Traceback (most recent call last):
+  File "L:\Git\Scripts\others\Strategy\main.py", line 68, in <module>
+    main()
+  File "L:\Git\Scripts\others\Strategy\wasteland\app.py", line 842, in main
+    app.run()
+  File "L:\Git\Scripts\others\Strategy\wasteland\app.py", line 786, in run
+    self.step()
+  File "L:\Git\Scripts\others\Strategy\wasteland\app.py", line 757, in step
+    self.dispatch(ev)
+  File "L:\Git\Scripts\others\Strategy\wasteland\app.py", line 733, in dispatch
+    top.handle_event(ev)
+  File "L:\Git\Scripts\others\Strategy\wasteland\app.py", line 224, in handle_event
+    self._handle_event(ev)
+  File "L:\Git\Scripts\others\Strategy\wasteland\app.py", line 258, in _handle_event
+    self.hud.handle_event(ev)
+  File "L:\Git\Scripts\others\Strategy\wasteland\hud.py", line 2428, in handle_event
+    self._click_ability(b, ev.button)
+  File "L:\Git\Scripts\others\Strategy\wasteland\hud.py", line 2237, in _click_ability
+    if not b.enabled or not world.cmd_detonate([u.id for u in units]):
+  File "L:\Git\Scripts\others\Strategy\wasteland\world.py", line 3808, in cmd_detonate
+    return sum(1 for u in self._units(ids)
+  File "L:\Git\Scripts\others\Strategy\wasteland\world.py", line 3809, in <genexpr>
+    if u.defn.remote_charge is not None and u.detonate_remote(self))
+  File "L:\Git\Scripts\others\Strategy\wasteland\entities.py", line 2124, in detonate_remote
+    world.remote_blast(self, t)
+  File "L:\Git\Scripts\others\Strategy\wasteland\world.py", line 4100, in remote_blast
+    if d <= r + e.radius:
