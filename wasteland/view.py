@@ -323,6 +323,7 @@ class WorldRenderer:
         self._draw_fire_beds(surf, viewer_pid, cam_x, cam_y, ox, oy, vr)
         if hasattr(self.terrain, "draw_ruins"):
             self.terrain.draw_ruins(surf, cam_x, cam_y, vr)
+        self._draw_site_models(surf, viewer_pid, ox, oy, vr)
 
         # ---- gather visible entities ----------------------------------
         m = self.CULL_MARGIN
@@ -2079,11 +2080,40 @@ class WorldRenderer:
                 pygame.draw.line(surf, col, (int(c[0] + dx * (r - 6)), int(c[1] + dy * (r - 6))),
                                  (int(c[0] + dx * (r + 4)), int(c[1] + dy * (r + 4))), 1)
 
+    def _draw_site_models(self, surf, pid, ox, oy, vr) -> None:
+        """Neutral fortified ruins (section 22): a free ruin the viewer has explored is
+        drawn as the fortified building it is (concrete shell, firing slits, sandbags,
+        a grey banner) instead of the plain ruin underneath."""
+        world = self.world
+        sites = getattr(world, "sites", None)
+        sp = self.sprites
+        if not sites or not hasattr(sp, "neutral_building"):
+            return
+        try:
+            explored = world.players[pid].explored
+            W = world.map.width
+            faction = world.players[pid].faction
+        except (AttributeError, IndexError):
+            return
+        for st in sites:
+            if st["bid"] is not None or st["kind"] == "hq":
+                continue
+            if not explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
+                continue
+            bx = st["tx"] * TILE + ox
+            by = st["ty"] * TILE + oy
+            if not vr.inflate(160, 160).collidepoint((bx, by)):
+                continue
+            try:
+                s, (ax, ay) = sp.neutral_building(faction, "garrison_" + st["kind"])
+            except Exception:                      # (sprite banks without the model)
+                continue
+            surf.blit(s, (bx + ax, by + ay))
+
     def _draw_sites(self, surf, pid, ox, oy, vr) -> None:
-        """Neutral fortified ruins (section 22): a quiet white / grey marking (corner
-        brackets round the footprint, a small grey capacity number) on every free ruin
-        the viewer has explored - they are still ruins, no flag -, and the garrison
-        count under an occupied one."""
+        """Neutral fortified ruins (section 22): a small grey capacity number under every
+        free (explored) ruin - the ruin itself is drawn as a building by
+        ``_draw_site_models`` - and the garrison count under an occupied one."""
         world = self.world
         sites = getattr(world, "sites", None)
         if not sites:
@@ -2102,20 +2132,8 @@ class WorldRenderer:
             if b is None:
                 if not explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
                     continue
-                cap = world.site_capacity(st)
-                x0 = int(st["tx"] * TILE + ox)
-                y0 = int(st["ty"] * TILE + oy)
-                x1 = x0 + int(st["w"] * TILE)
-                y1 = y0 + int(st["h"] * TILE)
-                arm = max(6, TILE // 2)
-                shade, mark = (30, 28, 24), (214, 212, 204)
-                for (px, py, sx, sy) in ((x0, y0, 1, 1), (x1, y0, -1, 1),
-                                         (x0, y1, 1, -1), (x1, y1, -1, -1)):
-                    for col, w_ in ((shade, 4), (mark, 2)):
-                        pygame.draw.line(surf, col, (px, py), (px + sx * arm, py), w_)
-                        pygame.draw.line(surf, col, (px, py), (px, py + sy * arm), w_)
-                x, y = int(cx), int(cy) - 8
-                label = str(cap)
+                label = str(world.site_capacity(st))
+                x, y = int(cx), int(cy + st["h"] * TILE / 2.0 + 4)
             elif b.owner == pid:
                 label = f"{len(b.passengers)}/{b.defn.garrison}"
                 x, y = int(cx), int(cy + b.h * TILE / 2.0 + 4)
@@ -2125,9 +2143,9 @@ class WorldRenderer:
                 if self._group_font is None:
                     self._group_font = pygame.font.Font(None, 15)
                 img = self._group_font.render(
-                    label, True, (255, 255, 255) if b is not None else (196, 194, 186))
+                    label, True, (255, 255, 255) if b is not None else (206, 204, 196))
                 shade = self._group_font.render(label, True, (10, 10, 8))
-                pos = (x - img.get_width() // 2, y + (8 if b is None else 0))
+                pos = (x - img.get_width() // 2, y)
                 surf.blit(shade, (pos[0] + 1, pos[1] + 1))
                 surf.blit(img, pos)
 

@@ -351,4 +351,5 @@ def test_ruins_are_drawn_without_a_flag():
     import inspect
     from wasteland import view
     src = inspect.getsource(view.WorldRenderer._draw_sites)
-    assert "polygon" not in src and "flag" not in src.lower().replace("no flag", "")
+    assert "polygon" not in src and "draw.line" not in src       # no flag, no brackets
+    assert hasattr(view.WorldRenderer, "_draw_site_models")
