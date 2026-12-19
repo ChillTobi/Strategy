@@ -103,6 +103,16 @@ PROFILES: Dict[str, dict] = {
         missile_reserve=2500.0,  # oil kept besides the missile's price when buying one
         missile_min=1500.0,     # least worth (oil) of a missile strike when it is ready
         counter_hunters=0,      # units sent after a glimpsed long-range shooter
+        # -- sneaky attack approaches (section 24): easy attacks straight
+        route_danger=0.0,       # route cost per tile per point of known defence (0 = off)
+        route_margin=0,         # extra tiles on each defence radius for routes
+        route_units=False,      # routes also avoid recently seen enemy armies
+        flank_chance=0.0,       # chance that a wave swings to a flank / the rear
+        rear_share=0.0,         # share of those that come from the rear
+        flank_noise=0.0,        # random score of the flank point choice (unpredictable)
+        flank_regroup=False,    # the wave regroups at the flank point before the push
+        approach_memory=0.0,    # s a failed approach side is avoided (0 = off)
+        sneak_conduct=False,    # flank waves slip past side fights and sieges en route
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
                      rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
@@ -124,6 +134,9 @@ PROFILES: Dict[str, dict] = {
         catapults=3, burn_raids=True, launcher_after=720.0, launcher_oil=4000.0,
         launcher_wait=360.0, missile_save=True, missile_reserve=1000.0, missile_min=1200.0,
         counter_hunters=3,
+        route_danger=0.025, route_margin=1, route_units=False, flank_chance=0.25,
+        rear_share=0.0, flank_noise=15.0, flank_regroup=False, approach_memory=240.0,
+        sneak_conduct=False,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
                      rocket_truck=2.0, sniper=0.9, engineer=0.6, flamethrower=1.2,
@@ -145,6 +158,9 @@ PROFILES: Dict[str, dict] = {
         catapults=4, burn_raids=True, launcher_after=540.0, launcher_oil=3000.0,
         launcher_wait=180.0, missile_save=True, missile_reserve=500.0, missile_min=1000.0,
         counter_hunters=4,
+        route_danger=0.04, route_margin=3, route_units=True, flank_chance=0.55,
+        rear_share=0.35, flank_noise=40.0, flank_regroup=True, approach_memory=600.0,
+        sneak_conduct=True,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
                      rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
@@ -216,6 +232,8 @@ FAR_RIG_TILES = 18
 #: and the radius (tiles from the building centre) they cover
 DEFENSE_VALUE = {"main_building": (150.0, 10.0), "light_tower": (60.0, 8.0),
                  "cannon_tower": (120.0, 9.0)}
+#: (enemy faction, role) -> weapon range (tiles) with every range upgrade (section 24)
+_ROUTE_RANGE: Dict[Tuple[str, str], float] = {}
 
 # -- content update (ARCHITECTURE.md section 9) -------------------------------
 #: orders given by abilities: the army code leaves such units alone until done
@@ -299,6 +317,69 @@ EXPANSION_RATIO_LOW_OIL = 1.1
 CONTEST_FIELDS_AFTER = 900.0
 #: escort size for a rig on a contested field
 ESCORT_MAX = 4
+
+# -- sneaky attack approaches (ARCHITECTURE.md section 24) --------------------
+#: route overlay: most cost per tile from one known defence ...
+ROUTE_TILE_MAX = 6.0
+#: ... and most added cost per tile summed over all sources
+ROUTE_COST_CAP = 10.0
+#: expansion cap of a search with the route overlay (else: a plain search)
+ROUTE_MAX_EXP = 40000
+#: shorter leg (tiles) when the next leg would cut through a known defence's disc
+ROUTE_SAFE_LEG_TILES = 6
+#: a seen enemy army counts for the route overlay this long (s) ...
+ROUTE_UNIT_TTL = 90.0
+#: ... with at least this many armed ground units in one 8x8-tile cell ...
+ROUTE_UNIT_MIN = 3
+#: ... as a disc of this radius (tiles) and this cost per tile
+ROUTE_UNIT_RADIUS = 6
+ROUTE_UNIT_COST = 1.5
+#: weight of the defence discs that cover the target itself (the wave must enter them)
+ROUTE_TARGET_WEIGHT = 0.3
+#: route plans per target that refresh the progress watchdog (longer detours)
+ROUTE_RESET_MAX = 3
+#: cost per tile of the corridor band a failed wave took (hard)
+ROUTE_BAND_COST = 2.0
+#: route tiles at the end (the target's own approach) that are not banded
+ROUTE_BAND_SKIP = 12
+#: remembered failed sides / corridor cells at most
+MAX_BAD_SECTORS = 4
+MAX_BAD_CELLS = 64
+#: no flank / rear waypoint for targets closer than this (tiles) to the staging point
+FLANK_MIN_TILES = 24
+#: a waypoint route longer than this many times the straight (octile) distance
+#: (+ 10 tiles) drops the waypoint
+FLANK_MAX_STRETCH = 2.5
+#: approach angle bands (degrees off the bearing from the target to the staging point)
+FLANK_BAND = (60.0, 120.0)
+REAR_BAND = (135.0, 180.0)
+#: waypoint score penalty per 15 degrees outside the band; points further
+#: than FLANK_BAND_SLACK degrees outside it are not used
+FLANK_ANGLE_PEN = 40.0
+FLANK_BAND_SLACK = 15.0
+#: hard: the wave waits at the flank point up to this long (s) until this share is in
+FLANK_REGROUP_S = 20.0
+FLANK_REGROUP_SHARE = 0.75
+#: the flank point counts as passed this many route tiles before it
+FLANK_PASS_TILES = 8
+#: hard flank / rear waves sneak (no side sieges, no bystander fights) while
+#: more than this many path tiles from the target ...
+SNEAK_HOLD_TILES = 14
+#: ... and only fight armed units this close (tiles) or shooting at the wave
+SNEAK_CONTACT_TILES = 6
+#: the first half of a flank / rear route (to the waypoint) keeps this far
+#: (tiles) off the target, so the wave goes round instead of past it
+FLANK_KEEP_OFF_TILES = 7
+#: a failed wave only blames its approach (side, corridor) when it failed
+#: within this many tiles (path or straight) of its target ...
+APPROACH_BLAME_TILES = 20
+#: ... and on hard only the corridor this many route tiles behind that point
+ROUTE_BAND_BACK = 32
+#: normal / hard: a wave this long (s) overdue launches with this share of its size
+LATE_LAUNCH_AFTER = 240.0
+LATE_LAUNCH_SHARE = 0.35
+#: approach modes of a wave (``wave_mode``)
+WAVE_MODES = ("direct", "avoid", "flank", "rear")
 
 #: unit roles that fly (ignored when hunting last-seen enemy positions)
 FLYING_ROLES = frozenset(r for (_f, r), d in data.UNITS.items() if d.flying)
@@ -449,6 +530,18 @@ def _dist(ax: float, ay: float, bx: float, by: float) -> float:
     return math.hypot(ax - bx, ay - by)
 
 
+def _octile(ax: int, ay: int, bx: int, by: int) -> float:
+    """Shortest 8-way grid distance (tiles) between two tiles."""
+    dx, dy = abs(ax - bx), abs(ay - by)
+    return max(dx, dy) + (math.sqrt(2.0) - 1.0) * min(dx, dy)
+
+
+def _path_len(tiles) -> float:
+    """Length (tiles) of a tile path."""
+    return sum(math.hypot(tiles[k + 1][0] - tiles[k][0], tiles[k + 1][1] - tiles[k][1])
+               for k in range(len(tiles) - 1))
+
+
 def _seg_dist(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
     """Distance of point (px, py) from the segment (ax, ay)-(bx, by)."""
     dx, dy = bx - ax, by - ay
@@ -557,6 +650,25 @@ class AIController:
         self.wave_best = 1e9                         # least path distance seen (tiles)
         self.wave_prog_t = 0.0                       # last time the wave made progress
         self.wave_direct = False                     # stalled: moving straight at the target
+        # sneaky approaches (section 24): "direct" | "avoid" | "flank" | "rear"
+        self.wave_mode = "direct"
+        self.wave_wp: Optional[List[float]] = None   # flank / rear waypoint [x, y] px
+        self.wave_wp_i = -1                          # route index of the waypoint
+        self.wave_wp_t = 0.0                         # regroup start at the waypoint (0: none)
+        self.wave_side = -1                          # approach sector 0..7 seen from the target
+        self.wave_replans = 0                        # watchdog refreshes by re-plans (per target)
+        self.flank_next = False                      # hard: the next wave must flank
+        self.bad_sectors: List[list] = []            # [sector, until] of failed approaches
+        self.bad_route_cells: List[int] = []         # 4x4 cells of a failed corridor (hard)
+        self.bad_route_until = 0.0
+        self._detour_counted = False                 # route_detours counted for this target
+        self.avoid_waves = 0                         # counters (statistics / tests)
+        self.flank_waves = 0
+        self.rear_waves = 0
+        self.route_detours = 0
+        self.approach_switches = 0
+        self.failed_approaches = 0
+        self.flank_degrades = 0
         self.escort: List[int] = []                  # home units guarding a contested rig
         self.next_attack_t = self.prof["first_attack"] + self.rng.uniform(
             -self.prof["jitter"], self.prof["jitter"])
@@ -2203,6 +2315,8 @@ class AIController:
         w = self.world
         _, _, combat = self._classify_units()
         alive = {u.id for u in combat}
+        if self.wave and not any(i in alive for i in self.wave):
+            self._wave_failed()                 # wiped out (section 24)
         self.wave = [i for i in self.wave if i in alive]
         self.retreating = [i for i in self.retreating if i in alive]
         self.escort = [i for i in self.escort if i in alive and i not in self.wave]
@@ -2389,6 +2503,10 @@ class AIController:
                 self.retreating.append(uid)
                 back.append(uid)
         if back:
+            if not self.wave:
+                # the whole wave limps home: its approach failed (section 24)
+                bu = [w.get(i) for i in back]
+                self._wave_failed(sum(u.x for u in bu) / len(bu), sum(u.y for u in bu) / len(bu))
             self._move(back, sx, sy)
 
     # -- defense -----------------------------------------------------------
@@ -2610,6 +2728,13 @@ class AIController:
         return min(p["wave_max"], p["wave_min"] + p["wave_growth"] * self.wave_no)
 
     def _manage_wave(self, home) -> None:
+        if not self.wave and self.wave_mode != "direct":
+            # the wave is gone (ended, recalled, wiped out): forget its approach
+            self.wave_mode = "direct"
+            self.wave_wp = None
+            self.wave_wp_i = -1
+            self.wave_wp_t = 0.0
+            self.wave_side = -1
         if not self.wave:
             if self.wave_target is not None:
                 # the previous wave is gone
@@ -2627,8 +2752,13 @@ class AIController:
         need = self._wave_size()
         overdue = self.time > self.next_attack_t + 120.0
         full = len(fighters) >= self.prof["army_cap"] * 0.8
+        # normal / hard: long overdue (a broke AI that cannot grow to the next
+        # wave size) - go with what there is rather than never again
+        late = self.difficulty != "easy" and \
+            self.time > self.next_attack_t + LATE_LAUNCH_AFTER and \
+            len(fighters) >= max(4, int(need * LATE_LAUNCH_SHARE))
         if len(fighters) < need and not (overdue and len(fighters) >= max(4, int(need * 0.7))) \
-                and not full:
+                and not full and not late:
             return
         keep = self.prof["keep_home"] if self.wave_no > 0 else 0
         mix = self._enemy_mix()
@@ -2656,6 +2786,15 @@ class AIController:
         self.attacks_launched += 1
         self._reset_wave_nav()
         self._choose_wave_target(force=force)
+        if self.wave:
+            # section 24: how the wave approaches its target
+            mode = self._apply_wave_mode(self._pick_wave_mode(self._wave_units()))
+            if mode == "flank":
+                self.flank_waves += 1
+            elif mode == "rear":
+                self.rear_waves += 1
+            elif mode == "avoid":
+                self.avoid_waves += 1
 
     def _wave_units(self):
         """Alive wave units (helicopters away rearming do not count)."""
@@ -2663,12 +2802,14 @@ class AIController:
         return [u for u in (w.get(i) for i in self.wave)
                 if u is not None and u.alive and u.order not in ("rearm", "land")]
 
-    def _danger_at(self, x: float, y: float) -> float:
-        """Known static defense covering world point (x, y)."""
+    def _danger_at(self, x: float, y: float, skip=None) -> float:
+        """Known static defense covering world point (x, y) (building ids in
+        ``skip`` left out)."""
         d = 0.0
-        for v in self.known_buildings.values():
+        for bid, v in self.known_buildings.items():
             val = DEFENSE_VALUE.get(v[0])
-            if val and _dist(x, y, v[1], v[2]) <= val[1] * TILE:
+            if val and (skip is None or bid not in skip) and \
+                    _dist(x, y, v[1], v[2]) <= val[1] * TILE:
                 d += val[0]
         return d
 
@@ -2730,6 +2871,13 @@ class AIController:
         self.wave_best = 1e9
         self.wave_prog_t = self.time
         self.wave_direct = False
+        # section 24: the waypoint is only computed at launch (a re-target
+        # routes straight to the new target); the mode and side stay
+        self.wave_wp = None
+        self.wave_wp_i = -1
+        self.wave_wp_t = 0.0
+        self.wave_replans = 0
+        self._detour_counted = False
 
     def _choose_wave_target(self, force: bool = False) -> None:
         units = self._wave_units()
@@ -2764,6 +2912,10 @@ class AIController:
         A straight-line leg can point at the far side of a ridge whose detour
         starts in the opposite direction; following the real route means a
         leg never asks the wave to move away from its target.
+
+        A wave that does not attack ``"direct"`` (section 24) routes around
+        known defences (:meth:`_route_costs`) and, as a flank / rear wave,
+        through its waypoint first.
         """
         self.wave_route = None
         self.wave_route_i = 0
@@ -2776,12 +2928,380 @@ class AIController:
         gx = sum(u.x for u in ground) / len(ground)
         gy = sum(u.y for u in ground) / len(ground)
         lead = min(ground, key=lambda u: _dist(u.x, u.y, gx, gy))
-        tiles = pf.find_tiles(int(lead.x // TILE), int(lead.y // TILE),
-                              int(tx // TILE), int(ty // TILE))
+        sx, sy = int(lead.x // TILE), int(lead.y // TILE)
+        gtx, gty = int(tx // TILE), int(ty // TILE)
+        if self.wave_mode == "direct":
+            tiles = pf.find_tiles(sx, sy, gtx, gty)
+            if len(tiles) < 2:
+                return
+            self.wave_route = [(int(a), int(b)) for a, b in tiles]
+            self._compute_route_rem()
+            return
+        costs = self._route_costs(tx, ty)
+        straight = _octile(sx, sy, gtx, gty)
+        tiles: List[Tuple[int, int]] = []
+        if self.wave_wp is not None and \
+                _dist(lead.x, lead.y, self.wave_wp[0], self.wave_wp[1]) > FLANK_PASS_TILES * TILE:
+            wtx, wty = int(self.wave_wp[0] // TILE), int(self.wave_wp[1] // TILE)
+            # the way to the waypoint goes round the target, not past it
+            a = self._find_route(sx, sy, wtx, wty, self._route_costs(tx, ty, keep_off=True))
+            if len(a) >= 2:
+                b = self._find_route(a[-1][0], a[-1][1], gtx, gty, costs)
+                tiles = list(a) + list(b[1:])
+                if _path_len(tiles) > FLANK_MAX_STRETCH * straight + 10:
+                    tiles = []              # too far round: plain avoid route
+                else:
+                    self.wave_wp_i = len(a) - 1
+        if not tiles:
+            self.wave_wp = None
+            self.wave_wp_i = -1
+            tiles = self._find_route(sx, sy, gtx, gty, costs)
         if len(tiles) < 2:
+            self.wave_wp = None
+            self.wave_wp_i = -1
             return
         self.wave_route = [(int(a), int(b)) for a, b in tiles]
         self._compute_route_rem()
+        if costs is not None and not self._detour_counted and \
+                self._route_rem[0] > 1.15 * straight:
+            self._detour_counted = True
+            self.route_detours += 1
+        if self.wave_replans < ROUTE_RESET_MAX:
+            # a (longer) detour must not look like a stall to the watchdog
+            self.wave_best = 1e9
+            self.wave_replans += 1
+        if self.wave_mode not in ("flank", "rear"):
+            self.wave_side = self._route_sector(self.wave_route, tx, ty)
+
+    def _find_route(self, sx: int, sy: int, gx: int, gy: int, costs) -> List[Tuple[int, int]]:
+        """A* tile route with the cost overlay ``costs`` (None: plain); a
+        search that hits :data:`ROUTE_MAX_EXP` falls back to a plain one."""
+        pf = self._pf()
+        if costs is None:
+            return pf.find_tiles(sx, sy, gx, gy)
+        t = pf.find_tiles(sx, sy, gx, gy, max_expansions=ROUTE_MAX_EXP, extra=costs)
+        if pf.last_expansions >= ROUTE_MAX_EXP or len(t) < 2:
+            return pf.find_tiles(sx, sy, gx, gy)
+        return t
+
+    def _covers(self, v, val, tx: float, ty: float) -> bool:
+        """Does known defence ``v`` (DEFENSE_VALUE entry ``val``) cover (tx, ty)?"""
+        return _dist(tx, ty, v[1], v[2]) <= (val[1] + 1) * TILE
+
+    def _route_radius(self, role: str, val) -> float:
+        """Radius (tiles) a route keeps off a known defence of ``role``: its
+        real weapon range with every range upgrade the enemy could have (the
+        AI cannot see research), at least the ``DEFENSE_VALUE`` radius, plus
+        ``route_margin``."""
+        foe = data.other_faction(self.faction)
+        key = (foe, role)
+        r = _ROUTE_RANGE.get(key)
+        if r is None:
+            r = 0.0
+            try:
+                bd = data.building_def(foe, role)
+                rng = max((data.WEAPONS[wid].range for wid in bd.weapons), default=0.0)
+                mult = 1.0
+                for (fid, _uid), up in data.UPGRADES.items():
+                    if fid == foe and up.available and role in up.roles:
+                        mult *= up.range_mult
+                r = rng * mult
+            except KeyError:
+                pass
+            _ROUTE_RANGE[key] = r
+        return max(val[1], r) + self.prof["route_margin"]
+
+    def _route_costs(self, tx: float, ty: float, keep_off: bool = False) -> Optional[list]:
+        """A private A* cost overlay (``list(pf.extra)`` plus danger) for a
+        route to (tx, ty) px, or None when there is nothing to avoid.
+
+        Sources: discs around known defences (``DEFENSE_VALUE`` x
+        ``route_danger``, radius :meth:`_route_radius`; those that cover the
+        target at :data:`ROUTE_TARGET_WEIGHT`), recently seen enemy armies
+        (``route_units``) and the corridor of a failed wave (hard).
+        ``keep_off`` adds a disc of :data:`FLANK_KEEP_OFF_TILES` around the
+        target itself (the way to a flank / rear waypoint goes round it).
+        Built fresh for each plan: never written to ``pf.extra``, never cached.
+        """
+        p = self.prof
+        pf = self._pf()
+        if p["route_danger"] <= 0 or pf is None:
+            return None
+        W, H, pw = pf.width, pf.height, pf.pw
+        add: Dict[int, float] = {}
+
+        def disc(ccx: float, ccy: float, R: float, c0: float) -> None:
+            if R <= 0 or c0 <= 0:
+                return
+            x0, x1 = max(0, int(ccx - R)), min(W - 1, int(ccx + R) + 1)
+            y0, y1 = max(0, int(ccy - R)), min(H - 1, int(ccy + R) + 1)
+            for y in range(y0, y1 + 1):
+                dy = y + 0.5 - ccy
+                row = (y + 1) * pw + 1
+                for x in range(x0, x1 + 1):
+                    d = math.hypot(x + 0.5 - ccx, dy)
+                    if d <= R:
+                        i = row + x
+                        add[i] = add.get(i, 0.0) + c0 * (1.0 - 0.5 * d / R)
+
+        for v in self.known_buildings.values():
+            val = DEFENSE_VALUE.get(v[0])
+            if not val:
+                continue
+            c0 = min(ROUTE_TILE_MAX, val[0] * p["route_danger"])
+            if self._covers(v, val, tx, ty):
+                c0 *= ROUTE_TARGET_WEIGHT     # the wave must enter the target's cover
+            disc(v[3] + v[5] / 2.0, v[4] + v[6] / 2.0, self._route_radius(v[0], val), c0)
+        if keep_off:
+            disc(tx / TILE, ty / TILE, FLANK_KEEP_OFF_TILES, ROUTE_TILE_MAX)
+        if p["route_units"]:
+            now = self.time
+            foe = data.other_faction(self.faction)
+            cells: Dict[Tuple[int, int], list] = {}
+            for v in self.seen_units.values():
+                if len(v) < 4 or v[2] is None or now - v[1] > ROUTE_UNIT_TTL:
+                    continue
+                try:
+                    ud = data.unit_def(foe, v[0])
+                except KeyError:
+                    continue
+                if not ud.weapons or ud.flying or ud.can_build or ud.can_harvest:
+                    continue
+                key = (int(v[2] // TILE) // 8, int(v[3] // TILE) // 8)
+                c = cells.get(key)
+                if c is None:
+                    cells[key] = [1, v[2], v[3]]
+                else:
+                    c[0] += 1
+                    c[1] += v[2]
+                    c[2] += v[3]
+            for key in sorted(cells):
+                n, sxp, syp = cells[key]
+                if n >= ROUTE_UNIT_MIN:
+                    disc(sxp / n / TILE, syp / n / TILE, ROUTE_UNIT_RADIUS, ROUTE_UNIT_COST)
+        if self.bad_route_cells and self.time < self.bad_route_until:
+            cw = (W + 3) // 4
+            for c in self.bad_route_cells:
+                cy, cx = divmod(int(c), cw)
+                for y in range(cy * 4, min(H, cy * 4 + 4)):
+                    row = (y + 1) * pw + 1
+                    for x in range(cx * 4, min(W, cx * 4 + 4)):
+                        i = row + x
+                        add[i] = add.get(i, 0.0) + ROUTE_BAND_COST
+        if not add:
+            return None
+        ov = list(pf.extra)
+        for i, a in add.items():
+            ov[i] += min(ROUTE_COST_CAP, a)
+        return ov
+
+    def _route_sector(self, route, tx: float, ty: float) -> int:
+        """Approach sector (0..7, 45 degrees each, seen from the target at
+        (tx, ty) px) of a route: where it is a dozen tiles before its end."""
+        if not route:
+            return -1
+        rx, ry = route[max(0, len(route) - 13)]
+        a = math.atan2((ry + 0.5) * TILE - ty, (rx + 0.5) * TILE - tx)
+        return int(round(a / (math.pi / 4))) % 8
+
+    def _leg_crosses_danger(self, cx: float, cy: float, lx: float, ly: float,
+                            tx: float, ty: float) -> bool:
+        """Does the leg (cx, cy) -> (lx, ly) cut through the disc of a known
+        defence that does not cover the target (tx, ty)?"""
+        for v in self.known_buildings.values():
+            val = DEFENSE_VALUE.get(v[0])
+            if val and not self._covers(v, val, tx, ty) and \
+                    _seg_dist(v[1], v[2], cx, cy, lx, ly) < self._route_radius(v[0], val) * TILE:
+                return True
+        return False
+
+    # -- approach modes (section 24) -----------------------------------------
+    def _pick_wave_mode(self, units) -> str:
+        """How a new wave approaches its target: "direct" (easy, air waves),
+        "avoid" (around known defences), "flank" or "rear" (via a waypoint).
+        At most two rng draws, only on normal / hard from the second wave on."""
+        p = self.prof
+        if p["route_danger"] <= 0 and p["flank_chance"] <= 0:
+            return "direct"
+        if not units or all(u.is_air for u in units) or self.wave_target is None:
+            return "direct"
+        now = self.time
+        self.bad_sectors = [e for e in self.bad_sectors if e[1] > now]
+        tgt = self.wave_target
+        if tgt[2] is None or self.wave_no <= 1 or self.staging is None or \
+                _dist(self.staging[0], self.staging[1], tgt[0], tgt[1]) < FLANK_MIN_TILES * TILE:
+            return "avoid"
+        force = self.flank_next
+        self.flank_next = False
+        if force or self.rng.random() < p["flank_chance"]:
+            if p["rear_share"] > 0 and self.rng.random() < p["rear_share"]:
+                return "rear"
+            return "flank"
+        return "avoid"
+
+    def _apply_wave_mode(self, mode: str) -> str:
+        """Set the wave's approach ``mode`` (and the flank / rear waypoint);
+        returns the mode in effect ("avoid" when no waypoint was found)."""
+        self.wave_mode = mode if mode in WAVE_MODES else "direct"
+        self.wave_wp = None
+        self.wave_wp_i = -1
+        self.wave_wp_t = 0.0
+        self.wave_side = -1
+        if self.wave_mode in ("flank", "rear"):
+            ap = None
+            if self.wave_target is not None:
+                ap = self._approach_point(self.wave_target[0], self.wave_target[1],
+                                          self.wave_mode)
+            if ap is None and self.wave_mode == "rear" and self.wave_target is not None:
+                # no room behind the target (map edge, terrain): try a flank
+                self.wave_mode = "flank"
+                ap = self._approach_point(self.wave_target[0], self.wave_target[1], "flank")
+            if ap is None:
+                self.wave_mode = "avoid"
+            else:
+                self.wave_wp = [ap[0], ap[1]]
+                self.wave_side = ap[2]
+        return self.wave_mode
+
+    def _approach_point(self, tx: float, ty: float,
+                        mode: str) -> Optional[Tuple[float, float, int]]:
+        """Waypoint (x, y px, sector) beside ("flank") or behind ("rear") the
+        target at (tx, ty), seen from the staging point: the best of 8
+        sectors by known defence along the way, angle band, failed sides
+        (``bad_sectors``) and a little noise.  None if no sector is usable."""
+        pf = self._pf()
+        if pf is None or self.staging is None:
+            return None
+        sx, sy = self.staging
+        a0 = math.atan2(sy - ty, sx - tx)
+        D = _dist(sx, sy, tx, ty) / TILE
+        if mode == "rear":
+            R, band = min(14.0, max(10.0, 0.3 * D)), REAR_BAND
+        else:
+            R, band = min(20.0, max(12.0, 0.45 * D)), FLANK_BAND
+        comp = pf.component(int(sx // TILE), int(sy // TILE))
+        own = set()
+        for bid, v in self.known_buildings.items():
+            val = DEFENSE_VALUE.get(v[0])
+            if val and self._covers(v, val, tx, ty):
+                own.add(bid)
+        now = self.time
+        bad = [e[0] for e in self.bad_sectors if e[1] > now]
+        noise = self.prof["flank_noise"]
+        W, H = pf.width, pf.height
+        best, bests = None, 1e18
+        for k in range(8):
+            a = k * math.pi / 4
+            cx = min(max(int(round(tx / TILE + R * math.cos(a))), 4), W - 5)
+            cy = min(max(int(round(ty / TILE + R * math.sin(a))), 4), H - 5)
+            pt = pf.nearest_passable(cx, cy, comp=comp, max_radius=4)
+            if pt is None:
+                continue
+            wx, wy = (pt[0] + 0.5) * TILE, (pt[1] + 0.5) * TILE
+            if _dist(wx, wy, tx, ty) < 6 * TILE:
+                continue            # squeezed against the map edge
+            # the angle and sector of the point actually used (edge clamping
+            # and snapping can turn it away from the nominal direction)
+            ap = math.atan2(wy - ty, wx - tx)
+            ks = int(round(ap / (math.pi / 4))) % 8
+            dev = abs((ap - a0 + math.pi) % (2 * math.pi) - math.pi) * 180.0 / math.pi
+            if dev < band[0] - FLANK_BAND_SLACK or dev > band[1] + FLANK_BAND_SLACK:
+                continue            # not a flank / the rear any more
+            pen = FLANK_ANGLE_PEN * (max(0.0, band[0] - dev) + max(0.0, dev - band[1])) / 15.0
+            danger = self._danger_at(wx, wy, skip=own)
+            for t in (0.25, 0.5, 0.75):
+                danger += self._danger_at(wx + (tx - wx) * t, wy + (ty - wy) * t, skip=own)
+            mem = 0.0
+            for b in bad:
+                if b == ks:
+                    mem += 250.0
+                elif (b - ks) % 8 in (1, 7):
+                    mem += 100.0
+            score = danger + pen + mem + self.rng.uniform(0.0, noise)
+            if score < bests:
+                best, bests = (wx, wy, ks), score
+        if best is not None and bad and best[2] not in bad:
+            self.approach_switches += 1
+        return best
+
+    def _note_approach(self, failed: bool) -> None:
+        """Remember how the wave's approach went (normal / hard): a failed
+        side is avoided for ``approach_memory`` s (hard: up to
+        :data:`MAX_BAD_SECTORS` sides and the corridor the wave took)."""
+        mem = self.prof["approach_memory"]
+        if mem <= 0 or self.wave_side < 0 or self.wave_mode == "direct":
+            return
+        side = self.wave_side
+        now = self.time
+        if failed:
+            if self.difficulty != "hard":
+                self.bad_sectors = [[side, now + mem]]
+            else:
+                self.bad_sectors = [e for e in self.bad_sectors if e[0] != side]
+                self.bad_sectors.append([side, now + mem])
+                self.bad_sectors = self.bad_sectors[-MAX_BAD_SECTORS:]
+                if self.wave_mode == "avoid":
+                    self.flank_next = True    # do not repeat a plain approach
+                pf = self._pf()
+                cells: List[int] = []
+                if pf is not None and self.wave_route:
+                    cw = (pf.width + 3) // 4
+                    seen = set()
+                    # only the stretch the wave failed on, not its way from home
+                    i0 = max(0, min(self.wave_route_i, len(self.wave_route) - 1) - ROUTE_BAND_BACK)
+                    for x, y in self.wave_route[i0:-ROUTE_BAND_SKIP]:
+                        c = (y // 4) * cw + x // 4
+                        if c not in seen:
+                            seen.add(c)
+                            cells.append(c)
+                            if len(cells) >= MAX_BAD_CELLS:
+                                break
+                self.bad_route_cells = cells
+                self.bad_route_until = now + mem
+            self.failed_approaches += 1
+        else:
+            self.bad_sectors = [e for e in self.bad_sectors if e[0] != side]
+            self.bad_route_cells = []
+
+    def _sneaking(self, cx: Optional[float] = None, cy: Optional[float] = None) -> bool:
+        """A hard flank / rear wave still far from its target slips past side
+        fights and sieges (section 24): more than :data:`SNEAK_HOLD_TILES`
+        path tiles from it and, with the wave centre (cx, cy) given, as many
+        straight tiles (a route to the rear point can pass the target)."""
+        if not self.prof["sneak_conduct"] or self.wave_mode not in ("flank", "rear"):
+            return False
+        r, rem = self.wave_route, self._route_rem
+        if not r or not rem:
+            return False
+        tgt = self.wave_target
+        if cx is not None and tgt is not None and \
+                _dist(cx, cy, tgt[0], tgt[1]) <= SNEAK_HOLD_TILES * TILE:
+            return False
+        return rem[min(self.wave_route_i, len(rem) - 1)] > SNEAK_HOLD_TILES
+
+    def _approach_tested(self, cx: Optional[float] = None,
+                         cy: Optional[float] = None) -> bool:
+        """Did the wave fail near its target, i.e. on the approach it chose?
+        Within :data:`APPROACH_BLAME_TILES` path tiles of it, or straight from
+        the wave centre (cx, cy) - or, without one, from the route tile it
+        had reached.  A wave beaten in mid-field says nothing about the side."""
+        tgt = self.wave_target
+        if tgt is None:
+            return False
+        lim = APPROACH_BLAME_TILES
+        r, rem = self.wave_route, self._route_rem
+        i = min(self.wave_route_i, len(rem) - 1) if r and rem else -1
+        if i >= 0 and rem[i] <= lim:
+            return True
+        if cx is None and i >= 0:
+            cx, cy = (r[i][0] + 0.5) * TILE, (r[i][1] + 0.5) * TILE
+        return cx is not None and _dist(cx, cy, tgt[0], tgt[1]) <= lim * TILE
+
+    def _wave_failed(self, cx: Optional[float] = None, cy: Optional[float] = None) -> None:
+        """A wave of at least 4 units failed (recalled, wiped out, emptied by
+        retreats, stalled): its approach is blamed if it was tested."""
+        if self.wave_size0 >= 4 and self._approach_tested(cx, cy):
+            self._note_approach(True)
 
     def _compute_route_rem(self) -> None:
         r = self.wave_route or []
@@ -2805,12 +3325,15 @@ class AIController:
                 best_i, best_d = k, d
         return max(i0, best_i), best_d
 
-    def _route_leg(self, i: int) -> Tuple[float, float]:
-        """World point about :data:`WAVE_LEG_TILES` of path distance past ``i``."""
+    def _route_leg(self, i: int, tiles: float = WAVE_LEG_TILES,
+                   stop: Optional[int] = None) -> Tuple[float, float]:
+        """World point about ``tiles`` of path distance past ``i`` (not past
+        route index ``stop``)."""
         r = self.wave_route
         rem = self._route_rem
         j = i
-        while j < len(r) - 1 and rem[i] - rem[j] < WAVE_LEG_TILES:
+        end = len(r) - 1 if stop is None else min(len(r) - 1, max(i, stop))
+        while j < end and rem[i] - rem[j] < tiles:
             j += 1
         return ((r[j][0] + 0.5) * TILE, (r[j][1] + 0.5) * TILE)
 
@@ -2833,6 +3356,7 @@ class AIController:
         w = self.world
         units = self._wave_units()
         if not units:
+            self._wave_failed()                    # wiped out on the way
             self.wave = []
             return
         n = len(units)
@@ -2845,6 +3369,7 @@ class AIController:
             sx, sy = self.staging
             self._move([u.id for u in units], sx, sy)
             self.retreating.extend(u.id for u in units)
+            self._wave_failed(cx, cy)
             self.wave = []
             self._end_siege()
             return
@@ -2852,7 +3377,10 @@ class AIController:
         # that can siege does so with every defence it comes close to
         if self.siege is not None and self._drive_siege(units):
             return
-        if self.siege is None and self._start_siege(units, cx, cy, SIEGE_NEAR_TILES * TILE):
+        # (a hard flank / rear wave sneaks past defences on its way)
+        sneak = self._sneaking(cx, cy)
+        if self.siege is None and not sneak and \
+                self._start_siege(units, cx, cy, SIEGE_NEAR_TILES * TILE):
             return
         # fight whatever is visible around the wave
         spread = max(_dist(u.x, u.y, cx, cy) for u in units)
@@ -2865,7 +3393,17 @@ class AIController:
         near = [e for e in w.entities_in_radius(cx, cy, radius)
                 if e.owner in enemies and e.alive and (hits_air if e.is_air else hits_ground)
                 and w.is_visible_to(e, self.pid)]
-        if near and self.difficulty != "easy":
+        if near and sneak:
+            # sneaking: only fight armed units up close or that hit the wave
+            # (``last_attacker``: our own units know who shot them)
+            hit_by = {u.last_attacker for u in units}
+            reach = SNEAK_CONTACT_TILES * TILE
+            near = [e for e in near if e.kind == "unit" and e.weapons and (
+                e.id in hit_by
+                or any(_dist(e.x, e.y, u.x, u.y) < reach for u in units))]
+        elif near and self.wave_mode != "direct" and self.wave_target is not None:
+            near = self._pass_side_defences(units, near)
+        if near and self.difficulty != "easy" and not sneak:
             # don't bleed against defenses the wave cannot crack: fight what
             # is outside them (or shooting at us up close), else re-target
             power = sum(siege_power(u) for u in units)
@@ -2910,6 +3448,9 @@ class AIController:
             if self.wave_route:
                 self.wave_route_i = i
                 rem = self._route_rem[i] + off / TILE
+                if self.wave_wp is not None and self.wave_wp_i >= 0 and \
+                        i >= self.wave_wp_i - 2 and self._at_waypoint(units):
+                    return              # hard: regrouping at the flank point
         route_end = False
         if self.wave_route and self._route_rem[i] < 2.0:
             r = self.wave_route
@@ -2936,6 +3477,7 @@ class AIController:
                 ent = w.get(eid)
                 if ent is None or not w.is_visible_to(ent, self.pid):
                     self._forget_building(eid)     # it is gone
+                    self._note_approach(False)
                 else:
                     # still standing but too well defended: siege it, or back home
                     if self._start_siege(units, cx, cy):
@@ -2952,7 +3494,22 @@ class AIController:
         if self.wave_direct and stalled > WAVE_ABORT_AFTER - WAVE_DIRECT_AFTER:
             # not even the units' own path finding gets closer: call it off so
             # that a fresh wave can launch
+            self._wave_failed(cx, cy)
             self._end_wave(units, 30.0)
+            return
+        if not self.wave_direct and stalled > WAVE_DIRECT_AFTER and \
+                self.wave_mode in ("flank", "rear"):
+            # a stalled flank / rear wave first drops its waypoint (section 24)
+            self.wave_mode = "avoid"
+            self.wave_wp = None
+            self.wave_wp_i = -1
+            self.wave_wp_t = 0.0
+            self.wave_route = None
+            self._route_rem = []
+            self.wave_leg = None
+            self.wave_best = 1e9
+            self.wave_prog_t = self.time
+            self.flank_degrades += 1
             return
         if not self.wave_direct and stalled > WAVE_DIRECT_AFTER:
             self.wave_direct = True
@@ -2979,7 +3536,12 @@ class AIController:
                 lx, ly = (tx, ty) if all(u.is_air for u in units) else self._snap(tx, ty)
             elif self.wave_route:
                 # the next leg lies along the route: never away from the target
-                lx, ly = self._route_leg(self.wave_route_i)
+                # (not past a flank point; shorter where it cuts a defence's disc)
+                stop = self.wave_wp_i if self.wave_wp_i >= 0 else None
+                lx, ly = self._route_leg(self.wave_route_i, stop=stop)
+                if self.wave_mode != "direct" and \
+                        self._leg_crosses_danger(cx, cy, lx, ly, tx, ty):
+                    lx, ly = self._route_leg(self.wave_route_i, ROUTE_SAFE_LEG_TILES, stop)
             else:
                 d = _dist(cx, cy, tx, ty)
                 step = WAVE_LEG_TILES * TILE
@@ -2995,6 +3557,47 @@ class AIController:
                     and _dist(u.x, u.y, leg[0], leg[1]) > 6 * TILE]
             if idle:
                 self._move(idle, leg[0], leg[1])
+
+    def _pass_side_defences(self, units, near) -> list:
+        """``near`` without the defences a routed (not "direct") wave goes
+        round: towers that do not cover its target, have not hit it and have
+        no wave unit within their reach (weapon range with upgrades)."""
+        tx, ty = self.wave_target[0], self.wave_target[1]
+        hit_by = {u.last_attacker for u in units}
+        out = []
+        for e in near:
+            val = DEFENSE_VALUE.get(e.role) if e.kind == "building" else None
+            if val is not None and e.id not in hit_by and \
+                    _dist(tx, ty, e.x, e.y) > (val[1] + 1) * TILE:
+                reach = (self._route_radius(e.role, val) - self.prof["route_margin"]) * TILE
+                if not any(_dist(e.x, e.y, u.x, u.y) < reach for u in units):
+                    continue            # off the route: pass it by
+            out.append(e)
+        return out
+
+    def _at_waypoint(self, units) -> bool:
+        """The wave reached its flank / rear waypoint.  A hard wave holds
+        there (True) until most of it is in or :data:`FLANK_REGROUP_S` s
+        passed; then the waypoint counts as passed and the push begins."""
+        if self.prof["flank_regroup"]:
+            if self.wave_wp_t <= 0:
+                self.wave_wp_t = self.time
+            wx, wy = self.wave_wp
+            ground = [u for u in units if not u.is_air]
+            near_n = sum(1 for u in ground if _dist(u.x, u.y, wx, wy) < 5 * TILE)
+            if ground and near_n < FLANK_REGROUP_SHARE * len(ground) and \
+                    self.time - self.wave_wp_t < FLANK_REGROUP_S:
+                self.wave_prog_t = self.time        # holding is not a stall
+                idle = [u.id for u in ground if u.order == "idle" and not u.moving
+                        and _dist(u.x, u.y, wx, wy) > 5 * TILE]
+                if idle:
+                    self._move(idle, wx, wy)
+                return True
+        self.wave_wp = None                         # passed: push on
+        self.wave_wp_i = -1
+        self.wave_wp_t = 0.0
+        self.wave_leg = None                        # issue the next leg now
+        return False
 
     def _target_gone(self) -> bool:
         tgt = self.wave_target
@@ -5317,6 +5920,17 @@ class AIController:
             "wave_best": self.wave_best,
             "wave_prog_t": self.wave_prog_t,
             "wave_direct": self.wave_direct,
+            # sneaky approaches (section 24; older saves have none)
+            "wave_mode": self.wave_mode,
+            "wave_wp": list(self.wave_wp) if self.wave_wp is not None else None,
+            "wave_wp_i": self.wave_wp_i,
+            "wave_wp_t": self.wave_wp_t,
+            "wave_side": self.wave_side,
+            "wave_replans": self.wave_replans,
+            "flank_next": self.flank_next,
+            "bad_sectors": [[int(e[0]), float(e[1])] for e in self.bad_sectors],
+            "bad_route_cells": [int(c) for c in self.bad_route_cells],
+            "bad_route_until": self.bad_route_until,
             "escort": list(self.escort),
             "next_attack_t": self.next_attack_t,
             "scout_id": self.scout_id,
@@ -5416,6 +6030,7 @@ class AIController:
         ai.wave_best = float(d.get("wave_best", 1e9))
         ai.wave_prog_t = float(d.get("wave_prog_t", ai.time))
         ai.wave_direct = bool(d.get("wave_direct", False))
+        _load_approach(ai, d)
         ai.escort = [int(i) for i in d.get("escort", [])]
         ai.next_attack_t = float(d.get("next_attack_t", ai.next_attack_t))
         sid = d.get("scout_id")
@@ -5483,6 +6098,44 @@ def _load_ferry(f) -> Optional[dict]:
         return None
 
 
+def _num(v) -> bool:
+    """A finite real number (bools, inf and NaN are not)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _load_approach(ai: "AIController", d: dict) -> None:
+    """Sneaky-approach state (section 24) from save data; older or broken
+    saves load the defaults."""
+    mode = d.get("wave_mode", "direct")
+    ai.wave_mode = mode if mode in WAVE_MODES else "direct"
+    wp = d.get("wave_wp")
+    ai.wave_wp = [float(wp[0]), float(wp[1])] if isinstance(wp, (list, tuple)) and \
+        len(wp) == 2 and _num(wp[0]) and _num(wp[1]) else None
+    wpi = d.get("wave_wp_i", -1)
+    ai.wave_wp_i = int(wpi) if _num(wpi) else -1
+    if ai.wave_wp is None or not ai.wave_route or \
+            not 0 <= ai.wave_wp_i <= len(ai.wave_route) - 1:
+        ai.wave_wp_i = -1
+        ai.wave_wp = None
+    for k, default, cast in (("wave_wp_t", 0.0, float), ("wave_replans", 0, int),
+                             ("bad_route_until", 0.0, float)):
+        v = d.get(k, default)
+        setattr(ai, k, cast(v) if _num(v) else default)
+    side = d.get("wave_side", -1)
+    ai.wave_side = int(side) if _num(side) and int(side) == side and -1 <= side <= 7 else -1
+    ai.flank_next = bool(d.get("flank_next", False))
+    bad = []
+    raw = d.get("bad_sectors")
+    for e in raw if isinstance(raw, list) else []:
+        if isinstance(e, (list, tuple)) and len(e) == 2 and _num(e[0]) and \
+                int(e[0]) == e[0] and 0 <= e[0] <= 7 and _num(e[1]):
+            bad.append([int(e[0]), float(e[1])])
+    ai.bad_sectors = bad[-MAX_BAD_SECTORS:]
+    raw = d.get("bad_route_cells")
+    ai.bad_route_cells = [c for c in (raw if isinstance(raw, list) else [])
+                          if isinstance(c, int) and not isinstance(c, bool)][:MAX_BAD_CELLS]
+
+
 #: statistics counters of feature update 3 (saved under "counters")
 COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "sieges",
             "scanner_drops", "sold", "walls", "field_repairs",
@@ -5494,7 +6147,10 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             "detections", "hq_garrisons", "dozer_hides", "reservoirs",
             "tanker_modes", "tanker_trips",
             "mutant_raids", "mutant_knives", "mutant_charges", "mutant_blasts",
-            "ruin_garrisons")
+            "ruin_garrisons",
+            # sneaky approaches (section 24)
+            "avoid_waves", "flank_waves", "rear_waves", "route_detours",
+            "approach_switches", "failed_approaches", "flank_degrades")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:

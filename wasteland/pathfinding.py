@@ -292,12 +292,17 @@ class PathFinder:
         return sx, sy, gx, gy
 
     def find_tiles(self, sx: int, sy: int, gx: int, gy: int,
-                   max_expansions: int = MAX_EXPANSIONS) -> List[Tuple[int, int]]:
+                   max_expansions: int = MAX_EXPANSIONS,
+                   extra: Optional[List[float]] = None) -> List[Tuple[int, int]]:
         """Raw A* tile path from (sx, sy) to (gx, gy), both ends included.
 
         Blocked / unreachable goals are replaced by the nearest tile reachable
         from the start.  Returns ``[]`` if the start has no passable tile
         nearby.
+
+        ``extra`` replaces :attr:`extra` (the per-tile cost overlay) for this
+        one search: a private list of length :attr:`size` that the caller
+        builds fresh (e.g. ``list(pf.extra)`` plus its own costs).
         """
         self.last_expansions = 0
         ends = self._endpoints(sx, sy, gx, gy)
@@ -307,7 +312,7 @@ class PathFinder:
         if (sx, sy) == (gx, gy):
             return [(sx, sy)]
         search = _AStar(self, self._scratch, self.index(sx, sy), self.index(gx, gy),
-                        max_expansions)
+                        max_expansions, extra=extra)
         search.run(max_expansions)
         self.last_expansions = search.expansions
         return search.tiles()
@@ -473,8 +478,9 @@ class _AStar:
     """
 
     def __init__(self, pf: PathFinder, scratch: _Scratch, start: int, goal: int,
-                 max_exp: int):
+                 max_exp: int, extra: Optional[List[float]] = None):
         self.pf = pf
+        self.extra = extra          # private cost overlay (None: pf.extra)
         self.sc = scratch
         scratch.stamp += 1
         self.stamp = scratch.stamp
@@ -510,7 +516,7 @@ class _AStar:
         gs = sc.g
         parent = sc.parent
         nbrs = pf._nbrs
-        extra = pf.extra
+        extra = self.extra if self.extra is not None else pf.extra
         w = HEURISTIC_WEIGHT
         k = (SQRT2 - 2.0)
         xs = pf._xs
