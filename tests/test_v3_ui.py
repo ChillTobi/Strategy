@@ -103,7 +103,10 @@ def test_every_ability_has_a_key_glyph_and_cursor():
 def test_hotkeys_do_not_collide_within_a_panel():
     # unit commands: one key per command (F is shared by salvo / fortify:
     # the first button gets it, they never fight over a single unit)
-    unit_cmds = [a for a in ABILITY_ORDER if a not in ("recon", "power", "sell")]
+    # (detect is a main-building command and TANKER shares G with the helicopter's
+    # MODE: no unit has both)
+    unit_cmds = [a for a in ABILITY_ORDER
+                 if a not in ("recon", "power", "sell", "detect", "tanker")]
     keys = [ABILITY_KEYS[a] for a in unit_cmds if a != "fortify"]
     assert len(keys) == len(set(keys))
     # building panels: positional buttons + building commands never share a key

@@ -2749,6 +2749,23 @@ def _concrete_wall(f, P):
     return m, None, None, [], 15.0, extra
 
 
+def _oil_reservoir(f, P):
+    """Two upright oil tanks on a bund (2 x 1 tiles), light plating."""
+    m = Model()
+    shell = P.metal if f == "coalition" else P.metal2
+    m.add(box_at(1, 1, 0, 63, 31, 1.5, P.concrete2))
+    for cx in (18, 46):
+        for part in _banded_cylinder(cx, 16, 1.5, 11.0, [(3.0, shell, False), (2.4, (0, 0, 0), True),
+                                                         (6.6, shell, False)], n=14):
+            m.add(part)
+        m.add(cylinder(11.6, 0.8, 14, P.concrete2, x=cx, y=16, z=13.5))
+        m.add(cylinder(2.2, 2.0, 8, P.metal, x=cx, y=16, z=14.3))
+        m.add(box_at(cx + 7, 26, 1.5, cx + 9, 28, 12.5, P.hazard))        # ladder rail
+    m.add(beam((18, 16, 4.0), (46, 16, 4.0), 1.6, 1.6, P.dark))              # pipe between
+    m.add(box_at(27, 5, 1.5, 37, 9, 4.5, P.metal))                           # pump box
+    return m, None, None, [], 16.0, {}
+
+
 def _science_center(f, P):
     m = Model()
     if f == "coalition":
@@ -3092,6 +3109,7 @@ _BUILDING_BUILDERS = {
     "flak_tower": _flak_tower,
     "concrete_wall": _concrete_wall,
     "science_center": _science_center,
+    "oil_reservoir": _oil_reservoir,
     "missile_launcher": _missile_launcher,
     "garrison_low": _garrison(1),
     "garrison_mid": _garrison(2),

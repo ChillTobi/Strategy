@@ -2327,7 +2327,13 @@ class SoundManager:
                 self.play("research")
             elif t in ("research_started", "research_cancelled"):
                 self.play("click")
-            elif t == "recon":
+            elif t in ("tanker_mode",):
+                self.play("switch_on", 0.7, x, y)
+            elif t in ("storage_full",):
+                self.play("error", 0.5)
+            elif t in ("reservoir_burst",):
+                self.play("explosion_large", 1.0, x, y)
+            elif t in ("recon", "detector"):
                 self.play("sonar")
             elif t == "scanner_drop":
                 self.play("beacon", 1.0, x, y)

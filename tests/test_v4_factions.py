@@ -201,6 +201,7 @@ def test_raiders_cannot_train_snipers():
     oil = w.players[RAIDERS].oil
     assert not w.cmd_train(rb.id, "sniper")
     assert w.players[RAIDERS].oil == oil and not rb.queue
+    w.spawn_building(COALITION, "com_station", 30, 10)     # the sniper needs a Com Station
     assert w.can_produce(COALITION, "sniper") == (True, "")
     assert w.cmd_train(cb.id, "sniper")
 

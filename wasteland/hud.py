@@ -40,8 +40,9 @@ from .ui_widgets import (Button, Theme, blit_text, draw_rivet, draw_tooltip, fit
 #: Command Center became buildable - bulldozers never have UNLOAD)
 BUTTON_KEYS = (pygame.K_z, pygame.K_x, pygame.K_c, pygame.K_v, pygame.K_b, pygame.K_n, pygame.K_m,
                pygame.K_q, pygame.K_e, pygame.K_r, pygame.K_t, pygame.K_y, pygame.K_i, pygame.K_o,
-               pygame.K_u)
-BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", "I", "O", "U")
+               pygame.K_u, pygame.K_l)
+BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", "I", "O", "U",
+                    "L")
 
 #: command buttons (unit abilities and building commands) shown in a row
 #: below the selection info, in display order, with their hotkeys (see
@@ -55,7 +56,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
 ABILITY_ORDER = ("attack", "patrol", "salvo", "fortify", "stop_fire", "fire_mark", "mark", "clear_mark",
                  "designate", "fire_on_sight", "mode", "unload", "rearm", "land", "scanner", "repair", "sabotage",
-                 "dig", "knife", "remote", "detonate", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "power",
+                 "dig", "knife", "remote", "detonate", "tanker", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "unload": pygame.K_u,
@@ -66,22 +67,22 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "fire_mark": pygame.K_t, "clear_mark": pygame.K_x,
                 "stop_fire": pygame.K_w, "designate": pygame.K_d,
                 "fire_on_sight": pygame.K_v, "dig": pygame.K_i, "knife": pygame.K_y,
-                "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q,
-                "launch_designated": pygame.K_e}
+                "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g,
+                "detect": pygame.K_c, "launch_designated": pygame.K_e}
 ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
                      "clear_mark": "X", "stop_fire": "W", "designate": "D", "fire_on_sight": "V",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
-                     "evacuate": "Q",
+                     "evacuate": "Q", "detect": "C", "tanker": "G",
                      "launch_designated": "E"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
                     "recon", "launch", "designate", "remote")
 #: building commands that act on the single selected own building
-BUILDING_ABILITIES = ("buy_missile", "launch", "launch_designated", "recon", "power", "sell",
-                      "evacuate")
+BUILDING_ABILITIES = ("buy_missile", "launch", "launch_designated", "recon", "detect", "power",
+                      "sell", "evacuate")
 #: height of one command button row, and the most buttons per row
 ABILITY_H = 46
 ABILITY_SLIM_H = 34          # command buttons when two rows share a small panel
@@ -1120,6 +1121,16 @@ class Sidebar:
         elif t == "heli_mode":
             self.notify("Bomber mode" if ev.get("mode") == "bomber" else "Transport mode",
                         "info")
+        elif t == "tanker_mode" and ev.get("pid") == pid:
+            self.notify("Tanker mode" if ev.get("on") else "Build mode", "info")
+        elif t == "storage_full" and ev.get("pid") == pid:
+            self.notify("Oil storage full - build an oil reservoir or spend oil", "warn")
+        elif t == "reservoir_burst":
+            self.notify("An oil reservoir exploded!", "warn")
+        elif t == "detector":
+            n = int(ev.get("found", 0))
+            self.notify(f"Detector: {n} hidden unit{'s' if n != 1 else ''} uncovered"
+                        if ev.get("pid") == pid else "Enemy detector pulse", "info")
         elif t == "recon":
             self.notify(f"Recon: area revealed for {float(ev.get('duration', 10)):g} s",
                         "info")
@@ -1302,7 +1313,7 @@ class Sidebar:
             rows = max(1, (n + cols - 1) // cols)
             if (bottom - top - gap * (rows - 1)) / rows >= need:
                 return compact, cols, gap
-        return True, 3, 6
+        return True, 3, 2           # 16 entries (oil reservoir): narrow gaps in tiny windows
 
     def _construction_menu(self) -> Tuple[str, ...]:
         """The bulldozer's build menu of the player's faction (the global
@@ -1386,8 +1397,11 @@ class Sidebar:
         self._ability_top = r.bottom - 4
         if inline:
             # slim buttons at the right end of the compact header
-            n, gap = len(abilities), 4
-            w = min(96, (r.w // 2 - 6) // n)
+            n = len(abilities)
+            gap = 4 if n < 3 else 2
+            # (the bulldozer has three commands since the tanker mode: more room)
+            share = r.w // 2
+            w = min(96, (share - 6 - (n - 1) * gap) // n)
             h = HEADER_COMPACT_H - 6
             x0 = r.right - 6 - n * w - (n - 1) * gap
             for i, ab in enumerate(abilities):
@@ -1427,6 +1441,8 @@ class Sidebar:
                 out.add("attack")
             if b.complete and getattr(b.defn, "recon", None) is not None:
                 out.add("recon")
+            if b.complete and getattr(b.defn, "detector", None) is not None:
+                out.add("detect")
             if b.complete and getattr(b.defn, "missile", None) is not None:
                 out.update(("buy_missile", "launch"))
                 # section 14: TARGET DESIGNATED while an own sniper designates a unit
@@ -1480,6 +1496,8 @@ class Sidebar:
                 out.add("sabotage")
             if d.dig is not None:
                 out.add("dig")
+            if "tanker" in d.abilities:
+                out.add("tanker")
             if d.knife is not None:
                 out.add("knife")
             if d.remote_charge is not None:
@@ -1591,6 +1609,8 @@ class Sidebar:
             return [u for u in units if u.defn.can_sabotage]
         if ability == "dig":
             return [u for u in units if u.defn.dig is not None]
+        if ability == "tanker":
+            return [u for u in units if "tanker" in u.defn.abilities]
         if ability == "knife":
             return [u for u in units if u.defn.knife is not None]
         if ability in ("remote", "detonate"):
@@ -1716,6 +1736,8 @@ class Sidebar:
 
     def _refresh_attack(self, b: ActionButton, units) -> None:
         b.name, b.glyph = "ATTACK", "attack"
+        if units and all(u.kind == "unit" and u.role == "bulldozer" for u in units):
+            b.name = "RAM"                  # a bulldozer's only "weapon" is its blade
         mobile = [u for u in units if u.kind == "unit"]
         if not units:
             b.reason = "Nothing armed selected"
@@ -1924,6 +1946,8 @@ class Sidebar:
 
     def _refresh_repair(self, b: ActionButton, units) -> None:
         b.name, b.glyph = "REPAIR", "repair"
+        if units and all(u.role == "bulldozer" for u in units):
+            b.name = "FIX"                  # short: three commands share the compact header
         busy = [u for u in units if u.order in ("repair_building", "field_repair")]
         if any(u.fix_state == "repairing" for u in busy):
             b.status, b.status_col = "REPAIRING", Theme.GOOD
@@ -1956,6 +1980,22 @@ class Sidebar:
             b.status, b.status_col = "MOVING", Theme.AMBER
         else:
             b.status = "TARGET"
+
+    def _refresh_tanker(self, b: ActionButton, units) -> None:
+        """TANKER / BUILD MODE toggle of the bulldozer (section 23)."""
+        b.glyph = "unload"
+        tank = [u for u in units if u.tanker]
+        b.name = "BUILD" if tank and len(tank) == len(units) else "TANK"
+        b.active = bool(tank) and len(tank) == len(units)
+        if tank:
+            cargo = sum(u.cargo for u in tank)
+            b.status, b.status_col = f"{int(cargo)}/{data.TANKER_CAPACITY * len(tank)} OIL", Theme.AMBER
+            full = [u for u in tank if u.cargo > 1e-6]
+            b.enabled = len(full) == 0 or len(tank) != len(units)
+            if not b.enabled:
+                b.reason = "Unload the oil at a refinery first"
+        else:
+            b.status, b.status_col = "200 OIL", Theme.TEXT_DIM
 
     def _refresh_dig(self, b: ActionButton, units) -> None:
         """DIG IN / CLIMB OUT toggle of the Sand Mutant (section 21)."""
@@ -2033,7 +2073,8 @@ class Sidebar:
             return
         st = world.ability_state(units[0].id).get("sell", {})
         confirm = bool(st.get("can")) and self._confirming("sell", units)
-        b.name = "CONFIRM?" if confirm else "SELL"
+        site = (not units[0].complete and units[0].build_progress <= 0.0)
+        b.name = "CONFIRM?" if confirm else ("CANCEL" if site else "SELL")
         b.active = confirm
         # everything the sale credits: the building plus its refunded queue /
         # research / bought missile (the tooltip itemises it)
@@ -2064,6 +2105,23 @@ class Sidebar:
             b.enabled = n > 0
         else:
             b.enabled = False
+
+    def _refresh_detect(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        b.name, b.glyph = "DETECTOR", "recon"
+        if not units:
+            return
+        st = world.ability_state(units[0].id).get("detect", {})
+        b.enabled = bool(st.get("ready"))
+        b.reason = st.get("reason", "")
+        cd, total = float(st.get("cooldown", 0.0)), float(st.get("total", 0.0)) or 1.0
+        if b.enabled:
+            b.status, b.status_col = "READY", Theme.GOOD
+        elif cd > 0:
+            b.status, b.status_col = f"{int(math.ceil(cd))} s", Theme.AMBER
+            b.progress = max(0.0, min(1.0, 1.0 - cd / total))
+        else:
+            b.status, b.status_col = (b.reason or "OFFLINE").upper(), Theme.BAD
 
     def _refresh_recon(self, b: ActionButton, units) -> None:
         world = self.game.world
@@ -2224,6 +2282,11 @@ class Sidebar:
         elif b.role == "fortify":
             deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
             world.cmd_fortify([u.id for u in units], not deployed)
+        elif b.role == "tanker":
+            on = not all(u.tanker for u in units)
+            if not world.cmd_tanker([u.id for u in units], on):
+                refuse(b.reason or "Cannot change the mode now")
+                return
         elif b.role == "dig":
             dug = all(u.dig_state in ("dug", "digging") for u in units)
             if not world.cmd_dig([u.id for u in units], not dug):
@@ -2254,6 +2317,10 @@ class Sidebar:
         elif b.role == "power":
             bld = units[0]
             world.cmd_set_enabled(bld.id, not bld.enabled)
+        elif b.role == "detect":
+            if not world.cmd_detect(units[0].id):
+                refuse(b.reason or "Not ready")
+                return
         elif b.role == "evacuate":
             if not world.cmd_evacuate(units[0].id):
                 refuse("Nobody inside")
@@ -2615,8 +2682,11 @@ class Sidebar:
             draw_tooltip(surf, (self.rect.x, self.minimap_rect.centery), lines, 260,
                          "No signal")
         elif self.hover_area == "oil":
+            cap = int(self.game.world.oil_capacity(self.game.pid))
             lines = [("Oil pays for buildings and units. Plant oil rigs on oil fields; "
-                      "harvesters bring the oil to a refinery.", Theme.TEXT)]
+                      "harvesters bring the oil to a refinery.", Theme.TEXT),
+                     (f"Storage limit {cap:,}: main building 2500, refinery 2000, oil "
+                      "reservoir 1000. Harvesters wait when it is full.", Theme.AMBER)]
             draw_tooltip(surf, (self.rect.x, self.oil_rect.centery), lines, 260,
                          f"Oil: {int(player.oil)}")
 
@@ -2781,6 +2851,13 @@ class Sidebar:
                               "free, slower than a repair station.", T))
             lines.append((f"{key}Also: right-click the target. {cancel}", D))
             return "Repair"
+        if b.role == "tanker":
+            lines.append(("Change into a small oil tanker: carries 200 oil to a refinery and "
+                          "pumps up to 10% of an oil field. It cannot build in this mode and "
+                          "bursts into flames if destroyed with oil on board.", T))
+            lines.append((f"{key}Right-click an oil field, then the refinery. Press again "
+                          "to build again.", D))
+            return "Tanker mode"
         if b.role == "dig":
             lines.append(("Dig into sand or dirt: hidden from sensors, crawls very slowly "
                           "without giving itself away and regenerates while still.", T))
@@ -2897,6 +2974,17 @@ class Sidebar:
             if not b.enabled and b.reason:
                 lines.append((b.reason, Theme.WARN))
             return "Target Designated"
+        if b.role == "detect":
+            units = self._ability_units("detect")
+            dd = getattr(units[0].defn, "detector", None) if units else None
+            if dd is not None:
+                lines.append((f"Uncovers every hidden unit (snipers, mutants) within "
+                              f"{dd.radius:.1f} tiles for {dd.duration:g} s. Reload "
+                              f"{dd.cooldown / 60:.1f} min.", T))
+            lines.append((key.strip(), D))
+            if b.reason:
+                lines.append((b.reason, Theme.WARN))
+            return "Detector"
         if b.role == "recon":
             units = self._ability_units("recon")
             rd = getattr(units[0].defn, "recon", None) if units else None
@@ -3130,8 +3218,15 @@ class Sidebar:
         col = Theme.AMBER_GLOW
         if self._oil_flash > 0:
             col = (170, 255, 150) if self._oil_dir > 0 else (255, 140, 110)
-        blit_text(surf, f"{val:,}", (r.right - 10, r.centery + 1), 24, col, bold=True,
+        world = self.game.world
+        cap = int(world.oil_capacity(self.game.pid))
+        full = cap > 0 and val >= cap
+        if full:
+            col = Theme.AMBER
+        blit_text(surf, f"{val:,}", (r.right - 10, r.centery - 3), 22, col, bold=True,
                   anchor="midright")
+        blit_text(surf, f"max {cap:,}", (r.right - 10, r.bottom - 5), 10,
+                  Theme.BAD if full else Theme.TEXT_DIM, anchor="midright", shadow=False)
 
     def _draw_energy(self, surf: pygame.Surface) -> None:
         r = self.energy_rect

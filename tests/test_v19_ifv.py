@@ -14,7 +14,9 @@ def test_ifv_stats_and_availability():
     assert d.produced_at == ("vehicle_factory",) and d.prereqs == ()
     assert d.weapons == ("hq_machine_cannon", "ifv_rocket")
     rocket = data.WEAPONS["ifv_rocket"]
-    assert rocket.cooldown == 4.0 and rocket.targets_air and rocket.targets_ground
+    # anti-air only, short range, not precise (section 24)
+    assert rocket.cooldown == 4.0 and rocket.targets_air and not rocket.targets_ground
+    assert rocket.range < 7.0 and rocket.hit_chance < 1.0
     assert data.unit_available("coalition", "ifv")
     assert not data.unit_available("raiders", "ifv")
     assert "ifv" in data.UNIT_ROLES
