@@ -4133,9 +4133,10 @@ class World:
     def advance_missile(self, b: Building, dt: float) -> None:
         """Load ``b``'s missile (halted while disabled or unpowered)."""
         md = b.defn.missile
-        if md is None or b.missile_state != "loading" or not b.operational:
+        if md is None or b.missile_state != "loading" or not (b.complete and b.enabled):
             return
-        b.missile_progress = min(1.0, b.missile_progress + dt / max(0.1, md.load_time))
+        f = data.LOW_POWER_MISSILE_FACTOR if self.players[b.owner].low_power else 1.0
+        b.missile_progress = min(1.0, b.missile_progress + f * dt / max(0.1, md.load_time))
         if b.missile_progress >= 1.0:
             b.missile_state = "ready"
             self.emit("missile_ready", pid=b.owner, id=b.id, x=b.x, y=b.y)
@@ -4250,7 +4251,7 @@ class World:
         return {"state": b.missile_state, "progress": prog,
                 "left": md.load_time * (1.0 - prog) if loading else 0.0,
                 "load_time": md.load_time, "cost": md.cost, "loading": loading,
-                "ready": b.missile_state == "ready", "halted": loading and not b.operational,
+                "ready": b.missile_state == "ready", "halted": loading and not b.enabled,
                 "can_buy": can_buy, "buy_reason": buy_reason, "can_launch": can_launch,
                 "launch_reason": launch_reason, "radius": w.splash, "damage": w.damage,
                 "in_flight": len(self.missiles_in_flight(b.owner)),
