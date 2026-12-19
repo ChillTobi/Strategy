@@ -873,6 +873,9 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
             if fid == "raiders":
                 kw["armor"] = _RAIDER_ARMOR.get(role, kw["armor"])
                 kw["immune_warheads"] = _RAIDER_IMMUNE.get(role, ())
+                if role == "heavy_heli":
+                    kw["abilities"] = tuple(kw.get("abilities", ())) + ("scanner",)
+                    kw["scanner"] = ScannerDef()
             kw["hp"] = round(kw["hp"] * hp_m)
             kw["speed"] = kw["speed"] * sp_m
             if role not in _FLAT_COST_UNITS:
@@ -1358,11 +1361,17 @@ _UPGRADE_DESC = {
 }
 
 
+# Raiders: the Scrap Condor carries scanner boxes too (Junk Scanner Drop)
+_RAIDER_UPGRADE_ROLES = {"recon_drop": ("light_heli", "heavy_heli")}
+
+
 def _build_upgrades() -> Dict[Tuple[str, str], UpgradeDef]:
     out = {}
     for fid in FACTION_IDS:
         for uid, base in _UPGRADE_BASE.items():
             kw = dict(base)
+            if fid == "raiders" and uid in _RAIDER_UPGRADE_ROLES:
+                kw["roles"] = _RAIDER_UPGRADE_ROLES[uid]
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             kw["description"] = _faction_text(
                 fid, _UPGRADE_DESC.get((fid, uid), kw.get("description", "")))

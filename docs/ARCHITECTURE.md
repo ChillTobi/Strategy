@@ -2679,3 +2679,8 @@ units only matter for new games.
 ### 19.y Raiders armour classes and flame immunity
 
 Raiders-only overrides in `data._build_units` (`_RAIDER_ARMOR`, `_RAIDER_IMMUNE`): the Scrap Crawler (`heavy`) and the Guzzler (`harvester`) are **medium** armour, the Barrel Slinger (`catapult_truck`) is **light**. The Coalition keeps heavy armour for its Bastion Tank and Oil Harvester; the Screamer Truck and the Scrap Dozer were already medium. `UnitDef.immune_warheads`: the Torcher (`flamethrower`) takes no flame damage, from direct hits (`World.warhead_factor` returns 0) or from burning ground (`World._burn` skips it).
+
+### 19.w Scrap Condor recon drop
+
+Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy helicopter (Scrap Condor) gets `abilities` + `"scanner"` and a `ScannerDef`, and the Raiders' `recon_drop` upgrade lists `heavy_heli` in its `roles`. The Coalition's Atlas and its Recon Drop are unchanged.
+
