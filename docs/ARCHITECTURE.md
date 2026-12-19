@@ -2760,3 +2760,8 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
      Hidden dozers count toward the economy's bulldozer total, so no extra one is queued.
   4. *Coming out:* `cmd_evacuate` once no close threat has been seen for 12 s and the HQ is repaired
      (or 45 s of quiet).
+- **AI oil reservoirs** (`AIController._reservoir_wanted`, constants `RESERVOIR_MAX = 3`,
+  `RESERVOIR_FULL = 0.10`, counter `reservoirs`). Once a refinery stands and 240 s have passed, the AI
+  adds an oil reservoir (an essential, cheap build) whenever less than 10 % of its storage is free,
+  because income is lost then; at most 3 (one on easy). It is placed deep behind the main building,
+  in a row (`_anchor`), so an exploding full reservoir does not take the base core along.

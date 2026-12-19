@@ -172,6 +172,11 @@ SMART_TARGET_WEIGHT = {"harvester": 0.35, "oil_rig": 0.5, "power_plant": 0.55,
 
 #: oil fields further away than this (tiles) are only claimed after 5 minutes
 NEAR_EXPANSION_TILES = 34
+#: oil reservoirs: at most this many per AI, built once less than this share of the
+#: storage is free (income would be lost)
+RESERVOIR_MAX = 3
+RESERVOIR_FULL = 0.10
+
 #: a rig further than this (tiles) from every refinery gets its own refinery
 FAR_RIG_TILES = 18
 
@@ -592,6 +597,7 @@ class AIController:
         self.detections = 0                          # DETECTOR pulses fired
         self.hq_garrisons = 0                        # infantry sent into the main building
         self.dozer_hides = 0                         # bulldozers hidden in it
+        self.reservoirs = 0                          # oil reservoirs started
         self.hq_quiet_t = -1e9                       # last time an enemy was close to the HQ
         self.rams = 0                                # bulldozers sent to ram a building
         self.walls_seen = 0                          # most enemy wall segments seen at once
@@ -1283,6 +1289,8 @@ class AIController:
             want.append(("main_building", False))
         if self._power_balance(own_b) < 30 and c["power_plant"] and t > 300:
             want.append(("power_plant", False))      # keep some power headroom
+        if self._reservoir_wanted(c):
+            want.append(("oil_reservoir", True))     # income is being lost (cheap, so essential)
         self.planned_essential = False
         # essential items first (in order), then the optional ones
         want = [x for x in want if x[1]] + [x for x in want if not x[1]]
@@ -1299,6 +1307,17 @@ class AIController:
             self.planned_essential = essential
             return role
         return None
+
+    def _reservoir_wanted(self, c: Dict[str, int]) -> bool:
+        """Build an oil reservoir? Only while the storage is (nearly) full, i.e. income
+        is lost, and the economy runs (a refinery).  Easy: one, else up to 3."""
+        if not c["oil_reservoir"] < (1 if self.difficulty == "easy" else RESERVOIR_MAX):
+            return False
+        if not c["refinery"] or self.time < 240.0:
+            return False
+        w = self.world
+        cap = w.oil_capacity(self.pid)
+        return cap > 0 and w.oil_room(self.pid) < RESERVOIR_FULL * cap
 
     def _repair_station_wanted(self, c: Dict[str, int]) -> bool:
         """Build a repair station now? (``c``: own building counts)
@@ -1355,7 +1374,10 @@ class AIController:
         if spot is None:
             self.no_spot[role] = self.time
             return False
-        return bool(w.cmd_build(dozer.id, role, spot[0], spot[1]))
+        ok = bool(w.cmd_build(dozer.id, role, spot[0], spot[1]))
+        if ok and role == "oil_reservoir":
+            self.reservoirs += 1
+        return ok
 
     # -- oil fields ----------------------------------------------------
     def _rig_spots(self, field, base_x: float, base_y: float) -> List[Tuple[int, int]]:
@@ -1511,6 +1533,12 @@ class AIController:
             s = side if role == "barracks" else -side
             return (hx + fx * 3 * TILE + px * s * 4 * TILE,
                     hy + fy * 3 * TILE + py * s * 4 * TILE, 14)
+        if role == "oil_reservoir":
+            # deep behind the core (an exploding reservoir must not take the base along),
+            # in a row next to the science center's corner
+            n = sum(1 for b in own_b if b.role == "oil_reservoir")
+            return (hx - fx * 9 * TILE + px * side * (2 + 2 * n) * TILE,
+                    hy - fy * 9 * TILE + py * side * (2 + 2 * n) * TILE, 12)
         if role == "heliport":
             return (hx - fx * 2 * TILE - px * side * 5 * TILE,
                     hy - fy * 2 * TILE - py * side * 5 * TILE, 14)
@@ -5144,7 +5172,7 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             # artillery / transport update
             "rams", "walls_seen", "counter_hunts",
             # main building overhaul (section 23)
-            "detections", "hq_garrisons", "dozer_hides")
+            "detections", "hq_garrisons", "dozer_hides", "reservoirs")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:
