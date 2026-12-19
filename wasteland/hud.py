@@ -56,7 +56,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 ABILITY_ORDER = ("attack", "patrol", "salvo", "fortify", "stop_fire", "fire_mark", "mark", "clear_mark",
                  "designate", "fire_on_sight", "mode", "unload", "rearm", "land", "scanner", "repair", "sabotage",
                  "dig", "knife", "remote", "detonate", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "power",
-                 "sell")
+                 "evacuate", "sell")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "unload": pygame.K_u,
                 "rearm": pygame.K_r, "land": pygame.K_l, "scanner": pygame.K_c,
@@ -66,7 +66,7 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "fire_mark": pygame.K_t, "clear_mark": pygame.K_x,
                 "stop_fire": pygame.K_w, "designate": pygame.K_d,
                 "fire_on_sight": pygame.K_v, "dig": pygame.K_i, "knife": pygame.K_y,
-                "detonate": pygame.K_h, "remote": pygame.K_z,
+                "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q,
                 "launch_designated": pygame.K_e}
 ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
@@ -74,12 +74,14 @@ ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
                      "clear_mark": "X", "stop_fire": "W", "designate": "D", "fire_on_sight": "V",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
+                     "evacuate": "Q",
                      "launch_designated": "E"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
                     "recon", "launch", "designate", "remote")
 #: building commands that act on the single selected own building
-BUILDING_ABILITIES = ("buy_missile", "launch", "launch_designated", "recon", "power", "sell")
+BUILDING_ABILITIES = ("buy_missile", "launch", "launch_designated", "recon", "power", "sell",
+                      "evacuate")
 #: height of one command button row, and the most buttons per row
 ABILITY_H = 46
 ABILITY_SLIM_H = 34          # command buttons when two rows share a small panel
@@ -1432,6 +1434,8 @@ class Sidebar:
                     out.add("launch_designated")
             if b.complete and getattr(b.defn, "can_disable", False):
                 out.add("power")
+            if b.complete and getattr(b.defn, "garrison", 0) > 0 and b.passengers:
+                out.add("evacuate")
             if getattr(b.defn, "sellable", False):
                 out.add("sell")
             return [a for a in ABILITY_ORDER if a in out]
@@ -2051,6 +2055,16 @@ class Sidebar:
             b.name = "ENABLE"
             b.status, b.status_col = "OFF", Theme.BAD
 
+    def _refresh_evacuate(self, b: ActionButton, units) -> None:
+        """EVACUATE: the garrison of a fortified ruin gets out (section 22)."""
+        b.name, b.glyph = "EVACUATE", "unload"
+        if units:
+            n = len(units[0].passengers)
+            b.status, b.status_col = f"{n}/{units[0].defn.garrison} INSIDE", Theme.TEXT_DIM
+            b.enabled = n > 0
+        else:
+            b.enabled = False
+
     def _refresh_recon(self, b: ActionButton, units) -> None:
         world = self.game.world
         b.name, b.glyph = "RECON", "recon"
@@ -2240,6 +2254,10 @@ class Sidebar:
         elif b.role == "power":
             bld = units[0]
             world.cmd_set_enabled(bld.id, not bld.enabled)
+        elif b.role == "evacuate":
+            if not world.cmd_evacuate(units[0].id):
+                refuse("Nobody inside")
+                return
         elif b.role == "buy_missile":
             if not b.enabled:
                 refuse(b.reason or "Cannot buy a missile")
@@ -2814,6 +2832,11 @@ class Sidebar:
             if b.reason:
                 lines.append((b.reason, Theme.WARN))
             return "Sell"
+        if b.role == "evacuate":
+            lines.append(("Everybody inside gets out around the building. The empty ruin "
+                          "is neutral again and anyone can take it.", T))
+            lines.append((f"{key}Infantry: right-click a free ruin (flag) to move in.", D))
+            return "Evacuate"
         if b.role == "power":
             if b.name == "DISABLE":
                 lines.append(("Switch the building off: it uses no energy but does nothing "
@@ -3705,6 +3728,15 @@ class Sidebar:
         own = b.owner == self.game.pid
         st = world.ability_state(b.id) if own and hasattr(world, "ability_state") else {}
         lines: List[Tuple[str, object]] = []
+        if getattr(d, "garrison", 0) > 0:
+            n = len(b.passengers)
+            lines.append((f"Garrison {n}/{d.garrison}" if own else
+                          f"Held by the enemy ({n} inside)", Theme.AMBER if own else Theme.BAD))
+            lines.append(("bar", n / max(1, d.garrison)))
+            if own and n:
+                lines.append(("They shoot out with their own weapons. EVACUATE (Q) lets "
+                              "them out; if the building falls they get out hurt.",
+                              Theme.TEXT_DIM))
         if getattr(d, "provides_radar", False):
             if own:
                 on = world.has_radar(b.owner)

@@ -555,6 +555,7 @@ class Unit(Entity):
         self.remote_id: Optional[int] = None  # vehicle carrying its remote charge
         self.remote_target: Optional[int] = None  # vehicle it is walking to
         self.remote_t = 0.0         # s the remote charge has been planted so far
+        self.garrison_site: Optional[int] = None   # neutral ruin it walks to (section 22)
         self.life_t = d.lifetime    # s until a unit with a lifetime expires (0: never)
         # faction update: world.time when the burn pass last found it in a fire
         self.fire_t = -1e9
@@ -638,7 +639,7 @@ class Unit(Entity):
                "designate_id", "designate_pos",
                # Sand Mutant (section 21)
                "dig_state", "dig_t", "knife_cd", "knife_left", "knife_id", "remote_id",
-               "remote_target", "remote_t",
+               "remote_target", "remote_t", "garrison_site",
                # Patrol Jeep / MedVehicle (section 15)
                "med_active", "med_targets", "med_t", "med_pulse_t")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
@@ -922,6 +923,7 @@ class Unit(Entity):
         self.fix_state = ""
         self.sabotage_id = None
         self.sabotage_t = 0.0
+        self.garrison_site = None
         self.knife_id = None            # a new order ends a knife rush / a charge walk
         self.knife_left = 0
         self.remote_target = None
@@ -1193,6 +1195,8 @@ class Unit(Entity):
             self._update_field_repair(world, dt)
         elif order == "sabotage":
             self._update_sabotage(world, dt)
+        elif order == "garrison":
+            self._update_garrison(world, dt)
         elif order == "knife":
             self._update_knife(world, dt)
         elif order == "remote_plant":
@@ -1968,6 +1972,40 @@ class Unit(Entity):
             t = world.get(self.remote_id)
             if t is None or not t.alive:
                 self.remote_id = None                                   # charge gone with it
+
+    # neutral fortified ruins (section 22) --------------------------------------------
+    def _update_garrison(self, world, dt: float) -> None:
+        """Order ``garrison``: walk next to the ruin and get in."""
+        st = world.site(self.garrison_site) if self.garrison_site is not None else None
+        b = world.get(st["bid"]) if st is not None and st["bid"] is not None else None
+        if st is None or (b is not None and b.owner != self.owner):
+            self.garrison_site = None
+            self.stop_moving()
+            self.become_idle()
+            return
+        if point_rect_dist(self.x, self.y, *world.site_rect_px(st)) <= 1.4 * TILE:
+            self.stop_moving()
+            if not world.enter_site(self, st):
+                world.emit("cannot_move", pid=self.owner, ids=[self.id], reason="It is full")
+                self.garrison_site = None
+                self.become_idle()
+            return
+        if self.goal is None and not self.path_pending:
+            if self.tries >= MAX_BUILD_TRIES:
+                world.emit("cannot_move", pid=self.owner, ids=[self.id],
+                           reason="Cannot reach it")
+                self.garrison_site = None
+                self.tries = 0
+                self.become_idle()
+                return
+            spot = world.site_spot(st, self)
+            if spot is None:
+                self.tries = MAX_BUILD_TRIES
+                return
+            self.set_goal(world, spot[0], spot[1])
+            self.tries += 1
+            return
+        self.step_move(world, dt)
 
     # knife rush ------------------------------------------------------------------
     def knife_victims(self, world) -> list:
@@ -3263,6 +3301,18 @@ class Building(Entity):
         self.missile_state = ""     # missile launcher: "" | "loading" | "ready"
         self.missile_progress = 0.0  # 0..1 loading progress
         self.missile_paid = 0.0     # oil paid for the missile in the launcher
+        # -- neutral fortified ruins (ARCHITECTURE.md section 22) ----------------------
+        self.passengers: List["Unit"] = []   # the garrison (not in world.entities)
+        self.garrison_t = 0.0       # s until the garrison looks for targets again
+
+    def to_dict(self) -> dict:
+        d = super().to_dict()
+        d["passengers"] = [p.to_dict() for p in self.passengers]
+        return d
+
+    @property
+    def garrison_room(self) -> int:
+        return max(0, self.defn.garrison - len(self.passengers))
 
     _FIELDS = ("tx", "ty", "w", "h", "complete", "build_progress", "queue", "rally",
                "powered", "stored_oil", "field_id", "dock", "docked_id", "free_unit_given",
@@ -3282,6 +3332,10 @@ class Building(Entity):
         b.research = dict(b.research) if b.research else None
         b.pad_queue = [int(i) for i in b.pad_queue]
         b.paid = float(b.paid)
+        for pd in d.get("passengers") or ():
+            p = Unit.from_dict(pd)
+            p.carried_by = b.id
+            b.passengers.append(p)
         return b
 
     @property

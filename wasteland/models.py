@@ -3029,6 +3029,54 @@ def _norm_building(res):
     return res
 
 
+def _garrison(floors: int):
+    """A fortified ruin that infantry can occupy (neutral sites, section 22):
+    concrete shell with firing slits, sandbags, a parapet and a team banner."""
+    def build(f, P):
+        w, h = {1: (2, 2), 2: (3, 2), 3: (3, 3)}[floors]
+        W, H = 32.0 * w, 32.0 * h
+        wall = mix(P.concrete, P.dark, 0.3)
+        m = Model()
+        m.add(box_at(1, 1, 0, W - 1, H - 1, 1.2, P.concrete3))
+        z = 1.2
+        for fl in range(floors):
+            z1 = z + 15.0
+            m.add(box_at(5, 5, z, W - 5, H - 5, z1, wall))
+            # firing slits: front and right faces
+            n = max(2, w * 2 - 1)
+            for i in range(n):
+                x = 8 + i * (W - 16) / n
+                m.add(box_at(x, H - 5.4, z + 6.0, x + 4.0, H - 4.6, z + 10.5, (14, 14, 12)))
+            for j in range(max(1, h * 2 - 2)):
+                y = 9 + j * (H - 18) / max(1, h * 2 - 2)
+                m.add(box_at(W - 5.4, y, z + 6.0, W - 4.6, y + 4.0, z + 10.5, (14, 14, 12)))
+            # a band of exposed rebar-grey where the shell is cracked
+            m.add(box_at(5, 5, z1 - 1.0, W - 5, H - 5, z1, P.concrete2))
+            z = z1
+        m.add(box_at(3, 3, z, W - 3, H - 3, z + 1.6, P.roof, tag="roof"))
+        m.add(box_at(3, 3, z + 1.6, W - 3, 5, z + 4.0, P.concrete2))      # parapet
+        m.add(box_at(3, H - 5, z + 1.6, W - 3, H - 3, z + 4.0, P.concrete2))
+        # sandbagged roof edge, hatch and aerial: reads as a fortified position from above
+        sandr = mix(P.khaki, P.cloth, 0.4)
+        for i in range(int((W - 6) // 7)):
+            m.add(box_at(4 + i * 7, 4, z + 4.0, 10 + i * 7, 8, z + 7.0, sandr))
+            m.add(box_at(4 + i * 7, H - 8, z + 4.0, 10 + i * 7, H - 4, z + 7.0, sandr))
+        for j in range(int((H - 6) // 7)):
+            m.add(box_at(4, 4 + j * 7, z + 4.0, 8, 10 + j * 7, z + 7.0, sandr))
+            m.add(box_at(W - 8, 4 + j * 7, z + 4.0, W - 4, 10 + j * 7, z + 7.0, sandr))
+        m.add(box_at(W / 2 - 6, H / 2 - 5, z + 1.6, W / 2 + 6, H / 2 + 5, z + 5.0, P.dark))
+        m.add(box_at(W / 2 - 4, H / 2 - 3, z + 5.0, W / 2 + 4, H / 2 + 3, z + 5.6, P.metal))
+        # sandbag wall along the front
+        sand = mix(P.khaki, P.cloth, 0.4)
+        for i in range(int((W - 8) // 6)):
+            m.add(box_at(4 + i * 6, H - 3.2, 1.2, 9.4 + i * 6, H + 0.8, 4.4, sand))
+        # flagpole with the owner's banner
+        m.add(beam((W - 8, 8, z + 1.6), (W - 8, 8, z + 17.0), 0.7, 0.7, P.metal))
+        m.add(box_at(W - 8, 8.0, z + 11.0, W - 8.6 + 9.0, 8.5, z + 16.4, (0, 0, 0), team=True))
+        return m, None, None, [], z + 17.0, {}
+    return build
+
+
 _BUILDING_BUILDERS = {
     "main_building": _main_building,
     "power_plant": _power_plant,
@@ -3045,6 +3093,9 @@ _BUILDING_BUILDERS = {
     "concrete_wall": _concrete_wall,
     "science_center": _science_center,
     "missile_launcher": _missile_launcher,
+    "garrison_low": _garrison(1),
+    "garrison_mid": _garrison(2),
+    "garrison_high": _garrison(3),
 }
 
 

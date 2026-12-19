@@ -238,3 +238,82 @@ def test_remote_target_mode_and_hotkeys(make_app):
     assert g.input.remote_target(m.x, m.y) is None        # infantry: no
     assert g.input._target_remote(veh.x, veh.y)
     assert m.order == "remote_plant" and m.remote_target == veh.id
+
+
+# --- neutral fortified ruins (section 22) --------------------------------------------
+def _site_world():
+    from wasteland.world import World
+    w = World(11, "small", "coalition")
+    return w, w.sites[0]
+
+
+def test_sites_exist_with_capacities_five_eight_twelve():
+    from wasteland.world import World
+    assert [data.building_def("coalition", "garrison_" + k).garrison
+            for k in ("low", "mid", "high")] == [5, 8, 12]
+    w = World(11, "large", "coalition")
+    kinds = {s["kind"] for s in w.sites}
+    assert {"low", "mid", "high"} <= kinds
+    hq = [b for b in w.buildings_of(0) if b.role == "main_building"][0]
+    for s in w.sites:                      # never next to a start
+        assert math.hypot((s["tx"] + 1) * TILE - hq.x, (s["ty"] + 1) * TILE - hq.y) > 10 * TILE
+    # deterministic per seed
+    assert [dict(s) for s in World(11, "large", "coalition").sites] == [dict(s) for s in w.sites]
+
+
+def test_infantry_move_in_shoot_out_and_get_out_again():
+    w, st = _site_world()
+    cx, cy = (st["tx"] + 1) * TILE, (st["ty"] + 1) * TILE
+    men = [w.spawn_unit(0, "soldier", cx - 6 * TILE + i * TILE, cy + 4 * TILE) for i in range(3)]
+    sn = w.spawn_unit(0, "sniper", cx - 5 * TILE, cy + 5 * TILE)
+    ids = [u.id for u in men] + [sn.id]
+    assert w.smart_action(ids, cx, cy) == "pickup"        # the boarding cursor
+    w.cmd_smart(ids, cx, cy)
+    run(w, 14.0)
+    b = w.get(st["bid"])
+    assert b is not None and b.owner == 0 and len(b.passengers) == 4
+    assert all(u.id not in w.entities for u in men + [sn])
+    foe = w.spawn_unit(1, "soldier", b.x + 4 * TILE, b.y)
+    run(w, 8.0)
+    assert not foe.alive                                  # the garrison shot it
+    assert w.cmd_evacuate(b.id) == 4
+    assert st["bid"] is None and w.get(b.id) is None
+    assert all(u.id in w.entities for u in men + [sn])
+
+
+def test_full_ruin_refuses_and_enemy_ruin_cannot_be_entered():
+    w, st = _site_world()
+    cx, cy = (st["tx"] + 1) * TILE, (st["ty"] + 1) * TILE
+    crowd = [w.spawn_unit(0, "soldier", cx - 5 * TILE, cy + (i % 4) * TILE) for i in range(7)]
+    assert w.cmd_garrison([u.id for u in crowd], st["id"]) == 5      # capacity 5
+    run(w, 20.0)
+    b = w.get(st["bid"])
+    assert len(b.passengers) == 5
+    enemy = w.spawn_unit(1, "soldier", cx + 5 * TILE, cy)
+    assert w.cmd_garrison([enemy.id], st["id"]) == 0
+
+
+def test_destroyed_garrison_building_releases_hurt_occupants_and_the_ruin():
+    w, st = _site_world()
+    cx, cy = (st["tx"] + 1) * TILE, (st["ty"] + 1) * TILE
+    men = [w.spawn_unit(0, "soldier", cx - 4 * TILE, cy + i * TILE) for i in range(3)]
+    w.cmd_garrison([u.id for u in men], st["id"])
+    run(w, 14.0)
+    b = w.get(st["bid"])
+    assert len(b.passengers) == 3
+    w.kill(b, 1, None)
+    assert st["bid"] is None
+    assert all(u.id in w.entities and u.alive and u.hp < u.max_hp for u in men)
+
+
+def test_garrison_is_saved_and_loaded():
+    from wasteland.world import World
+    w, st = _site_world()
+    cx, cy = (st["tx"] + 1) * TILE, (st["ty"] + 1) * TILE
+    men = [w.spawn_unit(0, "soldier", cx - 4 * TILE, cy + i * TILE) for i in range(2)]
+    w.cmd_garrison([u.id for u in men], st["id"])
+    run(w, 12.0)
+    w2 = World.from_dict(w.to_dict())
+    b2 = w2.get(st["bid"])
+    assert b2 is not None and len(b2.passengers) == 2 and b2.passengers[0].carried_by == b2.id
+    assert w2.site(st["id"])["bid"] == b2.id

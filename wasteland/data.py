@@ -1041,6 +1041,7 @@ class BuildingDef:
     auto_target: bool = True       # False: enemies never auto-acquire it (walls)
     counts_for_victory: bool = True  # False: owning it does not keep a player alive
     sellable: bool = True          # SELL button (refund SELL_RATIO of the price paid)
+    garrison: int = 0              # infantry it holds (neutral fortified ruins, section 22)
     repair_value: int = 0          # price used for bulldozer repair costs (0: cost)
     researches: Tuple[str, ...] = ()  # upgrade ids bought here (UPGRADES)
     abilities: Tuple[str, ...] = ()   # 'recon' (sidebar buttons)
@@ -1149,6 +1150,18 @@ _BUILDING_BASE = {
                           wall=True, auto_target=False, counts_for_victory=False,
                           description="Wall segment that blocks ground units. Drag to "
                                       "place a line of segments."),
+    # neutral fortified ruins infantry can occupy (section 22): created by the
+    # world on a map site, never built; the garrison is its weapon
+    "garrison_low": dict(footprint=(2, 2), hp=700, cost=0, build_time=0, power=0, sight=8,
+                         garrison=5, sellable=False, counts_for_victory=False,
+                         description="Fortified ruin: holds 5 infantry that shoot out of it."),
+    "garrison_mid": dict(footprint=(3, 2), hp=1100, cost=0, build_time=0, power=0, sight=9,
+                         garrison=8, sellable=False, counts_for_victory=False,
+                         description="Fortified house: holds 8 infantry that shoot out of it."),
+    "garrison_high": dict(footprint=(3, 3), hp=1600, cost=0, build_time=0, power=0, sight=10,
+                          garrison=12, sellable=False, counts_for_victory=False,
+                          description="Fortified tower block: holds 12 infantry that shoot "
+                                      "out of it."),
     "science_center": dict(footprint=(3, 3), hp=1200, cost=1500, build_time=24, power=-50,
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
@@ -1200,14 +1213,18 @@ _BUILDING_NAMES = {
                       repair_station="Repair Depot", cannon_tower="Cannon Tower",
                       flak_tower="Flak Tower", concrete_wall="Concrete Wall",
                       science_center="Science Center",
-                      missile_launcher="Cruise Missile Launcher"),
+                      missile_launcher="Cruise Missile Launcher",
+                      garrison_low="Watch Post", garrison_mid="Fortified House",
+                      garrison_high="Bunker Tower"),
     "raiders": dict(main_building="Stronghold", power_plant="Scrap Generator",
                     refinery="Crude Refinery", oil_rig="Oil Derrick", barracks="Raider Camp",
                     light_tower="Lamp Tower", vehicle_factory="Chop Shop",
                     heliport="Rotor Pad", com_station="Junk Radio",
                     repair_station="Grease Pit", cannon_tower="Thumper Tower",
                     flak_tower="Sky Shredder", concrete_wall="Scrap Wall",
-                    science_center="Tinker Lab", missile_launcher="Scrap Missile Rack"),
+                    science_center="Tinker Lab", missile_launcher="Scrap Missile Rack",
+                    garrison_low="Lookout Shack", garrison_mid="Scrap Fort",
+                    garrison_high="Junk Citadel"),
 }
 
 _BUILDING_MODS = {  # (hp mult, cost mult)
@@ -1262,6 +1279,10 @@ BARREL_PICKUP = 20.0             # px from the barrel to the harvester's rim
 #: barrels per map: about one per 1100 tiles, in point-mirrored pairs
 BARREL_PER_TILE = 1.0 / 1100.0
 BARREL_KEEP_CLEAR = 13.0         # tiles around every start: no barrels
+#: neutral fortified ruins (section 22): how many (low, mid, high) per map width
+#: and how far (tiles) they stay from every start
+SITE_QUOTA = {64: (2, 1, 1), 96: (3, 2, 1), 128: (4, 3, 2), 160: (6, 4, 3)}
+SITE_KEEP_CLEAR = 14.0
 BARREL_FIRE_FUSE = 1.5           # s a barrel may stand in a burning field
 BARREL_BLAST_RADIUS = 2.6        # tiles for a full barrel (1000 oil)
 BARREL_BLAST_MIN_RADIUS = 1.1    # tiles for the smallest one

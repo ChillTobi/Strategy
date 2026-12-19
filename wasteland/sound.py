@@ -2277,6 +2277,8 @@ class SoundManager:
                 self.play("tick", 0.6, x, y)
             elif t == "knife_rush":
                 self.play("pistol", 0.5, x, y)
+            elif t in ("garrison_taken", "garrison_enter", "garrison_left"):
+                self.play("placed" if t == "garrison_taken" else "tick", 0.7, x, y)
             elif t == "knife_kill":
                 self.play("pistol", 0.8, x, y)
             elif t == "remote_detonated":

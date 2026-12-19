@@ -2711,3 +2711,11 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
 - `KnifeDef`: `Unit.start_knife` / `_update_knife` (order "knife", 5x speed, kills up to `count` visible enemy infantry within `radius` tiles one after another, `cooldown` 30 s, uncovered `reveal` s afterwards); `World.cmd_knife`.
 - Buttons (sidebar): DIG IN / CLIMB OUT (I), KNIFE (Y), REMOTE CHARGE (Z), DETONATE (H), SABOTAGE (J, timed charge), FIRE ON SIGHT (V). The AI does not train or use it.
 
+## 22. Neutral fortified ruins (garrisons)
+
+- Some destroyed city buildings are occupiable sites: `World.sites` (saved; `World._make_sites`, deterministic per seed, never within `data.SITE_KEEP_CLEAR` tiles of a start, counts `data.SITE_QUOTA` per map size). Kinds: low (2x2, holds 5), mid (3x2, 8), high (3x3, 12), picked from ruins that are big enough; the footprint sits at the ruin's corner.
+- Roles `garrison_low` / `garrison_mid` / `garrison_high` (`BuildingDef.garrison` = capacity, not sellable, not counted for victory, never built from the menu). The first infantry unit to enter turns the site into a real building of its owner (`World.enter_site`, site `bid`); the garrison is `Building.passengers` (not in `world.entities`, saved inside the building like a transport's riders).
+- Orders: `World.cmd_garrison(ids, site_id)` (order "garrison", `Unit._update_garrison`): any infantry (soldiers, rocket soldiers, medics, engineers, snipers, Sand Mutants) walks next to the ruin and gets in; right-click a free ruin (`smart_action` "pickup" cursor) or an own garrison building with room. An enemy-held ruin cannot be entered. `World.cmd_evacuate(building_id)` (EVACUATE, U) lets everybody out and the empty building disappears (the ruin is neutral again).
+- Occupants shoot out with their own weapons (`World._garrison_tick`: `find_target` from the building centre every 0.3 s, `Unit.update_weapons`); the enemy attacks the building like any other. If it is destroyed (`World._garrison_collapse`) the occupants get out alive but lose `BAIL_OUT_HP_LOSS` of their health and the site is free.
+- Display: a white flag with the capacity over every explored free ruin, "n/capacity" under an own garrison (`Renderer._draw_sites`); the sidebar shows the garrison bar and EVACUATE.
+

@@ -446,6 +446,7 @@ class WorldRenderer:
         self._draw_stealth_ranges(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_missile_marks(surf, viewer_pid, ox, oy, vr)
         self._draw_mutant_overlays(surf, selection, viewer_pid, ox, oy, vr)
+        self._draw_sites(surf, viewer_pid, ox, oy, vr)
         self._draw_scanner_rings(surf, ground, viewer_pid, ox, oy)
         for e in buildings:
             r = drawn.get(e.id)
@@ -2077,6 +2078,50 @@ class WorldRenderer:
             for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 pygame.draw.line(surf, col, (int(c[0] + dx * (r - 6)), int(c[1] + dy * (r - 6))),
                                  (int(c[0] + dx * (r + 4)), int(c[1] + dy * (r + 4))), 1)
+
+    def _draw_sites(self, surf, pid, ox, oy, vr) -> None:
+        """Neutral fortified ruins (section 22): a white flag with the number of
+        infantry it holds over every free ruin the viewer has explored, and the
+        garrison count over an occupied one."""
+        world = self.world
+        sites = getattr(world, "sites", None)
+        if not sites:
+            return
+        try:
+            explored = world.players[pid].explored
+            W = world.map.width
+        except (AttributeError, IndexError):
+            return
+        for st in sites:
+            cx = (st["tx"] + st["w"] / 2.0) * TILE + ox
+            cy = (st["ty"] + st["h"] / 2.0) * TILE + oy
+            if not vr.inflate(60, 60).collidepoint((cx, cy)):
+                continue
+            b = world.entities.get(st["bid"]) if st["bid"] is not None else None
+            if b is None:
+                if not explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
+                    continue
+                cap = world.site_capacity(st)
+                bob = 1.0 + math.sin(self.anim_time * 3.0 + st["id"])
+                x, y = int(cx), int(cy - 6 - bob)
+                pygame.draw.line(surf, (30, 26, 20), (x, y + 14), (x, y - 12), 3)
+                pygame.draw.polygon(surf, (20, 18, 14), [(x, y - 13), (x + 15, y - 8), (x, y - 3)])
+                pygame.draw.polygon(surf, (240, 236, 220), [(x + 1, y - 11), (x + 12, y - 8),
+                                                            (x + 1, y - 5)])
+                label = str(cap)
+            elif b.owner == pid:
+                label = f"{len(b.passengers)}/{b.defn.garrison}"
+                x, y = int(cx), int(cy + b.h * TILE / 2.0 + 4)
+            else:
+                continue
+            if pygame.font.get_init():
+                if self._group_font is None:
+                    self._group_font = pygame.font.Font(None, 15)
+                img = self._group_font.render(label, True, (255, 255, 255))
+                shade = self._group_font.render(label, True, (10, 10, 8))
+                pos = (x - img.get_width() // 2, y + (16 if b is None else 0))
+                surf.blit(shade, (pos[0] + 1, pos[1] + 1))
+                surf.blit(img, pos)
 
     def _draw_mutant_overlays(self, surf, selection, pid, ox, oy, vr) -> None:
         """Sand Mutant (section 21), the viewer's own: a blinking charge with a
