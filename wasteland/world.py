@@ -5176,9 +5176,9 @@ class World:
         plan: Dict[str, list] = {}
         rest = []
         if target is None and x is not None and y is not None and self.barrels:
-            # harvesters: a right-click on a seen loose barrel fetches its oil
+            # tankers: a right-click on a seen loose barrel fetches its oil
             if self.barrel_at(x, y, pid) is not None:
-                hv = [u for u in units if u.defn.can_harvest]
+                hv = [u for u in units if u.defn.can_harvest and u.tanker]
                 if hv:
                     plan["collect"] = hv
                     units = [u for u in units if u not in hv]
@@ -6617,12 +6617,13 @@ class World:
         return bool(self.players[pid].explored[ty * m.width + tx])
 
     def cmd_collect_barrel(self, harvester_ids, barrel_id: int) -> int:
-        """Send harvesters to a barrel; the first to arrive takes its oil
-        (a plain move: they pick it up by driving close).  Returns the number sent."""
+        """Send tankers (bulldozers in tanker mode) to a barrel; the first to arrive loads
+        up to its capacity (a plain move: they pick it up by driving close) and must bring
+        the oil to a refinery.  Returns the number sent."""
         b = next((b for b in self.barrels if b["id"] == barrel_id), None)
         if b is None:
             return 0
-        hv = [u.id for u in self._units(harvester_ids) if u.defn.can_harvest]
+        hv = [u.id for u in self._units(harvester_ids) if u.defn.can_harvest and u.tanker]
         if hv:
             self.cmd_move(hv, b["x"], b["y"])
         return len(hv)
@@ -6647,22 +6648,29 @@ class World:
         """Pick-ups by harvesters, damage from this tick's impacts / blasts and
         burning fields, and the fuses of set-off barrels."""
         barrels = self.barrels
-        # 1. a harvester drives up to a barrel and takes its oil (no refinery trip)
+        # 1. a tanker drives up to a barrel and loads its oil (what does not fit stays in
+        #    the barrel); the oil counts once it is unloaded at a refinery
         for b in list(barrels):
             if "fuse" in b:
                 continue
             for e in self._query(b["x"], b["y"], 48.0):
-                if (e.kind != "unit" or not e.alive or not e.defn.can_harvest
+                if (e.kind != "unit" or not e.alive or not e.defn.can_harvest or not e.tanker
                         or e.carried_by is not None or e.air_layer):
                     continue
                 if math.hypot(e.x - b["x"], e.y - b["y"]) <= data.BARREL_PICKUP + e.radius * 0.5:
-                    room = self.oil_room(e.owner)
+                    room = e.defn.cargo_capacity - e.cargo
                     if room < 1.0:
-                        continue            # no room for the oil: the barrel waits
-                    self.players[e.owner].oil += min(b["oil"], room)
-                    barrels.remove(b)
+                        continue            # the tank is full: the barrel waits
+                    take = min(b["oil"], room)
+                    e.cargo += take
+                    b["oil"] -= take
+                    if b["oil"] < 1.0:
+                        barrels.remove(b)
                     self.emit("barrel_collected", pid=e.owner, id=e.id, x=b["x"], y=b["y"],
-                              oil=b["oil"])
+                              oil=take)
+                    if e.cargo >= e.defn.cargo_capacity - 1.0 or b["oil"] < 1.0:
+                        if e.order in ("idle", "move") and not e.moving or e.cargo >= e.defn.cargo_capacity - 1.0:
+                            self.harvester_seek_work(e)      # full (or barrel emptied): home
                     break
         # 2. blasts of this tick (shell / rocket / bomb impacts, harvester fireballs)
         if barrels:

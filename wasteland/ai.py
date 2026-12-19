@@ -80,6 +80,7 @@ PROFILES: Dict[str, dict] = {
         snipers=1,              # snipers kept alive
         engineers=1,            # engineers kept alive
         mutants=0,              # Sand Mutants (Raiders) kept alive: ambush, raids, knife
+        ruins=0,                # neutral ruins near the base held by a rifle squad (section 22)
         specialist_gap=300.0,   # least time between two sniper / engineer orders
         wave_engineers=1,       # engineers that go with an attack wave
         raids=False,            # engineers sabotage exposed buildings on their own
@@ -117,7 +118,7 @@ PROFILES: Dict[str, dict] = {
         salvo_min=3.0, heavy_helis=2, heavy_after=600.0, heavy_gap=240.0, bomb_danger=80.0, bomb_pause=45.0,
         ferry=True,
         science_after=600.0, upgrades=4, research_pause=90.0, research_slots=1,
-        snipers=2, engineers=2, mutants=1, specialist_gap=150.0, wave_engineers=1, raids=False, artillery=1, siege=True,
+        snipers=2, engineers=2, mutants=1, ruins=1, specialist_gap=150.0, wave_engineers=1, raids=False, artillery=1, siege=True,
         recon_pause=0.0, dozer_repair_hp=0.65, manage_power=True, dodge=True,
         crush_hunt=False, walls=0, sell_spent=True,
         catapults=3, burn_raids=True, launcher_after=720.0, launcher_oil=4000.0,
@@ -138,7 +139,7 @@ PROFILES: Dict[str, dict] = {
         salvo_min=2.5, heavy_helis=3, heavy_after=480.0, heavy_gap=150.0, bomb_danger=110.0, bomb_pause=20.0,
         ferry=True,
         science_after=450.0, upgrades=5, research_pause=30.0, research_slots=2,
-        snipers=3, engineers=3, mutants=2, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
+        snipers=3, engineers=3, mutants=2, ruins=2, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
         recon_pause=0.0, dozer_repair_hp=0.75, manage_power=True, dodge=True,
         crush_hunt=True, walls=1, sell_spent=True,
         catapults=4, burn_raids=True, launcher_after=540.0, launcher_oil=3000.0,
@@ -188,6 +189,11 @@ RESERVOIR_FULL = 0.10
 #: MUTANT_SPARE_OIL; ambush point MUTANT_PICKET_TILES in front of the staging area; a knife
 #: rush needs MUTANT_KNIFE_MIN enemy infantry within the knife radius; a remote charge is
 #: set on enemy vehicles within MUTANT_CHARGE_TILES and blown up when it hurts
+#: neutral ruins (AI): a rifle squad of RUIN_SQUAD holds a free explored ruin within
+#: RUIN_RADIUS_TILES of the base (at most ``prof["ruins"]`` of them), not before RUIN_AFTER s
+RUIN_AFTER = 240.0
+RUIN_SQUAD = 4
+RUIN_RADIUS_TILES = 26.0
 MUTANT_AFTER = 600.0
 MUTANT_SPARE_OIL = 200.0
 MUTANT_PICKET_TILES = 9.0
@@ -586,6 +592,7 @@ class AIController:
         self.mutant_raid_t = -1e9                    # last mutant raid launched
         self.mutant_dig_t: Dict[int, float] = {}     # uid -> last dig-in attempt
         self.mutant_cmd_t: Dict[int, float] = {}     # uid -> last remote-charge order
+        self.ruin_garrisons = 0                      # riflemen sent into neutral ruins
         self.mutant_raids = 0                        # sabotage raids sent
         self.mutant_knives = 0                       # knife rushes
         self.mutant_charges = 0                      # remote charges set
@@ -1402,8 +1409,11 @@ class AIController:
                 if refs:
                     w.harvester_seek_work(u)          # idle with oil: unload first
                 continue
-            field = None if (danger or need_builder or not refs or w.oil_room(self.pid) < 200) \
-                else self._tanker_field(u, refs)
+            idle_ok = not (danger or need_builder or not refs or w.oil_room(self.pid) < 200)
+            if idle_ok and self._fetch_barrel(u):
+                self.tanker_trips += 1                # a loose barrel (oil goes to the refinery)
+                continue
+            field = self._tanker_field(u, refs) if idle_ok else None
             if field is not None:
                 w.cmd_harvest_field([u.id], field.id)
                 self.tanker_trips += 1
@@ -1423,7 +1433,7 @@ class AIController:
                 continue
             if t - self.tanker_t.get(d.id, -1e9) < TANKER_SWITCH_S:
                 continue
-            if self._tanker_field(d, refs) is None:
+            if self._tanker_field(d, refs) is None and self._nearest_barrel(d) is None:
                 return
             if w.cmd_tanker([d.id], True):
                 self.tanker_t[d.id] = t
@@ -1816,8 +1826,6 @@ class AIController:
                        and getattr(h, "dock_id", None) is None)
             if not idle and not heading:
                 continue
-            if idle and h.cargo <= 0.0 and self._fetch_barrel(h):
-                continue
             best = max(rigs, key=lambda r: rate(h, r))
             best_rate = rate(h, best)
             if h.cargo >= 200:
@@ -1837,10 +1845,8 @@ class AIController:
             w.cmd_harvest([h.id], best.id)
             claimed[best.id] += cap - h.cargo
 
-    def _fetch_barrel(self, h) -> bool:
-        """Send an idle, empty harvester to the nearest loose oil barrel it can
-        reach (seen, within 22 tiles, no enemy unit close to it); the oil comes
-        at once, no refinery trip.  True if it was sent."""
+    def _nearest_barrel(self, h):
+        """The nearest loose barrel ``h`` may fetch (seen, within 22 tiles, no enemy close)."""
         w = self.world
         best, bd = None, 22.0 * TILE
         for b in getattr(w, "barrels", ()):
@@ -1854,9 +1860,16 @@ class AIController:
                    for e in w.entities_in_radius(b["x"], b["y"], 9 * TILE)):
                 continue
             best, bd = b, d
+        return best
+
+    def _fetch_barrel(self, h) -> bool:
+        """Send an idle, empty tanker to the nearest loose oil barrel it can reach
+        (``_nearest_barrel``); it loads up to its capacity and must bring the oil to a
+        refinery.  True if it was sent."""
+        best = self._nearest_barrel(h)
         if best is None:
             return False
-        w.cmd_collect_barrel([h.id], best["id"])
+        self.world.cmd_collect_barrel([h.id], best["id"])
         return True
 
     def _wanted_harvesters(self) -> int:
@@ -2251,6 +2264,7 @@ class AIController:
         home = self._manage_snipers(home, combat)
         home = self._manage_raid(home, threatened)
         home = self._manage_mutants(home, threatened)
+        home = self._manage_ruins(home, threatened)
         home = self._manage_burn(home, threatened)
         home = self._manage_med_vehicle(home, threatened)
         self._manage_wave(home)
@@ -4662,6 +4676,62 @@ class AIController:
                 best, bests = bid, score
         return best
 
+    # -- neutral fortified ruins (section 22) ------------------------------------
+    def _manage_ruins(self, home, threatened: bool):
+        """Hold a few ruins near the base with riflemen (they shoot out of the ruin,
+        hard to dislodge): up to ``prof["ruins"]`` ruins, each with ``RUIN_SQUAD``
+        units; a held ruin whose garrison fell is manned again.  Returns ``home``
+        without the units sent."""
+        n_max = self.prof["ruins"]
+        w = self.world
+        if not n_max or self.time < RUIN_AFTER or threatened or not getattr(w, "sites", None):
+            return home
+        pid = self.pid
+        bx, by = self._base_centre()
+        sx, sy = self.staging or self._compute_staging()
+        mine = [st for st in w.sites if st["bid"] is not None
+                and w.get(st["bid"]) is not None and w.get(st["bid"]).owner == pid]
+        # the ruins we hold (top them up) first, then a free one near the staging area
+        targets = list(mine)
+        if len(mine) < n_max:
+            W = w.map.width
+            free = []
+            for st in w.sites:
+                if st["bid"] is not None or st["kind"] == "hq":
+                    continue
+                cx, cy = (st["tx"] + st["w"] / 2.0) * TILE, (st["ty"] + st["h"] / 2.0) * TILE
+                if not w.players[pid].explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
+                    continue
+                if _dist(cx, cy, bx, by) > RUIN_RADIUS_TILES * TILE or \
+                        self._enemy_armed_near(cx, cy, 10 * TILE) or self._danger_at(cx, cy) > 0.0:
+                    continue
+                free.append((_dist(cx, cy, sx, sy) - 40.0 * w.site_capacity(st), st))
+            free.sort(key=lambda t: t[0])
+            targets += [st for _, st in free[:1]]
+        sent = set()
+        for st in targets:
+            b = w.get(st["bid"]) if st["bid"] is not None else None
+            cap = w.site_capacity(st)
+            held = sum(1 for p in b.passengers if p.is_infantry) if b is not None else 0
+            pending = sum(1 for e in w.units_of(pid) if e.garrison_site == st["id"])
+            want = min(RUIN_SQUAD, cap) - held - pending
+            if want <= 0:
+                continue
+            cx, cy = (st["tx"] + st["w"] / 2.0) * TILE, (st["ty"] + st["h"] / 2.0) * TILE
+            pool = [u for u in home if u.is_infantry and u.weapons and not u.defn.is_object
+                    and not self._is_support(u) and not self._is_sniper(u)
+                    and not self._is_mutant(u) and u.id not in sent and u.order == "idle"
+                    and not u.moving and _dist(u.x, u.y, cx, cy) < 34 * TILE]
+            pool.sort(key=lambda u: _dist(u.x, u.y, cx, cy))
+            go = [u.id for u in pool[:want]]
+            if len(go) < min(want, 2) and held + pending == 0:
+                continue              # not enough riflemen for a fresh ruin
+            n = w.cmd_garrison(go, st["id"]) if go else 0
+            if n:
+                self.ruin_garrisons += n
+                sent.update(go)
+        return [u for u in home if u.id not in sent] if sent else home
+
     # -- Sand Mutants (Raiders, section 21) ---------------------------------------
     def _mutant_picket(self) -> Tuple[float, float]:
         """Ambush point in front of the staging area (a mutant digs in there)."""
@@ -5423,7 +5493,8 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             # main building overhaul (section 23)
             "detections", "hq_garrisons", "dozer_hides", "reservoirs",
             "tanker_modes", "tanker_trips",
-            "mutant_raids", "mutant_knives", "mutant_charges", "mutant_blasts")
+            "mutant_raids", "mutant_knives", "mutant_charges", "mutant_blasts",
+            "ruin_garrisons")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:

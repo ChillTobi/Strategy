@@ -289,3 +289,67 @@ def test_ai_mutant_raids_an_exposed_building():
     m = w.spawn_unit(1, "sand_mutant", T(30), T(36))
     ai._manage_mutants([m], False)
     assert ai.mutant_raids == 1 and m.id in ai.mutant_jobs
+
+
+# ---------------------------------------------------------------- neutral ruins (AI)
+def _ruin_world(explored=True):
+    w = arena()
+    hq = w.spawn_building(1, "main_building", 30, 30)
+    w.spawn_building(0, "main_building", 55, 55)
+    ai = AIController(w, 1, "hard")
+    w.time = 400.0
+    st = {"id": 900, "kind": "mid", "tx": 36, "ty": 28, "w": 3, "h": 2, "bid": None}
+    w.sites = [st]
+    if explored:
+        for i in range(len(w.players[1].explored)):
+            w.players[1].explored[i] = True
+    return w, ai, st
+
+
+def test_ai_sends_riflemen_into_a_free_ruin_near_its_base():
+    w, ai, st = _ruin_world()
+    home = [w.spawn_unit(1, "soldier", T(32 + i), T(34)) for i in range(5)]
+    for u in home:
+        u.hold_fire = True
+    rest = ai._manage_ruins(home, False)
+    assert ai.ruin_garrisons == 4 and len(rest) == 1
+    run(w, 15)
+    b = w.get(st["bid"])
+    assert b is not None and b.owner == 1 and len(b.passengers) == 4
+
+
+def test_ai_does_not_use_ruins_when_threatened_early_or_on_easy():
+    w, ai, st = _ruin_world()
+    home = [w.spawn_unit(1, "soldier", T(32 + i), T(34)) for i in range(4)]
+    assert ai._manage_ruins(home, True) == home
+    w.time = 100.0
+    assert ai._manage_ruins(home, False) == home
+    w.time = 400.0
+    easy = AIController(w, 1, "easy")
+    assert easy._manage_ruins(home, False) == home and ai.ruin_garrisons == 0
+
+
+def test_ai_ignores_unexplored_and_far_ruins_and_tops_up_a_held_one():
+    w, ai, st = _ruin_world(explored=False)
+    home = [w.spawn_unit(1, "soldier", T(32 + i), T(34)) for i in range(4)]
+    assert ai._manage_ruins(home, False) == home            # nobody has explored it
+    for i in range(len(w.players[1].explored)):
+        w.players[1].explored[i] = True
+    st["tx"] = 4                                            # too far from the base
+    assert ai._manage_ruins(home, False) == home
+    st["tx"] = 36
+    ai._manage_ruins(home, False)
+    run(w, 15)
+    b = w.get(st["bid"])
+    b.passengers.pop()                                      # one rifleman fell
+    more = [w.spawn_unit(1, "soldier", T(32 + i), T(36)) for i in range(2)]
+    ai._manage_ruins(more, False)
+    assert ai.ruin_garrisons >= 5
+
+
+def test_ruins_are_drawn_without_a_flag():
+    import inspect
+    from wasteland import view
+    src = inspect.getsource(view.WorldRenderer._draw_sites)
+    assert "polygon" not in src and "draw.line" not in src       # no flag, no brackets
+    assert hasattr(view.WorldRenderer, "_draw_site_models")

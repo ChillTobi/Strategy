@@ -45,23 +45,51 @@ def test_barrels_do_not_change_the_rest_of_the_map():
     assert GameMap.generate(7, "medium").barrels == a.barrels      # deterministic
 
 
-def test_harvester_picks_up_a_barrel_without_a_refinery():
+def _tanker(w, x, y, pid=0):
+    t = w.spawn_unit(pid, "bulldozer", x, y)
+    assert w.cmd_tanker([t.id], True) == 1
+    return t
+
+
+def test_a_tanker_loads_a_barrel_and_must_bring_the_oil_to_the_refinery():
     w = world()
     b = w.barrels[0]
-    h = w.spawn_unit(0, "harvester", b["x"] - 5 * TILE, b["y"])
-    w.players[0].oil = 100.0                    # room in the storage (limit 2500)
+    oil_before = b["oil"]
+    t = _tanker(w, b["x"] - 5 * TILE, b["y"])
+    w.players[0].oil = 100.0
     oil0 = w.players[0].oil
-    assert w.smart_action([h.id], b["x"], b["y"]) == "harvest"
-    w.cmd_smart([h.id], b["x"], b["y"])
-    run(w, 25)
-    assert b not in w.barrels
-    assert w.players[0].oil == oil0 + b["oil"]
-    assert h.cargo == 0                                   # straight to the bank
+    assert w.smart_action([t.id], b["x"], b["y"]) == "harvest"
+    w.cmd_smart([t.id], b["x"], b["y"])
+    for _ in range(30 * 25):
+        w.update(1 / 30)
+        if t.cargo > 0:
+            break
+    take = min(oil_before, data.TANKER_CAPACITY)
+    assert t.cargo > 0 and t.cargo <= data.TANKER_CAPACITY
+    assert w.players[0].oil == oil0                    # not banked yet: it is in the tank
+    if oil_before > take:
+        assert b in w.barrels and abs(b["oil"] - (oil_before - take)) < 1e-6
+    else:
+        assert b not in w.barrels
     ev = [e for e in w.drain_events() if e["type"] == "barrel_collected"]
-    assert len(ev) == 1 and ev[0]["oil"] == b["oil"] and ev[0]["pid"] == 0
+    assert len(ev) == 1 and abs(ev[0]["oil"] - take) < 1e-6 and ev[0]["pid"] == 0
 
 
-def test_only_harvesters_pick_up_and_the_fog_hides_unseen_barrels():
+def test_a_full_tanker_waits_the_barrel_out_and_harvesters_do_not_take_barrels():
+    w = world()
+    b = w.barrels[0]
+    h = w.spawn_unit(0, "harvester", b["x"], b["y"])
+    run(w, 2)
+    assert b in w.barrels                                 # a harvester does not take it
+    w.kill(h)
+    t = _tanker(w, b["x"], b["y"])
+    t.cargo = float(t.defn.cargo_capacity)                 # full: it cannot load more
+    w.players[0].oil = 100.0
+    run(w, 1)
+    assert b in w.barrels and b["oil"] > 0
+
+
+def test_only_tankers_pick_up_and_the_fog_hides_unseen_barrels():
     w = world(fog=True)
     b = w.barrels[0]
     s = w.spawn_unit(0, "soldier", b["x"], b["y"])
@@ -69,9 +97,27 @@ def test_only_harvesters_pick_up_and_the_fog_hides_unseen_barrels():
     assert b in w.barrels                                 # a soldier does not take it
     w.kill(s)
     far = next(x for x in w.barrels if not w.barrel_seen(x, 0))
-    h = w.spawn_unit(0, "harvester", far["x"] - 5 * TILE, far["y"])
+    t = _tanker(w, far["x"] - 5 * TILE, far["y"])
     assert w.barrel_at(far["x"], far["y"], 0) is None     # unexplored: no right-click target
-    assert w.smart_action([h.id], far["x"], far["y"]) == "move"
+    assert w.smart_action([t.id], far["x"], far["y"]) == "move"
+
+
+def test_a_tanker_delivers_barrel_oil_at_the_refinery():
+    w = world()
+    hq = next(x for x in w.buildings_of(0) if x.role == "main_building")
+    ref = w.spawn_building(0, "refinery", int(hq.x // TILE) + 4, int(hq.y // TILE) + 2)
+    ref.complete = True
+    b = w.barrels[0]
+    b["x"], b["y"] = ref.dock[0] + 4 * TILE, ref.dock[1] + 6 * TILE
+    t = _tanker(w, b["x"] - 2 * TILE, b["y"])
+    w.players[0].oil = 100.0
+    oil0 = w.players[0].oil
+    w.cmd_smart([t.id], b["x"], b["y"])
+    for _ in range(30 * 40):
+        w.update(1 / 30)
+        if w.players[0].oil > oil0 + 10:
+            break
+    assert w.players[0].oil > oil0 + 10 and t.cargo < data.TANKER_CAPACITY
 
 
 def test_a_shell_sets_off_the_barrel_and_the_chain_reaction():
@@ -157,7 +203,8 @@ def barrel_scene(app):
         for dy in range(-4, 5):
             if m.in_bounds(tx + dx, ty + dy):
                 p.explored[(ty + dy) * m.width + tx + dx] = True
-    h = w.spawn_unit(0, "harvester", b["x"] + 4 * TILE, b["y"])
+    h = w.spawn_unit(0, "bulldozer", b["x"] + 4 * TILE, b["y"])
+    w.cmd_tanker([h.id], True)                         # barrels are loaded by tankers
     motion(app, (500, 360))
     g.camera.center_on(b["x"], b["y"])
     app.step(1 / 60)
@@ -198,8 +245,7 @@ def test_hover_shows_the_oil_drop_cursor_and_right_click_fetches_the_barrel(make
         w.update(1 / 30)
         if not any(x["id"] == oil_id for x in w.barrels):
             break
-    assert w.players[0].oil >= oil0 + 200
-    assert not any(x["id"] == oil_id for x in w.barrels)
+    assert h.cargo >= min(100, 1) or w.players[0].oil > oil0       # loaded (or even delivered)
 
 
 def test_no_oil_drop_cursor_for_units_that_cannot_collect_or_unseen_barrels(make_app):

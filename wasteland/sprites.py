@@ -378,6 +378,19 @@ class SpriteBank:
             self._building_sprites[key] = spr
         return spr
 
+    #: team colour of an unoccupied (neutral) garrison building: light grey, no team
+    NEUTRAL_COLOR = (206, 204, 196)
+
+    def neutral_building(self, faction: str, role: str) -> Sprite:
+        """The same model with a neutral grey banner: a free fortified ruin (section 22)."""
+        key = ("n", faction, role)
+        spr = self._building_sprites.get(key)
+        if spr is None:
+            spr = _fin(render(self._building_model(faction, role, "complete"), 0.0,
+                              self.NEUTRAL_COLOR))
+            self._building_sprites[key] = spr
+        return spr
+
     def building_shadow(self, faction: str, role: str, state: str = "complete") -> Sprite:
         """Soft ground shadow of a building (anchor relative to footprint top-left)."""
         if state not in BUILDING_STATES:
