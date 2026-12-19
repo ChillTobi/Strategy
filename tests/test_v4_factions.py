@@ -442,8 +442,11 @@ def test_fire_hurts_everyone_by_armour_class_but_not_aircraft():
     run(w, 2.0)
     lost = {k: u.max_hp - u.hp for k, u in units.items()}
     for pid in (RAIDERS, COALITION):          # own units burn as well
-        assert (lost[(pid, "soldier")] > lost[(pid, "buggy")] > lost[(pid, "cannon_truck")]
-                > lost[(pid, "heavy")] > 0)
+        assert lost[(pid, "soldier")] > lost[(pid, "buggy")] > lost[(pid, "cannon_truck")] > 0
+        assert lost[(pid, "cannon_truck")] >= lost[(pid, "heavy")] > 0
+    # the Coalition's Bastion heavy tank stays heavy armour; the Scrap Crawler is medium
+    assert lost[(COALITION, "cannon_truck")] > lost[(COALITION, "heavy")]
+    for pid in (RAIDERS, COALITION):
         assert lost[(pid, "light_heli")] == 0
         assert lost[(pid, "soldier")] == pytest.approx(
             data.FIRE_DPS["infantry"] * 2.0, rel=0.25)

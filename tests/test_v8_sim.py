@@ -175,10 +175,11 @@ def test_an_auto_target_gives_way_to_an_attacker_in_range():
 def test_the_hawk_does_not_empty_its_magazine_into_armour_or_buildings():
     w = arena()
     keep_alive(w)
-    hawk = w.spawn_unit(0, "light_heli", T(30), T(30))
-    tank = w.spawn_unit(1, "heavy", T(33), T(30))
+    # the Vulture Copter (Raiders) against the Coalition's heavy tank (heavy armour)
+    hawk = w.spawn_unit(1, "light_heli", T(30), T(30))
+    tank = w.spawn_unit(0, "heavy", T(33), T(30))
     disarm(tank)
-    ref = w.spawn_building(1, "refinery", 26, 33)
+    ref = w.spawn_building(0, "refinery", 26, 33)
     w.drain_events()
     assert shots_by(w, hawk.id, 5.0) == 0
     assert hawk.ammo == hawk.ammo_max and hawk.order == "idle"
