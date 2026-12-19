@@ -3235,6 +3235,8 @@ class World:
     def warhead_factor(self, warhead: str, target: Entity) -> float:
         """Damage multiplier of ``warhead`` on ``target``: the armour table,
         x ``FortifyDef.resist_mult`` vs bullets on a fortified unit."""
+        if warhead in getattr(target.defn, "immune_warheads", ()):
+            return 0.0
         f = data.damage_multiplier(warhead, target.armor)
         if target.kind == "unit" and target.fortify_state == "fortified":
             fd = target.defn.fortify
@@ -4004,6 +4006,8 @@ class World:
         for k, e, pid, _ in heat.values():
             if not e.alive:
                 continue
+            if "flame" in getattr(e.defn, "immune_warheads", ()):
+                continue                # a Torcher walks through its own fire
             if e.kind == "unit":
                 e.fire_t = self.time
             dmg = data.FIRE_DPS.get(e.armor, 0.0) * min(k, data.FIRE_STACK_CAP) * dt

@@ -83,7 +83,7 @@ def test_splash_damage_falls_off_and_spares_friends():
     wd = data.WEAPONS["truck_cannon"]
     w.fire(shooter, wd, target)
     assert run_until(w, lambda: not w.projectiles, 2.0)
-    full = wd.damage * data.damage_multiplier("cannon", "heavy")
+    full = wd.damage * data.damage_multiplier("cannon", target.armor)
     assert target.hp == pytest.approx(target.max_hp - full)
     # linear falloff inside the 16 px splash radius
     assert 0 < hp - near.hp < full
