@@ -972,6 +972,9 @@ class InputController:
             if not ok:
                 self.game.notify(reason or "Recon not ready", "warn")
                 return False
+        if mode == "scanner" and getattr(self.world, "storm_active", False):
+            self.game.notify("Sandstorm - no recon", "warn")     # (section 26)
+            return False
         if mode == "launch":
             ok, reason = self.world.can_launch_missile(self.target_actors(mode)[0].id)
             if not ok:
@@ -2357,8 +2360,9 @@ class InputController:
         elif mode == "mark":
             u, reason = self.mark_sniper(wx, wy)
             for s_ in acts:
+                rng_fn = getattr(w, "mark_range_px", None)     # (halved in a sandstorm)
                 _dashed_circle(surf, (255, 214, 70, 110), cam.world_to_screen(s_.x, s_.y),
-                               s_.sight_px)
+                               rng_fn(s_) if rng_fn is not None else s_.sight_px)
             md = acts[0].defn.mark
             rings = w.mark_rings({"pid": self.pid, "x": wx, "y": wy, "radius": md.radius_px})
             if u is not None and rings.get("outer", 0.0) > 0:

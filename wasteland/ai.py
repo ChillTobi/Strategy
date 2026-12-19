@@ -2274,6 +2274,12 @@ class AIController:
     def _think_military(self) -> None:
         w = self.world
         _, _, combat = self._classify_units()
+        storm = self._storm_state()
+        if storm != "clear":
+            # sandstorm (section 26): aircraft land before it hits and sit it
+            # out - grounded ones leave the waves and the defence
+            self._storm_air(storm)
+            combat = [u for u in combat if not getattr(u, "storm_grounded", False)]
         alive = {u.id for u in combat}
         self.wave = [i for i in self.wave if i in alive]
         self.retreating = [i for i in self.retreating if i in alive]
@@ -2362,7 +2368,7 @@ class AIController:
         for i in ids:
             u = w.get(i)
             if u is not None and u.kind == "unit" and u.order not in ABILITY_ORDERS \
-                    and not u.immobile:
+                    and not u.immobile and not getattr(u, "storm_grounded", False):
                 out.append(i)
         return out
 
@@ -3237,6 +3243,39 @@ class AIController:
         return [u for u in home if u.id not in taken]
 
     # -- scouting --------------------------------------------------------
+    # -- sandstorm (ARCHITECTURE.md section 26) -------------------------------
+    def _storm_state(self) -> str:
+        """``"clear"``, ``"warning"`` (a sandstorm is coming) or ``"storm"``."""
+        info = getattr(self.world, "storm_info", None)
+        return info()["state"] if info is not None else "clear"
+
+    def _storm_air(self, state: str) -> None:
+        """Before a sandstorm hits, every own aircraft in the air lands: on a
+        heliport (``cmd_land``; a full one queues and is forced down beside
+        it), a transport with a vehicle on the sling sets it down where it
+        is, without a heliport it just stops.  Once the storm rages the
+        grounded aircraft get no orders at all."""
+        if state != "warning":
+            return
+        w = self.world
+        ferry_heli = self.ferry["heli"] if self.ferry is not None else None
+        for u in w.units_of(self.pid):
+            if (not u.alive or not u.is_air or u.carried_by is not None or u.id == ferry_heli
+                    or getattr(u, "storm_grounded", False) or u.landed or u.touchdown):
+                continue
+            if u.order == "land" or u.order == "repair" or (
+                    u.order == "rearm" and u.rearm_state != "no_pad"):
+                continue        # on its way to a pad already
+            if u.carried is not None:
+                if u.order != "unload":
+                    w.cmd_unload([u.id], u.x, u.y)
+                continue
+            if "land" in u.defn.abilities and \
+                    w.nearest_rearm_pad(self.pid, u.x, u.y, u) is not None:
+                w.cmd_land([u.id])
+            elif u.order != "idle" or u.moving:
+                w.cmd_stop([u.id])
+
     def _manage_scout(self, home) -> None:
         w = self.world
         if self.known_buildings:
@@ -3261,6 +3300,8 @@ class AIController:
         if u is None:
             self.scout_id = None
             return
+        if u.is_air and self._storm_state() != "clear":
+            return              # (sandstorm: an air scout sits it out)
         gx, gy = self.enemy_guess
         if not u.moving or u.order == "idle" or _dist(u.x, u.y, gx, gy) < 3 * TILE:
             if _dist(u.x, u.y, gx, gy) < 4 * TILE:
@@ -3309,7 +3350,7 @@ class AIController:
         for u in list(combat) + self._heavies():
             if (u.id in busy or not u.defn.repairable or u.order in ABILITY_ORDERS
                     or u.immobile or u.id in self.artillery
-                    or u.hp >= u.max_hp * lim
+                    or u.hp >= u.max_hp * lim or getattr(u, "storm_grounded", False)
                     or _dist(u.x, u.y, bx, by) > DEFENSE_ZONE_TILES * TILE):
                 continue
             if u.defn.bomb_load is not None and u.bombs < u.bombs_max:
@@ -3331,7 +3372,7 @@ class AIController:
         w = self.world
         broke = w.players[self.pid].oil < REPAIR_GIVE_UP_OIL
         for u in w.units_of(self.pid):
-            if u.order != "repair" or not u.alive:
+            if u.order != "repair" or not u.alive or getattr(u, "storm_grounded", False):
                 continue
             state = u.repair_state
             if state == "repairing" and not broke:
@@ -3532,6 +3573,8 @@ class AIController:
     def _manage_bombers(self, threatened: bool) -> None:
         """Loaded, idle heavy helicopters fly bomb runs (they rearm on their own)."""
         w = self.world
+        if self._storm_state() != "clear":
+            return              # no air orders around a sandstorm (section 26)
         ferry_heli = self.ferry["heli"] if self.ferry is not None else None
         ready = []
         for h in self._heavies():
@@ -3599,6 +3642,24 @@ class AIController:
 
     def _manage_ferry(self) -> None:
         """A heavy helicopter flies a fresh vehicle from home to a distant wave."""
+        storm = self._storm_state()
+        if storm != "clear":
+            # sandstorm (section 26): a ferry on its way sets the vehicle down
+            # before the storm hits (or is called off); none starts meanwhile
+            f = self.ferry
+            if f is not None:
+                h = self.world.get(f["heli"])
+                f["t"] = self.time          # (the timeout pauses)
+                if h is None or not h.alive:
+                    self.ferry = None
+                elif storm == "warning" and h.carried is None:
+                    self._end_ferry(h)
+                elif storm == "warning" and h.order != "unload" \
+                        and not getattr(h, "storm_grounded", False):
+                    self.world.cmd_unload([h.id], h.x, h.y)
+                elif h.carried is None:
+                    self._end_ferry(h)
+            return
         if self.ferry is not None:
             self._drive_ferry(self.ferry)
             return
@@ -4172,7 +4233,14 @@ class AIController:
         also catches those the army keeps moving); scanner boxes are dropped
         where the AI needs eyes."""
         w = self.world
+        if self._storm_state() != "clear":
+            return              # no air orders around a sandstorm (section 26)
         for u in combat:
+            if u.is_air and u.order == "land" and u.defn.bomb_load is None \
+                    and u.rearm_state != "reloading":
+                # a Hawk parked on a pad for the sandstorm: back to work
+                w.cmd_stop([u.id])
+                continue
             if u.ammo_max > 0 and u.ammo <= 0 and u.order not in ("rearm", "land") and \
                     u.carried_by is None and \
                     w.nearest_rearm_pad(self.pid, u.x, u.y, u) is not None:
@@ -4401,7 +4469,8 @@ class AIController:
             return False
         if self.time - self._mark_t.get(sniper.id, -1e9) < MARK_PAUSE:
             return False
-        cands = [e for e in w.visible_enemies(self.pid, sniper.x, sniper.y, sniper.sight_px)
+        cands = [e for e in w.visible_enemies(self.pid, sniper.x, sniper.y,
+                                              self._mark_reach(sniper))
                  if not e.is_air and not (e.kind == "building" and e.defn.wall)]
         if not cands:
             return False
@@ -4487,7 +4556,7 @@ class AIController:
         # sight (out of the defence's range); it marks a point in between
         v = self.known_buildings[bid]
         half = max(v[5], v[6]) * TILE / 2.0
-        sd = min(SIEGE_SNIPER_TILES * TILE, snipers[0].sight_px - TILE * 0.5)
+        sd = min(SIEGE_SNIPER_TILES * TILE, self._mark_reach(snipers[0]) - TILE * 0.5)
         ssx, ssy = self._snap(tx + dx * (half + sd), ty + dy * (half + sd))
         self.siege = {"target": bid, "x": tx, "y": ty, "spot": [spot[0], spot[1]],
                       "sspot": [ssx, ssy], "trucks": [u.id for u in trucks],
@@ -4524,9 +4593,9 @@ class AIController:
         # just inside its sight of the footprint's near edge, out of reach
         spotter, sspot = None, None
         cands = sorted((u for u in units if not self._is_lobber(u) and u.weapons),
-                       key=lambda u: (-u.sight_px, u.id))
+                       key=lambda u: (-self._sight_px(u), u.id))
         for u in cands + lobbers:
-            sd = half + u.sight_px - 0.7 * TILE
+            sd = half + self._sight_px(u) - 0.7 * TILE
             if u.is_air:
                 sx_, sy_ = tx + dx * sd, ty + dy * sd
                 if self._air_danger(sx_, sy_) > 0.0:
@@ -4580,8 +4649,17 @@ class AIController:
                     (s.order in ("idle", "attack") or not s.moving):
                 self._move([s.id], ssx, ssy)
 
-    @staticmethod
-    def _siege_mark_point(tgt, sniper) -> Tuple[float, float]:
+    def _sight_px(self, u) -> float:
+        """Effective sight (px) of own unit ``u`` (halved in a sandstorm)."""
+        f = getattr(self.world, "sight_px_of", None)
+        return f(u) if f is not None else u.sight_px
+
+    def _mark_reach(self, sniper) -> float:
+        """How far (px) ``sniper`` places an artillery mark (halved in a sandstorm)."""
+        f = getattr(self.world, "mark_range_px", None)
+        return f(sniper) if f is not None else sniper.sight_px
+
+    def _siege_mark_point(self, tgt, sniper) -> Tuple[float, float]:
         """Mark centre for shelling ``tgt``: its centre when the sniper sees
         that far (the bombardment scatters over the whole mark, so a centred
         mark puts the most shells on it), else the nearest point the sniper
@@ -4589,7 +4667,7 @@ class AIController:
         dx, dy = sniper.x - tgt.x, sniper.y - tgt.y
         d = max(1.0, math.hypot(dx, dy))
         half = max(tgt.w, tgt.h) * TILE / 2.0 if tgt.kind == "building" else 0.0
-        reach = sniper.sight_px - 0.5 * TILE
+        reach = self._mark_reach(sniper) - 0.5 * TILE
         k = min(d, max(0.0, d - reach), half + sniper.defn.mark.radius_px * 0.8)
         return tgt.x + dx / d * k, tgt.y + dy / d * k
 

@@ -28,6 +28,7 @@ from .mapgen import OIL, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
 from .settings import (DIFFICULTIES, HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
                        RESOURCE_LEVELS, SIM_DT, TILE, WEATHERS)
+from .weather import STORM_HOLD_TEXT, STORM_RECON_REASON, StormMixin
 
 #: fog of war is recomputed every this many ticks (~0.27 s at 30 Hz)
 FOG_EVERY = 8
@@ -250,8 +251,9 @@ class Player:
 # World
 # ---------------------------------------------------------------------------
 
-class World:
-    """Complete simulation state plus the command / query API."""
+class World(StormMixin):
+    """Complete simulation state plus the command / query API (the
+    sandstorm rules live in :class:`wasteland.weather.StormMixin`)."""
 
     def __init__(self, seed: int, map_size="medium", human_faction: str = "coalition",
                  difficulty: str = "normal", fog_of_war: bool = True, _empty: bool = False,
@@ -287,6 +289,7 @@ class World:
         self.weather = weather if weather in WEATHERS else "clear"
         if _map is not None and _map.num_players < len(slots):
             raise ValueError(f"the map has {_map.num_players} starts for {len(slots)} players")
+        self._init_weather()            # sandstorm schedule (section 26)
         self.map: GameMap = _map if _map is not None else \
             GameMap.generate(self.seed, size, num_players=len(slots), resources=self.resources,
                              map_type=self.map_type)
@@ -862,13 +865,17 @@ class World:
         ones = self._ones
         for p in self.players:
             p.visible[:] = self._zero
+        storm = self.storm_on       # sandstorm: sight halved, no recon (section 26)
         for e in self.entities.values():
             if not e.alive:
                 continue
+            if storm and e.kind == "unit" and e.defn.is_object:
+                continue        # a recon scanner box sees nothing in the storm
             p = self.players[e.owner]
             vis, exp = p.visible, p.explored
             cx, cy = int(e.x // TILE), int(e.y // TILE)
-            r = int(e.sight_tiles + (max(e.w, e.h) // 2 if e.kind == "building" else 0))
+            r = int((self.sight_tiles_of(e) if storm else e.sight_tiles)
+                    + (max(e.w, e.h) // 2 if e.kind == "building" else 0))
             if e.kind == "building" and not e.complete:
                 if e.build_progress <= 0.0:
                     continue    # a bare site sees nothing until a bulldozer works on it
@@ -891,7 +898,7 @@ class World:
                 exp[row + x0:row + x1] = seg
         # temporary reveals (com station recon) work like normal vision
         for r in self.reveals:
-            if r["until"] > self.time:
+            if r["until"] > self.time and not (storm and r.get("kind") == "recon"):
                 self._reveal_circle(r["pid"], r["x"], r["y"], r["radius"])
 
     def _reveal_circle(self, pid: int, x: float, y: float, radius_px: float) -> None:
@@ -1088,7 +1095,9 @@ class World:
 
     def _mobile(self, units: List[Unit]) -> List[Unit]:
         """``units`` without the immobile (fortified / deploying) ones; those
-        refuse the move with one ``cannot_move`` event per command."""
+        refuse the move with one ``cannot_move`` event per command.  In a
+        sandstorm the grounded aircraft refuse too (section 26)."""
+        units = self._airworthy(units)
         stuck = [u for u in units if u.immobile]
         if not stuck:
             return units
@@ -1213,7 +1222,7 @@ class World:
         movers = []
         bombers = []
         refused: List[Tuple[Unit, str]] = []
-        for u in self._units(ids):
+        for u in self._airworthy(self._units(ids)):
             if u is target or (u.owner == target.owner and not force):
                 continue
             if self._bomber_ready(u, need_bombs=False) and not target.air_layer:
@@ -1291,7 +1300,7 @@ class World:
         n = 0
         bombers = []
         refused: List[Tuple[Unit, str]] = []
-        for u in self._units(ids):
+        for u in self._airworthy(self._units(ids)):
             if self._bomber_ready(u, need_bombs=False):
                 bombers.append(u.id)
                 continue
@@ -1498,6 +1507,9 @@ class World:
         ``force``), else the ground point (:meth:`cmd_attack_ground`).
         Towers among ``ids`` take a target in their range.  Returns the
         action (see :meth:`attack_action`; ``""``: nothing could attack)."""
+        ids = self._storm_ids(ids)          # grounded aircraft refuse (section 26)
+        if not ids:
+            return ""
         action = self.attack_action(ids, x, y)
         if not action:
             units = [u for u in self._units(ids) if u.defn.can_attack_cmd]
@@ -1529,7 +1541,7 @@ class World:
 
     def cmd_smart(self, ids, x: float, y: float) -> None:
         """Right-click semantics (see ARCHITECTURE.md sections 5 and 9)."""
-        units = self._units(ids)
+        units = self._airworthy(self._units(ids))     # (section 26)
         if not units:
             return
         pid = units[0].owner
@@ -2341,7 +2353,10 @@ class World:
         if mode not in ("transport", "bomber"):
             return 0
         n = 0
-        for u in self._units(ids):
+        units = self._units(ids)
+        units = [u for u in units if u.landed] + self._airworthy(
+            [u for u in units if not u.landed])     # (section 26)
+        for u in units:
             ok, _reason = self.can_set_heli_mode(u.id, mode)
             if not ok or u.heli_mode == mode:
                 continue
@@ -2366,6 +2381,8 @@ class World:
             return False, "Not a heavy helicopter"
         if mode not in ("transport", "bomber"):
             return False, "Unknown mode"
+        if u.storm_grounded and not u.landed:
+            return False, "Sandstorm - only on a heliport pad"
         if mode == "bomber" and u.carried is not None:
             return False, "Unload the vehicle first"
         if mode == "bomber" and u.passengers:
@@ -2411,7 +2428,7 @@ class World:
             x, y = t.x, t.y
         x, y = self.clamp_point(x, y)
         n = 0
-        for u in self._units(ids):
+        for u in self._airworthy(self._units(ids)):
             d = u.defn
             if d.bomb_load is None or u.heli_mode != "bomber" or u.has_cargo:
                 continue
@@ -2436,7 +2453,7 @@ class World:
     def cmd_rearm(self, ids) -> None:
         """Send helicopters with something to reload (bombs, ammunition, the
         scanner box) to the best own heliport; they lift off when done."""
-        for u in self._units(ids):
+        for u in self._airworthy([u for u in self._units(ids) if not u.landed]):
             if u.landed or u.order == "rearm" or not u.needs_rearm(self):
                 continue
             u.clear_orders(self)
@@ -2460,7 +2477,12 @@ class World:
         """
         pad = self.get(pad_id) if pad_id is not None else None
         n = 0
-        for u in self._units(ids):
+        units = self._units(ids)
+        # section 26: in a sandstorm only helicopters already on a pad may
+        # take the order (they stay there)
+        units = [u for u in units if u.landed] + self._airworthy(
+            [u for u in units if not u.landed])
+        for u in units:
             if "land" not in u.defn.abilities or not u.is_air:
                 continue
             if pad is not None and not self.rearm_pad_usable(pad, u.owner):
@@ -2494,7 +2516,8 @@ class World:
         u.order = "rearm"
         u.rearm_state = "no_pad"
         u.wait_t = 1.0
-        if home is not None and math.hypot(home[0] - u.x, home[1] - u.y) > TILE:
+        if (home is not None and math.hypot(home[0] - u.x, home[1] - u.y) > TILE
+                and not u.storm_grounded):
             u.set_goal(self, *home)
         if notify:
             self.emit("no_rearm_pad", pid=u.owner, id=u.id, x=u.x, y=u.y)
@@ -2618,7 +2641,7 @@ class World:
         ``"to_unit"`` -> ``"landing"`` -> ``"loading"``), the vehicle is
         lifted / the infantry walk over and board (order ``"board"``), then
         it takes off.  Returns the number of helicopters ordered."""
-        helis = [u for u in self._units(heli_ids) if self._loader(u)]
+        helis = self._airworthy([u for u in self._units(heli_ids) if self._loader(u)])
         cargo = [e for e in self._units(target_ids) if e not in helis]
         n = 0
         used = set()
@@ -2668,6 +2691,9 @@ class World:
                 or h.owner != inf[0].owner):
             return 0
         take = [e for e in inf if self.can_load(h, e)]
+        if take and h.storm_grounded:
+            self._airworthy([h])        # a grounded Atlas cannot land to load (section 26)
+            return 0
         if not take:
             reason = ("Switch to transport mode" if h.defn.flying
                       and h.heli_mode != "transport" else "No room on board")
@@ -2836,8 +2862,21 @@ class World:
         With no clear spot within ``UNLOAD_SEARCH_TILES`` of (x, y) the order
         is refused with an ``unload_failed`` event (the helicopter keeps its
         cargo and its current order).
+
+        Section 26: a transport grounded by the sandstorm in the field lets
+        its passengers out where it sits; other grounded ones refuse.
         """
-        for u in self._units(heli_ids):
+        units = self._units(heli_ids)
+        if self.storm_on:
+            down = [u for u in units if u.storm_grounded and u.storm_down]
+            for u in down:
+                if u.passengers:
+                    before = len(u.passengers)
+                    self.unload_cargo(u)
+                    if len(u.passengers) == before:
+                        self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y)
+            units = self._airworthy([u for u in units if u not in down])
+        for u in units:
             if not u.has_cargo:
                 continue
             if u.defn.ground_transport:
@@ -3003,6 +3042,8 @@ class World:
 
         ``back``: where it flies to after reloading (default: beside the pad).
         """
+        if u.storm_grounded:
+            return False        # held on the ground by the sandstorm (section 26)
         pad = self.nearest_rearm_pad(u.owner, u.x, u.y, u)
         if pad is None:
             return False
@@ -3214,6 +3255,8 @@ class World:
             return False, "Disabled"
         if not b.operational:
             return False, "No power"
+        if self.recon_blocked():
+            return False, STORM_RECON_REASON    # section 26
         if b.recon_cd > 0.0:
             return False, f"Recharging {int(math.ceil(b.recon_cd))} s"
         return True, ""
@@ -3276,8 +3319,11 @@ class World:
         return True
 
     def reveals_of(self, pid: int) -> List[dict]:
-        """Active temporary reveals of player ``pid`` (GFX draws them)."""
-        return [r for r in self.reveals if r["pid"] == pid and r["until"] > self.time]
+        """Active temporary reveals of player ``pid`` (GFX draws them; a
+        com station scan is suspended - not shown - in a sandstorm)."""
+        storm = self.storm_on
+        return [r for r in self.reveals if r["pid"] == pid and r["until"] > self.time
+                and not (storm and r.get("kind") == "recon")]
 
     def cmd_drop_scanner(self, ids, x: float, y: float) -> int:
         """Helicopters carrying a scanner box fly to (x, y) and drop it there
@@ -3287,7 +3333,15 @@ class World:
         x, y = self.clamp_point(x, y)
         best = None
         bestd = 1e18
-        for u in self._units(ids):
+        units = self._units(ids)
+        if self.recon_blocked():
+            # section 26: no recon in a sandstorm (the helicopters are grounded)
+            droppers = [u for u in units if u.scanners > 0 and u.defn.scanner is not None]
+            if droppers:
+                self.emit("cannot_move", pid=droppers[0].owner, id=droppers[0].id,
+                          ids=[u.id for u in droppers], reason=STORM_RECON_REASON)
+            return 0
+        for u in units:
             if u.scanners <= 0 or u.defn.scanner is None or u.carried_by is not None:
                 continue
             d = math.hypot(u.x - x, u.y - y)
@@ -3438,7 +3492,7 @@ class World:
             return False, "No mark"
         if not self.map.in_bounds(int(x // TILE), int(y // TILE)):
             return False, "Outside the map"
-        if math.hypot(x - u.x, y - u.y) > u.sight_px:
+        if math.hypot(x - u.x, y - u.y) > self.mark_range_px(u):
             return False, "Out of sight"
         return True, ""
 
@@ -3481,7 +3535,10 @@ class World:
     def designate_range(self, u: Unit) -> float:
         """How far (px, gap) sniper ``u`` designates: ``DESIGNATE_RANGE_MULT``
         x its weapon range."""
-        return u.ground_range() * data.DESIGNATE_RANGE_MULT
+        r = u.ground_range() * data.DESIGNATE_RANGE_MULT
+        if self.storm_hinders(u):
+            r *= data.STORM_MARK_RANGE_MULT     # sandstorm (section 26)
+        return r
 
     def _designatable(self, u: Unit, t: Optional[Entity]) -> str:
         """Why ``u`` cannot keep / get a designation on ``t`` ("" if it can;
@@ -3818,6 +3875,8 @@ class World:
             d = math.hypot(x - shooter.x, y - shooter.y)
             spread = (mark["radius"] * (1.0 + f.mark_scatter * min(1.0, d / reach))
                       * f.mark_precision)       # section 14: 25 % more precise
+            if self.storm_on:
+                spread *= data.STORM_MARK_SPREAD_MULT   # sandstorm (section 26)
             ang = self.rng.uniform(0.0, 2.0 * math.pi)
             r = spread * math.sqrt(self.rng.random())
             x, y = x + math.cos(ang) * r, y + math.sin(ang) * r
@@ -3868,11 +3927,12 @@ class World:
         """Closest damaged own ground vehicle within the engineer's sight."""
         best = None
         bestd = 1e18
-        for e in self._query(eng.x, eng.y, eng.sight_px):
+        sight = self.sight_px_of(eng)
+        for e in self._query(eng.x, eng.y, sight):
             if not self.field_repairable(e, eng):
                 continue
             d = math.hypot(e.x - eng.x, e.y - eng.y)
-            if d <= eng.sight_px and d < bestd:
+            if d <= sight and d < bestd:
                 best, bestd = e, d
         return best
 
@@ -4800,6 +4860,9 @@ class World:
         if t is not None:
             p.track_id = t.id
             p.track_pid = b.owner
+        if self.storm_on:
+            # sandstorm (section 26): the strike is imprecise
+            self._scatter_missile(p, f"launch:{b.id}:{self.tick}")
         self.projectiles.append(p)
         b.missile_state = ""
         b.missile_progress = 0.0
@@ -4835,8 +4898,11 @@ class World:
         None while the missile flies)."""
         now = self.time
         self.missile_afterglow = [m for m in self.missile_afterglow if m["until"] > now]
-        out = [{"x": p.tx, "y": p.ty, "radius": p.weapon.splash, "pid": p.owner,
-                "flying": True, "left": None}
+        # (a storm-scattered missile: the mark sits on the AIMED point and
+        # grows by the possible miss - section 26)
+        out = [{"x": self.missile_aim(p)[0], "y": self.missile_aim(p)[1],
+                "radius": p.weapon.splash + p.scatter, "pid": p.owner,
+                "flying": True, "left": None, "scatter": p.scatter}
                for p in self.missiles_in_flight(pid)]
         out += [{"x": m["x"], "y": m["y"], "radius": m["radius"], "pid": m["pid"],
                  "flying": False, "left": m["until"] - now}
@@ -4877,6 +4943,8 @@ class World:
         """
         if not 0 <= pid < len(self.players) or self.players[pid].low_power:
             return False
+        if self.storm_on:
+            return False        # disturbed by the sandstorm (section 26)
         for e in self.entities.values():
             if (e.kind == "building" and e.owner == pid and e.complete
                     and e.defn.provides_radar and e.enabled):
@@ -4903,6 +4971,11 @@ class World:
                              "order": u.order if u.order in ("attack", "attack_ground",
                                                              "bombard", "ram") else "",
                              "point": u.fire_pos if u.order == "attack_ground" else None}
+        if u.storm_grounded:
+            # section 26: held on the ground by the sandstorm until it ends
+            out["storm"] = {"grounded": True, "landing": u.storm_spot is not None,
+                            "left": max(0.0, self.storm_end - self.time),
+                            "passengers": bool(u.passengers) and u.storm_down}
         if u.ammo_max > 0:
             out["ammo"] = {"ammo": u.ammo, "max": u.ammo_max, "reload": u.reload,
                            "state": u.rearm_state}
@@ -5030,7 +5103,7 @@ class World:
                            "permanent": True,
                            "age": self.time - m.get("placed", self.time) if m else 0.0,
                            "rings": self.mark_rings(m) if m else None,
-                           "range": u.sight_px, "radius": d.mark.radius_px,
+                           "range": self.mark_range_px(u), "radius": d.mark.radius_px,
                            "duration": d.mark.duration}
         if d.can_sabotage:
             sd = d.sabotage
@@ -5772,12 +5845,13 @@ class World:
         """Closest damaged own infantry within the medic's sight."""
         best = None
         bestd = 1e18
-        for e in self._query(medic.x, medic.y, medic.sight_px):
+        sight = self.sight_px_of(medic)
+        for e in self._query(medic.x, medic.y, sight):
             if (e.kind != "unit" or e is medic or e.owner != medic.owner or not e.alive
                     or not e.is_infantry or e.hp >= e.max_hp):
                 continue
             d = math.hypot(e.x - medic.x, e.y - medic.y)
-            if d <= medic.sight_px and d < bestd:
+            if d <= sight and d < bestd:
                 best, bestd = e, d
         return best
 
@@ -6219,6 +6293,10 @@ class World:
         item["progress"] = min(1.0, item["progress"] + dt / max(0.1, udef.build_time) * f)
         if item["progress"] < 1.0:
             return
+        if self.storm_holds_production(udef):
+            item["wait"] = "storm"      # section 26: it waits for the storm to pass
+            return
+        item.pop("wait", None)
         if udef.flying:
             pos = (b.x, b.y)
             occ = self.get(b.docked_id) if b.defn.rearms_aircraft else None
@@ -6628,21 +6706,31 @@ class World:
                 self.emit("low_power", pid=p.id)
             p.was_low_power = low
         radar = [False] * len(self.players)
+        jammed = self.storm_on          # the sandstorm disturbs every radar (section 26)
         for e in self.entities.values():
             if e.kind == "building":
                 e.powered = not self.players[e.owner].low_power
-                if e.defn.provides_radar and e.complete and e.powered and e.enabled:
-                    radar[e.owner] = True
+                if e.defn.provides_radar:
+                    e.jammed = jammed
+                    if e.complete and e.powered and e.enabled:
+                        radar[e.owner] = True
+        storm_flip = self._storm_flip_tick == self.tick
         for p in self.players:
-            if radar[p.id] != p.had_radar:
-                self.emit("radar", pid=p.id, online=radar[p.id])
-            p.had_radar = radar[p.id]
+            on = radar[p.id] and not jammed
+            if on != p.had_radar:
+                if radar[p.id] and (jammed or storm_flip):
+                    self.emit("radar", pid=p.id, online=on, reason="sandstorm")
+                else:
+                    self.emit("radar", pid=p.id, online=on)
+            p.had_radar = on
 
     def update(self, dt: float = SIM_DT) -> None:
         """Advance the simulation by ``dt`` seconds (one fixed tick)."""
         self.tick += 1
         self.time += dt
         ev0 = len(self._events)
+        if self.weather == "sandstorm":
+            self._update_weather()          # storm warning / start / end (section 26)
         self._rebuild_buckets()
         self._update_power()
         self._serve_paths()
@@ -6996,7 +7084,8 @@ class World:
         # aircraft keep some distance from each other (a helicopter sitting on
         # a pad or hooking / setting down a vehicle holds its spot)
         n = len(air)
-        held = [a.dock_id is not None or a.carry_state in ("hooking", "lowering") for a in air]
+        held = [a.dock_id is not None or a.carry_state in ("hooking", "lowering")
+                or a.storm_grounded for a in air]       # (grounded by a sandstorm)
         for i in range(n):
             a = air[i]
             for j in range(i + 1, n):
@@ -7114,6 +7203,7 @@ class World:
             "next_mark_id": self.next_mark_id,
             "fires": [dict(f) for f in self.fires],
             "next_fire_id": self.next_fire_id,
+            **self._weather_to_dict(),      # weather (section 26)
         }
 
     def _pending_path_ids(self) -> List[int]:
@@ -7197,4 +7287,5 @@ class World:
         w._apply_all_upgrades()
         w._populated = bool(d.get("populated", bool(w.entities)))
         w._buckets_dirty = True
+        w._weather_from_dict(d)             # weather (section 26; old saves: clear)
         return w

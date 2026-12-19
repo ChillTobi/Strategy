@@ -255,6 +255,8 @@ Otherwise → move. Air units ignore terrain.
 {"type":"production_refund", "pid", "id", "amount"}      # queue of a destroyed producer refunded
 {"type":"game_over", "winner": pid | None}               # None = draw (both sides wiped out together)
 {"type":"player_defeated", "pid"}                        # section 25: a player is out (before game_over)
+{"type":"storm_warning", "eta", "start", "duration"}     # sandstorm games only (section 26), global
+{"type":"storm_start", "until", "duration"} / {"type":"storm_end", "index"}   # global
 ```
 
 ### Entities (`entities.py`)
@@ -2964,3 +2966,102 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   players. `GameOverScene` has one stats column per player (the human first; header = label in
   the player colour, faction, WINNER / DEFEATED / FIGHTING ON), its window widens with the
   players (`LABEL_W + 60 + COL_W * n`, clamped to the screen; 6 columns fit 1024x600).
+
+## 26. Weather: sandstorm
+
+New Game option `weather` (`settings.WEATHERS`: `"clear"` | `"sandstorm"`), stored as `World.weather`.
+All storm rules live in `wasteland/weather.py` (`StormMixin`, a base class of `World`); the rest of the
+code calls a few hooks. Tests: `tests/test_v26_sandstorm.py`.
+
+### 26.1 Schedule and state
+- Only `weather == "sandstorm"` ever storms; `World.update` calls `_update_weather()` first thing
+  (before `_update_power`), clear games skip it and never touch `world.rng` (their simulation is
+  unchanged).
+- Storm `k` (0, 1, ...): `weather.storm_start_after(seed, k, prev_end)` draws from
+  `random.Random(f"storm:{seed}:{k}")`: the first starts at `uniform(STORM_FIRST)` s (420-660), each
+  next one `uniform(STORM_INTERVAL)` s (540-900) after the previous ended; it lasts `STORM_DURATION`
+  (120 s); `storm_warning` fires `STORM_WARNING` (30 s) before. `weather.storm_times(seed, n)` lists them.
+- State: `storm_k`, `storm_start`, `storm_end`, `storm_on`, `storm_warned`. Saved in `World.to_dict`
+  as `"weather"` and `"storm": {"k", "start", "end", "on", "warned"}`; a save without them loads as
+  clear weather (`_weather_from_dict`).
+- Queries: `world.storm_active` (gameplay effects on / off), `world.storm_level()` 0..1 (visuals only:
+  fades in over `STORM_RAMP` s with a little dust just before, out over the last `STORM_RAMP` s),
+  `world.storm_info()` -> `{"state": "clear"|"warning"|"storm", "start", "end", "eta", "remaining",
+  "index", "level"}` (HUD, AI), `world.storm_imminent()` (warning or raging),
+  `world.storm_hinders(e)` (raging and `e` is not `storm_immune`).
+- Events (global, no pid): `storm_warning` (`eta`), `storm_start` (`until`, `duration`), `storm_end`.
+  Per aircraft: `storm_landing` (pid, id, role, x, y: the spot it comes down on), `storm_crash`
+  (pid, id, role, x, y, `landed`; followed by `destroyed`), `storm_damage` (pid, id, role, x, y,
+  `damage`), and `landed` with `storm: True` for every touchdown that is not a crash. The `radar`
+  event fires for every player whose radar drops / returns with `reason: "sandstorm"`.
+
+### 26.2 Effects while the storm rages
+The Sand Mutant (`UnitDef.storm_immune`) is exempt from every unit-level effect (sight, mark range).
+1. **Radar jammed.** `has_radar` and the `_update_power` radar loop are False; `Building.jammed`
+   (derived, not saved) marks radar buildings (`radar_active` False, status "Radar jammed - sandstorm").
+   The minimap shows sand-tinted static with "SANDSTORM" and the remaining time.
+2. **No recon.** `can_recon` -> `(False, "Sandstorm")`; running com station scans (`reveals` with
+   `kind == "recon"`) neither reveal nor draw (`reveals_of`) until they expire; recon scanner boxes
+   (objects) see nothing; `cmd_drop_scanner` refuses (one `cannot_move`, reason "Sandstorm"), the
+   SCANNER target mode does not open. Muzzle-flash reveals and the main building DETECTOR still work.
+3. **Marks.** `designate_range` and the artillery mark range `mark_range_px(u)` (the sniper's
+   UNHALVED sight x `STORM_MARK_RANGE_MULT` - 50 %, not 25 %; `can_mark`, `ability_state["mark"]["range"]`,
+   the input preview and the AI use it) are halved; shells into a mark spread `STORM_MARK_SPREAD_MULT`
+   (x2) wider (`fire_at_point`). A cruise missile launched in the storm, or homing on a designation
+   when it starts, gets a deterministic miss (`_scatter_missile`, seeded per seed / storm / launch):
+   `Projectile.aim_dx`, `aim_dy` (offset of the impact from the aim; a homing missile adds it to the
+   target's position) and `scatter` (largest miss = `STORM_MISSILE_SCATTER` x splash); saved with the
+   projectile (defaults 0). `missile_marks` centres the mark on the AIMED point with
+   `radius = splash + scatter` and a `scatter` key (the view adds a dashed ring for the blast).
+4. **Sight halved.** `world.sight_tiles_of(e)` / `sight_px_of(e)` (x `STORM_SIGHT_MULT`) for every unit
+   and building; `_update_fog` uses it (and runs at once at storm start and end), as do the medic /
+   engineer target searches and the AI's sight-based siege maths. With the fog off sight changes nothing.
+5. **Aircraft.** At storm start every aircraft in the air (not sitting on a pad - also one already
+   over the pad it holds - and not a transport touched down in the field) drops its order and comes
+   down on `_storm_landing_spot` (nearest passable tile without building / fire / ground unit, apart
+   from the other aircraft coming down, within `STORM_LAND_SEARCH_TILES` = 12; none: it crashes at
+   once). New saved `Unit` fields: `storm_grounded` (held on the ground until the storm ends) and
+   `storm_spot` (the forced landing in progress). `Unit._storm_hold` flies it there and lets it sink;
+   at touchdown `World.storm_touchdown` rolls `storm_landing_outcome(u)` (deterministic:
+   `random.Random(f"stormfall:{seed}:{k}:{uid}")`): `STORM_CRASH_CHANCE` crash (a sling vehicle is set
+   down first, losing `STORM_DAMAGE_FRAC` of its max hp; infantry on board bail out hurt like from a
+   ground carrier; the aircraft is destroyed), `STORM_DAMAGE_CHANCE` heavy damage (`STORM_DAMAGE_FRAC`
+   of max hp, never below 1 hp), else safe. While grounded: `target_altitude` is `PAD_ALTITUDE` on a
+   pad / `LANDED_ALTITUDE` elsewhere (a stop or a lost pad never lifts it), `storm_down` (off any pad)
+   makes it a ground target (`air_layer` False), it neither moves nor shoots; on a pad it reloads /
+   is repaired but never leaves (`_update_rearm`, `_update_repair`); a touched-down transport finishes
+   unloading / boarding infantry (no vehicle lift). Orders are refused with ONE `cannot_move` per
+   command, reason `weather.STORM_GROUNDED_REASON` ("Sandstorm - aircraft grounded"): `_mobile`
+   (move, patrol, attack-move, repair), `cmd_attack`, `cmd_attack_ground`, `cmd_attack_at`, `cmd_smart`,
+   `cmd_bomb`, `cmd_rearm`, `cmd_land` / `cmd_set_heli_mode` (allowed for helicopters on a pad),
+   `cmd_load`, `cmd_board` (onto a grounded Atlas), `cmd_unload` (a grounded transport in the field lets
+   its passengers out where it sits); `start_rearm` returns False and `hold_no_pad` does not fly.
+   `ability_state(uid)["storm"] = {"grounded", "landing", "left", "passengers"}`. Finished aircraft wait
+   in the production queue (`item["wait"] = "storm"`, status "... ready - waiting for the storm").
+   At storm end the flags clear: aircraft lift off and hover on the spot (idle), pad helicopters
+   that came to rearm leave. While a storm is announced or raging a helicopter parked on a pad with
+   order `land` does not make room for a queued one.
+
+### 26.3 Presentation
+- **View** (`stormfx.py`, called from `WorldRenderer._draw_storm` after the fog, before the overlays,
+  clipped to the battlefield): a sand-coloured haze plus three pre-rendered tileable layers (dust
+  billows, fine and coarse streaks) scrolled with the camera and the wind; intensity `storm_level()`,
+  clock = the effects clock (stops while paused). Scanner rings are hidden in the storm; grounded
+  aircraft sit still (no hover bob).
+- **HUD**: warning "Sandstorm in 30 s - land your aircraft", start / end notifications (the storm
+  `radar` events are not repeated), a flashing "SANDSTORM IN 0:25" countdown during the warning and a
+  "SANDSTORM 1:43" banner (top centre of the view) while it rages, storm texts in the minimap tooltip,
+  the com station info and the unit info ("Grounded - sandstorm 1:12").
+- **Sound** (`SYNTH_VERSION` 9): `storm_wind`, a seamless wind bed in `LOOP_NAMES` (not a burst loop)
+  whose level follows `storm_level()` in `update_world`; `storm_gust` at the start; `alarm` for the
+  warning; `radar_off` / `radar_on` at start / end; a crash / hard landing of an own aircraft is heard.
+
+### 26.4 AI
+`AIController._storm_state()`; during the warning `_storm_air` lands every airborne aircraft once
+(`cmd_land` on a heliport - a full one queues and is forced down next to it; a transport with a vehicle
+sets it down where it is; without heliport a `cmd_stop`). Around a storm (warning or raging) it issues
+no air orders: bombers, ferries (a running ferry sets its vehicle down / ends; its timeout pauses),
+Hawk rearming and scanner drops pause, an air scout waits; grounded aircraft are filtered out of the
+army (`_think_military`, `_free_ids`, repairs). Recon and designations go through `can_recon` /
+`can_designate`, so they stop / shrink by themselves. After the storm Hawks parked with order `land`
+are released (`cmd_stop`).

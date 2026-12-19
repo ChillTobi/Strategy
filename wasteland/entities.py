@@ -611,6 +611,12 @@ class Unit(Entity):
         self.med_targets: List[int] = []
         self.med_t = 0.0            # s until the next target choice
         self.med_pulse_t = 0.0      # s until the next "med_heal" event
+        # -- sandstorm (ARCHITECTURE.md section 26) --------------------------------
+        #: an aircraft the storm holds on the ground (until it ends): it does
+        #: not take off, move or shoot; off a pad it is a ground target
+        self.storm_grounded = False
+        #: forced landing in progress: the spot it comes down on (None: down)
+        self.storm_spot: Optional[Tuple[float, float]] = None
 
     _FIELDS = ("order", "path", "moving", "anim", "cargo", "harvest_state", "goal",
                "path_pending", "move_queue", "patrol_pts", "patrol_i", "patrol_wait",
@@ -642,11 +648,13 @@ class Unit(Entity):
                "dig_state", "dig_t", "knife_cd", "knife_left", "knife_id", "remote_id",
                "remote_target", "remote_t", "garrison_site",
                # Patrol Jeep / MedVehicle (section 15)
-               "med_active", "med_targets", "med_t", "med_pulse_t")
+               "med_active", "med_targets", "med_t", "med_pulse_t",
+               # sandstorm (section 26)
+               "storm_grounded", "storm_spot")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
-                     "scoop_pos", "designate_pos")
+                     "scoop_pos", "designate_pos", "storm_spot")
 
     def to_dict(self) -> dict:
         d = super().to_dict()
@@ -700,8 +708,14 @@ class Unit(Entity):
                 and self.z <= self.target_altitude() + 0.5)
 
     @property
+    def storm_down(self) -> bool:
+        """Held on the ground by a sandstorm off any pad (after its forced
+        landing): a ground target like a touched-down transport (section 26)."""
+        return self.storm_grounded and self.storm_spot is None and self.dock_id is None
+
+    @property
     def air_layer(self) -> bool:
-        return self.defn.flying and not self.touchdown
+        return self.defn.flying and not self.touchdown and not self.storm_down
 
     @property
     def has_min_range(self) -> bool:
@@ -887,6 +901,13 @@ class Unit(Entity):
         """Height (world z) an aircraft climbs / sinks to in its current state."""
         if not self.is_air:
             return 0.0
+        if self.storm_grounded:
+            # sandstorm (section 26): down on the pad / the ground until it
+            # ends - nothing else (a stop, a lost pad) makes it climb
+            if self.carried is not None:
+                return float(data.CARRY_HANG_Z + 2)
+            return float(data.PAD_ALTITUDE if self.dock_id is not None
+                         else data.LANDED_ALTITUDE)
         if self.dock_id is not None and (self.rearm_state in ("reloading", "landed")
                                          or self.repair_state in ("repairing", "no_oil",
                                                                   "parked")):
@@ -1158,6 +1179,10 @@ class Unit(Entity):
             v.tick_carried(world, dt)
         if d.med_vehicle is not None:
             world.update_med_vehicle(self, dt)
+        if self.storm_grounded and self._storm_hold(world, dt):
+            self.anim += dt
+            self.last_pos = (self.x, self.y)
+            return
         self.acquire_t -= dt
         scan = False
         if self.acquire_t <= 0.0:
@@ -1216,7 +1241,7 @@ class Unit(Entity):
             self._update_designate(world, dt)
         else:
             self._update_idle(world, dt, scan)
-        if self.weapons and not self.salvo_launching():
+        if self.weapons and not self.salvo_launching() and not self.storm_grounded:
             self.update_weapons(world, dt, can_fire=not self.hold_fire)
             if (self.ammo_max > 0 and self.ammo <= 0 and self.order in AUTO_REARM_ORDERS
                     and self.carried_by is None):
@@ -1230,6 +1255,41 @@ class Unit(Entity):
         if d.ground_transport and self.passengers:
             for p in self.passengers:       # riding along (section 15)
                 p.x, p.y = self.x, self.y
+
+    def _storm_hold(self, world, dt: float) -> bool:
+        """An aircraft grounded by the sandstorm (section 26).  Returns True
+        when this tick is handled here: a forced landing in progress (fly
+        to the spot, sink, touch down and roll), or sitting on the ground
+        (no movement, no shots; the order is kept for after the storm).
+        On a pad, reloading / repairing go on (False: the order runs, it
+        just never leaves the pad); a transport that touched down in the
+        field finishes loading / unloading."""
+        self.target_id = None
+        spot = self.storm_spot
+        if spot is not None:
+            sx, sy = spot
+            if math.hypot(sx - self.x, sy - self.y) > 2.0:
+                if self.goal is None or math.hypot(self.goal[0] - sx, self.goal[1] - sy) > 1.0:
+                    self.set_goal(world, sx, sy)
+                if self.step_move(world, dt) or math.hypot(sx - self.x, sy - self.y) <= 2.0:
+                    self.x, self.y = sx, sy
+                return True
+            if self.goal is not None or self.path_pending:
+                self.stop_moving()
+            self.x, self.y = sx, sy
+            if self.z <= self.target_altitude() + 0.5:
+                world.storm_touchdown(self)
+            return True
+        if self.dock_id is not None and self.order in ("rearm", "land", "repair"):
+            return False
+        if self.dock_id is None and (
+                (self.order == "unload" and self.carry_state == "unloading")
+                or (self.order == "pickup" and self.carry_state == "loading"
+                    and self.carry_target_id is None)):
+            return False        # (infantry only: a vehicle is not lifted in the storm)
+        if self.goal is not None or self.path_pending:
+            self.stop_moving()
+        return True
 
     def _tick_modes(self, world, dt: float) -> None:
         """Fortify deploy / undeploy timer and the trophy system's reload."""
@@ -2546,7 +2606,15 @@ class Unit(Entity):
             self.become_idle()
             return
         full = self.hp >= self.max_hp - 1e-6
+        hold = self.storm_grounded      # sandstorm: it never leaves the pad (section 26)
+        if hold and self.dock_id != st.id:
+            if self.goal is not None or self.path_pending:
+                self.stop_moving()
+            return
         if full and not self.repair_park:
+            if hold:
+                self.repair_state = "parked"
+                return
             self._finish_repair(world, st)
             return
         # out of oil for a while: give up instead of blocking the pad / queue
@@ -2554,7 +2622,7 @@ class Unit(Entity):
             self.wait_t = 0.0
         else:
             self.wait_t += dt
-            if self.wait_t > REPAIR_NO_OIL_PATIENCE:
+            if self.wait_t > REPAIR_NO_OIL_PATIENCE and not hold:
                 self.wait_t = 0.0
                 world.emit("repair_aborted", pid=self.owner, id=self.id, station=st.id,
                            x=self.x, y=self.y)
@@ -2577,7 +2645,7 @@ class Unit(Entity):
             # parked on the pad (it can be sold here); makes room for others
             self.repair_state = "parked"
             self._turret_targets(world, scan)
-            if scan and world.pad_wanted(st, self):
+            if scan and not hold and world.pad_wanted(st, self):
                 self._leave_pad(world, st, None)
             return
         if self.repair_state not in ("repairing", "no_oil"):
@@ -2595,6 +2663,9 @@ class Unit(Entity):
                 self.hp = self.max_hp
                 world.emit("repair_finished", pid=self.owner, id=self.id, station=st.id,
                            x=self.x, y=self.y)
+                self.repair_state = "parked"
+            elif hold:
+                self.hp = self.max_hp       # done: it leaves once the storm is over
                 self.repair_state = "parked"
             else:
                 self._finish_repair(world, st)
@@ -2759,8 +2830,14 @@ class Unit(Entity):
         ``rearm_return`` or just beside the pad); ``"land"`` stays landed
         until ordered away or another helicopter waits for the pad."""
         stay = self.order == "land"
+        #: sandstorm (section 26): it reloads on the pad but never leaves it
+        hold = self.storm_grounded
         pad = world.get(self.rearm_id) if self.rearm_id is not None else None
         on_pad = pad is not None and self.dock_id == pad.id
+        if hold and not (on_pad and world.rearm_pad_usable(pad, self.owner)):
+            if self.goal is not None or self.path_pending:
+                self.stop_moving()
+            return
         if not stay and not on_pad and not self.needs_rearm(world):
             # nothing (left) to reload
             self.release_dock(world)
@@ -2819,13 +2896,20 @@ class Unit(Entity):
                 if self.reload < 1.0:
                     return
                 self._reloaded(world)
-            if not stay:
+            if not stay and not hold:
                 self._leave_pad(world, pad, self.rearm_return)
                 return
             self.rearm_state = "landed"
             self.reload = 1.0
-        if scan and world.pad_queue_waiting(pad, self):
+        if hold:
+            return
+        if not stay:
+            # reloaded while a sandstorm held it here: off it goes now
+            self._leave_pad(world, pad, self.rearm_return)
+            return
+        if scan and not world.storm_imminent() and world.pad_queue_waiting(pad, self):
             # parked on the pad, but another helicopter wants to land: make room
+            # (not with a sandstorm coming: it stays to sit the storm out)
             self._leave_pad(world, pad, None)
 
     def _reloaded(self, world) -> None:
@@ -3173,6 +3257,12 @@ class Unit(Entity):
 
     def status_text(self) -> str:
         """Short human readable state for the HUD."""
+        if self.storm_grounded and self.dock_id is None:
+            if self.storm_spot is not None:
+                return "Emergency landing - sandstorm"
+            if not (self.order in ("pickup", "unload")
+                    and self.carry_state in ("loading", "unloading")):
+                return "Grounded - sandstorm"
         if self.defn.can_harvest:
             cap = self.defn.cargo_capacity
             txt = {"to_rig": "Driving to oil rig", "loading": "Loading oil",
@@ -3324,6 +3414,8 @@ class Building(Entity):
         #: running research: {"id": upgrade id, "progress": 0..1, "cost": oil paid}
         self.research: Optional[dict] = None
         self.recon_cd = 0.0         # com station: s until the recon ability is ready
+        #: radar disturbed by a sandstorm (derived every tick, not saved; section 26)
+        self.jammed = False
         self.pad_queue: List[int] = []   # heliport: helicopters waiting to land, in order
         # -- faction update (ARCHITECTURE.md section 11) -------------------------
         self.burn_t = 0.0           # oil rig: s it keeps burning (0 = not on fire)
@@ -3401,7 +3493,7 @@ class Building(Entity):
     def radar_active(self) -> bool:
         """A completed, powered, enabled radar building (com station)."""
         return (self.defn.provides_radar and self.complete and self.alive and self.powered
-                and self.enabled)
+                and self.enabled and not self.jammed)
 
     @property
     def operational(self) -> bool:
@@ -3453,10 +3545,14 @@ class Building(Entity):
         if self.queue:
             q = self.queue[0]
             name = data.unit_def(self.faction, q["role"]).name
+            if q.get("wait") == "storm":
+                return f"{name} ready - waiting for the storm"   # section 26
             return f"Producing {name} {int(q['progress'] * 100)}%"
         if self.defn.needs_power_to_fire and not self.powered:
             return "Offline - low power"
         if self.defn.provides_radar:
+            if self.jammed:
+                return "Radar jammed - sandstorm"
             return "Radar online" if self.powered else "Radar offline - low power"
         if self.defn.repair_rate > 0 and self.docked_id is not None:
             return "Repairing"
@@ -3521,10 +3617,11 @@ class Projectile:
     _FIELDS = ("x", "y", "z", "angle", "kind", "owner", "alive", "weapon_id", "target_id",
                "tx", "ty", "tz", "speed", "damage", "shooter_id", "sx", "sy", "sz", "air",
                "travelled", "total", "fall_t", "fall_time", "force", "splash",
-               "track_id", "track_pid")
+               "track_id", "track_pid", "aim_dx", "aim_dy", "scatter")
     #: fields added after the first release: (name, default) for old saves
     _DEFAULTS = {"fall_t": 0.0, "fall_time": 0.0, "force": False, "splash": None,
-                 "track_id": None, "track_pid": None}
+                 "track_id": None, "track_pid": None, "aim_dx": 0.0, "aim_dy": 0.0,
+                 "scatter": 0.0}
 
     def __init__(self, x: float, y: float, z: float, weapon: data.WeaponDef, owner: int,
                  target: Optional[Entity], tx: float, ty: float, tz: float,
@@ -3560,6 +3657,11 @@ class Projectile:
         #: flies on to the last designated position); splash damage only
         self.track_id: Optional[int] = None
         self.track_pid: Optional[int] = None
+        #: sandstorm miss of a cruise missile (section 26): offset (px) of the
+        #: impact from the aimed point, and the largest possible miss (0: none)
+        self.aim_dx = 0.0
+        self.aim_dy = 0.0
+        self.scatter = 0.0
 
     @property
     def weapon(self) -> data.WeaponDef:
@@ -3577,7 +3679,10 @@ class Projectile:
         if self.track_id is not None:
             tr = world.get(self.track_id)
             if tr is not None and world.is_designated(tr.id, self.track_pid):
-                self.tx, self.ty = tr.x, tr.y
+                if self.scatter:
+                    self.tx, self.ty = world.clamp_point(tr.x + self.aim_dx, tr.y + self.aim_dy)
+                else:
+                    self.tx, self.ty = tr.x, tr.y
             else:
                 self.track_id = None    # designation gone: on to the last position
         dx = self.tx - self.x

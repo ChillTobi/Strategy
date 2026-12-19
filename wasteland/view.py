@@ -48,7 +48,7 @@ from typing import Dict, Optional, Tuple
 
 import pygame
 
-from . import data, models
+from . import data, models, stormfx
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
 K = HEIGHT_SCALE
@@ -464,6 +464,8 @@ class WorldRenderer:
                 self.terrain.draw_fog(surf, cam_x, cam_y, vr, player)
         if own_missiles:
             self._draw_projectiles(surf, own_missiles, ox, oy, vr)
+        # ---- sandstorm haze and blowing sand (section 26) ------------------
+        self._draw_storm(surf, vr, cam_x, cam_y)
 
         # ---- overlays ------------------------------------------------------
         self._draw_reveals(surf, viewer_pid, ox, oy, vr)
@@ -693,8 +695,9 @@ class WorldRenderer:
         anim = getattr(u, "anim", 0.0)
         flying = getattr(u.defn, "flying", False)
         grounded = bool(getattr(u, "touchdown", False)) or (
-            getattr(u, "dock_id", None) is not None and flying
-            and hasattr(u, "target_altitude") and z <= u.target_altitude() + 0.5)
+            (getattr(u, "dock_id", None) is not None
+             or (getattr(u, "storm_grounded", False) and getattr(u, "storm_spot", 1) is None))
+            and flying and hasattr(u, "target_altitude") and z <= u.target_altitude() + 0.5)
         if z > 0 and flying and not grounded:
             z += math.sin(anim * 2.3 + u.id) * 1.2          # gentle hover bob
         falling = self._scanner_fall(u)
@@ -2104,6 +2107,12 @@ class WorldRenderer:
             self._ring(surf, c, rad + 2 * pulse, (40, 10, 8), 3)
             self._ring(surf, c, rad + 2 * pulse, col, 1)
             self._ring(surf, c, rad * 0.45, col, 1, 8, -self.anim_time)
+            scatter = float(m.get("scatter") or 0.0)
+            if scatter > 0.0 and rad - scatter > 6.0:
+                # sandstorm (section 26): the outer circle is the possible
+                # miss; the dashed one the blast of an exact hit
+                self._ring(surf, c, rad - scatter, (230, 180, 100), 1, 18,
+                           self.anim_time * 0.4)
             r = int(rad + 6)
             for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 pygame.draw.line(surf, col, (int(c[0] + dx * (r - 6)), int(c[1] + dy * (r - 6))),
@@ -2286,8 +2295,19 @@ class WorldRenderer:
 
     SCAN_PERIOD = 2.4
 
+    def _draw_storm(self, surf, vr, cam_x: float, cam_y: float) -> None:
+        """The sandstorm over the battlefield (``World.storm_level``)."""
+        level_fn = getattr(self.world, "storm_level", None)
+        level = level_fn() if level_fn is not None else 0.0
+        if level > 0.01:
+            stormfx.draw_storm(surf, vr, level, stormfx.storm_clock(self.effects, self.world),
+                               cam_x, cam_y)
+
     def _draw_scanner_rings(self, surf, ground, pid, ox, oy) -> None:
-        """Own scanner boxes send out a faint radar ring to their sight radius."""
+        """Own scanner boxes send out a faint radar ring to their sight radius
+        (none in a sandstorm: the boxes see nothing then, section 26)."""
+        if getattr(self.world, "storm_active", False):
+            return
         for u in ground:
             if u.owner != pid or getattr(u.defn, "category", "") != "object":
                 continue

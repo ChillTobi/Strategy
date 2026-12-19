@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 8
+SYNTH_VERSION = 9
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -76,7 +76,7 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocan
             "missile_incoming": 0.8, "missile_blast": 0.5, "missile_alarm": 3.0,
             "missile_ready": 1.0, "lock": 0.15, "death": 0.12, "medic": 1.6, "wrench": 1.3,
             "construct": 2.2, "heli_land": 0.8, "heli_takeoff": 0.8, "rev_light": 0.3,
-            "rev_truck": 0.3, "rev_heavy": 0.3, "rev_dozer": 0.3}
+            "rev_truck": 0.3, "rev_heavy": 0.3, "rev_dozer": 0.3, "storm_gust": 3.0}
 #: maximum simultaneous instances of one sound
 _MAX_VOICES = {"mg": 4, "rifle": 4, "pistol": 2, "heli_mg": 3, "autocannon": 3, "hq_cannon": 2,
                "flak": 3, "sniper": 2, "cannon": 3, "tank_cannon": 3, "tower_cannon": 2,
@@ -105,7 +105,7 @@ _GAIN = {"mg": 0.42, "rifle": 0.38, "pistol": 0.3, "heli_mg": 0.4, "autocannon":
          "missile_incoming": 0.55, "missile_blast": 1.0, "missile_alarm": 0.55,
          "missile_ready": 0.6, "lock": 0.45, "death": 0.5, "medic": 0.4, "wrench": 0.4,
          "construct": 0.42, "heli_land": 0.55, "heli_takeoff": 0.55, "rev_light": 0.45,
-         "rev_truck": 0.5, "rev_heavy": 0.55, "rev_dozer": 0.5}
+         "rev_truck": 0.5, "rev_heavy": 0.55, "rev_dozer": 0.5, "storm_gust": 0.6}
 _VOICE_GAIN = 0.55          # radio acknowledgements (all "voice_*" sounds)
 
 #: mixing categories: priority (higher wins a channel) and simultaneous voices
@@ -181,10 +181,14 @@ _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": 
                  "catapult_truck": "loop_truck", "heavy": "loop_heavy",
                  "bulldozer": "loop_dozer", "harvester": "loop_harvester",
                  "light_heli": "rotor_light", "heavy_heli": "rotor_heavy"}
+#: the sandstorm's wind bed (section 26): a loop like the engines, but its
+#: level follows ``World.storm_level()`` instead of the units
+STORM_LOOP = "storm_wind"
 LOOP_NAMES = ("loop_light", "loop_truck", "loop_heavy", "loop_dozer", "loop_harvester",
-              "rotor_light", "rotor_heavy")
+              "rotor_light", "rotor_heavy", STORM_LOOP)
 _LOOP_GAIN = {"loop_light": 0.2, "loop_truck": 0.22, "loop_heavy": 0.28, "loop_dozer": 0.22,
-              "loop_harvester": 0.16, "rotor_light": 0.26, "rotor_heavy": 0.32}
+              "loop_harvester": 0.16, "rotor_light": 0.26, "rotor_heavy": 0.32,
+              STORM_LOOP: 0.42}
 _LOOP_FADE = 1.6            # volume change per second (fade in / out)
 #: section 14 (R6): rotors are no continuous bed any more - a helicopter given
 #: a move order to a new position is heard for ROTOR_BURST s (the last
@@ -194,7 +198,7 @@ ROTOR_BURST = 2.0
 #: engines work the same way since: every vehicle sent to a new position is
 #: heard for ROTOR_BURST s (one burst per engine class for a group order), and
 #: there is no engine bed while vehicles just keep driving
-BURST_LOOPS = LOOP_NAMES
+BURST_LOOPS = tuple(n for n in LOOP_NAMES if n != STORM_LOOP)
 ROTOR_FADE = 0.8
 #: a new burst of the same rotor class starts no sooner than this (s) after the last
 ROTOR_RETRIGGER = 0.6
@@ -864,6 +868,35 @@ def _rotor_loop(rng: random.Random, *, length: float = 1.0, blade_hz: float = 18
     return _norm(_sat(_norm(out, 1.0), drive), PEAK)
 
 
+def _storm_wind(rng: random.Random, length: float = 3.0) -> List[float]:
+    """Seamless sandstorm bed: a low roar, a hissing sand band and a faint
+    howl, all breathing with slow gusts (whole cycles per loop)."""
+    L = _n(length)
+    roar = _norm(_cyclic(_lp, _cyclic(_lp, _noise(rng, L), 260.0), 420.0), 1.0)
+    sand = _norm(_cyclic(_hp, _cyclic(_lp, _noise(rng, L), 3800.0), 900.0), 1.0)
+    howl = _norm(_cyclic(_lp, _cyclic(_hp, _noise(rng, L), 500.0), 700.0), 1.0)
+    out = [0.0] * L
+    p1, p2 = rng.uniform(0, TAU), rng.uniform(0, TAU)
+    for i in range(L):
+        a = TAU * i / L
+        g1 = 0.72 + 0.28 * math.sin(a + p1)             # one big gust per loop
+        g2 = 0.8 + 0.2 * math.sin(3 * a + p2)           # faster flutter
+        out[i] = roar[i] * 0.95 * g1 + sand[i] * 0.42 * g2 * g1 + howl[i] * 0.3 * g2
+    return _norm(_sat(_norm(out, 1.0), 1.3), PEAK)
+
+
+def _storm_gust(rng: random.Random) -> List[float]:
+    """The front of the sandstorm hitting: a rising and falling whoosh."""
+    n = _n(2.6)
+    body = _lp_sweep(_noise(rng, n), 300.0, 2400.0)
+    hiss = _hp(_noise(rng, n), 1500.0)
+    out = [0.0] * n
+    for i in range(n):
+        env = math.sin(math.pi * i / n) ** 2            # swells up and dies away
+        out[i] = (body[i] + hiss[i] * 0.25 * env) * env
+    return _norm(_mul(_sat(_norm(out, 1.0), 1.4), _fade(n, 0.01, 0.2)), PEAK)
+
+
 def _engine_rev(rng: random.Random, *, dur: float = 1.1, idle: float = 25.0, top: float = 60.0,
                 rise: float = 0.3, settle: float = 0.65, tau: float = 0.012, fc: float = 900.0,
                 res_hz: float = 110.0, res: float = 0.5, rumble: float = 0.35,
@@ -1515,6 +1548,9 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                                            clank_hz=6.0, hiss=0.05, drive=1.9), 2, _P2)
     add("heli_takeoff", lambda r: _rotor_spool(r, up=True))
     add("heli_land", lambda r: _rotor_spool(r, up=False))
+    # -- weather (section 26) -------------------------------------------------------------
+    add(STORM_LOOP, _storm_wind)
+    add("storm_gust", _storm_gust)
     # -- people --------------------------------------------------------------------------
     for fac in data.FACTION_IDS:
         for kind in ACK_KINDS:
@@ -2298,6 +2334,15 @@ class SoundManager:
             elif t == "player_defeated":
                 # free-for-all (section 25): our base fell / an opponent is out
                 self.play("power_down" if event.get("pid") == self.human_pid else "complete")
+            elif t == "storm_warning":
+                self.play("alarm")                      # a sandstorm is coming (section 26)
+            elif t == "storm_start":
+                self.play("storm_gust")
+                self.play("radar_off")
+            elif t == "storm_end":
+                self.play("radar_on")
+            elif t in ("storm_crash", "storm_damage") and event.get("pid") == self.human_pid:
+                self.play("explosion_medium" if t == "storm_crash" else "crumble", 1.0, x, y)
             elif event.get("pid") != self.human_pid:
                 return
             elif t == "repair_started":
@@ -2307,7 +2352,8 @@ class SoundManager:
             elif t == "reloaded":
                 self.play("reloaded")
             elif t == "radar":
-                self.play("radar_on" if event.get("online") else "radar_off")
+                if event.get("reason") != "sandstorm":      # (storm_start / end play it)
+                    self.play("radar_on" if event.get("online") else "radar_off")
             elif t == "unit_ready":
                 self.play("unit_ready")
             elif t == "building_complete":
@@ -2422,11 +2468,19 @@ class SoundManager:
                 self._scan_units(world, pid)
             except (AttributeError, TypeError, KeyError, ValueError):
                 pass
+        level = getattr(world, "storm_level", None)
+        try:
+            lvl = float(level()) if level is not None else 0.0
+        except (TypeError, ValueError):
+            lvl = 0.0
+        wind = self._loops[STORM_LOOP]
+        wind.target = _LOOP_GAIN[STORM_LOOP] * max(0.0, min(1.0, lvl))
+        wind.pan = 0.0
         self._run_loops(dt)
 
     def _scan_units(self, world, pid: int) -> None:
         lr = self.listener
-        targets = {n: [0, 0.0, 0.0, 0.0] for n in LOOP_NAMES}   # count, best att, sum x*a, sum a
+        targets = {n: [0, 0.0, 0.0, 0.0] for n in BURST_LOOPS}  # count, best att, sum x*a, sum a
         seen: Dict[int, bool] = {}
         goals: Dict[int, Optional[tuple]] = {}
         now = self._clock()
