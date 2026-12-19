@@ -966,6 +966,41 @@ def _aa_jeep(f, P) -> UnitModel:
     return UnitModel(body=m, turret=t, turret_mount=(-4.2, 0.0), muzzle=(9.8, 14.0))
 
 
+def _ifv(f, P) -> UnitModel:
+    """Coalition infantry fighting vehicle: a low tracked hull with a sloped
+    front, a troop compartment with side firing ports and a rear hatch, a
+    turret with a machine cannon and a twin rocket pod (anti-air / anti-armour).
+    Only the Coalition builds it; the Raiders model is the same hull."""
+    m = Model()
+    for yc in (-7.2, 7.2):
+        m.add(_track(-12.5, 12.5, yc, 4.4, 5.6, P, 5))
+    m.add(box_at(-11.5, -5.8, 2.0, 11.0, 5.8, 6.0, P.dark))              # lower hull
+    m.add(prism_y([(-11.6, 6.0), (9.5, 6.0), (12.2, 7.8), (8.2, 8.4),
+                   (-11.6, 8.4)], -6.6, 6.6, P.main))                    # upper hull, sloped nose
+    m.add(box_at(-11.6, -6.6, 6.0, -4.4, 6.6, 8.4, P.main2))             # rear engine deck
+    for s_ in (-1, 1):                                                   # side firing ports
+        for x in (-3.0, 2.0, 6.5):
+            m.add(box_at(x - 1.4, s_ * 6.6 - 0.2 if s_ > 0 else -6.6 - 0.2, 4.2,
+                         x + 1.4, (s_ * 6.6 + 0.2) if s_ > 0 else (-6.6 + 0.2), 5.4, P.dark))
+    m.add(box_at(9.5, -4.6, 6.4, 11.0, 4.6, 7.4, (0, 0, 0), team=True))  # team mark
+    m.add(box_at(-11.8, -4.2, 2.8, -11.2, 4.2, 6.2, P.dark))             # rear ramp hatch
+    m.add(box_at(-11.6, -1.4, 8.4, -5.0, 1.4, 9.0, P.metal))             # hatch rail
+    # turret
+    t = Model()
+    t.add(cylinder(4.6, 1.0, 12, P.dark, z=8.4))
+    t.add(hull([(5.0, -3.6, 9.4), (5.0, 3.6, 9.4), (-3.4, -4.6, 9.4), (-3.4, 4.6, 9.4),
+                (4.0, -2.8, 12.6), (4.0, 2.8, 12.6), (-3.0, -3.6, 12.6), (-3.0, 3.6, 12.6)],
+               P.main))
+    t.add(box_at(-3.0, -4.6, 9.4, 0.2, 4.6, 10.6, P.main2))              # sensor pack
+    t.add(box_at(-2.0, 1.8, 12.6, 3.0, 4.6, 15.2, P.gun))                 # twin rocket pod
+    t.add(box_at(-2.0, -4.6, 12.6, 3.0, -1.8, 15.2, P.gun))
+    for y in (2.9, 4.0, -2.9, -4.0):
+        t.add(cyl_between((3.0, y, 13.9), (9.5, y, 13.9), 0.45, 6, P.gun))
+    t.add(cyl_between((5.0, 0, 11.2), (13.0, 0, 11.2), 0.7, 8, P.gun))  # machine cannon
+    t.add(cylinder(0.9, 1.6, 8, P.gun, x=5.0, y=0, z=11.2))
+    return UnitModel(body=m, turret=t, turret_mount=(-0.5, 0.0), muzzle=(13.0, 11.2))
+
+
 def _heavy(f, P) -> UnitModel:
     coal = f == "coalition"
     m = Model()
@@ -1528,6 +1563,7 @@ _UNIT_BUILDERS = {
     "medic": lambda f, P: _infantry(f, P, "medic"),
     "buggy": _buggy,
     "patrol_jeep": _patrol_jeep,
+    "ifv": _ifv,
     "cannon_truck": _cannon_truck,
     "aa_jeep": _aa_jeep,
     "heavy": _heavy,

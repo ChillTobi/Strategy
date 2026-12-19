@@ -2679,3 +2679,8 @@ units only matter for new games.
 ### 19.y Raiders armour classes and flame immunity
 
 Raiders-only overrides in `data._build_units` (`_RAIDER_ARMOR`, `_RAIDER_IMMUNE`): the Scrap Crawler (`heavy`) and the Guzzler (`harvester`) are **medium** armour, the Barrel Slinger (`catapult_truck`) is **light**. The Coalition keeps heavy armour for its Bastion Tank and Oil Harvester; the Screamer Truck and the Scrap Dozer were already medium. `UnitDef.immune_warheads`: the Torcher (`flamethrower`) takes no flame damage, from direct hits (`World.warhead_factor` returns 0) or from burning ground (`World._burn` skips it).
+
+### 19.v Coalition IFV
+
+`UNITS[("coalition", "ifv")]`: medium armour, 520 hp, speed 80, 950 oil, built at the Factory with no extra requirement, `troop_capacity` 5 (boards and unloads like the Atlas and the Patrol Jeep). Weapons: `hq_machine_cannon` (air + ground) and `ifv_rocket` (60 dmg, 7 tiles, 4 s reload, air + ground). Model `models._ifv` (tracked hull, turret with machine cannon and twin rocket pod); `loop_heavy` engine bed; AI weight in every army mix. Coalition only; the Raiders never see it.
+
