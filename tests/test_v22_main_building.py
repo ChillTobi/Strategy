@@ -206,7 +206,7 @@ def test_tanker_mode_capacity_field_limit_and_explosion():
     hq(w)
     d = w.spawn_unit(0, "bulldozer", T(20), T(20))
     assert w.cmd_tanker([d.id], True) == 1
-    assert d.tanker and d.defn.cargo_capacity == 200 and not d.defn.can_build
+    assert d.tanker and d.defn.cargo_capacity == 100 and not d.defn.can_build
     assert not w.cmd_build(d.id, "power_plant", 24, 24)             # cannot build
     f = w.map.oil_fields[0]
     assert f.deep or True
@@ -214,7 +214,7 @@ def test_tanker_mode_capacity_field_limit_and_explosion():
     left = w.tanker_field_left(f)
     assert abs(left - 0.1 * f.capacity) < 1e-6 or left <= 0.1 * f.capacity
     # a loaded tanker bursts, an empty one does not
-    d.cargo = 200.0
+    d.cargo = 100.0
     near = w.spawn_unit(1, "soldier", d.x + 20, d.y)
     hp0 = near.hp
     w.kill(d, 1)
@@ -238,4 +238,4 @@ def test_tanker_survives_a_save_round_trip():
     w.cmd_tanker([d.id], True)
     d.cargo = 77.0
     u2 = Unit.from_dict(d.to_dict())
-    assert u2.tanker and u2.defn.cargo_capacity == 200 and u2.cargo == 77.0
+    assert u2.tanker and u2.defn.cargo_capacity == 100 and u2.cargo == 77.0

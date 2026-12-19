@@ -1143,7 +1143,7 @@ class Sidebar:
                         "info")
         elif t == "barrel_collected":
             if ev.get("pid") == self.game.pid:
-                self.notify(f"Oil barrel collected: +{int(ev.get('oil', 0))} oil", "good")
+                self.notify(f"Oil barrel loaded: +{int(ev.get('oil', 0))} - bring it to a refinery", "good")
         elif t == "sabotage_started":
             self.notify("Engineer is planting a charge", "info")
         elif t == "sabotage":

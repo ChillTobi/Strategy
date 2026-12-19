@@ -544,7 +544,7 @@ BLAST_FIRE = FireDef(kind="blast", radius=1.75, duration=5.0, intensity=1.0)
 #: the fireball of a loaded harvester
 HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
 #: bulldozer tanker mode (section 23): small tank, small fireball
-TANKER_CAPACITY = 200
+TANKER_CAPACITY = 100
 TANKER_FIELD_SHARE = 0.10          # of a field's capacity a tanker may take
 TANKER_BLAST = BlastDef(radius=1.8, damage=140.0, min_radius=0.7, fire=BLAST_FIRE, chain=1.5)
 #: oil reservoir (section 23): a full one bursts like this (scaled by its fill)
@@ -1039,8 +1039,8 @@ def tanker_def(faction: str) -> UnitDef:
             base, can_build=False, can_harvest=True, cargo_capacity=TANKER_CAPACITY,
             blast=TANKER_BLAST, ram=None, building_repair_rate=0.0,
             abilities=("tanker",),
-            description="Bulldozer as a small oil tanker: carries 200 oil to the "
-                        "refinery and pumps up to 10% of an oil field. Cannot build "
+            description="Bulldozer as a small oil tanker: carries 100 oil to the "
+                        "refinery (and loose oil barrels) and pumps up to 10% of an oil field. Cannot build "
                         "in this mode; bursts into flames when destroyed with oil.")
     return t
 

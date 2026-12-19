@@ -2717,7 +2717,7 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
 - Roles `garrison_low` / `garrison_mid` / `garrison_high` (`BuildingDef.garrison` = capacity, not sellable, not counted for victory, never built from the menu). The first infantry unit to enter turns the site into a real building of its owner (`World.enter_site`, site `bid`); the garrison is `Building.passengers` (not in `world.entities`, saved inside the building like a transport's riders).
 - Orders: `World.cmd_garrison(ids, site_id)` (order "garrison", `Unit._update_garrison`): any infantry (soldiers, rocket soldiers, medics, engineers, snipers, Sand Mutants) walks next to the ruin and gets in; right-click a free ruin (`smart_action` "pickup" cursor) or an own garrison building with room. An enemy-held ruin cannot be entered. `World.cmd_evacuate(building_id)` (EVACUATE, U) lets everybody out and the empty building disappears (the ruin is neutral again).
 - Occupants shoot out with their own weapons (`World._garrison_tick`: `find_target` from the building centre every 0.3 s, `Unit.update_weapons`); the enemy attacks the building like any other. If it is destroyed (`World._garrison_collapse`) the occupants get out alive but lose `BAIL_OUT_HP_LOSS` of their health and the site is free.
-- Display: a white flag with the capacity over every explored free ruin, "n/capacity" under an own garrison (`Renderer._draw_sites`); the sidebar shows the garrison bar and EVACUATE.
+- Display: quiet white / grey corner brackets round the footprint and a small grey capacity number on every explored free ruin (no flag), "n/capacity" under an own garrison (`Renderer._draw_sites`); the sidebar shows the garrison bar and EVACUATE.
 
 
 ## 23. Main building overhaul, oil storage, tanker, oil reservoir
@@ -2790,3 +2790,15 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
      (climbs out of the sand first);
   5. otherwise waits dug in at the ambush point 9 tiles in front of the staging area.
   Training is opportunistic: in 25-minute AI-vs-AI games on medium maps only some games afford one.
+- **Barrels need a tanker.** `TANKER_CAPACITY` is 100. Only a bulldozer in tanker mode loads a loose
+  barrel (right-click, `cmd_collect_barrel`, `_update_barrels`): it takes at most its free capacity
+  (`min(barrel oil, room)`), the rest stays in the barrel (smaller blast), and the oil is credited only
+  when the tanker unloads at a refinery (a full tanker, or one that emptied the barrel, drives home by
+  itself). Harvesters and soldiers ignore barrels. The AI sends spare tankers to barrels first, then to
+  free fields (`_nearest_barrel`, `_fetch_barrel`); a builder also switches to tanker mode when only a
+  barrel is available.
+- **AI ruins** (`AIController._manage_ruins`, `RUIN_*`, profile `ruins` = 0 / 1 / 2, counter
+  `ruin_garrisons`). From 240 s and while not under threat, up to `ruins` free, explored ruins within
+  26 tiles of the base (no armed enemy within 10 tiles, no known danger) are manned with a squad of 4
+  idle riflemen (no support, sniper or mutant), preferring larger ones nearer the staging area; a held
+  ruin whose garrison fell is topped up. The garrisoned units stay inside (they defend the base).

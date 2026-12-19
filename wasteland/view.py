@@ -2080,9 +2080,10 @@ class WorldRenderer:
                                  (int(c[0] + dx * (r + 4)), int(c[1] + dy * (r + 4))), 1)
 
     def _draw_sites(self, surf, pid, ox, oy, vr) -> None:
-        """Neutral fortified ruins (section 22): a white flag with the number of
-        infantry it holds over every free ruin the viewer has explored, and the
-        garrison count over an occupied one."""
+        """Neutral fortified ruins (section 22): a quiet white / grey marking (corner
+        brackets round the footprint, a small grey capacity number) on every free ruin
+        the viewer has explored - they are still ruins, no flag -, and the garrison
+        count under an occupied one."""
         world = self.world
         sites = getattr(world, "sites", None)
         if not sites:
@@ -2102,12 +2103,18 @@ class WorldRenderer:
                 if not explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
                     continue
                 cap = world.site_capacity(st)
-                bob = 1.0 + math.sin(self.anim_time * 3.0 + st["id"])
-                x, y = int(cx), int(cy - 6 - bob)
-                pygame.draw.line(surf, (30, 26, 20), (x, y + 14), (x, y - 12), 3)
-                pygame.draw.polygon(surf, (20, 18, 14), [(x, y - 13), (x + 15, y - 8), (x, y - 3)])
-                pygame.draw.polygon(surf, (240, 236, 220), [(x + 1, y - 11), (x + 12, y - 8),
-                                                            (x + 1, y - 5)])
+                x0 = int(st["tx"] * TILE + ox)
+                y0 = int(st["ty"] * TILE + oy)
+                x1 = x0 + int(st["w"] * TILE)
+                y1 = y0 + int(st["h"] * TILE)
+                arm = max(6, TILE // 2)
+                shade, mark = (30, 28, 24), (214, 212, 204)
+                for (px, py, sx, sy) in ((x0, y0, 1, 1), (x1, y0, -1, 1),
+                                         (x0, y1, 1, -1), (x1, y1, -1, -1)):
+                    for col, w_ in ((shade, 4), (mark, 2)):
+                        pygame.draw.line(surf, col, (px, py), (px + sx * arm, py), w_)
+                        pygame.draw.line(surf, col, (px, py), (px, py + sy * arm), w_)
+                x, y = int(cx), int(cy) - 8
                 label = str(cap)
             elif b.owner == pid:
                 label = f"{len(b.passengers)}/{b.defn.garrison}"
@@ -2117,9 +2124,10 @@ class WorldRenderer:
             if pygame.font.get_init():
                 if self._group_font is None:
                     self._group_font = pygame.font.Font(None, 15)
-                img = self._group_font.render(label, True, (255, 255, 255))
+                img = self._group_font.render(
+                    label, True, (255, 255, 255) if b is not None else (196, 194, 186))
                 shade = self._group_font.render(label, True, (10, 10, 8))
-                pos = (x - img.get_width() // 2, y + (16 if b is None else 0))
+                pos = (x - img.get_width() // 2, y + (8 if b is None else 0))
                 surf.blit(shade, (pos[0] + 1, pos[1] + 1))
                 surf.blit(img, pos)
 

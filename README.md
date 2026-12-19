@@ -27,8 +27,9 @@ mountains are extruded, and everything casts shadows.
   directly without a rig (half the load rate, only the first 30% of a
   field's capacity); **deep** fields always need a rig. Fields run dry over
   time. **Oil barrels** lie scattered over the map (200-1000 oil each, in
-  mirrored pairs so both sides get the same): drive a harvester over one
-  (or right-click it) and the oil is yours at once, no refinery needed.
+  mirrored pairs so both sides get the same): a **tanker** (a bulldozer in
+  tanker mode, G) drives over one (or right-click it) and loads up to 100 oil;
+  bring it to a refinery to bank it (what does not fit stays in the barrel).
   Barrels are fragile: shells, bullets, fire and burning wrecks set them
   off, and a big one blows up nearby units and buildings, and its
   neighbours too.
@@ -475,11 +476,11 @@ destroyed, the oil for its unfinished queue is refunded.
   Improvement their rigs pump 60% more. Harvesters can scoop the **shallow**
   fields without a rig, at half the speed of a rig, until 30% of the field
   is gone ("Surface oil depleted - build an oil rig"); a rig pumps the rest.
-* Select a harvester and move the mouse over a barrel: the cursor turns into an
-  oil drop with a plus, a plate shows its oil, and a right-click sends the
-  harvester to pick it up. Oil barrels only show once you have explored their
-  tile. Keep a harvester
-  nearby to grab them, but watch for enemies: the AI collects them too.
+* Select a tanker (bulldozer, G) and move the mouse over a barrel: the cursor turns
+  into an oil drop with a plus, a plate shows its oil, and a right-click sends the
+  tanker to load it (100 per trip, then it drives to the refinery by itself). Oil
+  barrels only show once you have explored their tile. Watch for enemies: the AI
+  sends its spare tankers to barrels too.
 * Each oil field holds 30,000 oil, so a rig runs dry after about 25 minutes.
   Expand to the fields in the middle of the map, and guard those rigs: the
   AI likes to raid them, and it sends an escort to claim them itself once
@@ -618,7 +619,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 
 | Role | Iron Coalition | Rust Raiders | Built at | Cost (C / R) | HP (C / R) | Armour | Speed px/s (C / R) | Weapon |
 |---|---|---|---|---|---|---|---|---|
-| bulldozer | Dozer | Scrap Dozer | main building | 1000 / 900 | 600 / 510 | medium | 55 / 62 | Constructs buildings and walls (after a job it helps with unfinished own sites within 9 tiles); repairs buildings (25 hp/s x size, oil); **rams** enemy buildings (25 dmg/s, ram warhead; ordered only, never on its own); crushes infantry; **TANK (G)**: tanker mode - carries 200 oil to a refinery, pumps 10% of any oil field, cannot build, bursts into flames when destroyed loaded (BUILD switches back once the oil is delivered); can hide in a full-health main building (right-click it) |
+| bulldozer | Dozer | Scrap Dozer | main building | 1000 / 900 | 600 / 510 | medium | 55 / 62 | Constructs buildings and walls (after a job it helps with unfinished own sites within 9 tiles); repairs buildings (25 hp/s x size, oil); **rams** enemy buildings (25 dmg/s, ram warhead; ordered only, never on its own); crushes infantry; **TANK (G)**: tanker mode - carries 100 oil to a refinery, pumps 10% of any oil field, cannot build, bursts into flames when destroyed loaded (BUILD switches back once the oil is delivered); can hide in a full-health main building (right-click it) |
 | harvester | Oil Harvester | Guzzler | factory | 1000 / 1000 | 900 / 765 | heavy / medium (Guzzler) | 60 / 67 | Carries 500 oil; crushes infantry; **explodes** when destroyed with oil on board (full load: 250 dmg at the centre, 2.5 tiles, blast warhead, own units too; a short fire); a loaded harvester right beside it (about 1.5 tiles) explodes as well - a chain reaction |
 | soldier | Trooper | Raider | barracks | 100 / 90 | 60 / 51 | infantry | 36 / 40 | Assault Rifle (8 dmg, 4.5 tiles, ground) |
 | rocket soldier | Rocket Trooper | Tube Gunner | barracks | 250 / 220 | 50 / 42 | infantry | 32 / 36 | Rocket Launcher (45 dmg, 6 tiles, ground+air) |
@@ -635,7 +636,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; the mode is switched on a heliport (also with bombs loaded) Raiders: with **Junk Scanner Drop** it also carries one scanner box (like the Vulture Copter). |
 | ifv (Coalition only) | IFV | - | factory | - / 950 | - / 520 | medium | - / 80 | Machine cannon (22 dmg, air + ground) and a rocket launcher (60 dmg, 7 tiles, reloads in 4 s, air + ground); carries 5 infantry |
 | sand_mutant (Raiders only) | - | Sand Mutant | barracks (needs science center) | - / 1000 | - / 60 | infantry | - / 170 | Mutant rifle (2x the Raider's damage, +10 % range). Hidden while still (moves up to 3.5 tiles unseen; armed buildings within 2 tiles see it). **DIG IN (I)** on sand/dirt: crawls at 12 % speed unseen, regenerates 6 hp/s, 1.5 s to dig/climb out. **Timed charge**: right-click / SABOTAGE an enemy building, 1 s to plant, goes off after 3 s (main building: 40 % damage); the blast uncovers it (2 s dug in, else 5 s). **Remote charge (Z / right-click an enemy vehicle)** on any ground vehicle, own included, one at a time; **DETONATE (H)** within the ring (a sniper shot, 13.5 tiles): 450 damage, half splash. **KNIFE (Y)**: kills up to 5 visible soldiers within 7 tiles in a row, 30 s recharge. Three sniper shots kill it |
-| (map feature) | Watch Post / Fortified House / Bunker Tower (Coalition), Lookout Shack / Scrap Fort / Junk Citadel (Raiders) | - | neutral ruins marked with a white flag | - | - | building | 700 / 1100 / 1600 | Any infantry (incl. snipers and Sand Mutants) can move in by right-clicking a flagged ruin: 5 / 8 / 12 per building. The garrison shoots out with its own weapons; EVACUATE (Q) lets it out; if the building falls the occupants get out hurt. An enemy-held ruin cannot be entered |
+| (map feature) | Watch Post / Fortified House / Bunker Tower (Coalition), Lookout Shack / Scrap Fort / Junk Citadel (Raiders) | - | neutral ruins marked with white / grey corner brackets | - | - | building | 700 / 1100 / 1600 | Any infantry (incl. snipers and Sand Mutants) can move in by right-clicking a marked ruin: 5 / 8 / 12 per building. The garrison shoots out with its own weapons; EVACUATE (Q) lets it out; if the building falls the occupants get out hurt. An enemy-held ruin cannot be entered |
 | flamethrower (Raiders only) | - | Torcher | barracks | - / 270 | - / 60 | infantry (immune to flame) | - / 38 | Flamethrower (12 dmg every 0.3 s, 2.5 tiles, ground, flame warhead); leaves burning patches (0.75 tiles, 2.5 s); attacking an oil rig sets it on fire |
 | catapult truck (Raiders only) | - | Barrel Slinger | factory | - / 900 | - / 255 | light | - / 65 | Burning Oil Barrel (70 dmg, 3 to 11 tiles, ground incl. buildings, every 5.5 s, splash 48 px); leaves a burning field (2 tiles, 8 s); crushes infantry |
 | recon scanner | Recon Scanner | Junk Scanner | dropped by a Hawk (Recon Drop) | - | 60 / 51 | light | - | Reveals 7 tiles around it for 4 min (also when dropped into water), then expires |
