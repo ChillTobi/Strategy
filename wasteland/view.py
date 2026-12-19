@@ -443,6 +443,8 @@ class WorldRenderer:
         self._draw_reveals(surf, viewer_pid, ox, oy, vr)
         self._draw_marks(surf, viewer_pid, ox, oy, vr, selection)
         self._draw_dead_zones(surf, selection, viewer_pid, ox, oy, vr)
+        self._draw_stealth_ranges(surf, selection, viewer_pid, ox, oy, vr)
+        self._draw_missile_marks(surf, viewer_pid, ox, oy, vr)
         self._draw_scanner_rings(surf, ground, viewer_pid, ox, oy)
         for e in buildings:
             r = drawn.get(e.id)
@@ -2049,6 +2051,46 @@ class WorldRenderer:
                 pygame.draw.circle(g, (255, 40, 30, a), (r + 1, r + 1), i)
             cache[r] = g
         return g
+
+    def _draw_missile_marks(self, surf, pid, ox, oy, vr) -> None:
+        """The viewer's cruise missile target marks: a pulsing red circle with
+        a crosshair from the launch until 3 s after the impact (fading)."""
+        for m in self._query("missile_marks", pid):
+            try:
+                x, y, rad = float(m["x"]), float(m["y"]), max(6.0, float(m["radius"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            c = (x + ox, y + oy)
+            if not vr.inflate(2 * rad + 8, 2 * rad + 8).collidepoint(c):
+                continue
+            left = m.get("left")
+            fade = 1.0 if left is None else max(0.0, min(1.0, float(left) / 3.0))
+            pulse = 0.5 + 0.5 * math.sin(self.anim_time * 6.0)
+            col = (255, int(60 + 80 * (1 - fade)), 40)
+            if fade < 1.0:
+                col = tuple(int(v * (0.35 + 0.65 * fade)) for v in col)
+            self._ring(surf, c, rad + 2 * pulse, (40, 10, 8), 3)
+            self._ring(surf, c, rad + 2 * pulse, col, 1)
+            self._ring(surf, c, rad * 0.45, col, 1, 8, -self.anim_time)
+            r = int(rad + 6)
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                pygame.draw.line(surf, col, (int(c[0] + dx * (r - 6)), int(c[1] + dy * (r - 6))),
+                                 (int(c[0] + dx * (r + 4)), int(c[1] + dy * (r + 4))), 1)
+
+    def _draw_stealth_ranges(self, surf, selection, pid, ox, oy, vr) -> None:
+        """Selected own snipers (and other camouflaged shooters): a dashed
+        ring at the weapon range, so you can see how far they can hit."""
+        for i in selection or ():
+            u = self.world.entities.get(i)
+            if (u is None or u.kind != "unit" or u.owner != pid or not u.alive
+                    or getattr(u.defn, "stealth", None) is None):
+                continue
+            rng = u.ground_range() if hasattr(u, "ground_range") else 0.0
+            c = (u.x + ox, u.y + oy)
+            if rng <= 0 or not vr.inflate(2 * rng + 8, 2 * rng + 8).collidepoint(c):
+                continue
+            self._ring(surf, c, rng, (20, 30, 40), 3, 64, self.anim_time * 0.05)
+            self._ring(surf, c, rng, (130, 210, 255), 1, 64, self.anim_time * 0.05)
 
     def _draw_dead_zones(self, surf, selection, pid, ox, oy, vr) -> None:
         """Selected own fortified artillery: its minimum-range dead zone (a

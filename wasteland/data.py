@@ -311,6 +311,12 @@ class StealthDef:
     detect_range: float = 3.0       # tiles
     move_reveal: float = 2.0        # s
     shot_reveal: float = 2.0        # s
+    #: a shot only gives the unit away when the previous one was fired less
+    #: than ``shot_gap`` s before (a sniper that waits 5 s between shots stays hidden)
+    shot_gap: float = 0.0           # s (0: every shot reveals)
+    #: armed enemy buildings (defence systems) this close (tiles) see it even
+    #: while it stands still (0: none)
+    defense_detect: float = 0.0
 
     @property
     def free_move_px(self) -> float:
@@ -319,6 +325,10 @@ class StealthDef:
     @property
     def detect_range_px(self) -> float:
         return self.detect_range * TILE
+
+    @property
+    def defense_detect_px(self) -> float:
+        return self.defense_detect * TILE
 
 
 @dataclass(frozen=True)
@@ -770,7 +780,8 @@ _UNIT_BASE = {
                    sight=14, cost=400, build_time=12, produced_at=("barracks",),
                    weapons=("sniper_rifle",), radius=5,
                    abilities=("mark", "designate", "fire_on_sight"),
-                   stealth=StealthDef(), mark=MarkDef(), factions=("coalition",),
+                   stealth=StealthDef(shot_reveal=3.0, shot_gap=5.0), mark=MarkDef(),
+                   factions=("coalition",),
                    description="Long-range rifle that kills infantry with a single shot; "
                                "useless vs vehicles, buildings and aircraft. Hidden while "
                                "standing still. Mark: target area fortified artillery "
@@ -1193,6 +1204,7 @@ HELI_ALTITUDE = 48               # px (world z) cruising altitude for aircraft
 
 # -- content update tuning -------------------------------------------------
 LOW_POWER_REPAIR_FACTOR = 0.5    # repair / bomb reload speed on low power
+MISSILE_MARK_AFTER = 3.0         # s a cruise missile's target mark stays after the impact
 LOW_POWER_MISSILE_FACTOR = 0.5   # cruise missile loading speed on low power (keeps running)
 PAD_ALTITUDE = 1                 # px: helicopter height while reloading / repairing on a pad (skids touch down)
 HOOK_ALTITUDE = 26               # px: heavy helicopter height while hooking / setting down

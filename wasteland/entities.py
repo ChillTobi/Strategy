@@ -541,6 +541,7 @@ class Unit(Entity):
         self.hidden = False         # stealth: currently hidden from enemies
         self.reveal_t = 0.0         # s the unit stays revealed
         self.still_pos: Optional[Tuple[float, float]] = None   # where it last stood still
+        self.last_shot_t = -999.0   # world time of the last shot (stealth shot gap)
         self.still_t = 0.0          # s it has been standing still (stealth)
         self.sabotage_id: Optional[int] = None
         self.sabotage_t = 0.0       # s the charge has been planted so far
@@ -613,7 +614,7 @@ class Unit(Entity):
                # feature update 3
                "repair_park", "build_queue", "fix_id", "fix_state", "ammo", "attack_pos",
                "rearm_return", "scanners", "scanner_target", "fortify_state", "fortify_t",
-               "trophy_cd", "hidden", "reveal_t", "still_pos", "sabotage_id", "sabotage_t",
+               "trophy_cd", "hidden", "reveal_t", "last_shot_t", "still_pos", "sabotage_id", "sabotage_t",
                "life_t", "still_t",
                # faction update
                "fire_t",
@@ -1224,6 +1225,17 @@ class Unit(Entity):
             if self.still_pos is None or self.still_t >= STEALTH_SETTLE:
                 self.still_pos = (self.x, self.y)
         self.hidden = self.reveal_t <= 0.0
+
+    def shot_fired(self, world) -> None:
+        """A stealth unit fired: it is only uncovered when the previous shot
+        was less than ``StealthDef.shot_gap`` s ago (0: every shot)."""
+        sd = self.defn.stealth
+        if sd is None:
+            return
+        quick = world.time - self.last_shot_t < sd.shot_gap or sd.shot_gap <= 0.0
+        self.last_shot_t = world.time
+        if quick:
+            self.reveal(sd.shot_reveal)
 
     def reveal(self, seconds: float) -> None:
         """Uncover a stealth unit for ``seconds`` (a shot)."""

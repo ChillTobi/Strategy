@@ -468,7 +468,7 @@ def test_any_movement_close_to_an_enemy_reveals_the_sniper():
     assert run_until(w, lambda: not sniper.hidden, 1.0)
 
 
-def test_each_shot_reveals_the_sniper_for_two_seconds():
+def test_a_quick_second_shot_reveals_the_sniper_for_three_seconds():
     w = arena()
     keep_alive(w)
     sniper = w.spawn_unit(0, "sniper", T(10), T(20))
@@ -478,12 +478,13 @@ def test_each_shot_reveals_the_sniper_for_two_seconds():
     disarm(victim)
     victim.hp = 1000
     victim.max_hp = 1000
-    assert run_until(w, lambda: not sniper.hidden, 4.0)
+    assert run_until(w, lambda: victim.hp < 1000, 4.0)
+    assert sniper.hidden                      # the first shot after a rest stays unseen
+    assert run_until(w, lambda: not sniper.hidden, 4.0)   # the second one, 3 s later, shows it
     t_shot = w.time
     assert w.is_visible_to(sniper, 1) and sniper.last_fire == pytest.approx(t_shot)
-    assert run_until(w, lambda: victim.hp < 1000, 1.0)
-    assert run_until(w, lambda: sniper.hidden, 3.0)
-    assert w.time - t_shot == pytest.approx(2.0, abs=0.1)
+    assert run_until(w, lambda: sniper.hidden, 5.0)
+    assert w.time - t_shot == pytest.approx(3.0, abs=0.1)
 
 
 def test_snipers_do_not_retaliate_against_armour_and_nobody_retaliates_against_them():
