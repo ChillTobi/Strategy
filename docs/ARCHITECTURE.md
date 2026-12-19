@@ -105,23 +105,29 @@ class GameMap:
     start_positions: list[tuple[int, int]]  # top-left tile of a guaranteed free 3x3
                                     # main-building area, one per player (index = player id)
 
+    num_players: int; resources: str; map_type: str   # generation parameters (section 24)
+
     @classmethod
-    def generate(cls, seed: int, size: int, num_players: int = 2) -> "GameMap"
+    def generate(cls, seed: int, size: int, num_players: int = 2,
+                 resources: str = "mid", map_type: str = "mixed") -> "GameMap"
     def in_bounds(self, tx, ty) -> bool
     def tile(self, tx, ty) -> int   # out of bounds -> MOUNTAIN
     def ground_passable(self, tx, ty) -> bool   # terrain only (no buildings)
     def buildable(self, tx, ty) -> bool  # SAND/DIRT/ROCK/ROAD/RUBBLE (not OIL)
     def speed_mult(self, tx, ty) -> float  # ROAD 1.15, SAND 0.9, RUBBLE 0.75, else 1.0
     def field_at(self, tx, ty) -> OilField | None  # field owning an OIL tile
-    def to_dict(self) -> dict       # {"seed","size","reserves":[...]} (map is regenerated)
+    def to_dict(self) -> dict       # {"seed","size","num_players","resources","map_type",
+                                    #  "reserves":[...],"capacities":[...]} (map is regenerated)
     @classmethod
     def from_dict(cls, d) -> "GameMap"
 ```
 
-Generation must be **deterministic** for `(seed, size)` (use `random.Random(seed)`),
+Generation must be **deterministic** for `(seed, size, num_players, resources, map_type)`
+(use `random.Random(seed)`),
 must look post-apocalyptic (desert, rocky ground, dirt, cracked roads, destroyed
 cities = ruin clusters + rubble + roads, lakes, mountain ridges), and guarantee:
-start positions in opposite corners (≥ 6 tiles from edges), a buildable 3x3
+start positions in opposite corners for 2 players, the four corners for 4, a fair ring
+around the centre for 3, 5 or 6 (section 24) (≥ 6 tiles from edges), a buildable 3x3
 plus ~10x10 of mostly buildable land around each start, two oil fields
 (each ≥ 4 OIL tiles, at least 2x2 contiguous so a 2x2 oil rig fits fully on OIL)
 within ~6–14 tiles of each start, 2–4 extra fields mid-map, and that all starts
@@ -2607,7 +2613,8 @@ units only matter for new games.
 
 * `GameMap.barrels` is a list of `(tx, ty, oil)`, made by `place_barrels` from
   its own RNG (`wasteland-barrels:<seed>:<size>`), so existing maps do not
-  change. Mirrored pairs, 4 / 8 / 14 / 24 on small / medium / large / huge,
+  change. Mirrored pairs, 4 / 8 / 14 / 24 / 34 on small / medium / large / huge / giant
+  (with 3, 5 or 6 players: rotated groups of one per player instead, section 24),
   oil 200-1000 in steps of 10. Barrels are not entities (owners are always
   players): `World.barrels` holds dicts `id, x, y, oil, hp, burn[, fuse]`
   and is saved as `"barrels"` / `"next_barrel_id"` (old saves have none).
@@ -2802,3 +2809,71 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   26 tiles of the base (no armed enemy within 10 tiles, no known danger) are manned with a squad of 4
   idle riflemen (no support, sniper or mutant), preferring larger ones nearer the staging area; a held
   ruin whose garrison fell is topped up. The garrisoned units stay inside (they defend the base).
+
+## 24. Giant map, map types, up to 6 starts, map preview
+
+`mapgen.py` and the new `preview.py` (no `world` / `entities` imports).
+
+* **Determinism.** `GameMap.generate(seed, size, num_players=2, resources="mid",
+  map_type="mixed")`: these five values fully determine the map, and `to_dict` /
+  `from_dict` carry all of them (`"map_type"` defaults to `"mixed"`, `"num_players"` to 2,
+  so old saves regenerate exactly their map). `num_players` is clamped to
+  `1 .. settings.MAX_PLAYERS` (6); an unknown `map_type` means `"mixed"`.
+  **"mixed" with 1, 2 or 4 players is byte-identical to the maps before this section**
+  (tiles, starts, fields, deep flags, barrels, ruins, heights; pinned by hashes in
+  `tests/test_v24_mapgen.py`). `_Generator(m, rng, np, resources="mid", map_type="mixed")`
+  keeps its classic positional arguments.
+* **Giant 196x196** (`MAP_SIZES["giant"]`). Size tables: cities `(5, 7)` (about 55-90 ruins),
+  7 mid-map oil fields (one in the centre plus three mirrored pairs; low 5, high 9),
+  `data.SITE_QUOTA[196] = (8, 6, 4)`, barrels scale by area (34). The extra-field dict
+  literal in `place_oil` evaluates every `rng.choice`, so new sizes only get constants there
+  (the random stream of the older sizes is untouched). Generation takes about 0.3 s
+  (giant, any type, 6 players; the slowest measured case is under 0.4 s).
+* **Map types** (`settings.MAP_TYPES`, `mapgen.MAP_TYPE_TERRAIN`): each type scales the share
+  the random stream picks for mountains / water and sets the rock / dirt percentiles, so all
+  types draw the same noise fields and one seed gives related layouts.
+  | type | mountain factor | water factor | mountain share | notes |
+  |---|---|---|---|---|
+  | `open` | 0.3 | 0.7 | ~3.5-6 % | rock percentile 0.90, dirt 0.72: more open sand |
+  | `mixed` | 1.0 | 1.0 | ~11-16 % | the classic map |
+  | `mountain` | 2.6 | 0.9 | ~22-32 % | massive ridges, valleys joined by carved 2-tile passes |
+* **Starts** (`_Generator.place_starts`). 1, 2 and 4 players: the classic corners
+  (`_corner_starts`, same random draws). 3, 5 and 6 players: `_ring_starts`, player `p` at angle
+  `rot + 2*pi*p/np` (`rot` random, so player 0 can get any slot) on the largest circle that keeps
+  every 3x3 `RING_MARGIN` (8) tiles from the edges, each pulled 0-2 tiles inward. Every start
+  has the same distance to the centre and to both neighbours (6 players on giant: ~86 tiles
+  apart, on large ~52). All section 3 guarantees hold for every start (clear_starts, two
+  fields 6-14 tiles away with a rig spot, ground reachability).
+* **Fairness of the shared resources.** With 1, 2 or 4 players the mid-map fields and barrels
+  stay point-mirrored through the centre (`_point_mirrored`). With 3, 5 or 6 players:
+  `place_rotated_fields` puts a centre field when the extra count is odd and then
+  `round(rest / np)` (at least 1) groups of `np` fields, each a random spot inside the ring of
+  starts (≥ `MID_FIELD_KEEP` = 20 tiles from every start) and its rotations by `2*pi/np`
+  about the centre; a group is placed completely or rolled back (tiles and keep-out marks
+  restored). `place_barrels` does the same with `round(2*pairs / np)` groups (same oil per
+  group, `_rotations`).
+* **Connectivity.** "mixed" with corner starts keeps the classic loop (`_connect_classic`:
+  60 rounds, components recomputed per round). Every other map uses `_connect_all`: the
+  passable components are computed once; starts, oil fields and then every open area of at
+  least `_POCKET_MIN` (20) tiles, biggest first, are carved to the reached area (multi-source
+  Dijkstra from the whole pocket, so pockets in a map corner work too), and the carved path
+  plus everything it opened is flood-filled into the reached set. No round cap: mountain maps
+  never keep big unreachable valleys (the classic loop left up to 3500 tiles cut off on some
+  seeds).
+* **`preview.render_preview(game_map, size_px, colors=None, num_players=None) -> Surface`**:
+  square picture; one pixel per tile in `terrain.MINIMAP_COLORS` with light hill shading
+  (mountains by height, water by depth, ground lit from the top left), scaled up (nearest
+  neighbour, then smoothscale), oil fields as dark dots (`OIL_DOT`) with a light rim, and for
+  `start_positions[:num_players]` (default `game_map.num_players`) a disc in the player colour
+  (`colors`, default `data.PLAYER_COLORS`) with the 1-based number (`draw_start_marker`).
+  About 10 ms (giant, 300 px). `caption(size, map_type, num_players)` gives
+  "Giant 196x196 - Mountain - 6 players".
+* **`preview.PreviewCache(max_maps=6, generate=None)`**: `request(seed, size, num_players,
+  resources, map_type) -> key` (`make_key` normalises), `get(key) -> GameMap | None`,
+  `pending(key)`, `error(key)`, `busy()`, `wait(key, timeout)` (tests), `surface(key, size_px,
+  colors, num_players)` (cached `render_preview`, UI thread only), `clear()`. A daemon thread
+  generates one map at a time; a request made meanwhile waits and a newer one replaces it
+  (superseded requests are dropped); finished maps live in an LRU of `max_maps`. Nothing
+  raises into the UI: a failed generation is stored as an error string and a new request
+  retries. Debouncing option changes is the caller's job. The cached maps are shared and must
+  not be changed (a game generates its own map).

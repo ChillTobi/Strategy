@@ -1,20 +1,24 @@
 """Procedural post-apocalyptic map generation.
 
 The map is a square grid of tiles (``settings.TILE`` world px each).  A map is
-fully determined by ``(seed, size, num_players)``; save games therefore only
-store those plus the remaining oil reserves (see :meth:`GameMap.to_dict`).
+fully determined by ``(seed, size, num_players, resources, map_type)``; save
+games therefore only store those plus the remaining oil reserves (see
+:meth:`GameMap.to_dict`).
 
 Generation pipeline (all pure Python, deterministic via ``random.Random``):
 
 1. fBm value-noise fields -> desert (SAND), DIRT, ROCK, mountain ridges
-   (MOUNTAIN) and lakes (WATER).
-2. Start positions in opposite corners.
-3. 2-4 destroyed cities: a grid of cracked ROAD streets, RUIN blocks (each a
+   (MOUNTAIN) and lakes (WATER); the map type scales the mountain / water
+   share (``MAP_TYPE_TERRAIN``).
+2. Start positions: opposite corners (2 players), the four corners (4), or a
+   fair ring around the centre (3, 5, 6).
+3. 2-7 destroyed cities: a grid of cracked ROAD streets, RUIN blocks (each a
    :class:`Ruin` with a height for 3D extrusion) and RUBBLE; broken highways
    between cities.
 4. Start areas are cleared and made buildable.
 5. Oil fields: two near every start (each guaranteed to hold a 2x2 block of
-   OIL so an oil rig fits) plus a few mirrored fields mid-map.
+   OIL so an oil rig fits) plus a few mirrored (or, for a ring of starts,
+   rotated) fields mid-map.
 6. Ground connectivity: every start, every oil field and every larger open
    area is made reachable by carving mountain passes / fords / rubble lanes.
 7. Elevation (``heights``) for hill shading and mountain extrusion.
@@ -27,8 +31,8 @@ from collections import deque
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import data
-from .settings import (MAP_SIZES, RESOURCE_EXTRA_FIELDS, RESOURCE_LEVELS,
-                       RESOURCE_RESERVE_MULT)
+from .settings import (MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_EXTRA_FIELDS,
+                       RESOURCE_LEVELS, RESOURCE_RESERVE_MULT)
 
 # ---------------------------------------------------------------------------
 # Tile types
@@ -233,6 +237,7 @@ class GameMap:
         self.tiles = bytearray(width * height)
         self.heights: List[float] = [0.0] * (width * height)
         self.resources = "mid"          # "low" / "mid" / "high" (see ``generate``)
+        self.map_type = "mixed"         # "open" / "mountain" / "mixed" (see ``generate``)
         #: loose oil barrels ``(tx, ty, oil)`` (see :func:`place_barrels`); the
         #: world copies them at the start of a game and saves their live state
         self.barrels: List[Tuple[int, int, int]] = []
@@ -290,14 +295,15 @@ class GameMap:
     def to_dict(self) -> dict:
         """JSON-safe description; the terrain is regenerated from the seed."""
         return {"seed": self.seed, "size": self.width, "num_players": self.num_players,
-                "resources": self.resources,
+                "resources": self.resources, "map_type": self.map_type,
                 "reserves": [f.reserve for f in self.oil_fields],
                 "capacities": [f.capacity for f in self.oil_fields]}
 
     @classmethod
     def from_dict(cls, d: dict) -> "GameMap":
         m = cls.generate(int(d["seed"]), int(d["size"]), int(d.get("num_players", 2)),
-                         resources=d.get("resources", "mid"))
+                         resources=d.get("resources", "mid"),
+                         map_type=d.get("map_type", "mixed"))
         for f, r in zip(m.oil_fields, d.get("reserves", [])):
             f.reserve = float(r)
         for f, c in zip(m.oil_fields, d.get("capacities", [])):
@@ -310,19 +316,33 @@ class GameMap:
                  resources: str = "mid", map_type: str = "mixed") -> "GameMap":
         """Generate the map for ``seed`` and ``size`` (tiles, or a MAP_SIZES key).
 
+        ``num_players`` (1 .. ``settings.MAX_PLAYERS``): one start per player.
+        Up to 2 players sit in opposite corners and 4 in the four corners
+        (exactly the classic maps); 3, 5 and 6 players get a fair ring of
+        starts around the map centre (see ``_Generator.place_starts``).
+
         ``resources`` ("low" / "mid" / "high", see ``settings.RESOURCE_LEVELS``):
         "mid" is the classic map; the others scale every oil field's reserve and
-        change the number of mid-map fields; the terrain stays the same."""
+        change the number of mid-map fields; the terrain stays the same.
+
+        ``map_type`` (``settings.MAP_TYPES``): "mixed" is the classic map;
+        "open" has few mountains and less water, "mountain" large ridges with
+        carved passes.  All types use the same random stream, so one seed gives
+        related layouts.  ``(seed, size, num_players, resources, map_type)``
+        fully determines the map."""
         if isinstance(size, str):
             size = MAP_SIZES[size]
         size = int(size)
-        num_players = max(1, min(4, int(num_players)))
+        num_players = max(1, min(MAX_PLAYERS, int(num_players)))
+        if map_type not in MAP_TYPES:
+            map_type = "mixed"
         m = cls(size, size, seed)
         m.num_players = num_players
         m.resources = resources if resources in RESOURCE_LEVELS else "mid"
+        m.map_type = map_type
         if resources not in RESOURCE_LEVELS:
             resources = "mid"
-        _Generator(m, random.Random(seed), num_players, resources).run()
+        _Generator(m, random.Random(seed), num_players, resources, map_type).run()
         mark_deep_fields(m)
         place_barrels(m)
         return m
@@ -335,6 +355,8 @@ def place_barrels(m: GameMap) -> None:
     stream, so the terrain, cities and oil fields are exactly as before.
     Barrels lie on open ground away from the starts and oil fields, in
     pairs mirrored through the map centre with the same amount (fair).
+    With 3, 5 or 6 players (a ring of starts) they come in groups of
+    ``num_players`` rotated about the centre instead (see :func:`_rotations`).
     """
     rng = random.Random(f"wasteland-barrels:{m.seed}:{m.width}")
     n = m.width
@@ -355,6 +377,28 @@ def place_barrels(m: GameMap) -> None:
 
     lo, hi = data.BARREL_OIL
     tries = 0
+    if not _point_mirrored(m.num_players):
+        k = m.num_players
+        groups = max(1, int(round(2 * pairs / k)))
+        while len(out) < groups * k and tries < 4000:
+            tries += 1
+            tx, ty = rng.randint(3, n - 4), rng.randint(3, n - 4)
+            spots = _rotations(n, tx + 0.5, ty + 0.5, k)
+            if len(set(spots)) < k:
+                continue
+            ok = True
+            for sx_, sy_ in spots:
+                if not free(sx_, sy_):
+                    ok = False
+                    break
+                taken.append((sx_, sy_))
+            if not ok:
+                del taken[len(out):]
+                continue
+            oil = rng.randrange(lo, hi + 1, 10)
+            out.extend((sx_, sy_, oil) for sx_, sy_ in spots)
+        m.barrels = out
+        return
     while len(out) < 2 * pairs and tries < 4000:
         tries += 1
         tx, ty = rng.randint(3, n - 4), rng.randint(3, n - 4)
@@ -370,6 +414,27 @@ def place_barrels(m: GameMap) -> None:
         out.append((mx, my, oil))
         taken.append((mx, my))
     m.barrels = out
+
+
+def _point_mirrored(num_players: int) -> bool:
+    """True for the classic layouts (1, 2 or 4 corner starts), whose mid-map
+    oil fields and barrels are point-mirrored through the centre.  Rings of
+    3, 5 or 6 starts use ``num_players``-fold rotations instead."""
+    return num_players in (1, 2, 4)
+
+
+def _rotations(n: int, x: float, y: float, k: int) -> List[Tuple[int, int]]:
+    """The tiles holding the point ``(x, y)`` (tile units, continuous) and its
+    ``k - 1`` rotations by ``2*pi/k`` about the centre of an ``n``-tile map."""
+    c = n / 2.0
+    dx, dy = x - c, y - c
+    out = []
+    for i in range(k):
+        a = 2.0 * math.pi * i / k
+        ca, sa = math.cos(a), math.sin(a)
+        out.append((int(math.floor(c + dx * ca - dy * sa)),
+                    int(math.floor(c + dx * sa + dy * ca))))
+    return out
 
 
 def mark_deep_fields(m: GameMap) -> None:
@@ -408,10 +473,28 @@ def mark_deep_fields(m: GameMap) -> None:
 # The generator
 # ---------------------------------------------------------------------------
 
+#: per map type: (mountain share factor, water share factor, rock percentile,
+#: dirt percentile).  The factors scale the share the random stream picks
+#: (``rng.uniform`` in ``base_terrain``), so every type draws exactly the same
+#: random numbers and "mixed" (all 1) is the classic map.
+MAP_TYPE_TERRAIN: Dict[str, Tuple[float, float, float, float]] = {
+    "mixed": (1.0, 1.0, 0.86, 0.74),
+    "open": (0.3, 0.7, 0.90, 0.72),
+    "mountain": (2.6, 0.9, 0.86, 0.74),
+}
+
+#: rounds of the classic ``ensure_connectivity`` loop (kept for "mixed" maps
+#: with the classic corner starts so they stay exactly as they were)
+_LEGACY_CONNECT_ROUNDS = 60
+#: an unreachable open area at least this big is connected to the rest
+_POCKET_MIN = 20
+
+
 class _Generator:
     def __init__(self, m: GameMap, rng: random.Random, num_players: int,
-                 resources: str = "mid"):
+                 resources: str = "mid", map_type: str = "mixed"):
         self.resources = resources
+        self.map_type = map_type if map_type in MAP_TYPE_TERRAIN else "mixed"
         self.m = m
         self.rng = rng
         self.n = m.width
@@ -490,11 +573,13 @@ class _Generator:
         # ridged noise: high along the "zero crossings" of a smooth field
         ridge = [max(0.0, 1.0 - abs(2.0 * (r + (w - 0.5) * 0.25) - 1.0)) for r, w in zip(ridge_src, warp)]
         mscore = [r ** 2.2 * 0.75 + e * 0.35 for r, e in zip(ridge, self.elev)]
-        m_thr = _percentile(mscore, 1.0 - rng.uniform(0.07, 0.10))
+        m_mult, w_mult, r_pct, d_pct = MAP_TYPE_TERRAIN[self.map_type]
+        # (x * 1.0 == x exactly: "mixed" thresholds are the classic ones)
+        m_thr = _percentile(mscore, 1.0 - rng.uniform(0.07, 0.10) * m_mult)
         wscore = [(1.0 - e) * 0.85 + d * 0.15 for e, d in zip(self.elev, self.detail)]
-        w_thr = _percentile(wscore, 1.0 - rng.uniform(0.035, 0.06))
-        r_thr = _percentile(rocky, 0.86)
-        d_thr = _percentile(moist, 0.74)
+        w_thr = _percentile(wscore, 1.0 - rng.uniform(0.035, 0.06) * w_mult)
+        r_thr = _percentile(rocky, r_pct)
+        d_thr = _percentile(moist, d_pct)
         for i in range(n * n):
             if mscore[i] >= m_thr:
                 t[i] = MOUNTAIN
@@ -540,6 +625,21 @@ class _Generator:
 
     # 2. start positions -----------------------------------------------------
     def place_starts(self) -> None:
+        if self.np in (1, 2, 4):
+            starts = self._corner_starts()
+        else:
+            starts = self._ring_starts()
+        self.m.start_positions = starts
+        rad = 8
+        for (sx, sy) in starts:
+            cx, cy = sx + 1, sy + 1
+            for y in range(cy - rad, cy + rad + 1):
+                for x in range(cx - rad, cx + rad + 1):
+                    if self.inb(x, y):
+                        self.protect[self.idx(x, y)] = 1
+
+    def _corner_starts(self) -> List[Tuple[int, int]]:
+        """The classic layout: 2 players in opposite corners, 4 in all four."""
         n, rng = self.n, self.rng
         corners = [(0, 0), (1, 1), (1, 0), (0, 1)]  # (right?, bottom?)
         if rng.random() < 0.5:
@@ -555,14 +655,35 @@ class _Generator:
             sx = n - mx - 3 if rx else mx
             sy = n - my - 3 if by else my
             starts.append((sx, sy))
-        self.m.start_positions = starts
-        rad = 8
-        for (sx, sy) in starts:
-            cx, cy = sx + 1, sy + 1
-            for y in range(cy - rad, cy + rad + 1):
-                for x in range(cx - rad, cx + rad + 1):
-                    if self.inb(x, y):
-                        self.protect[self.idx(x, y)] = 1
+        return starts
+
+    def _ring_starts(self) -> List[Tuple[int, int]]:
+        """3, 5 or 6 players: evenly spaced on a circle around the map centre.
+
+        Player p sits at angle ``rot + 2*pi*p/np`` (``rot`` random), so every
+        start has the same distance to the centre and to both neighbours (the
+        corners alone cannot seat 3, 5 or 6 players fairly).  The circle is as
+        large as it can be with every 3x3 at least ``RING_MARGIN`` tiles from
+        the map edge; a 0-2 tile inward jitter per start, like the corners',
+        keeps it from looking machine-made."""
+        n, rng = self.n, self.rng
+        rot = rng.random() * 2.0 * math.pi
+        c = n / 2.0
+        radius = c - self.RING_MARGIN - 1.5
+        starts = []
+        for p in range(self.np):
+            a = rot + 2.0 * math.pi * p / self.np
+            r = radius - rng.randint(0, 2)
+            cx = c + math.cos(a) * r
+            cy = c + math.sin(a) * r
+            sx = int(round(cx - 1.5))
+            sy = int(round(cy - 1.5))
+            lo, hi = self.RING_MARGIN, n - self.RING_MARGIN - 3
+            starts.append((min(hi, max(lo, sx)), min(hi, max(lo, sy))))
+        return starts
+
+    #: tiles between the map edge and a ring start's 3x3 (at least)
+    RING_MARGIN = 8
 
     def start_centre(self, p: int) -> Tuple[float, float]:
         sx, sy = self.m.start_positions[p]
@@ -575,7 +696,7 @@ class _Generator:
     # 3. cities --------------------------------------------------------------
     def place_cities(self) -> None:
         n, rng = self.n, self.rng
-        lo, hi = {64: (2, 2), 96: (2, 3), 128: (3, 4), 160: (4, 5)}.get(
+        lo, hi = {64: (2, 2), 96: (2, 3), 128: (3, 4), 160: (4, 5), 196: (5, 7)}.get(
             n, (2, 3) if n < 112 else (3, 4))
         count = rng.randint(lo, hi)
         centres: List[Tuple[int, int, int, int]] = []
@@ -833,8 +954,16 @@ class _Generator:
                 made += 1
 
         # extra fields mid-map, mirrored through the centre for fairness
-        extra = {64: 2, 96: rng.choice((2, 3)), 128: rng.choice((3, 4)), 160: 5}.get(n, 3)
+        # (the literal evaluates every rng.choice, whatever the size: new sizes
+        # get constants so the random stream of the older sizes is unchanged)
+        extra = {64: 2, 96: rng.choice((2, 3)), 128: rng.choice((3, 4)), 160: 5,
+                 196: 7}.get(n, 3)
         extra = max(0, extra + RESOURCE_EXTRA_FIELDS[self.resources])
+        if not _point_mirrored(self.np):
+            fields.extend(self.place_rotated_fields(extra, len(fields)))
+            self.m.oil_fields = fields
+            self.drop_broken_ruins()
+            return
         placed = 0
         tries = 0
         if extra % 2 == 1:
@@ -867,6 +996,76 @@ class _Generator:
                     placed += 1
         self.m.oil_fields = fields
         self.drop_broken_ruins()
+
+    def place_rotated_fields(self, extra: int, fid: int) -> List[OilField]:
+        """Mid-map fields for a ring of 3, 5 or 6 starts.
+
+        One field at the centre if ``extra`` is odd, then groups of ``np``
+        fields, each group one random spot and its rotations by ``2*pi/np``
+        about the centre (every player gets the same share).  A group is
+        placed completely or not at all (a failed copy rolls the group back).
+        ``extra - 1`` (or ``extra``) is rounded to whole groups; "low" never
+        gets more fields than "mid", "high" never fewer."""
+        n, rng, k = self.n, self.rng, self.np
+        out: List[OilField] = []
+        if extra % 2 == 1:
+            for j in range(60):
+                fx = n // 2 - 1 + rng.randint(-3, 3)
+                fy = n // 2 - 1 + rng.randint(-3, 3)
+                f = self.try_field(fx, fy, fid + len(out), near_start=None, strict=j < 40)
+                if f:
+                    out.append(f)
+                    break
+            extra -= 1
+        groups = (extra + k // 2) // k
+        if extra > 0:
+            groups = max(1, groups)
+        # the ring of starts is ~c - 9.5 from the centre: mid-map fields stay
+        # inside it (their rotations must stay on the map)
+        c = n / 2.0
+        r_max = c - 7.0
+        placed = 0
+        tries = 0
+        while placed < groups and tries < 400:
+            tries += 1
+            fx = rng.randint(6, n - 8)
+            fy = rng.randint(6, n - 8)
+            r = math.hypot(fx + 1 - c, fy + 1 - c)
+            if r < 8 or r > r_max:
+                continue
+            if self.dist_to_starts(fx + 1, fy + 1) < self.MID_FIELD_KEEP:
+                continue
+            # rotate the 2x2 core's centre (fx + 1, fy + 1) about the map centre
+            spots = []
+            for i in range(k):
+                a = 2.0 * math.pi * i / k
+                ca, sa = math.cos(a), math.sin(a)
+                dx, dy = fx + 1 - c, fy + 1 - c
+                spots.append((int(round(c + dx * ca - dy * sa)) - 1,
+                              int(round(c + dx * sa + dy * ca)) - 1))
+            if any(not (6 <= x <= n - 8 and 6 <= y <= n - 8) for x, y in spots):
+                continue
+            if any(self.dist_to_starts(x + 1, y + 1) < self.MID_FIELD_KEEP - 2 for x, y in spots):
+                continue
+            t_save = bytes(self.t)
+            mark_save = bytes(self.oil_mark)
+            group: List[OilField] = []
+            for j, (x, y) in enumerate(spots):
+                f = self.try_field(x, y, fid + len(out) + len(group), near_start=None,
+                                   strict=(j == 0 and tries < 300))
+                if not f:
+                    break
+                group.append(f)
+            if len(group) < k:
+                self.t[:] = t_save
+                self.oil_mark[:] = mark_save
+                continue
+            out.extend(group)
+            placed += 1
+        return out
+
+    #: mid-map fields keep this far (tiles) from every start
+    MID_FIELD_KEEP = 20
 
     def try_field(self, fx: int, fy: int, fid: int, near_start: Optional[int],
                   strict: bool) -> Optional[OilField]:
@@ -1015,9 +1214,27 @@ class _Generator:
 
     def ensure_connectivity(self) -> None:
         """Carve passages until all starts, oil fields and big open areas connect."""
+        if self.map_type == "mixed" and _point_mirrored(self.np):
+            self._connect_classic()
+        else:
+            self._connect_all()
+
+    def _targets(self) -> List[int]:
+        targets = []
+        for (px, py) in self.m.start_positions[1:]:
+            targets.append(self.idx(px + 1, py + 1))
+        for f in self.m.oil_fields:
+            targets.append(self.idx(*f.tiles[0]))
+        return targets
+
+    def _connect_classic(self) -> None:
+        """The original algorithm (byte-identical maps for old saves): one
+        carve per round, components recomputed every round, at most
+        ``_LEGACY_CONNECT_ROUNDS`` rounds (which can leave big valleys of a
+        mountainous map unreachable; see :meth:`_connect_all`)."""
         n = self.n
         passable = PASSABLE_TILES
-        for _round in range(60):
+        for _round in range(_LEGACY_CONNECT_ROUNDS):
             comps = self.components(lambda tt: tt in passable)
             comp_of = [-1] * (n * n)
             for ci, comp in enumerate(comps):
@@ -1025,34 +1242,102 @@ class _Generator:
                     comp_of[i] = ci
             sx, sy = self.m.start_positions[0]
             main = comp_of[self.idx(sx + 1, sy + 1)]
-            targets = []
-            for (px, py) in self.m.start_positions[1:]:
-                targets.append(self.idx(px + 1, py + 1))
-            for f in self.m.oil_fields:
-                targets.append(self.idx(*f.tiles[0]))
+            targets = self._targets()
             missing = [i for i in targets if comp_of[i] != main]
             if not missing:
-                big = [c for ci, c in enumerate(comps) if ci != main and len(c) >= 20]
+                big = [c for ci, c in enumerate(comps) if ci != main and len(c) >= _POCKET_MIN]
                 if not big:
                     return
                 missing = [big[0][0]]
             self.carve(comp_of, main, missing[0])
             self.drop_broken_ruins()
 
+    def _connect_all(self) -> None:
+        """Connect every start, every oil field and every open area of at
+        least ``_POCKET_MIN`` tiles to the area of start 0, without a round cap.
+
+        The components are computed once; after each carve the carved path and
+        everything it opened up is flooded into the reached set, so the whole
+        pass costs one component scan plus one Dijkstra per pocket (a
+        "mountain" map can have dozens of enclosed valleys)."""
+        n, t = self.n, self.t
+        passable = PASSABLE_TILES
+        comps = self.components(lambda tt: tt in passable)
+        reached = bytearray(n * n)
+        sx, sy = self.m.start_positions[0]
+        self._flood_reached(reached, [self.idx(sx + 1, sy + 1)])
+        todo: List[List[int]] = [[i] for i in self._targets()]
+        # big pockets, biggest first (ties: scan order); carved from the whole
+        # pocket (its nearest tile), so a pocket in a map corner works too
+        order = sorted(range(len(comps)), key=lambda ci: (-len(comps[ci]), ci))
+        todo += [comps[ci] for ci in order if len(comps[ci]) >= _POCKET_MIN]
+        for sources in todo:
+            if reached[sources[0]]:
+                continue
+            path = self._carve_path(reached, sources)
+            self.drop_broken_ruins()
+            self._flood_reached(reached, path)
+
+    def _flood_reached(self, reached: bytearray, seeds: List[int]) -> None:
+        """Mark every passable tile 4-connected to ``seeds`` as reached."""
+        n, t = self.n, self.t
+        passable = _PASSABLE_LUT
+        stack = [i for i in seeds if passable[t[i]] and not reached[i]]
+        for i in stack:
+            reached[i] = 1
+        while stack:
+            i = stack.pop()
+            x, y = i % n, i // n
+            if x > 0 and not reached[i - 1] and passable[t[i - 1]]:
+                reached[i - 1] = 1
+                stack.append(i - 1)
+            if x < n - 1 and not reached[i + 1] and passable[t[i + 1]]:
+                reached[i + 1] = 1
+                stack.append(i + 1)
+            if y > 0 and not reached[i - n] and passable[t[i - n]]:
+                reached[i - n] = 1
+                stack.append(i - n)
+            if y < n - 1 and not reached[i + n] and passable[t[i + n]]:
+                reached[i + n] = 1
+                stack.append(i + n)
+
     def carve(self, comp_of: List[int], main: int, target: int) -> None:
         """Dijkstra from the target to the main component through any terrain."""
+        self._carve(lambda i: comp_of[i] == main, target)
+
+    def _carve_path(self, reached: bytearray, sources: List[int]) -> List[int]:
+        """Carve from the nearest of ``sources`` to the nearest reached tile;
+        returns the path plus the tiles next to it (which the pass widening
+        may have opened up), all to be flooded into ``reached``."""
+        path = self._carve(lambda i: reached[i] == 1, sources)
+        n = self.n
+        out = list(path)
+        for i in path:
+            x, y = i % n, i // n
+            if x < n - 1:
+                out.append(i + 1)
+            if y < n - 1:
+                out.append(i + n)
+        return out
+
+    def _carve(self, is_goal, target) -> List[int]:
+        """Cheapest path from ``target`` (a tile index, or a list of source
+        tiles) to a tile where ``is_goal``; turns its blocked tiles into
+        passable ones (mountain pass, ford, rubble) and returns it."""
         import heapq
         n, t = self.n, self.t
         cost_of = {WATER: 9, MOUNTAIN: 7, RUIN: 5}
-        dist = {target: 0}
+        sources = [target] if isinstance(target, int) else list(target)
+        dist = {i: 0 for i in sources}
         prev: Dict[int, int] = {}
-        heap = [(0, target)]
+        heap = [(0, i) for i in sources]
+        heapq.heapify(heap)
         end = None
         while heap:
             d, i = heapq.heappop(heap)
             if d > dist.get(i, 1 << 30):
                 continue
-            if comp_of[i] == main:
+            if is_goal(i):
                 end = i
                 break
             x, y = i % n, i // n
@@ -1066,10 +1351,10 @@ class _Generator:
                         prev[j] = i
                         heapq.heappush(heap, (nd, j))
         if end is None:  # pragma: no cover
-            return
+            return []
         i = end
         path = [i]
-        while i != target:
+        while i in prev:
             i = prev[i]
             path.append(i)
         for i in path:
@@ -1088,6 +1373,7 @@ class _Generator:
                 t[i] = DIRT  # a muddy ford
             elif tt == RUIN:
                 t[i] = RUBBLE
+        return path
 
     def finalise_ruins(self) -> None:
         self.drop_broken_ruins()

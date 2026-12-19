@@ -20,8 +20,17 @@ mountains are extruded, and everything casts shadows.
   and the **Napalm** upgrade (see [Faction differences](#faction-differences)).
 * **Procedural post-apocalyptic maps**: desert and dunes, rocky ground,
   lakes, impassable mountain ridges, and destroyed cities with cracked roads,
-  rubble and burnt-out ruins. Each map comes from a seed, in four sizes
-  (64, 96, 128 and 160 tiles).
+  rubble and burnt-out ruins. Each map comes from a seed, in five sizes
+  (small 64, medium 96, large 128, huge 160 and giant 196 tiles).
+* **Map types** (New Game screen): **Open land** (very few mountains, less
+  water, wide open desert), **Mountain** (about a quarter of the map is
+  mountain ridges, crossed by carved passes; every valley stays reachable)
+  and **Mixed** (the classic map). The same seed gives a related layout in
+  every type.
+* **Start positions**: two players start in opposite corners and four in the
+  four corners; three, five or six players start evenly spaced on a ring
+  around the map centre, and the mid-map oil fields and oil barrels are then
+  laid out in matching rotated groups, so every start gets the same share.
 * **Oil economy**: plant oil rigs on oil fields, and harvesters carry the
   crude to your refinery. Harvesters can also scoop **shallow** fields
   directly without a rig (half the load rate, only the first 30% of a
@@ -234,7 +243,7 @@ environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`
 | `--quickstart FACTION` | skip the menus and start as `coalition` or `raiders` |
 | `--seed N` | map seed for `--quickstart` (default: random) |
 | `--difficulty {easy,normal,hard}` | AI difficulty for `--quickstart` |
-| `--map-size {small,medium,large,huge}` | map size for `--quickstart` |
+| `--map-size {small,medium,large,huge,giant}` | map size for `--quickstart` |
 | `--resources {low,mid,high}` | oil on the map for `--quickstart` |
 | `--no-sound` | disable audio (effects and music) |
 
@@ -430,8 +439,9 @@ The context panel shows:
 ## Gameplay
 
 1. **Start**: you have a main building, one bulldozer, one scout vehicle
-   (Coalition: Patrol Jeep, Raiders: Dune Buggy) and 3,500 oil. The enemy
-   starts in the opposite corner.
+   (Coalition: Patrol Jeep, Raiders: Dune Buggy) and 3,500 oil. In a duel
+   the enemy starts in the opposite corner (with 4 players every corner is
+   taken; 3, 5 or 6 players start on a ring around the map centre).
 2. **Economy**: build a **power plant**, then an **oil rig** on one of the
    black oil pools near your base. A rig only fits where all 4 of its tiles
    are oil, and only one rig fits per field. Then build a **refinery**, which
@@ -797,6 +807,7 @@ wasteland/
   hud.py                  Sidebar: minimap, oil, energy, build/production panel
   input.py                selection, commands, placement mode, cursors
   menus.py                title, new game, pause, save/load, settings, game over
+  preview.py              New Game map preview: picture of a map + background generation cache
   saveload.py             gzip JSON save games with a version number
   sound.py                synthesised sound effects (cached PCM bank, mixing, loops)
   music.py                procedurally composed background music + MusicPlayer
