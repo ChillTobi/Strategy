@@ -496,8 +496,9 @@ guards such a rig with a small escort.
   recall, `Esc` pause menu, `F5` quick-save, `F9` quick-load.
 * **Menus** (dark, rusty post-apocalyptic theme; title art drawn procedurally,
   e.g. a ruined skyline): Main menu: **New Game**, **Load Game**, **Settings**,
-  **Exit**. New Game screen: faction choice (with blurb + preview icon),
-  difficulty, map size, seed (random/editable), fog of war toggle, Start.
+  **Exit**. New Game screen: player slots (faction / AI difficulty each), map
+  size, map type, resources, weather, seed, fog of war, live map preview,
+  Start (section 27).
   In-game pause menu (Esc / Menu button): Resume, **Save Game**, **Load Game**,
   **Settings**, Exit to Main Menu, **Exit** (desktop). Save/Load screen:
   slots list (name, faction, date, game time), save to slot/overwrite,
@@ -3065,3 +3066,45 @@ Hawk rearming and scanner drops pause, an air scout waits; grounded aircraft are
 army (`_think_military`, `_free_ids`, repairs). Recon and designations go through `can_recon` /
 `can_designate`, so they stop / shrink by themselves. After the storm Hawks parked with order `land`
 are released (`cmd_stop`).
+
+## 27. New Game screen
+
+`menus.NewGameScene` (tests: `tests/test_v27_new_game.py`).
+
+* **State** in plain attributes, rebuilt into widgets by `build()` (so a resize keeps the setup):
+  `slots` (always `MAX_PLAYERS` dicts `{"faction": fid | "random", "difficulty"}`; slot 0 is the
+  human, its difficulty None), `num_players` (2..`max_players(map_size)`; a size change clamps
+  it, the hidden slots keep their choices), `map_size`, `map_type`, `resources`, `weather`, `fog`,
+  `seed_text`. Properties for the classic callers: `faction` (slot 0) and `difficulty` (the
+  hardest active AI; setting it sets every AI). Until AI 2's faction is picked (or restored from
+  the settings) it follows the human's as the opposite faction. Setters (`_set_size`,
+  `_set_players`, `_set_faction(i, fid)`, `_set_slot_diff(i, d)`, `_set_resources`, ...) also put
+  the state into the widgets (`_sync_rows`).
+* **Layout** from the actual content rect (`window_size` 1240x680, clamped to the screen; at the
+  minimum 1024x600 the window is 984x560): right column a square preview (`min(38 % of the
+  width, height - 138)`: 282 px at the minimum, 402 px at 1280x720), its caption and a faction
+  info box (name in the faction colour, blurb, "ONLY HERE" from `faction_specials`, cut to what
+  fits); left column the players header (`Segmented` "Players" with 2..max cells and a hint),
+  one 30-40 px row per slot (numbered marker via `preview.draw_start_marker` in the slot colour, name, faction `Dropdown`,
+  difficulty `Segmented` for AIs), a separator, then four option rows (Map size, Map type,
+  Resources + Weather, Fog of war + Seed + RANDOMISE); spare height goes into the separator gap
+  so the options end level with the info box. BACK / START and a one-line summary at the bottom.
+  No click handler runs before the widgets (open drop-down lists get every click first); hover
+  tooltips (players, map type, weather - the storm summary) are drawn with `draw_tooltip`.
+* **Colours**: `slot_colors(factions)` = `data.assign_player_colors` of the concrete factions in
+  slot order; a "random" slot shows `RANDOM_SLOT_COLOR` (grey, with a "?"), as its colour is only
+  known once `sanitize_players` draws the faction.
+* **Preview**: one `preview.PreviewCache` shared on the app (`app.preview_cache`, created on
+  first use). The map for `make_key(seed, size, num_players, resources, map_type)` is requested
+  at once when the screen opens and `DEBOUNCE` (0.25 s) after the last change of one of those;
+  `preview_state()` -> "none" (empty seed) / "pending" / "error" / "ready". While pending the last
+  picture stays, dimmed, under an animated "Generating..."; a failed generation shows its error
+  text. Faction changes only re-render the cached picture (`cache.surface` keyed by the colours),
+  never regenerate. The UI thread never waits for a generation.
+* **Start** (Enter or START): `options()` = `faction` (slot 0), `difficulty` (summary),
+  `map_size`, `map_type`, `resources`, `weather`, `seed` (random if empty), `fog_of_war` and
+  `players` (`[{"faction", "ai", "difficulty"}]` for the active slots) -> `App.start_new_game`
+  (validated by `new_game_options`, section 25). `start()` persists difficulty, map size,
+  resources, fog, map type, weather, `num_players` and `ai_slots` (all five AI slots) in
+  `UserSettings`, and `app.last_faction`; the next screen restores them. Left / Right cycle the
+  human's faction (not while typing the seed or with a list open); Esc closes a list, else goes back.

@@ -185,6 +185,12 @@ mountains are extruded, and everything casts shadows.
 * **Menus**: new game, save and load (10 slots plus a quicksave), settings,
   and exit, both from the main menu and from the in-game pause menu, plus a
   victory/defeat screen with statistics (load or start a new game from there).
+* **New Game screen** with a live **map preview**: pick the number of players
+  and, per slot, the faction (Iron Coalition, Rust Raiders or Random) and each
+  AI's difficulty; then the map size, map type, resources, weather, fog of war
+  and seed. The preview on the right shows the map as it will be generated,
+  with every start numbered in the player's colour (see
+  [New Game screen](#new-game-screen)). The last setup is remembered.
 
 ## Installation
 
@@ -269,6 +275,30 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
 `WASTELAND_HOME` environment variable to use a different folder.
 
 ## Controls
+
+### New Game screen
+
+* **Players** (2-6, limited by the map size: Small 2, Medium 4, Large, Huge
+  and Giant 6; a smaller map size lowers the count): one row per player with
+  its colour and number (the same numbered marker as on the map preview), the
+  name (*You*, *AI 2* ...), the faction drop-down (Iron Coalition / Rust
+  Raiders / Random - a random slot shows a grey marker with a "?" until the
+  game draws its faction) and for the computer players the difficulty
+  (Easy / Normal / Hard). Until you pick AI 2's faction yourself it takes the
+  faction opposite to yours (the classic duel).
+* **Map size** (Small 64 ... Giant 196 tiles), **Map type** (Open land /
+  Mountain / Mixed), **Resources** (Low / Mid / High), **Weather** (Clear /
+  Sandstorms - hover it for a summary of the storm effects), **Fog of war**
+  and the **Seed** (type a number or press RANDOMISE; an empty seed means a
+  random map that cannot be previewed).
+* **Map preview**: generated in the background a quarter of a second after
+  the last change of seed, size, player count, resources or map type
+  ("Generating..." meanwhile); faction changes only recolour the start
+  markers. The caption names size, type and player count; the box below
+  describes your faction and what only it has.
+* **Left / Right** arrows cycle your faction, **Enter** starts the game,
+  **Esc** closes an open drop-down list or goes back. The setup (players,
+  factions, difficulties and map options) is remembered for the next game.
 
 ### Mouse
 
