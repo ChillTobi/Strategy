@@ -49,6 +49,7 @@ def test_harvester_picks_up_a_barrel_without_a_refinery():
     w = world()
     b = w.barrels[0]
     h = w.spawn_unit(0, "harvester", b["x"] - 5 * TILE, b["y"])
+    w.players[0].oil = 100.0                    # room in the storage (limit 2500)
     oil0 = w.players[0].oil
     assert w.smart_action([h.id], b["x"], b["y"]) == "harvest"
     w.cmd_smart([h.id], b["x"], b["y"])
@@ -189,6 +190,7 @@ def test_hover_shows_the_oil_drop_cursor_and_right_click_fetches_the_barrel(make
     assert g.input.cursor_kind(far) == "move"
     pos = screen_at(g, b, 6)
     motion(app, pos)
+    w.players[0].oil = 100.0                    # room in the storage (limit 2500)
     oil0 = w.players[0].oil
     click(app, pos, 3)
     assert h.order == "move"

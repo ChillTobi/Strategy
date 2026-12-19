@@ -121,6 +121,8 @@ BUILDING_RISE: Dict[Tuple[str, str], Tuple[float, float]] = {
     ("raiders", "science_center"): (4, 15), ("raiders", "concrete_wall"): (0, 0),
     # faction update (the raised missile stays inside the footprint)
     ("coalition", "missile_launcher"): (14, 12), ("raiders", "missile_launcher"): (14, 12),
+    # oil reservoir (section 23)
+    ("coalition", "oil_reservoir"): (10, 12), ("raiders", "oil_reservoir"): (10, 12),
     # neutral fortified ruins (section 22)
     ("coalition", "garrison_low"): (18, 16), ("raiders", "garrison_low"): (18, 16),
     ("coalition", "garrison_mid"): (29, 21), ("raiders", "garrison_mid"): (29, 21),
@@ -1614,7 +1616,7 @@ class World:
         if rig is None or rig.kind != "building" or rig.role != "oil_rig":
             return
         for u in self._units(harvester_ids):
-            if u.defn.can_harvest and u.owner == rig.owner:
+            if u.defn.can_harvest and not u.tanker and u.owner == rig.owner:
                 u.harvest_rig(self, rig)
 
     def cmd_heal(self, medic_ids, target_id: int) -> None:
@@ -3108,6 +3110,42 @@ class World:
             return False, f"Recharging {int(math.ceil(b.recon_cd))} s"
         return True, ""
 
+    def can_detect(self, bid) -> Tuple[bool, str]:
+        """Can the main building ``bid`` fire its detector now? (ok, reason)."""
+        b = self.get(bid)
+        if b is None or b.kind != "building" or b.defn.detector is None:
+            return False, "No detector"
+        if not b.complete:
+            return False, "Under construction"
+        if not b.enabled:
+            return False, "Disabled"
+        if b.recon_cd > 0.0:
+            return False, f"Recharging {int(math.ceil(b.recon_cd))} s"
+        return True, ""
+
+    def cmd_detect(self, bid) -> bool:
+        """DETECTOR: every hidden enemy unit within its radius is uncovered for
+        ``DetectorDef.duration`` s; ``cooldown`` s to recharge (shares ``recon_cd``)."""
+        b = self.get(bid)
+        if b is None or b.kind != "building":
+            return False
+        ok, reason = self.can_detect(bid)
+        if not ok:
+            self.emit("cannot_build", pid=b.owner, reason=reason)
+            return False
+        dd = b.defn.detector
+        found = 0
+        for e in self.entities_in_radius(b.x, b.y, dd.radius_px):
+            if (e.kind == "unit" and e.alive and e.owner != b.owner
+                    and e.defn.stealth is not None):
+                if e.hidden or e.reveal_t <= 0.0:
+                    found += 1
+                e.reveal(dd.duration)
+        b.recon_cd = dd.cooldown
+        self.emit("detector", pid=b.owner, id=b.id, x=b.x, y=b.y, radius=dd.radius_px,
+                  found=found, duration=dd.duration)
+        return True
+
     def cmd_recon(self, bid, x: float, y: float) -> bool:
         """Com station recon: reveal a circle around (x, y) for the owner
         (``ReconDef.radius`` / ``duration``), then ``cooldown`` s to recharge."""
@@ -3838,13 +3876,25 @@ class World:
                 self.sites.append({"id": len(self.sites) + 1, "kind": kind, "tx": r.tx,
                                    "ty": r.ty, "w": fw, "h": fh, "bid": None})
 
+    def _hq_site(self, b) -> dict:
+        return {"id": -b.id, "kind": "hq", "tx": b.tx, "ty": b.ty, "w": b.w, "h": b.h,
+                "bid": b.id}
+
     def site(self, sid) -> Optional[dict]:
+        if isinstance(sid, int) and sid < 0:        # an own main building (garrison)
+            b = self.entities.get(-sid)
+            if b is not None and b.kind == "building" and b.alive and b.defn.garrison:
+                return self._hq_site(b)
+            return None
         for st in self.sites:
             if st["id"] == sid:
                 return st
         return None
 
     def site_of_building(self, bid: int) -> Optional[dict]:
+        hb = self.entities.get(bid)
+        if hb is not None and hb.kind == "building" and hb.role == "main_building":
+            return self._hq_site(hb)
         for st in self.sites:
             if st["bid"] == bid:
                 return st
@@ -3865,6 +3915,8 @@ class World:
                 (st["ty"] + st["h"]) * TILE)
 
     def site_capacity(self, st: dict) -> int:
+        if st["kind"] == "hq":
+            return self.entities[st["bid"]].defn.garrison
         return data.building_def(self.players[0].faction, "garrison_" + st["kind"]).garrison
 
     def site_spot(self, st: dict, u: Unit) -> Optional[Tuple[float, float]]:
@@ -3891,7 +3943,10 @@ class World:
         st = self.site(sid)
         if st is None:
             return 0
-        units = [u for u in self._units(ids) if u.is_infantry and not u.defn.is_object
+        hq = st["kind"] == "hq"
+        units = [u for u in self._units(ids)
+                 if ((u.is_infantry and not u.defn.is_object)
+                     or (hq and u.defn.can_build and u.defn.category == "vehicle"))
                  and u.carried_by is None]
         if not units:
             return 0
@@ -3901,9 +3956,26 @@ class World:
             self.emit("cannot_move", pid=pid, ids=[u.id for u in units],
                       reason="The enemy holds it - destroy it first")
             return 0
-        room = self.site_capacity(st) - (len(b.passengers) if b is not None else 0)
+        if hq:
+            inf = [u for u in units if u.is_infantry]
+            dz = [u for u in units if not u.is_infantry]
+            if inf and dz:                     # infantry places and the bulldozer slot
+                return (self.cmd_garrison([u.id for u in inf], sid)
+                        + self.cmd_garrison([u.id for u in dz], sid))
+        dozers = hq and not units[0].is_infantry
+        if dozers:
+            units = units[:1]
+            room = b.dozer_room
+            if room <= 0:
+                self.emit("cannot_move", pid=pid, ids=[u.id for u in units],
+                          reason="The bulldozer slot is taken")
+                return 0
+        else:
+            room = self.site_capacity(st) - (
+                sum(1 for p in b.passengers if p.is_infantry) if b is not None else 0)
         pending = sum(1 for e in self.entities.values()
-                      if e.kind == "unit" and e.garrison_site == sid and e.owner == pid)
+                      if e.kind == "unit" and e.garrison_site == sid and e.owner == pid
+                      and (not hq or e.is_infantry != dozers))
         if room - pending <= 0:
             self.emit("cannot_move", pid=pid, ids=[u.id for u in units], reason="It is full")
             return 0
@@ -3925,7 +3997,8 @@ class World:
         garrison building of its owner (:attr:`Building.passengers` holds the
         garrison); False when it is held by the enemy or full."""
         b = self.entities.get(st["bid"]) if st["bid"] is not None else None
-        if b is not None and (b.owner != u.owner or b.garrison_room <= 0):
+        if b is not None and (b.owner != u.owner or (
+                b.garrison_room <= 0 if u.is_infantry else b.dozer_room <= 0)):
             return False
         if b is None:
             b = self.spawn_building(u.owner, "garrison_" + st["kind"], st["tx"], st["ty"])
@@ -3976,7 +4049,7 @@ class World:
 
     def _release_empty_garrison(self, b: Building) -> None:
         """No garrison left: the building goes away, the ruin is neutral again."""
-        if b.passengers or not b.alive:
+        if b.passengers or not b.alive or not b.role.startswith("garrison_"):
             return
         b.alive = False
         self._unregister_building(b)
@@ -4005,6 +4078,17 @@ class World:
         scan = b.garrison_t <= 0.0
         if scan:
             b.garrison_t += 0.3
+        rate = b.defn.engineer_repair
+        if rate > 0.0 and b.complete:
+            # engineers inside repair the building and a hidden bulldozer; more
+            # engineers work faster
+            eng = sum(1 for p in b.passengers if p.role == "engineer")
+            if eng:
+                step = rate * eng * dt
+                b.hp = min(b.max_hp, b.hp + b.max_hp * step)
+                for p in b.passengers:
+                    if not p.is_infantry:
+                        p.hp = min(p.max_hp, p.hp + p.max_hp * step * 2.0)
         for p in b.passengers:
             p.x, p.y = b.x, b.y
             if not p.weapons:
@@ -4155,10 +4239,13 @@ class World:
         if bd is None or cap <= 0 or h.cargo <= 0.0:
             return
         load = min(1.0, h.cargo / cap)
+        self._oil_blast(h.x, h.y, load, bd, h, by_pid if by_pid is not None else h.owner)
+
+    def _oil_blast(self, x: float, y: float, load: float, bd, h, credit: int) -> None:
+        """The fireball of ``bd`` scaled by ``load`` (0..1) at (x, y); ``h`` is
+        the exploding unit / building (spared)."""
         radius = max(bd.min_radius, bd.radius * load) * TILE
         dmg = bd.damage * load
-        x, y = h.x, h.y
-        credit = by_pid if by_pid is not None else h.owner
         self.emit("explosion", x=x, y=y, z=0.0, size="large", air=False, blast=True,
                   radius=radius)
         for e in self.entities_in_radius(x, y, radius + TILE):
@@ -4185,6 +4272,26 @@ class World:
             fdef = data.FireDef(kind=bd.fire.kind, radius=fr, duration=bd.fire.duration,
                                 intensity=bd.fire.intensity)
             self.add_fire(credit, x, y, fdef)
+
+    def _reservoir_burst(self, b: Building, by_pid: Optional[int]) -> None:
+        """A destroyed oil reservoir loses the oil it held (its share of the
+        stock) and bursts in a fireball scaled by that fill (section 23)."""
+        if not b.complete:
+            return
+        p = self.players[b.owner]
+        cap = self.oil_capacity(b.owner) + b.defn.oil_store     # it counted until now
+        fill = min(1.0, p.oil / cap) if cap > 0 else 0.0
+        held = b.defn.oil_store * fill
+        p.oil = max(0.0, p.oil - held)
+        if held < 1.0:
+            return
+        self._defer_bailouts()
+        try:
+            self._oil_blast(b.x, b.y, held / b.defn.oil_store, data.RESERVOIR_BLAST, b,
+                            by_pid if by_pid is not None else b.owner)
+        finally:
+            self._flush_bailouts()
+        self.emit("reservoir_burst", pid=b.owner, x=b.x, y=b.y, oil=round(held))
 
     def fire_factor(self, pid: Optional[int], attr: str) -> float:
         """Product of the ``UpgradeDef`` fire multiplier ``attr``
@@ -4983,6 +5090,16 @@ class World:
                "power": {"can_disable": b.defn.can_disable, "enabled": b.enabled}}
         if b.defn.researches:
             out["research"] = self.research_state(b.id)
+        dd = b.defn.detector
+        if dd is not None:
+            ok, reason = self.can_detect(b.id)
+            out["detect"] = {"ready": ok, "cooldown": b.recon_cd, "total": dd.cooldown,
+                             "radius": dd.radius_px, "duration": dd.duration, "reason": reason}
+        if b.defn.garrison and b.role == "main_building":
+            out["garrison"] = {"count": sum(1 for p in b.passengers if p.is_infantry),
+                               "cap": b.defn.garrison,
+                               "dozer": any(not p.is_infantry for p in b.passengers),
+                               "dozer_cap": b.defn.dozer_slot}
         rd = b.defn.recon
         if rd is not None:
             ok, reason = self.can_recon(b.id)
@@ -5112,7 +5229,7 @@ class World:
                 # harvesters on a shallow oil field: scoop it (section 14)
                 hv = [u for u in rest if u.defn.can_harvest]
                 f = self.field_at_px(x, y) if hv else None
-                if f is not None and (self.field_scoopable(f.id) or (
+                if f is not None and (any(self.field_scoopable(f.id, h) for h in hv) or (
                         self.field_rig(f.id) is not None
                         and self.field_rig(f.id).owner == pid
                         and self.rig_usable(self.field_rig(f.id), pid))):
@@ -5148,8 +5265,15 @@ class World:
                 if inf and target.garrison_room > 0:
                     plan["garrison"] = inf              # join an own garrison (section 22)
                     rest = [u for u in rest if u not in inf]
+                if target.defn.dozer_slot and target.dozer_room > 0 and (
+                        target.hp >= target.max_hp - 1e-6):
+                    dz = [u for u in rest if u.defn.can_build and not u.is_infantry
+                          and u.defn.category == "vehicle"]
+                    if dz:                              # a bulldozer hides in the main building
+                        plan["garrison"] = plan.get("garrison", []) + dz[:1]
+                        rest = [u for u in rest if u not in dz[:1]]
             if target.role == "oil_rig" and target.complete:
-                hv = [u for u in rest if u.defn.can_harvest]
+                hv = [u for u in rest if u.defn.can_harvest and not u.tanker]
                 if hv:
                     plan["harvest"] = hv
                     rest = [u for u in rest if u not in hv]
@@ -5475,6 +5599,7 @@ class World:
         Only direct-fire weapons on the ground are blocked; lobbed weapons
         (``WeaponDef.indirect``), air shooters and air targets are not."""
         if (not self._has_walls or weapon.indirect or shooter.air_layer
+                or shooter.kind == "building"       # defence buildings see over walls
                 or (target is not None and target.air_layer)):
             return False
         ign = (shooter.id,) if target is None else (shooter.id, target.id)
@@ -5482,7 +5607,7 @@ class World:
 
     def _can_shoot_over(self, ent: Entity, e: Entity) -> bool:
         """Some weapon of ``ent`` that can hit ``e`` is not stopped by a wall."""
-        if ent.air_layer or e.air_layer:
+        if ent.air_layer or e.air_layer or ent.kind == "building":
             return True
         blocked = None
         for w in ent.weapons:
@@ -5622,6 +5747,9 @@ class World:
             # unguided shell: it hits whatever stands where it lands (the target
             # only if it did not drive away in the meantime)
             target = self._shell_hit(p, force)
+        if (target is not None and w.hit_chance < 1.0
+                and self.rng.random() >= w.hit_chance):
+            target = None            # flew wide: only the blast near it counts
         if target is not None and target.alive and (target.owner != p.owner or force):
             if target.air_layer == p.air:
                 self.damage(target, p.damage * self.warhead_factor(w.warhead, target),
@@ -5882,6 +6010,8 @@ class World:
             self._refresh_docks()
         elif blast and e.defn.blast is not None and e.cargo > 0.0 and e.carried_by is None:
             self.harvester_blast(e, by_pid)
+        if e.kind == "building" and e.defn.explodes_with_oil:
+            self._reservoir_burst(e, by_pid)
 
     def _unregister_building(self, e: Building) -> None:
         """Take a dying / sold building off the grid and release its pad."""
@@ -6075,6 +6205,17 @@ class World:
         if u.cargo >= cap - 1e-6:
             u._go_refinery(self)
             return
+        if u.tanker:                   # a tanker works only on orders: refinery or stand by
+            if u.cargo > 0 and self.nearest_refinery(u.owner, u.x, u.y) is not None:
+                u._go_refinery(self)
+                return
+            u.release_dock(self)
+            u.stop_moving()
+            u.become_idle()
+            u.harvest_state = ""
+            u.rig_id = u.field_id = u.refinery_id = None
+            u.scoop_pos = None
+            return
         best = self.rig_for(u, exclude)
         if best is not None:
             u.harvest_rig(self, best)
@@ -6120,7 +6261,41 @@ class World:
                 return e
         return None
 
-    def field_problem(self, field_id) -> str:
+    def can_set_tanker(self, uid, on: bool) -> Tuple[bool, str]:
+        """Can bulldozer ``uid`` change into (``on``) / out of a tanker? (section 23)"""
+        u = self.get(uid)
+        if u is None or u.kind != "unit" or u.role != "bulldozer":
+            return False, "Only bulldozers can do this"
+        if u.carried_by is not None:
+            return False, "Not while inside a building"
+        if bool(u.tanker) == bool(on):
+            return False, "Already in this mode"
+        if not on and u.cargo > 1e-6:
+            return False, "Unload the oil at a refinery first"
+        return True, ""
+
+    def cmd_tanker(self, ids, on: bool) -> int:
+        """Switch bulldozers between build mode and tanker mode.  Returns the
+        number switched.  Orders end; a tanker cannot build or repair."""
+        n = 0
+        for u in self._units(ids):
+            ok, reason = self.can_set_tanker(u.id, on)
+            if not ok:
+                self.emit("cannot_build", pid=u.owner, reason=reason)
+                continue
+            u.clear_orders(self)
+            u.tanker = bool(on)
+            u.defn = data.tanker_def(u.faction) if on else data.unit_def(u.faction, "bulldozer")
+            u.harvest_state = ""
+            self.emit("tanker_mode", pid=u.owner, id=u.id, on=bool(on), x=u.x, y=u.y)
+            n += 1
+        return n
+
+    def tanker_field_left(self, f) -> float:
+        """Oil a tanker may still take from field ``f`` (the first 10% of it)."""
+        return max(0.0, f.reserve - f.capacity * (1.0 - data.TANKER_FIELD_SHARE))
+
+    def field_problem(self, field_id, u: Optional[Unit] = None) -> str:
         """Why harvesters cannot scoop oil field ``field_id`` directly ("" if
         they can): deep fields need a rig, the surface oil (the first
         ``data.SURFACE_OIL_SHARE`` of its capacity) may be used up, or a rig
@@ -6130,6 +6305,13 @@ class World:
             return "No oil field"
         if f.reserve <= 0:
             return "Oil field is depleted"
+        if u is not None and u.tanker:
+            # a tanker pumps any field, but only its first 10% (section 23)
+            if self.tanker_field_left(f) <= 1e-6:
+                return "A tanker can only take 10% of a field"
+            if self.field_rig(f.id) is not None:
+                return "Oil field has a rig"
+            return ""
         if f.deep:
             return DEEP_FIELD_NOTE
         if f.surface_oil <= 1e-6:
@@ -6138,9 +6320,9 @@ class World:
             return "Oil field has a rig"
         return ""
 
-    def field_scoopable(self, field_id) -> bool:
+    def field_scoopable(self, field_id, u: Optional[Unit] = None) -> bool:
         """Can harvesters collect oil from field ``field_id`` without a rig?"""
-        return self.field_problem(field_id) == ""
+        return self.field_problem(field_id, u) == ""
 
     def oil_field_note(self, field_id) -> str:
         """Tooltip line of an oil field (section 14)."""
@@ -6226,7 +6408,7 @@ class World:
                 and self.rig_usable(rig, rig.owner)):
             self.cmd_harvest([u.id for u in units], rig.id)
             return len(units)
-        problem = self.field_problem(field_id)
+        problem = self.field_problem(field_id, units[0])
         if problem:
             self.emit("cannot_move", pid=units[0].owner, id=units[0].id,
                       ids=[u.id for u in units], reason=problem)
@@ -6240,8 +6422,9 @@ class World:
         of field ``f`` (``HARVEST_LOAD_RATE x FIELD_LOAD_FACTOR``).  Returns
         the amount loaded."""
         cap = u.defn.cargo_capacity
+        left = self.tanker_field_left(f) if u.tanker else f.surface_oil
         amt = min(data.HARVEST_LOAD_RATE * data.FIELD_LOAD_FACTOR * dt,
-                  cap - u.cargo, f.surface_oil)
+                  cap - u.cargo, left)
         if amt <= 0.0:
             return 0.0
         f.reserve -= amt
@@ -6297,11 +6480,22 @@ class World:
                 best, bestd = e, d
         return best
 
+    def oil_capacity(self, pid: int) -> float:
+        """How much oil player ``pid`` can keep (section 23): every completed
+        main building (2500), refinery (2000) and oil reservoir (1000)."""
+        return float(sum(b.defn.oil_store for b in self.buildings_of(pid)
+                         if b.alive and b.complete and b.defn.oil_store))
+
+    def oil_room(self, pid: int) -> float:
+        """Oil still fitting into the storage of ``pid`` (income stops above it)."""
+        return max(0.0, self.oil_capacity(pid) - self.players[pid].oil)
+
     def deliver_oil(self, pid: int, amount: float) -> float:
-        """Credit refined oil (AI income multiplier applied). Returns credited amount."""
+        """Credit refined oil (AI income multiplier applied), as far as the storage
+        has room (section 23). Returns credited amount."""
         p = self.players[pid]
         mult = data.AI_INCOME_MULT.get(self.difficulty, 1.0) if p.is_ai else 1.0
-        got = amount * mult
+        got = min(amount * mult, self.oil_room(pid))
         p.oil += got
         p.stats["oil_harvested"] += got
         return got
@@ -6377,6 +6571,10 @@ class World:
                 gb = self.entities.get(st["bid"]) if st["bid"] is not None else None
                 if gb is not None and gb.passengers:
                     self._garrison_tick(gb, dt)
+        for pl in self.players:
+            for hb in self.buildings_of(pl.id):
+                if hb.defn.garrison and hb.role == "main_building" and hb.passengers:
+                    self._garrison_tick(hb, dt)
         if self.reveals:
             self.reveals = [r for r in self.reveals if r["until"] > self.time]
         if self.marks:
@@ -6458,7 +6656,10 @@ class World:
                         or e.carried_by is not None or e.air_layer):
                     continue
                 if math.hypot(e.x - b["x"], e.y - b["y"]) <= data.BARREL_PICKUP + e.radius * 0.5:
-                    self.players[e.owner].oil += b["oil"]
+                    room = self.oil_room(e.owner)
+                    if room < 1.0:
+                        continue            # no room for the oil: the barrel waits
+                    self.players[e.owner].oil += min(b["oil"], room)
                     barrels.remove(b)
                     self.emit("barrel_collected", pid=e.owner, id=e.id, x=b["x"], y=b["y"],
                               oil=b["oil"])

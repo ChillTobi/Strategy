@@ -148,6 +148,7 @@ class WeaponDef:
     fire: Optional[FireDef] = None  # burning field left where it hits
     ignites: bool = False        # sets an enemy oil rig it hits on fire
     splash_falloff: float = 1.0  # splash factor = 1 - falloff * d / splash (1: down to 0)
+    hit_chance: float = 1.0      # < 1: a homing shot flies wide this often (less precise)
     indirect: bool = False       # lobbed over walls (artillery, rocket truck, catapult,
                                  # bombs, missiles); every other weapon is blocked by walls
 
@@ -181,11 +182,12 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               burst=2, turret=True),
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
     WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
-    WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 8.0, 0.35, "autocannon", "bullet", 900,
+    WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 10.125, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
     # IFV: anti-air and anti-armour rocket, reloads in 4 s
-    WeaponDef("ifv_rocket", "IFV Rocket", 60, 7.0, 4.0, "rocket", "rocket", 320,
-              targets_air=True, turret=True),
+    # (air only, shorter range and a fifth of the rockets fly wide)
+    WeaponDef("ifv_rocket", "IFV Rocket", 60, 5.5, 4.0, "rocket", "rocket", 320,
+              targets_ground=False, targets_air=True, turret=True, hit_chance=0.8),
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
               targets_air=True, turret=True),
     # -- content update: towers, rocket truck, heavy helicopter ------------
@@ -469,6 +471,19 @@ class ScannerDef:
 
 
 @dataclass(frozen=True)
+class DetectorDef:
+    """Main building ability: every hidden unit within ``radius`` tiles (75% of a
+    sniper shot) is uncovered for ``duration`` s, then ``cooldown`` s to recharge."""
+    radius: float = 10.125          # tiles
+    duration: float = 10.0          # s
+    cooldown: float = 150.0         # s
+
+    @property
+    def radius_px(self) -> float:
+        return self.radius * TILE
+
+
+@dataclass(frozen=True)
 class ReconDef:
     """Com station ability: reveal a circle of ``radius`` tiles anywhere on
     the map for ``duration`` s, then ``cooldown`` s until the next use."""
@@ -528,6 +543,13 @@ class BlastDef:
 BLAST_FIRE = FireDef(kind="blast", radius=1.75, duration=5.0, intensity=1.0)
 #: the fireball of a loaded harvester
 HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
+#: bulldozer tanker mode (section 23): small tank, small fireball
+TANKER_CAPACITY = 200
+TANKER_FIELD_SHARE = 0.10          # of a field's capacity a tanker may take
+TANKER_BLAST = BlastDef(radius=1.8, damage=140.0, min_radius=0.7, fire=BLAST_FIRE, chain=1.5)
+#: oil reservoir (section 23): a full one bursts like this (scaled by its fill)
+RESERVOIR_BLAST = BlastDef(radius=3.2, damage=420.0, min_radius=1.0, fire=BLAST_FIRE,
+                           chain=1.2)
 
 
 @dataclass(frozen=True)
@@ -732,7 +754,7 @@ _UNIT_BASE = {
     "bulldozer": dict(category="vehicle", armor="medium", hp=600, speed=55, turn_rate=3.0,
                       sight=6, cost=1000, build_time=15, produced_at=("main_building",),
                       radius=12, can_build=True, crushes=True, building_repair_rate=25.0,
-                      abilities=("repair_building",), ram=RamDef(),
+                      abilities=("repair_building", "tanker"), ram=RamDef(),
                       description="Constructs buildings and walls, repairs own buildings "
                                   "for a little oil. No gun, but its blade demolishes "
                                   "enemy buildings when ordered to attack."),
@@ -764,9 +786,10 @@ _UNIT_BASE = {
                 sight=9, cost=950, build_time=16, produced_at=("vehicle_factory",),
                 weapons=("hq_machine_cannon", "ifv_rocket"), radius=13, troop_capacity=5,
                 factions=("coalition",),
-                description="Infantry fighting vehicle: medium armour, a machine cannon and "
-                            "a rocket launcher (reloads in 4 s) that hits aircraft and "
-                            "armour. Carries 5 infantry."),
+                description="Infantry fighting vehicle: medium armour, a machine cannon "
+                            "and an anti-air rocket launcher (reloads in 4 s, short "
+                            "range, not very precise; it never fires at ground "
+                            "targets). Carries 5 infantry."),
     "patrol_jeep": dict(category="vehicle", armor="light", hp=220, speed=112, turn_rate=4.0,
                         sight=8, cost=450, build_time=10, produced_at=("vehicle_factory",),
                         weapons=("jeep_mg",), radius=10, troop_capacity=2,
@@ -829,8 +852,8 @@ _UNIT_BASE = {
                                    "switched on a heliport."),
     # -- feature update 3 ----------------------------------------------------
     "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
-                   sight=14, cost=400, build_time=12, produced_at=("barracks",),
-                   weapons=("sniper_rifle",), radius=5,
+                   sight=14, cost=800, build_time=12, produced_at=("barracks",),
+                   prereqs=("com_station",), weapons=("sniper_rifle",), radius=5,
                    abilities=("mark", "designate", "fire_on_sight"),
                    stealth=StealthDef(shot_reveal=3.0, shot_gap=5.0), mark=MarkDef(),
                    factions=("coalition",),
@@ -921,7 +944,7 @@ _FACTION_MODS = {
 }
 # the oil economy costs the same for both factions (no faction discount)
 _FLAT_COST_UNITS = ("harvester", "sand_mutant")
-_FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building")
+_FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir")
 
 # faction-unique heavy weapons
 _HEAVY_WEAPONS = {"coalition": ("heavy_cannon",), "raiders": ("rocket_pods",)}
@@ -1002,6 +1025,26 @@ def unit_def(faction: str, role: str) -> UnitDef:
     return UNITS[(faction, role)]
 
 
+_TANKERS: Dict[str, UnitDef] = {}
+
+
+def tanker_def(faction: str) -> UnitDef:
+    """The bulldozer in tanker mode (section 23): carries up to ``TANKER_CAPACITY``
+    oil to a refinery, scoops oil fields (10% of a field) and bursts when destroyed
+    with oil on board; it cannot build, repair or ram in this mode."""
+    t = _TANKERS.get(faction)
+    if t is None:
+        base = UNITS[(faction, "bulldozer")]
+        t = _TANKERS[faction] = replace(
+            base, can_build=False, can_harvest=True, cargo_capacity=TANKER_CAPACITY,
+            blast=TANKER_BLAST, ram=None, building_repair_rate=0.0,
+            abilities=("tanker",),
+            description="Bulldozer as a small oil tanker: carries 200 oil to the "
+                        "refinery and pumps up to 10% of an oil field. Cannot build "
+                        "in this mode; bursts into flames when destroyed with oil.")
+    return t
+
+
 # ---------------------------------------------------------------------------
 # Buildings
 # ---------------------------------------------------------------------------
@@ -1042,10 +1085,15 @@ class BuildingDef:
     counts_for_victory: bool = True  # False: owning it does not keep a player alive
     sellable: bool = True          # SELL button (refund SELL_RATIO of the price paid)
     garrison: int = 0              # infantry it holds (neutral fortified ruins, section 22)
+    oil_store: int = 0             # oil it lets the owner keep (main building, refinery, reservoir)
+    explodes_with_oil: bool = False  # oil reservoir: bursts in a fireball when destroyed full
     repair_value: int = 0          # price used for bulldozer repair costs (0: cost)
     researches: Tuple[str, ...] = ()  # upgrade ids bought here (UPGRADES)
     abilities: Tuple[str, ...] = ()   # 'recon' (sidebar buttons)
     recon: Optional[ReconDef] = None  # com station recon ability
+    detector: Optional[DetectorDef] = None  # main building: uncovers hidden units
+    dozer_slot: int = 0            # main building: bulldozers it can hide (and repair)
+    engineer_repair: float = 0.0   # share of max hp per engineer inside and second
     # -- faction update --------------------------------------------------------
     missile: Optional[MissileDef] = None  # cruise missile launcher ability ('missile')
     available: bool = True         # this faction can build it (``factions`` of the base)
@@ -1084,17 +1132,29 @@ class BuildingDef:
 _BUILDING_BASE = {
     # balance tweaks (section 14): bulldozers can build more (4000 oil, 45 s)
     "main_building": dict(footprint=(3, 3), hp=3000, cost=4000, build_time=45, power=40,
-                          sight=9, produces=("bulldozer",),
+                          sight=11, produces=("bulldozer",),
                           weapons=("hq_machine_cannon",), sellable=False,
-                          repair_value=3000,
+                          repair_value=3000, garrison=6, dozer_slot=1,
+                          engineer_repair=0.004, abilities=("detect",), oil_store=2500,
+                          detector=DetectorDef(),
                           description="Heart of the base. Required for all construction; "
                                       "builds bulldozers. Machine cannon defends against "
-                                      "ground and air. A bulldozer can build another one "
-                                      "(also without one). Cannot be sold."),
+                                      "ground and air. Holds 6 infantry that shoot out of "
+                                      "it and one bulldozer; engineers inside repair it "
+                                      "and the bulldozer. DETECTOR uncovers hidden units. "
+                                      "A bulldozer can build another one (also without "
+                                      "one). Cannot be sold."),
+    # section 23: half a power plant, no energy, light armour, holds 1000 oil
+    "oil_reservoir": dict(footprint=(2, 1), hp=450, cost=300, build_time=8, power=0, sight=3,
+                          armor="light", oil_store=1000, explodes_with_oil=True,
+                          description="Stores up to 1000 oil, which raises the oil limit "
+                                      "of the base. Needs no energy but has only light "
+                                      "armour and explodes in a fireball when destroyed "
+                                      "while filled with oil."),
     "power_plant": dict(footprint=(2, 2), hp=700, cost=300, build_time=10, power=100, sight=5,
                         description="Generates energy for the base."),
     "refinery": dict(footprint=(3, 2), hp=1100, cost=2000, build_time=18, power=-30, sight=5,
-                     free_unit="harvester",
+                     free_unit="harvester", oil_store=2000,
                      description="Harvesters unload crude oil here. Comes with one harvester."),
     "oil_rig": dict(footprint=(2, 2), hp=600, cost=500, build_time=12, power=-10, sight=5,
                     requires_oil_field=True, pump_rate=30.0, storage=1500,
@@ -1188,7 +1248,7 @@ ALL_BUILDING_ROLES = tuple(_BUILDING_BASE)
 _CONSTRUCTION_ORDER = ("power_plant", "refinery", "oil_rig", "barracks", "light_tower",
                        "vehicle_factory", "heliport", "com_station", "repair_station",
                        "cannon_tower", "flak_tower", "science_center", "missile_launcher",
-                       "main_building", "concrete_wall")
+                       "main_building", "concrete_wall", "oil_reservoir")
 
 #: Roles whose 3D models / icons the GFX owner still has to add
 #: (``models.py``).  Such roles are fully defined (``unit_def`` /
@@ -1212,7 +1272,7 @@ _BUILDING_NAMES = {
                       heliport="Heliport", com_station="Com Station",
                       repair_station="Repair Depot", cannon_tower="Cannon Tower",
                       flak_tower="Flak Tower", concrete_wall="Concrete Wall",
-                      science_center="Science Center",
+                      science_center="Science Center", oil_reservoir="Oil Reservoir",
                       missile_launcher="Cruise Missile Launcher",
                       garrison_low="Watch Post", garrison_mid="Fortified House",
                       garrison_high="Bunker Tower"),
@@ -1223,6 +1283,7 @@ _BUILDING_NAMES = {
                     repair_station="Grease Pit", cannon_tower="Thumper Tower",
                     flak_tower="Sky Shredder", concrete_wall="Scrap Wall",
                     science_center="Tinker Lab", missile_launcher="Scrap Missile Rack",
+                    oil_reservoir="Fuel Tank",
                     garrison_low="Lookout Shack", garrison_mid="Scrap Fort",
                     garrison_high="Junk Citadel"),
 }

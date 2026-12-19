@@ -370,6 +370,7 @@ def test_refinery_harvester_and_oil_income(world):
     run(world, 5.0)
     assert field.reserve < reserve0
     assert hv.order == "harvest" and hv.rig_id == rig.id
+    p.oil = 100.0                      # (income stops at the storage limit)
     oil_before = p.oil
     world.drain_events()
     assert run_until(world, lambda: p.oil > oil_before, 150)
@@ -385,6 +386,7 @@ def test_refinery_harvester_and_oil_income(world):
 
 def test_ai_income_multiplier(world):
     world.difficulty = "hard"
+    world.players[0].oil = world.players[1].oil = 0.0     # room in the storage
     got = world.deliver_oil(1, 100)
     assert got == pytest.approx(100 * data.AI_INCOME_MULT["hard"])
     assert world.deliver_oil(0, 100) == 100

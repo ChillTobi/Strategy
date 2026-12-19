@@ -2719,3 +2719,31 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
 - Occupants shoot out with their own weapons (`World._garrison_tick`: `find_target` from the building centre every 0.3 s, `Unit.update_weapons`); the enemy attacks the building like any other. If it is destroyed (`World._garrison_collapse`) the occupants get out alive but lose `BAIL_OUT_HP_LOSS` of their health and the site is free.
 - Display: a white flag with the capacity over every explored free ruin, "n/capacity" under an own garrison (`Renderer._draw_sites`); the sidebar shows the garrison bar and EVACUATE.
 
+
+## 23. Main building overhaul, oil storage, tanker, oil reservoir
+
+- **Construction.** `Unit._nearby_site` (9 tiles): a bulldozer that finished its queue takes an
+  unfinished own site nobody works on. A site never started refunds 100% (`sell_value`); the sidebar
+  calls the button CANCEL.
+- **IFV / sniper / walls.** `ifv_rocket`: `targets_ground=False`, range 5.5, `hit_chance=0.8` (a
+  `WeaponDef.hit_chance < 1` homing shot flies wide; only the splash counts). Sniper: 800 oil,
+  prerequisite `com_station`. `line_blocked` / `_can_shoot_over`: buildings never stop at walls.
+- **Main building.** `BuildingDef.garrison=6`, `dozer_slot=1`, `engineer_repair` (share of max hp per
+  engineer and second; a hidden bulldozer heals twice as fast), `detector=DetectorDef` (10.125 tiles =
+  75% of the sniper rifle, 10 s, 150 s; the cooldown is `Building.recon_cd`). Its gun
+  (`hq_machine_cannon`) has the same range. `World.site(-bid)` is a pseudo site for an own main
+  building, so `cmd_garrison` / `enter_site` / `cmd_evacuate` / `_garrison_tick` work as for ruins
+  (`_release_empty_garrison` only removes `garrison_*` roles). `World.cmd_detect(bid)`, event `detector`.
+  Hotkeys: DETECTOR **C** (building command), TANKER **G** (shared with the helicopter MODE).
+- **Oil storage.** `BuildingDef.oil_store`: main building 2500, refinery 2000, oil reservoir 1000 (only
+  completed buildings). `World.oil_capacity / oil_room`; `deliver_oil` credits at most the room, a
+  harvester waits at the dock while the storage is full (event `storage_full`), a barrel stays until
+  there is room. Refunds and the start oil (3500) are not limited.
+- **Tanker.** `Unit.tanker` swaps `Unit.defn` for `data.tanker_def(faction)` (cargo 200, `can_harvest`,
+  no build / ram, `TANKER_BLAST`); `World.cmd_tanker`, `can_set_tanker` (switching back needs an empty
+  tank). `field_problem(fid, u)` lets a tanker scoop any field while `tanker_field_left > 0` (the first
+  10% of the capacity); tankers never load from rigs and never look for work on their own.
+- **Oil reservoir.** Role `oil_reservoir`: 2 x 1 tiles, light armour, 300 oil, no energy, last entry of the
+  build menu (key L, the menu has 16 entries; the tiny-window fallback uses 2 px gaps).
+  `World._reservoir_burst`: its share of the stock (`oil * store / capacity`) is lost and burns as
+  `RESERVOIR_BLAST` scaled by the fill (`_oil_blast`, shared with the harvester fireball).

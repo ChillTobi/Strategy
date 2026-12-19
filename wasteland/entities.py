@@ -466,6 +466,7 @@ class Unit(Entity):
         self.moving = False
         self.anim = 0.0
         self.cargo = 0.0
+        self.tanker = False         # bulldozer in tanker mode (section 23)
         self.harvest_state = ""
         # movement bookkeeping
         self.goal: Optional[Tuple[float, float]] = None
@@ -625,7 +626,7 @@ class Unit(Entity):
                # feature update 3
                "repair_park", "build_queue", "fix_id", "fix_state", "ammo", "attack_pos",
                "rearm_return", "scanners", "scanner_target", "fortify_state", "fortify_t",
-               "trophy_cd", "hidden", "reveal_t", "last_shot_t", "still_pos", "sabotage_id", "sabotage_t",
+               "trophy_cd", "tanker", "hidden", "reveal_t", "last_shot_t", "still_pos", "sabotage_id", "sabotage_t",
                "life_t", "still_t",
                # faction update
                "fire_t",
@@ -659,6 +660,8 @@ class Unit(Entity):
     def from_dict(cls, d: dict) -> "Unit":
         u = cls(int(d["id"]), int(d["owner"]), d["faction"], d["role"], d["x"], d["y"])
         u._load_fields(d)
+        if u.tanker:
+            u.defn = data.tanker_def(u.faction)
         u.path = [_tup(p) for p in u.path]
         u.move_queue = [_tup(p) for p in u.move_queue]
         u.patrol_pts = [_tup(p) for p in u.patrol_pts]
@@ -1754,6 +1757,8 @@ class Unit(Entity):
             # finished / gone: go on with the next queued site (wall lines)
             site = self._next_build_site(world)
             if site is None:
+                site = self._nearby_site(world)   # help with unfinished sites around
+            if site is None:
                 self.build_id = None
                 self.build_queue = []
                 self.stop_moving()
@@ -1796,6 +1801,23 @@ class Unit(Entity):
             self.tries += 1
             return
         self.step_move(world, dt)
+
+    ASSIST_RADIUS_TILES = 9.0
+
+    def _nearby_site(self, world):
+        """Nearest unfinished own site within ``ASSIST_RADIUS_TILES`` that no other
+        bulldozer is working on (a finished job rolls on to the next one)."""
+        busy = world.sites_in_work(self)
+        best, best_d = None, (self.ASSIST_RADIUS_TILES * TILE) ** 2
+        for s in world.buildings_of(self.owner):
+            if s.complete or not s.alive or s.id in busy:
+                continue
+            if world.construction_problem(self.owner, s.role):
+                continue
+            d = (s.x - self.x) ** 2 + (s.y - self.y) ** 2
+            if d < best_d:
+                best, best_d = s, d
+        return best
 
     def _give_up_build(self) -> None:
         self.build_id = None
@@ -2219,7 +2241,7 @@ class Unit(Entity):
         the shallow field ``field_id`` and load oil there at half the rig
         rate until full (or the surface oil is gone)."""
         field = world.oil_field(self.field_id)
-        if field is None or not world.field_scoopable(field.id):
+        if field is None or not world.field_scoopable(field.id, self):
             # deep / surface oil used up / a rig was put on it
             self.stop_moving()
             self.scoop_pos = None
@@ -2396,6 +2418,15 @@ class Unit(Entity):
             return
         amt = min(data.HARVEST_UNLOAD_RATE * dt, self.cargo)
         if amt > 0:
+            mult = (data.AI_INCOME_MULT.get(world.difficulty, 1.0)
+                    if world.players[self.owner].is_ai else 1.0)
+            amt = min(amt, world.oil_room(self.owner) / max(mult, 1e-6))
+            if amt <= 1e-6:
+                # the storage is full: wait at the dock (build a reservoir or spend)
+                if self.wait_t <= 0.0:
+                    world.emit("storage_full", pid=self.owner, id=self.id)
+                self.wait_t = 5.0 if self.wait_t <= 0.0 else self.wait_t - dt
+                return
             self.cargo -= amt
             self.delivered += world.deliver_oil(self.owner, amt)
         if self.cargo <= 1e-6:
@@ -2405,7 +2436,7 @@ class Unit(Entity):
             self.release_dock(world)
             self.refinery_id = None
             if (self.field_id is not None and not self.field_auto
-                    and world.field_scoopable(self.field_id)):
+                    and world.field_scoopable(self.field_id, self)):
                 self.harvest_field(world, world.oil_field(self.field_id))   # back to the field
                 return
             if self.field_id is not None:
@@ -3312,7 +3343,12 @@ class Building(Entity):
 
     @property
     def garrison_room(self) -> int:
-        return max(0, self.defn.garrison - len(self.passengers))
+        return max(0, self.defn.garrison - sum(1 for p in self.passengers if p.is_infantry))
+
+    @property
+    def dozer_room(self) -> int:
+        return max(0, self.defn.dozer_slot - sum(1 for p in self.passengers
+                                                  if not p.is_infantry))
 
     _FIELDS = ("tx", "ty", "w", "h", "complete", "build_progress", "queue", "rally",
                "powered", "stored_oil", "field_id", "dock", "docked_id", "free_unit_given",

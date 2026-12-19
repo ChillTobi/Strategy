@@ -86,7 +86,8 @@ def test_new_commands_have_keys_cursors_and_free_grid_keys():
     assert ABILITY_KEYS["designate"] == pygame.K_d and ABILITY_KEY_NAMES["designate"] == "D"
     assert ABILITY_KEY_NAMES["launch_designated"] == "E"
     # one key per unit command (F is shared by salvo / fortify only)
-    unit_cmds = [a for a in ABILITY_ORDER if a not in ("recon", "power", "sell", "fortify")]
+    unit_cmds = [a for a in ABILITY_ORDER
+                 if a not in ("recon", "power", "sell", "fortify", "detect", "tanker")]
     keys = [ABILITY_KEYS[a] for a in unit_cmds]
     assert len(keys) == len(set(keys))
     # every construction menu has a grid key per entry; the bulldozer's own
@@ -121,10 +122,10 @@ def test_build_menu_offers_the_main_building_for_4000(app):
     assert max(r.bottom for r in rects) <= g.hud.ctx_rect.bottom
     for b in g.hud.buttons:
         assert _label_fit(b.name, b.rect.w - 8) is not None, b.name
-    # the 15th entry has the hotkey U
+    # the 16th entry (oil reservoir joined the menu) has the hotkey L
     last = max(g.hud.buttons, key=lambda b: b.index)
-    assert last.index == 14 and last.hotkey_name == "U"
-    press(app, pygame.K_u)
+    assert last.index == 15 and last.hotkey_name == "L"
+    press(app, pygame.K_l)
     assert g.input.placement_role == last.role
     g.input.cancel_placement()
     press(app, BUTTON_KEYS[mb.index])           # 3500 start oil: not enough
