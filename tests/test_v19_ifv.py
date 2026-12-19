@@ -37,3 +37,8 @@ def test_ifv_rocket_hits_a_helicopter():
     heli = w.spawn_unit(1, "light_heli", T(24), T(20))
     run(w, 6.0)
     assert heli.hp < heli.max_hp
+
+
+def test_the_coalition_factory_builds_the_ifv_and_the_raiders_do_not():
+    assert "ifv" in data.building_def("coalition", "vehicle_factory").produces
+    assert "ifv" not in data.building_def("raiders", "vehicle_factory").produces
