@@ -1466,7 +1466,7 @@ valid unless this section changes them.  Every new field has a default.
 | Role | Faction (name) | Kind | Cost | HP | Notes |
 |---|---|---|---|---|---|
 | `flamethrower` | Raiders (Torcher) | infantry, barracks | 270 | 60 | speed 38, sight 5, build 8 s, radius 5. `flamethrower`: 12 dmg every 0.3 s (x0.92 faction) = ~37 dps, **2.5 tiles**, warhead `flame`, projectile `flame` (360 px/s, homing), ground only. Each hit leaves a `FLAME_PATCH`; hitting an enemy oil rig sets it **on fire** (`ignites`). |
-| `catapult_truck` | Raiders (Barrel Slinger) | vehicle, medium armour, factory | 900 | 255 | speed 65, sight 8, build 18 s, radius 12, turret (the throwing arm), `crushes`. `fire_barrel`: 70 dmg warhead `fire`, **11 tiles, minimum range 3 tiles**, reload 5.5 s, splash 48 px (1.5 tiles), projectile `barrel` (240 px/s, arc apex 110 px, **not homing**: flies to where the target was), ground only (buildings too), leaves a `BARREL_FIRE`; ignites a rig it lands on. |
+| `catapult_truck` | Raiders (Barrel Slinger) | vehicle, light armour, factory | 900 | 255 | speed 65, sight 8, build 18 s, radius 12, turret (the throwing arm), `crushes`. `fire_barrel`: 70 dmg warhead `fire`, **11 tiles, minimum range 3 tiles**, reload 5.5 s, splash 48 px (1.5 tiles), projectile `barrel` (240 px/s, arc apex 110 px, **not homing**: flies to where the target was), ground only (buildings too), leaves a `BARREL_FIRE`; ignites a rig it lands on. |
 | `missile_launcher` | Coalition (Cruise Missile Launcher) | building 2x2 | 2000 | 900 | power -60, sight 5, build 30 s, needs **science_center**, ability `missile` (`MissileDef`): missile 3000 oil, loads 300 s. `cruise_missile`: 1300 dmg warhead `missile`, splash 80 px (2.5 tiles) with falloff 0.6 (the edge still takes 40 %), projectile `missile` (1100 px/s, arc apex 160 px, not homing, **never intercepted**). |
 
 Upgrade `napalm` (Raiders "Napalm", science center, 1200 oil, 45 s):
@@ -2675,3 +2675,7 @@ units only matter for new games.
 ### 19.x Sniper FIRE ON SIGHT
 
 `Unit.fire_on_sight` (default True, saved). `World.cmd_fire_on_sight(ids, on=None)` toggles it for snipers (hotkey V). While off, `find_target`, `_retaliate` and `_call_for_help` skip the sniper, so it stays hidden until it gets an order; ordered attacks, designations and marks still work. Switching it off drops an automatic target. The sniper's building multiplier is 0.15, so an ordered attack on a building has a visible effect.
+
+### 19.y Raiders armour classes and flame immunity
+
+Raiders-only overrides in `data._build_units` (`_RAIDER_ARMOR`, `_RAIDER_IMMUNE`): the Scrap Crawler (`heavy`) and the Guzzler (`harvester`) are **medium** armour, the Barrel Slinger (`catapult_truck`) is **light**. The Coalition keeps heavy armour for its Bastion Tank and Oil Harvester; the Screamer Truck and the Scrap Dozer were already medium. `UnitDef.immune_warheads`: the Torcher (`flamethrower`) takes no flame damage, from direct hits (`World.warhead_factor` returns 0) or from burning ground (`World._burn` skips it).

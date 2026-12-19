@@ -541,6 +541,7 @@ class UnitDef:
     ammo: int = 0                  # shots before rearming (0 = unlimited)
     ammo_reload: float = 0.0       # s on a heliport pad for a full reload
     crushes: bool = False          # drives over enemy infantry and kills it
+    immune_warheads: Tuple[str, ...] = ()   # warheads that do no damage (Torcher: flame)
     fortify: Optional[FortifyDef] = None    # fortified mode (deploy)
     stealth: Optional[StealthDef] = None    # hidden while standing still (sniper)
     mark: Optional[MarkDef] = None          # artillery mark ability (sniper)
@@ -857,12 +858,21 @@ def _round_cost(c: float) -> int:
     return int(round(c / 10.0)) * 10
 
 
+# Raiders-only armour classes (the Coalition keeps the shared base values)
+_RAIDER_ARMOR = {"heavy": "medium", "harvester": "medium", "catapult_truck": "light"}
+# Raiders-only immunities: the Torcher is fireproof
+_RAIDER_IMMUNE = {"flamethrower": ("flame",)}
+
+
 def _build_units() -> Dict[Tuple[str, str], UnitDef]:
     out = {}
     for fid in FACTION_IDS:
         hp_m, sp_m, cost_m, dmg_m = _FACTION_MODS[fid]
         for role, base in _UNIT_BASE.items():
             kw = dict(base)
+            if fid == "raiders":
+                kw["armor"] = _RAIDER_ARMOR.get(role, kw["armor"])
+                kw["immune_warheads"] = _RAIDER_IMMUNE.get(role, ())
             kw["hp"] = round(kw["hp"] * hp_m)
             kw["speed"] = kw["speed"] * sp_m
             if role not in _FLAT_COST_UNITS:
