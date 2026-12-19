@@ -164,9 +164,11 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("rifle", "Assault Rifle", 8, 4.5, 0.7, "mg", "bullet", 900),
     WeaponDef("rocket_launcher", "Rocket Launcher", 45, 6.0, 2.2, "rocket", "rocket", 320,
               targets_air=True),
-    WeaponDef("buggy_mg", "Machine Gun", 9, 5.0, 0.25, "mg", "bullet", 950, turret=True),
+    WeaponDef("buggy_mg", "Machine Gun", 9, 5.0, 0.25, "mg", "bullet", 950, turret=True,
+              targets_air=True),
     # Patrol Jeep (section 15): roof machine gun, a little heavier than the buggy's
-    WeaponDef("jeep_mg", "Roof Machine Gun", 10, 5.0, 0.25, "mg", "bullet", 950, turret=True),
+    WeaponDef("jeep_mg", "Roof Machine Gun", 10, 5.0, 0.25, "mg", "bullet", 950, turret=True,
+              targets_air=True),
     # cannons fire unguided shells: aimed at the target's position at the shot,
     # a target that drives away is missed (only the blast can still reach it)
     WeaponDef("truck_cannon", "Field Cannon", 55, 6.0, 2.0, "cannon", "shell", 420,
@@ -1168,7 +1170,8 @@ HELI_ALTITUDE = 48               # px (world z) cruising altitude for aircraft
 
 # -- content update tuning -------------------------------------------------
 LOW_POWER_REPAIR_FACTOR = 0.5    # repair / bomb reload speed on low power
-PAD_ALTITUDE = 14                # px: helicopter height while reloading / repairing on a pad
+LOW_POWER_MISSILE_FACTOR = 0.5   # cruise missile loading speed on low power (keeps running)
+PAD_ALTITUDE = 1                 # px: helicopter height while reloading / repairing on a pad (skids touch down)
 HOOK_ALTITUDE = 26               # px: heavy helicopter height while hooking / setting down
 CARRY_HANG_Z = 50                # px a carried vehicle hangs below its helicopter (draw z)
 CARRY_ALTITUDE = 62              # px: heavy helicopter height while carrying a vehicle

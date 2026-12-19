@@ -719,7 +719,8 @@ def test_buying_and_loading_a_missile():
     w.spawn_building(0, "science_center", 14, 10)
     run(w, 30.0)
     assert w.players[0].low_power
-    assert lau.missile_progress == pytest.approx(0.2, abs=0.01)
+    # low power slows the loading to half speed instead of pausing it (0.2 + 30 s x 0.5 / 300 s)
+    assert lau.missile_progress == pytest.approx(0.25, abs=0.01)
     for b in w.buildings_of(0):
         if b.role == "science_center":
             w.cmd_sell(b.id)
