@@ -184,6 +184,31 @@ class WorldRenderer:
                 fx.pid_factions = {p.id: p.faction for p in world.players}
             except (AttributeError, TypeError):
                 pass
+        #: section 25: owner -> trim colour, only for players whose colour is
+        #: not their faction's (a duel draws exactly as before)
+        self._pcolors: Dict[int, tuple] = {}
+        for p in getattr(world, "players", None) or ():
+            col = getattr(p, "color", None)
+            f = data.FACTIONS.get(getattr(p, "faction", None))
+            if col is not None and f is not None and tuple(col) != tuple(f.color):
+                self._pcolors[p.id] = tuple(col)
+        if fx is not None:
+            fx.pid_colors = dict(self._pcolors)
+
+    def _ckw(self, e) -> dict:
+        """``color=`` keyword for the sprite calls of ``e``'s owner (empty for
+        the faction colour, so sprite banks without colours keep working)."""
+        col = self._pcolors.get(getattr(e, "owner", None)) if self._pcolors else None
+        return {"color": col} if col is not None else {}
+
+    def owner_color(self, owner, faction=None):
+        """Colour of player ``owner`` (rally flags, accents); ``faction``'s
+        colour if the world has no such player."""
+        try:
+            return tuple(self.world.players[owner].color)
+        except (AttributeError, IndexError, TypeError):
+            f = data.FACTIONS.get(faction)
+            return tuple(f.color) if f is not None else _OWN_SEL
 
     # ------------------------------------------------------------------
     # visibility
@@ -521,8 +546,8 @@ class WorldRenderer:
     def _building_sprite(self, b, state: str):
         sp = self.sprites
         if self._is_wall(b) and hasattr(sp, "wall"):
-            return sp.wall(b.faction, self._wall_mask(b), state)
-        return sp.building(b.faction, b.role, state)
+            return sp.wall(b.faction, self._wall_mask(b), state, **self._ckw(b))
+        return sp.building(b.faction, b.role, state, **self._ckw(b))
 
     @staticmethod
     def _switched_off(b) -> bool:
@@ -555,7 +580,7 @@ class WorldRenderer:
         else:
             ov = self._overlay_stage(b)
             if ov:
-                o = sp.building_overlay(b.faction, b.role, ov)
+                o = sp.building_overlay(b.faction, b.role, ov, **self._ckw(b))
                 if o is not None:
                     if off:
                         o = sp.dimmed(o, self.DISABLED_DIM)
@@ -567,11 +592,12 @@ class WorldRenderer:
                                               os_.get_height()))
             cx = (b.tx + b.w / 2.0) * TILE + ox
             cy = (b.ty + b.h / 2.0) * TILE + oy
-            t = sp.building_turret(b.faction, b.role, getattr(b, "turret_angle", 0.0))
+            t = sp.building_turret(b.faction, b.role, getattr(b, "turret_angle", 0.0),
+                                   **self._ckw(b))
             if t is not None:
                 ts, (tax, tay) = sp.dimmed(t, self.DISABLED_DIM) if off else t
                 surf.blit(ts, (cx + tax, cy + tay))
-            spin = (sp.building_spinner(b.faction, b.role, self._spinner_angle(b))
+            spin = (sp.building_spinner(b.faction, b.role, self._spinner_angle(b), **self._ckw(b))
                     if hasattr(sp, "building_spinner") else None)
             if spin is not None:
                 ts, (tax, tay) = sp.dimmed(spin, self.DISABLED_DIM) if off else spin
@@ -683,10 +709,11 @@ class WorldRenderer:
         if u.defn.category == "infantry" and getattr(u, "moving", False):
             frame = (0, 1, 0, 2)[int(anim * 7.0) % 4]
         variant = self._body_variant(u)
+        ckw = self._ckw(u)
         if variant:
-            spr = sp.unit_body(u.faction, u.role, u.angle, frame, variant)
+            spr = sp.unit_body(u.faction, u.role, u.angle, frame, variant, **ckw)
         else:
-            spr = sp.unit_body(u.faction, u.role, u.angle, frame)
+            spr = sp.unit_body(u.faction, u.role, u.angle, frame, **ckw)
         hidden = getattr(u, "hidden", False) and hasattr(sp, "translucent")
         if hidden:
             spr = sp.translucent(spr, self.HIDDEN_ALPHA)
@@ -696,9 +723,10 @@ class WorldRenderer:
         tv = self._turret_variant(u)
         if tv:
             t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle,
-                               variant=tv)
+                               variant=tv, **ckw)
         else:
-            t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle)
+            t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle,
+                               **ckw)
         if t is not None:
             ts, (tax, tay) = t
             surf.blit(ts, (sx + tax, sy + tay))
@@ -871,9 +899,10 @@ class WorldRenderer:
         ang = heli.angle
         vx = sx - math.sin(ang) * swing
         vy = sy + hang * K + math.cos(ang) * swing
-        s, (ax, ay) = sp.unit_body(cargo.faction, cargo.role, ang)
+        ckw = self._ckw(cargo)
+        s, (ax, ay) = sp.unit_body(cargo.faction, cargo.role, ang, **ckw)
         surf.blit(s, (vx + ax, vy + ay))
-        t = sp.unit_turret(cargo.faction, cargo.role, ang, ang)
+        t = sp.unit_turret(cargo.faction, cargo.role, ang, ang, **ckw)
         if t is not None:
             ts, (tax, tay) = t
             surf.blit(ts, (vx + tax, vy + tay))
@@ -1804,7 +1833,7 @@ class WorldRenderer:
             pygame.draw.line(surf, (230, 230, 210), (sx + ux * t, sy + uy * t),
                              (sx + ux * t1, sy + uy * t1), 1)
             t += dash * 2
-        col = data.FACTIONS.get(b.faction).color if b.faction in data.FACTIONS else _OWN_SEL
+        col = self.owner_color(b.owner, b.faction)       # the owner's flag (section 25)
         pygame.draw.ellipse(surf, (20, 20, 20), (rx - 4, ry - 2, 8, 4))
         pygame.draw.line(surf, (220, 220, 210), (rx, ry), (rx, ry - 14), 1)
         wave = math.sin(self.anim_time * 6.0) * 1.5

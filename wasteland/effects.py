@@ -173,6 +173,8 @@ class Effects:
         self.fires: List[_Fire] = []
         self.sprites = sprites
         self.pid_factions: Dict[int, str] = {}
+        #: owner -> trim colour of players not in their faction colour (section 25)
+        self.pid_colors: Dict[int, tuple] = {}
         self.world = None
         self._tracked: Dict[int, list] = {}
         self._recent_blasts: List[Tuple[float, float, float]] = []
@@ -646,9 +648,10 @@ class Effects:
         """A scanner box touches down: a small dust ring."""
         self.rotor_wash(x, y, 7, 8.0)
 
-    def sell_building(self, faction: str, role: str, x: float, y: float) -> None:
+    def sell_building(self, faction: str, role: str, x: float, y: float,
+                      color=None) -> None:
         """A sold building sinks into the ground in dust while oil money
-        sparkles up from it."""
+        sparkles up from it (``color``: the owner's trim, if not the faction's)."""
         rng = self.rng
         w = h = 2
         for f in data.FACTION_IDS:
@@ -659,7 +662,8 @@ class Effects:
         x0, y0 = x - w * TILE / 2.0, y - h * TILE / 2.0
         if self.sprites is not None and faction:
             try:
-                surf, (ax, ay) = self.sprites.building(faction, role, "complete")
+                ckw = {"color": tuple(color)} if color is not None else {}
+                surf, (ax, ay) = self.sprites.building(faction, role, "complete", **ckw)
                 self.sinkers.append([surf.copy(), x0 + ax, y0 + ay, self.time,
                                      self.SINK_TIME, w * TILE])
                 if len(self.sinkers) > 12:
@@ -1110,7 +1114,8 @@ class Effects:
             x, y = float(ev["x"]), float(ev["y"])
             if ev.get("kind") == "building":
                 self.sell_building(self.pid_factions.get(ev.get("pid"), ""),
-                                   ev.get("role", ""), x, y)
+                                   ev.get("role", ""), x, y,
+                                   self.pid_colors.get(ev.get("pid")))
             else:
                 self.money_sparkle(x, y, 6.0, 8)
                 self.rotor_wash(x, y, 6, 8.0)

@@ -516,9 +516,13 @@ class AIController:
         self.slot = self.pid % len(BRAINS)  # stagger the two AIs
         self.errors = 0
         # --- intel ---
-        #: id -> [role, x, y, tx, ty, w, h, last_seen]
+        #: id -> [role, x, y, tx, ty, w, h, last_seen, owner]  (the owner is
+        #: missing in old saves / hand-made entries: see :meth:`_kb_owner`)
         self.known_buildings: Dict[int, list] = {}
-        #: id -> [role, last_seen]   (recently seen enemy units, for counters)
+        #: free-for-all (section 25): the enemy whose base the army aims at
+        self.focus_pid: Optional[int] = None
+        #: id -> [role, last_seen, x, y, faction]   (recently seen enemy units,
+        #: for counters; older entries may be shorter)
         self.seen_units: Dict[int, list] = {}
         self.hp_memory: Dict[int, float] = {}
         self.threats: List[int] = []                 # enemy ids threatening the base
@@ -728,10 +732,33 @@ class AIController:
             return (m.width * TILE / 2.0, m.height * TILE / 2.0)
 
     def _initial_enemy_guess(self) -> Tuple[float, float]:
-        """Without scouting info, assume the enemy starts in the opposite corner."""
+        """Without scouting info, assume the nearest other start holds an enemy
+        (free-for-all); in a duel the opposite corner, as always."""
         m = self.world.map
         x, y = self._start_centre()
+        starts = self._enemy_starts() if len(self.world.players) > 2 else None
+        if starts:
+            return min(starts, key=lambda p: (_dist(x, y, p[0], p[1]), p))
         return (m.width * TILE - x, m.height * TILE - y)
+
+    def _enemy_starts(self, unexplored: bool = False) -> List[Tuple[float, float]]:
+        """Start centres (px) of the other players still in the game;
+        ``unexplored``: only those this AI has never seen."""
+        w = self.world
+        m = w.map
+        out = []
+        players = getattr(w, "players", ())
+        starts = list(getattr(m, "start_positions", ()) or ())
+        for p in players:
+            if p.id == self.pid or p.defeated or not 0 <= p.id < len(starts):
+                continue
+            sx, sy = starts[p.id]
+            if unexplored:
+                exp = w.players[self.pid].explored
+                if exp[int(sy + 1) * m.width + int(sx + 1)]:
+                    continue
+            out.append(((sx + 1.5) * TILE, (sy + 1.5) * TILE))
+        return out
 
     def _base_centre(self) -> Tuple[float, float]:
         hq = self._hq()
@@ -742,9 +769,22 @@ class AIController:
             return (sum(b.x for b in own) / len(own), sum(b.y for b in own) / len(own))
         return self._start_centre()
 
+    def _kb_owner(self, bid: int, v: list) -> Optional[int]:
+        """Owner of a known building (recorded, else looked up while it exists)."""
+        if len(v) > 8 and v[8] is not None:
+            return int(v[8])
+        e = self.world.get(bid)
+        return e.owner if e is not None else None
+
     def _enemy_base(self) -> Tuple[float, float]:
-        """Best estimate of the enemy base position (known HQ > known buildings > guess)."""
+        """Best estimate of the enemy base position (known HQ > known buildings > guess).
+
+        Free-for-all (section 25): the known buildings are grouped per owner
+        and the army aims at one focus enemy - the one whose base is closest
+        (it stays the focus while it is not much further than the closest)."""
         kb = self.known_buildings
+        if len(self.world.players) > 2 and kb:
+            return self._focus_base()
         for v in kb.values():
             if v[0] == "main_building":
                 return (v[1], v[2])
@@ -753,6 +793,29 @@ class AIController:
             ys = [v[2] for v in kb.values()]
             return (sum(xs) / len(xs), sum(ys) / len(ys))
         return self.enemy_guess
+
+    def _focus_base(self) -> Tuple[float, float]:
+        groups: Dict[Optional[int], list] = {}
+        for bid, v in self.known_buildings.items():
+            groups.setdefault(self._kb_owner(bid, v), []).append(v)
+        players = self.world.players
+        alive = {o: g for o, g in groups.items()
+                 if o is None or not (0 <= o < len(players)) or not players[o].defeated}
+        groups = alive or groups
+        bx, by = self._base_centre()
+        spots = {}
+        for o, g in groups.items():
+            hq = next((v for v in g if v[0] == "main_building"), None)
+            if hq is not None:
+                spots[o] = (hq[1], hq[2])
+            else:
+                spots[o] = (sum(v[1] for v in g) / len(g), sum(v[2] for v in g) / len(g))
+        dist = {o: _dist(bx, by, *p) for o, p in spots.items()}
+        best = min(dist, key=lambda o: (dist[o], -1 if o is None else o))
+        if self.focus_pid in dist and dist[self.focus_pid] <= dist[best] * 1.3 + 4 * TILE:
+            best = self.focus_pid
+        self.focus_pid = best
+        return spots[best]
 
     def _front_dir(self) -> Tuple[float, float]:
         bx, by = self._base_centre()
@@ -928,10 +991,11 @@ class AIController:
                 if e.defn.wall:
                     walls += 1      # (they make the bulldozer plating worth it)
                     continue        # walls are no targets (and never win a game)
-                self.known_buildings[e.id] = [e.role, e.x, e.y, e.tx, e.ty, e.w, e.h, now]
+                self.known_buildings[e.id] = [e.role, e.x, e.y, e.tx, e.ty, e.w, e.h, now,
+                                              e.owner]
             else:
-                # [role, last seen, last x, last y]
-                self.seen_units[e.id] = [e.role, now, e.x, e.y]
+                # [role, last seen, last x, last y, faction]
+                self.seen_units[e.id] = [e.role, now, e.x, e.y, e.faction]
                 seen_now.add(e.id)
                 if e.is_air:
                     self.air_seen_t = now
@@ -944,7 +1008,7 @@ class AIController:
             ent = w.get(bid)
             if ent is not None and ent.alive:
                 continue
-            _, _, _, tx, ty, bw, bh, _ = self.known_buildings[bid]
+            tx, ty, bw, bh = self.known_buildings[bid][3:7]
             if any(self._tile_visible(x, y) for y in range(ty, ty + bh)
                    for x in range(tx, tx + bw)):
                 self._forget_building(bid)
@@ -1023,6 +1087,12 @@ class AIController:
         """Move the enemy-position guess to the next unexplored candidate."""
         w = self.world
         bx, by = self._base_centre()
+        if len(w.players) > 2:
+            # free-for-all: the starts of the other players come first
+            starts = self._enemy_starts(unexplored=True)
+            if starts:
+                self.enemy_guess = min(starts, key=lambda p: (_dist(bx, by, p[0], p[1]), p))
+                return
         best = None
         bestd = 1e18
         for f in w.map.oil_fields:
@@ -2054,7 +2124,9 @@ class AIController:
         for v in self.seen_units.values():
             role = v[0]
             try:
-                d = data.unit_def(ef, role)
+                # (the recorded faction; old entries: the other faction)
+                fac = v[4] if len(v) > 4 and v[4] in data.FACTIONS else ef
+                d = data.unit_def(fac, role)
             except KeyError:
                 continue
             if d.can_build or d.can_harvest:
@@ -5294,6 +5366,7 @@ class AIController:
             "threat_t": self.threat_t,
             "med_t": self.med_t,
             "enemy_guess": list(self.enemy_guess),
+            "focus_pid": self.focus_pid,
             "search_done": list(self.search_done),
             "own_rigs": [[int(k), int(v)] for k, v in self.own_rigs.items()],
             "field_lost": [[int(k), float(v)] for k, v in self.field_lost.items()],
@@ -5364,7 +5437,14 @@ class AIController:
     @classmethod
     def from_dict(cls, world, d: dict) -> "AIController":
         """Recreate a controller saved with :meth:`to_dict` for ``world``."""
-        ai = cls(world, int(d.get("pid", 1)), d.get("difficulty", "normal"))
+        pid = int(d.get("pid", 1))
+        dif = d.get("difficulty")
+        if dif is None:         # (the player's own difficulty, section 25)
+            try:
+                dif = world.players[pid].difficulty
+            except (AttributeError, IndexError, TypeError):
+                dif = None
+        ai = cls(world, pid, dif or "normal")
         rng = d.get("rng")
         if rng:
             try:
@@ -5386,6 +5466,8 @@ class AIController:
         ai.threat_t = float(d.get("threat_t", -1e9))
         ai.med_t = float(d.get("med_t", 0.0))
         ai.enemy_guess = tup(d.get("enemy_guess")) or ai.enemy_guess
+        fp = d.get("focus_pid")
+        ai.focus_pid = fp if isinstance(fp, int) and not isinstance(fp, bool) else None
         ai.search_done = [int(i) for i in d.get("search_done", [])]
         ai.own_rigs = {int(k): int(v) for k, v in d.get("own_rigs", [])}
         ai.field_lost = {int(k): float(v) for k, v in d.get("field_lost", [])}

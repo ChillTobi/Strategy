@@ -1,8 +1,9 @@
 """The simulation world: players, entities, commands, events and save data.
 
-:class:`World` owns the :class:`~wasteland.mapgen.GameMap`, the two
-:class:`Player` objects, every entity and projectile, and runs the fixed-step
-simulation (``update(SIM_DT)`` at ``SIM_HZ``).  The human UI and the AI talk
+:class:`World` owns the :class:`~wasteland.mapgen.GameMap`, the
+:class:`Player` objects (2..6 sides of a free-for-all; player 0 is the
+human), every entity and projectile, and runs the fixed-step simulation
+(``update(SIM_DT)`` at ``SIM_HZ``).  The human UI and the AI talk
 to it exclusively through the query methods and the ``cmd_*`` commands; the
 app consumes the event dicts returned by :meth:`World.drain_events`.
 
@@ -25,8 +26,8 @@ from .entities import (FIRE_HOLD, FORTIFIED_REASON, PATROL_MAX_POINTS, Building,
                        point_rect_dist)
 from .mapgen import OIL, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
-from .settings import (HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, RESOURCE_LEVELS, SIM_DT, TILE,
-                       WEATHERS)
+from .settings import (DIFFICULTIES, HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
+                       RESOURCE_LEVELS, SIM_DT, TILE, WEATHERS)
 
 #: fog of war is recomputed every this many ticks (~0.27 s at 30 Hz)
 FOG_EVERY = 8
@@ -131,6 +132,21 @@ BUILDING_RISE: Dict[Tuple[str, str], Tuple[float, float]] = {
 }
 _MAX_RISE = max(max(v) for v in BUILDING_RISE.values())
 
+def _rgb(v) -> Optional[Tuple[int, int, int]]:
+    """``v`` as an (r, g, b) tuple of ints 0..255, or None if it is not one."""
+    if not isinstance(v, (list, tuple)) or len(v) != 3:
+        return None
+    out = []
+    for c in v:
+        if isinstance(c, bool) or not isinstance(c, (int, float)) or not 0 <= c <= 255:
+            return None
+        out.append(int(c))
+    return tuple(out)
+
+
+#: difficulty order: the hardest AI gives the world's summary difficulty
+_DIFF_RANK = {d: i for i, d in enumerate(DIFFICULTIES)}
+
 STAT_KEYS = ("units_built", "units_lost", "units_killed", "buildings_built",
              "buildings_lost", "buildings_killed", "oil_harvested")
 
@@ -143,11 +159,17 @@ class Player:
     """One side of the battle."""
 
     def __init__(self, pid: int, faction: str, is_ai: bool, n_tiles: int,
-                 oil: float = data.STARTING_OIL):
+                 oil: float = data.STARTING_OIL, difficulty: Optional[str] = None,
+                 color=None):
         self.id = pid
         self.faction = faction
-        self.color = data.FACTIONS[faction].color
+        #: trim / minimap / label colour (section 25): ``data.PLAYER_COLORS``,
+        #: the faction colour unless another player already has it
+        self.color = _rgb(color) or tuple(data.FACTIONS[faction].color)
         self.is_ai = is_ai
+        #: AI difficulty (settings.DIFFICULTIES) of a computer player, None for the human
+        self.difficulty: Optional[str] = (difficulty if difficulty in DIFFICULTIES else "normal") \
+            if is_ai else None
         self.oil = float(oil)
         self.power_produced = 0
         self.power_consumed = 0
@@ -164,6 +186,18 @@ class Player:
     @property
     def name(self) -> str:
         return data.FACTIONS[self.faction].name
+
+    @property
+    def number(self) -> int:
+        """1-based player number (the start marker of the map preview)."""
+        return self.id + 1
+
+    @property
+    def label(self) -> str:
+        """Short UI name: "You" for the human, "AI 3 (Hard)" for a computer player."""
+        if not self.is_ai:
+            return "You" if self.id == 0 else f"Player {self.number}"
+        return f"AI {self.number} ({(self.difficulty or 'normal').capitalize()})"
 
     @property
     def low_power(self) -> bool:
@@ -184,12 +218,17 @@ class Player:
                 "visible": base64.b64encode(bytes(self.visible)).decode("ascii"),
                 "defeated": self.defeated, "stats": dict(self.stats),
                 "was_low_power": self.was_low_power, "had_radar": self.had_radar,
-                "upgrades": list(self.upgrades)}
+                "upgrades": list(self.upgrades),
+                "difficulty": self.difficulty, "color": list(self.color)}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Player":
+        """Rebuild a saved player.  Old saves have no "difficulty" / "color":
+        :meth:`World.from_dict` fills those in from the world's difficulty and
+        :func:`data.assign_player_colors`."""
         explored = base64.b64decode(d["explored"])
-        p = cls(int(d["id"]), d["faction"], bool(d["is_ai"]), len(explored), d["oil"])
+        p = cls(int(d["id"]), d["faction"], bool(d["is_ai"]), len(explored), d["oil"],
+                difficulty=d.get("difficulty"), color=d.get("color"))
         p.oil = float(d["oil"])
         p.power_produced = int(d["power_produced"])
         p.power_consumed = int(d["power_consumed"])
@@ -221,10 +260,15 @@ class World:
                  weather: str = "clear"):
         """Create a new game.
 
-        ``_empty=True`` creates the map and the players but no entities (used
-        by :meth:`from_dict` and by tests).  ``_map`` lets callers reuse an
-        already generated map.
+        ``players`` lists the sides of a free-for-all (section 25), slot i
+        becoming player i: ``{"faction": fid | "random", "ai": bool,
+        "difficulty": str}``; slot 0 is the human.  None gives the classic
+        duel: ``human_faction`` against an AI of the other faction playing at
+        ``difficulty``.  ``_empty=True`` creates the map and the players but no
+        entities (used by :meth:`from_dict` and by tests).  ``_map`` lets
+        callers reuse an already generated map (it needs a start per player).
         """
+        slots = self.player_slots(players, human_faction, difficulty, seed)
         self.seed = int(seed)
         if isinstance(map_size, int):
             size = map_size
@@ -232,15 +276,20 @@ class World:
         else:
             size = MAP_SIZES[map_size]
         self.map_size = map_size
-        self.human_faction = human_faction
-        self.difficulty = difficulty
+        self.human_faction = slots[0]["faction"]
+        #: legacy summary of the AI difficulty (the hardest AI); see the property
+        self._difficulty = difficulty if players is None else max(
+            (sl["difficulty"] for sl in slots if sl["ai"]), key=_DIFF_RANK.get, default=difficulty)
         self.fog_of_war = bool(fog_of_war)
         self.resources = resources if resources in RESOURCE_LEVELS else "mid"
         #: map type (settings.MAP_TYPES) and weather option (settings.WEATHERS)
         self.map_type = map_type if map_type in MAP_TYPES else "mixed"
         self.weather = weather if weather in WEATHERS else "clear"
+        if _map is not None and _map.num_players < len(slots):
+            raise ValueError(f"the map has {_map.num_players} starts for {len(slots)} players")
         self.map: GameMap = _map if _map is not None else \
-            GameMap.generate(self.seed, size, resources=self.resources)
+            GameMap.generate(self.seed, size, num_players=len(slots), resources=self.resources,
+                             map_type=self.map_type)
         m = self.map
         W, H = m.width, m.height
         self.rng = random.Random(self.seed * 7919 + 17)
@@ -267,7 +316,8 @@ class World:
         self._populated = False
         #: sliced path search in progress: (unit id, goal, PathSearch)
         self._active_search = None
-        self.under_attack_t: List[float] = [-1e9, -1e9]
+        #: per player: world time of the last "under_attack" event
+        self.under_attack_t: List[float] = [-1e9] * len(slots)
         self._help_t: Dict[int, float] = {}     # victim id -> last call for help
         self.depleted_fields: List[int] = [f.id for f in m.oil_fields if f.reserve <= 0]
         #: temporary fog reveals: dicts with "pid", "x", "y" (world px),
@@ -322,14 +372,66 @@ class World:
         self._bh = (H * TILE + BUCKET - 1) // BUCKET
         self._buckets: List[List[Entity]] = [[] for _ in range(self._bw * self._bh)]
         self._buckets_dirty = True
-        other = data.other_faction(human_faction)
-        self.players: List[Player] = [Player(0, human_faction, False, W * H),
-                                      Player(1, other, True, W * H)]
+        colors = data.assign_player_colors([sl["faction"] for sl in slots])
+        self.players: List[Player] = [
+            Player(i, sl["faction"], sl["ai"], W * H, difficulty=sl["difficulty"], color=colors[i])
+            for i, sl in enumerate(slots)]
         if not _empty:
             self._setup_start()
             self._update_power()
             self._update_fog()
             self._reveal_start_areas()
+
+    @staticmethod
+    def player_slots(players, human_faction: str = "coalition", difficulty: str = "normal",
+                     seed: int = 0) -> List[dict]:
+        """Validated copy of a ``players`` list (see :meth:`__init__`): every
+        slot gets a concrete faction ("random" or an unknown id is resolved
+        from the seed, so a game is reproducible), an ``ai`` flag and a valid
+        difficulty (None for the human).  Raises ValueError for an empty or
+        too long list or when slot 0 is not the human."""
+        if players is None:
+            players = [{"faction": human_faction, "ai": False},
+                       {"faction": data.other_faction(human_faction), "ai": True,
+                        "difficulty": difficulty}]
+        players = list(players)
+        if not 1 <= len(players) <= MAX_PLAYERS:
+            raise ValueError(f"{len(players)} players (1..{MAX_PLAYERS} allowed)")
+        out = []
+        for i, sl in enumerate(players):
+            sl = sl if isinstance(sl, dict) else {}
+            ai = bool(sl.get("ai", i > 0))
+            if i == 0 and ai:
+                raise ValueError("player 0 must be the human")
+            fac = sl.get("faction")
+            if fac not in data.FACTIONS:
+                fac = random.Random(f"faction:{int(seed)}:{i}").choice(data.FACTION_IDS)
+            dif = sl.get("difficulty")
+            out.append({"faction": fac, "ai": ai,
+                        "difficulty": (dif if dif in DIFFICULTIES else "normal") if ai else None})
+        return out
+
+    @property
+    def difficulty(self) -> str:
+        """Legacy single AI difficulty (save meta, old code): the hardest
+        computer player's.  Assigning it sets every AI player's difficulty
+        (what it meant in the classic duel)."""
+        return self._difficulty
+
+    @difficulty.setter
+    def difficulty(self, value: str) -> None:
+        self._difficulty = value
+        for p in getattr(self, "players", ()):
+            if p.is_ai:
+                p.difficulty = value if value in DIFFICULTIES else "normal"
+
+    def income_mult(self, pid: int) -> float:
+        """Oil income multiplier of ``pid``: the AI bonus of its difficulty
+        (``data.AI_INCOME_MULT``), 1.0 for the human."""
+        p = self.players[pid]
+        if not p.is_ai:
+            return 1.0
+        return data.AI_INCOME_MULT.get(p.difficulty or self._difficulty, 1.0)
 
     # ------------------------------------------------------------------
     # setup
@@ -6500,8 +6602,7 @@ class World:
         """Credit refined oil (AI income multiplier applied), as far as the storage
         has room (section 23). Returns credited amount."""
         p = self.players[pid]
-        mult = data.AI_INCOME_MULT.get(self.difficulty, 1.0) if p.is_ai else 1.0
-        got = min(amount * mult, self.oil_room(pid))
+        got = min(amount * self.income_mult(pid), self.oil_room(pid))
         p.oil += got
         p.stats["oil_harvested"] += got
         return got
@@ -6965,6 +7066,9 @@ class World:
         for p in self.players:
             if not p.defeated and assets[p.id] == 0:
                 p.defeated = True
+                # free-for-all (section 25): every elimination is announced;
+                # the human's ends its game even while two AIs fight on
+                self.emit("player_defeated", pid=p.id)
         alive = [p for p in self.players if not p.defeated]
         if len(alive) <= 1:
             # one survivor wins; if the last forces died together it is a draw
@@ -6986,6 +7090,7 @@ class World:
             "difficulty": self.difficulty,
             "fog_of_war": self.fog_of_war,
             "resources": self.resources,
+            "map_type": self.map_type,
             "map": self.map.to_dict(),
             "time": self.time,
             "tick": self.tick,
@@ -7024,7 +7129,8 @@ class World:
         game_map = GameMap.from_dict(d["map"])
         w = cls(d["seed"], d.get("map_size", game_map.width), d.get("human_faction", "coalition"),
                 d.get("difficulty", "normal"), d.get("fog_of_war", True), _empty=True,
-                _map=game_map, resources=d.get("resources", "mid"))
+                _map=game_map, resources=d.get("resources", "mid"),
+                map_type=d.get("map_type", getattr(game_map, "map_type", "mixed")))
         w.time = float(d["time"])
         w.tick = int(d["tick"])
         w.winner = d.get("winner")
@@ -7033,6 +7139,14 @@ class World:
         v, internal, gauss = d["rng"]
         w.rng.setstate((v, tuple(internal), gauss))
         w.players = [Player.from_dict(p) for p in d["players"]]
+        # section 25: saves before the free-for-all have no per-player
+        # difficulty / colour - the world's difficulty and the faction colours
+        colors = data.assign_player_colors([p.faction for p in w.players])
+        for p, pd in zip(w.players, d["players"]):
+            if p.is_ai and pd.get("difficulty") not in DIFFICULTIES:
+                p.difficulty = w.difficulty if w.difficulty in DIFFICULTIES else "normal"
+            if _rgb(pd.get("color")) is None:
+                p.color = colors[p.id] if 0 <= p.id < len(colors) else p.color
         for ed in d["entities"]:
             if ed["kind"] == "building":
                 b = Building.from_dict(ed)
@@ -7043,7 +7157,8 @@ class World:
                 w.entities[u.id] = u
         w.projectiles = [Projectile.from_dict(p) for p in d.get("projectiles", [])]
         w.path_queue = [int(i) for i in d.get("path_queue", [])]
-        w.under_attack_t = [float(t) for t in d.get("under_attack_t", [-1e9, -1e9])]
+        w.under_attack_t = [float(t) for t in d.get("under_attack_t", [])][:len(w.players)]
+        w.under_attack_t += [-1e9] * (len(w.players) - len(w.under_attack_t))
         w.depleted_fields = [int(i) for i in d.get("depleted_fields", [])]
         w.reveals = [dict(r) for r in d.get("reveals", [])]
         w.marks = [dict(m) for m in d.get("marks", [])]

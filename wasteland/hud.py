@@ -989,7 +989,7 @@ class Sidebar:
                 if ev.get("pid") == pid:
                     self.notify(f"{self._bname(pid, role)} destroyed{how}", "bad")
                 elif ev.get("by") == pid:
-                    name = self._bname(ev.get("pid", 1), role, "building")
+                    name = self._bname(ev.get("pid"), role, "building")
                     self.notify(f"Enemy {name} destroyed{how}", "good")
             elif ev.get("pid") == pid and role in ("harvester", "bulldozer"):
                 self.notify(f"{data.unit_def(faction, role).name} lost", "bad")
@@ -1031,7 +1031,7 @@ class Sidebar:
                 self.ping(u.x, u.y)
             return
         if t == "rig_burning" and ev.get("by") == pid and ev.get("pid") != pid:
-            name = self._bname(ev.get("pid", 1), "oil_rig", "oil rig")
+            name = self._bname(ev.get("pid"), "oil_rig", "oil rig")
             self.notify(f"Enemy {name} set on fire", "good")
             return
         if ev.get("pid") != pid:
@@ -3411,7 +3411,14 @@ class Sidebar:
         blit_text(surf, fit_text(name, w, size, True), (x, y - 2 + (15 - size) // 2), size,
                   Theme.AMBER, bold=True)
         owner = world.players[e.owner]
-        tag = data.FACTIONS[owner.faction].name if e.owner == pid else f"Enemy - {data.FACTIONS[owner.faction].name}"
+        fname = data.FACTIONS[owner.faction].name
+        if e.owner == pid:
+            tag = fname
+        elif len(world.players) > 2:
+            # free-for-all (section 25): which of the enemies it belongs to
+            tag = f"Enemy - {getattr(owner, 'label', fname)} ({fname})"
+        else:
+            tag = f"Enemy - {fname}"
         blit_text(surf, fit_text(tag, w, 11), (x, y + 16), 11, owner.color, shadow=False)
         self._draw_hp(surf, x, y + 33, w, e.hp_ratio())
         blit_text(surf, f"{int(math.ceil(e.hp))}/{int(e.max_hp)}", (right, y + 43), 10,

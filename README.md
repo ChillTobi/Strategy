@@ -149,7 +149,15 @@ mountains are extruded, and everything casts shadows.
   saved with the game and remembered for the next one.
 * **Fog of war**: explored-but-unseen areas are darkened, and enemy
   structures are remembered where you last saw them.
-* **A computer opponent** on three difficulty levels. It builds a base,
+* **Free-for-all for up to 6 players**: you against 1 to 5 computer players
+  (a small map is a duel, a medium map holds 4, large, huge and giant maps
+  6). Every side fights every other one; each AI has its own faction and
+  difficulty, and every player has its own colour (unit trim, minimap, map
+  preview, results), so two Raider armies can be told apart. When an AI is
+  wiped out you get a message; if you lose your base while two or more AIs
+  are still fighting, the game ends in defeat for you. The results screen
+  lists everyone's statistics.
+* **Computer opponents** on three difficulty levels. Each builds a base,
   expands to more oil fields, counters your unit mix, defends, and launches
   attack waves. It also builds com stations, cannon and flak towers and a
   repair station, sends damaged vehicles to repair, fires rocket salvos at
@@ -231,6 +239,7 @@ Manual installation without the scripts: `pip install -r requirements.txt`
 ./start.sh                               # main menu (Windows: start.bat)
 ./start.sh --quickstart coalition        # jump straight into a game
 ./start.sh --quickstart raiders --difficulty hard --map-size large --seed 1234
+./start.sh --quickstart coalition --players 4 --map-size large --map-type mountain
 ./start.sh --help                        # all options
 ```
 
@@ -245,6 +254,9 @@ environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`
 | `--difficulty {easy,normal,hard}` | AI difficulty for `--quickstart` |
 | `--map-size {small,medium,large,huge,giant}` | map size for `--quickstart` |
 | `--resources {low,mid,high}` | oil on the map for `--quickstart` |
+| `--players N` | free-for-all for `--quickstart`: you and N-1 AIs of random factions at `--difficulty` (2-6, limited by the map size) |
+| `--map-type {open,mountain,mixed}` | map type for `--quickstart` |
+| `--weather {clear,sandstorm}` | weather for `--quickstart` |
 | `--no-sound` | disable audio (effects and music) |
 
 Settings and save games are stored in `~/.wasteland_command`. Set the
@@ -460,6 +472,9 @@ The context panel shows:
 4. **Win**: destroy every enemy building and armed unit (a side left with only
    bulldozers, harvesters or medics can never fight back and is defeated). If
    the last forces of both sides die at the same moment, the game ends in a draw.
+   With more players it is a free-for-all: the last side standing wins, the
+   AIs fight each other as well as you, and losing your base ends the game
+   for you even while AIs are still fighting.
 
 The buttons are always available while you have a bulldozer and your main
 building: power plant, refinery, oil rig, barracks, light tower and concrete
@@ -725,7 +740,7 @@ and idle units step out of a fire.
 
 
 The AI gets an oil income multiplier of 0.75 on easy, 1.0 on normal and 1.3 on
-hard. Otherwise it plays by the same rules and only sees what its units see
+hard (each computer player by its own difficulty). Otherwise it plays by the same rules and only sees what its units see
 (it does know the map layout, so it may build on land it has not explored).
 
 ## Audio

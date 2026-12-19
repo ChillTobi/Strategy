@@ -988,9 +988,13 @@ STAT_ROWS = (("units_built", "Units built"), ("units_lost", "Units lost"),
 
 
 class GameOverScene(OverlayMenu):
-    """Victory / defeat screen with statistics for both sides."""
+    """Victory / defeat screen with statistics for every player (one column
+    each, the human first; section 25)."""
 
     window_size = (680, 560)
+    #: width of the label column and of one player column (px)
+    LABEL_W = 250
+    COL_W = 120
 
     def __init__(self, app, victory: bool):
         self.victory = victory
@@ -1000,6 +1004,9 @@ class GameOverScene(OverlayMenu):
         self.is_draw = bool(not victory and w is not None and getattr(w, "game_over", False)
                          and w.winner is None)
         self.title = "Victory" if victory else ("Draw" if self.is_draw else "Defeat")
+        n = len(getattr(w, "players", ()) or ()) if w is not None else 2
+        # wide enough for every column (window_rect clamps it to the screen)
+        self.window_size = (max(680, self.LABEL_W + 60 + self.COL_W * max(2, n)), 560)
         self.t = 0.0
         super().__init__(app)
 
@@ -1011,9 +1018,10 @@ class GameOverScene(OverlayMenu):
                  ("LOAD GAME", lambda: self.app.push(SaveLoadScene(self.app, "load")), "normal"),
                  ("EXIT", self.app.quit, "danger")]
         gap = 10
-        bw = (r.w - 48 - gap * (len(items) - 1)) // len(items)
+        bw = (min(r.w, 680) - 48 - gap * (len(items) - 1)) // len(items)
+        x0 = r.centerx - (bw * len(items) + gap * (len(items) - 1)) // 2
         for i, (label, cb, style) in enumerate(items):
-            self.ui.add(Button((r.x + 24 + i * (bw + gap), r.bottom - 70, bw, 46), label, cb,
+            self.ui.add(Button((x0 + i * (bw + gap), r.bottom - 70, bw, 46), label, cb,
                                style=style, size=16))
 
     def back(self) -> None:
@@ -1033,6 +1041,23 @@ class GameOverScene(OverlayMenu):
         super().update(dt)
         self.t += dt
 
+    @staticmethod
+    def column_order(world, pid: int) -> list:
+        """Players in column order: the human first, then the others by id."""
+        players = list(world.players)
+        return [p for p in players if p.id == pid] + [p for p in players if p.id != pid]
+
+    @staticmethod
+    def player_status(world, p) -> Tuple[str, tuple]:
+        """("WINNER" | "DEFEATED" | "FIGHTING ON", colour) of player ``p``."""
+        if getattr(world, "winner", None) == p.id and not p.defeated:
+            return "WINNER", Theme.GOOD
+        if p.defeated:
+            return "DEFEATED", Theme.BAD
+        if getattr(world, "game_over", False):
+            return "", Theme.TEXT_DIM
+        return "FIGHTING ON", Theme.TEXT_DIM
+
     def draw_content(self, surf, c) -> None:
         game = self.app.game
         col = Theme.GOOD if self.victory else Theme.BAD
@@ -1045,24 +1070,34 @@ class GameOverScene(OverlayMenu):
         if game is None:
             return
         w = game.world
-        me = w.players[game.pid]
-        foe = w.players[1 - game.pid] if len(w.players) > 1 else me
-        y = c.y + 64
-        x_lab, x_me, x_foe = c.x + 20, c.right - 200, c.right - 60
-        blit_text(surf, data.FACTIONS[me.faction].name, (x_me, y), 15, me.color, bold=True,
-                  anchor="midtop")
-        blit_text(surf, data.FACTIONS[foe.faction].name, (x_foe, y), 15, foe.color, bold=True,
-                  anchor="midtop")
-        y += 30
+        cols = self.column_order(w, game.pid)
+        n = max(1, len(cols))
+        cw = max(60, min(self.COL_W, (c.w - self.LABEL_W - 10) // n))
+        xs = [c.right - 10 - cw * (n - i) + cw // 2 for i in range(n)]
+        y = c.y + 56
+        # my column is underlaid, so it reads at a glance among six
+        mine = pygame.Rect(xs[0] - cw // 2 + 2, y - 4, cw - 4, 52 + 30 * len(STAT_ROWS))
+        pygame.draw.rect(surf, (40, 36, 30), mine, border_radius=4)
+        for x, p in zip(xs, cols):
+            label = getattr(p, "label", data.FACTIONS[p.faction].name)
+            blit_text(surf, fit_text(label, cw - 8, 14, True), (x, y), 14, p.color, bold=True,
+                      anchor="midtop")
+            blit_text(surf, fit_text(data.FACTIONS[p.faction].name, cw - 8, 11), (x, y + 18), 11,
+                      Theme.TEXT_DIM, anchor="midtop", shadow=False)
+            st, scol = self.player_status(w, p)
+            if st:
+                blit_text(surf, st, (x, y + 32), 11, scol, bold=True, anchor="midtop",
+                          shadow=False)
+        y += 54
         for i, (key, label) in enumerate(STAT_ROWS):
             row = pygame.Rect(c.x + 8, y - 4, c.w - 16, 30)
             if i % 2 == 0:
                 pygame.draw.rect(surf, (26, 24, 21), row)
-            blit_text(surf, label, (x_lab, row.centery), 16, Theme.TEXT, anchor="midleft")
-            blit_text(surf, str(int(me.stats.get(key, 0))), (x_me, row.centery), 16, Theme.AMBER,
-                      bold=True, anchor="center")
-            blit_text(surf, str(int(foe.stats.get(key, 0))), (x_foe, row.centery), 16,
-                      Theme.TEXT_DIM, bold=True, anchor="center")
+            blit_text(surf, fit_text(label, self.LABEL_W - 20, 16), (c.x + 20, row.centery), 16,
+                      Theme.TEXT, anchor="midleft")
+            for j, (x, p) in enumerate(zip(xs, cols)):
+                blit_text(surf, str(int(p.stats.get(key, 0))), (x, row.centery), 16,
+                          Theme.AMBER if j == 0 else Theme.TEXT_DIM, bold=True, anchor="center")
             y += 30
         blit_text(surf, f"Game time {saveload.format_game_time(w.time)}", (c.centerx, y + 12), 15,
                   Theme.TEXT_DIM, anchor="midtop")

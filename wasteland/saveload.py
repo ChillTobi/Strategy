@@ -14,7 +14,9 @@ looks like a path (contains a directory separator or ends in ``.sav`` /
 
 ``meta`` holds the HUD-independent game state the app needs to resume:
 ``name``, ``human_pid``, ``human_faction``, ``difficulty``, ``map_size``,
-``seed``, ``game_time``, ``camera`` ([x, y] world px), ``date`` (unix time).
+``seed``, ``game_time``, ``camera`` ([x, y] world px), ``date`` (unix time),
+``players`` (count, section 25), ``map_type`` and ``weather`` (older saves
+lack the last three: 2, "mixed", "clear").
 """
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ import time
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from . import data
-from .settings import saves_dir
+from .settings import MAX_PLAYERS, saves_dir
 
 SAVE_FORMAT_VERSION = 1
 SAVE_FORMAT_ID = "wasteland-save"
@@ -103,6 +105,9 @@ def build_meta(world, meta: Optional[dict] = None) -> dict:
     m.setdefault("human_faction", faction)
     m.setdefault("difficulty", getattr(world, "difficulty", "normal"))
     m.setdefault("map_size", getattr(world, "map_size", "medium"))
+    m.setdefault("players", len(getattr(world, "players", ()) or ()) or 2)
+    m.setdefault("map_type", getattr(world, "map_type", "mixed"))
+    m.setdefault("weather", getattr(world, "weather", "clear"))
     m.setdefault("seed", getattr(world, "seed", 0))
     m["game_time"] = float(getattr(world, "time", 0.0))
     m.setdefault("camera", None)
@@ -222,9 +227,15 @@ def load_game(path_or_slot: Slot) -> Tuple[object, List[object], dict]:
                         not 0 <= pid < len(world.players):
                     raise SaveError("Save data is damaged (AI player)") from exc
                 try:
-                    ais.append(AIController(world, pid, world.difficulty))
+                    ais.append(AIController(world, pid, _ai_difficulty(world, pid)))
                 except Exception:
                     raise SaveError(f"AI state could not be restored: {exc}") from exc
+        # every computer player gets a controller (one missing from the save
+        # would just stand idle); a save without any AI state stays without
+        have = {getattr(a, "pid", None) for a in ais}
+        for p in world.players:
+            if AIController is not None and p.is_ai and p.id not in have:
+                ais.append(AIController(world, p.id, _ai_difficulty(world, p.id)))
     raw = doc.get("meta")
     meta = dict(raw) if isinstance(raw, dict) else {}
     pid = meta.get("human_pid", 0)
@@ -232,6 +243,15 @@ def load_game(path_or_slot: Slot) -> Tuple[object, List[object], dict]:
         raise SaveError("Save data is damaged (human player)")
     meta["human_pid"] = pid
     return world, ais, meta
+
+
+def _ai_difficulty(world, pid: int) -> str:
+    """Difficulty of computer player ``pid`` (its own, else the world's)."""
+    try:
+        d = world.players[pid].difficulty
+    except (AttributeError, IndexError, TypeError):
+        d = None
+    return d or getattr(world, "difficulty", "normal")
 
 
 def _finite(v) -> bool:
@@ -251,9 +271,11 @@ def validate_world(world) -> None:
     try:
         players = list(world.players)
         n = len(players)
-        if n < 2:
+        if not 2 <= n <= MAX_PLAYERS:
             raise bad("players")
         m = world.map
+        if int(getattr(m, "num_players", n)) < n or len(m.start_positions) < n:
+            raise bad("map starts")
         n_tiles = m.width * m.height
         for i, p in enumerate(players):
             if p.id != i or p.faction not in data.FACTIONS or not _finite(p.oil):

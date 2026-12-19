@@ -2418,8 +2418,7 @@ class Unit(Entity):
             return
         amt = min(data.HARVEST_UNLOAD_RATE * dt, self.cargo)
         if amt > 0:
-            mult = (data.AI_INCOME_MULT.get(world.difficulty, 1.0)
-                    if world.players[self.owner].is_ai else 1.0)
+            mult = world.income_mult(self.owner)
             amt = min(amt, world.oil_room(self.owner) / max(mult, 1e-6))
             if amt <= 1e-6:
                 # the storage is full: wait at the dock (build a reservoir or spend)

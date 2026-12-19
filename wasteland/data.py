@@ -67,16 +67,26 @@ PLAYER_COLORS: Tuple[Tuple[int, int, int], ...] = (
 
 
 def assign_player_colors(factions) -> List[Tuple[int, int, int]]:
-    """Colour of each player (in pid order): its faction colour while that is
-    still free, else the first unused palette colour.  Player 0 (the human)
-    therefore always keeps its faction colour, and a 1v1 looks as before."""
-    used: List[Tuple[int, int, int]] = []
-    for fid in factions:
+    """Colour of each player (in pid order): the first player of each faction
+    gets the faction colour, every further one the first palette colour no
+    one has - the non-faction colours (green, gold, ...) first, so blue keeps
+    meaning Coalition and red Raiders as long as possible, and a lone
+    Coalition AI stays blue even when two Raiders come before it.  Player 0
+    (the human) therefore always keeps its faction colour, and a 1v1 looks
+    as before."""
+    factions = list(factions)
+    out: List[Optional[Tuple[int, int, int]]] = [None] * len(factions)
+    for i, fid in enumerate(factions):
         col = tuple(FACTIONS[fid].color) if fid in FACTIONS else PLAYER_COLORS[0]
-        if col in used:
-            col = next((c for c in PLAYER_COLORS if c not in used), col)
-        used.append(col)
-    return used
+        if col not in out:
+            out[i] = col
+    fac_cols = {tuple(f.color) for f in FACTIONS.values()}
+    order = [c for c in PLAYER_COLORS if c not in fac_cols] + \
+        [c for c in PLAYER_COLORS if c in fac_cols]
+    for i in range(len(out)):
+        if out[i] is None:
+            out[i] = next((c for c in order if c not in out), order[i % len(order)])
+    return out
 
 
 def other_faction(fid: str) -> str:

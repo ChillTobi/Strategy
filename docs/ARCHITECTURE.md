@@ -29,7 +29,9 @@ absolutely necessary and must be mentioned in your final report).
   second; rendering runs at up to `FPS` and never mutates the world.
 * Deterministic simulation: use `world.rng` (a `random.Random`) inside the
   simulation, never the global `random`.
-* Player 0 is the human, player 1 the AI. `world.players[i].id == i`.
+* Player 0 is the human, players 1..N-1 (N = 2..6) are AIs in a free-for-all
+  (section 25: everyone is hostile to everyone, `owner != pid`).
+  `world.players[i].id == i`.
 * Everything that must survive save/load lives in the World / AI and is
   serialised by their `to_dict()`/`from_dict()` (JSON-safe types only).
 
@@ -160,6 +162,8 @@ class TerrainRenderer:
 ```python
 class Player:
     id: int; faction: str; color: tuple; is_ai: bool
+    difficulty: str | None     # AI difficulty, None for the human (section 25)
+    @property label -> str     # "You" / "AI 3 (Hard)"; @property number -> id + 1
     oil: float
     power_produced: int; power_consumed: int   # recomputed every tick
     explored: bytearray; visible: bytearray    # width*height, 0/1
@@ -174,8 +178,10 @@ class Player:
 class World:
     def __init__(self, seed: int, map_size: str = "medium",
                  human_faction: str = "coalition", difficulty: str = "normal",
-                 fog_of_war: bool = True, _empty: bool = False)
-        # creates GameMap, 2 players (human = player 0, AI = other faction),
+                 fog_of_war: bool = True, _empty: bool = False, _map=None,
+                 resources="mid", players=None, map_type="mixed", weather="clear")
+        # creates GameMap (num_players = len(players)), the players of the slot
+        # list (section 25; None = 2 players: human = player 0, AI = other faction),
         # places each main building (completed) at its start position, data.START_UNITS (bulldozer + buggy)
         # next to it, STARTING_OIL each; reveals around the start.
     map: GameMap
@@ -184,7 +190,7 @@ class World:
     projectiles: list[Projectile]
     time: float; tick: int
     rng: random.Random
-    difficulty: str; fog_of_war: bool
+    difficulty: str; fog_of_war: bool   # difficulty: the hardest AI's (legacy summary)
     winner: int | None                   # player id once the game is decided
     building_grid: list[int]             # width*height, entity id of building on tile or 0
 
@@ -248,6 +254,7 @@ Otherwise → move. Air units ignore terrain.
 {"type":"field_depleted", "field_id"}
 {"type":"production_refund", "pid", "id", "amount"}      # queue of a destroyed producer refunded
 {"type":"game_over", "winner": pid | None}               # None = draw (both sides wiped out together)
+{"type":"player_defeated", "pid"}                        # section 25: a player is out (before game_over)
 ```
 
 ### Entities (`entities.py`)
@@ -355,7 +362,8 @@ class Projectile:
   visible to the attacker's owner.
 * **Victory**: a player with no buildings and no armed units (only bulldozers,
   harvesters or medics left, or nothing at all) is defeated; when only
-  one player remains, set `winner` and emit `game_over`. If the last players
+  one player remains, set `winner` and emit `game_over` (every elimination
+  also emits `player_defeated`, section 25). If the last players
   are wiped out in the same tick it is a draw (`winner` None, `game_over`
   still emitted once; `world.game_over` is True).
 * `to_dict()`/`from_dict()` round-trip the full state (map via seed + reserves,
@@ -384,7 +392,10 @@ class SpriteBank:
     ROTATIONS = 32
     def __init__(self)                      # requires pygame display initialised
     def warmup(self, factions=None, progress_cb=None)  # pre-render everything
+    def warm_colors(self, pairs, progress_cb=None)     # extra (faction, colour) trims (section 25)
     def unit_body(self, faction, role, angle) -> tuple[Surface, tuple[int,int]]  # surf, anchor offset
+    # unit_body / unit_turret / building / building_turret / building_spinner /
+    # building_overlay / wall take an optional color= (the owner's trim, section 25)
     def unit_turret(self, faction, role, angle) -> tuple[Surface, tuple[int,int]] | None
     def unit_shadow(self, faction, role, angle) -> tuple[Surface, tuple[int,int]]
     def building(self, faction, role, state="complete"|"construct"|"damaged") -> tuple[Surface, tuple[int,int]]
@@ -2877,3 +2888,79 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   raises into the UI: a failed generation is stored as an error string and a new request
   retries. Debouncing option changes is the caller's job. The cached maps are shared and must
   not be changed (a game generates its own map).
+
+## 25. Free-for-all with up to 6 players
+
+`world.py` (players, colours, victory, saves), `entities.py` (income), `ai.py`, `app.py`,
+`saveload.py`, `sprites.py`, `view.py`, `effects.py`, `hud.py`, `menus.py` (`GameOverScene`).
+
+* **Slots.** `World(seed, size, ..., players=[{"faction": fid | "random", "ai": bool,
+  "difficulty": str}, ...])`: slot `i` becomes player `i`, slot 0 must be the human (else
+  `ValueError`), 1..`MAX_PLAYERS` (6) slots. `World.player_slots(players, human_faction,
+  difficulty, seed)` validates: unknown / `"random"` factions are drawn from
+  `random.Random(f"faction:{seed}:{i}")` (never `world.rng`), a bad AI difficulty becomes
+  "normal", the human's is None. `players=None` is the classic duel (`human_faction` against an
+  AI of the other faction at `difficulty`), so every old caller and test is unchanged. The map is
+  generated with `num_players=len(players)` and the world's `map_type`; a given `_map` needs
+  `num_players >= len(players)` (else `ValueError`). Everybody is hostile to everybody (no
+  teams, no neutral owner); the existing `owner != pid` checks did not change.
+* **Player.** `difficulty` (None for the human), `color` (`data.assign_player_colors`: the
+  first player of each faction keeps the faction colour, the others get the first free palette
+  colour, non-faction colours first; the human always keeps its faction colour, a duel looks as
+  before), `label` ("You", "AI 3 (Hard)"; the number is `id + 1`, as on the map preview) and
+  `number`. `world.difficulty` stays as a legacy summary (the hardest AI); assigning it sets
+  every AI player's difficulty (what it meant in a duel). `World.income_mult(pid)` is the AI
+  income bonus of that player's difficulty (1.0 for the human), used by `deliver_oil` and the
+  harvester's refinery-room check (`Harvester._unload`). `under_attack_t` has one entry per
+  player.
+* **Victory.** Unchanged last-one-standing; every newly defeated player emits
+  `player_defeated` (pid) before a possible `game_over`. A defeated player's leftover units (a
+  lone harvester ...) stay and can be shot. `GameScene` reacts to `player_defeated` of its own pid
+  like a lost `game_over` (notification, `GameOverScene(victory=False)` after
+  `GAME_OVER_DELAY`; the AIs stop as the result screen covers the game), announces other
+  eliminations ("AI 3 (Hard) has been eliminated") while the game goes on, and saving is refused
+  once the human is defeated. A save of such a game opens on the result screen.
+* **AI.** `_initial_enemy_guess` is the nearest other start (a duel: the opposite corner, as
+  before); `_advance_guess` visits the unexplored starts of the remaining enemies first
+  (nearest first) when there are more than two players. `known_buildings` entries gain a 9th
+  field, the owner (`[role, x, y, tx, ty, w, h, last_seen, owner]`; 8-field entries of old saves
+  / tests still work, `_kb_owner` looks the owner up while the building exists). With more than
+  two players `_enemy_base` groups them per owner and aims at a *focus* enemy (`focus_pid`,
+  saved): the one whose HQ (else building centroid) is closest to the own base; it stays the
+  focus while it is not more than 1.3x (+4 tiles) further than the closest, and defeated
+  owners are skipped. Duels keep the old rule exactly. `seen_units` entries gain the unit's
+  faction (5th field) so `_enemy_mix` decodes mirror / mixed opponents right (fallback: the
+  other faction). `AIController.from_dict` without a difficulty takes the player's.
+  Performance (headless, 5 AIs + an idle human on giant, 1500 s): about 2.4 ms per tick
+  (simulation + all AIs; 3 ms per tick at the busiest minutes, 250 entities), worst single
+  tick ~60 ms (path searches).
+* **App.** `App.new_game_options(options, rng=None)` (used by `start_new_game`) validates the
+  New Game dict: sizes / resources / `map_type` (`MAP_TYPES`) / `weather` (`WEATHERS`), and
+  `players` via `sanitize_players(raw, map_size, faction, difficulty, rng)`: 2 ..
+  `max_players(map_size)` slots (extra slots are dropped, a lone slot gets an opponent), slot 0
+  human, concrete factions (`"random"` drawn with `rng`), valid AI difficulties. A legacy dict
+  (faction / difficulty only) becomes the duel. `faction` is then slot 0's and `difficulty` the
+  hardest AI's. `LoadingScene` passes `players`, `map_type` and `weather` to `World`, creates
+  one AI per AI player with its own difficulty and pre-renders the extra colours
+  (`extra_colors(world)` -> `SpriteBank.warm_colors`, "Painting the war machines"; ~0.6-0.9 s
+  per new colour, cached for the session). Quickstart: `--players N` (the human plus N-1
+  random-faction AIs, clamped to the map size), `--map-type`, `--weather`.
+* **Saves.** `SAVE_VERSION` etc. stay 1. `Player.to_dict` adds `"difficulty"` and `"color"`;
+  the world adds `"map_type"`. Old saves: AI players get `world.difficulty`, colours come from
+  `assign_player_colors` of the saved factions, `under_attack_t` is padded to the players, the
+  map type defaults to the map's ("mixed"). The save meta gains `"players"` (count),
+  `"map_type"` and `"weather"`; `"difficulty"` stays a string (the summary). `load_game` creates
+  a controller for every AI player missing from a save that has AI state (with that player's
+  difficulty; also the fallback for an unreadable AI state); `validate_world` allows 2..6
+  players and requires a start per player.
+* **Colours on screen.** Sprite cache keys get the colour appended only when it differs from
+  the faction's own (`SpriteBank._tk`), so duel keys and their tests are unchanged.
+  `WorldRenderer.set_world` builds `_pcolors` (only non-faction colours) and passes `color=` to
+  every team-coloured sprite call (units, turrets, carried cargo, buildings, overlays, guns,
+  antennas, walls, remembered buildings) via `_ckw`; rally flags use the owner's colour;
+  `Effects.pid_colors` tints sinking sold buildings. Selection brackets and HP bars stay
+  own / enemy (binary). The minimap already used `Player.color`. The info panel shows
+  "Enemy - AI 3 (Hard) (Rust Raiders)" in the owner's colour when there are more than two
+  players. `GameOverScene` has one stats column per player (the human first; header = label in
+  the player colour, faction, WINNER / DEFEATED / FIGHTING ON), its window widens with the
+  players (`LABEL_W + 60 + COL_W * n`, clamped to the screen; 6 columns fit 1024x600).

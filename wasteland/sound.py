@@ -2295,6 +2295,9 @@ class SoundManager:
                     event.get("target_pid") == self.human_pid and \
                     event.get("pid") != self.human_pid:
                 self.play("lock")                       # an enemy laser is on a unit
+            elif t == "player_defeated":
+                # free-for-all (section 25): our base fell / an opponent is out
+                self.play("power_down" if event.get("pid") == self.human_pid else "complete")
             elif event.get("pid") != self.human_pid:
                 return
             elif t == "repair_started":
