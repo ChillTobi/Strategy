@@ -638,7 +638,10 @@ def _emitted_types():
 
 
 #: world events that deliberately make no sound of their own
-_SILENT = {"field_depleted", "production_refund", "oil_delivered", "game_over"}
+_SILENT = {"field_depleted", "production_refund", "oil_delivered", "game_over",
+           # a mine's blast is voiced by the explosion event emitted with it; a U-Boat's
+           # dive state change is silent (section 52)
+           "mine_blast", "sub_state"}
 
 
 def test_every_world_event_is_voiced(mixer):

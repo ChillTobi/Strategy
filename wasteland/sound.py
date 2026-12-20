@@ -2666,6 +2666,8 @@ class SoundManager:
                 self.play("zap", 1.0, x, y)
             elif t == "barrel_impact":
                 self.play("barrel_impact", 1.0, x, y)
+            elif t == "mine_laid":
+                self.play("clunk", 0.7, x, y)       # a sea mine drops into the water
             elif t == "barrel_collected":
                 # a harvester loads a loose barrel (oil at once): a heavy clunk
                 self.play("clunk", 0.9, x, y)
