@@ -2218,6 +2218,10 @@ class World(StormMixin, BridgeMixin):
             e.upgrade_heal = (self.upgrade_factor(pid, role, "heal_mult")
                               * self.upgrade_factor(pid, role, "heal_speed_mult"))
             e.upgrade_armor = self.upgrade_factor(pid, role, "armor_mult")
+            for u in self._researched(pid):         # per-role overrides (Scrap Plating on a Crawler)
+                for r, m in u.armor_by_role:
+                    if r == role and role in u.roles:
+                        e.upgrade_armor = e.upgrade_armor / u.armor_mult * m
             e.upgrade_ram = self.upgrade_factor(pid, role, "ram_mult")
             e.upgrade_front = self.upgrade_factor(pid, role, "front_mult")
         # section 35: damage by warhead (Uranium Ammunition) and vs armour classes (Hollow Point)

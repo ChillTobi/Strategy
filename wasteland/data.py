@@ -1790,6 +1790,8 @@ class UpgradeDef:
     armor_mult: float = 1.0        # damage taken by ``roles`` (heavy armor: 0.6)
     ram_mult: float = 1.0          # ram (blade) damage of ``roles``
     front_mult: float = 1.0        # damage taken from the front arc by ``roles`` (dozer blade)
+    #: per-role override of ``armor_mult`` (("heavy", 0.9),): the Scrap Crawler gets less than the dozer
+    armor_by_role: Tuple[Tuple[str, float], ...] = ()
     # -- section 35 ---------------------------------------------------------------
     #: damage of weapons with these warheads (("mg", 1.1), ...); ``roles`` may be ("*",)
     warhead_mult: Tuple[Tuple[str, float], ...] = ()
@@ -1834,11 +1836,12 @@ _UPGRADE_BASE = {
     # -- artillery rework (Raiders only) --------------------------------------------
     "heavy_armor": dict(cost=1000, time=40.0, researched_at="science_center",
                         roles=("bulldozer", "heavy"), armor_mult=0.6, ram_mult=1.5,
+                        armor_by_role=(("heavy", 0.9),),
                         unlocks=("ram_light",), factions=("raiders",),
-                        description="Welded plates for every bulldozer and Scrap Crawler: "
-                                    "40 % less damage taken. Bulldozers also do +50 % ram "
-                                    "damage vs buildings, and their blade can also attack "
-                                    "light vehicles."),
+                        description="Welded plates for every bulldozer: 40 % less damage "
+                                    "taken, +50 % ram damage vs buildings, and the blade can "
+                                    "also attack light vehicles. Scrap Crawlers get 10 % less "
+                                    "damage taken."),
     # -- tank destroyer / dozer blade ----------------------------------------------------
     "tank_destroyer": dict(cost=1200, time=45.0, researched_at="heliport",
                            roles=("light_heli",), unlocks=("td",), factions=("coalition",),

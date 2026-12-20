@@ -394,10 +394,11 @@ def test_scrap_plating_armours_the_scrap_crawler_too():
     for u in (crawler, dozer):
         assert u.upgrade_armor == 1.0
     w.complete_research(0, "heavy_armor")
-    assert crawler.upgrade_armor == pytest.approx(0.6) and dozer.upgrade_armor == pytest.approx(0.6)
+    assert dozer.upgrade_armor == pytest.approx(0.6)
+    assert crawler.upgrade_armor == pytest.approx(0.9)      # only 10 % for the tank
     hp = crawler.hp
     w.damage(crawler, 100.0, 1, None)
-    assert hp - crawler.hp == pytest.approx(60.0)
+    assert hp - crawler.hp == pytest.approx(90.0)
     # no ram bonus / blade for the tank, and the crawler keeps its own look (its blade is a separate upgrade)
     assert not crawler.plated
     w.complete_research(0, "dozer_blade")
