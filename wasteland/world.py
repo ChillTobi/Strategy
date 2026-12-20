@@ -2474,6 +2474,8 @@ class World(StormMixin, BridgeMixin):
         u = self.get(eid)
         if u is None or u.kind != "unit" or u.role != "light_heli":
             return False, "Not a Hawk"
+        if on and not data.upgrade_available(self.players[u.owner].faction, "tank_destroyer"):
+            return False, "Not available to the Rust Raiders"
         if on and not self.ability_unlocked(u.owner, u.role, "td"):
             up = data.upgrade_def(self.players[u.owner].faction, "tank_destroyer")
             return False, f"Research {up.name} at the heliport first"

@@ -3611,7 +3611,7 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   `FRONT_ARC` (70 degrees) of the target's heading. `Unit.plated` is also True, which
   adds the "plates" model extra (`models._crawler_blade`). The AI researches it with
   two or more heavy tanks.
-* **Tank destroyer.** Upgrade `tank_destroyer` (heliport, 1200 oil, unlocks `"td"`).
+* **Tank destroyer.** Upgrade `tank_destroyer` (Coalition only - the Vulture Copter has no such mode; heliport, 1200 oil, unlocks `"td"`).
   `Unit.td` (saved) swaps `weapons` to `td_rocket` (`Unit.apply_td`, restored in
   `from_dict`), `ammo_max` is `data.TD_AMMO` (10) and `scanner_max` 0.
   `World.cmd_td_mode` / `can_td_mode` follow `cmd_set_heli_mode` (heliport pad, landed or

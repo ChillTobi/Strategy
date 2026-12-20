@@ -123,6 +123,19 @@ def test_the_heliport_researches_the_tank_destroyer_kit():
     assert data.upgrade_def("coalition", "tank_destroyer").unlocks == ("td",)
 
 
+def test_the_tank_destroyer_kit_is_hawk_only_not_the_vulture():
+    assert data.upgrade_available("coalition", "tank_destroyer")
+    assert not data.upgrade_available("raiders", "tank_destroyer")
+    assert "tank_destroyer" not in data.building_def("raiders", "heliport").researches
+    assert "tank_destroyer" in data.building_def("coalition", "heliport").researches
+    w = arena()
+    w.players[1].upgrades.append("tank_destroyer")      # even a forced upgrade does nothing
+    w._apply_all_upgrades()
+    v = w.spawn_unit(1, "light_heli", T(20), T(20))
+    ok, reason = w.can_td_mode(v.id, True)
+    assert not ok and "Raiders" in reason
+
+
 def test_switching_needs_the_upgrade_and_a_pad():
     w, hp, h = _hawk_on_pad(upgrade=False)
     ok, reason = w.can_td_mode(h.id, True)

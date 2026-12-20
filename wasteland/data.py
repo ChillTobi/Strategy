@@ -1607,8 +1607,8 @@ _UPGRADE_BASE = {
                                     "also attack light vehicles."),
     # -- tank destroyer / dozer blade ----------------------------------------------------
     "tank_destroyer": dict(cost=1200, time=45.0, researched_at="heliport",
-                           roles=("light_heli",), unlocks=("td",),
-                           description="Rocket racks for the Hawk / Vulture Copter: on a {heliport} pad it "
+                           roles=("light_heli",), unlocks=("td",), factions=("coalition",),
+                           description="Rocket racks for the Hawk: on a {heliport} pad it "
                                        "switches to TANK DESTROYER mode - 10 rockets for "
                                        "ground targets only (no machine gun, no scanner "
                                        "drop). At a sniper-designated target the rockets "
