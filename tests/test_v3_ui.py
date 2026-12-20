@@ -385,7 +385,8 @@ def test_hawk_ammo_land_queue_and_scanner_drop(app):
     hawk = w.spawn_unit(0, "light_heli", h.x + 120, h.y - 80)
     hawk.ammo = 12
     select(app, [hawk])
-    assert roles(g) == ["attack", "patrol", "stance", "land"]                  # no scanner before the upgrade
+    assert roles(g) == ["attack", "patrol", "stance", "rearm", "land"]         # no scanner before the upgrade
+    assert abil(g, "rearm").name == "RELOAD" and abil(g, "rearm").enabled     # ammo is low
     assert abil(g, "attack").status == f"AMMO 12/{hawk.ammo_max}"
     assert f"Ammo 12/{hawk.ammo_max}" in info(g, hawk)
     # Recon Drop: one scanner box, dropped in target mode

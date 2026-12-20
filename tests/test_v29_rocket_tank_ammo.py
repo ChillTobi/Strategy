@@ -266,3 +266,26 @@ def test_harvesters_scoop_a_field_while_its_rig_is_under_construction():
     site.complete = True
     assert w.field_problem(shallow.id, hv) == "Oil field has a rig"
     assert w.cmd_harvest_field([hv.id], deep.id) == 0
+
+
+# ----------------------------------------------------------- RELOAD button
+def test_cmd_rearm_flies_to_the_heliport_and_back_to_the_post():
+    w = arena("coalition")
+    pad = w.spawn_building(0, "heliport", 10, 10)
+    hawk = w.spawn_unit(0, "light_heli", T(30), T(30))
+    hawk.ammo = 3
+    assert hawk.needs_rearm(w)
+    post = (hawk.x, hawk.y)
+    w.cmd_rearm([hawk.id], back=True)
+    assert hawk.order == "rearm" and hawk.rearm_return == post
+    for _ in range(int(120 / SIM_DT)):
+        w.update(SIM_DT)
+        if hawk.ammo == hawk.ammo_max and hawk.order != "rearm":
+            break
+    assert hawk.ammo == hawk.ammo_max            # reloaded on the pad
+    for _ in range(int(40 / SIM_DT)):
+        w.update(SIM_DT)
+    assert abs(hawk.x - post[0]) < 2 * TILE and abs(hawk.y - post[1]) < 2 * TILE   # back at its post
+    # a full helicopter ignores the order
+    w.cmd_rearm([hawk.id], back=True)
+    assert hawk.order != "rearm"

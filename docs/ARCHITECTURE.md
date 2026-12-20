@@ -3672,3 +3672,11 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
 * **Oil rig under construction** no longer blocks direct scooping: `World._field_rig_done` (a *finished* rig)
   replaces "any rig" in `field_problem`; harvesters keep scooping the free field tiles and switch to the rig when
   it is done.  Deep fields still need a rig.
+
+## 36. RELOAD button
+
+The old REARM button (bombers only) is now **RELOAD** for every helicopter that can run out of something
+(ammunition, bombs in bomber mode, the scanner box); transport-mode Atlases keep UNLOAD.  `World.cmd_rearm(ids,
+back=True)` sends each helicopter that needs a reload to the best heliport (`start_rearm`) and has it fly back to
+where it was when ordered (`rearm_return`), like the automatic rearm of an empty helicopter.  The LAND button
+keeps its meaning: land on a pad and stay there.

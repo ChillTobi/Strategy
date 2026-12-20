@@ -442,7 +442,9 @@ The context panel shows:
     Heliport to switch mode" in the air), also with bombs still loaded; a
     carrying helicopter must unload first. In bomber mode the button shows
     the loaded bombs.
-  * **REARM** (R, bombers): fly back to the nearest heliport now to reload.
+  * **RELOAD** (R, every helicopter with ammunition, bombs or a scanner box): fly back to the
+    nearest heliport now, reload, then return to where you left off. **LAND** (L) instead sets
+    the helicopter down on a heliport pad and keeps it there.
   * **UNLOAD** (U, transports and Patrol Jeeps): land and set the vehicle
     down / let the passengers out next to the helicopter; a Patrol Jeep
     lets its passengers out around itself where it is.
@@ -491,7 +493,7 @@ The context panel shows:
 | W | Artillery / heavy tanks: STOP FIRING on / off |
 | G | Heavy helicopters: switch Transport / Bomber (landed on a heliport) |
 | U | Heavy helicopters: land and unload the vehicle or the passengers; Patrol Jeeps: let the passengers out |
-| R | Heavy helicopters (bomber): fly home and rearm; com station: RECON targeting |
+| R | Helicopters: RELOAD (fly to a heliport, reload and fly back); com station: RECON targeting |
 | L | Helicopters: land on a heliport |
 | C | Hawks (Recon Drop): drop the scanner box |
 | . | Hawks (Tank Destroyer Kit): switch chin gun / tank rockets (on a heliport pad; Coalition only) |

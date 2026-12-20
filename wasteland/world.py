@@ -2614,15 +2614,19 @@ class World(StormMixin, BridgeMixin):
             n += 1
         return n
 
-    def cmd_rearm(self, ids) -> None:
+    def cmd_rearm(self, ids, back: bool = False) -> None:
         """Send helicopters with something to reload (bombs, ammunition, the
-        scanner box) to the best own heliport; they lift off when done."""
+        scanner box) to the best own heliport; they lift off when done.
+
+        ``back`` (the RELOAD button): they fly back to where they were when
+        ordered; without it they leave the pad and stay beside it."""
         for u in self._airworthy([u for u in self._units(ids) if not u.landed]):
-            if u.landed or u.order == "rearm" or not u.needs_rearm(self):
+            if u.landed or u.order == "rearm" or u.has_cargo or not u.needs_rearm(self):
                 continue
-            u.clear_orders(self)
-            if not self.start_rearm(u):
+            here = (u.x, u.y) if back else None
+            if not self.start_rearm(u, here):
                 self.hold_no_pad(u, None, notify=True)
+                u.rearm_return = here
 
     def auto_rearm(self, u: Unit) -> None:
         """A helicopter ran out of ammunition: rearm, then fly back here."""

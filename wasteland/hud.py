@@ -1642,6 +1642,11 @@ class Sidebar:
             transport = (any(h.has_cargo for h in helis)
                          or all(h.heli_mode == "transport" for h in helis))
             out.add("unload" if transport else "rearm")
+        if any(u.is_air and "land" in u.defn.abilities and not u.has_cargo
+               and u.heli_mode != "transport"
+               and (u.ammo_max > 0 or u.defn.bomb_load is not None or u.defn.scanner is not None)
+               for u in units):
+            out.add("rearm")            # RELOAD: fly back to a heliport for ammunition
         if any(getattr(u.defn, "ground_transport", False) for u in units):
             out.add("unload")           # Patrol Jeep (section 15)
         return [a for a in ABILITY_ORDER if a in out]
@@ -1735,6 +1740,11 @@ class Sidebar:
             return [u for u in units if world.is_artillery(u)]
         if ability == "land":
             return [u for u in units if "land" in u.defn.abilities and u.is_air]
+        if ability == "rearm":
+            return [u for u in units if u.is_air and "land" in u.defn.abilities
+                    and u.heli_mode != "transport"
+                    and (u.ammo_max > 0 or u.defn.bomb_load is not None
+                         or u.defn.scanner is not None)]
         if ability == "scanner":
             return [u for u in units if u.defn.scanner is not None and not u.td
                     and world.ability_unlocked(u.owner, u.role, "scanner")]
@@ -1832,27 +1842,27 @@ class Sidebar:
                 b.status = "SET DOWN" if carrying else "EMPTY"
             return
         # rearm
-        b.name, b.glyph = "REARM", "rearm"
-        bombers = [u for u in units if u.heli_mode == "bomber" and not u.has_cargo]
-        reloading = [h for h in hs if h.get("rearm_state") == "reloading"]
+        b.name, b.glyph = "RELOAD", "rearm"
+        fliers = [u for u in units if u.is_air and not u.has_cargo and not u.carried]
+        reloading = [u for u in fliers if u.rearm_state == "reloading"]
         if reloading:
-            prog = max(h.get("reload", 0.0) for h in reloading)
+            prog = max(u.reload for u in reloading)
             b.status, b.status_col = f"LOAD {int(prog * 100)}%", Theme.AMBER
             b.progress = prog
-        elif any(u.order == "rearm" for u in units):
+        elif any(u.order == "rearm" for u in fliers):
             b.status, b.status_col = "RETURNING", Theme.AMBER
-        need = [u for u in bombers if u.bombs < u.bombs_max and u.order != "rearm"
-                and not u.landed]
+        need = [u for u in fliers if u.order != "rearm" and not u.landed
+                and u.needs_rearm(world)]
         b.enabled = bool(need)
         if not need:
-            if not bombers:
-                b.reason = "Only bombers carry bombs"
-            elif any(u.order == "rearm" or u.landed for u in bombers):
-                b.reason = "Rearming"
+            if not fliers:
+                b.reason = "Nothing to reload"
+            elif any(u.order == "rearm" or u.landed for u in fliers):
+                b.reason = "Reloading"
             else:
-                b.reason = "Bombs fully loaded"
+                b.reason = "Ammunition and bombs full"
             if not b.status:
-                b.status = "FULL" if bombers else "-"
+                b.status = "FULL" if fliers else "-"
         elif not b.status:
             b.status, b.status_col = "TO HELIPORT", Theme.TEXT_DIM
 
@@ -2468,7 +2478,7 @@ class Sidebar:
             if not b.enabled:
                 refuse(b.reason or "Not available")
                 return
-            world.cmd_rearm([u.id for u in units])
+            world.cmd_rearm([u.id for u in units], back=True)
         elif b.role == "land":
             if not b.enabled or not world.cmd_land([u.id for u in units]):
                 refuse(b.reason or "Cannot land")
@@ -3029,9 +3039,9 @@ class Sidebar:
             lines.append((key.strip(), D))
             return "Unload"
         if b.role == "land":
-            lines.append(("Fly to the best own heliport and land on its pad: rearms "
-                          "ammunition, bombs and the scanner box. One helicopter at a time "
-                          "lands per heliport; others wait in a queue.", T))
+            lines.append(("Fly to the best own heliport, land on its pad and stay there "
+                          "(it reloads while down; RELOAD flies back out afterwards). One "
+                          "helicopter at a time lands per heliport; others wait in a queue.", T))
             lines.append((f"{key}Right-click a heliport to land on that one.", D))
             if b.reason:
                 lines.append((b.reason, Theme.WARN))
@@ -3269,11 +3279,14 @@ class Sidebar:
             if b.reason:
                 lines.append((b.reason, Theme.WARN))
             return "Recon"
-        lines.append(("Fly to the nearest heliport and reload the bombs now.", T))
+        lines.append(("Fly back to the nearest heliport, reload ammunition, bombs and the "
+                      "scanner box, then return to where you left off.", T))
+        lines.append(("LAND instead sets the helicopter down on a heliport pad and keeps "
+                      "it there.", D))
         lines.append((key.strip(), D))
         if not b.enabled and b.reason:
             lines.append((b.reason, Theme.WARN))
-        return "Rearm"
+        return "Reload"
 
     # -- minimap ------------------------------------------------------------
     def _fog_overlay(self) -> Optional[pygame.Surface]:
