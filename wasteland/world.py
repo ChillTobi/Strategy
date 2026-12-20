@@ -390,6 +390,9 @@ class World(StormMixin, BridgeMixin):
         #: "radius" (px), "until" (world time), "kind" ("recon": com station;
         #: "flash": a glimpse of a long-range shooter, with its id as "src")
         self.reveals: List[dict] = []
+        # naval update 2 (section 51): laid sea mines {id, owner, x, y, t0, ship, rev{pid: until}}
+        self.mines: List[dict] = []
+        self._mine_id = 1
         #: sniper artillery marks: dicts with "id", "pid", "sniper" (unit id),
         #: "x", "y", "radius" (px), "placed" and "until" (world time; marks
         #: stay, ``until`` is ``placed + MARK_PERMANENT``; section 13)
@@ -586,8 +589,8 @@ class World(StormMixin, BridgeMixin):
         self._hq_tick = -1
         self._occupy(b)
         if b.defn.requires_oil_field:
-            f = self.map.field_at(b.tx, b.ty)
-            b.field_id = f.id if f is not None else None
+            f = self.map.field_at(b.tx, b.ty) or self.map.offshore_at(b.tx, b.ty)
+            b.field_id = f.id if f is not None else None   # (a sea rig: the offshore field)
         b.in_water = any(self.map.tile(x, y) == WATER for (x, y) in b.tiles())
         self._buckets_dirty = True
         self._refresh_docks()
@@ -1018,7 +1021,8 @@ class World(StormMixin, BridgeMixin):
         if entity.owner == pid:
             return True
         if entity.kind == "unit" and entity.hidden:
-            if not self._defence_sees(entity, pid):
+            if not (self._defence_sees(entity, pid)
+                    or (entity.defn.submarine and self._scanner_sees(entity, pid))):
                 return False
         if entity.kind == "unit" and entity.defn.is_object:
             return False            # a recon scanner box is never seen by enemies
@@ -2880,7 +2884,7 @@ class World(StormMixin, BridgeMixin):
     def can_set_shell(self, uid, shell: str) -> Tuple[bool, str]:
         """May Artillery ``uid`` switch to shell type ``shell`` ("blast" | "long")?"""
         u = self.get(uid)
-        if u is None or u.kind != "unit" or u.role != "cannon_truck":
+        if u is None or u.kind != "unit" or not u.defn.shells:
             return False, "Not an Artillery"
         if shell not in ("blast", "long"):
             return False, "Unknown shell type"
@@ -4222,6 +4226,11 @@ class World(StormMixin, BridgeMixin):
                 if e.hidden or e.reveal_t <= 0.0:
                     found += 1
                 e.reveal(dd.duration)
+        for m in self.mines:
+            if (m["owner"] != b.owner
+                    and math.hypot(m["x"] - b.x, m["y"] - b.y) <= dd.radius_px):
+                m["rev"][b.owner] = self.time + dd.duration        # radar shows the mine
+                found += 1
         b.recon_cd = dd.cooldown
         b.detect_t = dd.duration
         self.emit("detector", pid=b.owner, id=b.id, x=b.x, y=b.y, radius=dd.radius_px,
@@ -4799,7 +4808,7 @@ class World(StormMixin, BridgeMixin):
                 continue
             rings = self._artillery_rings(
                 pid, d, float(mark.get("radius", 0.0)),
-                long_shell=(role == "cannon_truck" and self.has_upgrade(pid, "advanced_shells")))
+                long_shell=(d.shells and self.has_upgrade(pid, "advanced_shells")))
             if rings[1] > best[1]:
                 best = rings
         # plateaus (section 45): the outer ring for an artillery standing 1 /
@@ -4925,7 +4934,7 @@ class World(StormMixin, BridgeMixin):
         my = shooter.y + math.sin(ang) * r0
         dmg = weapon.damage * shooter.damage_for(weapon)
         blast = 1.0
-        if shooter.kind == "unit" and shooter.defn.role == "cannon_truck":
+        if shooter.kind == "unit" and shooter.defn.shells:
             if shooter.shell_long:
                 splash = 0.0                # long-range shells have no blast (section 35)
             elif self.has_upgrade(shooter.owner, "advanced_shells"):
@@ -8012,7 +8021,7 @@ class World(StormMixin, BridgeMixin):
                 tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)
         shell_splash = None
         blast = 1.0
-        if shooter.kind == "unit" and shooter.defn.role == "cannon_truck" and weapon.indirect:
+        if shooter.kind == "unit" and shooter.defn.shells and weapon.indirect:
             if shooter.shell_long:
                 shell_splash = 0.0
             elif self.has_upgrade(shooter.owner, "advanced_shells"):
@@ -8038,6 +8047,11 @@ class World(StormMixin, BridgeMixin):
         if shooter.kind == "unit" and (shooter.defn.stealth is not None
                                        or shooter.defn.outpost is not None):
             shooter.shot_fired(self)     # a quick second shot gives it away
+        if shooter.kind == "unit" and shooter.defn.submarine and shooter.sub_state == "sub":
+            # the first torpedo leaves submerged; now it comes up (section 51)
+            shooter.sub_state, shooter.sub_t = "surfacing", data.SUB_SURFACE_TIME
+            self.emit("sub_state", pid=shooter.owner, id=shooter.id, state="surfacing",
+                      x=shooter.x, y=shooter.y)
 
     # ------------------------------------------------------------------
     # deferred bail-out: riders of a jeep destroyed by a blast get out only
@@ -8712,6 +8726,107 @@ class World(StormMixin, BridgeMixin):
                 u.tank_state = "to_ref"
                 u.wait_t = 0.0
 
+    # -- naval update 2: the U-Boat and sea mines (ARCHITECTURE.md section 51) ----------
+    def start_dive(self, u: Unit) -> None:
+        """A surfaced U-Boat starts to dive (2 s, no fire meanwhile)."""
+        if u.sub_state == "surf":
+            u.sub_state, u.sub_t = "diving", data.SUB_SURFACE_TIME
+            self.emit("sub_state", pid=u.owner, id=u.id, state="diving", x=u.x, y=u.y)
+
+    def cmd_dive(self, ids) -> bool:
+        """DIVE / SURFACE: a surfaced U-Boat dives (and then holds fire, so it stays
+        down); a submerged one comes up (2 s)."""
+        done = False
+        for u in self._units(ids):
+            if not u.defn.submarine:
+                continue
+            if u.sub_state == "surf":
+                u.target_id = None
+                u.auto_target = False
+                u.hold_fire = True
+                self.start_dive(u)
+                done = True
+            elif u.sub_state == "sub":
+                u.hold_fire = False
+                u.sub_state, u.sub_t = "surfacing", data.SUB_SURFACE_TIME
+                self.emit("sub_state", pid=u.owner, id=u.id, state="surfacing", x=u.x, y=u.y)
+                done = True
+        return done
+
+    def mines_of(self, uid: int) -> int:
+        """Sea mines still lying from ship ``uid``."""
+        return sum(1 for m in self.mines if m["ship"] == uid)
+
+    def can_lay_mine(self, u: Unit) -> Tuple[bool, str]:
+        if "mine" not in u.defn.abilities:
+            return False, "This ship cannot lay mines"
+        if not self.ability_unlocked(u.owner, u.role, "mine"):
+            return False, "Needs the Sea Mines upgrade"
+        if self.mines_of(u.id) >= data.MINE_MAX_PER_SHIP:
+            return False, f"{data.MINE_MAX_PER_SHIP} mines are lying already"
+        if u.mine_cd > 0.0:
+            return False, f"Next mine in {u.mine_cd:.0f} s"
+        return True, ""
+
+    def cmd_lay_mine(self, ids) -> int:
+        """MINE: every selected Corvette lays one sea mine where it is (at most 3 each)."""
+        n = 0
+        for u in self._units(ids):
+            ok, reason = self.can_lay_mine(u)
+            if not ok:
+                if "mine" in u.defn.abilities:
+                    self.emit("cannot_build", pid=u.owner, reason=reason)
+                continue
+            self.mines.append({"id": self._mine_id, "owner": u.owner, "x": u.x, "y": u.y,
+                               "t0": self.time, "ship": u.id, "rev": {}})
+            self._mine_id += 1
+            u.mine_cd = data.MINE_COOLDOWN
+            self.emit("mine_laid", pid=u.owner, id=u.id, x=u.x, y=u.y)
+            n += 1
+        return n
+
+    def mine_visible_to(self, m: dict, pid: int) -> bool:
+        """Own mines are seen; an enemy mine only while radar detection shows it."""
+        return m["owner"] == pid or m["rev"].get(pid, -1.0) > self.time
+
+    def _update_mines(self) -> None:
+        """Armed mines blow up under an enemy ship (any ship in the blast is hurt)."""
+        arm = data.MINE_ARM_TIME
+        trig = data.MINE_TRIGGER * TILE
+        blast = data.MINE_BLAST * TILE
+        keep = []
+        for m in self.mines:
+            if self.time - m["t0"] < arm:
+                keep.append(m)
+                continue
+            hit = False
+            for e in self.entities_in_radius(m["x"], m["y"], trig):
+                if (e.kind == "unit" and e.alive and e.defn.naval and e.owner != m["owner"]
+                        and e.carried_by is None):
+                    hit = True
+                    break
+            if not hit:
+                for k in [k for k, v in m["rev"].items() if v <= self.time]:
+                    del m["rev"][k]
+                keep.append(m)
+                continue
+            self.emit("mine_blast", pid=m["owner"], x=m["x"], y=m["y"], radius=blast)
+            self.emit("explosion", x=m["x"], y=m["y"], z=0.0, size="large", air=False)
+            for e in self.entities_in_radius(m["x"], m["y"], blast):
+                if e.kind == "unit" and e.alive and e.defn.naval:
+                    d = math.hypot(e.x - m["x"], e.y - m["y"])
+                    self.damage(e, data.MINE_DAMAGE * (1.0 - 0.5 * min(1.0, d / blast)),
+                                by_pid=m["owner"])
+        self.mines = keep
+
+    def _scanner_sees(self, entity: Entity, pid: int) -> bool:
+        """Does a recon scanner box of ``pid`` lie close enough to spot a submarine?"""
+        for e in self.entities.values():
+            if (e.kind == "unit" and e.owner == pid and e.alive and e.defn.is_object
+                    and math.hypot(e.x - entity.x, e.y - entity.y) <= e.defn.sight * TILE):
+                return True
+        return False
+
     def cmd_tank_mode(self, ids, mode: str) -> bool:
         """Switch oil tanker ships between "transport" (1500 oil) and "mixed" (600 oil
         and a crane that builds).  Refused while more oil is on board than fits, and
@@ -9189,6 +9304,8 @@ class World(StormMixin, BridgeMixin):
                     self._garrison_tick(hb, dt)
         if self.reveals:
             self.reveals = [r for r in self.reveals if r["until"] > self.time]
+        if self.mines:
+            self._update_mines()
         if self.marks:
             self.marks = [m for m in self.marks if m["until"] > self.time]
         if trophies and self.projectiles:
@@ -9662,6 +9779,8 @@ class World(StormMixin, BridgeMixin):
                        if t > self.time - HELP_COOLDOWN],
             "depleted_fields": list(self.depleted_fields),
             "reveals": [dict(r) for r in self.reveals],
+            "mines": [dict(m, rev={str(k): v for k, v in m["rev"].items()}) for m in self.mines],
+            "mine_id": self._mine_id,
             "marks": [dict(m) for m in self.marks],
             "barrels": [dict(b) for b in self.barrels],
             "charges": [dict(c) for c in self.charges],
@@ -9717,6 +9836,11 @@ class World(StormMixin, BridgeMixin):
             else:
                 u = Unit.from_dict(ed)
                 w.entities[u.id] = u
+        for e in w.entities.values():
+            # saves from before the fix: a sea oil rig that never got its offshore field
+            if (e.kind == "building" and e.defn.requires_oil_field and e.field_id is None):
+                f = w.map.field_at(e.tx, e.ty) or w.map.offshore_at(e.tx, e.ty)
+                e.field_id = f.id if f is not None else None
         w.projectiles = [Projectile.from_dict(p) for p in d.get("projectiles", [])]
         w.path_queue = [int(i) for i in d.get("path_queue", [])]
         w.under_attack_t = [float(t) for t in d.get("under_attack_t", [])][:len(w.players)]
@@ -9724,6 +9848,9 @@ class World(StormMixin, BridgeMixin):
         w._help_t = {int(i): float(t) for i, t in d.get("help_t", [])}   # (old saves: none)
         w.depleted_fields = [int(i) for i in d.get("depleted_fields", [])]
         w.reveals = [dict(r) for r in d.get("reveals", [])]
+        w.mines = [dict(m, rev={int(k): float(v) for k, v in m.get("rev", {}).items()})
+                   for m in d.get("mines", [])]                      # (old saves: none)
+        w._mine_id = int(d.get("mine_id", 1 + max((m["id"] for m in w.mines), default=0)))
         w.marks = [dict(m) for m in d.get("marks", [])]
         w.barrels = [dict(b) for b in d.get("barrels", [])]       # (old saves: none)
         w.charges = [dict(c) for c in d.get("charges", [])]       # (old saves: none)

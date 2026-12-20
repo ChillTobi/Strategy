@@ -123,6 +123,8 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     # artillery rework: the bulldozer's blade (buildings; light vehicles with
     # the Raiders' heavy armor) and an exploding oil harvester's fireball
     "ram":        dict(infantry=0.00, light=1.00, medium=0.00, heavy=0.00, building=1.00, air=0.00),
+    # naval update 2: torpedoes and sea mines hurt ships (medium armour) and waterside buildings
+    "torpedo":    dict(infantry=0.50, light=1.00, medium=1.00, heavy=1.00, building=0.90, air=0.00),
     "blast":      dict(infantry=1.00, light=1.00, medium=0.85, heavy=0.65, building=0.80, air=0.00),
 }
 
@@ -192,6 +194,7 @@ class WeaponDef:
     stream_rest: float = 0.0     # s the weapon rests after a stream (flame cannons, section 39)
     indirect: bool = False       # lobbed over walls (artillery, rocket truck, catapult,
                                  # bombs, missiles); every other weapon is blocked by walls
+    naval_only: bool = False     # torpedoes: only ships and buildings standing in the water
 
     @property
     def range_px(self) -> float:
@@ -268,6 +271,12 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # -- content update: towers, rocket truck, heavy helicopter ------------
     WeaponDef("harbor_cannon", "Harbor Cannon", 70, 10.5, 2.0, "cannon", "shell", 500,
               splash=24.0, turret=True),
+    # naval update 2 (section 51): the Corvette's auto cannon fires 3-round bursts; the
+    # U-Boat's torpedo homes in on ships and waterside buildings only
+    WeaponDef("corvette_cannon", "Ship Cannon", 60, 7.5, 2.2, "cannon", "shell", 440,
+              splash=22, turret=True, homing=False, splash_falloff=0.8, indirect=True),
+    WeaponDef("torpedo", "Torpedo", 150, 8.0, 5.0, "torpedo", "torpedo", 150,
+              splash=20.0, naval_only=True),
     WeaponDef("tower_cannon", "Tower Cannon", 85, 9.4, 2.2, "cannon", "shell", 480,
               splash=16, turret=True, homing=False),
     WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
@@ -799,6 +808,9 @@ class UnitDef:
     naval: bool = False            # a ship: moves on water only (own path finder)
     mixed_capacity: int = 0        # oil it carries with its crane on (mixed mode)
     crane: bool = False            # a crane (mixed mode) builds naval buildings
+    submarine: bool = False        # dives (hidden, cannot be shot at) and surfaces (U-Boat)
+    shells: bool = False           # fires shells that Advanced Artillery Shells can switch
+                                   # (Artillery, Corvette)
     # -- transport boat (ARCHITECTURE.md section 52) -------------------------------
     #: ground vehicles a boat carries (each takes ``BOAT_VEHICLE_SLOTS`` of the
     #: ``troop_capacity`` slots, an infantry unit takes 1); 0 = no vehicles
@@ -931,6 +943,29 @@ _UNIT_BASE = {
                                    "builds naval buildings). Slower than any vehicle; "
                                    "bursts when destroyed with oil on board. Built at the "
                                    "{harbor}."),
+    # naval update 2 (section 51): the Coalition's Corvette and the Raiders' U-Boat
+    "corvette": dict(category="vehicle", armor="medium", hp=650, speed=44, turn_rate=1.6,
+                     sight=8, cost=900, build_time=20, produced_at=("harbor",),
+                     weapons=("corvette_cannon",), radius=16, naval=True, shells=True,
+                     abilities=("mine",), factions=("coalition",),
+                     fortify=FortifyDef(mark_when="mobile", mark_range_mult=2.5,
+                                        mark_precision=0.75, min_range=3.0,
+                                        mark_splash=28.0, mark_scatter=0.3),
+                     description="Patrol ship with a normal shell cannon (ground targets; the "
+                                 "150mm Cannon and Advanced Artillery Shells upgrades work on "
+                                 "it) that also bombards sniper marks from 2.5x range while "
+                                 "sailing (FIRE AT MARK). With the Sea Mines upgrade it lays "
+                                 "up to 3 sea mines, one at a time. Slower than any vehicle. "
+                                 "Built at the {harbor}."),
+    "u_boat": dict(category="vehicle", armor="medium", hp=550, speed=40, turn_rate=1.5,
+                   sight=7, cost=1100, build_time=24, produced_at=("harbor",),
+                   weapons=("torpedo",), radius=16, naval=True, submarine=True,
+                   abilities=("dive",), factions=("raiders",),
+                   description="Submarine, hidden under water and out of reach of ships. Its "
+                               "first torpedo is fired submerged, then it surfaces (2 s) and "
+                               "keeps firing homing torpedoes at ships and waterside "
+                               "buildings. DIVE takes 2 s and stops the fire. Only a recon "
+                               "scanner box or a sea mine finds it. Built at the {harbor}."),
     # transport boat (section 52): 5 vehicles or 20 infantry (a vehicle takes
     # BOAT_VEHICLE_SLOTS of the 20 slots), a deck flak gun; slower than any vehicle
     "landing_craft": dict(category="vehicle", armor="medium", hp=1000, speed=42,
@@ -993,7 +1028,7 @@ _UNIT_BASE = {
     "cannon_truck": dict(category="vehicle", armor="medium", hp=420, speed=70, turn_rate=2.6,
                          sight=7, cost=900, build_time=14, produced_at=("vehicle_factory",),
                          prereqs=("com_station",),
-                         weapons=("truck_cannon",), radius=12, crushes=True,
+                         weapons=("truck_cannon",), radius=12, crushes=True, shells=True,
                          abilities=("fortify", "hold_fire"),
                          # balance tweaks (section 14): fortified range 1.5x -> 2.1x
                          # (+40 %), mark reach 3x -> 4.5x (+50 %), shells into a
@@ -1124,6 +1159,7 @@ _UNIT_NAMES = {
                       flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
                       patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant",
                       flame_tank="Flame Tank", oil_tanker="Oil Tanker",
+                      corvette="Corvette", u_boat="U-Boat",
                       landing_craft="Landing Craft"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
@@ -1134,6 +1170,7 @@ _UNIT_NAMES = {
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
                     catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
                     sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Slop Barge",
+                    corvette="Corvette", u_boat="Dredger Sub",
                     landing_craft="Scrap Ferry"),
 }
 
@@ -1409,7 +1446,8 @@ _BUILDING_BASE = {
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
     # naval update (section 45)
     "harbor": dict(footprint=(3, 3), hp=1600, cost=3500, build_time=32, power=-40, sight=10,
-                   prereqs=("vehicle_factory",), produces=("oil_tanker", "landing_craft"),
+                   prereqs=("vehicle_factory",),
+                   produces=("oil_tanker", "landing_craft", "corvette", "u_boat"),
                    weapons=("harbor_cannon",), abilities=("detect",), detector=DetectorDef(),
                    water_mode="shore", ship_repair=25.0, repair_cost=0.25, repair_value=3500,
                    description="Naval base: build it on the shore, partly in the water. "
@@ -1522,7 +1560,7 @@ _BUILDING_BASE = {
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
                                        "trophy_system", "napalm", "heavy_armor", "dozer_blade",
-                                       "hollow_point", "uranium_ammo", "advanced_shells"),
+                                       "hollow_point", "uranium_ammo", "advanced_shells", "sea_mines"),
                            description="Researches upgrades. Research halts while it is "
                                        "disabled or the base is low on power. "
                                        "Requires {vehicle_factory}."),
@@ -1650,6 +1688,15 @@ HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
 # -- oil barrels (loose barrels lying around the map) ---------------------------
 #: a harvester that drives up to one takes its oil at once (no refinery trip)
 BARREL_OIL = (200, 1000)         # oil in a barrel: random, multiples of 10
+# naval update 2 (section 51): sea mines and the U-Boat's dive
+MINE_DAMAGE = 260.0              # blast on every ship in range
+MINE_BLAST = 2.2                 # tiles
+MINE_TRIGGER = 1.4               # tiles: an enemy ship this close sets it off
+MINE_ARM_TIME = 2.0              # s after laying
+MINE_MAX_PER_SHIP = 3
+MINE_COOLDOWN = 3.0              # s between two mines of one corvette
+SUB_SURFACE_TIME = 2.0           # s to come up / to dive
+SUB_AUTO_DIVE = 7.0              # s without a target on the surface, then it dives again
 BARREL_HP = 35.0                 # a bullet burst, a shell or any blast sets it off
 BARREL_PICKUP = 20.0             # px from the barrel to the harvester's rim
 #: barrels per map: about one per 1100 tiles, in point-mirrored pairs
@@ -1901,7 +1948,7 @@ class UpgradeDef:
 
 _UPGRADE_BASE = {
     "cannon_150mm": dict(cost=1500, time=60.0, researched_at="science_center",
-                         roles=("cannon_tower", "heavy", "cannon_truck"),
+                         roles=("cannon_tower", "heavy", "cannon_truck", "corvette"),
                          damage_mult=1.25, range_mult=1.2, shell_speed_mult=1.15,
                          factions=("coalition",),
                          description="+25 % damage, +20 % range and 15 % faster shells for the "
@@ -1967,8 +2014,15 @@ _UPGRADE_BASE = {
                          warhead_mult=(("mg", 1.1), ("autocannon", 1.1), ("cannon", 1.1)),
                          description="Depleted-uranium rounds: +10 % damage for every machine "
                                      "gun and cannon of the Rust Raiders."),
+    "sea_mines": dict(cost=1200, time=60.0, researched_at="science_center",
+                      roles=("corvette",), unlocks=("mine",),
+                      factions=("coalition",),
+                      description="The Corvette can lay sea mines (MINE button), up to 3 per "
+                                  "ship, one at a time. Mines are invisible to the enemy, "
+                                  "blow up under any enemy ship that comes close - U-Boats "
+                                  "included - and show up under radar detection."),
     "advanced_shells": dict(cost=1800, time=75.0, researched_at="science_center",
-                            roles=("cannon_truck",), unlocks=("shells",),
+                            roles=("cannon_truck", "corvette"), unlocks=("shells",),
                             factions=("coalition",),
                             description="The Artillery can switch its shells (SHELL button). "
                                         "Blast shells: +15 % blast damage. Long-range shells: "
@@ -1985,13 +2039,15 @@ _UPGRADE_NAMES = {
                       trophy_system="Trophy System", napalm="Napalm",
                       heavy_armor="Heavy Armor", tank_destroyer="Tank Destroyer Kit",
                       dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
-                      uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells"),
+                      uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells",
+                    sea_mines="Sea Mines"),
     "raiders": dict(cannon_150mm="Big Bore Barrels", drill_improvement="Deep Drill Bits",
                     recon_drop="Junk Scanner Drop", medic_training="Field Surgery",
                     trophy_system="Rocket Swatter", napalm="Napalm",
                     heavy_armor="Scrap Plating", tank_destroyer="Rocket Rack",
                     dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
-                    uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells"),
+                    uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells",
+                    sea_mines="Sea Mines"),
 }
 
 
@@ -2000,6 +2056,7 @@ _UPGRADE_DESC = {
     ("raiders", "cannon_150mm"): "Not available to the Rust Raiders.",
     ("raiders", "trophy_system"): "Not available to the Rust Raiders.",
     ("raiders", "advanced_shells"): "Not available to the Rust Raiders.",
+    ("raiders", "sea_mines"): "Not available to the Rust Raiders.",
     ("coalition", "hollow_point"): "Not available to the Iron Coalition.",
     ("coalition", "uranium_ammo"): "Not available to the Iron Coalition.",
 }

@@ -132,7 +132,7 @@ PROFILES: Dict[str, dict] = {
         lift_reinforce=False,   # units left at the pickup zone keep coming
         lift_evacuate=False,    # a few survivors of a failed landing are flown home
         lift_commando=False,    # engineers dropped next to an exposed building
-        # -- section 53 (Islands): sealifts by transport boat (landing craft)
+        # -- section 54 (Islands): sealifts by transport boat (landing craft)
         boats=1,                # landing craft kept at the AI's harbor
         harbor_after=840.0,     # earliest harbor (saved for from +120 s)
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
@@ -418,7 +418,7 @@ LIFT_STATES = ("assemble", "lift", "hold", "assault")
 #: island-mode ground army: ``6 x transports + 4`` (about two lift rounds)
 ISLAND_ARMY_PER_LIFTER = 6
 ISLAND_ARMY_BASE = 4
-# -- section 53: Islands - sealifts by landing craft ---------------------------
+# -- section 54: Islands - sealifts by landing craft ---------------------------
 #: ground units a landing craft adds to the island army cap (a mixed load)
 ISLAND_ARMY_PER_BOAT = 6
 #: the harbor is searched on the shore within this many tiles of the main building
@@ -982,7 +982,7 @@ class AIController:
         self._island_key = None                      # cache of _island_mode
         self._island_val = False
         self._dfields: Dict[tuple, object] = {}      # ground distance fields (Lakes / Islands)
-        # --- section 53: Islands (sealifts by landing craft) ---
+        # --- section 54: Islands (sealifts by landing craft) ---
         #: landing craft the AI owns (ids; a lost one is noticed and replaced later)
         self.boats: set = set()
         self.boat_next_t = 0.0                       # earliest replacement boat order
@@ -1362,7 +1362,7 @@ class AIController:
             elif d.can_harvest:
                 harvesters.append(u)
             elif (u.weapons or d.can_heal) and not d.is_object and not d.naval:
-                # (ships - the landing craft of section 53 - are no army)
+                # (ships - the landing craft of section 54 - are no army)
                 combat.append(u)
         return dozers, harvesters, combat
 
@@ -1838,7 +1838,7 @@ class AIController:
             want.append(("heliport", False))
         if island and c["harbor"] == 0 and c["vehicle_factory"] and t >= p["harbor_after"] \
                 and self._sea_route():
-            # section 53: landing craft carry the wave over the water (saved
+            # section 54: landing craft carry the wave over the water (saved
             # for from 2 minutes later, once two rigs pump)
             want.append(("harbor", t >= p["harbor_after"] + 120 and rigs >= 2))
         # radar, flak towers and rocket trucks come with the com station; it is
@@ -2308,7 +2308,7 @@ class AIController:
         """
         w = self.world
         if role == "harbor":
-            return self._harbor_spot(own_b)         # (section 53: on the shore)
+            return self._harbor_spot(own_b)         # (section 54: on the shore)
         bw, bh = data.building_def(self.faction, role).footprint
         ax, ay, radius = self._anchor(role, own_b)
         hq = self._hq()
@@ -2556,7 +2556,7 @@ class AIController:
                     and not (defending or (harvesters and self._military_urgent())):
                 # save up for the missing harvester before buying more army
                 reserve = max(reserve, data.unit_def(self.faction, "harvester").cost)
-        # --- landing craft (Islands, section 53) ---
+        # --- landing craft (Islands, section 54) ---
         if self._train_boats(reserve, defending, queued, free_producer):
             return
         # --- heavy helicopters (bombers / transports) from spare oil ---
@@ -5461,7 +5461,7 @@ class AIController:
         w = self.world
         a = self.airlift
         if a.get("sea"):
-            return self._drive_sealift()        # (section 53: by landing craft)
+            return self._drive_sealift()        # (section 54: by landing craft)
         now = self.time
         p = self.prof
         storm = self._storm_state()
@@ -5780,7 +5780,7 @@ class AIController:
                 self._move(far, gx, gy)
 
     # ==================================================================
-    # SEALIFTS (ARCHITECTURE.md section 53): landing craft on Islands maps
+    # SEALIFTS (ARCHITECTURE.md section 54): landing craft on Islands maps
     # ==================================================================
     def _harbor(self):
         """The AI's finished harbor (None: it has none)."""
@@ -6117,7 +6117,7 @@ class AIController:
         return self._finish_airlift(units, stalled=True)
 
     def _drive_sealift(self) -> bool:
-        """Run the sealift of the current wave (section 53).  The states are
+        """Run the sealift of the current wave (section 54).  The states are
         the airlift's: ``assemble`` (units gather at the pier), ``lift`` (the
         boats take loads over, ``cmd_load`` / ``cmd_unload``), ``hold`` (the
         landed units hold the shore while more come) and ``assault`` (through
@@ -8922,7 +8922,7 @@ class AIController:
             "route_fail_t": self._route_fail_t,
             "scout_t": self._scout_t,
             "lift_recon_t": self.lift_recon_t,
-            # Islands sealifts (section 53; older saves have none)
+            # Islands sealifts (section 54; older saves have none)
             "boats": sorted(int(i) for i in self.boats),
             "boat_next_t": self.boat_next_t,
             "sea_fail_t": self.sea_fail_t,
@@ -9118,7 +9118,7 @@ def _load_airlift(a) -> Optional[dict]:
                "n_there": int(a.get("n_there", 0)), "sent": _ids(a.get("sent", [])),
                "esc_t": opt(a.get("esc_t")), "lz_t": float(a.get("lz_t", t))}
         if a.get("sea"):
-            # a sealift (section 53): the landing berth, the pier berth, failed unloads
+            # a sealift (section 54): the landing berth, the pier berth, failed unloads
             out.update({"sea": True, "bz": [float(a["bz"][0]), float(a["bz"][1])],
                         "pb": [float(a["pb"][0]), float(a["pb"][1])],
                         "tries": int(a.get("tries", 0))})
@@ -9150,7 +9150,7 @@ def _load_islands(ai: "AIController", d: dict) -> None:
         if isinstance(e, (list, tuple)) and len(e) == 3 and all(_num(x) for x in e):
             lost.append([float(e[0]), float(e[1]), float(e[2])])
     ai.lift_lost = lost[-8:]
-    # sealifts (section 53): landing craft, their replacement time, the failed-search pause
+    # sealifts (section 54): landing craft, their replacement time, the failed-search pause
     ai.boats = set(_ids(d.get("boats")))
     v = d.get("boat_next_t")
     ai.boat_next_t = float(v) if _num(v) else 0.0
@@ -9219,7 +9219,7 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             # Lakes / Islands airlifts (section 47)
             "lift_trips", "lift_losses", "lift_stalls", "airlifts", "lift_recons",
             "lift_evacs", "lift_commandos",
-            # Islands sealifts (section 53)
+            # Islands sealifts (section 54)
             "sealifts", "sea_trips", "sea_stalls", "boat_losses", "harbors")
 
 
