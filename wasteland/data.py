@@ -199,6 +199,18 @@ class WeaponDef:
 TD_AMMO = 10
 TD_DESIGNATED_DAMAGE = 1.2
 TD_DESIGNATED_RANGE = 1.5
+# Advanced Artillery Shells (Coalition upgrade, section 35): "long" shells reach 1.5x as
+# far (3x as far at a sniper mark), do 15 % less damage, no blast, scatter 40 % less at
+# a mark; "blast" shells do 15 % more blast (splash) damage
+SHELL_LONG_RANGE = 1.5
+SHELL_LONG_DAMAGE = 0.85
+SHELL_LONG_MARK_RANGE = 3.0
+SHELL_LONG_PRECISION = 0.6
+SHELL_BLAST_SPLASH = 1.15
+# defence cannons (the cannon tower) are poor against infantry: 10 % less damage and
+# 30 % of the shells land 1.5 - 2.5 tiles beside the target
+TOWER_CANNON_INFANTRY_DAMAGE = 0.9
+TOWER_CANNON_INFANTRY_MISS = 0.3
 
 WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("rifle", "Assault Rifle", 8, 4.5, 0.7, "mg", "bullet", 900),
@@ -244,6 +256,14 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               targets_air=False),
     WeaponDef("guided_rocket", "Guided Rocket", 48, 8.0, 1.8, "rocket", "rocket", 300,
               targets_air=True, turret=True, indirect=True),
+    # Coalition Rocket Tank (replaces the rocket truck): ONE big rocket, slow to
+    # reload.  Mobile it hits ground targets (a sniper-designated one from
+    # 1.5x as far, +20 % damage) and bombards sniper marks; fortified it swaps
+    # to the air-only twin and reaches 1.5x as far.
+    WeaponDef("tank_rocket", "Heavy Rocket", 130, 8.0, 4.5, "rocket", "rocket", 340,
+              targets_air=False, turret=True, splash=22, indirect=True),
+    WeaponDef("tank_rocket_aa", "AA Rocket", 130, 8.0, 3.2, "rocket", "rocket", 380,
+              targets_ground=False, targets_air=True, turret=True, indirect=True),
     # not auto-fired: used by the salvo ability (SalvoDef) and the bomb load (BombDef)
     WeaponDef("salvo_rocket", "Salvo Rocket", 75, 12.0, 0.0, "he", "rocket", 420,
               splash=28, arc=90.0, indirect=True),
@@ -343,6 +363,12 @@ class FortifyDef:
     #: ``mark_precision``).  Keeps the inner ring where it was before the
     #: longer reach / the more precise shells: it only gets safer.
     mark_inner_ref: float = 0.0
+    # -- rocket tank / shells (ARCHITECTURE.md section 35) ------------------------
+    #: weapons used while FORTIFIED instead of the normal ones (Rocket Tank: air only)
+    fortified_weapons: Tuple[str, ...] = ()
+    #: "fortified": marks are bombarded from the fortified mode (artillery);
+    #: "mobile": while NOT fortified (Rocket Tank)
+    mark_when: str = "fortified"
 
     @property
     def min_range_px(self) -> float:
@@ -741,6 +767,8 @@ class UnitDef:
     # -- Patrol Jeep (ARCHITECTURE.md section 15) ---------------------------------
     med_vehicle: Optional[MedVehicleDef] = None  # becomes a MedVehicle with 2 medics
     outpost: Optional[OutpostDef] = None         # becomes a Recon Outpost with 2 snipers
+    #: rockets fly 1.5x as far / hit 20 % harder at a sniper-designated target (Rocket Tank)
+    designated_fire: bool = False
 
     @property
     def sight_px(self) -> float:
@@ -1015,7 +1043,7 @@ _UNIT_NAMES = {
                       rocket_soldier="Rocket Trooper", medic="Field Medic",
                       buggy="Scout Buggy", cannon_truck="Artillery", ifv="IFV",
                       aa_jeep="Skyguard Jeep", heavy="Bastion Tank",
-                      light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Truck",
+                      light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Tank",
                       heavy_heli="Atlas Heavy Copter", sniper="Sniper",
                       engineer="Combat Engineer", recon_scanner="Recon Scanner",
                       flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
@@ -1076,6 +1104,22 @@ _RAIDER_ARMOR = {"heavy": "medium", "harvester": "medium", "catapult_truck": "li
 _RAIDER_IMMUNE = {"flamethrower": ("flame",)}
 
 
+#: the Coalition "Longbow Rocket Tank" (section 35): medium armour, ONE heavy rocket that
+#: reloads slowly, no salvo; mobile it fires at ground targets (a sniper-designated one from
+#: 1.5x as far) and bombards sniper marks, fortified (3 s) it shoots air targets only, 1.5x as far
+_COALITION_ROCKET_TANK = dict(
+    hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket",), salvo=None,
+    abilities=("fortify", "hold_fire"), crushes=True, designated_fire=True,
+    fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa",),
+                       mark_range_mult=1.8, mark_when="mobile", mark_precision=0.5,
+                       mark_splash=26.0, mark_scatter=0.2),
+    description="Medium rocket tank (as fast as the Bastion Tank). One heavy rocket, slow to "
+                "reload: ground targets, sniper-designated ones from 1.5x as far, and sniper "
+                "marks (FIRE AT MARK). Fortified (3 s) it shoots only air targets, 1.5x as "
+                "far. Requires {com_station}.",
+)
+
+
 def _build_units() -> Dict[Tuple[str, str], UnitDef]:
     out = {}
     for fid in FACTION_IDS:
@@ -1104,6 +1148,11 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                 kw["description"] = _ARTILLERY_DESC[fid]
             elif role == "buggy" and fid in _BUGGY_DESC:
                 kw["description"] = _BUGGY_DESC[fid]
+            elif role == "rocket_truck" and fid == "coalition":
+                # section 35: the Coalition's rocket truck is a medium tank (Bastion speed)
+                kw.update(_COALITION_ROCKET_TANK)
+                kw["speed"] = _UNIT_BASE["heavy"]["speed"] * sp_m
+                kw["hp"] = round(kw["hp"] * hp_m)
             if kw.get("trophy") is not None and fid not in _UPGRADE_BASE["trophy_system"].get(
                     "factions", FACTION_IDS):
                 kw["trophy"] = None     # no Trophy System for this faction (section 14)
@@ -1324,7 +1373,8 @@ _BUILDING_BASE = {
     "science_center": dict(footprint=(3, 3), hp=1200, cost=1500, build_time=24, power=-50,
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
-                                       "trophy_system", "napalm", "heavy_armor", "dozer_blade"),
+                                       "trophy_system", "napalm", "heavy_armor", "dozer_blade",
+                                       "hollow_point", "uranium_ammo", "advanced_shells"),
                            description="Researches upgrades. Research halts while it is "
                                        "disabled or the base is low on power. "
                                        "Requires {vehicle_factory}."),
@@ -1610,6 +1660,11 @@ class UpgradeDef:
     armor_mult: float = 1.0        # damage taken by ``roles`` (heavy armor: 0.6)
     ram_mult: float = 1.0          # ram (blade) damage of ``roles``
     front_mult: float = 1.0        # damage taken from the front arc by ``roles`` (dozer blade)
+    # -- section 35 ---------------------------------------------------------------
+    #: damage of weapons with these warheads (("mg", 1.1), ...); ``roles`` may be ("*",)
+    warhead_mult: Tuple[Tuple[str, float], ...] = ()
+    #: damage dealt BY ``roles`` to targets of these armour classes (("heavy", 1.4), ...)
+    vs_armor: Tuple[Tuple[str, float], ...] = ()
 
 
 _UPGRADE_BASE = {
@@ -1665,6 +1720,25 @@ _UPGRADE_BASE = {
                         description="A welded dozer blade on the front of the Scrap Crawler "
                                     "(the tank with the two rocket pods): shots from the "
                                     "front do 60 % less damage."),
+    # -- section 35 -------------------------------------------------------------------
+    "hollow_point": dict(cost=1500, time=90.0, researched_at="science_center",
+                         roles=("heavy",), factions=("raiders",),
+                         vs_armor=(("heavy", 1.4), ("medium", 1.15)),
+                         description="Hollow-point rocket loads for the Scrap Crawler (the tank "
+                                     "with the two rocket pods): 40 % more damage to heavy "
+                                     "armour, 15 % more to medium, none to light armour."),
+    "uranium_ammo": dict(cost=1800, time=75.0, researched_at="science_center",
+                         roles=("*",), factions=("raiders",),
+                         warhead_mult=(("mg", 1.1), ("autocannon", 1.1), ("cannon", 1.1)),
+                         description="Depleted-uranium rounds: +10 % damage for every machine "
+                                     "gun and cannon of the Rust Raiders."),
+    "advanced_shells": dict(cost=1800, time=75.0, researched_at="science_center",
+                            roles=("cannon_truck",), unlocks=("shells",),
+                            factions=("coalition",),
+                            description="The Artillery can switch its shells (SHELL button). "
+                                        "Blast shells: +15 % blast damage. Long-range shells: "
+                                        "+50 % range, 15 % less damage, no blast, more precise "
+                                        "at a sniper mark and 3x the mark reach."),
 }
 
 #: upgrade ids in menu order
@@ -1675,12 +1749,14 @@ _UPGRADE_NAMES = {
                       recon_drop="Recon Drop", medic_training="Advanced Medic Training",
                       trophy_system="Trophy System", napalm="Napalm",
                       heavy_armor="Heavy Armor", tank_destroyer="Tank Destroyer Kit",
-                      dozer_blade="Dozer Blade"),
+                      dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
+                      uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells"),
     "raiders": dict(cannon_150mm="Big Bore Barrels", drill_improvement="Deep Drill Bits",
                     recon_drop="Junk Scanner Drop", medic_training="Field Surgery",
                     trophy_system="Rocket Swatter", napalm="Napalm",
                     heavy_armor="Scrap Plating", tank_destroyer="Rocket Rack",
-                    dozer_blade="Dozer Blade"),
+                    dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
+                    uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells"),
 }
 
 
@@ -1688,6 +1764,9 @@ _UPGRADE_NAMES = {
 _UPGRADE_DESC = {
     ("raiders", "cannon_150mm"): "Not available to the Rust Raiders.",
     ("raiders", "trophy_system"): "Not available to the Rust Raiders.",
+    ("raiders", "advanced_shells"): "Not available to the Rust Raiders.",
+    ("coalition", "hollow_point"): "Not available to the Iron Coalition.",
+    ("coalition", "uranium_ammo"): "Not available to the Iron Coalition.",
 }
 
 

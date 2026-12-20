@@ -130,7 +130,7 @@ def test_deploying_stops_a_moving_unit_and_only_fortify_units_deploy():
     x = tank.x
     run(w, 1.0)
     assert tank.x == x
-    for role in ("buggy", "rocket_truck", "soldier", "light_heli"):
+    for role in ("buggy", "soldier", "light_heli"):      # (the Coalition Rocket Tank fortifies since v29)
         u = w.spawn_unit(0, role, T(20), T(20))
         assert w.cmd_fortify([u.id], True) == 0 and "fortify" not in w.ability_state(u.id)
     assert w.cmd_fortify([tank.id], True) == 0              # already deploying

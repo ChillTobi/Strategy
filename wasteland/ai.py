@@ -2393,9 +2393,11 @@ class AIController:
                 weights[r] = weights.get(r, 0.0) * max(0.5, 1 - 1.5 * mix["fire"])
         queued = Counter(q.get("role") for b in producers for q in b.queue)
         # rocket trucks: guided rockets hit air, the salvo cracks clusters and bases
-        trucks = sum(1 for u in combat if u.defn.salvo is not None)
+        # (the Coalition's rocket TANK is ground-only unless fortified - no air bonus)
+        trucks = sum(1 for u in combat if u.role == "rocket_truck")
+        air_bonus = 1.5 * mix["air"] if self.faction != "coalition" else 0.0
         weights["rocket_truck"] = weights.get("rocket_truck", 0.0) * (
-            1 + 1.5 * mix["air"] + 0.5 * mix["armored"])
+            1 + air_bonus + 0.5 * mix["armored"])
         if trucks >= max(2, len(combat) // 4):
             weights["rocket_truck"] = 0.0
         # balance pass (Coalition only units): one IFV per ``ifv_share``
@@ -4798,6 +4800,16 @@ class AIController:
         # a welded blade on the Raiders' heavy tanks (they brawl up close)
         if roles["heavy"] >= 2 and data.upgrade_available(self.faction, "dozer_blade"):
             scored.append((2.0 + 0.3 * min(roles["heavy"], 8), "dozer_blade"))
+        # section 35: hollow-point rockets for the Scrap Crawlers, Uranium Ammunition for a
+        # gun army (Raiders), Advanced Artillery Shells for two or more Artillery (Coalition)
+        if roles["heavy"] >= 2 and data.upgrade_available(self.faction, "hollow_point"):
+            scored.append((2.2 + 0.3 * min(roles["heavy"], 8), "hollow_point"))
+        guns = sum(roles[r] for r in ("soldier", "buggy", "patrol_jeep", "heavy", "ifv",
+                                      "cannon_truck", "aa_jeep"))
+        if guns >= 8 and data.upgrade_available(self.faction, "uranium_ammo"):
+            scored.append((1.8 + 0.1 * min(guns, 20), "uranium_ammo"))
+        if roles["cannon_truck"] >= 2 and data.upgrade_available(self.faction, "advanced_shells"):
+            scored.append((2.4 + 0.4 * min(roles["cannon_truck"], 6), "advanced_shells"))
         scored.sort(key=lambda t: -t[0])
         return [uid for _, uid in scored]
 

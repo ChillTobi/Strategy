@@ -9,6 +9,7 @@ import math
 import pygame
 import pytest
 
+from salvo_helpers import spawn_screamer
 from wasteland import data
 from wasteland.ai import (BOMB_PATIENCE, EASY_SALVO_SKIPS, PROFILES, REPAIR_GIVE_UP_OIL,
                           AIController)
@@ -103,7 +104,7 @@ def test_empty_idle_bomber_without_heliport_waits_in_no_pad_state():
 
 def test_rocket_truck_fires_guided_rockets_while_moving_into_salvo_range():
     w = arena()
-    truck = w.spawn_unit(0, "rocket_truck", T(4), T(10))
+    truck = spawn_screamer(w, 0, T(4), T(10))
     raider = w.spawn_unit(1, "light_heli", T(8), T(10))
     disarm(raider)
     assert w.cmd_salvo([truck.id], T(45), T(10)) == 1
@@ -216,7 +217,7 @@ def test_undamaged_units_of_a_repair_click_stay_off_the_pad():
 def test_carried_rocket_truck_keeps_reloading_its_salvo():
     w = arena()
     heli = w.spawn_unit(0, "heavy_heli", T(10), T(10))
-    truck = w.spawn_unit(0, "rocket_truck", T(10), T(12))
+    truck = spawn_screamer(w, 0, T(10), T(12))
     truck.salvo_cooldown = 10.0
     truck.cooldowns = [2.0]
     w.cmd_set_heli_mode([heli.id], "transport")
@@ -406,7 +407,7 @@ def test_salvo_kills_about_half_of_a_static_squad():
     for seed in range(6):
         w = arena(seed=11)
         w.rng.seed(seed)
-        truck = w.spawn_unit(0, "rocket_truck", T(8), T(15))
+        truck = spawn_screamer(w, 0, T(8), T(15))
         squad = [w.spawn_unit(1, "soldier", T(19) + (i % 4) * 20, T(14) + (i // 4) * 20)
                  for i in range(12)]
         disarm(*squad)
