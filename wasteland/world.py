@@ -627,6 +627,9 @@ class World(StormMixin, BridgeMixin):
             e._lv, e._lvw = self.levels, self.map.width
         elif e._lv is not None:
             e._lv, e._lvw = None, 0
+        # sandstorm: the shared weapon range factor (the Sand Mutant sees and
+        # shoots through the dust)
+        e._storm = None if getattr(e.defn, "storm_immune", False) else self._storm_box
 
     def _all_entities(self):
         """Every entity, also those outside ``entities``: transport / jeep
@@ -4154,7 +4157,9 @@ class World(StormMixin, BridgeMixin):
         if t is not None and self.levels is not None:
             r *= u.elev_mult(t)
         if self.storm_hinders(u):
-            r *= data.STORM_MARK_RANGE_MULT     # sandstorm (section 27)
+            # sandstorm (section 27): STORM_MARK_RANGE_MULT of the clear-weather
+            # reach (ground_range already carries STORM_RANGE_MULT)
+            r *= data.STORM_MARK_RANGE_MULT / data.STORM_RANGE_MULT
         return r
 
     def _designatable(self, u: Unit, t: Optional[Entity]) -> str:

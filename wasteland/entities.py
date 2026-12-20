@@ -176,6 +176,8 @@ class Entity:
     #: no elevation maths).  Derived, never saved.
     _lv = None
     _lvw = 0
+    #: sandstorm weapon range factor box (``World._storm_box``; None: not hindered)
+    _storm = None
 
     def __init__(self, eid: int, owner: int, faction: str, role: str, defn, x: float, y: float):
         self.id = eid
@@ -243,7 +245,10 @@ class Entity:
         longest weapon reach plus ``data.SIGHT_RANGE_MARGIN`` (5%) - a fortified
         artillery or a tower with more range sees correspondingly further.
         On a plateau (section 45) x ``data.ELEV_SIGHT_MULT`` of its level."""
-        s = max(self.defn.sight, self.max_range() / TILE * data.SIGHT_RANGE_MARGIN)
+        mr = self.max_range()
+        if self._storm is not None and self._storm[0] != 1.0:
+            mr /= self._storm[0]        # the storm halves sight on its own (weather.sight_tiles_of)
+        s = max(self.defn.sight, mr / TILE * data.SIGHT_RANGE_MARGIN)
         if self._lv is not None:
             lv = self.terrain_level
             if lv > 0:
@@ -336,7 +341,10 @@ class Entity:
 
     @property
     def range_mult(self) -> float:
-        """Weapon range factor (upgrades; units: also fortified mode)."""
+        """Weapon range factor (upgrades; units: also fortified mode; x
+        ``STORM_RANGE_MULT`` in a sandstorm)."""
+        if self._storm is not None:
+            return self.upgrade_range * self._storm[0]
         return self.upgrade_range
 
     def weapon_range(self, w: data.WeaponDef) -> float:
@@ -1126,6 +1134,8 @@ class Unit(Entity):
             r *= f.range_mult
         if self.shell == "long":
             r *= data.SHELL_LONG_RANGE       # long-range shells (section 35)
+        if self._storm is not None:
+            r *= self._storm[0]              # sandstorm: shorter range (section 27)
         return r
 
     @property

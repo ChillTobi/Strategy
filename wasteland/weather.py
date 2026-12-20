@@ -86,6 +86,14 @@ class StormMixin:
         #: (transient) tick of the last storm start / end: the ``radar``
         #: events of that tick carry ``reason="sandstorm"``
         self._storm_flip_tick = -1
+        #: weapon range factor shared with every hindered entity
+        #: (``Entity._storm``, see ``World._attach_terrain``): 1.0, or
+        #: ``STORM_RANGE_MULT`` while the storm rages.  One list kept for the
+        #: whole game, so entities attached earlier see every change.
+        box = getattr(self, "_storm_box", None)
+        if box is None:
+            self._storm_box = box = [1.0]
+        box[0] = 1.0
         if self.weather == "sandstorm":
             self.storm_start = storm_start_after(self.seed, 0, 0.0)
             self.storm_end = self.storm_start + data.STORM_DURATION
@@ -114,6 +122,7 @@ class StormMixin:
                                    else self.storm_start + data.STORM_DURATION)
         self.storm_on = bool(st.get("on", False))
         self.storm_warned = bool(st.get("warned", False))
+        self._storm_box[0] = data.STORM_RANGE_MULT if self.storm_on else 1.0
 
     # ------------------------------------------------------------------
     # queries
@@ -220,6 +229,7 @@ class StormMixin:
 
     def _storm_begin(self) -> None:
         self.storm_on = True
+        self._storm_box[0] = data.STORM_RANGE_MULT     # shorter weapon range
         self.storm_warned = True
         self._storm_flip_tick = self.tick
         self.emit("storm_start", until=self.storm_end, duration=data.STORM_DURATION)
@@ -254,6 +264,7 @@ class StormMixin:
 
     def _storm_finish(self) -> None:
         self.storm_on = False
+        self._storm_box[0] = 1.0
         self._storm_flip_tick = self.tick
         self.emit("storm_end", index=self.storm_k)
         for e in list(self.entities.values()):

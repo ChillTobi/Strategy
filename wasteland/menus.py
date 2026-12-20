@@ -749,8 +749,8 @@ def weather_tip() -> str:
     return (f"Sandstorms: the first storm hits after {_minutes(f0)}-{_minutes(f1)} minutes, "
             f"then a new one every {_minutes(i0)}-{_minutes(i1)} minutes. Each lasts "
             f"{_minutes(data.STORM_DURATION)} minutes, announced {data.STORM_WARNING:g} s "
-            "ahead: it jams all radar, blinds recon, halves the sight of units and "
-            "buildings, makes cruise missile and artillery marks imprecise and grounds "
+            "ahead: it jams all radar, blinds recon, halves the sight and weapon "
+            "range of units and buildings, makes cruise missile and artillery marks imprecise and grounds "
             "every aircraft. The Raiders' Sand Mutant does not care.")
 
 

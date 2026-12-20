@@ -1677,6 +1677,8 @@ STORM_INTERVAL = (540.0, 900.0)   # s from the end of a storm to the next one
 STORM_RAMP = 6.0                  # s the visuals fade in / out
 STORM_SIGHT_MULT = 0.5            # sight of units and buildings (not storm_immune)
 STORM_MARK_RANGE_MULT = 0.5       # sniper designation / mark range
+STORM_RANGE_MULT = 0.5            # weapon range of units and buildings (not storm_immune): no one
+                                  # shoots further than the dust lets them see
 STORM_MISSILE_SCATTER = 1.5       # x missile splash: max miss distance of a cruise missile
 STORM_MARK_SPREAD_MULT = 2.0      # artillery shells into a sniper mark spread this much more
 STORM_CRASH_CHANCE = 0.15         # an aircraft caught in the air crashes ...
