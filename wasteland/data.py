@@ -245,7 +245,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               targets_ground=False, targets_air=True, turret=True, hit_chance=0.8),
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
               turret=True),
-    # old military base (section 40): the base's own mounted gun (no turret model)
+    # old military base (section 45): the base's own mounted gun (no turret model)
     WeaponDef("base_mg", "Mounted Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950),
     # -- content update: towers, rocket truck, heavy helicopter ------------
     WeaponDef("tower_cannon", "Tower Cannon", 85, 9.4, 2.2, "cannon", "shell", 480,
@@ -1380,7 +1380,7 @@ _BUILDING_BASE = {
                           garrison=12, sellable=False, counts_for_victory=False,
                           description="Fortified tower block: holds 12 infantry that shoot "
                                       "out of it."),
-    # old-world landmarks (section 40): garrison sites on generator 4 maps,
+    # old-world landmarks (section 45): garrison sites on generator 4 maps,
     # never built; the holder (the side whose infantry is inside) gets a bonus
     "garrison_military": dict(footprint=(3, 3), hp=3000, cost=0,
                               build_time=0, power=0, sight=10, garrison=12,
@@ -1457,7 +1457,7 @@ UNIT_ROLES = tuple(r for r in ALL_UNIT_ROLES if r not in PENDING_MODEL_ROLES)
 BUILDING_ROLES = tuple(r for r in ALL_BUILDING_ROLES if r not in PENDING_MODEL_ROLES)
 CONSTRUCTION_MENU = tuple(r for r in _CONSTRUCTION_ORDER if r not in PENDING_MODEL_ROLES)
 
-#: old-world landmarks (section 40): the same names for both factions
+#: old-world landmarks (section 45): the same names for both factions
 _LANDMARK_NAMES = dict(garrison_military="Old Military Base", garrison_station="Train Station",
                        garrison_airport="Old Airport", garrison_hospital="Old Hospital",
                        garrison_nuclear="Nuclear Plant")
@@ -1547,7 +1547,7 @@ BARREL_BLAST_MIN_RADIUS = 1.1    # tiles for the smallest one
 BARREL_BLAST_DAMAGE = 230.0      # at the centre of a full barrel; linear falloff
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
 
-# -- plateaus / high ground (generator 4 maps, ARCHITECTURE.md section 39) ----
+# -- plateaus / high ground (generator 4 maps, ARCHITECTURE.md section 44) ----
 MAX_TERRAIN_LEVEL = 2
 ELEV_RANGE_BONUS = 0.15     # +range per level the shooter stands above a ground target
 ELEV_SIGHT_BONUS = 0.15     # +sight per level the viewer stands on
@@ -1564,7 +1564,7 @@ def elev_range_mult(shooter_level: int, target_level: int) -> float:
     return ELEV_RANGE_MULT[min(d, MAX_TERRAIN_LEVEL)]
 
 
-# -- old-world landmarks (generator 4 maps, ARCHITECTURE.md section 40) --------
+# -- old-world landmarks (generator 4 maps, ARCHITECTURE.md section 45) --------
 LANDMARK_KINDS = ("military", "station", "airport", "hospital", "nuclear")
 #: core footprint (garrison site, building role "garrison_<kind>") per kind
 LANDMARK_FOOTPRINT: Dict[str, Tuple[int, int]] = {

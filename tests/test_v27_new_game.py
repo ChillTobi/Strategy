@@ -99,7 +99,7 @@ def test_layout_fits_the_window_without_overlaps(bank, home, res, size, players)
         if isinstance(w, Segmented):
             for cell, (_, lab) in zip(w._cells(), w.options):
                 assert font(16, True).size(lab)[0] <= cell.w, (lab, cell)
-    # section 41: the Water Dropdown's labels fit its box, its list stays on
+    # section 46: the Water Dropdown's labels fit its box, its list stays on
     # screen; the two caption lines do not overlap
     dd = ng.water_dd
     for _, lab in dd.options:

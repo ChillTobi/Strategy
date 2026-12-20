@@ -1,4 +1,4 @@
-"""Section 42: high and low bridges (map part).
+"""Section 47: high and low bridges (map part).
 
 "Some bridge are high enough that ships can swim underneath them others
 block".  ``Bridge.high`` is derived at generation (kind, span, symmetry
@@ -412,7 +412,7 @@ def test_hover_plate_tells_the_bridge_height(monkeypatch):
 
 def test_hover_plates_in_a_lakes_game(bank, tmp_path, monkeypatch):
     """The real hover plates of a Lakes game: a high and a low bridge, then
-    an offshore oil field (section 42)."""
+    an offshore oil field (section 47)."""
     import pygame
     from wasteland import input as inp_mod
     from wasteland.app import App, GameScene
@@ -558,8 +558,8 @@ def test_section_42_is_documented():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(root, "docs", "ARCHITECTURE.md"), encoding="utf-8") as f:
         doc = f.read()
-    head = "## 42. Rivers on Lakes, offshore oil, high and low bridges"
-    assert head in doc and doc.index("## 41.") < doc.index(head)
+    head = "## 47. Rivers on Lakes, offshore oil, high and low bridges"
+    assert head in doc and doc.index("## 46.") < doc.index(head)
     sec = " ".join(doc[doc.index(head):].split())          # (lines wrap anywhere)
     for word in ("ship_blocked", "offshore_at", "bridge_default_high", "HIGH_BRIDGE_SPAN",
                  "BRIDGE_WATER_Z_HIGH", "Offshore oil field - needs naval units (coming later)",

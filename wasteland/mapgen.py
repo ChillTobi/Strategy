@@ -3450,7 +3450,7 @@ class _Generator:
                     if not kw[i]:
                         t[i] = DIRT
 
-    # -- rivers on "lakes" (generator 4, section 42) --------------------------
+    # -- rivers on "lakes" (generator 4, section 47) --------------------------
     def add_lake_rivers(self) -> None:
         """Rivers on "lakes": narrow like High water's (``river_width``),
         bridged by ordinary "river" bridges (:meth:`place_lake_river_bridges`)

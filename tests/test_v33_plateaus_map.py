@@ -1,4 +1,4 @@
-"""Section 39: plateaus (high ground) in the map generator (generator 4).
+"""Section 44: plateaus (high ground) in the map generator (generator 4).
 
 A plateau is raised ground (``GameMap.levels`` 1, sometimes a level-2 tier on
 top) ringed by a one-tile CLIFF rim and reached by RAMP tiles.  Guarantees
@@ -195,7 +195,7 @@ def test_generator_3_is_deterministic():
 #: "high" maps again when generator 4 got its water layouts: they are now
 #: "radial" and "lake", see test_v35_water_layouts_map for the "ring" pins;
 #: all of them once more when main's 2x2 oil fields (generator 3) came in;
-#: the giant "lake" map's fields once more for section 42: it got 6 offshore
+#: the giant "lake" map's fields once more for section 47: it got 6 offshore
 #: oil fields, its tiles are unchanged; both "high" maps again for section
 #: 42's offshore basins: every river course of a high-water map gets an open
 #: basin so that offshore fields are placed by design.)

@@ -41,7 +41,7 @@ SHADOW_LEN = 0.55           # cast shadow length per px of height
 SHADOW_ALPHA = 105
 #: world z of the mountain terrace levels (first = the base cliff)
 MOUNTAIN_LEVELS = (0.0, 26.0, 38.0, 50.0, 62.0, 74.0)
-#: screen lift (px) of each plateau level (section 39): GameMap.lift_px of a top
+#: screen lift (px) of each plateau level (section 44): GameMap.lift_px of a top
 PLATEAU_LIFT = tuple(int(round(k * LEVEL_LIFT)) for k in range(MAX_LEVEL + 1))
 #: colour added to a plateau top per level (higher ground catches more sun)
 PLATEAU_TOP_ADD = ((0, 0, 0), (14, 12, 7), (26, 22, 13))
@@ -314,7 +314,7 @@ def _extrude_up(mask: pygame.Surface, d: int) -> pygame.Surface:
 
 def plateau_shade(k: float, tt: int, lv, i: int, w: int, h: int) -> float:
     """Minimap / preview brightness factor of plateau tile ``i`` (level > 0)
-    from its flat factor ``k`` (section 39): tops brighter per level, a cliff
+    from its flat factor ``k`` (section 44): tops brighter per level, a cliff
     rim dark where it faces south (the visible wall), light elsewhere."""
     L = lv[i]
     if tt == CLIFF:
@@ -498,7 +498,7 @@ class TerrainRenderer:
         self._lip_rows: Optional[Dict[int, List[int]]] = None
         self._ruin_cache: Dict[int, Tuple[pygame.Surface, Tuple[int, int]]] = {}
         self._depleted = {f.id for f in game_map.oil_fields if f.reserve <= 0}
-        #: section 42: offshore oil fields (generator 4): a slick on the water
+        #: section 47: offshore oil fields (generator 4): a slick on the water
         self._offshore = [f for f in game_map.oil_fields if getattr(f, "offshore", False)]
         rng = random.Random((game_map.seed * 7919 + 17) & 0xFFFFFFFF)
         self._rng_seed = rng.randrange(1 << 30)
@@ -608,7 +608,7 @@ class TerrainRenderer:
         surf.set_clip(old_clip)
 
     def _fog_lips(self, codes: bytes, wx: int, wy: int, ew: int, eh: int) -> bytes:
-        """Plateaus (section 39): the raised top of a tile is drawn up to
+        """Plateaus (section 44): the raised top of a tile is drawn up to
         MAX_LIFT px over the tile north of it, so where the southern
         neighbour is higher, a cell takes the lesser fog of the two (codes
         are explored + 2 * visible: higher = less fog)."""
@@ -1205,10 +1205,10 @@ class TerrainRenderer:
                         return True
             return False
 
-        # plateaus (section 39): no decal on a rim / ramp or next to a level
+        # plateaus (section 44): no decal on a rim / ramp or next to a level
         # change, where it would be split by the raised edge
         edge = self._level_edges() if getattr(m, "has_levels", False) else None
-        # old-world landmarks (section 40): no decal on a compound (and its
+        # old-world landmarks (section 45): no decal on a compound (and its
         # ring) or a railway; plants die in a radiation zone
         lm_keep, rail = self._lm_keep, self._rail
         hot = [(lm.centre(), lm.radius) for lm in self._lms if lm.radius > 0]
@@ -1460,7 +1460,7 @@ class TerrainRenderer:
         chh = min(CHUNK, self.px_h - Y0)
         tx0, ty0 = X0 // TILE, Y0 // TILE
         tiles_w, tiles_h = cw // TILE, chh // TILE
-        # plateaus (section 39): the raised top of chunk row r shows the
+        # plateaus (section 44): the raised top of chunk row r shows the
         # ground of row r + lift (lift <= MAX_LIFT <= one tile), so the ground
         # is composed one tile row taller and the plateau pass copies it up
         raised = self._chunk_raised(tx0, ty0, tiles_w, tiles_h)
@@ -1481,7 +1481,7 @@ class TerrainRenderer:
         self._draw_shadows(surf, ruins, mountains, X0, Y0, cw, chh, lms)
         self._draw_mountains(surf, mountains, X0, Y0)
         if lms:
-            # landmark scenery (section 40) in the ruins' south-edge order
+            # landmark scenery (section 45) in the ruins' south-edge order
             items = [(r.ty + r.h, 0, i, r) for i, r in enumerate(ruins)]
             items += [(lm.ty + lm.h, 1, i, lm) for i, lm in enumerate(lms)]
             items.sort(key=lambda it: it[:3])
@@ -1557,7 +1557,7 @@ class TerrainRenderer:
         # 3. crude oil pools, per-tile detail stamps, road markings
         self._draw_oil(surf, gx, gy, gw, gh, X0, Y0)
         self._draw_details(surf, tx0, ty0, tiles_w, tiles_h, X0, Y0)
-        # 3b. old-world landmarks (section 40): crisp concrete pads, runway /
+        # 3b. old-world landmarks (section 45): crisp concrete pads, runway /
         # helipad / platform markings, railways
         if self._lms or self._rail_lines:
             self._draw_landmark_ground(surf, X0, Y0, cw, chh)
@@ -1565,7 +1565,7 @@ class TerrainRenderer:
         self._draw_decals(surf, X0, Y0, cw, chh)
         # 5. lakes
         self._draw_water(surf, gx, gy, gw, gh, X0, Y0)
-        # 5a. offshore oil fields (section 42): an oil slick and a buoy
+        # 5a. offshore oil fields (section 47): an oil slick and a buoy
         if self._offshore:
             self._draw_offshore(surf, gx, gy, gw, gh, X0, Y0)
         # 5b. the dead, yellow-green ground of a radiation zone (baked into the
@@ -1574,7 +1574,7 @@ class TerrainRenderer:
             self._draw_radiation_tint(surf, X0, Y0, cw, chh)
         return surf
 
-    # -- plateaus (generator 4, ARCHITECTURE.md section 39) ----------------
+    # -- plateaus (generator 4, ARCHITECTURE.md section 44) ----------------
     def _draw_plateaus(self, surf, ground, X0, Y0, cw, chh) -> None:
         """Bake the plateaus of the chunk: per level a soft cast shadow on the
         level below, the extruded strata wall, the raised top (the composed
@@ -1813,7 +1813,7 @@ class TerrainRenderer:
             self._paint(surf, self.tex["crude"], pool, px, py, X0, Y0)
             self._paint(surf, self.tex["irid"], film, px, py, X0, Y0)
 
-    #: offshore oil field (section 42): the marker buoy's rusty hull, its
+    #: offshore oil field (section 47): the marker buoy's rusty hull, its
     #: dark band and its lamp
     BUOY_RUST = (168, 78, 36)
     BUOY_BAND = (40, 34, 30)
@@ -2248,7 +2248,7 @@ class TerrainRenderer:
         return result
 
     # ------------------------------------------------------------------
-    # old-world landmarks and railways (generator 4, ARCHITECTURE.md section 40)
+    # old-world landmarks and railways (generator 4, ARCHITECTURE.md section 45)
     # ------------------------------------------------------------------
     #: painted landmark ground: slab seams, slab rim, white / yellow paint
     LM_SEAM = (92, 88, 82)
@@ -2631,7 +2631,7 @@ class TerrainRenderer:
             y = (sum(p[1] for p in f.tiles) / len(f.tiles) + 0.5) * sc
             rad = max(2, int(round(sc * 1.6)))
             if getattr(f, "offshore", False):
-                # section 42: a dark oil square with a rusty rim on the water
+                # section 47: a dark oil square with a rusty rim on the water
                 from .preview import draw_offshore_field
                 draw_offshore_field(mm, (x, y), rad)
                 continue

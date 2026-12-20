@@ -538,7 +538,7 @@ class SpriteBank:
         if state not in models.BRIDGE_STATES:
             state = "intact"
         # intact / rebuild looks do not depend on the variant (fewer renders);
-        # only a standing deck has a high look (section 42)
+        # only a standing deck has a high look (section 47)
         v = int(variant) & 1 if state in ("damaged", "destroyed") else 0
         return (max(1, int(n_water)), 2 if int(width) >= 2 else 1, state, v, bool(horizontal),
                 models.bridge_high_look(high, state))

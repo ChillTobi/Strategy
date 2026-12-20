@@ -48,7 +48,7 @@ from .settings import HEIGHT_SCALE, TILE
 
 K = HEIGHT_SCALE
 
-#: plateaus (section 39): a point higher than this above its ground (an
+#: plateaus (section 44): a point higher than this above its ground (an
 #: aircraft, a shot at one) gets less of the ground's lift, fading out at
 #: cruising altitude like the drawn aircraft (view.WorldRenderer._air_gz)
 AIR_FADE_Z = 20.0
@@ -196,7 +196,7 @@ class Particle:
         self.ex = self.ey = self.ez = 0.0
         self.trail = 0.0
         self.tag = ""
-        #: plateaus (section 39): screen lift of the ground it was spawned on
+        #: plateaus (section 44): screen lift of the ground it was spawned on
         #: (its z stays relative to that ground) and of its end point
         self.lift = 0
         self.elift = 0
@@ -512,7 +512,7 @@ class Effects:
 
     def emit_steam(self, x: float, y: float, z: float = 0.0, size: float = 6.0,
                    life: float = 3.4) -> None:
-        """A white steam puff billowing up (a cooling tower, section 40)."""
+        """A white steam puff billowing up (a cooling tower, section 45)."""
         rng = self.rng
         self._add(Particle("puff", x + rng.uniform(-1, 1), y + rng.uniform(-1, 1), z,
                            life * rng.uniform(0.8, 1.2), size, "steam", L_SMOKE,
@@ -922,7 +922,7 @@ class Effects:
         self._add(p)
 
     def rad_motes(self, x: float, y: float, n: int = 1, spread: float = 8.0) -> None:
-        """Radiation (section 40): small yellow-green motes drifting up from
+        """Radiation (section 45): small yellow-green motes drifting up from
         a unit in a zone, a crate or the reactor."""
         rng = self.rng
         for _ in range(n):
@@ -1263,7 +1263,7 @@ class Effects:
             elif t == "repair_finished":
                 self.repair_done(float(event["x"]), float(event["y"]))
             elif t == "hospital_heal":
-                # an old hospital heals its holder's infantry (section 40)
+                # an old hospital heals its holder's infantry (section 45)
                 for tid in event.get("targets", ()) or ():
                     e = self._entity(tid)
                     if e is not None:

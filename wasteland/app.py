@@ -179,7 +179,7 @@ class GameScene(Scene):
         m = world.map
         self.camera = Camera(0, 0, pygame.Rect(0, 0, W - sw, H), m.width * TILE,
                              m.height * TILE)
-        self.camera.set_map(m)              # plateaus: ground picking (section 39)
+        self.camera.set_map(m)              # plateaus: ground picking (section 44)
         self.input = InputController(self)
         self.hud = Sidebar(self, pygame.Rect(W - sw, 0, sw, H))
         cam = meta.get("camera")

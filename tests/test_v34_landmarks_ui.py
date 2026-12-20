@@ -1,5 +1,5 @@
 """Old-world landmarks, railways, radiation and uranium: graphics and UI
-(ARCHITECTURE.md section 40).
+(ARCHITECTURE.md section 45).
 
 Models (core buildings and the baked compound scenery), the terrain (baked
 scenery, pads and markings, railways, radiation tint), the preview and the

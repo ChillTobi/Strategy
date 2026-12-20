@@ -45,14 +45,14 @@ class Camera:
         self.y = float(y)
         self._drag_anchor: Optional[Tuple[int, int]] = None
         self._drag_cam: Tuple[float, float] = (0.0, 0.0)
-        #: plateaus (section 39): ``GameMap.project`` / ``unproject`` of the
+        #: plateaus (section 44): ``GameMap.project`` / ``unproject`` of the
         #: map shown (set by the game scene; None = a flat map, identity)
         self.project: Optional[Callable[[float, float], Tuple[float, float]]] = None
         self.unproject: Optional[Callable[[float, float], Tuple[float, float]]] = None
         self.clamp()
 
     def set_map(self, game_map) -> None:
-        """Use ``game_map``'s plateau projection (section 39) for the ground
+        """Use ``game_map``'s plateau projection (section 44) for the ground
         conversions; a flat map (or None) keeps them the identity."""
         if game_map is not None and getattr(game_map, "has_levels", False):
             self.project, self.unproject = game_map.project, game_map.unproject

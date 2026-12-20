@@ -105,7 +105,7 @@ def test_hotkeys_do_not_collide_within_a_panel():
     # the first button gets it, they never fight over a single unit)
     # (detect is a main-building command and TANKER shares G with the helicopter's
     # MODE: no unit has both; DELIVER URANIUM shares H with DETONATE: only
-    # bulldozers carry uranium and they plant no charges - section 40)
+    # bulldozers carry uranium and they plant no charges - section 45)
     unit_cmds = [a for a in ABILITY_ORDER
                  if a not in ("recon", "power", "sell", "detect", "tanker", "deliver_uranium")]
     keys = [ABILITY_KEYS[a] for a in unit_cmds if a != "fortify"]

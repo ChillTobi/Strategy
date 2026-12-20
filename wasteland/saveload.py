@@ -18,7 +18,7 @@ looks like a path (contains a directory separator or ends in ``.sav`` /
 ``players`` (count, section 26), ``map_type``, ``weather`` and ``water``
 (section 32; older saves lack the last four: 2, "mixed", "clear", "normal").
 ``water`` is one of ``settings.WATER_LEVELS``: "normal", "high", "lakes" or
-"islands" (section 41; the last two need map generator 4).  A save whose map
+"islands" (section 46; the last two need map generator 4).  A save whose map
 was made by a newer generator or with an unknown water level is refused
 ("This save needs a newer version of the game") instead of being loaded onto
 a different map.
@@ -187,7 +187,7 @@ def _check_version(doc: dict) -> None:
 def _check_generator(m) -> None:
     """Refuse a map made by a newer generator or with a water level this
     build does not know: an older generator would silently draw a different
-    map under the saved units (section 41)."""
+    map under the saved units (section 46)."""
     if not isinstance(m, dict):
         return                             # damaged: World.from_dict reports it
     from .mapgen import GENERATOR_VERSION
