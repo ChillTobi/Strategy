@@ -198,6 +198,7 @@ class Entity:
         # from the owner's researched upgrades (not saved)
         self.upgrade_damage = 1.0
         self.upgrade_range = 1.0
+        self.upgrade_shell_speed = 1.0     # shell flight speed (150mm Cannon, section 37)
         self.upgrade_armor = 1.0           # damage taken (Raiders' heavy armor: bulldozers)
         self.upgrade_ram = 1.0             # ram damage (bulldozer blade)
         self.upgrade_front = 1.0           # damage taken from the front (Scrap Crawler dozer blade)
