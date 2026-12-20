@@ -154,7 +154,13 @@ def test_minimap_moves_camera_and_commands(game):
     # right-click: command the selection
     dozer = own(w, "bulldozer")[0]
     game.input.select_ids([dozer.id])
-    click(game.app, (h.minimap_rect.centerx, h.minimap_rect.centery), button=3)
+    # (a plain spot: generator 4 maps have the nuclear plant at the centre,
+    # where a bulldozer's right-click takes uranium - section 46)
+    pos = next(p for p in ((h.minimap_rect.centerx + dx, h.minimap_rect.centery + dy)
+                           for dx, dy in ((0, 0), (-8, 0), (8, 0), (0, -8), (0, 8),
+                                          (-12, -12), (12, 12)))
+               if w.smart_action([dozer.id], *h._minimap_world(p)) == "move")
+    click(game.app, pos, button=3)
     assert dozer.order == "move"
 
 

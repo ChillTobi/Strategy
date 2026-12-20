@@ -27,6 +27,22 @@ mountains are extruded, and everything casts shadows.
   mountain ridges, crossed by carved passes; every valley stays reachable)
   and **Mixed** (the classic map). The same seed gives a related layout in
   every type.
+* **Water** (New Game screen): **Normal** (lakes as usual, a few bridges),
+  **High** (rivers and bridges cut the map; the river layout changes with
+  the seed - a ring round a central island, rivers across the map, a big
+  central lake or diagonal bands), **Lakes** (great lakes or inland seas
+  too wide to shoot across and never bridged, plus narrow rivers with
+  bridges; every base is still reachable by land, even with every bridge
+  down) and **Islands** (everybody on an own island; ground units cross
+  only in transport helicopters). Bridges can be blown up and rebuilt by
+  bulldozers. Some bridges are high (a tall steel arch on pillars: ships
+  will pass under them), others low (a flat deck just above the water: it
+  blocks ships until it is blown up). The preview names the layout the seed
+  picked.
+* **Offshore oil** (High water, Lakes and Islands): some oil fields lie out
+  in open water, shown as a dark slick with a rusty buoy. A **Sea Oil Rig**
+  (built by an Oil Tanker from a Harbor) pumps them; land rigs and harvesters
+  cannot use them.
 * **Start positions**: two players start in opposite corners and four in the
   four corners; three, five or six players start evenly spaced on a ring
   around the map centre, and the mid-map oil fields and oil barrels are then
@@ -145,7 +161,10 @@ mountains are extruded, and everything casts shadows.
   your vehicles **or up to 8 infantry** - it lands to load and to unload;
   as a **bomber** it drops 6 bombs in a line along its flight path and then
   flies home to reload at a heliport. The mode is switched only while it is
-  landed on a heliport (bombs still on board simply stay on the pad).
+  landed on a heliport (bombs still on board simply stay on the pad). On
+  **Islands** maps it is the only way across and comes out in transport
+  mode; Alt + right-click the ground with loaded transports selected
+  (**UNLOAD AT**) to fly there and set the cargo down.
 * **Heliports** have one landing slot: helicopters queue up to land, rearm,
   reload or switch mode one after another (LAND, L).
 * **Com station**: your minimap only works while you own a powered com
@@ -291,6 +310,7 @@ environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`
 | `--players N` | free-for-all for `--quickstart`: you and N-1 AIs of random factions at `--difficulty` (2-6, limited by the map size) |
 | `--map-type {open,mountain,mixed}` | map type for `--quickstart` |
 | `--weather {clear,sandstorm}` | weather for `--quickstart` |
+| `--water {normal,high,lakes,islands}` | water level for `--quickstart` |
 | `--no-sound` | disable audio (effects and music) |
 
 Settings and save games are stored in `~/.wasteland_command`. Set the
@@ -311,14 +331,16 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
   (Easy / Normal / Hard). Until you pick AI 2's faction yourself it takes the
   faction opposite to yours (the classic duel).
 * **Map size** (Small 64 ... Giant 196 tiles), **Map type** (Open land /
-  Mountain / Mixed), **Resources** (Low / Mid / High), **Weather** (Clear /
+  Mountain / Mixed), **Water** (Normal / High / Lakes / Islands, a drop-down
+  list), **Resources** (Low / Mid / High), **Weather** (Clear /
   Sandstorms - hover it for a summary of the storm effects), **Fog of war**
   and the **Seed** (type a number or press RANDOMISE; an empty seed means a
   random map that cannot be previewed).
 * **Map preview**: generated in the background a quarter of a second after
-  the last change of seed, size, player count, resources or map type
+  the last change of seed, size, player count, resources, map type or water
   ("Generating..." meanwhile); faction changes only recolour the start
-  markers. The caption names size, type and player count; the box below
+  markers. The caption names size, type and player count, a second line the
+  water layout (for example "High water: rivers across the map"); the box below
   describes your faction and what only it has.
 * **Left / Right** arrows cycle your faction, **Enter** starts the game,
   **Esc** closes an open drop-down list or goes back. The setup (players,
@@ -334,6 +356,7 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
 | Double-click a unit | Select all your units of that type on screen |
 | Right-click | Context command for the selected units: **move**, **attack** an enemy, **harvest** (harvesters on an oil rig, or directly on a shallow oil field - slow),  **unload** (loaded harvesters on a refinery), **resume construction** (bulldozers on an unfinished building), **repair building** (bulldozers on a damaged own building), **heal** (medics on wounded infantry), **field repair** (engineers on a damaged own vehicle), **sabotage** (engineers on an enemy building), **repair** (damaged vehicles / helicopters on your repair station; a single undamaged vehicle parks on the pad, where it can be sold), **land** (helicopters on your heliport), **load** (a heavy helicopter in transport mode on one of your vehicles or infantry: it lands next to them and they board; a Patrol Jeep on your infantry: it stops and they walk over and get in), **board** (infantry on your heavy helicopter in transport mode or on your Patrol Jeep with free seats; engineers right-clicking a damaged own jeep repair it instead), a loaded heavy helicopter or Patrol Jeep right-clicking the ground just moves there with its cargo on board - use **UNLOAD (U)** to land / stop where it is and let the cargo out, **bomb** (a loaded heavy helicopter in bomber mode on an enemy ground target; on empty ground a bomber just moves - use ATTACK to bomb a spot), **bombard** (fortified artillery on your sniper mark), **ram** (bulldozers on an enemy building; Raiders' bulldozers with Scrap Plating also on light vehicles). The cursor shows which command a right-click gives. A right-click on the minimap is a move. |
 | Ctrl + right-click | Plain move, whatever is under the cursor (also on the minimap) |
+| Alt + right-click | **UNLOAD AT**: loaded transport helicopters (only those selected) fly there and set the cargo down |
 | Right-click with a factory selected | Set the rally point for new units |
 | Right-click with a tower selected | Attack the enemy under the cursor if it is in range |
 | Middle mouse button held | Grab and pan the map |

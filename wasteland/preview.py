@@ -4,8 +4,9 @@ Two parts, both independent of the simulation (no ``world`` / ``entities``):
 
 * :func:`render_preview` draws a small top-down picture of a
   :class:`~wasteland.mapgen.GameMap`: the minimap tile colours with light hill
-  shading, oil fields as dark dots and a numbered marker in the player's
-  colour on every start.  Costs a few milliseconds, so it runs on the UI
+  shading, oil fields as dark dots (offshore fields as dark squares with a
+  rusty rim on the water) and a numbered marker in the player's colour on
+  every start.  Costs a few milliseconds, so it runs on the UI
   thread.
 * :class:`PreviewCache` generates the maps themselves in a background thread
   (``GameMap.generate`` takes 0.03 s on a small map and up to ~0.4 s on a
@@ -23,6 +24,7 @@ Typical use (the caller debounces option changes itself)::
 """
 from __future__ import annotations
 
+import math
 import threading
 from collections import OrderedDict
 from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
@@ -32,19 +34,25 @@ import pygame
 from . import data
 from .mapgen import BRIDGE, GENERATOR_VERSION, MOUNTAIN, WATER, GameMap
 from .settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_LEVELS, WATER_LEVELS
-from .terrain import MINIMAP_COLORS
+from .terrain import MINIMAP_COLORS, plateau_shade
 
 Color = Tuple[int, int, int]
 #: (seed, size, players, resources, map type[, water]): the water level is
 #: only appended when it is not "normal" (keys of normal maps keep 5 fields)
 Key = Tuple
 
-#: colours of a bridge over the water (deck, dark edge), section 32
+#: colours of a bridge over the water (deck, dark edge), section 32; a high
+#: bridge (ships pass under, section 48) a little brighter
 BRIDGE_DECK = (196, 186, 160)
+BRIDGE_DECK_HIGH = (226, 218, 194)
 BRIDGE_EDGE = (30, 27, 24)
 #: colour of an oil field dot (with a light rim so it shows on dark ground)
 OIL_DOT = (12, 10, 10)
 OIL_RIM = (210, 180, 90)
+#: an offshore oil field (section 48): a dark oil slick on the water with a
+#: rusty rim (no light rim: it is not a land field)
+OFFSHORE_OIL = (34, 26, 20)
+OFFSHORE_RIM = (150, 84, 44)
 
 
 def _shaded_tiles(m: GameMap) -> pygame.Surface:
@@ -55,6 +63,8 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
     hs = m.heights
     wdepth = getattr(m, "_water_depth", None)
     pal = [MINIMAP_COLORS.get(i, (0, 0, 0)) for i in range(256)]
+    # plateaus (section 45): brighter tops, dark south cliff faces
+    lv = m.levels if getattr(m, "has_levels", False) else None
     buf = bytearray(w * h * 3)
     j = 0
     for y in range(h):
@@ -74,6 +84,8 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
                 nb = hs[up + x - 1] if x > 0 else hs[up + x]
                 k = 1.0 + (hs[i] - nb) * 0.03
                 k = 0.8 if k < 0.8 else (1.2 if k > 1.2 else k)
+                if lv is not None and lv[i]:
+                    k = plateau_shade(k, tt, lv, i, w, h)
             r = int(c[0] * k)
             g = int(c[1] * k)
             b = int(c[2] * k)
@@ -111,11 +123,15 @@ def render_preview(game_map: GameMap, size_px: int,
         surf = pygame.transform.smoothscale(small, (size_px, size_px))
     sc = size_px / m.width
     draw_bridges(surf, m, sc)
-    # oil fields
+    draw_landmarks(surf, m, sc)
+    # oil fields (offshore ones: a dark slick square on the water)
     rad = max(2, int(round(sc * 1.4)))
     for f in m.oil_fields:
         x = (sum(p[0] for p in f.tiles) / len(f.tiles) + 0.5) * sc
         y = (sum(p[1] for p in f.tiles) / len(f.tiles) + 0.5) * sc
+        if getattr(f, "offshore", False):
+            draw_offshore_field(surf, (x, y), rad)
+            continue
         pygame.draw.circle(surf, OIL_RIM, (int(x), int(y)), rad + 1)
         pygame.draw.circle(surf, OIL_DOT, (int(x), int(y)), rad)
     # start markers
@@ -130,10 +146,18 @@ def render_preview(game_map: GameMap, size_px: int,
     return surf
 
 
+def draw_offshore_field(surf: pygame.Surface, pos: Tuple[float, float], rad: int) -> None:
+    """An offshore oil field marker: a dark oil square with a rusty rim
+    (a land field is a round dot with a light rim)."""
+    x, y = int(pos[0]), int(pos[1])
+    pygame.draw.rect(surf, OFFSHORE_RIM, (x - rad - 1, y - rad - 1, 2 * rad + 2, 2 * rad + 2))
+    pygame.draw.rect(surf, OFFSHORE_OIL, (x - rad, y - rad, 2 * rad, 2 * rad))
+
+
 def draw_bridges(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
                  oy: float = 0.0) -> None:
     """The bridges of ``m`` (generator 2+; standing decks) as short light
-    lines across the water at ``sc`` px per tile."""
+    lines across the water at ``sc`` px per tile (high bridges brighter)."""
     for bd in getattr(m, "bridges", ()) or ():
         if not m.bridge_intact(bd.id):
             continue
@@ -147,7 +171,62 @@ def draw_bridges(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
         thick = max(1, int(round(sc * bd.width * 0.8)))
         if thick >= 2:
             pygame.draw.line(surf, BRIDGE_EDGE, a, b, thick + 2)
-        pygame.draw.line(surf, BRIDGE_DECK, a, b, thick)
+        pygame.draw.line(surf, BRIDGE_DECK_HIGH if getattr(bd, "high", False) else BRIDGE_DECK,
+                         a, b, thick)
+
+
+#: old-world landmarks on the preview / minimap (section 46): railway (line,
+#: light edge), then per kind (compound fill, core mark)
+RAIL_LINE = (92, 58, 40)
+RAIL_EDGE = (150, 120, 90)
+LANDMARK_COLORS = {"military": ((88, 96, 60), (150, 168, 92)),
+                   "hospital": ((150, 146, 136), (236, 236, 228)),
+                   "airport": ((96, 96, 96), (190, 200, 214)),
+                   "station": ((110, 84, 64), (196, 136, 84)),
+                   "nuclear": ((120, 116, 70), (244, 214, 40))}
+RADIATION_RING = (244, 214, 40)
+
+
+def draw_landmarks(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
+                   oy: float = 0.0) -> None:
+    """The old-world landmarks of ``m`` (generator 4+) at ``sc`` px per tile:
+    railways as brown polylines, each compound as a translucent rect in its
+    kind's colour, the core as a dark-outlined square (a red cross on a
+    hospital) and a dashed yellow ring round a nuclear plant's radiation."""
+    w = max(1, int(round(sc * 0.7)))
+    for run in getattr(m, "rails", None) or ():
+        pts = [(ox + (x + 0.5) * sc, oy + (y + 0.5) * sc) for x, y in run]
+        if len(pts) >= 2:
+            if w >= 2:
+                pygame.draw.lines(surf, RAIL_EDGE, False, pts, w + 2)
+            pygame.draw.lines(surf, RAIL_LINE, False, pts, w)
+    for lm in getattr(m, "landmarks", None) or ():
+        fill, mark = LANDMARK_COLORS.get(lm.kind, ((120, 120, 120), (200, 200, 200)))
+        r = pygame.Rect(int(ox + lm.tx * sc), int(oy + lm.ty * sc),
+                        max(2, int(round(lm.w * sc))), max(2, int(round(lm.h * sc))))
+        s = pygame.Surface(r.size, pygame.SRCALPHA)
+        s.fill(fill + (150,))
+        surf.blit(s, r.topleft)
+        x, y, cw, ch = lm.site
+        c = (ox + (x + cw / 2.0) * sc, oy + (y + ch / 2.0) * sc)
+        half = max(2, int(round(sc * 1.6)))
+        pygame.draw.rect(surf, (14, 14, 12), (c[0] - half - 1, c[1] - half - 1,
+                                              2 * half + 2, 2 * half + 2))
+        pygame.draw.rect(surf, mark, (c[0] - half, c[1] - half, 2 * half, 2 * half))
+        if lm.kind == "hospital" and half >= 3:
+            k = 1 + half // 3
+            pygame.draw.line(surf, (190, 40, 30), (c[0] - half + 1, c[1]),
+                             (c[0] + half - 2, c[1]), k)
+            pygame.draw.line(surf, (190, 40, 30), (c[0], c[1] - half + 1),
+                             (c[0], c[1] + half - 2), k)
+        if lm.radius > 0:
+            R = lm.radius * sc
+            lw = max(1, int(sc * 0.5))
+            for a in range(0, 360, 30):
+                a0, a1 = math.radians(a), math.radians(a + 15)
+                pygame.draw.line(surf, RADIATION_RING,
+                                 (c[0] + math.cos(a0) * R, c[1] + math.sin(a0) * R),
+                                 (c[0] + math.cos(a1) * R, c[1] + math.sin(a1) * R), lw)
 
 
 def draw_start_marker(surf: pygame.Surface, pos: Tuple[int, int], radius: int,
@@ -367,5 +446,36 @@ def caption(size, map_type: str, num_players: int) -> str:
             f" - {int(num_players)} players")
 
 
-__all__ = ["render_preview", "draw_start_marker", "draw_bridges", "PreviewCache", "make_key",
-           "key_water", "caption", "OIL_DOT", "OIL_RIM", "BRIDGE_DECK"]
+#: second caption line: the water layout the seed picked (``GameMap.water_layout``)
+WATER_LAYOUT_TEXT = {
+    ("high", "ring"): "High water: river ring, central island",
+    ("high", "radial"): "High water: rivers across the map",
+    ("high", "lake"): "High water: big central lake",
+    ("high", "bands"): "High water: diagonal river bands",
+    ("lakes", "great"): "Lakes: one great lake and rivers",
+    ("lakes", "seas"): "Lakes: inland seas and rivers",
+    ("lakes", "inland_ring"): "Lakes: ring of lakes and rivers",
+}
+#: every Islands layout reads the same (the picture shows the rest)
+ISLANDS_TEXT = "Islands: one island per player"
+#: the level alone (pending preview, unknown layout id); nothing for "normal"
+WATER_LEVEL_TEXT = {"high": "High water", "lakes": "Lakes", "islands": "Islands"}
+#: caption line 2 colour once the map is ready (pending: Theme.TEXT_DIM)
+WATER_CAPTION = (120, 180, 214)
+
+
+def water_caption(water: str, layout: str = "") -> str:
+    """Preview caption line 2, e.g. ``"High water: rivers across the map"``;
+    ``""`` for normal water.  A missing (pending preview) or unknown layout
+    id gives the level alone ("High water", "Lakes", "Islands")."""
+    if water not in WATER_LEVEL_TEXT:
+        return ""
+    if water == "islands" and layout:
+        return ISLANDS_TEXT
+    return WATER_LAYOUT_TEXT.get((water, layout or ""), WATER_LEVEL_TEXT[water])
+
+
+__all__ = ["render_preview", "draw_start_marker", "draw_bridges", "draw_landmarks", "PreviewCache", "make_key",
+           "key_water", "caption", "water_caption", "WATER_LAYOUT_TEXT", "WATER_CAPTION",
+           "OIL_DOT", "OIL_RIM", "BRIDGE_DECK", "BRIDGE_DECK_HIGH", "OFFSHORE_OIL", "OFFSHORE_RIM",
+           "draw_offshore_field"]

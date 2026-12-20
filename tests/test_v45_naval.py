@@ -80,7 +80,7 @@ def test_prices_and_numbers(fac):
     assert harbor.detector is not None and harbor.ship_repair > 0
 
 
-def test_generator_4_adds_offshore_fields():
+def test_offshore_fields_are_the_sea_rig_sites():
     assert GENERATOR_VERSION >= 4
     w = _world()
     m = w.map
@@ -88,7 +88,9 @@ def test_generator_4_adds_offshore_fields():
     for f in m.sea_fields:
         assert f.offshore and m.field_by_id(f.id) is f
         assert all(m.tile(x, y) == WATER for x, y in f.tiles)
-    assert len(m.all_fields) == len(m.oil_fields) + len(m.sea_fields)
+    assert m.all_fields is m.oil_fields
+    land = [f for f in m.oil_fields if not f.offshore]
+    assert [f.id for f in m.oil_fields[:len(land)]] == [f.id for f in land]   # offshore ones come last
 
 
 # -- placement ----------------------------------------------------------------

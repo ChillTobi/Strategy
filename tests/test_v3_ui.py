@@ -104,9 +104,10 @@ def test_hotkeys_do_not_collide_within_a_panel():
     # unit commands: one key per command (F is shared by salvo / fortify:
     # the first button gets it, they never fight over a single unit)
     # (detect is a main-building command and TANKER shares G with the helicopter's
-    # MODE: no unit has both)
+    # MODE: no unit has both; DELIVER URANIUM shares H with DETONATE: only
+    # bulldozers carry uranium and they plant no charges - section 46)
     unit_cmds = [a for a in ABILITY_ORDER
-                 if a not in ("recon", "power", "sell", "detect", "tanker", "shipmode")]
+                 if a not in ("recon", "power", "sell", "detect", "tanker", "deliver_uranium", "shipmode")]
     keys = [ABILITY_KEYS[a] for a in unit_cmds if a != "fortify"]
     assert len(keys) == len(set(keys))
     # building panels: positional buttons + building commands never share a key

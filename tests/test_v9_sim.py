@@ -19,8 +19,9 @@ from wasteland.world import World
 
 
 def arena(faction="coalition", seed=11):
-    """Empty flat world; the human player (0) plays ``faction``."""
-    w = World(seed, "small", human_faction=faction, fog_of_war=False, _empty=True)
+    """Empty flat world; the human player (0) plays ``faction``.  Generator 2:
+    a reloaded save regenerates the map (no plateaus or landmarks under it)."""
+    w = World(seed, "small", human_faction=faction, fog_of_war=False, _empty=True, generator=2)
     m = w.map
     for i, t in enumerate(m.tiles):
         if t != OIL:

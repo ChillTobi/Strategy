@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 12
+SYNTH_VERSION = 13
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -76,7 +76,8 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocan
             "missile_incoming": 0.8, "missile_blast": 0.5, "missile_alarm": 3.0,
             "missile_ready": 1.0, "lock": 0.15, "death": 0.12, "medic": 1.6, "wrench": 1.3,
             "construct": 2.2, "heli_land": 0.8, "heli_takeoff": 0.8, "rev_light": 0.3,
-            "rev_truck": 0.3, "rev_heavy": 0.3, "rev_dozer": 0.3, "storm_gust": 3.0}
+            "rev_truck": 0.3, "rev_heavy": 0.3, "rev_dozer": 0.3, "storm_gust": 3.0,
+            "geiger_burst": 2.0, "uranium_charge": 1.0}
 #: maximum simultaneous instances of one sound
 _MAX_VOICES = {"mg": 4, "rifle": 4, "pistol": 2, "heli_mg": 3, "autocannon": 3, "hq_cannon": 2,
                "flak": 3, "sniper": 2, "cannon": 3, "tank_cannon": 3, "tower_cannon": 2,
@@ -105,7 +106,8 @@ _GAIN = {"mg": 0.42, "rifle": 0.38, "pistol": 0.3, "heli_mg": 0.4, "autocannon":
          "missile_incoming": 0.55, "missile_blast": 1.0, "missile_alarm": 0.55,
          "missile_ready": 0.6, "lock": 0.45, "death": 0.5, "medic": 0.4, "wrench": 0.4,
          "construct": 0.42, "heli_land": 0.55, "heli_takeoff": 0.55, "rev_light": 0.45,
-         "rev_truck": 0.5, "rev_heavy": 0.55, "rev_dozer": 0.5, "storm_gust": 0.6}
+         "rev_truck": 0.5, "rev_heavy": 0.55, "rev_dozer": 0.5, "storm_gust": 0.6,
+         "geiger_burst": 0.45, "uranium_charge": 0.6}
 _VOICE_GAIN = 0.55          # radio acknowledgements (all "voice_*" sounds)
 
 #: mixing categories: priority (higher wins a channel) and simultaneous voices
@@ -186,11 +188,14 @@ _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": 
 #: the sandstorm's wind bed (section 27): a loop like the engines, but its
 #: level follows ``World.storm_level()`` instead of the units
 STORM_LOOP = "storm_wind"
+#: the radiation zones' Geiger counter (section 46): a loop whose level
+#: follows the nearest zone (or uranium crate) the player sees near the camera
+GEIGER_LOOP = "geiger"
 LOOP_NAMES = ("loop_light", "loop_truck", "loop_heavy", "loop_dozer", "loop_harvester",
-              "rotor_light", "rotor_heavy", STORM_LOOP)
+              "rotor_light", "rotor_heavy", STORM_LOOP, GEIGER_LOOP)
 _LOOP_GAIN = {"loop_light": 0.2, "loop_truck": 0.22, "loop_heavy": 0.28, "loop_dozer": 0.22,
               "loop_harvester": 0.16, "rotor_light": 0.26, "rotor_heavy": 0.32,
-              STORM_LOOP: 0.42}
+              STORM_LOOP: 0.42, GEIGER_LOOP: 0.3}
 _LOOP_FADE = 1.6            # volume change per second (fade in / out)
 #: section 14 (R6): rotors are no continuous bed any more - a helicopter given
 #: a move order to a new position is heard for ROTOR_BURST s (the last
@@ -200,7 +205,7 @@ ROTOR_BURST = 2.0
 #: engines work the same way since: every vehicle sent to a new position is
 #: heard for ROTOR_BURST s (one burst per engine class for a group order), and
 #: there is no engine bed while vehicles just keep driving
-BURST_LOOPS = tuple(n for n in LOOP_NAMES if n != STORM_LOOP)
+BURST_LOOPS = tuple(n for n in LOOP_NAMES if n not in (STORM_LOOP, GEIGER_LOOP))
 ROTOR_FADE = 0.8
 #: a new burst of the same rotor class starts no sooner than this (s) after the last
 ROTOR_RETRIGGER = 0.6
@@ -926,6 +931,67 @@ def _storm_gust(rng: random.Random) -> List[float]:
         env = math.sin(math.pi * i / n) ** 2            # swells up and dies away
         out[i] = (body[i] + hiss[i] * 0.25 * env) * env
     return _norm(_mul(_sat(_norm(out, 1.0), 1.4), _fade(n, 0.01, 0.2)), PEAK)
+
+
+def _geiger_click(rng: random.Random) -> List[float]:
+    """One Geiger-counter tick: a 4 ms snap of filtered noise and a ringing
+    3 kHz body."""
+    n = _n(0.004)
+    snap = _hp(_noise(rng, n), 2500.0)
+    ring = _tone(rng.uniform(2800.0, 3400.0), n)
+    env = _decay(n, 0.0008, 0.0002)
+    return [(a * 0.7 + b * 0.6) * e for a, b, e in zip(snap, ring, env)]
+
+
+def _geiger(rng: random.Random, length: float = 2.4) -> List[float]:
+    """Seamless Geiger counter bed (section 46): irregular clicks whose rate
+    swells and settles once per loop over a faint electronic hiss."""
+    L = _n(length)
+    bed = _norm(_cyclic(_hp, _cyclic(_lp, _noise(rng, L), 6000.0), 1500.0), 1.0)
+    out = [v * 0.035 for v in bed]
+    tail = _n(0.006)
+    t = rng.uniform(0.0, 0.03)
+    ph = rng.uniform(0, TAU)
+    while t < length:
+        rate = 16.0 * (1.0 + 0.7 * math.sin(TAU * t / length + ph))
+        at = int(t * RATE)
+        if at < L - tail:
+            _mix_wrap(out, _geiger_click(rng), at, rng.uniform(0.55, 1.0))
+            if rng.random() < 0.18:                 # a quick double tick
+                _mix_wrap(out, _geiger_click(rng), at + _n(rng.uniform(0.012, 0.03)), 0.7)
+        t += rng.expovariate(max(1.0, rate))
+    return _norm(out, PEAK)
+
+
+def _geiger_burst(rng: random.Random) -> List[float]:
+    """Units walk into radiation: a Geiger counter racing up and dying away."""
+    n = _n(1.0)
+    out = [0.0] * n
+    t = 0.0
+    while t < 0.94:
+        _mix(out, _geiger_click(rng), int(t * RATE), rng.uniform(0.6, 1.0))
+        env = math.sin(math.pi * min(1.0, t / 0.94))
+        t += rng.expovariate(10.0 + 90.0 * env)
+    out = out[:n]
+    return _norm(_mul(out, _fade(n, 0.002, 0.06)), PEAK)
+
+
+def _uranium_charge(rng: random.Random) -> List[float]:
+    """Uranium delivered: an electric hum swelling into a bright power-up."""
+    n = _n(1.1)
+    sw = _sweep(110.0, 440.0, n)
+    sw2 = _sweep(220.0, 880.0, n, 0.5)
+    buzz = _lp(_noise(rng, n), 3000.0)
+    out = [0.0] * n
+    for i in range(n):
+        a = i / n
+        env = min(1.0, a * 3.0) * (1.0 - a) ** 0.6
+        out[i] = (sw[i] * 0.6 + sw2[i] * 0.35 + buzz[i] * 0.15 * (1.0 - a)) * env
+    out = _sat(_norm(out, 1.0), 1.6)
+    chime = _chime([(880.0, 0.12), (1318.5, 0.3)], "tri")
+    _mix(out, chime, _n(0.55), 0.8)
+    m = len(out)
+    return _norm(_mul(out, _fade(m, 0.005, 0.12)), PEAK)
 
 
 def _engine_rev(rng: random.Random, *, dur: float = 1.1, idle: float = 25.0, top: float = 60.0,
@@ -1736,6 +1802,10 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     # -- weather (section 27) -------------------------------------------------------------
     add(STORM_LOOP, _storm_wind)
     add("storm_gust", _storm_gust)
+    # -- old-world landmarks (section 46) ------------------------------------------------
+    add(GEIGER_LOOP, _geiger)
+    add("geiger_burst", _geiger_burst)
+    add("uranium_charge", _uranium_charge)
     # -- people --------------------------------------------------------------------------
     for fac in data.FACTION_IDS:
         for kind in ACK_KINDS:
@@ -2091,6 +2161,8 @@ class SoundManager:
         self._duck_until = -1e9
         self._update_t: Optional[float] = None
         self._ambient_t = 0.0
+        self._geiger_t = 0.0
+        self._geiger_level: Tuple[float, float] = (0.0, 0.0)
         self._heli_landed: Dict[int, bool] = {}
         #: section 14 (R6): last destination of each helicopter, and per rotor
         #: class [burst start, burst end, attenuation, pan]
@@ -2548,8 +2620,25 @@ class SoundManager:
                     self.play("crumble", 0.6, x, y)
             elif t in ("bridge_rebuilt", "bridge_repaired"):
                 self.play("repaired", 1.0, x, y)
+            elif t == "uranium_lost":
+                # section 46: a uranium load sinks (anyone's, heard where it happens)
+                self.play("fizzle", 0.8, x, y)
             elif event.get("pid") != self.human_pid:
                 return
+            elif t == "hospital_heal":
+                self.play("heal", 0.4, x, y)            # a landmark hospital's pulse
+            elif t == "loot_cache":
+                self.play("cash")
+            elif t == "radiation":
+                self.play("geiger_burst")               # own units in a radiation zone
+            elif t == "uranium_loading":
+                self.play("winch", 0.8, x, y)
+            elif t == "uranium_loaded":
+                self.play("clunk", 1.0, x, y)
+            elif t == "uranium_delivered":
+                self.play("uranium_charge")
+            elif t == "uranium_dropped":
+                self.play("geiger_burst", 0.8, x, y)
             elif t == "repair_started":
                 self.play("repair", 1.0, x, y)
             elif t == "repair_finished":
@@ -2686,7 +2775,47 @@ class SoundManager:
         wind = self._loops[STORM_LOOP]
         wind.target = _LOOP_GAIN[STORM_LOOP] * max(0.0, min(1.0, lvl))
         wind.pan = 0.0
+        self._geiger_t -= dt
+        if self._geiger_t <= 0.0:
+            self._geiger_t = _AMBIENT_EVERY
+            try:
+                self._geiger_level = self._geiger_scan(world, pid)
+            except (AttributeError, TypeError, KeyError, ValueError, IndexError):
+                self._geiger_level = (0.0, 0.0)
+        gg = self._loops[GEIGER_LOOP]
+        gg.target = _LOOP_GAIN[GEIGER_LOOP] * self._geiger_level[0]
+        gg.pan = self._geiger_level[1]
         self._run_loops(dt)
+
+    def _geiger_scan(self, world, pid: int) -> Tuple[float, float]:
+        """(level 0..1, pan) of the Geiger loop: the nearest radiation zone
+        (``World.radiation_zones()``) or uranium crate the player has explored /
+        sees, by its distance from the camera centre - full inside the zone,
+        fading out over one screen beyond its edge (section 46)."""
+        lr = self.listener
+        zones = getattr(world, "radiation_zones", None)
+        if lr is None or zones is None:
+            return (0.0, 0.0)
+        cx, cy = lr.center
+        reach = max(lr.w, lr.h) * 0.5
+        best, bx = 0.0, None
+        cands = []
+        explored = world.players[pid].explored
+        W = world.map.width
+        for z in zones() or ():
+            x, y, r = float(z["x"]), float(z["y"]), float(z["radius"])
+            if explored[int(y // TILE) * W + int(x // TILE)]:
+                cands.append((x, y, r, 1.0))
+        crate_r = float(getattr(data, "CRATE_RAD_RADIUS", 1.5)) * TILE
+        for c in getattr(world, "uranium_drops", None) or ():
+            if world.tile_visible(pid, int(c["x"] // TILE), int(c["y"] // TILE)):
+                cands.append((float(c["x"]), float(c["y"]), crate_r, 0.6))
+        for (x, y, r, g) in cands:
+            d = max(0.0, math.hypot(x - cx, y - cy) - r)
+            lvl = g * max(0.0, 1.0 - d / max(1.0, reach))
+            if lvl > best:
+                best, bx = lvl, x
+        return (best, self._pan(bx) if bx is not None else 0.0)
 
     def _scan_units(self, world, pid: int) -> None:
         lr = self.listener

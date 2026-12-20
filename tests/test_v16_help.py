@@ -254,3 +254,21 @@ def test_hawk_and_vulture_gun_reaches_6_5_tiles():
     assert abs(data.WEAPONS["heli_mg"].range - 6.5 * 64) < 1 or abs(data.WEAPONS["heli_mg"].range - 6.5) < 0.01
     for fac in ("coalition", "raiders"):
         assert "heli_mg" in data.unit_def(fac, "light_heli").weapons
+
+
+def test_the_call_for_help_throttle_survives_save_and_load():
+    """A save inside the cooldown keeps it: the loaded game does not call
+    for help again early (loaded and running games must not diverge)."""
+    import json
+    w = arena()
+    enemy_alive(w)
+    victim = w.spawn_unit(0, "soldier", T(10), T(20))
+    foe = w.spawn_unit(1, "soldier", T(14), T(20))
+    hit(w, victim, foe)
+    w2 = type(w).from_dict(json.loads(json.dumps(w.to_dict())))
+    h2 = w2.spawn_unit(0, "soldier", T(10), T(26))
+    hit(w2, w2.get(victim.id), w2.get(foe.id))       # still within the cooldown
+    assert h2.target_id is None
+    run(w2, 2.5)
+    hit(w2, w2.get(victim.id), w2.get(foe.id))
+    assert h2.target_id == foe.id

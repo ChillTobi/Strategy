@@ -30,6 +30,9 @@ def high_world():
     """A real generator-2 high-water game (seed 5, small: 12 bridges)."""
     w = World(5, "small", fog_of_war=True, water="high")
     assert w.water == "high" and w.map.generator == GENERATOR_VERSION
+    # (generator 4 picks a water layout per seed: seed 5 small 2p is the
+    # ring network the bridge tests index, see test_v35_water_layouts_map)
+    assert w.map.water_layout == "ring"
     assert len(w.map.bridges) >= 4
     return w
 
@@ -341,6 +344,7 @@ def game(bank, tmp_path_factory):
             break
         a.step(1 / 30)
     assert isinstance(a.top, GameScene)
+    assert a.top.world.map.water_layout == "ring"     # (the bridges indexed below)
     yield a
     pygame.event.clear()
     if old is None:
@@ -729,43 +733,48 @@ def _ng_app(bank, res, tmp_path, monkeypatch):
 @pytest.mark.parametrize("res", [(1024, 600), (1920, 1080)])
 def test_new_game_water_option(bank, tmp_path, monkeypatch, res):
     from wasteland.menus import WATER_TIP
-    from wasteland.ui_widgets import font
+    from wasteland.ui_widgets import Dropdown, font
     a, ng = _ng_app(bank, res, tmp_path, monkeypatch)
-    seg = ng.water_seg
-    assert seg.value == "normal" and [v for v, _ in seg.options] == ["normal", "high"]
-    assert seg.tooltip == WATER_TIP
-    # shares the map type row, no overlaps, labels fit
-    assert seg.rect.y == ng.type_seg.rect.y
-    assert not seg.rect.colliderect(ng.type_seg.rect)
-    assert ng.content_rect().contains(seg.rect)
+    dd = ng.water_dd
+    # section 47: four levels in a Dropdown (a four-cell segment does not fit)
+    assert isinstance(dd, Dropdown)
+    assert dd.value == "normal"
+    assert [v for v, _ in dd.options] == ["normal", "high", "lakes", "islands"]
+    assert [lab for _, lab in dd.options] == ["Normal", "High", "Lakes", "Islands"]
+    assert dd.tooltip == WATER_TIP
+    # shares the map type row, no overlaps, labels fit the box
+    assert dd.rect.y == ng.type_seg.rect.y
+    assert not dd.rect.colliderect(ng.type_seg.rect)
+    assert ng.content_rect().contains(dd.rect)
     for w2 in ng.ui.widgets:
-        if w2 is not seg and w2.visible:
-            assert not seg.rect.colliderect(w2.rect), getattr(w2, "label", "")
-    for cell, (_, lab) in zip(seg._cells(), seg.options):
-        assert font(16, True).size(lab)[0] <= cell.w
+        if w2 is not dd and w2.visible:
+            assert not dd.rect.colliderect(w2.rect), getattr(w2, "label", "")
+    for _, lab in dd.options:
+        assert font(16).size(lab)[0] <= dd.box.w - 34
     for cell, (_, lab) in zip(ng.type_seg._cells(), ng.type_seg.options):
         assert font(16, True).size(lab)[0] <= cell.w
     key0 = ng.map_key()
     assert len(key0) == 5
-    ng._set_water("high")
-    assert ng.water == "high" and seg.value == "high"
-    assert ng.map_key() == key0 + ("high",)
-    assert ng._want == ng.map_key()               # the preview is asked for again
-    assert ng.options()["water"] == "high"
+    for level in ("high", "lakes", "islands"):
+        ng._set_water(level)
+        assert ng.water == level and dd.value == level
+        assert ng.map_key() == key0 + (level,)
+        assert ng._want == ng.map_key()           # the preview is asked for again
+        assert ng.options()["water"] == level
     ng._set_water("lava")
-    assert ng.water == "high"
+    assert ng.water == "islands"
     a.draw()
     # START stores it in the settings
     started = []
     a.start_new_game = lambda o: started.append(o)
     ng.start()
-    assert started[0]["water"] == "high" and a.settings.water == "high"
+    assert started[0]["water"] == "islands" and a.settings.water == "islands"
     pygame.event.clear()
 
 
 def test_preview_keys_generation_and_bridges():
-    from wasteland.preview import (BRIDGE_DECK, PreviewCache, _generate, key_water, make_key,
-                                   render_preview)
+    from wasteland.preview import (BRIDGE_DECK, BRIDGE_DECK_HIGH, PreviewCache, _generate,
+                                   key_water, make_key, render_preview)
     assert make_key(5, "small", 2) == (5, 64, 2, "mid", "mixed")
     assert make_key(5, "small", 2, water="normal") == (5, 64, 2, "mid", "mixed")
     assert make_key(5, "small", 2, "mid", "mixed", "high") == (5, 64, 2, "mid", "mixed", "high")
@@ -783,10 +792,19 @@ def test_preview_keys_generation_and_bridges():
     bd = m.bridges[0]
     cx, cy = bd.centre_px()
     c = s.get_at((int(cx / TILE * 4), int(cy / TILE * 4)))[:3]
-    assert c == BRIDGE_DECK
+    # (section 48: a high bridge is drawn a little brighter)
+    assert c == (BRIDGE_DECK_HIGH if bd.high else BRIDGE_DECK)
     cache = PreviewCache()
     k = cache.request(5, "small", 2, "mid", "mixed", "high")
     assert k == hk and cache.wait(k, 20) is not None
+    # section 47: lakes / islands keys, the layout the seed picked
+    from wasteland.mapgen import WATER_LAYOUTS
+    for level in ("lakes", "islands"):
+        lk = make_key(5, "small", 2, water=level)
+        assert lk[5] == level and key_water(lk) == level
+        lm = _generate(lk)
+        assert lm.water == level and lm.water_layout in WATER_LAYOUTS[level]
+    assert m.water_layout in WATER_LAYOUTS["high"]
 
 
 def test_app_water_options_and_cli():
@@ -797,7 +815,10 @@ def test_app_water_options_and_cli():
         parse_args(["--water", "flood"])
     o = App.new_game_options({"faction": "coalition", "seed": 3, "water": "high"})
     assert o["water"] == "high"
-    for bad in ("flood", None, 3):
+    for level in ("lakes", "islands"):
+        assert parse_args(["--water", level]).water == level
+        assert App.new_game_options({"seed": 3, "water": level})["water"] == level
+    for bad in ("flood", "ocean", None, 3):
         assert App.new_game_options({"seed": 3, "water": bad})["water"] == "normal"
     assert App.new_game_options({"seed": 3})["water"] == "normal"
 
@@ -809,6 +830,12 @@ def test_settings_keep_the_water_level(tmp_path, monkeypatch):
     s.water = "high"
     s.save()
     assert UserSettings.load().water == "high"
+    s.water = "islands"
+    s.save()
+    assert UserSettings.load().water == "islands"
+    s.water = "lava"                              # a newer build's level: back to normal
+    s.save()
+    assert UserSettings.load().water == "normal"
 
 
 def test_bridge_data_is_documented():

@@ -345,6 +345,34 @@ class StormMixin:
                     return (cx, cy)
         return None
 
+    def nearest_land_drop(self, x: float, y: float,
+                          max_tiles: int = STORM_LAND_SEARCH_TILES
+                          ) -> Optional[Tuple[float, float]]:
+        """Centre (px) of the nearest tile within ``max_tiles`` of (x, y)
+        where an aircraft can come down / set a vehicle down (section 47):
+        ground as in :meth:`_storm_ground_ok` (land, no deck, no building,
+        no fire).  Units standing there are not checked (:meth:`cmd_unload`
+        finds a free spot around it).  None: open water all around - the AI
+        uses it so a drop or a storm landing never targets the sea."""
+        x, y = self.clamp_point(x, y)
+        tx, ty = int(x // TILE), int(y // TILE)
+        if self._storm_ground_ok(tx, ty):
+            return ((tx + 0.5) * TILE, (ty + 0.5) * TILE)
+        for r in range(1, int(max_tiles) + 1):
+            best = None
+            for oy in range(-r, r + 1):
+                for ox in range(-r, r + 1):
+                    if max(abs(ox), abs(oy)) != r:
+                        continue
+                    cx, cy = (tx + ox + 0.5) * TILE, (ty + oy + 0.5) * TILE
+                    d = (cx - x) ** 2 + (cy - y) ** 2
+                    if (best is None or (d, oy, ox) < best[0]) \
+                            and self._storm_ground_ok(tx + ox, ty + oy):
+                        best = ((d, oy, ox), cx, cy)
+            if best is not None:
+                return (best[1], best[2])
+        return None
+
     def _storm_ground_ok(self, rx: int, ry: int) -> bool:
         """Tile (rx, ry) can take an aircraft / a vehicle coming down in the
         storm: on the map, passable (no water / cliff), no bridge deck (it
