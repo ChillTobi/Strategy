@@ -110,6 +110,7 @@ class Backdrop:
             if rng.random() < density:
                 pts = self._building(rng, x, base, bw, bh)
                 pygame.draw.polygon(s, color, pts)
+                self._detail_building(s, rng, x, base, bw, bh, color, windows)
                 # exposed steel frame sticking out of the broken top
                 if rng.random() < 0.35 and bw > 24:
                     body_y = base - bh + bh // 3
@@ -130,6 +131,53 @@ class Backdrop:
                         s.fill(windows, (wx, wy, 3, 4))
             x += bw + rng.randint(-4, int(w * 0.02))
         return s
+
+    @staticmethod
+    def _detail_building(s: pygame.Surface, rng: random.Random, x: int, base: int, bw: int, bh: int,
+                         color, windows) -> None:
+        """Make a silhouette read as a ruined tower: window grid, floor slabs, a sunlit
+        edge, a collapsed corner, rooftop clutter and dangling cables."""
+        dark = tuple(max(0, int(c * 0.55)) for c in color[:3])
+        light = tuple(min(255, int(c * 1.35) + 18) for c in color[:3])
+        if bw < 16:
+            return
+        y_lo = base - bh + bh // 2 + 3                 # below the ragged roofline
+        # floor slabs
+        for yy in range(y_lo, base - 4, 11):
+            pygame.draw.line(s, dark, (x + 1, yy), (x + bw - 2, yy), 1)
+        # window grid, many knocked out, a few still lit
+        for yy in range(y_lo + 2, base - 8, 11):
+            for xx in range(x + 4, x + bw - 6, 8):
+                r = rng.random()
+                if r < 0.55:
+                    s.fill(dark, (xx, yy, 4, 6))
+                elif r < 0.62 and windows:
+                    s.fill(windows, (xx, yy, 4, 6))
+        # sunlit left edge and a dark right edge give the block volume
+        pygame.draw.line(s, light, (x + 1, y_lo - 4), (x + 1, base - 2), 1)
+        pygame.draw.line(s, dark, (x + bw - 2, y_lo - 4), (x + bw - 2, base - 2), 2)
+        # collapsed corner: a bite out of the facade showing the dark interior
+        if rng.random() < 0.5:
+            cx = x + bw - rng.randint(8, 14)
+            cy = y_lo + rng.randint(0, 14)
+            pygame.draw.polygon(s, dark, [(cx, cy), (x + bw - 2, cy - 4), (x + bw - 2, cy + 22),
+                                          (cx + 3, cy + 14)])
+            pygame.draw.line(s, color, (cx + 2, cy + 14), (cx - 6, cy + 24), 1)    # hanging slab
+        # rooftop clutter: water tank on stilts / aerial
+        top = base - bh
+        r = rng.random()
+        if r < 0.3 and bw > 22:
+            tx = x + bw // 2
+            pygame.draw.line(s, color, (tx - 4, top + 2), (tx - 4, top - 8), 1)
+            pygame.draw.line(s, color, (tx + 4, top + 2), (tx + 4, top - 8), 1)
+            pygame.draw.rect(s, color, (tx - 6, top - 18, 12, 10))
+        elif r < 0.55:
+            ax = x + rng.randint(4, bw - 5)
+            pygame.draw.line(s, color, (ax, top + 4), (ax, top - rng.randint(10, 26)), 1)
+        # dangling cables
+        if rng.random() < 0.3:
+            ex = x + rng.randint(3, bw - 4)
+            pygame.draw.line(s, dark, (ex, y_lo), (ex + rng.randint(-3, 3), y_lo + rng.randint(14, 30)), 1)
 
     def _foreground(self, w: int, h: int) -> pygame.Surface:
         rng = random.Random(self.seed + 7)

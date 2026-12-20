@@ -3747,3 +3747,9 @@ altitude to `LANDED_ALTITUDE`, `Unit.field_down` makes it a ground target like a
   rockets, pods and salvo rockets use them.
 * `_flame` is layered: igniter click and "foomp", turbulent roar with two slow swirls, a hissing nozzle jet and
   crackle pops; 0.6 s with soft ends so a stream of shots blends into one steady roar.
+
+## 42. Building model and menu skyline polish
+
+- `models._oil_reservoir`: domed roofs, a roof catwalk, a lower manifold, hazard foot bands, valve housings with red valve wheels and a raised bund wall (the 2 x 1 footprint and light plating are unchanged).
+- `models._garrison`: a broken-off roof corner with bent rebar, rubble heaps at the base, window frames and a crack per floor. The 5/8/12 capacity, the sandbags and the banner are unchanged.
+- `menus.Backdrop._detail_building`: every skyline silhouette now gets floor slabs, a window grid (about 55% knocked out, some lit), a sunlit left edge and a dark right edge, sometimes a collapsed corner with a hanging slab, rooftop water tanks or aerials, and dangling cables. It is baked into the cached layers, so it costs nothing per frame.
