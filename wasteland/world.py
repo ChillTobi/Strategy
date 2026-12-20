@@ -2871,7 +2871,7 @@ class World(StormMixin, BridgeMixin):
     def can_set_shell(self, uid, shell: str) -> Tuple[bool, str]:
         """May Artillery ``uid`` switch to shell type ``shell`` ("blast" | "long")?"""
         u = self.get(uid)
-        if u is None or u.kind != "unit" or u.role != "cannon_truck":
+        if u is None or u.kind != "unit" or not u.defn.shells:
             return False, "Not an Artillery"
         if shell not in ("blast", "long"):
             return False, "Unknown shell type"
@@ -4551,7 +4551,7 @@ class World(StormMixin, BridgeMixin):
                 continue
             rings = self._artillery_rings(
                 pid, d, float(mark.get("radius", 0.0)),
-                long_shell=(role == "cannon_truck" and self.has_upgrade(pid, "advanced_shells")))
+                long_shell=(d.shells and self.has_upgrade(pid, "advanced_shells")))
             if rings[1] > best[1]:
                 best = rings
         # plateaus (section 45): the outer ring for an artillery standing 1 /
@@ -4677,7 +4677,7 @@ class World(StormMixin, BridgeMixin):
         my = shooter.y + math.sin(ang) * r0
         dmg = weapon.damage * shooter.damage_for(weapon)
         blast = 1.0
-        if shooter.kind == "unit" and shooter.defn.role == "cannon_truck":
+        if shooter.kind == "unit" and shooter.defn.shells:
             if shooter.shell_long:
                 splash = 0.0                # long-range shells have no blast (section 35)
             elif self.has_upgrade(shooter.owner, "advanced_shells"):
@@ -7749,7 +7749,7 @@ class World(StormMixin, BridgeMixin):
                 tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)
         shell_splash = None
         blast = 1.0
-        if shooter.kind == "unit" and shooter.defn.role == "cannon_truck" and weapon.indirect:
+        if shooter.kind == "unit" and shooter.defn.shells and weapon.indirect:
             if shooter.shell_long:
                 shell_splash = 0.0
             elif self.has_upgrade(shooter.owner, "advanced_shells"):

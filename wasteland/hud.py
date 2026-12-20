@@ -1778,7 +1778,7 @@ class Sidebar:
                     out.add("clear_mark")
             if world.is_artillery(u) and world.marks_of(pid):
                 out.add("fire_mark")
-            if u.role == "cannon_truck" and world.ability_unlocked(pid, u.role, "shells"):
+            if d.shells and world.ability_unlocked(pid, u.role, "shells"):
                 out.add("shell")
             if "land" in d.abilities and u.is_air:
                 out.add("land")
@@ -1925,7 +1925,7 @@ class Sidebar:
             return [u for u in units if u.defn.scanner is not None and not u.td
                     and world.ability_unlocked(u.owner, u.role, "scanner")]
         if ability == "shell":
-            return [u for u in units if u.role == "cannon_truck"
+            return [u for u in units if u.defn.shells
                     and world.ability_unlocked(u.owner, u.role, "shells")]
         if ability == "td":
             return [u for u in units if u.role == "light_heli"

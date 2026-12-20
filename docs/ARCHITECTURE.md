@@ -4375,8 +4375,8 @@ Tests: `tests/test_v51_ship_sounds.py`.
 ## 52. Corvette, U-Boat and sea mines
 
 Two more ships for the Harbor (`produces`), both `naval=True` (own path finder, section 45):
-the Coalition's **Corvette** (`corvette`, 900 oil, medium armour, auto cannon `corvette_cannon`
-with `burst=3`) and the Raiders' **U-Boat** (`u_boat`, 1100 oil x0.9, `submarine=True`,
+the Coalition's **Corvette** (`corvette`, 900 oil, medium armour, shell cannon `corvette_cannon`,
+`indirect`, unguided like the Artillery's) and the Raiders' **U-Boat** (`u_boat`, 1100 oil x0.9, `submarine=True`,
 weapon `torpedo`). Both are slower than any vehicle.
 
 - **Torpedo**: `WeaponDef.naval_only` - `Entity._wet(target)` is true for a ship or a building
@@ -4408,5 +4408,10 @@ weapon `torpedo`). Both are slower than any vehicle.
 - **Sea oil rig fix**: `spawn_building` looked only at land fields (`field_at`), so a sea oil
   rig got `field_id = None` and never pumped. It now falls back to `offshore_at`; saves
   with such a rig are repaired on load.
-- Not done: the AI builds neither ship (it builds no Harbor); the Corvette has no shell
-  upgrades or mark fire.
+- **Corvette cannon**: `UnitDef.shells` (Artillery and Corvette) replaces the old
+  `role == "cannon_truck"` checks - the SHELL button / `cmd_set_shell`, long-shell range and
+  no-blast shells, and the blast shells all work on both. The 150mm Cannon and Advanced
+  Artillery Shells upgrades list the `corvette` role. Its `FortifyDef(mark_when="mobile",
+  mark_range_mult=2.5, min_range=3)` lets it bombard sniper marks while sailing (rings 4 -
+  18.8 tiles); it has no FORTIFY ability.
+- Not done: the AI builds neither ship (it builds no Harbor).

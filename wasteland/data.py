@@ -273,8 +273,8 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=24.0, turret=True),
     # naval update 2 (section 51): the Corvette's auto cannon fires 3-round bursts; the
     # U-Boat's torpedo homes in on ships and waterside buildings only
-    WeaponDef("corvette_cannon", "Auto Cannon", 13, 7.5, 1.6, "autocannon", "bullet", 700,
-              burst=3, turret=True),
+    WeaponDef("corvette_cannon", "Ship Cannon", 60, 7.5, 2.2, "cannon", "shell", 440,
+              splash=22, turret=True, homing=False, splash_falloff=0.8, indirect=True),
     WeaponDef("torpedo", "Torpedo", 150, 8.0, 5.0, "torpedo", "torpedo", 150,
               splash=20.0, naval_only=True),
     WeaponDef("tower_cannon", "Tower Cannon", 85, 9.4, 2.2, "cannon", "shell", 480,
@@ -806,6 +806,8 @@ class UnitDef:
     mixed_capacity: int = 0        # oil it carries with its crane on (mixed mode)
     crane: bool = False            # a crane (mixed mode) builds naval buildings
     submarine: bool = False        # dives (hidden, cannot be shot at) and surfaces (U-Boat)
+    shells: bool = False           # fires shells that Advanced Artillery Shells can switch
+                                   # (Artillery, Corvette)
 
     @property
     def sight_px(self) -> float:
@@ -929,12 +931,17 @@ _UNIT_BASE = {
     # naval update 2 (section 51): the Coalition's Corvette and the Raiders' U-Boat
     "corvette": dict(category="vehicle", armor="medium", hp=650, speed=44, turn_rate=1.6,
                      sight=8, cost=900, build_time=20, produced_at=("harbor",),
-                     weapons=("corvette_cannon",), radius=16, naval=True,
+                     weapons=("corvette_cannon",), radius=16, naval=True, shells=True,
                      abilities=("mine",), factions=("coalition",),
-                     description="Fast patrol ship with an auto cannon that fires 3-round "
-                                 "bursts at ground targets. With the Sea Mines upgrade it "
-                                 "lays up to 3 sea mines, one at a time. Slower than any "
-                                 "vehicle. Built at the {harbor}."),
+                     fortify=FortifyDef(mark_when="mobile", mark_range_mult=2.5,
+                                        mark_precision=0.75, min_range=3.0,
+                                        mark_splash=28.0, mark_scatter=0.3),
+                     description="Patrol ship with a normal shell cannon (ground targets; the "
+                                 "150mm Cannon and Advanced Artillery Shells upgrades work on "
+                                 "it) that also bombards sniper marks from 2.5x range while "
+                                 "sailing (FIRE AT MARK). With the Sea Mines upgrade it lays "
+                                 "up to 3 sea mines, one at a time. Slower than any vehicle. "
+                                 "Built at the {harbor}."),
     "u_boat": dict(category="vehicle", armor="medium", hp=550, speed=40, turn_rate=1.5,
                    sight=7, cost=1100, build_time=24, produced_at=("harbor",),
                    weapons=("torpedo",), radius=16, naval=True, submarine=True,
@@ -993,7 +1000,7 @@ _UNIT_BASE = {
     "cannon_truck": dict(category="vehicle", armor="medium", hp=420, speed=70, turn_rate=2.6,
                          sight=7, cost=900, build_time=14, produced_at=("vehicle_factory",),
                          prereqs=("com_station",),
-                         weapons=("truck_cannon",), radius=12, crushes=True,
+                         weapons=("truck_cannon",), radius=12, crushes=True, shells=True,
                          abilities=("fortify", "hold_fire"),
                          # balance tweaks (section 14): fortified range 1.5x -> 2.1x
                          # (+40 %), mark reach 3x -> 4.5x (+50 %), shells into a
@@ -1896,7 +1903,7 @@ class UpgradeDef:
 
 _UPGRADE_BASE = {
     "cannon_150mm": dict(cost=1500, time=60.0, researched_at="science_center",
-                         roles=("cannon_tower", "heavy", "cannon_truck"),
+                         roles=("cannon_tower", "heavy", "cannon_truck", "corvette"),
                          damage_mult=1.25, range_mult=1.2, shell_speed_mult=1.15,
                          factions=("coalition",),
                          description="+25 % damage, +20 % range and 15 % faster shells for the "
@@ -1970,7 +1977,7 @@ _UPGRADE_BASE = {
                                   "blow up under any enemy ship that comes close - U-Boats "
                                   "included - and show up under radar detection."),
     "advanced_shells": dict(cost=1800, time=75.0, researched_at="science_center",
-                            roles=("cannon_truck",), unlocks=("shells",),
+                            roles=("cannon_truck", "corvette"), unlocks=("shells",),
                             factions=("coalition",),
                             description="The Artillery can switch its shells (SHELL button). "
                                         "Blast shells: +15 % blast damage. Long-range shells: "

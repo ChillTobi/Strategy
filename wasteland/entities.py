@@ -1184,7 +1184,7 @@ class Unit(Entity):
 
     @property
     def shell_long(self) -> bool:
-        return self.shell == "long" and self.defn.role == "cannon_truck"
+        return self.shell == "long" and self.defn.shells
 
     def damage_for(self, w: data.WeaponDef) -> float:
         d = Entity.damage_for(self, w)

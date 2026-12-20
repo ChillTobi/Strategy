@@ -49,7 +49,8 @@ def test_new_ships_are_faction_bound_and_slow():
     assert "corvette" in data.building_def("coalition", "harbor").produces
     assert "u_boat" in data.building_def("raiders", "harbor").produces
     assert "corvette" not in data.building_def("raiders", "harbor").produces
-    assert data.WEAPONS["corvette_cannon"].burst == 3
+    cw = data.WEAPONS["corvette_cannon"]
+    assert cw.projectile == "shell" and cw.warhead == "cannon" and cw.burst == 1
     assert data.WEAPONS["torpedo"].naval_only
 
 
@@ -236,3 +237,44 @@ def test_old_save_of_a_sea_rig_without_field_is_repaired():
     w2 = World.from_dict(d)
     r2 = next(e for e in w2.entities.values() if e.role == "sea_oil_rig")
     assert r2.field_id == f.id
+
+
+# -- the Corvette's normal cannon: 150mm, Advanced Shells and sniper marks ---------------
+def test_corvette_takes_the_cannon_and_shell_upgrades():
+    w = _world("coalition")
+    a, = _sea(w, 1)
+    cv = _ship(w, "corvette", 0, *a)
+    base_dmg = cv.damage_for(data.WEAPONS["corvette_cannon"])
+    w.players[0].upgrades.append("cannon_150mm")
+    w.apply_upgrades(cv)
+    assert cv.damage_for(data.WEAPONS["corvette_cannon"]) > base_dmg * 1.2
+    assert cv.range_mult > 1.15
+    assert cv.defn.shells
+    assert not w.can_set_shell(cv.id, "long")[0]        # needs Advanced Artillery Shells
+    w.players[0].upgrades.append("advanced_shells")
+    assert w.can_set_shell(cv.id, "long")[0]
+    assert w.cmd_set_shell([cv.id], "long") == 1 and cv.shell_long
+
+
+def test_corvette_bombards_a_sniper_mark_while_sailing():
+    w = _world("coalition")
+    a, = _sea(w, 1)
+    cv = _ship(w, "corvette", 0, *a)
+    assert w.is_artillery(cv)
+    hq = next(e for e in w.entities.values() if e.owner == 0 and e.role == "main_building")
+    mx, my = cv.x + 6 * TILE, cv.y
+    w.marks.append({"id": 1, "pid": 0, "x": mx, "y": my, "radius": 40.0, "until": w.time + 999})
+    ok, reason, m = w._mark_check(cv, None)
+    assert ok, reason
+    assert w.cmd_fire_at_mark([cv.id]) == 1 and cv.order == "bombard"
+    _run(w, 6.0)
+    shots = [e for e in w.drain_events() if e.get("type") == "shot"
+             and e.get("weapon") == "corvette_cannon"]
+    assert shots and all(e.get("mark") == 1 for e in shots)
+
+
+def test_corvette_cannon_hits_ground_not_air_and_uboat_has_no_marks():
+    w = _world("raiders")
+    a, = _sea(w, 1)
+    sub = _ship(w, "u_boat", 0, *a)
+    assert not w.is_artillery(sub)
