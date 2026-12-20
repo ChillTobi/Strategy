@@ -463,6 +463,9 @@ map-wide guesses. Spent rigs do not count toward `max_rigs`; once its own oil
 runs low (or after 15 min) the AI also claims contested central fields and
 guards such a rig with a small escort.
 
+Approach modes (direct / avoid / flank / rear, routes around known
+defences, failed-side memory): see section 24.
+
 ## 8. APP — `app.py`, `camera.py`, `hud.py`, `input.py`, `menus.py`, `saveload.py`, `sound.py`, `ui_widgets.py`
 
 * Window: `UserSettings.resolution` (resizable not required), fullscreen option.
@@ -2823,6 +2826,157 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   26 tiles of the base (no armed enemy within 10 tiles, no known danger) are manned with a squad of 4
   idle riflemen (no support, sniper or mutant), preferring larger ones nearer the staging area; a held
   ruin whose garrison fell is topped up. The garrisoned units stay inside (they defend the base).
+
+## 24. Sneaky attack approaches (routes, flanks, memory)
+
+Attack waves (section 7) pick an *approach mode* at launch. Easy waves stay
+direct and behave exactly as before; normal waves steer around towers they
+know and sometimes swing to a flank; hard waves avoid known defences and
+recently seen armies, often come from a flank or the rear, regroup there,
+slip past side fights and change sides after a failed attack. Tests:
+`tests/test_v24_ai_sneaky.py`.
+
+- **Per-call A\* costs.** `PathFinder.find_tiles(sx, sy, gx, gy,
+  max_expansions=MAX_EXPANSIONS, extra=None)` passes `extra` to `_AStar`,
+  which reads it instead of `pf.extra` for this one search. Contract: a list
+  of length `pf.size` (padded index `(ty + 1) * pf.pw + tx + 1`), built fresh
+  by the caller (`list(pf.extra)` + its own costs, so burning tiles still
+  count). Nobody writes it into `pf.extra` or caches it across ticks: fire
+  mutates `pf.extra` in place and the world's background searches read it.
+  `start_search`, `PathSearch` and `find_path` are unchanged.
+- **Modes** (`AIController.wave_mode`, `WAVE_MODES`):
+  `"direct"` = the plain route of section 7 (byte-identical code path);
+  `"avoid"` = the route with the danger overlay; `"flank"` / `"rear"` =
+  overlay + a waypoint beside / behind the target. `_pick_wave_mode` (only at
+  launch, from `_maybe_launch`; `_apply_wave_mode` sets the mode and the
+  waypoint): easy (`route_danger` and `flank_chance` 0) and air-only waves
+  are direct and draw no random numbers; search points, the first wave and
+  targets closer than `FLANK_MIN_TILES` (24) to the staging point are
+  "avoid" (no draw); otherwise one draw against `flank_chance` (or a forced
+  flank, `flank_next`) and one against `rear_share`. A rear wave without
+  room behind the target tries a flank; no usable point gives "avoid".
+  The mode is reset to direct when the wave is gone (top of `_manage_wave`).
+
+  | profile key | easy | normal | hard |
+  |---|---|---|---|
+  | `route_danger` (cost per tile per `DEFENSE_VALUE` point) | 0.0 | 0.025 | 0.04 |
+  | `route_margin` (tiles added to each defence's route radius) | 0 | 1 | 3 |
+  | `route_units` (avoid seen armies) | False | False | True |
+  | `flank_chance` | 0.0 | 0.25 | 0.55 |
+  | `rear_share` (of the flanking waves) | 0.0 | 0.0 | 0.35 |
+  | `flank_noise` (random waypoint score) | 0.0 | 15.0 | 40.0 |
+  | `flank_regroup` | False | False | True |
+  | `approach_memory` (s) | 0.0 | 240.0 | 600.0 |
+  | `sneak_conduct` | False | False | True |
+
+- **Overlay** (`_route_costs(tx, ty, keep_off=False)`, used by every
+  non-direct plan; None when there is nothing to add, then the plain search
+  runs): per known `DEFENSE_VALUE` building a disc of its *route radius*
+  (`_route_radius`: the building's longest weapon range with every range
+  upgrade its faction can research - the AI cannot see research - at least
+  the `DEFENSE_VALUE` radius, plus `route_margin`; e.g. a cannon tower
+  9.4 x 1.2 = 11.3 tiles) around its footprint centre, `c0 = min(ROUTE_TILE_MAX (6), value * route_danger)` with
+  a linear falloff to 50 % at the rim; discs that cover the target
+  (`dist <= (radius + 1)` tiles) count only `ROUTE_TARGET_WEIGHT` (30 %),
+  because the wave has to enter them (this also keeps the search bounded).
+  Hard adds `ROUTE_UNIT_COST` (1.5) discs of `ROUTE_UNIT_RADIUS` (6) around
+  every 8x8-tile cell with at least `ROUTE_UNIT_MIN` (3) armed ground
+  non-economy units seen within `ROUTE_UNIT_TTL` (90 s), and, while
+  `time < bad_route_until`, `ROUTE_BAND_COST` (2) on the 4x4 cells of the
+  corridor a failed wave took. `keep_off` (the first half of a flank / rear
+  route, lead -> waypoint) adds a `ROUTE_TILE_MAX` disc of
+  `FLANK_KEEP_OFF_TILES` (7) around the target itself, so the way to a
+  rear point goes round the target instead of past it. The sum per tile is capped at
+  `ROUTE_COST_CAP` (10). `_find_route` searches with `ROUTE_MAX_EXP` (40000)
+  expansions and falls back to a plain search if that cap is hit or no
+  route comes back. The overlay and searches run only inside `_plan_route`
+  (launch, re-target, off-route at most every 8 s, route stopped short):
+  never per tick or per unit.
+- **Legs.** In non-direct modes a leg whose segment passes a known defence
+  that does not cover the target closer than its route radius
+  (`_leg_crosses_danger`) is shortened to `ROUTE_SAFE_LEG_TILES` (6). Legs
+  never run past the waypoint.
+- **Waypoint** (`_approach_point`): 8 sectors (k x 45 degrees around the
+  target), radius `clamp(0.45 D, 12, 20)` tiles for a flank and
+  `clamp(0.3 D, 10, 14)` for the rear (D = staging-to-target distance),
+  clamped to `[4, size - 5]`, snapped with `nearest_passable(comp=staging
+  component, max_radius=4)`; points within 6 tiles of the target are
+  dropped. The angle of the snapped point off the bearing target -> staging
+  must lie in `FLANK_BAND` (60..120 degrees) or `REAR_BAND` (135..180) give or
+  take `FLANK_BAND_SLACK` (15; penalty `FLANK_ANGLE_PEN` = 40 per 15 degrees
+  outside the band). Score = known defence at the point and at 1/4, 1/2,
+  3/4 of the way to the target (the target's own cover left out) + angle
+  penalty + 250 for a failed sector (100 for its neighbours) +
+  `uniform(0, flank_noise)`. The route is lead -> waypoint -> target
+  (`wave_wp_i` = waypoint index); a route longer than `FLANK_MAX_STRETCH`
+  (2.5) x the octile distance + 10 drops the waypoint. A re-target keeps
+  the mode but routes straight to the new target (the waypoint is only
+  computed at launch).
+- **Regroup** (hard, `flank_regroup`, `_at_waypoint`): once the wave's route
+  index reaches `wave_wp_i - 2` it holds (idle stragglers are moved to the
+  waypoint; holding counts as progress) until `FLANK_REGROUP_SHARE` (75 %)
+  of its ground units are within 5 tiles or `FLANK_REGROUP_S` (20 s) passed;
+  then the waypoint is cleared and the next leg goes out at once.
+- **Watchdog.** Each non-direct `_plan_route` refreshes the progress
+  watchdog (`wave_best = 1e9`), at most `ROUTE_RESET_MAX` (3) times per
+  target (`wave_replans`), so a long detour does not look like a stall but a
+  wave pushed around forever still reaches the direct / abort fallbacks.
+  A stalled flank / rear wave first degrades to "avoid" (waypoint and route
+  dropped, counter `flank_degrades`); the next stall goes direct as in
+  section 7, then the wave is called off.
+- **Passing side defences** (normal / hard, every non-direct wave,
+  `_pass_side_defences`): a known `DEFENSE_VALUE` building that does not
+  cover the target, has not hit a wave unit (`last_attacker`) and has no
+  wave unit within its upgraded weapon range is left out of the wave's
+  fight list: the wave goes round it instead of turning to fight it.
+- **Sneak conduct** (hard, `sneak_conduct`, `_sneaking(cx, cy)`): a flank /
+  rear wave whose remaining route is longer than `SNEAK_HOLD_TILES` (14) and
+  whose centre is more than 14 tiles (straight) from the target starts no
+  side sieges, ignores buildings (towers included) and only fights armed
+  units within `SNEAK_CONTACT_TILES` (6) of a wave unit or that hit one
+  (the wave's own `last_attacker`, never the enemy's order target);
+  the "don't bleed / re-target" block is skipped. A siege already running is
+  still driven, the `_outmatched` / `wave_retreat` recall stays active, and
+  near the target the wave fights and sieges as usual.
+- **Memory** (`_note_approach`, `approach_memory` s; easy none). The approach
+  side `wave_side` is the sector of the waypoint, or (avoid) of the route
+  tile 12 tiles before its end (`_route_sector`). Failure (`_wave_failed`,
+  `wave_size0 >= 4`): the wave was wiped out (also seen in `_think_military`,
+  which prunes dead ids before the wave is driven), emptied by damaged-unit
+  retreats, recalled (beaten or outmatched) or aborted by the watchdog - and
+  only when it failed on its approach (`_approach_tested`): within
+  `APPROACH_BLAME_TILES` (20) path tiles of the target or as many straight
+  tiles from it (the wave centre, else the route tile it had reached). A
+  wave beaten in mid-field blames nothing. Normal remembers the last failed
+  side; hard up to `MAX_BAD_SECTORS` (4) sides plus the corridor
+  (`bad_route_cells`, at most `MAX_BAD_CELLS` = 64 4x4 cells of the route
+  from `ROUTE_BAND_BACK` (32) tiles before the point it had reached, without
+  the last `ROUTE_BAND_SKIP` = 12 tiles), and a failed "avoid" wave forces the next
+  wave to flank (`flank_next`). Success (the target building is gone on
+  arrival) clears that side and the corridor. The core-assault recall, the
+  "too well defended" arrival and partial damaged-unit retreats are neutral.
+  Expired sides are pruned at launch.
+- **Late launch** (normal / hard, `_maybe_launch`): a wave more than
+  `LATE_LAUNCH_AFTER` (240 s) overdue launches with at least
+  `max(4, LATE_LAUNCH_SHARE (0.35) x wave size)` fighters, so a broke AI
+  that cannot grow to its next wave size still attacks. Easy is unchanged.
+- **Information rule.** The feature reads only `known_buildings`,
+  `seen_units` (last-seen positions), own units, terrain and the
+  path finder's components: never enemy fog data or unseen entities.
+- **Determinism.** Random draws only in `_pick_wave_mode` and
+  `_approach_point`, both at launch and from `self.rng`.
+- **Save games** (`to_dict` / `from_dict`, `AI_SAVE_VERSION` stays 1; older
+  or broken values load the defaults): `wave_mode` ("direct"), `wave_wp`
+  (None), `wave_wp_i` (-1; also -1 with the waypoint dropped when it is not
+  an index of `wave_route`), `wave_wp_t` (0.0), `wave_side` (-1, valid
+  -1..7), `wave_replans` (0), `flank_next` (False), `bad_sectors` ([], at
+  most 4 `[sector, until]`), `bad_route_cells` ([], ints, at most 64),
+  `bad_route_until` (0.0); numbers must be finite (inf / NaN load the
+  defaults). Counters (in `COUNTERS`): `avoid_waves`,
+  `flank_waves`, `rear_waves`, `route_detours` (a non-direct route more
+  than 1.15 x the straight distance, once per target), `approach_switches`
+  (a waypoint chosen away from a failed side), `failed_approaches`,
+  `flank_degrades`.
 
 ## 25. Giant map, map types, up to 6 starts, map preview
 

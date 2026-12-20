@@ -176,7 +176,12 @@ mountains are extruded, and everything casts shadows.
   undefended enemy walls with bulldozers and uses recon. The Raiders' AI burns enemy rigs and bases with
   flamethrowers and catapult trucks, the Coalition's AI fires cruise missiles
   at valuable buildings it can see - or, homing, at a valuable unit its
-  sniper designates.
+  sniper designates. How it attacks depends on the level: easy attacks
+  straight down the obvious path. Normal steers its waves out of the range
+  of towers it has seen and sometimes swings to a flank. Hard goes around
+  known defences (even out of upgraded tower range) and recently seen armies, comes in from the side or the rear, slips past
+  side fights, regroups before the push, and attacks from a different side
+  after a failed attack.
 * **Effects**: muzzle flashes, tracers, rocket smoke trails, shells, flak
   bursts, explosions with debris and shockwaves, burning wrecks, scorch marks
   and helicopter crashes.
