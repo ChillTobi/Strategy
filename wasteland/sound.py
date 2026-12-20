@@ -160,12 +160,13 @@ _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_
                  "rocket_launcher": "rocket", "guided_rocket": "guided_rocket",
                  "rocket_pods": "rocket_pods", "ifv_rocket": "rocket", "salvo_rocket": "salvo_rocket",
                  "flamethrower": "flame", "tower_flame": "flame", "tank_flame": "flame",
-                 "fire_barrel": "barrel_throw",
+                 "fire_barrel": "barrel_throw", "corvette_cannon": "autocannon",
+                 "torpedo": "rocket",
                  "mutant_rifle": "rifle"}
 #: fallback by warhead for weapons not listed above
 _WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
                   "rocket": "rocket", "flak": "flak", "he": "salvo_rocket", "flame": "flame",
-                  "fire": "barrel_throw", "sniper": "sniper"}
+                  "fire": "barrel_throw", "sniper": "sniper", "torpedo": "rocket"}
 #: quietest a missile blast gets, however far from the camera (it shakes the map)
 _BLAST_MIN_VOLUME = 0.35
 #: impact sounds by warhead (bombs have their own "bomb_explode" event)
@@ -183,7 +184,7 @@ _WHISTLE_LEAD = 0.85
 _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": "loop_light",
                  "cannon_truck": "loop_truck", "rocket_truck": "loop_truck", "ifv": "loop_heavy",
                  "catapult_truck": "loop_truck", "flame_tank": "loop_truck", "heavy": "loop_heavy",
-                 "bulldozer": "loop_dozer", "harvester": "loop_harvester", "oil_tanker": "loop_dozer",
+                 "bulldozer": "loop_dozer", "harvester": "loop_harvester", "oil_tanker": "loop_dozer", "corvette": "loop_dozer", "u_boat": "loop_dozer",
                  "light_heli": "rotor_light", "heavy_heli": "rotor_heavy"}
 #: the sandstorm's wind bed (section 27): a loop like the engines, but its
 #: level follows ``World.storm_level()`` instead of the units

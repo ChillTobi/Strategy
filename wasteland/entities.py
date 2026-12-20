@@ -360,14 +360,25 @@ class Entity:
         return 0
 
     # -- weapons -----------------------------------------------------------
+    @staticmethod
+    def _wet(target: "Entity") -> bool:
+        """Is ``target`` a ship or a building standing in the water (torpedo targets)?"""
+        if target.kind == "unit":
+            return bool(target.defn.naval)
+        return bool(getattr(target, "in_water", False))
+
     def weapon_hits(self, w: data.WeaponDef, target: "Entity") -> bool:
         """Can weapon ``w`` hit ``target`` (air/ground layer)?"""
+        if w.naval_only and not self._wet(target):
+            return False
         return w.targets_air if target.air_layer else w.targets_ground
 
     def can_attack(self, target: "Entity") -> bool:
         """True if any weapon of this entity can hit ``target``."""
         air = target.air_layer
         for w in self.weapons:
+            if w.naval_only and not self._wet(target):
+                continue
             if (w.targets_air if air else w.targets_ground):
                 return True
         return False
@@ -377,6 +388,8 @@ class Entity:
         best = 0.0
         air = target.air_layer
         for w in self.weapons:
+            if w.naval_only and not self._wet(target):
+                continue
             if (w.targets_air if air else w.targets_ground) and w.range_px > best:
                 best = w.range_px
         if self._lv is not None:
@@ -488,6 +501,8 @@ class Entity:
             # off its flight path (still only in the forward half)
             cone = AIR_FIRE_CONE if self.is_air and self.moving else 0.25
             aligned = abs(angdiff(self.angle, desired)) < cone
+        if self.kind == "unit" and self.defn.submarine and self.sub_state not in ("sub", "surf"):
+            can_fire = False            # coming up / diving: no torpedo (section 51)
         if not can_fire or not aligned:
             return
         magazine = self.ammo_max
@@ -677,6 +692,13 @@ class Unit(Entity):
         self.fortify_t = 0.0        # s left of the current deploy / undeploy
         self.trophy_cd = 0.0        # s until the trophy system can fire again
         self.hidden = False         # stealth: currently hidden from enemies
+        # naval update 2 (section 51): the U-Boat's dive state, the Corvette's mine reload
+        self.sub_state = "sub" if self.defn.submarine else ""   # "sub"|"surfacing"|"surf"|"diving"
+        self.sub_t = 0.0            # s left of the current surfacing / dive
+        self.sub_idle = 0.0         # s on the surface without a target
+        self.mine_cd = 0.0          # s until the Corvette can lay the next mine
+        if self.defn.submarine:
+            self.hidden = True
         self.reveal_t = 0.0         # s the unit stays revealed
         self.still_pos: Optional[Tuple[float, float]] = None   # where it last stood still
         self.last_shot_t = -999.0   # world time of the last shot (stealth shot gap)
@@ -826,7 +848,9 @@ class Unit(Entity):
                # artillery shell type (section 35)
                "shell",
                # old-world landmarks (section 46)
-               "uranium", "uranium_site", "uranium_drop", "uranium_t", "uranium_bid", "rad_t")
+               "uranium", "uranium_site", "uranium_drop", "uranium_t", "uranium_bid", "rad_t",
+               # sea mines and the U-Boat (section 51)
+               "sub_state", "sub_t", "sub_idle", "mine_cd")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
@@ -1491,6 +1515,10 @@ class Unit(Entity):
             world.update_med_vehicle(self, dt)
         if d.outpost is not None:
             world.update_outpost(self, dt)
+        if d.submarine:
+            self._update_sub(world, dt)
+        if self.mine_cd > 0.0:
+            self.mine_cd = max(0.0, self.mine_cd - dt)
         if self.storm_grounded and self._storm_hold(world, dt):
             self.anim += dt
             self.last_pos = (self.x, self.y)
@@ -1663,6 +1691,29 @@ class Unit(Entity):
             if self.still_pos is None or self.still_t >= STEALTH_SETTLE:
                 self.still_pos = (self.x, self.y)
         self.hidden = self.reveal_t <= 0.0
+
+    def _update_sub(self, world, dt: float) -> None:
+        """The U-Boat (section 51): hidden while submerged and while coming up; the first
+        torpedo is fired submerged, then it surfaces (2 s) and fires on; with no target for
+        a while it dives again (2 s, no fire during the dive)."""
+        st = self.sub_state
+        if st in ("surfacing", "diving"):
+            self.sub_t -= dt
+            if self.sub_t <= 0.0:
+                self.sub_state = "surf" if st == "surfacing" else "sub"
+                self.sub_t = 0.0
+                self.sub_idle = 0.0
+                world.emit("sub_state", pid=self.owner, id=self.id, state=self.sub_state,
+                           x=self.x, y=self.y)
+        elif st == "surf":
+            tgt = world.get(self.target_id) if self.target_id is not None else None
+            if tgt is not None and tgt.alive:
+                self.sub_idle = 0.0
+            else:
+                self.sub_idle += dt
+                if self.sub_idle >= data.SUB_AUTO_DIVE and self.order in ("idle", "move"):
+                    world.start_dive(self)
+        self.hidden = self.sub_state in ("sub", "surfacing")
 
     def shot_fired(self, world) -> None:
         """A stealth unit fired: it is only uncovered when the previous shot
