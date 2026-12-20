@@ -1459,6 +1459,18 @@ class WorldRenderer:
                     if dt > 0 and hasattr(fx, "repair_sparks") and rng.random() < dt * 14:
                         fx.repair_sparks(ex, ey, uz)
 
+    @staticmethod
+    def _crane(surf, base, tip, hook) -> None:
+        """A crane at work: boom from ``base`` to ``tip`` (screen px), cable down to the
+        ``hook`` that holds the weld."""
+        pygame.draw.line(surf, (24, 22, 20), base, tip, 5)
+        pygame.draw.line(surf, (236, 190, 52), base, tip, 3)             # yellow boom
+        pygame.draw.line(surf, (255, 232, 140), (base[0], base[1] - 1), (tip[0], tip[1] - 1), 1)
+        pygame.draw.circle(surf, (40, 36, 32), (int(base[0]), int(base[1])), 4)
+        pygame.draw.line(surf, (28, 26, 24), tip, hook, 1)               # cable
+        pygame.draw.rect(surf, (236, 190, 52), (int(hook[0]) - 2, int(hook[1]) - 1, 5, 4))
+        pygame.draw.rect(surf, (24, 22, 20), (int(hook[0]) - 2, int(hook[1]) - 1, 5, 4), 1)
+
     def _draw_dock_repairs(self, surf, buildings, ox, oy, dt) -> None:
         """The Main Dock repairing ships: two welding arcs from its crane tips to every
         ship it mended in the last moments, sparks and a glow on the hull."""
@@ -1482,10 +1494,15 @@ class WorldRenderer:
                 if u is None or not getattr(u, "alive", True):
                     continue
                 uz = getattr(u, "z", 0.0) + 5.0
-                for i, off in enumerate((-9.0, 9.0)):
+                # the dock's crane swings its boom over the ship and lowers a hook
+                sx, sy = u.x + ox, u.y + oy - uz * K
+                tip = (sx + math.sin(self.anim_time * 2.0 + uid) * 4.0, sy - 26.0)
+                hook = (tip[0], sy - 7.0)
+                self._crane(surf, top, tip, hook)
+                for i, off in enumerate((-4.0, 4.0)):
                     if math.sin(self.anim_time * 9.0 + i * 2.3 + b.id + uid) < -0.35:
                         continue
-                    a = (top[0] + off, top[1])
+                    a = (hook[0] + off * 0.5, hook[1])
                     e = (u.x + ox + rng.uniform(-5.0, 5.0) * (1 if i else -1),
                          u.y + oy - uz * K + rng.uniform(-3.0, 3.0))
                     self._arc(surf, a, e)
@@ -1533,6 +1550,12 @@ class WorldRenderer:
                 # sparks fly where the blade touches the building + a few on it
                 ex, ey = self._edge_point(b, u.x + math.cos(u.angle) * u.defn.radius,
                                           u.y + math.sin(u.angle) * u.defn.radius)
+                if u.defn.naval:
+                    # a tanker works with its deck crane: boom over the building, hook on it
+                    ex, ey = self._edge_point(b, u.x, u.y)
+                    tip = (ex + ox, ey + oy0 - 22.0 * K)
+                    self._crane(surf, (u.x + ox, u.y + oy - 9.0 * K), tip,
+                                (tip[0], ey + oy0 - 4.0 * K))
                 for k in range(2):
                     if math.sin(self.anim_time * 11.0 + k * 2.4 + u.id) < -0.2:
                         continue

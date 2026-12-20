@@ -123,3 +123,11 @@ def test_hawk_ammo_bar_follows_the_weapon_mode():
     # the bar over the unit divides by the current magazine, not the chin gun's
     src = inspect.getsource(view)
     assert 'getattr(u, "ammo_max"' in src
+
+
+def test_repairs_are_drawn_with_a_crane():
+    import inspect
+    from wasteland import view
+    src = inspect.getsource(view)
+    assert "def _crane(" in src
+    assert src.count("self._crane(surf") >= 2      # the Main Dock and the tanker

@@ -4639,3 +4639,9 @@ at the Dock (call it now Main Dock)".
   mended this tick; `view._draw_dock_repairs` draws two welding arcs from the dock's roof to each
   such ship plus glow and sparks, for `REPAIR_FLASH` seconds after the last tick.
 Tests: `tests/test_v55_sea_rig_bars.py` (the last two tests).
+
+### 56.2 Repairs with a crane
+Request: "Use a crane for repair". `view._crane` draws a yellow boom, cable and hook. The Main
+Dock swings its boom from the roof over each ship it is mending and lowers the hook, where the
+welding arcs and sparks burn; a tanker in mixed mode repairing a building raises its deck crane
+over the building's edge instead of the bulldozer's blade sparks.
