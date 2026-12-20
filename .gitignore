@@ -7,3 +7,6 @@ tests/.wasteland_home/
 .venv/
 build/
 dist/
+
+# local listening samples (generated, not part of the game)
+sound_samples/

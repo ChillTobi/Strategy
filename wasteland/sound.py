@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 9
+SYNTH_VERSION = 12
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -65,7 +65,7 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocan
             "rocket_pods": 0.12, "salvo_rocket": 0.06, "rocket_hit": 0.06, "flak_burst": 0.06,
             "ricochet": 0.12, "explosion_small": 0.06, "explosion_medium": 0.1,
             "explosion_large": 0.15, "collapse": 0.4, "crumble": 0.15, "click": 0.03,
-            "unit_ready": 0.4, "complete": 0.5, "placed": 0.2, "alert": 2.0, "error": 0.6,
+            "unit_ready": 0.4, "complete": 0.5, "build_complete": 0.5, "placed": 0.2, "alert": 2.0, "error": 0.6,
             "power_down": 2.0, "heal": 0.5, "impact": 0.05, "salvo": 0.5, "bomb_whistle": 0.25,
             "bomb": 0.12, "winch": 0.6, "clunk": 0.3, "repair": 0.8, "repaired": 0.6,
             "reloaded": 0.6, "radar_on": 1.0, "radar_off": 1.0, "cash": 0.3, "switch_on": 0.2,
@@ -94,7 +94,7 @@ _GAIN = {"mg": 0.42, "rifle": 0.38, "pistol": 0.3, "heli_mg": 0.4, "autocannon":
          "rocket_pods": 0.6, "salvo_rocket": 0.45, "rocket_hit": 0.6, "flak_burst": 0.42,
          "ricochet": 0.3, "explosion_small": 0.6, "explosion_medium": 0.8,
          "explosion_large": 0.95, "collapse": 0.6, "crumble": 0.5, "click": 0.5,
-         "unit_ready": 0.55, "complete": 0.6, "placed": 0.6, "alert": 0.6, "error": 0.5,
+         "unit_ready": 0.55, "complete": 0.6, "build_complete": 0.62, "placed": 0.6, "alert": 0.6, "error": 0.5,
          "power_down": 0.6, "heal": 0.5, "impact": 0.55, "salvo": 0.7, "bomb_whistle": 0.4,
          "bomb": 1.0, "winch": 0.5, "clunk": 0.6, "repair": 0.45, "repaired": 0.55,
          "reloaded": 0.5, "radar_on": 0.5, "radar_off": 0.5, "cash": 0.55, "switch_on": 0.45,
@@ -224,6 +224,9 @@ _ATTACK_ORDERS = ("attack", "attack_move", "bomb", "salvo", "sabotage", "attack_
                   "bombard", "ram", "knife", "remote_plant")
 ACK_KINDS = ("select", "move", "attack")
 _ACK_GAP = 0.25
+#: a re-selection this soon after an answer does not interrupt it (recorded lines
+#: are 1-2 s long; orders always cut in)
+_ACK_TALK_GAP = 0.6
 
 
 # ---------------------------------------------------------------------------
@@ -1109,7 +1112,12 @@ def _voice(rng: random.Random, *, kind: str, faction: str) -> List[float]:
             sib = _mul(_bandpass(_noise(rng, m), 4200.0 if not raid else 3400.0, 1.5),
                        [min(1.0, i / (m * 0.3), (m - i) / (m * 0.3)) for i in range(m)])
             _mix(out, _norm(sib, 1.0), _n(lead + t0 - 0.045), 0.3)
-    # field radio: band limit, drive, carrier hiss, squelch at both ends
+    return _radio(rng, out, raid)
+
+
+def _radio(rng: random.Random, out: List[float], raid: bool) -> List[float]:
+    """Field radio: band limit, drive, carrier hiss, squelch at both ends; the
+    Coalition's set is cleaner and ends on a roger beep, the Raiders' crunchier."""
     lo, hi = (480.0, 2300.0) if raid else (380.0, 2900.0)
     out = _lp(_lp(_hp(_hp(out, lo), lo), hi), hi * 1.3)
     out = _sat(_norm(out, 1.0), 4.5 if raid else 2.6)
@@ -1130,6 +1138,70 @@ def _voice(rng: random.Random, *, kind: str, faction: str) -> List[float]:
                                                  for i in range(mb)])
         _mix(out, beep, tail_at - mb - _n(0.01), 0.35)
     return _finish(out, 0.85)
+
+
+#: recorded voice lines (``tools/make_voices.py``): dry speech, radio added here
+VOICE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "voices")
+
+
+def voice_line_files(faction: str, kind: str) -> List[str]:
+    """The recorded lines for one faction and acknowledgement kind (sorted)."""
+    try:
+        names = os.listdir(VOICE_DIR)
+    except OSError:
+        return []
+    pre = f"{faction}_{kind}_"
+    return [os.path.join(VOICE_DIR, f) for f in sorted(names)
+            if f.startswith(pre) and f.endswith(".wav")]
+
+
+def _load_wav(path: str) -> List[float]:
+    """A mono 16-bit WAV as floats at ``RATE`` (linear resampling), with the
+    silence before and after the words trimmed."""
+    import wave
+    with wave.open(path, "rb") as w:
+        sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        raw = w.readframes(w.getnframes())
+    if sw != 2:
+        raise ValueError(f"{path}: 16-bit samples expected")
+    a = array("h")
+    a.frombytes(raw)
+    if sys.byteorder == "big":
+        a.byteswap()
+    src = [a[i] / 32768.0 for i in range(0, len(a), ch)]
+    peak = max((abs(v) for v in src), default=0.0)
+    if peak <= 0.0:
+        return [0.0] * _n(0.1)
+    gate = peak * 0.02
+    lo = next(i for i, v in enumerate(src) if abs(v) > gate)
+    hi = len(src) - next(i for i, v in enumerate(reversed(src)) if abs(v) > gate)
+    src = src[max(0, lo - sr // 100):min(len(src), hi + sr // 25)]
+    if sr == RATE:
+        return src
+    step = sr / RATE
+    m = int((len(src) - 1) / step)
+    out = [0.0] * m
+    for i in range(m):
+        x = i * step
+        k = int(x)
+        f = x - k
+        out[i] = src[k] * (1.0 - f) + src[k + 1] * f
+    return out
+
+
+def _voice_line(rng: random.Random, path: str, *, kind: str, faction: str) -> List[float]:
+    """A recorded line through the field radio: a short lead-in, a little
+    extra drive when the unit is ordered to attack."""
+    raid = faction == "raiders"
+    try:
+        speech = _load_wav(path)
+    except Exception:                       # missing / unreadable file: radio chatter
+        return _voice(rng, kind=kind, faction=faction)
+    lead = _n(0.06)
+    out = [0.0] * lead + _norm(speech, 1.0)
+    if kind == "attack":
+        out = _sat(out, 1.6)
+    return _radio(rng, out, raid)
 
 
 def _death(rng: random.Random) -> List[float]:
@@ -1194,18 +1266,80 @@ def _wrench(rng: random.Random) -> List[float]:
     return _finish(_room(out, rng, 0.08, 0.2, 3000.0), 0.7)
 
 
+def _knock(rng: random.Random, fc: float, ring: Sequence[float], g_ring: float = 0.4,
+           dur: float = 0.06) -> List[float]:
+    """One short steel-on-steel knock: a filtered click with a little ring."""
+    m = _n(dur)
+    out = _norm(_mul(_bandpass(_noise(rng, m), fc * (0.9 + 0.2 * rng.random()), 3.0),
+                     _decay(m, 0.006, 0.0004)), 1.0)
+    _mix(out, _metal(ring, _n(dur * 2.5), 0.03, rng), 0, g_ring)
+    return out
+
+
 def _construct(rng: random.Random) -> List[float]:
-    """Construction site: an impact wrench burst and two hammer blows."""
-    n = _n(0.3)
-    bzz = _mul(_lp(_noise(rng, n), 2500.0),
-               [(0.5 + 0.5 * math.sin(TAU * 62.0 * i / RATE)) * min(1.0, i / 300, (n - i) / 600)
-                for i in range(n)])
-    out = _norm(bzz, 0.5)
-    for at in (0.45, 0.78):
-        _mix(out, _blast(rng, dur=0.3, crack=0.4, blast=0.4, blast_tau=0.01, fc0=3000.0,
-                         fc1=600.0, sub=0.4, sub_hz=120.0, sub_tau=0.02, roll=0.0, tail=0.0,
-                         ring=0.7, ring_hz=(640.0, 1520.0, 2710.0), ring_tau=0.06), _n(at), 0.7)
-    return _finish(_room(out, rng, 0.15, 0.25, 2500.0), 0.75)
+    """A construction site at work (played every ~2 s while a builder works):
+    a rivet-gun burst, an arc welder spitting sparks, a heavy steel plate set
+    down with a clang and a few chain links rattling - shuffled per variant so
+    the site never repeats exactly."""
+    n = _n(1.7)
+    out = [0.0] * n
+    beats = [0.05, 0.6, 1.1]
+    rng.shuffle(beats)
+    # rivet gun: a fast hammering burst with a pneumatic hiss under it
+    t0 = beats[0]
+    hits = rng.randint(8, 12)
+    rate = 15.0 + 5.0 * rng.random()
+    for k in range(hits):
+        _mix(out, _knock(rng, 2400.0, (1180.0, 2630.0, 3900.0), 0.3), _n(t0 + k / rate),
+             0.55 + 0.25 * rng.random())
+    m = _n(hits / rate + 0.05)
+    hiss = _mul(_bandpass(_noise(rng, m), 5200.0, 0.8),
+                [min(1.0, i / 200, (m - i) / 900) for i in range(m)])
+    _mix(out, _norm(hiss, 1.0), _n(t0), 0.12)
+    # arc welder: a buzzing 100 Hz arc with crackling spark pops
+    t1 = beats[1]
+    m = _n(0.42)
+    arc = _mul(_hp(_noise(rng, m), 1500.0),
+               [(0.55 + 0.45 * math.sin(TAU * 100.0 * i / RATE)) * min(1.0, i / 400, (m - i) / 800)
+                for i in range(m)])
+    _mix(out, _norm(arc, 1.0), _n(t1), 0.22)
+    _mix(out, _debris(rng, 0.45, 14, 0.0, 0.42, 2500.0, 6500.0), _n(t1), 0.35)
+    # heavy plate set down: a low thud and a long inharmonic clang
+    t2 = beats[2]
+    _mix(out, _blast(rng, dur=0.35, crack=0.3, blast=0.4, blast_tau=0.012, fc0=1600.0, fc1=300.0,
+                     sub=0.8, sub_hz=75.0 + 20.0 * rng.random(), sub_tau=0.05, roll=0.0,
+                     tail=0.0), _n(t2), 0.7)
+    base = 280.0 + 80.0 * rng.random()
+    _mix(out, _metal((base, base * 2.37, base * 4.11, base * 6.2), _n(0.55), 0.14, rng),
+         _n(t2 + 0.005), 0.45)
+    # a few chain links rattling at the end
+    tc = 1.35 + 0.15 * rng.random()
+    for k in range(rng.randint(3, 6)):
+        _mix(out, _knock(rng, 3600.0, (2100.0, 4300.0), 0.2, 0.03), _n(tc + k * 0.035 * (1 + rng.random())),
+             0.25)
+    return _finish(_room(out, rng, 0.18, 0.3, 2600.0), 0.75)
+
+
+def _build_complete(rng: random.Random) -> List[float]:
+    """A building finishes: locking bolts clunk home, hydraulics hiss, the
+    power comes up with a rising hum, then the radio chime."""
+    n = _n(1.25)
+    out = [0.0] * n
+    for k, at in enumerate((0.0, 0.09)):
+        _mix(out, _blast(rng, dur=0.25, crack=0.4, blast=0.5, blast_tau=0.01, fc0=2200.0,
+                         fc1=400.0, sub=0.7, sub_hz=95.0 - 15.0 * k, sub_tau=0.03, roll=0.0,
+                         tail=0.0, ring=0.4, ring_hz=(520.0, 1310.0), ring_tau=0.05), _n(at), 0.6)
+    m = _n(0.35)
+    hiss = _mul(_bandpass(_noise(rng, m), 3000.0, 0.7), [math.exp(-i / (m * 0.3)) for i in range(m)])
+    _mix(out, _norm(hiss, 1.0), _n(0.12), 0.25)
+    m = _n(0.55)
+    hum = _add(_sweep(55.0, 110.0, m), _sweep(110.0, 220.0, m), 0.5)
+    hum = _add(hum, _sweep(165.0, 330.0, m), 0.25)
+    hum = _mul(_sat(hum, 1.8), [min(1.0, i / (m * 0.6)) * min(1.0, (m - i) / (m * 0.15))
+                                for i in range(m)])
+    _mix(out, _norm(hum, 1.0), _n(0.2), 0.32)
+    _mix(out, _chime([(523.3, 0.08), (784.0, 0.08), (1046.5, 0.26)]), _n(0.62), 0.55)
+    return _finish(_room(out, rng, 0.12, 0.2, 3500.0), 0.8)
 
 
 def _collapse(rng: random.Random) -> List[float]:
@@ -1310,9 +1444,15 @@ def _ui_sounds(rng: random.Random) -> Dict[str, List[float]]:
                             _env(n, 0.001, 3.0)), 0.6)
     s["unit_ready"] = _chime([(659.3, 0.12), (987.8, 0.24)])
     s["complete"] = _chime([(523.3, 0.1), (659.3, 0.1), (784.0, 0.1), (1046.5, 0.3)])
-    s["placed"] = _blast(rng, dur=0.3, crack=0.3, blast=0.7, blast_tau=0.02, fc0=2000.0,
-                         fc1=300.0, sub=0.9, sub_hz=85.0, sub_tau=0.05, roll=0.1, tail=0.0,
-                         ring=0.3, ring_hz=(420.0, 980.0), ring_tau=0.06)
+    placed = _blast(rng, dur=0.35, crack=0.3, blast=0.7, blast_tau=0.02, fc0=2000.0,
+                    fc1=300.0, sub=1.0, sub_hz=70.0, sub_tau=0.07, roll=0.15, tail=0.0,
+                    ring=0.3, ring_hz=(420.0, 980.0), ring_tau=0.06)
+    _mix(placed, _debris(rng, 0.45, 12, 0.03, 0.3, 500.0, 2600.0), 0, 0.35)   # settling gravel
+    m = _n(0.22)
+    _mix(placed, _norm(_mul(_bandpass(_noise(rng, m), 2600.0, 0.9),
+                            [min(1.0, i / 300) * math.exp(-i / (m * 0.35)) for i in range(m)]),
+                       1.0), _n(0.08), 0.18)                                       # hydraulic sigh
+    s["placed"] = _norm(placed, PEAK)
     s["alert"] = _norm(_concat(_mul(_tone(880, _n(0.16), "square"), _env(_n(0.16), 0.005, 0.6)),
                                _silence(0.04),
                                _mul(_tone(660, _n(0.22), "square"), _env(_n(0.22), 0.005, 0.8))),
@@ -1599,12 +1739,23 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     # -- people --------------------------------------------------------------------------
     for fac in data.FACTION_IDS:
         for kind in ACK_KINDS:
-            add(f"voice_{fac}_{kind}", (lambda f, k: lambda r: _voice(r, kind=k, faction=f))(
-                fac, kind), 3)
+            files = voice_line_files(fac, kind)
+            if files:                       # recorded lines, one variant each
+                def lines(f=fac, k=kind, fs=files, it=[0]):
+                    def make(r):
+                        path = fs[it[0] % len(fs)]
+                        it[0] += 1
+                        return _voice_line(r, path, kind=k, faction=f)
+                    return make
+                add(f"voice_{fac}_{kind}", lines(), len(files))
+            else:                           # no recordings: garbled radio chatter
+                add(f"voice_{fac}_{kind}", (lambda f, k: lambda r: _voice(r, kind=k,
+                                                                          faction=f))(fac, kind), 3)
     add("death", _death, 4)
     add("medic", _medic, 1, _P2)
     add("wrench", _wrench, 2)
-    add("construct", _construct, 1, _P2)
+    add("construct", _construct, 3, _P2)
+    add("build_complete", _build_complete, 1)
     return R
 
 
@@ -2412,7 +2563,7 @@ class SoundManager:
                 self.play("unit_ready")
             elif t == "building_complete":
                 if event.get("role") != data.WALL_ROLE:     # wall segments stay quiet
-                    self.play("complete")
+                    self.play("build_complete")
             elif t in ("building_placed", "build_queued"):
                 self.play("placed")
             elif t == "under_attack":
@@ -2747,8 +2898,12 @@ class SoundManager:
         now = self._clock()
         if now - self._ack_t < _ACK_GAP:
             return None
-        if any(v.ack and now - v.start < v.length * 0.7 for v in self._voices):
-            return None                      # the last answer is still talking
+        talking = [v for v in self._voices if v.ack and now - v.start < v.length * 0.7]
+        if talking:
+            if kind == "select" and now - self._ack_t < _ACK_TALK_GAP:
+                return None                  # quick re-selection: let it finish
+            for v in talking:                # a new order cuts the old answer short
+                self._release(v, now, 60)
         speaker = next((u for u in units if u.defn.category == "infantry"), None) or \
             next((u for u in units if u.defn.category == "air"), None) or units[0]
         name = None
