@@ -1460,16 +1460,41 @@ class WorldRenderer:
                         fx.repair_sparks(ex, ey, uz)
 
     @staticmethod
-    def _crane(surf, base, tip, hook) -> None:
-        """A crane at work: boom from ``base`` to ``tip`` (screen px), cable down to the
-        ``hook`` that holds the weld."""
-        pygame.draw.line(surf, (24, 22, 20), base, tip, 5)
-        pygame.draw.line(surf, (236, 190, 52), base, tip, 3)             # yellow boom
-        pygame.draw.line(surf, (255, 232, 140), (base[0], base[1] - 1), (tip[0], tip[1] - 1), 1)
-        pygame.draw.circle(surf, (40, 36, 32), (int(base[0]), int(base[1])), 4)
-        pygame.draw.line(surf, (28, 26, 24), tip, hook, 1)               # cable
-        pygame.draw.rect(surf, (236, 190, 52), (int(hook[0]) - 2, int(hook[1]) - 1, 5, 4))
-        pygame.draw.rect(surf, (24, 22, 20), (int(hook[0]) - 2, int(hook[1]) - 1, 5, 4), 1)
+    def _crane(surf, foot, hook, mast: float = 30.0) -> None:
+        """A tower crane at work (screen px): a lattice mast on ``foot``, a horizontal jib
+        reaching out over ``hook`` with a counter-jib, counterweight and cab behind it,
+        a trolley on the jib and a cable down to the hook that holds the weld."""
+        fx, fy = float(foot[0]), float(foot[1])
+        hx, hy = float(hook[0]), float(hook[1])
+        top = min(fy - mast, hy - 16.0)                         # the jib stays above the hook
+        side = 1.0 if hx >= fx else -1.0
+        reach = max(16.0, abs(hx - fx) + 6.0)
+        dark, yel, hi = (24, 22, 20), (236, 190, 52), (255, 232, 140)
+        # lattice mast: two legs with zig-zag bracing
+        for dx in (-2, 2):
+            pygame.draw.line(surf, dark, (fx + dx, fy), (fx + dx, top), 1)
+        n = max(2, int((fy - top) // 6))
+        for i in range(n):
+            y0 = fy - (fy - top) * i / n
+            y1 = fy - (fy - top) * (i + 1) / n
+            pygame.draw.line(surf, yel, (fx - 2 if i % 2 else fx + 2, y0),
+                             (fx + 2 if i % 2 else fx - 2, y1), 1)
+        # jib (long, over the work) and counter-jib (short, with the counterweight)
+        tipx, backx = fx + side * reach, fx - side * 11.0
+        pygame.draw.line(surf, dark, (backx, top), (tipx, top), 4)
+        pygame.draw.line(surf, yel, (backx, top), (tipx, top), 2)
+        pygame.draw.line(surf, hi, (fx, top - 1), (tipx, top - 1), 1)
+        pygame.draw.polygon(surf, dark, [(fx - 2, top - 2), (fx + 2, top - 2), (fx, top - 9)])
+        pygame.draw.line(surf, dark, (fx, top - 9), (tipx, top), 1)       # tie rods
+        pygame.draw.line(surf, dark, (fx, top - 9), (backx, top), 1)
+        pygame.draw.rect(surf, (70, 66, 60), (int(backx - 3), int(top), 6, 6))   # counterweight
+        pygame.draw.rect(surf, dark, (int(fx - 3), int(top + 1), 6, 5))          # cab
+        pygame.draw.rect(surf, (150, 200, 230), (int(fx - 2), int(top + 2), 3, 2))
+        # trolley, cable and hook
+        pygame.draw.rect(surf, dark, (int(hx) - 3, int(top) + 2, 6, 3))
+        pygame.draw.line(surf, (28, 26, 24), (hx, top + 4), (hx, hy), 1)
+        pygame.draw.rect(surf, yel, (int(hx) - 2, int(hy) - 1, 5, 4))
+        pygame.draw.rect(surf, dark, (int(hx) - 2, int(hy) - 1, 5, 4), 1)
 
     def _draw_dock_repairs(self, surf, buildings, ox, oy, dt) -> None:
         """The Main Dock repairing ships: two welding arcs from its crane tips to every
@@ -1496,9 +1521,8 @@ class WorldRenderer:
                 uz = getattr(u, "z", 0.0) + 5.0
                 # the dock's crane swings its boom over the ship and lowers a hook
                 sx, sy = u.x + ox, u.y + oy - uz * K
-                tip = (sx + math.sin(self.anim_time * 2.0 + uid) * 4.0, sy - 26.0)
-                hook = (tip[0], sy - 7.0)
-                self._crane(surf, top, tip, hook)
+                hook = (sx + math.sin(self.anim_time * 2.0 + uid) * 3.0, sy - 7.0)
+                self._crane(surf, (top[0], top[1] + 8.0), hook, 34.0)
                 for i, off in enumerate((-4.0, 4.0)):
                     if math.sin(self.anim_time * 9.0 + i * 2.3 + b.id + uid) < -0.35:
                         continue
@@ -1553,9 +1577,8 @@ class WorldRenderer:
                 if u.defn.naval:
                     # a tanker works with its deck crane: boom over the building, hook on it
                     ex, ey = self._edge_point(b, u.x, u.y)
-                    tip = (ex + ox, ey + oy0 - 22.0 * K)
-                    self._crane(surf, (u.x + ox, u.y + oy - 9.0 * K), tip,
-                                (tip[0], ey + oy0 - 4.0 * K))
+                    self._crane(surf, (u.x + ox, u.y + oy - 5.0 * K),
+                                (ex + ox, ey + oy0 - 4.0 * K), 22.0)
                 for k in range(2):
                     if math.sin(self.anim_time * 11.0 + k * 2.4 + u.id) < -0.2:
                         continue
