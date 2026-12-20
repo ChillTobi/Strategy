@@ -304,7 +304,7 @@ def test_backdrop_scene_is_alive_and_survives_resizes():
     for _ in range(300):                       # 30 s of menu time: fly-bys, flashes, a rocket
         b.update(0.1, (800, 500))
     kinds = {x["type"] for x in b._actors}
-    assert {"car", "bird"} <= kinds
+    assert "bird" in kinds and "car" not in kinds
     b.draw(a)
     first = pygame.image.tostring(a, "RGB")
     b.update(0.5, (800, 500))
@@ -317,7 +317,7 @@ def test_backdrop_scene_is_alive_and_survives_resizes():
     for _ in range(5):
         b.update(0.1, (800, 500))
         b.draw(a)
-    assert any(x["type"] == "car" for x in b._actors)
+    assert not any(x["type"] == "car" for x in b._actors)
 
 
 def test_backdrop_events_happen_over_time():

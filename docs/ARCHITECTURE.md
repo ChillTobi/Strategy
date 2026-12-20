@@ -3753,7 +3753,7 @@ altitude to `LANDED_ALTITUDE`, `Unit.field_down` makes it a ground target like a
 `menus.Backdrop` now draws separate layers (sky with stars, a sun and slow god rays; a far and a near ruined skyline
 that sway against each other for parallax; a haze band; the foreground with the broken highway, pylon, a car wreck
 and a crashed helicopter) and animates on top of them: smoke columns with flickering additive fire glow and rising
-embers, a convoy of tank / truck / buggy silhouettes on the road (dust behind it, a new one when it has gone),
+embers (there are no vehicles on the road: they read as floating, so the convoy was removed),
 helicopter fly-bys every 14-26 s, vultures circling, distant explosions flashing on the horizon every 4-9 s, and a
 rocket with a smoke trail every 16-30 s that ends in a flash. The layers are cached per window size (`_build`);
 the scene costs about 5 ms per frame at 1100x650.
