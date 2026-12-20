@@ -590,11 +590,11 @@ def test_walls_block_paths_and_free_them_when_destroyed():
     w.players[0].oil = 1000
     for y in range(0, w.map.height):
         w.spawn_building(0, "concrete_wall", 30, y)
-    a, b = w.pf.component(20, 20), w.pf.component(40, 20)
+    a, b = w.pf.component(20, 24), w.pf.component(40, 24)      # off the arena oil fields
     assert a and b and a != b
     wall = w.get(w.building_grid[20 * w.map.width + 30])
     w.kill(wall)
-    assert w.pf.component(20, 20) == w.pf.component(40, 20)
+    assert w.pf.component(20, 24) == w.pf.component(40, 24)
 
 
 def test_moving_units_repath_around_a_new_wall():

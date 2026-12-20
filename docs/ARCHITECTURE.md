@@ -3672,3 +3672,24 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
 * **Oil rig under construction** no longer blocks direct scooping: `World._field_rig_done` (a *finished* rig)
   replaces "any rig" in `field_problem`; harvesters keep scooping the free field tiles and switch to the rig when
   it is done.  Deep fields still need a rig.
+
+## 37. Outpost exit rule, Bastion price, shell speed, 2x2 oil fields, reservoir contact
+
+* **Recon Outpost rings** (`view._draw_outpost_overlays`) animate slowly: phases `t * 0.25` (detection ring) and
+  `-t * 0.18` (sensing ring), previously `t * 6.0` / `-t * 4.0`.
+* **Exit rule.** `World.outpost_deployed(u)` is true while an outpost is `deploying` / `fortified`. Then
+  `unload_cargo` releases only `outpost_extras(u)` (never the two sniper crew); with no extras `unload_here` emits
+  `cannot_move` ("Fold up the outpost first - the snipers stay inside while it is deployed") and the HUD UNLOAD
+  button is disabled with the same reason. Folded up again, everybody may leave.
+* **Prices.** Coalition `heavy` (Bastion Tank) costs 1600; the Scrap Crawler (Raiders `heavy`) keeps 1080
+  (`_round_cost(1200 * cost_m)`).
+* **150mm Cannon** adds `UpgradeDef.shell_speed_mult = 1.15`: `Entity.upgrade_shell_speed` scales the speed of
+  every `shell` projectile of cannon tower, Bastion Tank and Artillery (both `fire` and `fire_at_point`).
+* **Oil fields.** Map generator 3 (`GENERATOR_VERSION = 3`) trims every field to the 2x2 core of an oil rig
+  (`commit_field`). Generators 1 and 2 are untouched, so old seeds and saves keep their maps. In `World.__init__`
+  all oil-field tiles are blocked in the path finder (`pf.set_blocked`), so ground units never drive over a field;
+  `pf.terrain_passable` stays true, so rigs can still be placed. Harvesters scoop from the 8-neighbourhood ring
+  around the field (`World.field_spot`).
+* **Oil reservoir placement.** `placement_problem` requires the footprint to be edge-adjacent to an own refinery
+  or to another own oil reservoir (`World._depot_contact`); otherwise "Must touch a Refinery or another Oil
+  Reservoir". The AI anchors its reservoirs at the refinery (`ai._anchor`).
