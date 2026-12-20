@@ -22,7 +22,7 @@ import random
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
-from .entities import (FIRE_HOLD, FORTIFIED_REASON, PATROL_MAX_POINTS, Building, Entity, Projectile, Unit, gap,
+from .entities import (FIRE_HOLD, FORTIFIED_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, gap,
                        point_rect_dist)
 from .mapgen import OIL, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
@@ -3303,6 +3303,7 @@ class World(StormMixin):
                     found += 1
                 e.reveal(dd.duration)
         b.recon_cd = dd.cooldown
+        b.detect_t = dd.duration
         self.emit("detector", pid=b.owner, id=b.id, x=b.x, y=b.y, radius=dd.radius_px,
                   found=found, duration=dd.duration)
         return True
@@ -3419,6 +3420,34 @@ class World(StormMixin):
             u.fortify_t = max(0.0, min(f.deploy_time, left))
             n += 1
             self.emit("fortify", pid=u.owner, id=u.id, state=u.fortify_state, x=u.x, y=u.y)
+        return n
+
+    @staticmethod
+    def can_stance(u) -> bool:
+        """Armed fighters (not builders, harvesters or medics) have a stance."""
+        d = u.defn
+        return (u.kind == "unit" and bool(u.weapons) and not d.can_harvest and not d.can_build
+                and not d.can_heal and not u.immobile)
+
+    def cmd_stance(self, ids, stance: Optional[str] = None) -> int:
+        """Set the stance of fighters: "normal", "offense" (chase enemies far longer) or
+        "defense" (stay around the post).  ``None`` cycles normal -> offense -> defense.
+        Returns the number changed."""
+        n = 0
+        for u in self._units(ids):
+            if not self.can_stance(u):
+                continue
+            want = stance
+            if want is None:
+                want = STANCES[(STANCES.index(u.stance) + 1) % len(STANCES)]
+            if want not in STANCES or want == u.stance:
+                continue
+            u.stance = want
+            if want == "defense" and u.order in ("idle", "guard"):
+                u.guard_pos = (u.x, u.y)         # defends where it stands now
+            if u.order in ("idle", "guard") and u.chase_pos is not None:
+                u.chase_pos = None
+            n += 1
         return n
 
     def cmd_fire_on_sight(self, ids, on: Optional[bool] = None) -> int:
@@ -5090,6 +5119,8 @@ class World(StormMixin):
                                   "inner": inner, "outer": outer}
         if d.can_fire_on_sight:
             out["fire_on_sight"] = {"on": u.fire_on_sight}
+        if self.can_stance(u):
+            out["stance"] = {"value": u.stance}
         if d.can_hold_fire:
             out["hold_fire"] = {"on": u.hold_fire,
                                 "paused": u.order if u.hold_fire and u.order == "bombard"
@@ -6069,7 +6100,8 @@ class World(StormMixin):
             return
         self._help_t[victim.id] = now
         owner = victim.owner
-        radius = (HELP_RADIUS_BUILDING if victim.kind == "building" else HELP_RADIUS_UNIT) * TILE
+        base_radius = (HELP_RADIUS_BUILDING if victim.kind == "building" else HELP_RADIUS_UNIT) * TILE
+        radius = base_radius * 1.5     # offense units come from further (stance filter below)
         seen = self.is_visible_to(attacker, owner)
         vx, vy = victim.x, victim.y
         for u in self._query(vx, vy, radius):
@@ -6079,7 +6111,9 @@ class World(StormMixin):
             d = u.defn
             if (d.can_heal or d.can_field_repair or d.can_harvest or d.can_build
                     or u.carried_by is not None or getattr(u, "hold_fire", False)
-                    or not u.fire_on_sight):
+                    or not u.fire_on_sight or u.stance == "defense"):
+                continue                    # (a defending unit holds its post)
+            if u.stance != "offense" and math.hypot(u.x - vx, u.y - vy) > base_radius:
                 continue
             cur = self.get(u.target_id) if u.target_id is not None else None
             if cur is not None and cur.alive:
@@ -6475,20 +6509,45 @@ class World(StormMixin):
             return False, "Unload the oil at a refinery first"
         return True, ""
 
+    def nearest_main_building(self, u: Unit):
+        """The own finished main building (Command Center / Stronghold) nearest to ``u``."""
+        best, bd = None, 1e18
+        for b in self.buildings_of(u.owner):
+            if b.alive and b.complete and b.role == "main_building":
+                d = math.hypot(b.x - u.x, b.y - u.y)
+                if d < bd:
+                    best, bd = b, d
+        return best
+
+    def apply_tanker(self, u: Unit, on: bool) -> None:
+        """The actual mode switch (orders end; a tanker cannot build or repair)."""
+        u.clear_orders(self)
+        u.tanker = bool(on)
+        u.defn = data.tanker_def(u.faction) if on else data.unit_def(u.faction, "bulldozer")
+        u.harvest_state = ""
+        self.emit("tanker_mode", pid=u.owner, id=u.id, on=bool(on), x=u.x, y=u.y)
+
     def cmd_tanker(self, ids, on: bool) -> int:
-        """Switch bulldozers between build mode and tanker mode.  Returns the
-        number switched.  Orders end; a tanker cannot build or repair."""
+        """Switch bulldozers between build mode and tanker mode.  A bulldozer must
+        be at its main building to change: next to it it switches at once, else it
+        drives there first (order ``modechange``).  Returns the number switched or
+        sent."""
         n = 0
         for u in self._units(ids):
             ok, reason = self.can_set_tanker(u.id, on)
             if not ok:
                 self.emit("cannot_build", pid=u.owner, reason=reason)
                 continue
-            u.clear_orders(self)
-            u.tanker = bool(on)
-            u.defn = data.tanker_def(u.faction) if on else data.unit_def(u.faction, "bulldozer")
-            u.harvest_state = ""
-            self.emit("tanker_mode", pid=u.owner, id=u.id, on=bool(on), x=u.x, y=u.y)
+            hq = self.nearest_main_building(u)
+            if hq is None:
+                self.emit("cannot_build", pid=u.owner, reason="Needs a main building to change mode")
+                continue
+            if point_rect_dist(u.x, u.y, *hq.rect_px()) <= MODE_CHANGE_REACH * TILE:
+                self.apply_tanker(u, on)
+            else:
+                u.clear_orders(self)
+                u.order = "modechange"
+                u.mode_bid, u.mode_want, u.tries = hq.id, bool(on), 0
             n += 1
         return n
 

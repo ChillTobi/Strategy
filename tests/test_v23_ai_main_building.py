@@ -145,7 +145,9 @@ def test_ai_switches_a_spare_bulldozer_to_tanker_mode_and_pumps():
     w, ai, f, ds = _tank_world()
     w.players[1].oil = 100.0                       # room in the storage
     ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
-    assert ai.tanker_modes == 1 and sum(1 for d in ds if d.tanker) == 1
+    assert ai.tanker_modes == 1
+    run(w, 90)                                    # it drives to the main building to change
+    assert sum(1 for d in ds if d.tanker) == 1
     # the tanker is not counted as a builder or harvester; the other dozer stays a builder
     dozers, harv, _ = ai._classify_units()
     assert len(dozers) == 1 and not harv and len(ai.tanker_list) == 1
@@ -170,6 +172,7 @@ def test_ai_tanker_goes_back_to_building_when_it_is_in_danger_or_nothing_is_left
     w, ai, f, ds = _tank_world()
     w.players[1].oil = 100.0
     ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
+    run(w, 90)                                    # (the mode changes at the main building)
     tk = [d for d in ds if d.tanker][0]
     # the field's tanker share is used up: an empty tanker changes back
     for g in w.map.oil_fields:
@@ -178,6 +181,7 @@ def test_ai_tanker_goes_back_to_building_when_it_is_in_danger_or_nothing_is_left
     tk.cargo = 0.0
     tk.order = "idle"
     ai._manage_tankers(*ai._classify_units()[:1], w.buildings_of(1))
+    run(w, 90)
     assert not tk.tanker
 
 

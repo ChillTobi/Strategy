@@ -47,7 +47,7 @@ def test_barrels_do_not_change_the_rest_of_the_map():
 
 def _tanker(w, x, y, pid=0):
     t = w.spawn_unit(pid, "bulldozer", x, y)
-    assert w.cmd_tanker([t.id], True) == 1
+    w.apply_tanker(t, True)
     return t
 
 
@@ -204,7 +204,7 @@ def barrel_scene(app):
             if m.in_bounds(tx + dx, ty + dy):
                 p.explored[(ty + dy) * m.width + tx + dx] = True
     h = w.spawn_unit(0, "bulldozer", b["x"] + 4 * TILE, b["y"])
-    w.cmd_tanker([h.id], True)                         # barrels are loaded by tankers
+    w.apply_tanker(h, True)                            # barrels are loaded by tankers
     motion(app, (500, 360))
     g.camera.center_on(b["x"], b["y"])
     app.step(1 / 60)
