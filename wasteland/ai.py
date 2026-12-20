@@ -117,7 +117,7 @@ PROFILES: Dict[str, dict] = {
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
                      rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
-                     catapult_truck=0.3, ifv=1.5),
+                     catapult_truck=0.3, ifv=1.5, flame_tank=0.4),
     ),
     "normal": dict(
         think=0.8, first_attack=270.0, attack_interval=135.0, wave_min=6, wave_growth=2,
@@ -143,7 +143,7 @@ PROFILES: Dict[str, dict] = {
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
                      rocket_truck=2.0, sniper=0.9, engineer=0.6, flamethrower=1.2,
-                     catapult_truck=0.9, ifv=1.3),
+                     catapult_truck=0.9, ifv=1.3, flame_tank=0.9),
     ),
     "hard": dict(
         think=0.5, first_attack=180.0, attack_interval=110.0, wave_min=6, wave_growth=3,
@@ -172,7 +172,7 @@ PROFILES: Dict[str, dict] = {
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
                      rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
-                     catapult_truck=1.8, ifv=2.5),
+                     catapult_truck=1.8, ifv=2.5, flame_tank=1.6),
     ),
 }
 
@@ -180,7 +180,7 @@ PROFILES: Dict[str, dict] = {
 ARMY_ROLES = ("soldier", "rocket_soldier", "medic", "buggy", "cannon_truck", "aa_jeep",
               "heavy", "light_heli", "rocket_truck", "sniper", "engineer",
               # faction update (Raiders only; production filters by faction)
-              "flamethrower", "catapult_truck",
+              "flamethrower", "catapult_truck", "flame_tank",
               # section 15: the Coalition's Patrol Jeep (its buggy is gone)
               # and (balance pass) its IFV
               "patrol_jeep", "ifv",
@@ -197,7 +197,7 @@ SMART_TARGET_WEIGHT = {"harvester": 0.35, "oil_rig": 0.5, "power_plant": 0.55,
                        "cannon_tower": 1.1, "flak_tower": 1.0, "rocket_truck": 0.8,
                        "heavy_heli": 0.8, "science_center": 0.7, "sniper": 0.6,
                        "engineer": 0.5, "flamethrower": 0.6, "catapult_truck": 0.6,
-                       "missile_launcher": 0.6}
+                       "flame_tank": 0.6, "missile_launcher": 0.6}
 
 #: oil fields further away than this (tiles) are only claimed after 5 minutes
 NEAR_EXPANSION_TILES = 34

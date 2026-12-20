@@ -1629,7 +1629,40 @@ def _catapult_truck(f, P) -> UnitModel:
                      lazy_variants=tuple(variants))
 
 
+def _flame_tank(f, P) -> UnitModel:
+    """Raiders' Flame Tank (section 39): a light tracked hull with a fuel tank on the back and a
+    turret whose long nozzle spits the flame."""
+    m = Model()
+    for yc in (-7.0, 7.0):
+        m.add(_track(-13.0, 13.0, yc, 4.6, 5.4, P, 5))
+    m.add(box_at(-12.0, -5.0, 1.8, 12.0, 5.0, 5.4, P.rust2))
+    m.add(prism_y([(-13.0, 5.4), (12.0, 5.4), (14.4, 6.6), (10.6, 8.6), (-12.4, 8.6)],
+                  -9.0, 9.0, P.rust))
+    m.add(box_at(-9.0, -9.4, 5.6, -2.0, -9.0, 8.2, P.blue))              # mismatched plate
+    m.add(box_at(2.0, 9.0, 5.6, 8.0, 9.4, 8.0, P.rust3))
+    m.add(box_at(8.0, -9.0, 8.0, 10.0, 9.0, 8.6, (0, 0, 0), team=True))
+    # fuel tanks and hoses on the rear deck
+    for y in (-4.4, 0.0, 4.4):
+        m.add(cylinder(2.0, 5.6, 10, P.olive if y == 0.0 else (150, 46, 30),
+                       x=-8.0, y=y, z=8.6))
+    m.add(beam((-8.0, -5.5, 12.4), (-8.0, 5.5, 12.4), 0.7, 0.7, P.gun))
+    m.add(cylinder(0.8, 5.0, 6, P.gun, x=-12.0, y=-6.6, z=8.6))             # exhaust
+    m.add(cylinder(1.0, 0.7, 6, P.black, x=-12.0, y=-6.6, z=13.6))
+    for y in (-3.0, 0.0, 3.0):
+        m.add(_spike((12.6, y, 5.8), (15.4, y, 6.0), 0.6, P.metal2))
+    t = Model()
+    t.add(cylinder(4.2, 0.9, 10, P.gun, z=8.6))
+    t.add(box_at(-4.0, -3.2, 9.4, 3.4, 3.2, 12.8, P.rust3))
+    t.add(box_at(-3.4, -3.2, 12.8, 2.6, 3.2, 13.4, P.rust2))
+    t.add(cyl_between((3.4, 0, 11.0), (13.6, 0, 11.0), 0.8, 8, P.gun))          # nozzle
+    t.add(cyl_between((8.0, 0, 11.0), (9.4, 0, 11.0), 1.2, 8, P.metal2))
+    t.add(cyl_between((13.6, 0, 11.0), (14.6, 0, 11.0), 1.3, 8, P.black))
+    t.add(cylinder(0.7, 1.4, 6, (255, 150, 40), x=13.4, y=1.6, z=11.8))          # pilot flame
+    return UnitModel(body=m, turret=t, turret_mount=(0.0, 0.0), muzzle=(14.8, 11.0))
+
+
 _UNIT_BUILDERS = {
+    "flame_tank": _flame_tank,
     "bulldozer": _bulldozer,
     "harvester": _harvester,
     "soldier": lambda f, P: _infantry(f, P, "soldier"),
