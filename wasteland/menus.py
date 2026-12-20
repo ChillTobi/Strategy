@@ -42,7 +42,7 @@ class Backdrop:
 
     The scene is built from separate layers that sway against each other (parallax):
     sky with a hazy sun and slow god rays, a far and a near ruined skyline, a hazy
-    ground layer with a moving convoy, and the foreground (broken highway, pylon,
+    ground layer, and the foreground (broken highway, pylon,
     rubble). On top of that the scene is alive: smoke columns with flickering fire
     glow and rising embers, distant explosions flashing on the horizon, a rocket
     streaking across, helicopters crossing the sky, vultures circling and drifting dust.
@@ -331,29 +331,12 @@ class Backdrop:
         return g
 
     # -- animation --------------------------------------------------------
-    def _spawn_convoy(self, size: Tuple[int, int]) -> None:
-        w, h = size
-        rng = self._rng
-        x = -40.0
-        direction = 1 if rng.random() < 0.6 else -1
-        if direction < 0:
-            x = w + 40.0
-        for kind in rng.sample(("tank", "truck", "buggy", "tank", "truck"), 4):
-            self._actors.append(dict(type="car", kind=kind, x=x, dir=direction, t=0.0,
-                                     speed=rng.uniform(16, 22) * h / 720))
-            x -= direction * rng.uniform(70, 100) * h / 720
-
     def update(self, dt: float, size: Tuple[int, int]) -> None:
         self.t += dt
         rng = self._rng
         w, h = size
-        if size not in self._seeded:                      # a convoy is already on the road
+        if size not in self._seeded:                      # (re)seed the sky for this window size
             self._seeded.add(size)
-            self._actors = [a for a in self._actors if a["type"] != "car"]
-            self._spawn_convoy(size)
-            for a in self._actors:
-                if a["type"] == "car":
-                    a["x"] += a["dir"] * w * 0.15
             self._actors = [a for a in self._actors if a["type"] != "bird"]
             for k in range(3):
                 self._actors.append(dict(type="bird", cx=rng.uniform(0.2, 0.7) * w,
@@ -409,12 +392,7 @@ class Backdrop:
         for a in self._actors:
             a["t"] += dt
             ty = a["type"]
-            if ty == "car":
-                a["x"] += a["dir"] * a["speed"] * dt
-                if rng.random() < dt * 6:                # dust kicked up behind
-                    self._particles.append([a["x"] - a["dir"] * 14, 0.845 * h, -a["dir"] * 10,
-                                            -rng.uniform(2, 8), 0.0, rng.uniform(2.5, 4.5)])
-            elif ty == "heli":
+            if ty == "heli":
                 a["x"] += a["dir"] * a["speed"] * dt
             elif ty == "rocket":
                 a["x"] += a["dir"] * 330.0 * dt
@@ -427,52 +405,64 @@ class Backdrop:
                                               r=int(40 * h / 720)))
         self._actors = [a for a in self._actors if not a.get("dead") and (
             (a["type"] == "bird") or (a["type"] == "rocket") or
-            (-120 < a["x"] < w + 120 or (a["type"] == "car" and a["t"] < 1.0)))]
-        # keep the road busy: a new convoy once the last one is gone
-        if not any(a["type"] == "car" for a in self._actors):
-            self._spawn_convoy(size)
+            (-160 < a["x"] < w + 160))]
         for f in self._flashes:
             f["t"] += dt
         self._flashes = [f for f in self._flashes if f["t"] < f["life"]]
 
     # -- actor silhouettes ---------------------------------------------------
     @staticmethod
-    def _draw_car(surf, x, y, kind, d, s, t):
-        col, lamp = (14, 9, 9), (255, 170, 80)
-        def P(pts):
-            return [(x + d * px * s, y + py * s) for px, py in pts]
-        if kind == "tank":
-            pygame.draw.rect(surf, col, (x - 17 * s, y - 5 * s, 34 * s, 5 * s))              # tracks
-            pygame.draw.polygon(surf, col, P([(-16, -5), (16, -5), (13, -10), (-13, -10)]))
-            pygame.draw.polygon(surf, col, P([(-6, -10), (7, -10), (5, -16), (-4, -16)]))
-            pygame.draw.line(surf, col, (x + d * 5 * s, y - 13 * s), (x + d * 24 * s, y - 14 * s),
-                             max(1, int(2 * s)))
-        elif kind == "truck":
-            pygame.draw.polygon(surf, col, P([(-18, -4), (-18, -13), (4, -13), (4, -8), (14, -8),
-                                              (14, -4)]))
-            pygame.draw.polygon(surf, col, P([(5, -8), (5, -13), (10, -13), (13, -8)]))
-            for wx in (-12, -3, 9):
-                pygame.draw.circle(surf, col, (int(x + d * wx * s), int(y - 2 * s)), max(2, int(3 * s)))
-        else:
-            pygame.draw.polygon(surf, col, P([(-10, -4), (-10, -8), (-3, -9), (0, -13), (6, -13),
-                                              (9, -8), (11, -4)]))
-            for wx in (-6, 7):
-                pygame.draw.circle(surf, col, (int(x + d * wx * s), int(y - 2 * s)), max(2, int(3 * s)))
-        pygame.draw.circle(surf, lamp, (int(x + d * 15 * s), int(y - 6 * s)), max(1, int(1.3 * s)))
-
-    @staticmethod
     def _draw_heli(surf, x, y, d, big, t, s):
-        col = (16, 10, 10)
-        L = (1.5 if big else 1.0) * 22 * s
-        pygame.draw.ellipse(surf, col, (x - L, y - 7 * s, 2 * L, 14 * s))
-        pygame.draw.polygon(surf, col, [(x - d * L * 0.8, y - 3 * s), (x - d * L * 2.1, y - 6 * s),
-                                        (x - d * L * 2.1, y - 3 * s), (x - d * L * 0.8, y + 3 * s)])
-        pygame.draw.line(surf, col, (x, y - 7 * s), (x, y - 11 * s), 2)
-        blur = abs(math.sin(t * 40.0))                       # spinning rotor blur
-        rl = L * (1.7 + 0.2 * blur)
-        pygame.draw.line(surf, col, (x - rl, y - 11 * s), (x + rl, y - 11 * s), 2)
+        """A dark helicopter silhouette: tapered fuselage with a canopy bubble, tail boom
+        with fin and spinning tail rotor, skids, a blurred main rotor disc, and on the big
+        gunship stub wings with rocket pods. A warm rim light runs along the top edge."""
+        col, rim = (14, 9, 9), (92, 52, 34)
+        k = (1.45 if big else 1.0) * s
+        tilt = -0.05 * d                                       # nose slightly down in flight
+
+        def P(pts):
+            return [(x + d * px * k, y + (py + px * tilt) * k) for px, py in pts]
+
+        # tail boom, fin and the tail rotor
+        pygame.draw.polygon(surf, col, P([(-16, -4), (-50, -3.2), (-50, -0.6), (-16, 2.5)]))
+        pygame.draw.polygon(surf, col, P([(-44, -2.5), (-53, -14), (-47.5, -14), (-39, -1.5)]))
+        pygame.draw.polygon(surf, col, P([(-45, -1), (-52, 3), (-47, 3), (-41, 0)]))   # tail plane
+        ang = t * 38.0
+        tr = 6.5 * k
+        tx, ty = P([(-51, -8)])[0]
+        pygame.draw.line(surf, col, (tx + math.cos(ang) * 1.5, ty - tr * abs(math.cos(ang)) - 1),
+                         (tx - math.cos(ang) * 1.5, ty + tr * abs(math.cos(ang)) + 1), 2)
+        # fuselage with the canopy bubble at the front
+        body = P([(27, 3.5), (22, -4), (13, -8.5), (0, -10), (-12, -8), (-19, -3.5),
+                  (-17, 4), (-6, 8.5), (10, 8.5), (22, 7)])
+        pygame.draw.polygon(surf, col, body)
+        pygame.draw.lines(surf, rim, False, P([(27, 3.5), (22, -4), (13, -8.5), (0, -10), (-12, -8)]), 1)
+        pygame.draw.polygon(surf, (36, 20, 16), P([(24, 2.5), (20.5, -3.2), (13, -6.8), (11, 1)]))  # canopy
+        if big:                                                # stub wings with rocket pods
+            pygame.draw.polygon(surf, col, P([(2, 1), (-9, 1), (-10, 4), (3, 4)]))
+            for off in (-8.0, 3.0):
+                pygame.draw.rect(surf, col, (min(x + d * off * k, x + d * (off + 7) * k),
+                                             y + (5.5 + off * tilt) * k, 7 * k, 3.2 * k))
+        # skids on two struts
+        for ax in (-6, 10):
+            pygame.draw.line(surf, col, *P([(ax, 7.5), (ax - 1, 12)]), 1)
+        pygame.draw.line(surf, col, *P([(-12, 12.5), (17, 12.5)]), 2)
+        pygame.draw.line(surf, col, *P([(17, 12.5), (21, 10.5)]), 2)
+        # mast, hub and the main rotor: a flat blurred disc plus two blades
+        hx, hy = P([(0, -15)])[0]
+        pygame.draw.line(surf, col, *P([(0, -10), (0, -15)]), 3)
+        rl = (40 if big else 36) * k
+        disc = pygame.Surface((int(2 * rl) + 4, 12), pygame.SRCALPHA)
+        pygame.draw.ellipse(disc, (14, 9, 9, 46), (0, 1, disc.get_width(), 10))
+        surf.blit(disc, (int(hx - disc.get_width() / 2), int(hy - 6)))
+        ph = t * 33.0
+        for sgn in (1, -1):
+            ex = hx + sgn * math.cos(ph) * rl
+            pygame.draw.line(surf, col, (hx, hy), (ex, hy + sgn * math.sin(ph) * 2.2), 2)
+        # blinking navigation light on the tail fin
         if int(t * 2) % 2 == 0:
-            pygame.draw.circle(surf, (255, 60, 40), (int(x - d * L * 2.0), int(y - 5 * s)), 2)
+            nx, ny = P([(-51, -13)])[0]
+            pygame.draw.circle(surf, (255, 70, 50), (int(nx), int(ny)), max(1, int(1.6 * k)))
 
     def draw(self, surf: pygame.Surface) -> None:
         size = surf.get_size()
@@ -529,11 +519,6 @@ class Backdrop:
             g.set_alpha(int(220 * max(0.2, flick)))
             surf.blit(g, (int(ex + mid_dx) - g.get_width() // 2, int(ey) - g.get_height() // 2),
                       special_flags=pygame.BLEND_RGB_ADD)
-        for a in self._actors:                                   # the convoy on the road
-            if a["type"] == "car":
-                bob = math.sin(a["t"] * 9.0 + a["x"]) * 0.6 * s
-                self._draw_car(surf, a["x"] + mid_dx * 0.4, 0.845 * h + bob, a["kind"], a["dir"],
-                               1.15 * s, a["t"])
         puffs = self._puff_imgs()
         for p in self._particles:
             life = p[4] / p[5]
