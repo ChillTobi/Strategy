@@ -2186,6 +2186,23 @@ class InputController:
                 return br["state"] != "destroyed"
         return w.map.ground_passable(tx, ty)
 
+    def _ship_passable_as_known(self, tx: int, ty: int, wx: float, wy: float) -> bool:
+        """Can a ship be at tile (tx, ty) as this player knows it: open water,
+        under a HIGH bridge or where a bridge fell; not on land or under a
+        standing LOW bridge (as the player last saw the deck)."""
+        w = self.world
+        m = w.map
+        if not m.in_bounds(tx, ty):
+            return False
+        if getattr(w, "bridges", None):
+            br = w.bridge_at(wx, wy, self.pid)
+            if br is not None:
+                bid = br.get("id")
+                high = bool(m.bridges[bid].high) if isinstance(bid, int) and \
+                    0 <= bid < len(m.bridges) else False
+                return br["state"] == "destroyed" or high
+        return not m.ship_blocked(tx, ty)
+
     def _command_kind(self, target, wx: float, wy: float) -> str:
         """What a right click at (wx, wy) on ``target`` would do.
 
@@ -2221,8 +2238,14 @@ class InputController:
                 m = self.world.map
                 p = self.world.players[self.pid]
                 explored = (not m.in_bounds(tx, ty)) or p.explored[ty * m.width + tx]
-                if explored and not self._ground_passable_as_known(tx, ty, wx, wy):
-                    return "invalid"
+                if explored:
+                    # ships sail on water, the others drive / walk on land: the
+                    # spot is a move if any selected unit can get there
+                    ships = any(u.defn.naval for u in units)
+                    ground = any(not u.defn.naval for u in units)
+                    if not ((ground and self._ground_passable_as_known(tx, ty, wx, wy))
+                            or (ships and self._ship_passable_as_known(tx, ty, wx, wy))):
+                        return "invalid"
             return "move"
         if target.owner != self.pid:
             return "move"
