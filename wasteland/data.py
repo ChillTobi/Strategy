@@ -184,6 +184,11 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
     WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 10.125, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
+    # balance pass: the IFV's own cannon - the main building's warhead, but
+    # lighter (12 instead of 22) and short-ranged (6.5 tiles instead of
+    # 10.125: the main building's gun alone keeps its long range)
+    WeaponDef("ifv_cannon", "IFV Cannon", 12, 6.5, 0.35, "autocannon", "bullet", 900,
+              targets_air=True, turret=True),
     # IFV: anti-air and anti-armour rocket, reloads in 4 s
     # (air only, shorter range and a fifth of the rockets fly wide)
     WeaponDef("ifv_rocket", "IFV Rocket", 60, 5.5, 4.0, "rocket", "rocket", 320,
@@ -784,7 +789,7 @@ _UNIT_BASE = {
     # Patrol Jeep (section 15): Coalition only; its buggy is Raiders only
     "ifv": dict(category="vehicle", armor="medium", hp=520, speed=80, turn_rate=2.8,
                 sight=9, cost=950, build_time=16, produced_at=("vehicle_factory",),
-                weapons=("hq_machine_cannon", "ifv_rocket"), radius=13, troop_capacity=5,
+                weapons=("ifv_cannon", "ifv_rocket"), radius=13, troop_capacity=5,
                 factions=("coalition",),
                 description="Infantry fighting vehicle: medium armour, a machine cannon "
                             "and an anti-air rocket launcher (reloads in 4 s, short "

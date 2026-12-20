@@ -4180,8 +4180,13 @@ class World:
         try:
             self.damage(t, rc.damage, u.owner, u.id)
             for e in victims:
-                d = math.hypot(e.x - x, e.y - y)
-                if d <= r + e.radius:
+                if e.kind == "unit":
+                    d = math.hypot(e.x - x, e.y - y)
+                    hit = d <= r + e.radius
+                else:       # (buildings have no radius: distance to the footprint)
+                    d = point_rect_dist(x, y, *e.rect_px())
+                    hit = d <= r
+                if hit:
                     self.damage(e, 0.5 * rc.damage * max(0.0, 1.0 - d / (r + 24)),
                                 u.owner, u.id)
         finally:

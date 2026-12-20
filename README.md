@@ -157,7 +157,16 @@ mountains are extruded, and everything casts shadows.
   of towers it has seen and sometimes swings to a flank. Hard goes around
   known defences (even out of upgraded tower range) and recently seen armies, comes in from the side or the rear, slips past
   side fights, regroups before the push, and attacks from a different side
-  after a failed attack.
+  after a failed attack. Each AI plays its own faction: the Coalition's AI
+  mixes a few IFVs into its army (one per 12 combat units, 14 on normal),
+  meets flamethrowers with armour rather than jeeps, and (on hard) only
+  saves for its missile launcher after 14 minutes; the Raiders' AI leans on
+  its Scrap Crawlers in place of the artillery it lacks. On normal and hard
+  an AI that banks oil at its army limit trains up to half again as many
+  units (easy never does), and a rich normal or hard AI adds its second
+  factory from 10 minutes. Both factions' AIs build fewer helicopters
+  against an army full of anti-air, and an AI that has lost all its oil rigs
+  sells a spare harvester (or a building) to rebuild one.
 * **Effects**: muzzle flashes, tracers, rocket smoke trails, shells, flak
   bursts, explosions with debris and shockwaves, burning wrecks, scorch marks
   and helicopter crashes.
@@ -639,7 +648,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 6.5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop: one scanner box |
 | rocket truck | Longbow Rocket Truck | Screamer Truck | factory (needs com station) | 1100 / 990 | 320 / 272 | medium | 72 / 80 | Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s; crushes infantry |
 | heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; the mode is switched on a heliport (also with bombs loaded) Raiders: with **Junk Scanner Drop** it also carries one scanner box (like the Vulture Copter). |
-| ifv (Coalition only) | IFV | - | factory | - / 950 | - / 520 | medium | - / 80 | Machine cannon (22 dmg, air + ground) and a rocket launcher (60 dmg, 7 tiles, reloads in 4 s, air + ground); carries 5 infantry |
+| ifv (Coalition only) | IFV | - | factory | - / 950 | - / 520 | medium | - / 80 | IFV Cannon (12 dmg, 6.5 tiles, air + ground) and an anti-air rocket (60 dmg, 5.5 tiles, reloads in 4 s, air only); carries 5 infantry |
 | sand_mutant (Raiders only) | - | Sand Mutant | barracks (needs science center) | - / 1000 | - / 60 | infantry | - / 170 | Mutant rifle (2x the Raider's damage, +10 % range). Hidden while still (moves up to 3.5 tiles unseen; armed buildings within 2 tiles see it). **DIG IN (I)** on sand/dirt: crawls at 12 % speed unseen, regenerates 6 hp/s, 1.5 s to dig/climb out. **Timed charge**: right-click / SABOTAGE an enemy building, 1 s to plant, goes off after 3 s (main building: 40 % damage); the blast uncovers it (2 s dug in, else 5 s). **Remote charge (Z / right-click an enemy vehicle)** on any ground vehicle, own included, one at a time; **DETONATE (H)** within the ring (a sniper shot, 13.5 tiles): 450 damage, half splash. **KNIFE (Y)**: kills up to 5 visible soldiers within 7 tiles in a row, 30 s recharge. Three sniper shots kill it |
 | (map feature) | Watch Post / Fortified House / Bunker Tower (Coalition), Lookout Shack / Scrap Fort / Junk Citadel (Raiders) | - | neutral ruins drawn as fortified concrete buildings with a grey banner | - | - | building | 700 / 1100 / 1600 | Any infantry (incl. snipers and Sand Mutants) can move in by right-clicking a marked ruin: 5 / 8 / 12 per building. The garrison shoots out with its own weapons; EVACUATE (Q) lets it out; if the building falls the occupants get out hurt. An enemy-held ruin cannot be entered |
 | flamethrower (Raiders only) | - | Torcher | barracks | - / 270 | - / 60 | infantry (immune to flame) | - / 38 | Flamethrower (12 dmg every 0.3 s, 2.5 tiles, ground, flame warhead); leaves burning patches (0.75 tiles, 2.5 s); attacking an oil rig sets it on fire |

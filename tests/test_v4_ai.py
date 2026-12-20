@@ -129,8 +129,11 @@ def duel_medium():
     the Coalition's sniper early on seed 11, and its economy collapses
     before it can afford a missile.  28 minutes since the balance tweaks
     (section 14): with the refinery at 2000 oil the Coalition first rebuilds
-    the refineries the Raiders burn down and buys the missile at ~26 min."""
-    return V4Duel(14, "medium", "normal", "normal", faction="raiders").run(28)
+    the refineries the Raiders burn down and buys the missile at ~26 min.
+    Seed 13 since the second balance pass (section 25): the Raiders spend
+    their banked oil and build more Scrap Crawlers, and on seed 14 they now
+    break the Coalition's economy before the launcher is due."""
+    return V4Duel(13, "medium", "normal", "normal", faction="raiders").run(28)
 
 
 # ---------------------------------------------------------------------------
@@ -163,13 +166,24 @@ def test_hard_raiders_research_napalm_and_besiege_with_catapults(duel_fire):
     assert duel.ais[rp].sieges >= 1, duel.summary()
 
 
-def test_coalition_ai_fires_cruise_missiles_at_what_it_sees(duel_fire):
+def test_hard_coalition_ai_still_fields_its_launcher(duel_fire):
+    """Balance pass (section 25): a hard AI saves for the launcher only from
+    14 min, but it still builds one (on seed 5 the Raiders win at ~24 min,
+    before a missile is loaded - the launch is checked in the normal duel)."""
     duel = duel_fire
+    cp = duel.faction_pid("coalition")
+    assert duel.built[cp]["missile_launcher"] >= 1, duel.summary()
+    assert duel.ais[cp].missiles == duel.events[cp]["missile_launched"]
+
+
+def test_coalition_ai_fires_cruise_missiles_at_what_it_sees(duel_medium):
+    duel = duel_medium
     cp = duel.faction_pid("coalition")
     assert duel.built[cp]["missile_launcher"] >= 1, duel.summary()
     assert duel.events[cp]["missile_bought"] >= 1, duel.summary()
     assert duel.events[cp]["missile_launched"] >= 1, duel.summary()
     assert duel.ais[cp].missiles == duel.events[cp]["missile_launched"]
+    assert duel.strikes, duel.summary()
     for _t, pid, _pt, hit in duel.strikes:
         assert pid == cp
         assert hit, duel.summary()          # never a missile into empty ground

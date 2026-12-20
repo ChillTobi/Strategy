@@ -272,6 +272,11 @@ def test_easy_bombers_fly_alone_and_hard_ones_together():
         w, ai, hq = _setup(difficulty=diff)
         ehq = next(b for b in w.buildings_of(0) if b.role == "main_building")
         _place(w, 0, "refinery", ehq.tx + 6, ehq.ty + 6)
+        # (the start Patrol Jeep's MG counts as air defence since section 25:
+        # it would push the base over the easy bomber's limit)
+        for u in list(w.units_of(0)):
+            if u.role == "patrol_jeep":
+                w.kill(u)
         hx, hy = _open_spot(w, hq.x, hq.y + 3 * TILE)
         helis = [w.spawn_unit(1, "heavy_heli", hx + i * 20, hy) for i in range(3)]
         ai._think_intel()

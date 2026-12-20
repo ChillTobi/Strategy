@@ -59,6 +59,7 @@ _MUZZLE = {
     "rocket_pods": (6.0, 14.0, 6),
     "heli_mg": (14.0, 1.0, 4),
     "hq_machine_cannon": (17.0, 31.0, 6),
+    "ifv_cannon": (13.0, 11.2, 5),     # (models._ifv muzzle; not the main building's)
     "tower_mg": (11.0, 49.0, 4),
     "tower_cannon": (20.0, 23.5, 9),
     "tower_flak": (13.0, 39.0, 5),
@@ -1274,7 +1275,7 @@ class Effects:
             jit = self.rng.uniform(-2.5, 2.5)
             self.tracer(mx, my, mz, tx + jit, ty + jit, tz + (4.0 if tz < 4 else 0.0),
                         w.projectile_speed)
-            if w.burst > 1 or wid in ("hq_machine_cannon",):
+            if w.burst > 1 or wid in ("hq_machine_cannon", "ifv_cannon"):
                 self.tracer(mx, my, mz, tx - jit, ty + jit * 0.5, tz + 3.0, w.projectile_speed)
         elif wid == "salvo_rocket":
             self.launch_blast(mx, my, ang, 0.8)

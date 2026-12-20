@@ -45,6 +45,7 @@ PROFILES: Dict[str, dict] = {
         wave_growth=1,          # extra units per following wave
         wave_max=10,
         army_cap=12,            # combat units alive at once
+        army_spill=False,       # banked oil stretches army_cap (ARMY_SPILL_OIL; not on easy)
         keep_home=0,            # combat units that stay home during a wave
         queue_depth=1,          # production queue length the AI keeps filled
         towers=1,               # light towers in the base
@@ -137,10 +138,12 @@ PROFILES: Dict[str, dict] = {
         route_danger=0.025, route_margin=1, route_units=False, flank_chance=0.25,
         rear_share=0.0, flank_noise=15.0, flank_regroup=False, approach_memory=240.0,
         sneak_conduct=False,
+        # balance pass: fewer IFVs than hard (one per 14 combat units)
+        ifv_share=14, army_spill=True,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
                      rocket_truck=2.0, sniper=0.9, engineer=0.6, flamethrower=1.2,
-                     catapult_truck=0.9, ifv=2.0),
+                     catapult_truck=0.9, ifv=1.3),
     ),
     "hard": dict(
         think=0.5, first_attack=180.0, attack_interval=110.0, wave_min=6, wave_growth=3,
@@ -155,8 +158,12 @@ PROFILES: Dict[str, dict] = {
         snipers=3, engineers=3, mutants=2, ruins=2, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
         recon_pause=0.0, dozer_repair_hp=0.75, manage_power=True, dodge=True,
         crush_hunt=True, walls=1, sell_spent=True,
-        catapults=4, burn_raids=True, launcher_after=540.0, launcher_oil=3000.0,
-        launcher_wait=180.0, missile_save=True, missile_reserve=500.0, missile_min=1000.0,
+        # Coalition AI balance pass: the launcher (Coalition only) comes from
+        # spare oil, or is saved for only late (launcher_after + launcher_wait
+        # = 14 min instead of 12 min) - not an early oil sink that starves the army
+        catapults=4, burn_raids=True, launcher_after=540.0, launcher_oil=4000.0,
+        launcher_wait=300.0, missile_save=True, missile_reserve=1000.0, missile_min=1000.0,
+        army_spill=True,
         counter_hunters=4,
         route_danger=0.04, route_margin=3, route_units=True, flank_chance=0.55,
         rear_share=0.35, flank_noise=40.0, flank_regroup=True, approach_memory=600.0,
@@ -174,7 +181,8 @@ ARMY_ROLES = ("soldier", "rocket_soldier", "medic", "buggy", "cannon_truck", "aa
               # faction update (Raiders only; production filters by faction)
               "flamethrower", "catapult_truck",
               # section 15: the Coalition's Patrol Jeep (its buggy is gone)
-              "patrol_jeep",
+              # and (balance pass) its IFV
+              "patrol_jeep", "ifv",
               # section 21: the Raiders' Sand Mutant (a few, from spare oil)
               "sand_mutant")
 #: fast ground scouts / raiders: the Raiders' buggy, the Coalition's Patrol Jeep
@@ -271,9 +279,31 @@ BOMB_PATIENCE = 300.0
 #: air defence of enemy buildings against a bomber: (value, radius in tiles)
 AIR_DEFENSE_VALUE = {"main_building": (40.0, 7.5), "light_tower": (35.0, 7.5),
                      "flak_tower": (110.0, 9.5)}
+#: balance pass: at most one IFV per this many combat units (its medium
+#: armour shrugs off the Raiders' MGs and flames - a few go a long way);
+#: a profile may override it with ``ifv_share``
+IFV_SHARE = 12
+#: balance pass: the ``army_cap`` counts heads, so an AI of cheap units
+#: (the Raiders' infantry) hit it with the oil piling up to a full storage.
+#: Oil banked above this stretches the cap by one unit per ARMY_SPILL_STEP
+#: (at most half the cap again) - spare oil becomes army, not waste.
+#: Only for profiles with ``army_spill`` (normal / hard: easy banks the most
+#: oil and would field half again its cap for half of every game)
+ARMY_SPILL_OIL = 2500.0
+ARMY_SPILL_STEP = 500.0
+#: ... and a normal AI adds the second vehicle factory hard has from
+#: ``factory2_after`` once this much oil lies unspent after this time
+FACTORY2_RICH_OIL = 4000.0
+FACTORY2_RICH_AFTER = 600.0
+#: parts of the missing artillery weight the Raiders give their heavies
+#: and catapult trucks (were 0.25 / 0.25)
+RAIDER_HEAVY_SHARE = 0.75
+RAIDER_LOBBER_SHARE = 0.1
 #: air defence of recently seen enemy units near a bomb target
 AIR_DEFENSE_UNITS = {"aa_jeep": 45.0, "rocket_soldier": 14.0, "rocket_truck": 25.0,
-                     "light_heli": 15.0}     # feature update 3: Hawks shoot aircraft
+                     "light_heli": 15.0,     # feature update 3: Hawks shoot aircraft
+                     # balance pass: the IFV's cannon and rockets, the jeeps' MGs
+                     "ifv": 45.0, "patrol_jeep": 10.0, "buggy": 8.0}
 #: worth of enemy buildings as bomb-run targets (high-value economy first)
 BOMB_TARGET_VALUE = {"refinery": 10.0, "power_plant": 9.0, "vehicle_factory": 9.0,
                      "heliport": 7.0, "com_station": 7.0, "oil_rig": 6.0, "barracks": 6.0,
@@ -434,6 +464,12 @@ EMERGENCY_SELL_ORDER = ("missile_launcher", "science_center", "com_station", "re
 EMERGENCY_SELL_AFTER = 240.0
 #: s between two emergency sales (the refund must reach the bulldozer / refinery first)
 EMERGENCY_SELL_PAUSE = 10.0
+#: broke: a spare harvester is sold (on a repair station pad) before a building;
+#: at least this many harvesters stay, the drive to the pad may take this long (s)
+EMERGENCY_KEEP_HARVESTERS = 2
+EMERGENCY_HARV_WAIT = 40.0
+#: no oil rig: s the reserve may try to save up its price before anything is sold
+EMERGENCY_RIG_GRACE = 30.0
 POWER_SAVE_ORDER = ("science_center", "missile_launcher", "repair_station", "com_station")
 #: siege: fortified cannon trucks stand this far (tiles) from the defence they
 #: shell (the first distance outside every known defence wins) ...
@@ -774,6 +810,8 @@ class AIController:
         self.missile_save = 0.0                      # oil production keeps for a missile
         self.emergency_need = 0                      # oil kept to restart the economy
         self.emergency_t = -1e9                      # last emergency sale (world time)
+        self.emergency_harv = (None, 0.0)            # harvester driving to be sold, since
+        self.norig_t: Optional[float] = None         # since when no oil rig stands
         self._desig_t: Dict[int, float] = {}         # sniper -> start of its designation
 
     # ------------------------------------------------------------------
@@ -1440,7 +1478,7 @@ class AIController:
                 mdef.missile.cost / 2 if mdef.missile is not None else 0))
             if due or self.world.players[self.pid].oil >= rich:
                 want.append(("missile_launcher", due))
-        if c["vehicle_factory"] < 2 and t >= p["factory2_after"]:
+        if c["vehicle_factory"] < 2 and self._second_factory_due():
             want.append(("vehicle_factory", False))
         if c["barracks"] < 2 and t > 480 and self.difficulty != "easy" and \
                 self.world.players[self.pid].oil > 2500:
@@ -1474,6 +1512,15 @@ class AIController:
             self.planned_essential = essential
             return role
         return None
+
+    def _second_factory_due(self) -> bool:
+        """A second vehicle factory: from ``factory2_after`` (hard), or - balance
+        pass - for a normal AI whose oil piles up unspent (one factory cannot
+        turn it into vehicles fast enough)."""
+        t = self.time
+        return t >= self.prof["factory2_after"] or (
+            t > FACTORY2_RICH_AFTER and self.difficulty != "easy"
+            and self.world.players[self.pid].oil > FACTORY2_RICH_OIL)
 
     # -- tanker mode (section 23) ----------------------------------------
     def _tanker_field(self, u, refs):
@@ -2065,7 +2112,8 @@ class AIController:
             reserve = max(reserve, int(self.missile_save))
         # --- army ---
         n_army = len(combat) + sum(queued(r) for r in ARMY_ROLES)
-        if n_army >= self.prof["army_cap"]:
+        cap = self._army_cap(player.oil - reserve)
+        if n_army >= cap:
             return
         self._set_rally(producers)
         for _ in range(3):
@@ -2088,8 +2136,19 @@ class AIController:
             elif role == "sand_mutant":
                 self.mutant_t = self.time
             n_army += 1
-            if n_army >= self.prof["army_cap"]:
+            if n_army >= cap:
                 return
+
+    def _army_cap(self, spare_oil: float) -> int:
+        """Combat units the AI trains at most: the profile's ``army_cap``,
+        stretched while unspent oil piles up (see ARMY_SPILL_OIL)."""
+        cap = self.prof["army_cap"]
+        if not self.prof.get("army_spill", True):
+            return cap                  # (easy: the cap stays the profile's)
+        extra = spare_oil - ARMY_SPILL_OIL
+        if extra > 0:
+            cap += min(cap // 2, 1 + int(extra // ARMY_SPILL_STEP))
+        return cap
 
     def _train_economy_units(self, dozers, harvesters, own_b, producers, reserve,
                              defending, queued, free_producer) -> bool:
@@ -2160,7 +2219,8 @@ class AIController:
 
     def _enemy_mix(self) -> Dict[str, float]:
         """Fractions of recently seen enemy units per class."""
-        mix = {"air": 0.0, "infantry": 0.0, "light": 0.0, "armored": 0.0, "fire": 0.0}
+        mix = {"air": 0.0, "infantry": 0.0, "light": 0.0, "armored": 0.0, "fire": 0.0,
+               "aa": 0.0}
         n = 0
         ef = data.other_faction(self.faction)
         for v in self.seen_units.values():
@@ -2174,6 +2234,8 @@ class AIController:
             n += 1
             if role in FIRE_ROLES:
                 mix["fire"] += 1        # (also counted in its class below)
+            if not d.flying and any(data.WEAPONS[wid].targets_air for wid in d.weapons):
+                mix["aa"] += 1          # ground anti-air (also counted below)
             if d.flying:
                 mix["air"] += 1
             elif d.category == "infantry":
@@ -2217,19 +2279,34 @@ class AIController:
         weights["patrol_jeep"] = weights.get("patrol_jeep", 0.0) * (1 + 2.5 * mix["infantry"])
         weights["soldier"] *= 1 + 1.5 * mix["infantry"]
         weights["light_heli"] *= 1 + 1.5 * mix["infantry"] - 0.8 * mix["air"]
+        # balance pass: helicopters lose to ground anti-air per oil - fewer of
+        # them the more of the enemy army shoots up
+        weights["light_heli"] *= max(0.3, 1 - 1.5 * mix["aa"])
         # faction update: against flamethrowers / burning barrels infantry
-        # burns - armour (and the air) does not
+        # burns - medium / heavy armour does not (light vehicles take 0.9 of
+        # the fire damage and aircraft are immune anyway)
         if mix["fire"] > 0:
             for r in ("soldier", "rocket_soldier", "medic"):
                 weights[r] = weights.get(r, 0.0) * max(0.3, 1 - 1.5 * mix["fire"])
-            for r in ("buggy", "patrol_jeep", "cannon_truck", "heavy", "light_heli"):
+            for r in ("cannon_truck", "heavy", "ifv"):
                 weights[r] = weights.get(r, 0.0) * (1 + 3 * mix["fire"])
+            for r in ("buggy", "patrol_jeep"):
+                weights[r] = weights.get(r, 0.0) * max(0.5, 1 - 1.5 * mix["fire"])
+        queued = Counter(q.get("role") for b in producers for q in b.queue)
         # rocket trucks: guided rockets hit air, the salvo cracks clusters and bases
         trucks = sum(1 for u in combat if u.defn.salvo is not None)
         weights["rocket_truck"] = weights.get("rocket_truck", 0.0) * (
             1 + 1.5 * mix["air"] + 0.5 * mix["armored"])
         if trucks >= max(2, len(combat) // 4):
             weights["rocket_truck"] = 0.0
+        # balance pass (Coalition only units): one IFV per ``ifv_share``
+        # combat units, Patrol Jeeps at most a quarter of the army
+        ifvs = sum(1 for u in combat if u.role == "ifv") + queued["ifv"]
+        if ifvs >= max(1, len(combat) // self.prof.get("ifv_share", IFV_SHARE)):
+            weights["ifv"] = 0.0
+        jeeps = sum(1 for u in combat if u.role == "patrol_jeep") + queued["patrol_jeep"]
+        if jeeps >= max(3, len(combat) // 4):
+            weights["patrol_jeep"] = 0.0
         inf = sum(1 for u in combat if u.is_infantry and not self._is_support(u))
         medics = sum(1 for u in combat if u.defn.can_heal)
         weights["medic"] = weights["medic"] * 2 if inf >= 4 and medics * 4 < inf else 0.0
@@ -2239,7 +2316,6 @@ class AIController:
         # feature update 3: a few snipers (vs infantry, spotters for the
         # artillery) and engineers (field repair, sabotage); losses are
         # replaced only after ``specialist_gap``
-        queued = Counter(q.get("role") for b in producers for q in b.queue)
         gap = self.prof["specialist_gap"]
         snipers = sum(1 for u in combat if self._is_sniper(u)) + queued["sniper"]
         weights["sniper"] = weights.get("sniper", 0.0) * (1 + 2 * mix["infantry"]) * (
@@ -2269,9 +2345,12 @@ class AIController:
         if not data.unit_available(self.faction, "cannon_truck"):
             # section 14: the Rust Raiders have no artillery - heavies and
             # catapult trucks (still capped below) take a part of its share
+            # (balance pass: mostly the Scrap Crawler - in AI-vs-AI games it
+            # destroys about 3x its price, the catapult about half of it)
             share = self.prof["weights"].get("cannon_truck", 0.0)
-            weights["heavy"] = weights.get("heavy", 0.0) + 0.25 * share
-            weights["catapult_truck"] = weights.get("catapult_truck", 0.0) + 0.25 * share
+            weights["heavy"] = weights.get("heavy", 0.0) + RAIDER_HEAVY_SHARE * share
+            weights["catapult_truck"] = weights.get("catapult_truck", 0.0) + \
+                RAIDER_LOBBER_SHARE * share
         if "catapult_truck" in avail:
             lobbers = sum(1 for u in combat if self._is_lobber(u)) + queued["catapult_truck"]
             defences = any(v[0] in DEFENSE_VALUE for v in self.known_buildings.values())
@@ -2280,7 +2359,7 @@ class AIController:
                 if lobbers < self.prof["catapults"] else 0.0
         # once vehicles are available, infantry becomes the cheap filler;
         # before that, cheap riflemen make up the numbers
-        if "cannon_truck" in avail or "catapult_truck" in avail:
+        if any(r in avail for r in ("cannon_truck", "catapult_truck", "ifv")):
             weights["soldier"] *= 0.6
         elif mix["armored"] + mix["air"] < 0.3:
             weights["rocket_soldier"] *= 0.5
@@ -4457,18 +4536,49 @@ class AIController:
         hq = self._hq()
         self.emergency_need = 0
         if hq is None or self.time < EMERGENCY_SELL_AFTER:
+            if self.emergency_harv[0] is not None:
+                self._release_emergency_harv()
             return
         need = 0
         if not dozers and not any(q.get("role") == "bulldozer" for q in hq.queue):
             need += data.unit_def(self.faction, "bulldozer").cost
         if not any(b.role == "refinery" for b in own_b):
             need += data.building_def(self.faction, "refinery").cost
+        # balance pass: harvesters but no oil rig left (none standing, none being
+        # built) while a free field waits - broke, the economy cannot restart
+        # either.  A planned rig is already kept for by production
+        # (``planned_essential``), so it only counts towards the sale
+        # threshold, not the reserve
+        sale_need = need
+        rig_short = False
+        if not any(b.role == "oil_rig" for b in own_b) and any(
+                u.alive and u.defn.can_harvest and not u.tanker
+                for u in w.units_of(self.pid)) and (
+                self._rig_candidate(own_b, expansion=False) is not None
+                or self._rig_candidate(own_b, expansion=True) is not None):
+            rig_cost = data.building_def(self.faction, "oil_rig").cost
+            rig_short = True
+            if self.norig_t is None:
+                self.norig_t = self.time
+            # (harvesters may still scoop shallow fields: sell only once the
+            # reserve has not brought the price together for a while)
+            if self.time - self.norig_t >= EMERGENCY_RIG_GRACE:
+                sale_need += rig_cost
+            if self.planned != "oil_rig":
+                need += rig_cost
+        if not rig_short:
+            self.norig_t = None
+        oil = w.players[self.pid].oil
+        if self.emergency_harv[0] is not None and (
+                sale_need == 0 or oil >= sale_need or len(self._spare_harvesters()) <=
+                EMERGENCY_KEEP_HARVESTERS):
+            self._release_emergency_harv()      # the sale is no longer needed
         # production keeps this oil (else the refunds of the sold buildings are
         # spent on the army at once and the base is sold off building by building)
         self.emergency_need = need
-        if need == 0:
+        if sale_need == 0:
             return
-        oil = w.players[self.pid].oil
+        need = sale_need
         dozer_cost = data.unit_def(self.faction, "bulldozer").cost
         if not dozers and oil >= dozer_cost and len(hq.queue) < self.prof["queue_depth"] \
                 and not any(q.get("role") == "bulldozer" for q in hq.queue):
@@ -4478,6 +4588,8 @@ class AIController:
                 return
         if oil >= need or self.time - self.emergency_t < EMERGENCY_SELL_PAUSE:
             return
+        if self._emergency_sell_harvester():
+            return
         rank = {r: i for i, r in enumerate(EMERGENCY_SELL_ORDER)}
         spare = [b for b in own_b if b.role in rank and w.can_sell(b.id)[0]]
         if not spare:
@@ -4486,6 +4598,60 @@ class AIController:
         if w.cmd_sell(b.id):
             self.sold += 1
             self.emergency_t = self.time
+
+    def _emergency_sell_harvester(self) -> bool:
+        """Broke: a spare harvester (at least ``EMERGENCY_KEEP_HARVESTERS`` stay)
+        is worth more as oil than a production building.  It must stand on an
+        own repair station pad to be sold: an idle / empty one is sent there
+        and sold on arrival.  True while that sale is under way (no building
+        is sold meanwhile)."""
+        w = self.world
+        harv = self._spare_harvesters()
+        uid, t0 = self.emergency_harv
+        u = w.get(uid) if uid is not None else None
+        if u is not None and u.alive and u.owner == self.pid:
+            if w.can_sell_unit(u.id)[0] and len(harv) > EMERGENCY_KEEP_HARVESTERS:
+                if w.cmd_sell_unit(u.id):
+                    self.sold += 1
+                    self.emergency_t = self.time
+                    self.emergency_harv = (None, 0.0)
+                    return True
+            if u.order == "repair" and self.time - t0 < EMERGENCY_HARV_WAIT:
+                return True             # still driving to the pad
+        self._release_emergency_harv()  # (it did not get there in time)
+        if len(harv) <= EMERGENCY_KEEP_HARVESTERS:
+            return False
+        stations = [b for b in w.buildings_of(self.pid) if w.repair_usable(b)]
+        if not stations:
+            return False
+        # an idle or empty one first (its cargo would be lost)
+        h = min(harv, key=lambda h: (h.order != "idle", h.cargo))
+        st = min(stations, key=lambda b: _dist(b.x, b.y, h.x, h.y))
+        if w.can_sell_unit(h.id)[0]:
+            if w.cmd_sell_unit(h.id):
+                self.sold += 1
+                self.emergency_t = self.time
+                return True
+            return False
+        if w.cmd_repair([h.id], st.id, park=True):
+            self.emergency_harv = (h.id, self.time)
+            return True
+        return False
+
+    def _spare_harvesters(self) -> list:
+        """Own harvesters (not bulldozers in tanker mode)."""
+        return [u for u in self.world.units_of(self.pid)
+                if u.alive and u.defn.can_harvest and not u.tanker]
+
+    def _release_emergency_harv(self) -> None:
+        """Forget the harvester sent to be sold; if it still drives to / waits
+        parked on the repair pad, it is stopped so the harvester manager
+        sends it back to work (a parked full-hp unit would stay for good)."""
+        uid = self.emergency_harv[0]
+        self.emergency_harv = (None, 0.0)
+        u = self.world.get(uid) if uid is not None else None
+        if u is not None and u.alive and u.owner == self.pid and u.order == "repair":
+            self.world.cmd_stop([u.id])
 
     # -- walls (hard) ----------------------------------------------------------
     def _build_wall(self, dozer, own_b) -> bool:
@@ -4664,7 +4830,10 @@ class AIController:
                     self.hq_garrisons += n
                     sent.update(go)
                 # 3. a bulldozer in danger hides while the main building stands at full health
-                if b.dozer_room > 0 and b.hp >= b.max_hp - 1e-6:
+                # (not while one is already on its way in: the slot is taken)
+                if b.dozer_room > 0 and b.hp >= b.max_hp - 1e-6 and not any(
+                        u.defn.can_build and u.garrison_site == -b.id
+                        for u in w.units_of(self.pid)):
                     for u in w.units_of(self.pid):
                         if (u.defn.can_build and u.carried_by is None
                                 and u.order in ("idle", "build", "repair_building", "move")
@@ -5969,6 +6138,9 @@ class AIController:
             "burn_t": self.burn_t,
             "missile_wait_t": self.missile_wait_t,
             "launcher_empty_t": self.launcher_empty_t,
+            # balance pass (older saves have none)
+            "emergency_harv": [self.emergency_harv[0], self.emergency_harv[1]],
+            "norig_t": self.norig_t,
             "counters": {k: getattr(self, k) for k in COUNTERS},
             # counter-fire (older saves have none)
             "flash_seen": [[int(k)] + list(v) for k, v in self.flash_seen.items()],
@@ -6073,6 +6245,14 @@ class AIController:
         ai.missile_wait_t = None if mw is None else float(mw)
         le = d.get("launcher_empty_t")
         ai.launcher_empty_t = None if le is None else float(le)
+        # balance pass (older saves have none of these)
+        try:
+            eh = d.get("emergency_harv") or [None, 0.0]
+            ai.emergency_harv = (None if eh[0] is None else int(eh[0]), float(eh[1]))
+        except (TypeError, ValueError, IndexError):
+            ai.emergency_harv = (None, 0.0)
+        nr = d.get("norig_t")
+        ai.norig_t = float(nr) if _num(nr) else None
         counters = d.get("counters") or {}
         for k in COUNTERS:
             setattr(ai, k, int(counters.get(k, 0)))
