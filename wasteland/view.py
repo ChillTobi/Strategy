@@ -704,6 +704,7 @@ class WorldRenderer:
 
         # ---- repair arcs (rig tips -> unit on the pad) ---------------------
         self._draw_repairs(surf, buildings, ox, oy, amb_dt)
+        self._draw_dock_repairs(surf, buildings, ox, oy, amb_dt)
         # ---- bulldozer / engineer work: repair sparks, sabotage charges -----
         self._draw_field_work(surf, ground, ox, oy, amb_dt)
         # ---- MedVehicles healing their patients (section 15) ------------------
@@ -1458,6 +1459,44 @@ class WorldRenderer:
                     if dt > 0 and hasattr(fx, "repair_sparks") and rng.random() < dt * 14:
                         fx.repair_sparks(ex, ey, uz)
 
+    def _draw_dock_repairs(self, surf, buildings, ox, oy, dt) -> None:
+        """The Main Dock repairing ships: two welding arcs from its crane tips to every
+        ship it mended in the last moments, sparks and a glow on the hull."""
+        world = self.world
+        now = float(getattr(world, "time", 0.0))
+        ents = getattr(world, "entities", None)
+        sp = self.sprites
+        fx = self.effects
+        rng = self._rng
+        for b in buildings:
+            if (getattr(b.defn, "ship_repair", 0) <= 0 or not getattr(b, "complete", True)
+                    or now - getattr(b, "dock_fix_t", -99.0) > self.REPAIR_FLASH
+                    or not ents):
+                continue
+            height = sp.building_height(b.faction, b.role) if hasattr(sp, "building_height") \
+                else 30.0
+            boy = oy - self._blift(b)
+            top = (b.x + ox, b.y - height * 0.55 * K + boy)
+            for uid in getattr(b, "dock_fix_ids", ()):
+                u = ents.get(uid)
+                if u is None or not getattr(u, "alive", True):
+                    continue
+                uz = getattr(u, "z", 0.0) + 5.0
+                for i, off in enumerate((-9.0, 9.0)):
+                    if math.sin(self.anim_time * 9.0 + i * 2.3 + b.id + uid) < -0.35:
+                        continue
+                    a = (top[0] + off, top[1])
+                    e = (u.x + ox + rng.uniform(-5.0, 5.0) * (1 if i else -1),
+                         u.y + oy - uz * K + rng.uniform(-3.0, 3.0))
+                    self._arc(surf, a, e)
+                    if fx is not None:
+                        if hasattr(fx, "_glow"):
+                            g = fx._glow(5, "spark", 8)
+                            surf.blit(g, (e[0] - 5, e[1] - 5),
+                                      special_flags=pygame.BLEND_RGB_ADD)
+                        if dt > 0 and hasattr(fx, "repair_sparks") and rng.random() < dt * 14:
+                            fx.repair_sparks(u.x + rng.uniform(-4.0, 4.0), u.y, uz)
+
     # ------------------------------------------------------------------
     # bulldozers repairing buildings, engineers repairing / sabotaging
     # ------------------------------------------------------------------
@@ -1982,7 +2021,8 @@ class WorldRenderer:
             if cd > 0.0:
                 self._bar(surf, r.centerx - 10, r.bottom + 2, 20, 2,
                           1.0 - cd / max(0.1, salvo.reload), _SALVO)
-        amax = int(getattr(u.defn, "ammo", 0) or 0)
+        # the magazine of the current weapon mode (a Hawk in tank destroyer mode: its rockets)
+        amax = int(getattr(u, "ammo_max", getattr(u.defn, "ammo", 0)) or 0)
         if amax > 0:
             ammo = int(getattr(u, "ammo", amax))
             y = r.bottom + 2

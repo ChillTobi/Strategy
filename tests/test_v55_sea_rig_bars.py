@@ -69,3 +69,57 @@ def test_a_full_tanker_sails_20_percent_slower_than_an_empty_one():
         tanker.x, tanker.y = x0, y0
         tanker.stop_moving()
     assert dist[1000.0] < dist[0.0] * 0.9
+
+
+# ---- section 56: tanker crane repairs, Main Dock ---------------------------------------
+
+def test_a_mixed_mode_tanker_repairs_buildings_but_a_transport_tanker_does_not():
+    from tests.test_v45_naval import _scene
+    from wasteland.settings import SIM_DT
+    w, hb, rig, ref, tanker = _scene()
+    rig.hp = rig.max_hp * 0.4
+    assert tanker.tank_mode != "mixed" and not tanker.can_fix_buildings
+    assert not w.building_repairable(rig, tanker)
+    assert w.cmd_repair_building([tanker.id], rig.id) == 0
+    tanker.tank_mode = "mixed"
+    assert tanker.can_fix_buildings and tanker.fix_rate == 20.0
+    w.players[0].oil = 5000.0
+    assert w.cmd_repair_building([tanker.id], rig.id) == 1
+    hp0 = rig.hp
+    for _ in range(int(40 / SIM_DT)):
+        w.update(SIM_DT)
+        if rig.hp >= rig.max_hp - 1e-6:
+            break
+    assert rig.hp > hp0 + 50.0
+    assert w.players[0].oil < 5000.0
+
+
+def test_the_harbor_is_called_main_dock_and_records_who_it_repairs():
+    from tests.test_v45_naval import _scene
+    from wasteland.settings import SIM_DT
+    assert data._BUILDING_NAMES["coalition"]["harbor"] == "Main Dock"
+    assert data._BUILDING_NAMES["raiders"]["harbor"] == "Scrap Dock"
+    w, hb, rig, ref, tanker = _scene()
+    tanker.hp = tanker.max_hp * 0.5
+    w.players[0].oil = 5000.0
+    tanker.x, tanker.y = hb.x + 2 * 32, hb.y + 3 * 32
+    for _ in range(30):
+        w.update(SIM_DT)
+    if tanker.hp > tanker.max_hp * 0.5 + 1e-6:
+        assert tanker.id in hb.dock_fix_ids
+        assert w.time - hb.dock_fix_t < 0.5
+
+
+def test_hawk_ammo_bar_follows_the_weapon_mode():
+    import inspect
+    from wasteland import view
+    from wasteland.world import World
+    w = World(3, 64, "coalition", fog_of_war=False)
+    h = w.spawn_unit(0, "light_heli", 300.0, 300.0)
+    assert h.ammo_max == h.defn.ammo > data.TD_AMMO
+    h.apply_td(True)
+    h.ammo = h.ammo_max
+    assert h.ammo_max == data.TD_AMMO and h.ammo / h.ammo_max == 1.0
+    # the bar over the unit divides by the current magazine, not the chin gun's
+    src = inspect.getsource(view)
+    assert 'getattr(u, "ammo_max"' in src

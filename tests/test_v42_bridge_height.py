@@ -457,7 +457,7 @@ def test_hover_plates_in_a_lakes_game(bank, tmp_path, monkeypatch):
     assert not inp._draw_bridge_label(a.screen)
     inp._draw_field_label(a.screen)
     assert texts[0] == inp_mod.OFFSHORE_FIELD_TEXT == \
-        "Offshore oil field - needs a Sea Oil Rig (Harbor + Oil Tanker)"
+        "Offshore oil field - needs a Sea Oil Rig (Main Dock + Oil Tanker)"
     assert any(t.startswith("Reserve") for t in texts)
     # a land field keeps its own plate
     land = w.map.land_fields()[0]
@@ -562,7 +562,7 @@ def test_section_42_is_documented():
     assert head in doc and doc.index("## 47.") < doc.index(head)
     sec = " ".join(doc[doc.index(head):].split())          # (lines wrap anywhere)
     for word in ("ship_blocked", "offshore_at", "bridge_default_high", "HIGH_BRIDGE_SPAN",
-                 "BRIDGE_WATER_Z_HIGH", "Offshore oil field - needs a Sea Oil Rig (Harbor + Oil Tanker)",
+                 "BRIDGE_WATER_Z_HIGH", "Offshore oil field - needs a Sea Oil Rig (Main Dock + Oil Tanker)",
                  "High bridge - ships pass under", "Low bridge - blocks ships"):
         assert word in sec, word
     with open(os.path.join(root, "README.md"), encoding="utf-8") as f:

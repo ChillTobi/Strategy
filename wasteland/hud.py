@@ -1792,7 +1792,7 @@ class Sidebar:
                 out.add("scanner")
             if u.role == "light_heli" and (u.td or world.ability_unlocked(pid, u.role, "td")):
                 out.add("td")
-            if d.can_repair_buildings or d.can_field_repair:
+            if u.can_fix_buildings or d.can_field_repair:
                 out.add("repair")
             if d.can_sabotage:
                 out.add("sabotage")
@@ -1936,7 +1936,7 @@ class Sidebar:
             return [u for u in units if u.role == "light_heli"
                     and (u.td or world.ability_unlocked(u.owner, u.role, "td"))]
         if ability == "repair":
-            return [u for u in units if u.defn.can_repair_buildings or u.defn.can_field_repair]
+            return [u for u in units if u.can_fix_buildings or u.defn.can_field_repair]
         if ability == "sabotage":
             return [u for u in units if u.defn.can_sabotage]
         if ability == "dig":
@@ -3429,7 +3429,7 @@ class Sidebar:
             return "Drop Scanner"
         if b.role == "repair":
             units = self._ability_units("repair")
-            if any(u.defn.can_repair_buildings for u in units):
+            if any(u.can_fix_buildings for u in units):
                 lines.append(("Bulldozers: left-click a damaged own building - repaired for "
                               "a little oil (a full repair costs 35% of the price).", T))
             if any(u.defn.can_field_repair for u in units):
@@ -3441,7 +3441,7 @@ class Sidebar:
             lines.append(("The Corvette lays a sea mine where it floats: up to 3 per ship, one "
                           "at a time. Mines are invisible to the enemy, blow up under any "
                           "enemy ship that comes close (U-Boats too) and hurt every ship in "
-                          "the blast. Radar detection (a Harbor or main building detector) "
+                          "the blast. Radar detection (a Main Dock or main building detector) "
                           "shows enemy mines for a while.", T))
             lines.append((f"{key}Needs the Sea Mines upgrade (Science Center).", D))
             return "Lay mine"
@@ -4219,7 +4219,7 @@ class Sidebar:
                         lines.append(("OFFLINE - not enough energy", Theme.BAD))
                 lines.extend(self._building_lines(e))
             if e.hp < e.max_hp - 1e-6 and e.owner == self.game.pid and e.complete \
-                    and any(u.defn.can_repair_buildings for u in world.units_of(e.owner)):
+                    and any(u.can_fix_buildings for u in world.units_of(e.owner)):
                 fixers = [u for u in world.units_of(e.owner)
                           if u.order == "repair_building" and u.fix_id == e.id]
                 if fixers:

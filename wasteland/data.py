@@ -790,6 +790,7 @@ class UnitDef:
     knife: Optional[KnifeDef] = None        # knife rush
     remote_charge: Optional[RemoteChargeDef] = None  # remote charge on a vehicle
     building_repair_rate: float = 0.0  # hp / s on own buildings (bulldozer), x size factor
+    crane_repair_rate: float = 0.0     # the same for a tanker ship, only in mixed mode (crane up)
     trophy: Optional[TrophyDef] = None      # rocket interception (needs its upgrade)
     scanner: Optional[ScannerDef] = None    # recon drop (needs its upgrade)
     lifetime: float = 0.0          # s until the unit expires by itself (0 = never)
@@ -938,11 +939,12 @@ _UNIT_BASE = {
     "oil_tanker": dict(category="vehicle", armor="medium", hp=800, speed=38, turn_rate=1.3,
                        sight=6, cost=1000, build_time=20, produced_at=("harbor",),
                        radius=18, cargo_capacity=1000, mixed_capacity=600, crane=True,
+                       crane_repair_rate=20.0,
                        naval=True, abilities=("tanker_mode",), blast=TANKER_BLAST,
                        description="Ship. Carries up to 1000 oil from Sea Oil Rigs to a "
                                    "refinery standing in the water. TANKER MODE: transport "
                                    "only (1000 oil) or mixed (600 oil plus a crane that "
-                                   "builds naval buildings). Slower than any vehicle and up to "
+                                   "builds and repairs buildings). Slower than any vehicle and up to "
                                    "20% slower when full; "
                                    "bursts when destroyed with oil on board. Built at the "
                                    "{harbor}."),
@@ -1617,7 +1619,7 @@ _BUILDING_NAMES = {
                       repair_station="Repair Depot", cannon_tower="Cannon Tower",
                       flak_tower="Flak Tower", concrete_wall="Concrete Wall",
                       science_center="Science Center", oil_reservoir="Oil Reservoir",
-                      missile_launcher="Cruise Missile Launcher", harbor="Harbor",
+                      missile_launcher="Cruise Missile Launcher", harbor="Main Dock",
                       sea_oil_rig="Sea Oil Rig",
                       garrison_low="Watch Post", garrison_mid="Fortified House",
                       garrison_high="Bunker Tower", **_LANDMARK_NAMES),
@@ -1628,7 +1630,7 @@ _BUILDING_NAMES = {
                     repair_station="Grease Pit", cannon_tower="Thumper Tower",
                     flak_tower="Sky Shredder", concrete_wall="Scrap Wall",
                     science_center="Tinker Lab", missile_launcher="Scrap Missile Rack",
-                    oil_reservoir="Fuel Tank", harbor="Scrap Harbor",
+                    oil_reservoir="Fuel Tank", harbor="Scrap Dock",
                     sea_oil_rig="Sea Derrick",
                     garrison_low="Lookout Shack", garrison_mid="Scrap Fort",
                     garrison_high="Junk Citadel", **_LANDMARK_NAMES),

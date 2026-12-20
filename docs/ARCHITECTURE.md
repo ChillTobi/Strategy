@@ -4254,7 +4254,7 @@ view, minimap, hover plates).
   `OFFSHORE_OIL`, `OFFSHORE_RIM`) instead of the round dot with a light rim of a land field.
 - **Hover plate** (`input.py`): `_draw_field_label` falls back to `GameMap.offshore_at` (also
   under the oil rig placement ghost) and shows `OFFSHORE_FIELD_TEXT` "Offshore oil field - needs
-  a Sea Oil Rig (Harbor + Oil Tanker)" and the reserve (section 49).
+  a Sea Oil Rig (Main Dock + Oil Tanker)" and the reserve (section 49).
 
 ### 48.3 High and low bridges
 - **Data**: `Bridge.high` (True: ships pass underneath; False: the standing deck blocks them) and
@@ -4623,3 +4623,19 @@ oiltanker can now only hold 1000 and is 20% slower when filled".
   naval carrier's speed by `1 - TANKER_FULL_SLOWDOWN * cargo/capacity` (`TANKER_FULL_SLOWDOWN =
   0.20`), so a full tanker is 20% slower and a half-full one 10%. An old save holding more than
   1000 oil keeps it (it just counts as full for the slowdown).
+
+## 56. Tanker crane repair, "Main Dock", dock repair arcs
+Request: "Oil tanker in mixed mode can't repair but they should - there is not repair animation
+at the Dock (call it now Main Dock)".
+- `UnitDef.crane_repair_rate` (oil tanker: 20 hp/s on a size-2 building, like a bulldozer's 25);
+  `Unit.can_fix_buildings` / `Unit.fix_rate` are true only with the crane up (mixed mode). They
+  replace the static `defn.can_repair_buildings` checks of the REPAIR button, the right-click
+  repair, `building_repairable`, `building_repair_rate` and the sidebar, so the existing
+  `repair_building` order (walk to the building's ring, pay oil per hp) works for ships. Switching
+  back to transport mode ends the repair.
+- The harbor's display names are "Main Dock" (Coalition) and "Scrap Dock" (Raiders); the role id
+  stays `harbor` (saves, tests, AI).
+- `World.harbor_repair` stores `Building.dock_fix_ids` / `dock_fix_t` (not saved) for the ships it
+  mended this tick; `view._draw_dock_repairs` draws two welding arcs from the dock's roof to each
+  such ship plus glow and sparks, for `REPAIR_FLASH` seconds after the last tick.
+Tests: `tests/test_v55_sea_rig_bars.py` (the last two tests).
