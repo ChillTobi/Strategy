@@ -54,7 +54,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: recon for a com station.  Section 14: W is STOP FIRING (artillery / heavy
 #: tank), D the sniper's DESIGNATE (W / D no longer scroll the camera while
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
-ABILITY_ORDER = ("attack", "patrol", "salvo", "fortify", "stop_fire", "fire_mark", "mark", "clear_mark",
+ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "mark", "clear_mark",
                  "designate", "fire_on_sight", "mode", "unload", "rearm", "land", "scanner", "repair", "sabotage",
                  "dig", "knife", "remote", "detonate", "tanker", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell")
@@ -66,14 +66,14 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "recon": pygame.K_r, "power": pygame.K_o, "sell": pygame.K_DELETE,
                 "fire_mark": pygame.K_t, "clear_mark": pygame.K_x,
                 "stop_fire": pygame.K_w, "designate": pygame.K_d,
-                "fire_on_sight": pygame.K_v, "dig": pygame.K_i, "knife": pygame.K_y,
+                "fire_on_sight": pygame.K_v, "stance": pygame.K_COMMA, "dig": pygame.K_i, "knife": pygame.K_y,
                 "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g,
                 "detect": pygame.K_c, "launch_designated": pygame.K_e}
 ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
-                     "clear_mark": "X", "stop_fire": "W", "designate": "D", "fire_on_sight": "V",
+                     "clear_mark": "X", "stop_fire": "W", "designate": "D", "fire_on_sight": "V", "stance": ",",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
                      "evacuate": "Q", "detect": "C", "tanker": "G",
                      "launch_designated": "E"}
@@ -1520,6 +1520,8 @@ class Sidebar:
                 out.add("salvo")
             if d.can_fortify:
                 out.add("fortify")
+            if world.can_stance(u):
+                out.add("stance")
             if getattr(d, "can_hold_fire", False):
                 out.add("stop_fire")
             if getattr(d, "can_designate", False):
@@ -1640,6 +1642,8 @@ class Sidebar:
             return [u for u in units if getattr(u.defn, "can_designate", False)]
         if ability == "fire_on_sight":
             return [u for u in units if getattr(u.defn, "can_fire_on_sight", False)]
+        if ability == "stance":
+            return [u for u in units if self.game.world.can_stance(u)]
         if ability in ("mark", "clear_mark"):
             return [u for u in units if u.defn.can_mark]
         if ability == "fire_mark":
@@ -1843,6 +1847,19 @@ class Sidebar:
             b.status, b.status_col = f"{len(on)}/{len(units)} HOLD", Theme.AMBER
         else:
             b.status, b.status_col = "FIRING", Theme.GOOD
+
+    def _refresh_stance(self, b: ActionButton, units) -> None:
+        """STANCE: cycles normal -> offense -> defense (shown in the status)."""
+        b.name, b.glyph = "STANCE", "attack"
+        vals = {u.stance for u in units}
+        if len(vals) == 1:
+            v = vals.pop()
+            b.active = v != "normal"
+            b.status = v.upper()
+            b.status_col = {"offense": Theme.AMBER_GLOW, "defense": Theme.GOOD}.get(v, Theme.TEXT_DIM)
+        else:
+            b.active = True
+            b.status, b.status_col = "MIXED", Theme.AMBER
 
     def _refresh_fire_on_sight(self, b: ActionButton, units) -> None:
         """FIRE ON SIGHT toggle of the sniper: lit while it fires on its own."""
@@ -2346,6 +2363,14 @@ class Sidebar:
             if not b.enabled or not world.cmd_detonate([u.id for u in units]):
                 refuse(b.reason or "Out of range - move closer")
                 return
+        elif b.role == "stance":
+            vals = {u.stance for u in units}
+            nxt = None if len(vals) == 1 else "normal"       # one value: cycle; mixed: reset
+            world.cmd_stance([u.id for u in units], nxt)
+            new = {u.stance for u in units}
+            self.notify({"offense": "Offense: units chase enemies far longer",
+                         "defense": "Defense: units hold their post",
+                         "normal": "Normal stance"}.get(new.pop() if len(new) == 1 else "normal", ""))
         elif b.role == "fire_on_sight":
             on = not all(u.fire_on_sight for u in units)
             world.cmd_fire_on_sight([u.id for u in units], on)

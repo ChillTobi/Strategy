@@ -69,6 +69,13 @@ mountains are extruded, and everything casts shadows.
   and the Raiders' **catapult truck** and **Flak Jeep**), a fast **recon helicopter**
   (machine gun against ground and air, 40 rounds, rearms on a heliport) and a
   **heavy helicopter**.
+* **Stances** (STANCE button, `,` key; armed fighters only, not builders, harvesters or
+  medics): the button cycles **normal** -> **offense** -> **defense**. *Offense* units
+  spot and chase enemies much further (they leave their post up to 16 tiles, search
+  10 tiles beyond their weapon range) and also answer calls for help from further away.
+  *Defense* units hold the spot where they stood when you set it (the last position or
+  the buildings they guard): they shoot what comes into range but hardly move
+  (1 tile) and ignore calls for help. *Normal* is the old behaviour.
 * **Patrol Jeep** (Iron Coalition): a light jeep with a roof machine gun that
   carries **two soldiers** of any infantry type. With **two medics** on board
   and **Advanced Medic Training** researched it becomes a **MedVehicle**
@@ -733,7 +740,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 
 | Role | Iron Coalition | Rust Raiders | Built at | Cost (C / R) | HP (C / R) | Armour | Speed px/s (C / R) | Weapon |
 |---|---|---|---|---|---|---|---|---|
-| bulldozer | Dozer | Scrap Dozer | main building | 1000 / 900 | 600 / 510 | medium | 55 / 62 | Constructs buildings and walls (after a job it helps with unfinished own sites within 9 tiles); repairs buildings (25 hp/s x size, oil); **rams** enemy buildings (25 dmg/s, ram warhead; ordered only, never on its own); crushes infantry; **TANK (G)**: tanker mode - carries 100 oil to a refinery, pumps 10% of any oil field, cannot build, bursts into flames when destroyed loaded (BUILD switches back once the oil is delivered); can hide in a full-health main building (right-click it) |
+| bulldozer | Dozer | Scrap Dozer | main building | 1000 / 900 | 600 / 510 | medium | 55 / 62 | Constructs buildings and walls (after a job it helps with unfinished own sites within 9 tiles); repairs buildings (25 hp/s x size, oil); **rams** enemy buildings (25 dmg/s, ram warhead; ordered only, never on its own); crushes infantry; **TANK (G)**: tanker mode (the bulldozer drives to your main building to change mode, either way) - carries 100 oil to a refinery, pumps 10% of any oil field, cannot build, bursts into flames when destroyed loaded (BUILD switches back once the oil is delivered); can hide in a full-health main building (right-click it) |
 | harvester | Oil Harvester | Guzzler | factory | 1000 / 1000 | 900 / 765 | heavy / medium (Guzzler) | 60 / 67 | Carries 500 oil; crushes infantry; **explodes** when destroyed with oil on board (full load: 250 dmg at the centre, 2.5 tiles, blast warhead, own units too; a short fire); a loaded harvester right beside it (about 1.5 tiles) explodes as well - a chain reaction |
 | soldier | Trooper | Raider | barracks | 100 / 90 | 60 / 51 | infantry | 36 / 40 | Assault Rifle (8 dmg, 4.5 tiles, ground) |
 | rocket soldier | Rocket Trooper | Tube Gunner | barracks | 250 / 220 | 50 / 42 | infantry | 32 / 36 | Rocket Launcher (45 dmg, 6 tiles, ground+air) |
@@ -759,7 +766,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 
 | Role | Iron Coalition | Rust Raiders | Size | Cost (C / R) | HP (C / R) | Power | Requires | Produces / function |
 |---|---|---|---|---|---|---|---|---|
-| main building | Command Center | Stronghold | 3x3 | 4000 / 4000 (45 s; free at the start) | 3000 / 2700 | +40 | - (start building; bulldozers build more, also without one) | Dozer; Machine Cannon (22 dmg, 10.1 tiles = 75% of a sniper shot, ground+air); holds **6 infantry** that shoot out of it plus **one bulldozer** (right-click to move in, EVACUATE Q); each **engineer** inside repairs it (and the hidden bulldozer), more engineers faster; **DETECTOR (C)** uncovers every hidden unit within 10.1 tiles for 10 s (2 min 30 s reload); stores 2500 oil; cannot be sold; losing one of several is no defeat |
+| main building | Command Center | Stronghold | 3x3 | 4000 / 4000 (45 s; free at the start) | 3000 / 2700 | +40 | - (start building; bulldozers build more, also without one) | Dozer; Machine Cannon (22 dmg, 10.1 tiles = 75% of a sniper shot, ground+air); holds **6 infantry** that shoot out of it plus **one bulldozer** (right-click to move in, EVACUATE Q); each **engineer** inside repairs it (and the hidden bulldozer), more engineers faster; **DETECTOR (C)** uncovers every hidden unit within 10.1 tiles for 10 s (2 min 30 s reload) - green radar waves roll out of the building while it is active (orange for an enemy's); stores 2500 oil; cannot be sold; losing one of several is no defeat |
 | oil reservoir | Oil Reservoir | Fuel Tank | 2x1 | 300 / 300 | 450 / 405 | 0 | build menu **L** | Stores 1000 oil (raises the oil limit), no energy, light armour; explodes in a fireball (scaled by its fill) and takes its share of the stock when destroyed |
 | power plant | Power Plant | Scrap Generator | 2x2 | 300 / 270 | 700 / 630 | +100 | - | Generates energy for the base. |
 | refinery | Refinery | Crude Refinery | 3x2 | 2000 / 2000 | 1100 / 990 | -30 | - | comes with a free harvester; sells for 1600 |

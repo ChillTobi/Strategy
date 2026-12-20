@@ -205,7 +205,7 @@ def test_tanker_mode_capacity_field_limit_and_explosion():
     enemy_alive(w)
     hq(w)
     d = w.spawn_unit(0, "bulldozer", T(20), T(20))
-    assert w.cmd_tanker([d.id], True) == 1
+    w.apply_tanker(d, True)
     assert d.tanker and d.defn.cargo_capacity == 100 and not d.defn.can_build
     assert not w.cmd_build(d.id, "power_plant", 24, 24)             # cannot build
     f = w.map.oil_fields[0]
@@ -220,11 +220,10 @@ def test_tanker_mode_capacity_field_limit_and_explosion():
     w.kill(d, 1)
     assert near.hp < hp0 or not near.alive
     d2 = w.spawn_unit(0, "bulldozer", T(30), T(30))
-    w.cmd_tanker([d2.id], True)
-    w.cmd_tanker([d2.id], False)
+    w.apply_tanker(d2, True)
+    w.apply_tanker(d2, False)
     assert not d2.tanker and d2.defn.can_build
-    d2.tanker = False
-    w.cmd_tanker([d2.id], True)
+    w.apply_tanker(d2, True)
     d2.cargo = 50.0
     ok, why = w.can_set_tanker(d2.id, False)
     assert not ok and "refinery" in why
@@ -235,7 +234,7 @@ def test_tanker_survives_a_save_round_trip():
     w = arena()
     enemy_alive(w)
     d = w.spawn_unit(0, "bulldozer", T(20), T(20))
-    w.cmd_tanker([d.id], True)
+    w.apply_tanker(d, True)
     d.cargo = 77.0
     u2 = Unit.from_dict(d.to_dict())
     assert u2.tanker and u2.defn.cargo_capacity == 100 and u2.cargo == 77.0

@@ -582,7 +582,7 @@ def test_ability_row_draws_in_every_state(app):
     rt = w.spawn_unit(0, "rocket_truck", h.x, h.y + 3 * TILE)
     g.input.select_ids([heli.id, rt.id])
     g.hud.update(0.0)
-    assert [b.role for b in g.hud.ability_buttons] == ["attack", "patrol", "salvo", "mode", "rearm",
+    assert [b.role for b in g.hud.ability_buttons] == ["attack", "patrol", "stance", "salvo", "mode", "rearm",
                                                        "land"]
     for b in g.hud.ability_buttons:
         motion(app, b.rect.center)                           # tooltips

@@ -3444,3 +3444,30 @@ launcher went back to 14 min, small hard was 10-11-11 / 4-6-6 (45 % pooled).
   and 14 launched in 32 games, with a launch in 13 games.
 - **AI crash fix:** `_manage_mutants` drops a sabotage raid whose target
   building no longer exists (it called `is_visible_to(None)`).
+
+## 31. Mode change at the main building, stances, detector waves
+
+* **Bulldozer mode change.** `World.cmd_tanker(ids, on)` no longer switches in place:
+  a bulldozer within `MODE_CHANGE_REACH` (2 tiles) of its nearest own finished
+  `main_building` switches at once (`World.apply_tanker`); otherwise it gets order
+  `modechange` with `Unit.mode_bid` / `mode_want` (both saved) and walks next to the
+  building (`Unit._update_modechange`, retries `MAX_BUILD_TRIES`), then runs the same
+  `can_set_tanker` check. Any new order (`clear_orders`) cancels it. No main building:
+  `cannot_build` "Needs a main building to change mode". The AI's `_manage_tankers`
+  skips tankers/builders that are still walking (`modechange`).
+* **Stances.** `Unit.stance` in `entities.STANCES` ("normal" default, "offense",
+  "defense"; saved). `World.can_stance(u)` (armed, not harvester/builder/medic, not
+  immobile), `World.cmd_stance(ids, stance=None)` (None cycles; defense re-anchors
+  `guard_pos` where the unit stands). `Unit.leash_limits()` replaces the fixed
+  `LEASH_PX` / `CHASE_MARGIN_PX` in `_engage`: offense 16 / 10 tiles
+  (`OFFENSE_*`), defense 1 / 0.5 tiles (`DEFENSE_*`), normal 6 / 3. Offense also
+  searches `max_range + 10 tiles` for an auto target (`acquire_radius`). Calls for
+  help (`World._call_for_help`) reach 1.5x as far but only offense units use the
+  extra reach; defense units never answer. HUD: one `stance` button (hotkey `,`) after
+  PATROL in `ABILITY_ORDER`, state `ability_state(id)["stance"]["value"]`. The AI keeps
+  every unit on "normal".
+* **Detector waves.** `Building.detect_t` (saved) is set to `DetectorDef.duration` by
+  `cmd_detect` and counts down in `Building.update`. `WorldRenderer._draw_detectors`
+  draws, while it is positive, four phase-shifted expanding rings, a faint dashed
+  outline and a sweeping arm out to the detector radius (green for the viewer's
+  own, orange for an enemy building that is visible to the viewer).

@@ -1636,7 +1636,7 @@ class AIController:
         tankers = [u for u in self.tanker_list if u.alive]
         # --- the tankers ---------------------------------------------------
         for u in tankers:
-            if u.order in ("harvest",) or (u.order == "move" and u.moving):
+            if u.order in ("harvest", "modechange") or (u.order == "move" and u.moving):
                 if danger and u.cargo > 0 and refs and u.order == "harvest" and \
                         u.harvest_state in ("to_field", "loading"):
                     w.harvester_seek_work(u)          # take the oil home

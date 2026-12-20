@@ -318,7 +318,8 @@ def test_a_tanker_is_no_reason_to_sell_for_a_rig():
     w.spawn_building(0, "com_station", 16, 12)
     w.spawn_unit(0, "bulldozer", T(8), T(18))
     d2 = w.spawn_unit(0, "bulldozer", T(10), T(18))
-    assert w.cmd_tanker([d2.id], True) and d2.tanker and d2.defn.can_harvest
+    w.apply_tanker(d2, True)
+    assert d2.tanker and d2.defn.can_harvest
     w.players[0].oil = 300
     ai = coalition_ai(w)
     w.time = max(w.time, ai_mod.EMERGENCY_SELL_AFTER + 1.0)
