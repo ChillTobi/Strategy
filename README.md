@@ -114,8 +114,8 @@ mountains are extruded, and everything casts shadows.
   a shell flies to where the target was when it fired, so a unit that
   drives away is missed and only the blast can still reach it. The
   artillery's shells explode with a small blast (~0.8 tiles).
-* **Artillery** (Coalition only; needs a factory and a com station) and
-  heavy tanks can **fortify**: half damage from machine guns, 1.5x range for
+* **Artillery** (Coalition only; needs a factory and a com station) and the
+  Coalition's Bastion Tank can **fortify** (the Raiders' Scrap Crawler cannot): half damage from machine guns, 1.5x range for
   the heavy tank and **2.1x** (12.6 tiles) for the artillery. Fortified
   artillery has a 4-tile dead zone around it and, on **FIRE AT MARK**,
   bombards a sniper mark from up to **4.5 times** its range (27 tiles): it
@@ -145,7 +145,7 @@ mountains are extruded, and everything casts shadows.
   station (otherwise it shows "NO SIGNAL"). It unlocks the flak tower, the
   rocket truck and the artillery, and its **RECON** reveals any spot of the map for 10 seconds
   (2 minute reload).
-* **Defences**: light tower (ground + air), **cannon tower** (heavy cannon,
+* **Defences**: light tower (ground only), **cannon tower** (heavy cannon,
   ground only) and **flak tower** (air only). **Repair station**: damaged
   vehicles and helicopters are repaired on its pad for a little oil.
 * **Map resources** (New Game screen: Low / Mid / High): how much oil the
@@ -171,8 +171,7 @@ mountains are extruded, and everything casts shadows.
   clustered targets, flies bomb runs against valuable buildings and ferries
   vehicles to the front with its heavy helicopters. It researches upgrades,
   trains snipers and engineers, fortifies its artillery between the rings of
-  its snipers' marks and bombards them (the Raiders fortify heavy tanks at
-  the front instead), repairs its buildings, demolishes
+  its snipers' marks and bombards them, repairs its buildings, demolishes
   undefended enemy walls with bulldozers and uses recon. The Raiders' AI burns enemy rigs and bases with
   flamethrowers and catapult trucks, the Coalition's AI fires cruise missiles
   at valuable buildings it can see - or, homing, at a valuable unit its
@@ -184,7 +183,8 @@ mountains are extruded, and everything casts shadows.
   after a failed attack. Each AI plays its own faction: the Coalition's AI
   mixes a few IFVs into its army (one per 12 combat units, 14 on normal),
   meets flamethrowers with armour rather than jeeps, and (on hard) only
-  saves for its missile launcher after 14 minutes; the Raiders' AI leans on
+  builds its missile launcher from 11 minutes and saves for its first
+  missile at once; the Raiders' AI leans on
   its Scrap Crawlers in place of the artillery it lacks. On normal and hard
   an AI that banks oil at its army limit trains up to half again as many
   units (easy never does), and a rich normal or hard AI adds its second
@@ -404,7 +404,7 @@ The context panel shows:
   * **SALVO** (F): enter salvo targeting. The button shows READY, MOVING IN,
     FIRING or the reload time with a cooldown sweep. Trucks that are out of
     range drive into range first.
-  * **FORTIFY / UNDEPLOY** (F, artillery and heavy tanks): deploy or
+  * **FORTIFY / UNDEPLOY** (F, artillery and the Bastion Tank): deploy or
     undeploy (3 s each way, progress on the button). A fortified unit cannot
     move: a move order shows "Fortified - undeploy first". Selected fortified
     artillery shows its 4-tile dead zone (red hatched circle) and its range.
@@ -478,7 +478,7 @@ The context panel shows:
 | 1..9 | Recall a control group (press twice to centre the camera on it) |
 | Shift + 1..9 | Add a control group to the selected units (a building group, or a selected building or enemy, is replaced instead: buildings are always selected on their own) |
 | Z X C V B N M Q E R T Y I O U | Sidebar buttons by position (build, train or research) |
-| F | Rocket trucks: salvo targeting; artillery / heavy tanks: fortify or undeploy |
+| F | Rocket trucks: salvo targeting; artillery / Bastion Tank: fortify or undeploy |
 | T | Fortified artillery: fire at the sniper mark |
 | W | Artillery / heavy tanks: STOP FIRING on / off |
 | G | Heavy helicopters: switch Transport / Bomber (landed on a heliport) |
@@ -601,8 +601,9 @@ sits the storm out.
 * Rocket soldiers, rocket trucks, flak towers and Hawks are your answer to
   helicopters (the Raiders also have the Flak Jeep). Buggies and Patrol
   Jeeps cannot shoot at aircraft.
-  Mobile ground-only units (Patrol Jeep, MG buggy, artillery, heavy) cannot
-  shoot at aircraft. Your main building's machine cannon and light towers can.
+  Mobile ground-only units (Patrol Jeep, MG buggy, artillery, heavy) and the
+  light / lamp tower cannot shoot at aircraft. Your main building's machine
+  cannon can.
 * Hawks carry 40 rounds. When they run dry they fly to a heliport, land
   (one at a time per pad), rearm and return.
 * Snipers stay invisible to the enemy while they stand still and after small
@@ -764,7 +765,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | refinery | Refinery | Crude Refinery | 3x2 | 2000 / 2000 | 1100 / 990 | -30 | - | comes with a free harvester; sells for 1600 |
 | oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 30 oil/s, stores 1500, must sit on an oil field |
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Combat Engineer, Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training |
-| light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Tower Autocannon (12 dmg, 7 tiles, ground+air); fires without power |
+| light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Tower Autocannon (12 dmg, 7 tiles, ground only); fires without power |
 | factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy, the Flak Jeep and the Barrel Slinger |
 | heliport | Heliport | Rotor Pad | 2x2 | 1000 / 900 | 900 / 810 | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
 | com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; **Recon**: reveals 6 tiles anywhere for 10 s, reload 2 min; unlocks flak tower, rocket truck and (Coalition) artillery |

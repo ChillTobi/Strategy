@@ -449,7 +449,7 @@ def test_unit_roles_counter_as_described():
     assert dps(mg, "light") >= dps(flak, "light")
     assert dps(flak, "air") > 2.5 * dps(flak, "light")
     tower = data.WEAPONS["tower_mg"]
-    assert tower.targets_air and tower.targets_ground
+    assert tower.targets_ground and not tower.targets_air   # ground only (user rule)
 
 
 def _equal_cost_fight(role, n_c, n_r, swap):
