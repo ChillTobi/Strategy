@@ -50,7 +50,7 @@ import pygame
 
 from . import data, models, stormfx
 from .effects import projectile_lift, shooter_air
-from .sprites import bridge_origin
+from .sprites import bridge_approach_decals, bridge_origin, clip_to_water
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
 #: coarse cull margin (px) round a bridge's sprite box: more than the
@@ -184,6 +184,11 @@ class WorldRenderer:
         #: (sprite state, hp ratio, rebuild progress, live state)})
         self._bridge_mem: Dict[int, Dict[int, tuple]] = {}
         self._bridge_mem_t: Dict[int, float] = {}
+        #: section 55: approach road decals per bridge id (built on first sight)
+        self._bridge_roads: Dict[int, list] = {}
+        #: section 55: high-deck shadows clipped to the water ((bid, shadow
+        #: surface id) -> (shadow surface, clipped copy))
+        self._bridge_shadows: Dict[tuple, tuple] = {}
 
     def set_world(self, world) -> None:
         """Switch to another world (e.g. after loading a save)."""
@@ -196,6 +201,8 @@ class WorldRenderer:
         self._memory_t = {}
         self._bridge_mem = {}
         self._bridge_mem_t = {}
+        self._bridge_roads = {}
+        self._bridge_shadows = {}
         #: section 46: landmark emitters and their emission accumulators
         #: (what the viewer last saw of a site: World.site_known)
         self._lm_emit: Optional[list] = None
@@ -448,6 +455,24 @@ class WorldRenderer:
         (deck plus one abutment tile per bank)."""
         return bridge_origin(bd)
 
+    def bridge_roads(self, bd) -> list:
+        """Approach road decals of bridge ``bd`` (section 55,
+        :func:`sprites.bridge_approach_decals`): ``[(surface, (world x,
+        world y))]``, built once per bridge from the map (and the terrain's
+        textures) and cached; render only."""
+        roads = self._bridge_roads.get(bd.id)
+        if roads is None:
+            tex = getattr(self.terrain, "tex", None)
+            try:
+                roads = bridge_approach_decals(self.world.map, bd,
+                                               tex if isinstance(tex, dict) else None)
+            except (AttributeError, TypeError, IndexError):
+                roads = []
+            roads = [(r.convert_alpha() if pygame.display.get_surface() is not None else r, at)
+                     for r, at in roads]
+            self._bridge_roads[bd.id] = roads
+        return roads
+
     def _draw_bridges(self, surf, pid, ox, oy, vr) -> None:
         """Bridge decks the viewer has explored, in the look last seen; drawn
         over the terrain and under decals, units and the fog."""
@@ -463,6 +488,13 @@ class WorldRenderer:
         # shadow falls on the far water, up to ~75 px past the box); then the
         # sprites' own rects, so no shadow pops in or out at the view's edge
         cull = vr.inflate(2 * BRIDGE_CULL_PAD, 2 * BRIDGE_CULL_PAD)
+        # section 55: the sand-covered approach roads first (ground decals
+        # under every deck, unit and effect)
+        for bid in looks:
+            for road, (rx, ry) in self.bridge_roads(defs[bid]):
+                at = (rx + ox, ry + oy)
+                if vr.colliderect(pygame.Rect(at, road.get_size())):
+                    surf.blit(road, at)
         for bid, look in looks.items():
             bd = defs[bid]
             x0, y0 = self.bridge_anchor(bd)
@@ -478,6 +510,14 @@ class WorldRenderer:
             hi = bool(getattr(bd, "high", False))   # section 48: ships pass under
             sh, (sx, sy) = sp.bridge_shadow(bd.span, bd.width, state, bid, bd.horizontal, hi)
             s, (ax, ay) = sp.bridge(bd.span, bd.width, state, bid, bd.horizontal, hi)
+            if models.bridge_high_look(hi, state):
+                # section 55: the shadow on the far water only, not on the banks
+                key = (bid, id(sh))
+                hit = self._bridge_shadows.get(key)
+                if hit is None or hit[0] is not sh:
+                    hit = (sh, clip_to_water(world.map, sh, int(x0 + sx), int(y0 + sy)))
+                    self._bridge_shadows[key] = hit
+                sh = hit[1]
             sh_at = (x0 + ox + sx, y0 + oy + sy)
             at = (x0 + ox + ax + jx, y0 + oy + ay + jy)
             if not (vr.colliderect(pygame.Rect(sh_at, sh.get_size()))
