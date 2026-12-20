@@ -296,3 +296,36 @@ def test_widget_group_dropdown_priority():
     s = pygame.Surface((800, 600))
     g.update(0.1)
     g.draw(s)
+
+
+def test_backdrop_scene_is_alive_and_survives_resizes():
+    b = Backdrop()
+    a = pygame.Surface((800, 500))
+    for _ in range(300):                       # 30 s of menu time: fly-bys, flashes, a rocket
+        b.update(0.1, (800, 500))
+    kinds = {x["type"] for x in b._actors}
+    assert "bird" in kinds and "car" not in kinds
+    b.draw(a)
+    first = pygame.image.tostring(a, "RGB")
+    b.update(0.5, (800, 500))
+    b.draw(a)
+    assert pygame.image.tostring(a, "RGB") != first            # the picture moves
+    big = pygame.Surface((1280, 720))
+    for _ in range(5):                         # a resize rebuilds the layers cleanly
+        b.update(0.1, (1280, 720))
+        b.draw(big)
+    for _ in range(5):
+        b.update(0.1, (800, 500))
+        b.draw(a)
+    assert not any(x["type"] == "car" for x in b._actors)
+
+
+def test_backdrop_events_happen_over_time():
+    b = Backdrop()
+    seen = set()
+    for _ in range(900):
+        b.update(0.1, (800, 500))
+        seen |= {x["type"] for x in b._actors}
+        if b._flashes:
+            seen.add("flash")
+    assert {"heli", "rocket", "flash"} <= seen

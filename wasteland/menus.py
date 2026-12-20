@@ -38,18 +38,34 @@ def _lerp(a, b, t):
 
 
 class Backdrop:
-    """Animated post-apocalyptic skyline, cached per window size."""
+    """Animated post-apocalyptic skyline, cached per window size.
+
+    The scene is built from separate layers that sway against each other (parallax):
+    sky with a hazy sun and slow god rays, a far and a near ruined skyline, a hazy
+    ground layer, and the foreground (broken highway, pylon,
+    rubble). On top of that the scene is alive: smoke columns with flickering fire
+    glow and rising embers, distant explosions flashing on the horizon, a rocket
+    streaking across, helicopters crossing the sky, vultures circling and drifting dust.
+    """
+
+    PAD = 48                     # extra width of the swaying layers (px at 720p)
 
     def __init__(self, seed: int = 1983):
         self.seed = seed
-        self._cache: Dict[Tuple[int, int], pygame.Surface] = {}
-        self._fg: Dict[Tuple[int, int], pygame.Surface] = {}
+        self._cache: Dict[Tuple[int, int], dict] = {}
         self._emitters: Dict[Tuple[int, int], List[Tuple[float, float, float]]] = {}
         self._puffs: List[pygame.Surface] = []
-        self._haze: Dict[Tuple[int, int], pygame.Surface] = {}
+        self._glows: Dict[int, pygame.Surface] = {}
         self.t = 0.0
         self._particles: List[list] = []
+        self._embers: List[list] = []
+        self._actors: List[dict] = []
+        self._flashes: List[dict] = []
         self._rng = random.Random(seed)
+        self._next_heli = 5.0
+        self._next_flash = 3.0
+        self._next_rocket = 9.0
+        self._seeded: set = set()
 
     # -- static layers ----------------------------------------------------
     def _sky(self, w: int, h: int) -> pygame.Surface:
@@ -59,6 +75,12 @@ class Backdrop:
             t = y / max(1, h - 1)
             c = _lerp(top, mid, t / 0.55) if t < 0.55 else _lerp(mid, low, (t - 0.55) / 0.45)
             pygame.draw.line(s, c, (0, y), (w, y))
+        # a few stars high up where the sky is still dark
+        srng = random.Random(self.seed + 11)
+        for _ in range(60):
+            x, y = srng.randrange(w), srng.randrange(0, int(h * 0.22))
+            v = srng.randrange(90, 190) * (1.0 - y / (h * 0.3))
+            s.set_at((x, y), (int(v), int(v * 0.8), int(v * 0.65)))
         # hazy sun
         sun = pygame.Surface((w // 4, w // 4), pygame.SRCALPHA)
         cx = cy = w // 8
@@ -80,6 +102,22 @@ class Backdrop:
         band = pygame.transform.smoothscale(band, (lw // 2, lh // 2))
         s.blit(pygame.transform.smoothscale(band, (w, h)), (0, 0))
         return s
+
+    def _rays(self, w: int, h: int) -> pygame.Surface:
+        """Slow god rays fanning out of the sun through the dusty air."""
+        s = pygame.Surface((w, h), pygame.SRCALPHA)
+        sx, sy = int(w * 0.68), int(h * 0.38)
+        rng = random.Random(self.seed + 21)
+        for _ in range(11):
+            ang = math.radians(rng.uniform(60, 150))
+            spread = math.radians(rng.uniform(1.5, 4.5))
+            ln = h * rng.uniform(0.8, 1.3)
+            pts = [(sx, sy),
+                   (sx + math.cos(ang - spread) * ln, sy + math.sin(ang - spread) * ln),
+                   (sx + math.cos(ang + spread) * ln, sy + math.sin(ang + spread) * ln)]
+            pygame.draw.polygon(s, (255, 190, 120, rng.randrange(9, 20)), pts)
+        return pygame.transform.smoothscale(
+            pygame.transform.smoothscale(s, (max(8, w // 3), max(8, h // 3))), (w, h))
 
     @staticmethod
     def _building(rng: random.Random, x: int, base: int, bw: int, bh: int):
@@ -110,6 +148,7 @@ class Backdrop:
             if rng.random() < density:
                 pts = self._building(rng, x, base, bw, bh)
                 pygame.draw.polygon(s, color, pts)
+                self._detail_building(s, rng, x, base, bw, bh, color, windows)
                 # exposed steel frame sticking out of the broken top
                 if rng.random() < 0.35 and bw > 24:
                     body_y = base - bh + bh // 3
@@ -130,6 +169,53 @@ class Backdrop:
                         s.fill(windows, (wx, wy, 3, 4))
             x += bw + rng.randint(-4, int(w * 0.02))
         return s
+
+    @staticmethod
+    def _detail_building(s: pygame.Surface, rng: random.Random, x: int, base: int, bw: int, bh: int,
+                         color, windows) -> None:
+        """Make a silhouette read as a ruined tower: window grid, floor slabs, a sunlit
+        edge, a collapsed corner, rooftop clutter and dangling cables."""
+        dark = tuple(max(0, int(c * 0.55)) for c in color[:3])
+        light = tuple(min(255, int(c * 1.35) + 18) for c in color[:3])
+        if bw < 16:
+            return
+        y_lo = base - bh + bh // 2 + 3                 # below the ragged roofline
+        # floor slabs
+        for yy in range(y_lo, base - 4, 11):
+            pygame.draw.line(s, dark, (x + 1, yy), (x + bw - 2, yy), 1)
+        # window grid, many knocked out, a few still lit
+        for yy in range(y_lo + 2, base - 8, 11):
+            for xx in range(x + 4, x + bw - 6, 8):
+                r = rng.random()
+                if r < 0.55:
+                    s.fill(dark, (xx, yy, 4, 6))
+                elif r < 0.62 and windows:
+                    s.fill(windows, (xx, yy, 4, 6))
+        # sunlit left edge and a dark right edge give the block volume
+        pygame.draw.line(s, light, (x + 1, y_lo - 4), (x + 1, base - 2), 1)
+        pygame.draw.line(s, dark, (x + bw - 2, y_lo - 4), (x + bw - 2, base - 2), 2)
+        # collapsed corner: a bite out of the facade showing the dark interior
+        if rng.random() < 0.5:
+            cx = x + bw - rng.randint(8, 14)
+            cy = y_lo + rng.randint(0, 14)
+            pygame.draw.polygon(s, dark, [(cx, cy), (x + bw - 2, cy - 4), (x + bw - 2, cy + 22),
+                                          (cx + 3, cy + 14)])
+            pygame.draw.line(s, color, (cx + 2, cy + 14), (cx - 6, cy + 24), 1)    # hanging slab
+        # rooftop clutter: water tank on stilts / aerial
+        top = base - bh
+        r = rng.random()
+        if r < 0.3 and bw > 22:
+            tx = x + bw // 2
+            pygame.draw.line(s, color, (tx - 4, top + 2), (tx - 4, top - 8), 1)
+            pygame.draw.line(s, color, (tx + 4, top + 2), (tx + 4, top - 8), 1)
+            pygame.draw.rect(s, color, (tx - 6, top - 18, 12, 10))
+        elif r < 0.55:
+            ax = x + rng.randint(4, bw - 5)
+            pygame.draw.line(s, color, (ax, top + 4), (ax, top - rng.randint(10, 26)), 1)
+        # dangling cables
+        if rng.random() < 0.3:
+            ex = x + rng.randint(3, bw - 4)
+            pygame.draw.line(s, dark, (ex, y_lo), (ex + rng.randint(-3, 3), y_lo + rng.randint(14, 30)), 1)
 
     def _foreground(self, w: int, h: int) -> pygame.Surface:
         rng = random.Random(self.seed + 7)
@@ -184,6 +270,13 @@ class Backdrop:
                                             (cx + 44, cy - 12), (cx + 44, cy)])
         pygame.draw.circle(s, (8, 6, 6), (cx - 24, cy), 8)
         pygame.draw.circle(s, (8, 6, 6), (cx + 28, cy), 8)
+        # a crashed helicopter hulk lying in the rubble
+        hx, hy = int(w * 0.30), ground + 14
+        pygame.draw.ellipse(s, (14, 9, 9), (hx - 34, hy - 16, 62, 24))
+        pygame.draw.polygon(s, (14, 9, 9), [(hx + 24, hy - 8), (hx + 64, hy - 14), (hx + 66, hy - 9),
+                                            (hx + 26, hy + 2)])
+        pygame.draw.line(s, (14, 9, 9), (hx - 10, hy - 16), (hx - 54, hy - 26), 2)    # bent rotor
+        pygame.draw.line(s, (14, 9, 9), (hx - 10, hy - 16), (hx + 30, hy - 30), 2)
         # bottom vignette
         vg = pygame.Surface((1, 64), pygame.SRCALPHA)
         for y in range(64):
@@ -191,26 +284,30 @@ class Backdrop:
         s.blit(pygame.transform.scale(vg, (w, int(h * 0.2))), (0, h - int(h * 0.2)))
         return s
 
-    def _build(self, w: int, h: int) -> pygame.Surface:
-        surf = self._sky(w, h)
+    def _build(self, w: int, h: int) -> dict:
+        pad = max(24, int(self.PAD * h / 720))
+        wp = w + 2 * pad
         base_far, base_mid = int(h * 0.80), int(h * 0.86)
-        far = self._skyline(w, h, base_far, (120, 66, 46), 0.12, 0.34, 0.9, self.seed + 2,
+        far = self._skyline(wp, h, base_far, (120, 66, 46), 0.12, 0.34, 0.9, self.seed + 2,
                             windows=(255, 150, 70, 150))
         far.set_alpha(150)
-        surf.blit(far, (0, 0))
-        # haze between layers
+        # haze between the layers, drawn into the far layer's lower part
         hz = pygame.Surface((1, 32), pygame.SRCALPHA)
         for y in range(32):
             hz.set_at((0, y), (220, 140, 80, int(110 * math.sin(y / 31 * math.pi))))
-        surf.blit(pygame.transform.smoothscale(hz, (w, int(h * 0.22))), (0, int(h * 0.62)))
-        mid = self._skyline(w, h, base_mid, (52, 30, 26), 0.10, 0.42, 0.75, self.seed + 3,
+        haze = pygame.transform.smoothscale(hz, (wp, int(h * 0.22)))
+        mid = self._skyline(wp, h, base_mid, (52, 30, 26), 0.10, 0.42, 0.75, self.seed + 3,
                             windows=(255, 120, 50, 170))
-        surf.blit(mid, (0, 0))
-        surf.blit(self._foreground(w, h), (0, 0))
         rng = random.Random(self.seed + 9)
         self._emitters[(w, h)] = [(rng.uniform(0.08, 0.92) * w, base_mid - rng.uniform(0.08, 0.3) * h,
                                    rng.uniform(0.6, 1.4)) for _ in range(4)]
-        return surf.convert() if pygame.display.get_surface() is not None else surf
+        conv = pygame.display.get_surface() is not None
+        def cv(x, alpha=False):
+            return (x.convert_alpha() if alpha else x.convert()) if conv else x
+        layers = dict(pad=pad, sky=cv(self._sky(w, h)), rays=cv(self._rays(w, h), True),
+                      far=cv(far, True), haze=cv(haze, True), mid=cv(mid, True),
+                      fg=cv(self._foreground(w, h), True))
+        return layers
 
     def _puff_imgs(self) -> List[pygame.Surface]:
         if not self._puffs:
@@ -222,46 +319,222 @@ class Backdrop:
                 self._puffs.append(s)
         return self._puffs
 
+    def _glow(self, r: int) -> pygame.Surface:
+        """Soft orange fire glow (additive)."""
+        g = self._glows.get(r)
+        if g is None:
+            g = pygame.Surface((r * 2, r * 2))
+            for i in range(r, 0, -2):
+                k = (1 - i / r) ** 2
+                pygame.draw.circle(g, (int(210 * k), int(100 * k), int(34 * k)), (r, r), i)
+            self._glows[r] = g
+        return g
+
     # -- animation --------------------------------------------------------
     def update(self, dt: float, size: Tuple[int, int]) -> None:
         self.t += dt
         rng = self._rng
+        w, h = size
+        if size not in self._seeded:                      # (re)seed the sky for this window size
+            self._seeded.add(size)
+            self._actors = [a for a in self._actors if a["type"] != "bird"]
+            for k in range(3):
+                self._actors.append(dict(type="bird", cx=rng.uniform(0.2, 0.7) * w,
+                                         cy=rng.uniform(0.1, 0.22) * h, rx=rng.uniform(60, 130),
+                                         ry=rng.uniform(14, 30), ph=rng.uniform(0, 6.28),
+                                         sp=rng.uniform(0.25, 0.4), t=0.0))
         ems = self._emitters.get(size)
         if ems:
             for (x, y, k) in ems:
                 if rng.random() < dt * 5 * k:
                     self._particles.append([x + rng.uniform(-6, 6), y, rng.uniform(4, 10),
                                             -rng.uniform(14, 26), 0.0, rng.uniform(7, 12)])
+                if rng.random() < dt * 4 * k:             # embers lifting off the fires
+                    self._embers.append([x + rng.uniform(-8, 8), y + 6, rng.uniform(-6, 12),
+                                         -rng.uniform(20, 46), 0.0, rng.uniform(1.4, 3.0)])
         if rng.random() < dt * 8:
-            w, h = size
             self._particles.append([-10, rng.uniform(0.55, 0.95) * h, rng.uniform(40, 90), 0.0,
                                     0.0, rng.uniform(10, 16), "dust"])
         for p in self._particles:
             p[0] += p[2] * dt
             p[1] += p[3] * dt
             p[4] += dt
-        self._particles = [p for p in self._particles if p[4] < p[5] and p[0] < size[0] + 40]
+        self._particles = [p for p in self._particles if p[4] < p[5] and p[0] < w + 40]
+        for e in self._embers:
+            e[0] += e[2] * dt + math.sin(self.t * 3 + e[5]) * 6 * dt
+            e[1] += e[3] * dt
+            e[4] += dt
+        self._embers = [e for e in self._embers if e[4] < e[5]]
+        # scheduled events: helicopter fly-bys, horizon explosions, a rocket streak
+        self._next_heli -= dt
+        if self._next_heli <= 0:
+            self._next_heli = rng.uniform(14, 26)
+            d = 1 if rng.random() < 0.5 else -1
+            self._actors.append(dict(type="heli", x=-60.0 if d > 0 else w + 60.0, dir=d,
+                                     y=rng.uniform(0.12, 0.36) * h, speed=rng.uniform(70, 105),
+                                     big=rng.random() < 0.3, t=0.0))
+        self._next_flash -= dt
+        if self._next_flash <= 0:
+            self._next_flash = rng.uniform(4, 9)
+            fx = rng.uniform(0.1, 0.9) * w
+            fy = rng.uniform(0.68, 0.8) * h
+            self._flashes.append(dict(x=fx, y=fy, t=0.0, life=rng.uniform(1.4, 2.2),
+                                      r=int(rng.uniform(34, 64) * h / 720)))
+            for _ in range(6):                            # smoke from the blast
+                self._particles.append([fx + rng.uniform(-10, 10), fy, rng.uniform(-8, 8),
+                                        -rng.uniform(14, 28), 0.0, rng.uniform(5, 9)])
+        self._next_rocket -= dt
+        if self._next_rocket <= 0:
+            self._next_rocket = rng.uniform(16, 30)
+            d = 1 if rng.random() < 0.5 else -1
+            self._actors.append(dict(type="rocket", x=0.1 * w if d > 0 else 0.9 * w, dir=d,
+                                     y=0.62 * h, t=0.0, trail=[]))
+        for a in self._actors:
+            a["t"] += dt
+            ty = a["type"]
+            if ty == "heli":
+                a["x"] += a["dir"] * a["speed"] * dt
+            elif ty == "rocket":
+                a["x"] += a["dir"] * 330.0 * dt
+                a["y"] -= (60.0 - 70.0 * a["t"]) * dt        # a flat arc, climbing then diving
+                a["trail"].append((a["x"], a["y"], a["t"]))
+                a["trail"] = [q for q in a["trail"] if a["t"] - q[2] < 1.2]
+                if a["t"] > 1.8:
+                    a["dead"] = True
+                    self._flashes.append(dict(x=a["x"], y=0.8 * h, t=0.0, life=1.4,
+                                              r=int(40 * h / 720)))
+        self._actors = [a for a in self._actors if not a.get("dead") and (
+            (a["type"] == "bird") or (a["type"] == "rocket") or
+            (-160 < a["x"] < w + 160))]
+        for f in self._flashes:
+            f["t"] += dt
+        self._flashes = [f for f in self._flashes if f["t"] < f["life"]]
+
+    # -- actor silhouettes ---------------------------------------------------
+    @staticmethod
+    def _draw_heli(surf, x, y, d, big, t, s):
+        """A dark helicopter silhouette: tapered fuselage with a canopy bubble, tail boom
+        with fin and spinning tail rotor, skids, a blurred main rotor disc, and on the big
+        gunship stub wings with rocket pods. A warm rim light runs along the top edge."""
+        col, rim = (14, 9, 9), (92, 52, 34)
+        k = (1.45 if big else 1.0) * s
+        tilt = -0.05 * d                                       # nose slightly down in flight
+
+        def P(pts):
+            return [(x + d * px * k, y + (py + px * tilt) * k) for px, py in pts]
+
+        # tail boom, fin and the tail rotor
+        pygame.draw.polygon(surf, col, P([(-16, -4), (-50, -3.2), (-50, -0.6), (-16, 2.5)]))
+        pygame.draw.polygon(surf, col, P([(-44, -2.5), (-53, -14), (-47.5, -14), (-39, -1.5)]))
+        pygame.draw.polygon(surf, col, P([(-45, -1), (-52, 3), (-47, 3), (-41, 0)]))   # tail plane
+        ang = t * 38.0
+        tr = 6.5 * k
+        tx, ty = P([(-51, -8)])[0]
+        pygame.draw.line(surf, col, (tx + math.cos(ang) * 1.5, ty - tr * abs(math.cos(ang)) - 1),
+                         (tx - math.cos(ang) * 1.5, ty + tr * abs(math.cos(ang)) + 1), 2)
+        # fuselage with the canopy bubble at the front
+        body = P([(27, 3.5), (22, -4), (13, -8.5), (0, -10), (-12, -8), (-19, -3.5),
+                  (-17, 4), (-6, 8.5), (10, 8.5), (22, 7)])
+        pygame.draw.polygon(surf, col, body)
+        pygame.draw.lines(surf, rim, False, P([(27, 3.5), (22, -4), (13, -8.5), (0, -10), (-12, -8)]), 1)
+        pygame.draw.polygon(surf, (36, 20, 16), P([(24, 2.5), (20.5, -3.2), (13, -6.8), (11, 1)]))  # canopy
+        if big:                                                # stub wings with rocket pods
+            pygame.draw.polygon(surf, col, P([(2, 1), (-9, 1), (-10, 4), (3, 4)]))
+            for off in (-8.0, 3.0):
+                pygame.draw.rect(surf, col, (min(x + d * off * k, x + d * (off + 7) * k),
+                                             y + (5.5 + off * tilt) * k, 7 * k, 3.2 * k))
+        # skids on two struts
+        for ax in (-6, 10):
+            pygame.draw.line(surf, col, *P([(ax, 7.5), (ax - 1, 12)]), 1)
+        pygame.draw.line(surf, col, *P([(-12, 12.5), (17, 12.5)]), 2)
+        pygame.draw.line(surf, col, *P([(17, 12.5), (21, 10.5)]), 2)
+        # mast, hub and the main rotor: a flat blurred disc plus two blades
+        hx, hy = P([(0, -15)])[0]
+        pygame.draw.line(surf, col, *P([(0, -10), (0, -15)]), 3)
+        rl = (40 if big else 36) * k
+        disc = pygame.Surface((int(2 * rl) + 4, 12), pygame.SRCALPHA)
+        pygame.draw.ellipse(disc, (14, 9, 9, 46), (0, 1, disc.get_width(), 10))
+        surf.blit(disc, (int(hx - disc.get_width() / 2), int(hy - 6)))
+        ph = t * 33.0
+        for sgn in (1, -1):
+            ex = hx + sgn * math.cos(ph) * rl
+            pygame.draw.line(surf, col, (hx, hy), (ex, hy + sgn * math.sin(ph) * 2.2), 2)
+        # blinking navigation light on the tail fin
+        if int(t * 2) % 2 == 0:
+            nx, ny = P([(-51, -13)])[0]
+            pygame.draw.circle(surf, (255, 70, 50), (int(nx), int(ny)), max(1, int(1.6 * k)))
 
     def draw(self, surf: pygame.Surface) -> None:
         size = surf.get_size()
-        bg = self._cache.get(size)
-        if bg is None:
+        w, h = size
+        lay = self._cache.get(size)
+        if lay is None:
             if len(self._cache) > 3:
                 self._cache.clear()
-            bg = self._build(*size)
-            self._cache[size] = bg
-        surf.blit(bg, (0, 0))
+            lay = self._build(w, h)
+            self._cache[size] = lay
+        pad = lay["pad"]
+        t = self.t
+        s = h / 720.0
+        # parallax sway: far layers move a little, near ones more
+        far_dx = int(math.sin(t * 0.045) * pad * 0.45)
+        mid_dx = int(math.sin(t * 0.045 + 0.3) * pad * 0.9)
+        surf.blit(lay["sky"], (0, 0))
+        ray = lay["rays"]
+        ray.set_alpha(int(150 + 90 * math.sin(t * 0.35)))
+        surf.blit(ray, (0, 0))
+        for b in self._actors:                                   # vultures high in the haze
+            if b["type"] == "bird":
+                ang = b["ph"] + t * b["sp"]
+                bx, by = b["cx"] + math.cos(ang) * b["rx"], b["cy"] + math.sin(ang) * b["ry"]
+                flap = math.sin(t * 2.2 + b["ph"]) * 4 * s
+                pygame.draw.lines(surf, (22, 14, 14), False,
+                                  [(bx - 9 * s, by - flap), (bx, by + 2 * s), (bx + 9 * s, by - flap)], 2)
+        for a in self._actors:
+            if a["type"] == "heli":
+                self._draw_heli(surf, a["x"], a["y"], a["dir"], a["big"], a["t"], s)
+        for a in self._actors:                                   # the rocket and its smoke trail
+            if a["type"] == "rocket":
+                for qx, qy, qt in a["trail"]:
+                    age = (a["t"] - qt) / 1.2
+                    r = int(1 + 3 * age)
+                    col = (int(255 - 130 * age), int(170 - 100 * age), int(90 - 40 * age))
+                    pygame.draw.circle(surf, col, (int(qx), int(qy)), r)
+                pygame.draw.circle(surf, (255, 240, 200), (int(a["x"]), int(a["y"])), 3)
+        surf.blit(lay["far"], (-pad + far_dx, 0))
+        surf.blit(lay["haze"], (-pad + far_dx, int(h * 0.62)))
+        for f in self._flashes:                                  # distant explosions
+            k = f["t"] / f["life"]
+            inten = (1.0 - k) ** 2 * (1.0 if k > 0.04 else k / 0.04)
+            r = int(f["r"] * (0.6 + 1.4 * min(1.0, k * 3)))
+            g = self._glow(r)
+            g.set_alpha(int(255 * inten))
+            surf.blit(g, (int(f["x"]) - r, int(f["y"]) - r), special_flags=pygame.BLEND_RGB_ADD)
+        surf.blit(lay["mid"], (-pad + mid_dx, 0))
+        ems = self._emitters.get(size, [])
+        for i, (ex, ey, k) in enumerate(ems):                    # flickering fire glow
+            flick = 0.65 + 0.35 * math.sin(t * (7.0 + i) + i * 2.1) * math.sin(t * 3.3 + i)
+            r = int((34 + 14 * k) * s)
+            g = self._glow(max(8, r))
+            g.set_alpha(int(220 * max(0.2, flick)))
+            surf.blit(g, (int(ex + mid_dx) - g.get_width() // 2, int(ey) - g.get_height() // 2),
+                      special_flags=pygame.BLEND_RGB_ADD)
         puffs = self._puff_imgs()
         for p in self._particles:
             life = p[4] / p[5]
             if len(p) > 6:   # dust mote
-                a = int(120 * math.sin(life * math.pi))
                 pygame.draw.circle(surf, (230, 170, 110), (int(p[0]), int(p[1])), 1)
                 continue
             idx = min(len(puffs) - 1, int(life * len(puffs)))
             img = puffs[idx]
             img.set_alpha(int(255 * (1 - life) ** 0.8))
             surf.blit(img, (int(p[0]) - img.get_width() // 2, int(p[1]) - img.get_height() // 2))
+        for e in self._embers:
+            life = e[4] / e[5]
+            v = int(255 * (1 - life))
+            surf.fill((v, int(v * 0.55), int(v * 0.18)), (int(e[0]), int(e[1]), 2, 2),
+                      special_flags=pygame.BLEND_RGB_ADD)
+        surf.blit(lay["fg"], (0, 0))
 
 
 _title_cache: Dict[tuple, pygame.Surface] = {}

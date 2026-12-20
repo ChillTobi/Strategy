@@ -196,6 +196,7 @@ class Entity:
         self.last_fire = -100.0
         self.weapons: List[data.WeaponDef] = [data.WEAPONS[w] for w in defn.weapons]
         self.cooldowns: List[float] = [0.0] * len(self.weapons)
+        self.stream_t: List[float] = [0.0] * len(self.weapons)   # s of the running flame stream
         #: some weapon has a minimum range (lobbed barrel); derived, not saved
         self._weapon_min = any(w.min_range > 0.0 for w in self.weapons)
         # stagger target scans so not every entity scans on the same tick
@@ -452,6 +453,8 @@ class Entity:
         point = self.point_target(world) if target is None else None
         turret = self.has_turret
         if target is None and point is None:
+            if any(self.stream_t):
+                self.stream_t = [0.0] * len(self.stream_t)      # a lost target ends the stream
             if turret and self.kind == "unit":
                 self.turret_angle = turn_toward(self.turret_angle, self.angle, 4.0 * dt)
             return
@@ -508,6 +511,16 @@ class Entity:
             else:
                 world.fire_at_point(self, w, tx, ty, point[2])
             cds[i] = w.cooldown
+            if w.stream > 0.0:
+                st = self.stream_t
+                if len(st) != len(cds):
+                    st = self.stream_t = [0.0] * len(cds)
+                if st[i] <= 0.0:
+                    st[i] = w.stream
+                st[i] -= w.cooldown
+                if st[i] <= 0.0:                # the stream is over: rest, then a new one
+                    st[i] = 0.0
+                    cds[i] = w.stream_rest
             self.last_fire = world.time
             if magazine > 0:
                 self.ammo -= 1      # a burst counts as one shot
@@ -1032,6 +1045,7 @@ class Unit(Entity):
             return
         self.weapons = [data.WEAPONS[w] for w in ids]
         self.cooldowns = [0.0] * len(self.weapons)
+        self.stream_t = [0.0] * len(self.weapons)
         self._weapon_min = any(w.min_range > 0.0 for w in self.weapons)
         self.target_id = None
 

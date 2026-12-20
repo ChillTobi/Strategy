@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 10
+SYNTH_VERSION = 13
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -65,7 +65,7 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocan
             "rocket_pods": 0.12, "salvo_rocket": 0.06, "rocket_hit": 0.06, "flak_burst": 0.06,
             "ricochet": 0.12, "explosion_small": 0.06, "explosion_medium": 0.1,
             "explosion_large": 0.15, "collapse": 0.4, "crumble": 0.15, "click": 0.03,
-            "unit_ready": 0.4, "complete": 0.5, "placed": 0.2, "alert": 2.0, "error": 0.6,
+            "unit_ready": 0.4, "complete": 0.5, "build_complete": 0.5, "placed": 0.2, "alert": 2.0, "error": 0.6,
             "power_down": 2.0, "heal": 0.5, "impact": 0.05, "salvo": 0.5, "bomb_whistle": 0.25,
             "bomb": 0.12, "winch": 0.6, "clunk": 0.3, "repair": 0.8, "repaired": 0.6,
             "reloaded": 0.6, "radar_on": 1.0, "radar_off": 1.0, "cash": 0.3, "switch_on": 0.2,
@@ -95,7 +95,7 @@ _GAIN = {"mg": 0.42, "rifle": 0.38, "pistol": 0.3, "heli_mg": 0.4, "autocannon":
          "rocket_pods": 0.6, "salvo_rocket": 0.45, "rocket_hit": 0.6, "flak_burst": 0.42,
          "ricochet": 0.3, "explosion_small": 0.6, "explosion_medium": 0.8,
          "explosion_large": 0.95, "collapse": 0.6, "crumble": 0.5, "click": 0.5,
-         "unit_ready": 0.55, "complete": 0.6, "placed": 0.6, "alert": 0.6, "error": 0.5,
+         "unit_ready": 0.55, "complete": 0.6, "build_complete": 0.62, "placed": 0.6, "alert": 0.6, "error": 0.5,
          "power_down": 0.6, "heal": 0.5, "impact": 0.55, "salvo": 0.7, "bomb_whistle": 0.4,
          "bomb": 1.0, "winch": 0.5, "clunk": 0.6, "repair": 0.45, "repaired": 0.55,
          "reloaded": 0.5, "radar_on": 0.5, "radar_off": 0.5, "cash": 0.55, "switch_on": 0.45,
@@ -155,11 +155,12 @@ _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_
                  "heli_mg": "heli_mg",
                  "tower_mg": "autocannon", "hq_machine_cannon": "hq_cannon", "aa_cannon": "flak",
                  "ifv_cannon": "hq_cannon",
-                 "tower_flak": "flak", "sniper_rifle": "sniper", "truck_cannon": "cannon",
+                 "tower_flak": "flak", "sniper_rifle": "sniper", "truck_cannon": "artillery",
                  "heavy_cannon": "tank_cannon", "tower_cannon": "tower_cannon",
                  "rocket_launcher": "rocket", "guided_rocket": "guided_rocket",
                  "rocket_pods": "rocket_pods", "ifv_rocket": "rocket", "salvo_rocket": "salvo_rocket",
-                 "flamethrower": "flame", "fire_barrel": "barrel_throw",
+                 "flamethrower": "flame", "tower_flame": "flame", "tank_flame": "flame",
+                 "fire_barrel": "barrel_throw",
                  "mutant_rifle": "rifle"}
 #: fallback by warhead for weapons not listed above
 _WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
@@ -181,7 +182,7 @@ _WHISTLE_LEAD = 0.85
 # -- looping engine / rotor beds --------------------------------------------
 _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": "loop_light",
                  "cannon_truck": "loop_truck", "rocket_truck": "loop_truck", "ifv": "loop_heavy",
-                 "catapult_truck": "loop_truck", "heavy": "loop_heavy",
+                 "catapult_truck": "loop_truck", "flame_tank": "loop_truck", "heavy": "loop_heavy",
                  "bulldozer": "loop_dozer", "harvester": "loop_harvester",
                  "light_heli": "rotor_light", "heavy_heli": "rotor_heavy"}
 #: the sandstorm's wind bed (section 27): a loop like the engines, but its
@@ -228,6 +229,9 @@ _ATTACK_ORDERS = ("attack", "attack_move", "bomb", "salvo", "sabotage", "attack_
                   "bombard", "ram", "knife", "remote_plant")
 ACK_KINDS = ("select", "move", "attack")
 _ACK_GAP = 0.25
+#: a re-selection this soon after an answer does not interrupt it (recorded lines
+#: are 1-2 s long; orders always cut in)
+_ACK_TALK_GAP = 0.6
 
 
 # ---------------------------------------------------------------------------
@@ -526,9 +530,11 @@ def _gunshot(rng: random.Random, *, crack: float = 0.9, crack_fc: float = 3000.0
              body: float = 1.0, body_fc: float = 2200.0, body_tau: float = 0.018,
              thump: float = 0.7, thump_hz: float = 140.0, thump_tau: float = 0.035,
              mech: float = 0.0, mech_hz: float = 3400.0, dur: float = 0.2,
-             drive: float = 2.2) -> List[float]:
+             drive: float = 2.2, punch: float = 0.0, punch_hz: float = 420.0,
+             snap: float = 0.0) -> List[float]:
     """One dry shot: muzzle crack + short noise body + pitched-down low thump
-    (+ an optional mechanical ping of the bolt)."""
+    (+ an optional mid "punch" of the gas blast, a supersonic snap and a mechanical
+    ping of the bolt)."""
     n = _n(dur)
     out = [0.0] * n
     _mix(out, _crack(rng, 0.0025, crack_fc), 0, crack)
@@ -536,6 +542,12 @@ def _gunshot(rng: random.Random, *, crack: float = 0.9, crack_fc: float = 3000.0
     _mix(out, _norm(b, 1.0), 0, body)
     _mix(out, _mul(_sweep(thump_hz * 1.8, thump_hz, n), _decay(n, thump_tau, 0.0006)), 0,
          thump)
+    if punch:                       # the gas blast: a quick falling mid tone gives the shot weight
+        npn = min(n, _n(0.03))
+        _mix(out, _mul(_sweep(punch_hz * 1.5, punch_hz * 0.55, npn), _decay(npn, 0.011, 0.0004)),
+             0, punch)
+    if snap:                        # a second, brighter crack just behind the first
+        _mix(out, _crack(rng, 0.0015, crack_fc * 1.8), _n(0.0016), snap)
     if mech:
         k = _n(0.04)
         ping = _metal((mech_hz, mech_hz * 1.47, mech_hz * 2.09), k, 0.012, rng)
@@ -566,7 +578,8 @@ def _blast(rng: random.Random, *, dur: float = 1.0, crack: float = 0.6, crack_fc
            ring: float = 0.0, ring_hz: Sequence[float] = (), ring_tau: float = 0.25,
            debris: int = 0, debris_at: float = 0.2, dirt: float = 0.0, drive: float = 1.8,
            tail: float = 0.2, tail_tau: float = 0.3, echo: float = 0.0,
-           echo_delay: float = 0.3) -> List[float]:
+           echo_delay: float = 0.3, whoosh: float = 0.0, whoosh_dur: float = 0.35,
+           ring_at: float = 0.0, echo_repeats: int = 1) -> List[float]:
     """Cannon shots, shell hits and explosions: crack + fireball noise with a
     closing low-pass + falling sub thump + rolling rumble (+ ring, dirt, debris,
     room tail, echo)."""
@@ -583,7 +596,11 @@ def _blast(rng: random.Random, *, dur: float = 1.0, crack: float = 0.6, crack_fc
         _mix(out, _rumble(rng, n, roll_fc, roll_tau, roll_attack), 0, roll)
     if ring:
         nr = min(n, _n(ring_tau * 5.0))
-        _mix(out, _metal(ring_hz, nr, ring_tau, rng), 0, ring)
+        _mix(out, _metal(ring_hz, nr, ring_tau, rng), _n(ring_at), ring)
+    if whoosh:                      # the shell tearing away down the barrel and out over the field
+        nw = min(n - _n(0.01), _n(whoosh_dur))
+        wv = _mul(_bandpass(_noise(rng, nw), 1800.0, 0.9), _decay(nw, whoosh_dur * 0.4, 0.02))
+        _mix(out, _norm(_lp_sweep(wv, 4200.0, 700.0), 1.0), _n(0.01), whoosh)
     if dirt:
         nd = _n(0.12)
         _mix(out, _norm(_mul(_hp(_noise(rng, nd), 1800.0), _decay(nd, 0.03, 0.004)), 1.0),
@@ -594,7 +611,7 @@ def _blast(rng: random.Random, *, dur: float = 1.0, crack: float = 0.6, crack_fc
     if tail:
         out = _room(out, rng, tail_tau, tail, 1600.0, 0.02)
     if echo:
-        out = _echo(out, echo_delay, echo, 900.0, 1)
+        out = _echo(out, echo_delay, echo, 900.0, echo_repeats)
     return _finish(out)
 
 
@@ -602,7 +619,7 @@ def _rocket(rng: random.Random, *, dur: float = 0.8, pop: float = 0.7, pop_tau: 
             thump_hz: float = 90.0, motor: float = 1.0, fc0: float = 4500.0, fc1: float = 900.0,
             attack: float = 0.03, hold: float = 0.12, tau: float = 0.3, crackle: float = 0.5,
             whine: float = 0.0, w0: float = 1800.0, w1: float = 900.0,
-            tail: float = 0.15) -> List[float]:
+            tail: float = 0.15, whump: float = 0.0, sizzle: float = 0.0) -> List[float]:
     """Rocket launch: back-blast pop, then a hissing motor that recedes (its
     low-pass closes as it flies away) with crackle (+ an optional whine)."""
     n = _n(dur)
@@ -630,6 +647,13 @@ def _rocket(rng: random.Random, *, dur: float = 0.8, pop: float = 0.7, pop_tau: 
     _mix(out, mo, _n(0.01), motor)
     if whine:
         _mix(out, _mul(_sweep(w0, w1, n), env), _n(0.01), whine)
+    if whump:                       # the motor lighting: a soft low "whump" under the pop
+        nw = min(n, _n(0.18))
+        _mix(out, _mul(_sweep(70.0, 38.0, nw), _decay(nw, 0.07, 0.012)), _n(0.004), whump)
+    if sizzle:                      # the smoke trail hissing away behind it
+        ns = n - _n(0.06)
+        sz = _mul(_norm(_hp(_noise(rng, ns), 4200.0), 1.0), _am(rng, ns, 70.0, 0.6))
+        _mix(out, _mul(sz, env[_n(0.06):]), _n(0.06), sizzle * 0.3)
     out = _room(_sat(_norm(out, 1.0), 1.6), rng, 0.15, tail, 2000.0)
     return _finish(out)
 
@@ -660,17 +684,23 @@ def _whistle(rng: random.Random, dur: float, f0: float, f1: float, *, vib_hz: fl
 
 
 def _flame(rng: random.Random, dur: float = 0.5) -> List[float]:
-    """Flamethrower: igniter click, roaring turbulent gas and a low rumble."""
+    """Flamethrower: an igniter click and a soft "foomp" as the gas lights, then a
+    pressurised roar of turbulent flame (several slow swirls), a hissing jet, low
+    body and crackling pops. The ends fade so streams of shots blend into a steady roar."""
     n = _n(dur)
     out = [0.0] * n
-    roar = _norm(_lp(_lp(_hp(_noise(rng, n), 120.0), 1200.0), 1800.0), 1.0)
-    _mix(out, _mul(roar, _am(rng, n, 22.0, 0.7)), 0, 1.0)
-    whoosh = _norm(_bandpass(_noise(rng, n), 600.0, 0.9), 1.0)
-    _mix(out, _mul(whoosh, _am(rng, n, 9.0, 0.6)), 0, 0.6)
-    _mix(out, _norm(_hp(_noise(rng, n), 3500.0), 1.0), 0, 0.12)
-    _mix(out, _mul(_sweep(70.0, 52.0, n), _am(rng, n, 6.0, 0.5)), 0, 0.1)
-    env = _fade(n, 0.035, 0.14)
-    out = _mul(out, env)
+    roar = _norm(_lp(_lp(_hp(_noise(rng, n), 100.0), 1100.0), 1700.0), 1.0)
+    swirl = [a * b for a, b in zip(_am(rng, n, 17.0, 0.55), _am(rng, n, 31.0, 0.35))]
+    _mix(out, _mul(roar, swirl), 0, 1.0)
+    whoosh = _norm(_bandpass(_noise(rng, n), 520.0, 0.8), 1.0)
+    _mix(out, _mul(whoosh, _am(rng, n, 7.0, 0.55)), 0, 0.55)
+    jet = _norm(_bandpass(_noise(rng, n), 4200.0, 0.7), 1.0)           # gas hissing out of the nozzle
+    _mix(out, _mul(jet, _am(rng, n, 41.0, 0.4)), 0, 0.22)
+    _mix(out, _mul(_sweep(78.0, 50.0, n), _am(rng, n, 5.0, 0.5)), 0, 0.16)
+    _mix(out, _pops(rng, n, 5 + int(dur * 8), 0.05), 0, 0.5)         # crackle of burning fuel
+    nf = min(n, _n(0.09))                                              # the "foomp" of ignition
+    _mix(out, _mul(_sweep(120.0, 55.0, nf), _decay(nf, 0.035, 0.004)), 0, 0.5)
+    out = _mul(out, _fade(n, 0.04, 0.16))
     _mix(out, _crack(rng, 0.002, 4000.0), 0, 0.4)
     return _finish(_sat(_norm(out, 1.0), 1.5))
 
@@ -1148,7 +1178,12 @@ def _voice(rng: random.Random, *, kind: str, faction: str) -> List[float]:
             sib = _mul(_bandpass(_noise(rng, m), 4200.0 if not raid else 3400.0, 1.5),
                        [min(1.0, i / (m * 0.3), (m - i) / (m * 0.3)) for i in range(m)])
             _mix(out, _norm(sib, 1.0), _n(lead + t0 - 0.045), 0.3)
-    # field radio: band limit, drive, carrier hiss, squelch at both ends
+    return _radio(rng, out, raid)
+
+
+def _radio(rng: random.Random, out: List[float], raid: bool) -> List[float]:
+    """Field radio: band limit, drive, carrier hiss, squelch at both ends; the
+    Coalition's set is cleaner and ends on a roger beep, the Raiders' crunchier."""
     lo, hi = (480.0, 2300.0) if raid else (380.0, 2900.0)
     out = _lp(_lp(_hp(_hp(out, lo), lo), hi), hi * 1.3)
     out = _sat(_norm(out, 1.0), 4.5 if raid else 2.6)
@@ -1169,6 +1204,70 @@ def _voice(rng: random.Random, *, kind: str, faction: str) -> List[float]:
                                                  for i in range(mb)])
         _mix(out, beep, tail_at - mb - _n(0.01), 0.35)
     return _finish(out, 0.85)
+
+
+#: recorded voice lines (``tools/make_voices.py``): dry speech, radio added here
+VOICE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "voices")
+
+
+def voice_line_files(faction: str, kind: str) -> List[str]:
+    """The recorded lines for one faction and acknowledgement kind (sorted)."""
+    try:
+        names = os.listdir(VOICE_DIR)
+    except OSError:
+        return []
+    pre = f"{faction}_{kind}_"
+    return [os.path.join(VOICE_DIR, f) for f in sorted(names)
+            if f.startswith(pre) and f.endswith(".wav")]
+
+
+def _load_wav(path: str) -> List[float]:
+    """A mono 16-bit WAV as floats at ``RATE`` (linear resampling), with the
+    silence before and after the words trimmed."""
+    import wave
+    with wave.open(path, "rb") as w:
+        sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        raw = w.readframes(w.getnframes())
+    if sw != 2:
+        raise ValueError(f"{path}: 16-bit samples expected")
+    a = array("h")
+    a.frombytes(raw)
+    if sys.byteorder == "big":
+        a.byteswap()
+    src = [a[i] / 32768.0 for i in range(0, len(a), ch)]
+    peak = max((abs(v) for v in src), default=0.0)
+    if peak <= 0.0:
+        return [0.0] * _n(0.1)
+    gate = peak * 0.02
+    lo = next(i for i, v in enumerate(src) if abs(v) > gate)
+    hi = len(src) - next(i for i, v in enumerate(reversed(src)) if abs(v) > gate)
+    src = src[max(0, lo - sr // 100):min(len(src), hi + sr // 25)]
+    if sr == RATE:
+        return src
+    step = sr / RATE
+    m = int((len(src) - 1) / step)
+    out = [0.0] * m
+    for i in range(m):
+        x = i * step
+        k = int(x)
+        f = x - k
+        out[i] = src[k] * (1.0 - f) + src[k + 1] * f
+    return out
+
+
+def _voice_line(rng: random.Random, path: str, *, kind: str, faction: str) -> List[float]:
+    """A recorded line through the field radio: a short lead-in, a little
+    extra drive when the unit is ordered to attack."""
+    raid = faction == "raiders"
+    try:
+        speech = _load_wav(path)
+    except Exception:                       # missing / unreadable file: radio chatter
+        return _voice(rng, kind=kind, faction=faction)
+    lead = _n(0.06)
+    out = [0.0] * lead + _norm(speech, 1.0)
+    if kind == "attack":
+        out = _sat(out, 1.6)
+    return _radio(rng, out, raid)
 
 
 def _death(rng: random.Random) -> List[float]:
@@ -1233,18 +1332,80 @@ def _wrench(rng: random.Random) -> List[float]:
     return _finish(_room(out, rng, 0.08, 0.2, 3000.0), 0.7)
 
 
+def _knock(rng: random.Random, fc: float, ring: Sequence[float], g_ring: float = 0.4,
+           dur: float = 0.06) -> List[float]:
+    """One short steel-on-steel knock: a filtered click with a little ring."""
+    m = _n(dur)
+    out = _norm(_mul(_bandpass(_noise(rng, m), fc * (0.9 + 0.2 * rng.random()), 3.0),
+                     _decay(m, 0.006, 0.0004)), 1.0)
+    _mix(out, _metal(ring, _n(dur * 2.5), 0.03, rng), 0, g_ring)
+    return out
+
+
 def _construct(rng: random.Random) -> List[float]:
-    """Construction site: an impact wrench burst and two hammer blows."""
-    n = _n(0.3)
-    bzz = _mul(_lp(_noise(rng, n), 2500.0),
-               [(0.5 + 0.5 * math.sin(TAU * 62.0 * i / RATE)) * min(1.0, i / 300, (n - i) / 600)
-                for i in range(n)])
-    out = _norm(bzz, 0.5)
-    for at in (0.45, 0.78):
-        _mix(out, _blast(rng, dur=0.3, crack=0.4, blast=0.4, blast_tau=0.01, fc0=3000.0,
-                         fc1=600.0, sub=0.4, sub_hz=120.0, sub_tau=0.02, roll=0.0, tail=0.0,
-                         ring=0.7, ring_hz=(640.0, 1520.0, 2710.0), ring_tau=0.06), _n(at), 0.7)
-    return _finish(_room(out, rng, 0.15, 0.25, 2500.0), 0.75)
+    """A construction site at work (played every ~2 s while a builder works):
+    a rivet-gun burst, an arc welder spitting sparks, a heavy steel plate set
+    down with a clang and a few chain links rattling - shuffled per variant so
+    the site never repeats exactly."""
+    n = _n(1.7)
+    out = [0.0] * n
+    beats = [0.05, 0.6, 1.1]
+    rng.shuffle(beats)
+    # rivet gun: a fast hammering burst with a pneumatic hiss under it
+    t0 = beats[0]
+    hits = rng.randint(8, 12)
+    rate = 15.0 + 5.0 * rng.random()
+    for k in range(hits):
+        _mix(out, _knock(rng, 2400.0, (1180.0, 2630.0, 3900.0), 0.3), _n(t0 + k / rate),
+             0.55 + 0.25 * rng.random())
+    m = _n(hits / rate + 0.05)
+    hiss = _mul(_bandpass(_noise(rng, m), 5200.0, 0.8),
+                [min(1.0, i / 200, (m - i) / 900) for i in range(m)])
+    _mix(out, _norm(hiss, 1.0), _n(t0), 0.12)
+    # arc welder: a buzzing 100 Hz arc with crackling spark pops
+    t1 = beats[1]
+    m = _n(0.42)
+    arc = _mul(_hp(_noise(rng, m), 1500.0),
+               [(0.55 + 0.45 * math.sin(TAU * 100.0 * i / RATE)) * min(1.0, i / 400, (m - i) / 800)
+                for i in range(m)])
+    _mix(out, _norm(arc, 1.0), _n(t1), 0.22)
+    _mix(out, _debris(rng, 0.45, 14, 0.0, 0.42, 2500.0, 6500.0), _n(t1), 0.35)
+    # heavy plate set down: a low thud and a long inharmonic clang
+    t2 = beats[2]
+    _mix(out, _blast(rng, dur=0.35, crack=0.3, blast=0.4, blast_tau=0.012, fc0=1600.0, fc1=300.0,
+                     sub=0.8, sub_hz=75.0 + 20.0 * rng.random(), sub_tau=0.05, roll=0.0,
+                     tail=0.0), _n(t2), 0.7)
+    base = 280.0 + 80.0 * rng.random()
+    _mix(out, _metal((base, base * 2.37, base * 4.11, base * 6.2), _n(0.55), 0.14, rng),
+         _n(t2 + 0.005), 0.45)
+    # a few chain links rattling at the end
+    tc = 1.35 + 0.15 * rng.random()
+    for k in range(rng.randint(3, 6)):
+        _mix(out, _knock(rng, 3600.0, (2100.0, 4300.0), 0.2, 0.03), _n(tc + k * 0.035 * (1 + rng.random())),
+             0.25)
+    return _finish(_room(out, rng, 0.18, 0.3, 2600.0), 0.75)
+
+
+def _build_complete(rng: random.Random) -> List[float]:
+    """A building finishes: locking bolts clunk home, hydraulics hiss, the
+    power comes up with a rising hum, then the radio chime."""
+    n = _n(1.25)
+    out = [0.0] * n
+    for k, at in enumerate((0.0, 0.09)):
+        _mix(out, _blast(rng, dur=0.25, crack=0.4, blast=0.5, blast_tau=0.01, fc0=2200.0,
+                         fc1=400.0, sub=0.7, sub_hz=95.0 - 15.0 * k, sub_tau=0.03, roll=0.0,
+                         tail=0.0, ring=0.4, ring_hz=(520.0, 1310.0), ring_tau=0.05), _n(at), 0.6)
+    m = _n(0.35)
+    hiss = _mul(_bandpass(_noise(rng, m), 3000.0, 0.7), [math.exp(-i / (m * 0.3)) for i in range(m)])
+    _mix(out, _norm(hiss, 1.0), _n(0.12), 0.25)
+    m = _n(0.55)
+    hum = _add(_sweep(55.0, 110.0, m), _sweep(110.0, 220.0, m), 0.5)
+    hum = _add(hum, _sweep(165.0, 330.0, m), 0.25)
+    hum = _mul(_sat(hum, 1.8), [min(1.0, i / (m * 0.6)) * min(1.0, (m - i) / (m * 0.15))
+                                for i in range(m)])
+    _mix(out, _norm(hum, 1.0), _n(0.2), 0.32)
+    _mix(out, _chime([(523.3, 0.08), (784.0, 0.08), (1046.5, 0.26)]), _n(0.62), 0.55)
+    return _finish(_room(out, rng, 0.12, 0.2, 3500.0), 0.8)
 
 
 def _collapse(rng: random.Random) -> List[float]:
@@ -1349,9 +1510,15 @@ def _ui_sounds(rng: random.Random) -> Dict[str, List[float]]:
                             _env(n, 0.001, 3.0)), 0.6)
     s["unit_ready"] = _chime([(659.3, 0.12), (987.8, 0.24)])
     s["complete"] = _chime([(523.3, 0.1), (659.3, 0.1), (784.0, 0.1), (1046.5, 0.3)])
-    s["placed"] = _blast(rng, dur=0.3, crack=0.3, blast=0.7, blast_tau=0.02, fc0=2000.0,
-                         fc1=300.0, sub=0.9, sub_hz=85.0, sub_tau=0.05, roll=0.1, tail=0.0,
-                         ring=0.3, ring_hz=(420.0, 980.0), ring_tau=0.06)
+    placed = _blast(rng, dur=0.35, crack=0.3, blast=0.7, blast_tau=0.02, fc0=2000.0,
+                    fc1=300.0, sub=1.0, sub_hz=70.0, sub_tau=0.07, roll=0.15, tail=0.0,
+                    ring=0.3, ring_hz=(420.0, 980.0), ring_tau=0.06)
+    _mix(placed, _debris(rng, 0.45, 12, 0.03, 0.3, 500.0, 2600.0), 0, 0.35)   # settling gravel
+    m = _n(0.22)
+    _mix(placed, _norm(_mul(_bandpass(_noise(rng, m), 2600.0, 0.9),
+                            [min(1.0, i / 300) * math.exp(-i / (m * 0.35)) for i in range(m)]),
+                       1.0), _n(0.08), 0.18)                                       # hydraulic sigh
+    s["placed"] = _norm(placed, PEAK)
     s["alert"] = _norm(_concat(_mul(_tone(880, _n(0.16), "square"), _env(_n(0.16), 0.005, 0.6)),
                                _silence(0.04),
                                _mul(_tone(660, _n(0.22), "square"), _env(_n(0.22), 0.005, 0.8))),
@@ -1460,15 +1627,20 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                                                     thump_tau=0.018, dur=0.12, drive=2.0),
                                    tail_tau=0.09, tail=0.28, tail_fc=3200.0), 2, _P3)
     mg = dict(crack=0.9, crack_fc=2400.0, body_fc=3200.0, body_tau=0.016, thump=0.45,
-              thump_hz=130.0, thump_tau=0.03, mech=0.15, dur=0.17, drive=2.6)
-    add("mg", lambda r: _burst(r, 1, 0.1, mg, tail_tau=0.09, tail=0.25), 3, _P4)
+              thump_hz=130.0, thump_tau=0.03, mech=0.2, mech_hz=3000.0, dur=0.17, drive=2.6,
+              punch=0.35, punch_hz=480.0, snap=0.45)
+    add("mg", lambda r: _burst(r, 1, 0.1, mg, tail_tau=0.11, tail=0.28, echo=0.2,
+                               echo_delay=0.085), 3, _P4)
     heli = dict(crack=0.9, crack_fc=2600.0, body_fc=3800.0, body_tau=0.01, thump=0.35,
-                thump_hz=160.0, thump_tau=0.022, dur=0.11, drive=2.4)
+                thump_hz=160.0, thump_tau=0.022, dur=0.11, drive=2.4, punch=0.3,
+                punch_hz=520.0, snap=0.4)
     add("heli_mg", lambda r: _burst(r, 2, 0.05, heli, jitter=0.05, tail_tau=0.07, tail=0.18,
                                     tail_fc=3500.0), 3, _P3)
     auto = dict(crack=0.9, crack_fc=2200.0, body_fc=2400.0, body_tau=0.026, thump=0.8,
-                thump_hz=95.0, thump_tau=0.05, mech=0.25, mech_hz=2700.0, dur=0.25, drive=2.2)
-    add("autocannon", lambda r: _burst(r, 1, 0.1, auto, tail_tau=0.14, tail=0.3), 2, _P3)
+                thump_hz=95.0, thump_tau=0.05, mech=0.3, mech_hz=2700.0, dur=0.25, drive=2.2,
+                punch=0.4, punch_hz=330.0, snap=0.3)
+    add("autocannon", lambda r: _burst(r, 1, 0.1, auto, tail_tau=0.16, tail=0.32, echo=0.18,
+                                       echo_delay=0.11), 2, _P3)
     hq = dict(auto, thump=0.85, thump_hz=80.0, body_fc=2000.0, body_tau=0.03, mech=0.3,
               mech_hz=2300.0)
     add("hq_cannon", lambda r: _burst(r, 2, 0.11, hq, tail_tau=0.16, tail=0.32), 2, _P2)
@@ -1484,12 +1656,22 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     # -- cannons -----------------------------------------------------------------
     add("cannon", lambda r: _blast(r, dur=0.9, crack=0.8, blast_tau=0.05, fc0=5000.0, fc1=450.0,
                                    sub=0.9, sub_hz=62.0, sub_tau=0.1, roll=0.45, roll_tau=0.3,
-                                   tail=0.22, tail_tau=0.3, echo=0.15, echo_delay=0.35),
-        2, _P3)
+                                   whoosh=0.22, ring=0.1, ring_hz=(420.0, 960.0), ring_tau=0.12,
+                                   ring_at=0.05, tail=0.22, tail_tau=0.3, echo=0.15,
+                                   echo_delay=0.35), 2, _P3)
+    # artillery: a deep, drawn-out boom that rolls over the hills and comes back twice
+    add("artillery", lambda r: _blast(r, dur=2.2, crack=0.85, crack_fc=2000.0, blast_tau=0.11,
+                                      fc0=3600.0, fc1=170.0, sub=1.0, sub_hz=36.0, sub_tau=0.26,
+                                      roll=0.75, roll_fc=240.0, roll_tau=0.8, roll_attack=0.05,
+                                      whoosh=0.3, whoosh_dur=0.6, ring=0.14,
+                                      ring_hz=(210.0, 470.0, 910.0), ring_tau=0.3, ring_at=0.06,
+                                      tail=0.3, tail_tau=0.5, echo=0.3, echo_delay=0.5,
+                                      echo_repeats=2, drive=2.0), 2, _P3)
     add("tank_cannon", lambda r: _blast(r, dur=1.2, crack=0.9, blast_tau=0.07, fc0=4200.0,
                                         fc1=300.0, sub=1.0, sub_hz=45.0, sub_tau=0.16, roll=0.6,
-                                        roll_tau=0.45, ring=0.12, ring_hz=(330.0, 790.0),
-                                        ring_tau=0.2, tail=0.25, tail_tau=0.3, echo=0.18,
+                                        roll_tau=0.45, ring=0.2, ring_hz=(330.0, 790.0, 1480.0),
+                                        ring_tau=0.22, ring_at=0.04, whoosh=0.25,
+                                        tail=0.25, tail_tau=0.3, echo=0.18,
                                         echo_delay=0.42, drive=2.0), 2, _P3)
     add("tower_cannon", lambda r: _blast(r, dur=1.2, crack=1.0, blast_tau=0.045, fc0=6000.0,
                                          fc1=500.0, sub=0.8, sub_hz=58.0, sub_tau=0.1, roll=0.4,
@@ -1500,19 +1682,21 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     add("shell_whistle", lambda r: _whistle(r, 1.0, 1900.0, 650.0, vib_hz=9.0, vib=0.008,
                                             air=0.45, rise=1.8), 2, _P2)
     # -- rockets -----------------------------------------------------------------
-    add("rocket", lambda r: _rocket(r, dur=0.85, pop=0.8, fc0=5000.0, fc1=1100.0, tau=0.28),
-        2, _P3)
+    add("rocket", lambda r: _rocket(r, dur=0.95, pop=0.8, fc0=5000.0, fc1=1100.0, tau=0.3,
+                                    crackle=0.65, whump=0.5, sizzle=0.7), 2, _P3)
     add("guided_rocket", lambda r: _rocket(r, dur=0.95, pop=0.6, fc0=4000.0, fc1=1400.0,
                                            hold=0.25, tau=0.35, whine=0.25, w0=2100.0,
-                                           w1=1300.0), 2, _P3)
+                                           w1=1300.0, whump=0.4, sizzle=0.6), 2, _P3)
 
     def pods(r):
-        out = _rocket(r, dur=0.7, pop=0.7, fc0=4500.0, fc1=1000.0, tau=0.22)
+        out = _rocket(r, dur=0.7, pop=0.7, fc0=4500.0, fc1=1000.0, tau=0.22, whump=0.4,
+                      sizzle=0.5)
         return _finish(_mix(list(out), _rocket(r, dur=0.7, pop=0.7, fc0=4500.0, fc1=1000.0,
-                                               tau=0.22), _n(0.13), 0.85))
+                                               tau=0.22, sizzle=0.5), _n(0.13), 0.85))
     add("rocket_pods", pods, 2, _P2)
     add("salvo_rocket", lambda r: _rocket(r, dur=0.55, pop=0.6, pop_tau=0.02, fc0=5500.0,
-                                          fc1=1500.0, hold=0.05, tau=0.16, tail=0.1), 2, _P4)
+                                          fc1=1500.0, hold=0.05, tau=0.16, tail=0.1, sizzle=0.4),
+        2, _P4)
 
     def salvo(r):
         # the launcher slews onto the target, then the first rockets ignite
@@ -1525,7 +1709,7 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                  _n(0.4 + k * 0.15), 0.9 - 0.1 * k)
         return _finish(out)
     add("salvo", salvo)
-    add("flame", lambda r: _flame(r, 0.5), 3, _P3)
+    add("flame", lambda r: _flame(r, 0.6), 3, _P3)
     add("barrel_throw", _barrel_throw, 2, _P2)
     # -- impacts and explosions -----------------------------------------------------
     add("impact", lambda r: _blast(r, dur=0.55, crack=0.7, blast_tau=0.035, fc0=4500.0,
@@ -1625,12 +1809,23 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     # -- people --------------------------------------------------------------------------
     for fac in data.FACTION_IDS:
         for kind in ACK_KINDS:
-            add(f"voice_{fac}_{kind}", (lambda f, k: lambda r: _voice(r, kind=k, faction=f))(
-                fac, kind), 3)
+            files = voice_line_files(fac, kind)
+            if files:                       # recorded lines, one variant each
+                def lines(f=fac, k=kind, fs=files, it=[0]):
+                    def make(r):
+                        path = fs[it[0] % len(fs)]
+                        it[0] += 1
+                        return _voice_line(r, path, kind=k, faction=f)
+                    return make
+                add(f"voice_{fac}_{kind}", lines(), len(files))
+            else:                           # no recordings: garbled radio chatter
+                add(f"voice_{fac}_{kind}", (lambda f, k: lambda r: _voice(r, kind=k,
+                                                                          faction=f))(fac, kind), 3)
     add("death", _death, 4)
     add("medic", _medic, 1, _P2)
     add("wrench", _wrench, 2)
-    add("construct", _construct, 1, _P2)
+    add("construct", _construct, 3, _P2)
+    add("build_complete", _build_complete, 1)
     return R
 
 
@@ -2457,7 +2652,7 @@ class SoundManager:
                 self.play("unit_ready")
             elif t == "building_complete":
                 if event.get("role") != data.WALL_ROLE:     # wall segments stay quiet
-                    self.play("complete")
+                    self.play("build_complete")
             elif t in ("building_placed", "build_queued"):
                 self.play("placed")
             elif t == "under_attack":
@@ -2832,8 +3027,12 @@ class SoundManager:
         now = self._clock()
         if now - self._ack_t < _ACK_GAP:
             return None
-        if any(v.ack and now - v.start < v.length * 0.7 for v in self._voices):
-            return None                      # the last answer is still talking
+        talking = [v for v in self._voices if v.ack and now - v.start < v.length * 0.7]
+        if talking:
+            if kind == "select" and now - self._ack_t < _ACK_TALK_GAP:
+                return None                  # quick re-selection: let it finish
+            for v in talking:                # a new order cuts the old answer short
+                self._release(v, now, 60)
         speaker = next((u for u in units if u.defn.category == "infantry"), None) or \
             next((u for u in units if u.defn.category == "air"), None) or units[0]
         name = None

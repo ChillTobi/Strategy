@@ -115,6 +115,9 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     # faction update: flame stream (Raiders' flamethrower), burning oil barrel
     # (catapult truck) and the Coalition's cruise missile
     "flame":      dict(infantry=1.00, light=0.45, medium=0.25, heavy=0.12, building=0.90, air=0.00),
+    # mounted flame cannons (Raiders' Lamp Tower and Flame Tank, section 39): hotter than the
+    # trooper's flamer against infantry and light vehicles, little against heavier armour
+    "flamer":     dict(infantry=1.00, light=1.00, medium=0.35, heavy=0.12, building=0.55, air=0.00),
     "fire":       dict(infantry=1.00, light=0.90, medium=0.60, heavy=0.35, building=0.80, air=0.00),
     "missile":    dict(infantry=1.00, light=1.00, medium=0.90, heavy=0.75, building=1.00, air=0.00),
     # artillery rework: the bulldozer's blade (buildings; light vehicles with
@@ -155,6 +158,8 @@ class FireDef:
 FLAME_PATCH = FireDef(kind="patch", radius=0.75, duration=2.5, intensity=0.6)
 #: burning field of a catapult's oil barrel
 BARREL_FIRE = FireDef(kind="barrel", radius=2.0, duration=8.0, intensity=1.0)
+#: the Flame Tank's stream scorches the ground for only one second after it
+TANK_FLAME_PATCH = FireDef(kind="patch", radius=0.9, duration=1.0, intensity=0.8)
 #: a burning oil rig is a burning field for everything next to it
 RIG_FIRE = FireDef(kind="rig", radius=2.0, duration=8.0, intensity=1.0)
 
@@ -183,6 +188,8 @@ class WeaponDef:
     ignites: bool = False        # sets an enemy oil rig it hits on fire
     splash_falloff: float = 1.0  # splash factor = 1 - falloff * d / splash (1: down to 0)
     hit_chance: float = 1.0      # < 1: a homing shot flies wide this often (less precise)
+    stream: float = 0.0          # s of CONSTANT fire per burst (0: single shots every ``cooldown``);
+    stream_rest: float = 0.0     # s the weapon rests after a stream (flame cannons, section 39)
     indirect: bool = False       # lobbed over walls (artillery, rocket truck, catapult,
                                  # bombs, missiles); every other weapon is blocked by walls
 
@@ -247,6 +254,14 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               turret=True),
     # old military base (section 45): the base's own mounted gun (no turret model)
     WeaponDef("base_mg", "Mounted Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950),
+    # Raiders' Lamp Tower (section 39): a flame cannon instead of the autocannon. Shorter range,
+    # hotter against infantry and light vehicles, a constant 2 s stream then a short rest
+    WeaponDef("tower_flame", "Lamp Flamer", 16, 4.5, 0.3, "flamer", "flame", 360,
+              turret=True, fire=FLAME_PATCH, ignites=True, stream=2.0, stream_rest=1.0),
+    # Raiders' Flame Tank (section 39): medium range, a constant 3 s stream; the ground
+    # burns for just 1 s afterwards (Napalm stretches both)
+    WeaponDef("tank_flame", "Flame Cannon", 16, 4.0, 0.25, "flamer", "flame", 360,
+              turret=True, fire=TANK_FLAME_PATCH, ignites=True, stream=3.0, stream_rest=4.0),
     # -- content update: towers, rocket truck, heavy helicopter ------------
     WeaponDef("tower_cannon", "Tower Cannon", 85, 9.4, 2.2, "cannon", "shell", 480,
               splash=16, turret=True, homing=False),
@@ -1037,6 +1052,14 @@ _UNIT_BASE = {
                            description="Hurls burning oil barrels far (not at close range): "
                                        "area damage and a burning field that hurts everyone "
                                        "and slows heavy armour. Ground targets only."),
+    # section 39: the Raiders' flame tank
+    "flame_tank": dict(category="vehicle", armor="light", hp=380, speed=60, turn_rate=2.4,
+                       sight=8, cost=1000, build_time=20, produced_at=("vehicle_factory",),
+                       prereqs=("science_center",), weapons=("tank_flame",), radius=13,
+                       crushes=True, factions=("raiders",),
+                       description="Light armour, medium range. A constant 3 s stream of "
+                                   "flame, then the ground burns for 1 s more; Napalm makes "
+                                   "it worse. Ground targets only. Requires {science_center}."),
 }
 
 #: every unit role the simulation knows (incl. roles still waiting for models)
@@ -1051,7 +1074,8 @@ _UNIT_NAMES = {
                       heavy_heli="Atlas Heavy Copter", sniper="Sniper",
                       engineer="Combat Engineer", recon_scanner="Recon Scanner",
                       flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
-                      patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant"),
+                      patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant",
+                      flame_tank="Flame Tank"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
                     buggy="Dune Buggy", cannon_truck="Boomstick Truck",
@@ -1060,7 +1084,7 @@ _UNIT_NAMES = {
                     heavy_heli="Scrap Condor", sniper="Deadeye", engineer="Wrecker",
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
                     catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
-                    sand_mutant="Sand Mutant"),
+                    sand_mutant="Sand Mutant", flame_tank="Flame Tank"),
 }
 
 # faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
@@ -1071,7 +1095,7 @@ _FACTION_MODS = {
     "raiders": (0.85, 1.12, 0.90, 0.92),
 }
 # the oil economy costs the same for both factions (no faction discount)
-_FLAT_COST_UNITS = ("harvester", "sand_mutant")
+_FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank")
 _FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir")
 
 # faction-unique heavy weapons
@@ -1144,6 +1168,8 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
             kw["damage_mult"] = dmg_m
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
+            if role == "light_heli" and fid == "raiders":     # the Vulture is 10 % faster than the Hawk
+                kw["speed"] = _UNIT_BASE["light_heli"]["speed"] * 1.10
             if role == "heavy":
                 kw["weapons"] = _HEAVY_WEAPONS[fid]
                 if fid == "raiders":     # the Scrap Crawler cannot fortify (and keeps its old price)
@@ -1329,7 +1355,7 @@ _BUILDING_BASE = {
     "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=2000, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
                             produces=("buggy", "patrol_jeep", "ifv", "cannon_truck", "aa_jeep", "rocket_truck",
-                                      "heavy", "harvester", "catapult_truck"),
+                                      "heavy", "harvester", "catapult_truck", "flame_tank"),
                             description="Builds light and heavy armoured vehicles and "
                                         "harvesters. Requires {barracks}."),
     "heliport": dict(footprint=(2, 2), hp=900, cost=1000, build_time=18, power=-30, sight=6,
@@ -1502,6 +1528,12 @@ def _build_buildings() -> Dict[Tuple[str, str], BuildingDef]:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
             kw["repair_value"] = _round_cost(kw.get("repair_value", 0) * cost_m)
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
+            if fid == "raiders" and role == "light_tower":    # section 39: a flame cannon
+                kw["weapons"] = ("tower_flame",)
+                kw["description"] = ("Search-light tower: wide vision and a flame cannon. "
+                                     "Hotter than an autocannon against infantry and light "
+                                     "vehicles, but a shorter range and no help against aircraft. "
+                                     "Needs no energy.")
             kw["produces"] = tuple(r for r in kw.get("produces", ())
                                    if r not in PENDING_MODEL_ROLES
                                    and fid in _UNIT_BASE[r].get("factions", FACTION_IDS))
@@ -1792,7 +1824,7 @@ _UPGRADE_BASE = {
                                       "an incoming rocket, then reload for 3 s."),
     # -- faction update (Raiders only) ------------------------------------------
     "napalm": dict(cost=1200, time=45.0, researched_at="science_center",
-                   roles=("flamethrower", "catapult_truck"), fire_damage_mult=1.4,
+                   roles=("flamethrower", "catapult_truck", "flame_tank", "light_tower"), fire_damage_mult=1.4,
                    fire_duration_mult=1.5, factions=("raiders",),
                    description="Sticky fuel: fires started by flamethrowers, barrel "
                                "catapults and burning oil rigs do 40 % more damage and burn "

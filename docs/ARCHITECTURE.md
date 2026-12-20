@@ -3735,6 +3735,57 @@ altitude to `LANDED_ALTITUDE`, `Unit.field_down` makes it a ground target like a
 * Smart action: engineers right-clicking an own damaged tank with a free seat **board** it (the engineer inside
   repairs); with the seat taken they repair from outside as before.
 
+## 39. Flame Lamp Tower, Flame Tank, Vulture speed
+
+* **Flame streams.** `WeaponDef.stream` (s of constant fire per burst) and `stream_rest` (s of rest afterwards):
+  `Entity.update_weapons` keeps a per-weapon `stream_t`; every shot costs `cooldown` of the stream, when it is used
+  up the weapon rests for `stream_rest`. A lost target ends the stream. Not saved (a loaded game starts a new stream).
+* **Warhead `flamer`** (mounted flame cannons): infantry x1.0, light x1.0, medium x0.35, heavy x0.12, building x0.55.
+* **Raiders' Lamp Tower** (`light_tower`) has `tower_flame` instead of the autocannon: 16 dmg every 0.3 s, 4.5 tiles
+  (the autocannon reaches 7), 2 s streams with a 1 s rest; during a stream it out-damages the autocannon against
+  infantry and light vehicles. The Coalition's Light Tower is unchanged.
+* **Flame Tank** (`flame_tank`, Raiders only): light armour, 380 hp, 1000 oil flat (no Raiders discount), 20 s, needs
+  a Factory and the Science Center. `tank_flame`: 16 dmg every 0.25 s, 4 tiles, a 3 s stream then 4 s rest, ground only;
+  the fire it starts (`TANK_FLAME_PATCH`) burns just 1 s. Napalm (`roles` now include `flame_tank` and `light_tower`)
+  raises fire damage and duration. Has its own model and engine sound; the Raiders AI builds it (`flame_tank` weight).
+* **Vulture Copter** speed = Hawk speed x1.10 (the Raiders' generic x1.12 speed bonus does not apply to it).
+
+## 40. Weapon sound rework
+
+* `_gunshot` gained `punch` (a falling mid tone: the gas blast) and `snap` (a second brighter crack just behind
+  the first); MG, Hawk chin gun and autocannon use them plus a slap-back echo (`echo_delay` ~0.09 s).
+* `_blast` gained `whoosh` (the shell tearing away), `ring_at` (breech clang after the shot) and `echo_repeats`.
+  Cannon and tank cannon got a clang and whoosh; the Coalition **Artillery** (`truck_cannon`) has its own
+  `artillery` recipe: sub boom at 36 Hz, a long rumble, a whoosh and two returning echoes (3.3 s).
+* `_rocket` gained `whump` (soft ignition thump) and `sizzle` (the smoke trail hissing away); rockets, guided
+  rockets, pods and salvo rockets use them.
+* `_flame` is layered: igniter click and "foomp", turbulent roar with two slow swirls, a hissing nozzle jet and
+  crackle pops; 0.6 s with soft ends so a stream of shots blends into one steady roar.
+
+## 41. Animated menu backdrop
+
+`menus.Backdrop` now draws separate layers (sky with stars, a sun and slow god rays; a far and a near ruined skyline
+that sway against each other for parallax; a haze band; the foreground with the broken highway, pylon, a car wreck
+and a crashed helicopter) and animates on top of them: smoke columns with flickering additive fire glow and rising
+embers (there are no vehicles on the road: they read as floating, so the convoy was removed),
+helicopter fly-bys every 14-26 s, vultures circling, distant explosions flashing on the horizon every 4-9 s, and a
+rocket with a smoke trail every 16-30 s that ends in a flash. The layers are cached per window size (`_build`);
+the scene costs about 5 ms per frame at 1100x650.
+
+## 42. Building model and menu skyline polish
+
+- `models._oil_reservoir`: domed roofs, a roof catwalk, a lower manifold, hazard foot bands, valve housings with red valve wheels and a raised bund wall (the 2 x 1 footprint and light plating are unchanged).
+- `models._garrison`: a broken-off roof corner with bent rebar, rubble heaps at the base, window frames and a crack per floor. The 5/8/12 capacity, the sandbags and the banner are unchanged.
+- `menus.Backdrop._detail_building`: every skyline silhouette now gets floor slabs, a window grid (about 55% knocked out, some lit), a sunlit left edge and a dark right edge, sometimes a collapsed corner with a hanging slab, rooftop water tanks or aerials, and dangling cables. It is baked into the cached layers, so it costs nothing per frame.
+
+## 43. Spoken radio lines and construction sounds
+
+- **Recorded lines:** `wasteland/assets/voices/<faction>_<kind>_<i>.wav` (dry 22050 Hz mono 16-bit speech, 4 per faction and acknowledgement kind `select` / `move` / `attack`), made by `tools/make_voices.py` with eSpeak NG (three speakers per faction; Coalition `en-us` voices, Raiders `croak` / low `m7` / `m6`). `sound.voice_line_files` lists them, `_load_wav` resamples to `RATE` and trims the silence, `_voice_line` adds a 60 ms lead-in (extra drive for attack orders) and the shared field-radio chain `_radio` (band limit, drive, hiss, squelch, Coalition roger beep). Each file is one variant of `voice_<faction>_<kind>`. A missing or unreadable file falls back to the formant radio chatter (`_voice`), so the bank always builds.
+- **Acknowledgement timing:** a new move / attack order cuts a still-talking answer short (60 ms fade); a re-selection within `_ACK_TALK_GAP` (0.6 s) of the last answer stays quiet, a later one interrupts.
+- **Packaging:** `install.pyinstaller_command` adds `--add-data <root>/wasteland/assets/voices<pathsep>wasteland/assets/voices`; `VOICE_DIR` resolves next to `sound.py`, which is also where PyInstaller unpacks it.
+- **Construction:** `construct` (3 variants, ~2.2 s, played every 2.2 s near a working builder) shuffles a rivet-gun burst, an arc welder with spark pops, a heavy steel plate thud with a long clang and a chain rattle. `placed` is a foundation thud with settling gravel and a hydraulic sigh. The new `build_complete` (bolts clunk home, hydraulic hiss, a rising power hum, then a short chime) replaces the plain `complete` chime for finished buildings; `complete` stays for the other UI uses.
+- `SYNTH_VERSION` 12 (stale sound caches are rebuilt).
+
 ## 44. Plateaus and high ground
 
 User request: raised terrain that matters in combat. Generator 4 (`mapgen.GENERATOR_VERSION` = 4,
