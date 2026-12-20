@@ -32,7 +32,7 @@ from typing import Dict, List, Optional, Tuple
 from . import data
 from .render3d import (Model, Part, beam, box, box_at, cone, cyl_between, cylinder,
                        dome, frustum, hull, mix, prism_x, prism_y, prism_z, tapered_box)
-from .settings import TILE
+from .settings import HEIGHT_SCALE, TILE
 
 __all__ = ["UnitModel", "BuildingModel", "unit_model", "building_model", "model_key",
            "palette", "wall_model", "wall_mask", "WALL_DIRS", "WALL_EW", "CATAPULT_POSES",
@@ -3124,14 +3124,24 @@ def wall_model(faction: str, mask: int, state: str = "complete") -> Model:
 #: looks of a bridge sprite: standing, damaged (sagging, charred), fallen
 #: (stubs, pier stumps, rubble) and three stages of a rebuild (scaffolding)
 BRIDGE_STATES = ("intact", "damaged", "destroyed", "rebuild1", "rebuild2", "rebuild3")
-_BR_CONC = (172, 166, 152)
-_BR_CONC2 = (128, 122, 110)
-_BR_ASPH = (78, 76, 72)
-_BR_STEEL = (92, 84, 76)
-_BR_RUST = (120, 70, 44)
+_BR_CONC = (158, 148, 130)              # weathered concrete, grey-brown
+_BR_CONC2 = (116, 106, 92)
+_BR_ASPH = (90, 86, 78)
+_BR_ASPH_LT = (112, 104, 90)              # newer patch plates
+_BR_ASPH_DK = (60, 58, 55)
+_BR_STEEL = (98, 70, 54)                # rusted steel
+_BR_RUST = (132, 70, 40)
+_BR_RUST_LT = (166, 94, 48)             # fresh orange rust
+_BR_RUST_DK = (70, 42, 30)              # streaks and pitting
 _BR_CHAR = (40, 36, 32)
-_BR_LANE = (196, 186, 150)
+_BR_LANE = (186, 172, 134)
 _BR_HAZARD = (196, 160, 52)
+#: a cosmetic hole through the deck: the dark water far below (section 55)
+_BR_HOLE = (22, 34, 36)
+_BR_SAND = (184, 154, 106)              # drifted sand (the terrain's sand)
+_BR_SAND2 = (164, 136, 94)
+_BR_EARTH = (126, 102, 76)
+_BR_STONE = (128, 120, 108)
 #: water line below the deck top (px of z); the deck top is z = 0 so units
 #: drawn on the ground stand on it
 _BR_WL = -7.0
@@ -3141,9 +3151,17 @@ BRIDGE_WATER_Z = _BR_WL
 #: arches and casts its shadow well off to the side
 _BR_WL_HIGH = -34.0
 BRIDGE_WATER_Z_HIGH = _BR_WL_HIGH
-_BR_PONTOON = (88, 74, 60)
-_BR_ARCH = (150, 62, 40)
-_BR_PONTOON_TOP = (124, 104, 80)
+_BR_PONTOON = (104, 64, 42)
+_BR_ARCH = (146, 64, 38)
+_BR_PONTOON_TOP = (130, 86, 54)
+#: section 55: the land end of the sprite box (px along the span) that
+#: :meth:`sprites.SpriteBank.bridge` dissolves into the approach road decal
+BRIDGE_END_FADE = 16
+#: Part.tag of the flat land-end parts (thin road layer, sand) the sprite
+#: renders separately and dissolves at the box ends
+BRIDGE_LAND_TAG = "bridge_land"
+#: Part.tag of the bank embankments (no shadow cast onto the far water)
+BRIDGE_BANK_TAG = "bridge_bank"
 _bridge_cache: Dict[Tuple[int, int, str, int, bool, bool], Model] = {}
 
 
@@ -3159,13 +3177,34 @@ def bridge_water_z(high: bool = False, state: str = "intact") -> float:
     return _BR_WL_HIGH if bridge_high_look(high, state) else _BR_WL
 
 
+def _rusty(rng, base=_BR_RUST) -> Tuple[int, int, int]:
+    """A rust colour near ``base``: browner, oranger or darker at random."""
+    r = rng.random()
+    if r < 0.3:
+        return mix(base, _BR_RUST_LT, rng.uniform(0.2, 0.6))
+    if r < 0.55:
+        return mix(base, _BR_RUST_DK, rng.uniform(0.2, 0.5))
+    return mix(base, _BR_STEEL, rng.uniform(0.0, 0.4))
+
+
 def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed: int = 0,
                  horizontal: bool = True, high: bool = False) -> Model:
     """3D model of a bridge across ``n_water`` water tiles, ``width_tiles``
     (1 or 2) lanes wide, in ``state`` (:data:`BRIDGE_STATES`; damaged:
-    sagging charred middle and railing gaps, destroyed: stubs on both banks,
-    pier stumps and rubble, ``rebuildK``: the stubs grown back K/4 of the
-    way over scaffolding).
+    sagging charred middle, more holes and railing gaps, destroyed: broken
+    stubs with bent girders and rebar on both banks, pier stumps and debris
+    in the water, ``rebuildK``: the stubs grown back K/4 of the way over
+    scaffolding).
+
+    Section 55: an old, rusty bridge - rust-brown girders, railings and
+    pontoons with streaks, weathered concrete, patched and cracked asphalt,
+    missing railing sections, a few cosmetic holes in the deck (the water
+    shows through; units still cross), sagging curb pieces and sand drifted
+    onto the deck.  Each bank has an earth and stone embankment sloping
+    into the water beside a bank wall; on the land tile the deck is a thin
+    road layer whose outer end the sprite dissolves into the approach road
+    decal (:data:`BRIDGE_END_FADE`).  The wear is the same in every state
+    of one ``seed`` (holes stay where they were when the deck gets hit).
 
     ``high`` (section 48, ships pass under): the standing deck rides high
     over the water (z = :data:`BRIDGE_WATER_Z_HIGH`) on tall paired pillars
@@ -3189,44 +3228,227 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
     if m is not None:
         return m
     rng = random.Random(n * 131 + wt * 17 + (int(seed) & 7) * 7 + BRIDGE_STATES.index(state))
+    # the wear (holes, missing railings, patches, sand) of this bridge: the
+    # same in every state
+    wr = random.Random(9173 + n * 131 + wt * 17 + (int(seed) & 7) * 7919)
     L = (n + 2) * T
     ws, we = T, L - T                       # the water span
     D = wt * T / 2.0 - 3.0                  # half deck width
     WL = _BR_WL_HIGH if high else _BR_WL
+    LAND = 10.0                             # the curbs and railings start this far inland
     parts: List[Part] = []
 
+    def streaks(x0, x1, y, z0, z1, k=0.12):
+        """Rust running down a south-facing face at ``y`` (x0..x1, z0..z1)."""
+        x = x0 + wr.uniform(1, 5)
+        while x < x1 - 1:
+            if wr.random() < 0.55:
+                ln = (z1 - z0) * wr.uniform(0.5, 1.0)
+                parts.append(box_at(x, y, z1 - ln, x + wr.uniform(0.6, 1.4), y + k, z1,
+                                    mix(_BR_RUST_DK, _BR_RUST, wr.uniform(0.0, 0.6)),
+                                    outline=False))
+            x += wr.uniform(3.0, 7.0)
+
     def deck(x0, x1, sag=0.0, broken=False):
+        """A deck stretch over the water: concrete slab, asphalt in plates,
+        broken curbs."""
         if x1 - x0 < 0.5:
             return
-        col = mix(_BR_ASPH, _BR_CHAR, 0.4) if broken else _BR_ASPH
         parts.append(box_at(x0, -D, -3.0 - sag, x1, D, 0.0 - sag, _BR_CONC2))
+        streaks(x0, x1, D + 0.02, -3.0 - sag, -0.1 - sag)
+        col = mix(_BR_ASPH, _BR_CHAR, 0.45) if broken else _BR_ASPH
         parts.append(box_at(x0, -D + 2, -0.1 - sag, x1, D - 2, 0.25 - sag, col))
-        if not broken:                      # dashed centre line
+        if not broken:                      # patched plates of a different age
+            for _ in range(int((x1 - x0) / 14)):
+                pw, pd = wr.uniform(4, 10), wr.uniform(3, D - 3)
+                px = wr.uniform(x0 + 1, max(x0 + 1.5, x1 - pw - 1))
+                py = wr.uniform(-D + 2.5, D - 2.5 - pd)
+                pc = mix(_BR_ASPH, _BR_ASPH_LT if wr.random() < 0.6 else _BR_ASPH_DK,
+                         wr.uniform(0.3, 0.6))
+                prof = [(px + wr.uniform(0, 1.5), py + wr.uniform(0, 1.2)),
+                        (px + pw - wr.uniform(0, 1.5), py + wr.uniform(0, 1.2)),
+                        (px + pw, py + pd * wr.uniform(0.4, 0.7)),
+                        (px + pw - wr.uniform(0, 1.5), py + pd - wr.uniform(0, 1.2)),
+                        (px + wr.uniform(0, 1.5), py + pd - wr.uniform(0, 1.2)),
+                        (px, py + pd * wr.uniform(0.3, 0.6))]
+                parts.append(prism_z(prof, 0.25 - sag, 0.29 - sag, pc, outline=False))
+        if not broken:                      # dashed centre line, worn away in places
             x = x0 + 4
             while x < x1 - 6:
-                parts.append(box_at(x, -0.5, 0.25 - sag, x + 5, 0.5, 0.32 - sag, _BR_LANE))
+                if wr.random() < 0.7:
+                    parts.append(box_at(x, -0.5, 0.30 - sag, x + wr.uniform(3, 5), 0.5,
+                                        0.34 - sag, mix(_BR_LANE, _BR_ASPH, wr.uniform(0, .5)),
+                                        outline=False))
                 x += 12
-        for sgn in (-1, 1):                 # curbs
+        for sgn in (-1, 1):                 # curbs, chipped and interrupted
             y0, y1 = (-D, -D + 2) if sgn < 0 else (D - 2, D)
-            parts.append(box_at(x0, y0, -0.1 - sag, x1, y1, 1.6 - sag, _BR_CONC))
+            x = x0
+            while x < x1 - 0.5:
+                xe = min(x1, x + wr.uniform(8, 20))
+                if wr.random() < 0.82 or xe - x < 3:
+                    top = 1.6 - (wr.uniform(0.3, 0.9) if wr.random() < 0.25 else 0.0)
+                    parts.append(box_at(x, y0, -0.1 - sag, xe, y1, top - sag,
+                                        mix(_BR_CONC, _BR_CONC2, wr.uniform(0, 0.4))))
+                x = xe + (wr.uniform(1.0, 2.5) if wr.random() < 0.3 else 0.0)
 
     def rail(x0, x1, gaps=()):
+        """Rusty railings; sections are missing, posts bent, a loose end sags."""
         if x1 - x0 < 3:
             return
         for sgn in (-1, 1):
             y = sgn * (D - 1.0)
+            # wear gaps of this side (the same in every state)
+            own = list(gaps)
+            if wr.random() < 0.8 and x1 - x0 > 30:
+                g = wr.uniform(x0 + 8, x1 - 14)
+                own.append((g, g + wr.uniform(6, 12)))
             x = x0 + 2
             while x < x1 - 1:
-                if not any(a <= x <= b for a, b in gaps):
-                    parts.append(box_at(x - 0.5, y - 0.5, 1.6, x + 0.5, y + 0.5, 4.4, _BR_STEEL))
+                if not any(a <= x <= b for a, b in own):
+                    col = _rusty(wr, _BR_STEEL)
+                    if wr.random() < 0.12:      # a bent post
+                        parts.append(beam((x, y, 1.6), (x + wr.uniform(-1.5, 1.5),
+                                                        y + sgn * wr.uniform(1.0, 2.2), 3.6),
+                                          1.0, 1.0, col))
+                    else:
+                        parts.append(box_at(x - 0.5, y - 0.5, 1.6, x + 0.5, y + 0.5, 4.4, col))
                 x += 7
             segs = [(x0, x1)]
-            for a, b in gaps:
+            for a, b in own:
                 segs = [s2 for s1 in segs
                         for s2 in ((s1[0], min(s1[1], a)), (max(s1[0], b), s1[1]))
                         if s2[1] - s2[0] > 2]
             for a, b in segs:
-                parts.append(box_at(a, y - 0.6, 3.8, b, y + 0.6, 4.6, _BR_RUST))
+                xa = a
+                while xa < b - 0.5:            # the top rail in rust-mottled lengths
+                    xb = min(b, xa + wr.uniform(6, 14))
+                    parts.append(box_at(xa, y - 0.6, 3.8, xb, y + 0.6, 4.6, _rusty(wr)))
+                    xa = xb
+            for a, b in own:                    # a loose end sags into the gap
+                if a > x0 + 4 and wr.random() < 0.6:
+                    parts.append(beam((a, y, 4.2), (a + min(6.0, (b - a) * 0.8),
+                                                    y + sgn * 1.2, wr.uniform(0.8, 2.2)),
+                                      1.1, 1.1, _rusty(wr)))
+
+    def holes(x0, x1, count, skip=None, hr=None):
+        """Cosmetic holes in the deck (dark water below, a jagged rim, bent
+        rebar) and riveted steel plates over older ones; none in ``skip``
+        (x range).  ``hr``: the random stream (default: this bridge's own
+        hole stream, so the holes stay put in every state)."""
+        if x1 - x0 < 8:
+            return
+        if hr is None:
+            hr = random.Random(4242 + n * 131 + wt * 17 + (int(seed) & 7) * 7919)
+        for i in range(count):
+            x = hr.uniform(x0 + 4, x1 - 4)
+            y = hr.uniform(-D + 6.0, D - 6.0)
+            r = hr.uniform(2.8, 4.6) * (1.0 if wt == 1 else 1.25)
+            got: List[Part] = []
+            if i % 3 == 2:                  # patched with a rusty plate
+                got.append(box_at(x - r - 1, y - r, 0.26, x + r + 1, y + r, 0.62,
+                                  mix(_rusty(hr, _BR_STEEL), _BR_ASPH_DK, 0.35)))
+            else:
+                k = 7
+                prof = [(x + math.cos(2 * math.pi * j / k) * r * hr.uniform(0.75, 1.15),
+                         y + math.sin(2 * math.pi * j / k) * r * hr.uniform(0.7, 1.0))
+                        for j in range(k)]
+                got.append(prism_z(prof, 0.26, 0.36, _BR_HOLE, outline=False))
+                for j in range(0, k, 2):     # broken rim chunks
+                    px, py = prof[j]
+                    got.append(hull([(px - 0.9, py - 0.9, 0.37), (px + 0.9, py - 0.7, 0.37),
+                                     (px, py + 0.9, 0.37), (px, py, 1.0)],
+                                    mix(_BR_CONC2, _BR_ASPH, 0.5)))
+                for _ in range(2):          # rebar bent into the hole
+                    a = hr.uniform(0, 2 * math.pi)
+                    px, py = x + math.cos(a) * r, y + math.sin(a) * r * 0.9
+                    got.append(beam((px, py, 0.5), (x + (px - x) * 0.3, y + (py - y) * 0.3,
+                                                    0.45), 0.45, 0.45, _BR_RUST_DK,
+                                    outline=False))
+            if skip is None or not (skip[0] - r - 2 < x < skip[1] + r + 2):
+                parts.extend(got)
+
+    def cracks(x0, x1, count):
+        for _ in range(count):
+            x = wr.uniform(x0 + 2, x1 - 2)
+            y = wr.uniform(-D + 3, D - 3)
+            a = wr.uniform(-1.2, 1.2) + (math.pi / 2 if wr.random() < 0.5 else 0.0)
+            ln = wr.uniform(4, 9)
+            pts = [(x, y)]
+            for _s in range(2):
+                a += wr.uniform(-0.6, 0.6)
+                x2 = pts[-1][0] + math.cos(a) * ln / 2
+                y2 = max(-D + 2.5, min(D - 2.5, pts[-1][1] + math.sin(a) * ln / 2))
+                pts.append((x2, y2))
+            for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+                parts.append(beam((xa, ya, 0.4), (xb, yb, 0.4), 0.5, 0.05, (36, 34, 32),
+                                  outline=False))
+
+    def sand_drift(xc, yc, rx, ry, h, tag=""):
+        """A low dune of drifted sand on the deck or the bank."""
+        k = 7
+        prof = [(xc + math.cos(2 * math.pi * j / k) * rx * wr.uniform(0.7, 1.1),
+                 yc + math.sin(2 * math.pi * j / k) * ry * wr.uniform(0.7, 1.1))
+                for j in range(k)]
+        parts.append(prism_z(prof, 0.42, 0.55, mix(_BR_SAND, _BR_SAND2, wr.uniform(0, 0.5)),
+                             outline=False, tag=tag))
+        parts.append(hull([(px + (xc - px) * 0.35, py + (yc - py) * 0.35, 0.55) for px, py in prof]
+                          + [(xc + wr.uniform(-1, 1), yc, 0.55 + h)], _BR_SAND, tag=tag))
+
+    def bank(edge, sgn):
+        """A bank at the shore line x = ``edge``; the water lies towards
+        ``sgn``: an earth embankment and riprap sloping into the water on
+        both sides of the deck, sand drifts on the land end of the deck."""
+        inner = edge - sgn * LAND           # where the deck slab and curbs begin
+        # a rusty steel expansion joint across the slab's land end
+        j0, j1 = sorted((inner, inner + sgn * 2.2))
+        parts.append(box_at(j0, -D + 2, 0.25, j1, D - 2, 0.42, _rusty(wr, _BR_STEEL)))
+        for side in (-1, 1):
+            y_in, y_out = side * (D - 1.0), side * (D + wr.uniform(5.0, 7.0))
+            # the earth embankment: ground level inland, down into the water
+            parts.append(hull([(edge - sgn * 14, y_in, 0.0), (edge - sgn * 14, y_out, -0.4),
+                               (edge - sgn * 4, y_in, -1.0), (edge - sgn * 4, y_out * 1.05, -1.5),
+                               (edge + sgn * 3, y_in, WL + 0.5),
+                               (edge + sgn * 4, y_out * 0.95, WL - 0.5),
+                               (edge - sgn * 14, y_in, -1.5)],
+                              mix(_BR_EARTH, _BR_SAND, wr.uniform(0.3, 0.6)), outline=False,
+                              tag=BRIDGE_BANK_TAG))
+            for _ in range(3 + wt):         # riprap stones at the waterline
+                x = edge + sgn * wr.uniform(-3.0, 4.5)
+                y = side * wr.uniform(D + 0.5, D + 6.5)
+                s = wr.uniform(1.4, 2.4)
+                z0 = -1.0 + (WL + 1.0) * max(0.0, min(1.0, (sgn * (x - edge) + 4.0) / 8.0))
+                parts.append(hull([(x - s, y - s * 0.8, z0 - 1.5), (x + s, y - s, z0 - 1.5),
+                                   (x + s * 0.8, y + s, z0 - 1.5), (x - s, y + s * 0.7, z0 - 1.5),
+                                   (x + wr.uniform(-.5, .5), y + wr.uniform(-.5, .5), z0 + s * 0.6)],
+                                  mix(_BR_STONE, _BR_EARTH, wr.uniform(0.0, 0.5)),
+                                  tag=BRIDGE_BANK_TAG))
+        # sand drifted against the slab's land end (on the approach road:
+        # the sprite dissolves it towards the box end)
+        for _ in range(2 + wt):
+            rx = wr.uniform(3.0, 6.0)
+            xc = inner - sgn * (rx * 1.15 + wr.uniform(0.0, 4.0))
+            yc = wr.uniform(-D + 2.0, D - 2.0)
+            sand_drift(xc, yc, rx, wr.uniform(2.5, 4.0), wr.uniform(0.3, 0.9), BRIDGE_LAND_TAG)
+
+    def bank_wall(edge, sgn):
+        """The concrete wall at the shore the deck rests on (stained).  On the
+        south bank of a N-S deck (the far bank, water towards -x) the wall
+        leans back under the deck by more than its projected depth, so its
+        land-side face turns away from the viewer and nothing of it shows
+        over the bank below the deck end."""
+        def wall(xa, xb, zb, zt, y, layer=0):
+            x0, x1 = sorted((xa, xb))
+            if sgn > 0 or horizontal:
+                parts.append(box_at(x0, -y, zb, x1, y, zt, _BR_CONC, layer=layer))
+                streaks(x0, x1, y + 0.02, zb + 0.5, zt - 0.3, 0.1)
+                return
+            back = (zt - zb) * HEIGHT_SCALE + 0.6
+            parts.append(hull([(x0, -y, zt), (x1, -y, zt), (x0, y, zt), (x1, y, zt),
+                               (x0 - back, -y, zb), (x1 - back, -y, zb),
+                               (x0 - back, y, zb), (x1 - back, y, zb)], _BR_CONC, layer=layer))
+        wall(edge - sgn * 8, edge + sgn * 3, WL, -0.8, D + 1)
+        if high:                            # a tall wall drops to the far water
+            wall(edge - sgn * 2, edge + sgn * 4, WL, -2.5, D, layer=-1)
 
     def girders(x0, x1):
         if high:                            # a deep steel box girder
@@ -3243,14 +3465,18 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
         for y in (-D - 2.5, D + 2.5):
             parts.append(box_at(x - 2.5, y - 2.5, WL - 2, x + 2.5, y + 2.5, -11.5, _BR_CONC,
                                 layer=-1))
+            if wr.random() < 0.7:           # rust run down from the cap
+                parts.append(box_at(x - wr.uniform(0.5, 2.0), y + 2.52, -11.5 - wr.uniform(6, 16),
+                                    x + wr.uniform(0.0, 1.0), y + 2.62, -11.6, _BR_RUST_DK,
+                                    layer=-1, outline=False))
             parts.append(box_at(x - 3.5, y - 3.5, WL - 2, x + 3.5, y + 3.5, WL + 2.5,
                                 mix(_BR_CONC2, (60, 80, 70), 0.5), layer=-1))
             parts.append(box_at(x - 5, y - 5, WL - 0.2, x + 5, y + 5, WL + 0.1, foam,
                                 layer=-2))
 
     def arches(supports):
-        """High bridge: a steel arch under each side of the deck between
-        neighbouring supports (the water shows through under it)."""
+        """High bridge: a rusty steel arch under each side of the deck
+        between neighbouring supports (the water shows through under it)."""
         top = -9.0
         for a, b in zip(supports, supports[1:]):
             foot = WL + 3.0
@@ -3260,7 +3486,7 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
                         foot + (top - foot) * math.sin(math.pi * i / segs))
                        for i in range(segs + 1)]
                 for p0, p1 in zip(pts, pts[1:]):
-                    parts.append(beam(p0, p1, 2.4, 2.4, _BR_RUST, layer=-1))
+                    parts.append(beam(p0, p1, 2.4, 2.4, _rusty(wr), layer=-1))
                 for i in (1, segs - 1):         # spandrel posts up to the girder
                     x, _y, z = pts[i]
                     parts.append(box_at(x - 0.7, y - 0.7, z, x + 0.7, y + 0.7, -9.0,
@@ -3269,7 +3495,7 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
     def through_arch(x0, x1, gap=None):
         """High bridge: a rust-red steel arch over each side of the deck from
         shore to shore, hangers down to the curbs (``gap``: a broken stretch
-        of a damaged deck, its arch pieces fallen)."""
+        of a damaged deck, its arch pieces fallen); some hangers are gone."""
         peak = 13.0 + min(9.0, (x1 - x0) / T * 2.0)
         segs = max(6, int((x1 - x0) / 9))
         crown = [(x0 + (x1 - x0) * i / segs, 1.0 + (peak - 1.0) * math.sin(math.pi * i / segs))
@@ -3278,7 +3504,7 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
             # wind bracing across the deck near the crown (reads from any side)
             if z > 0.72 * peak and i % 2 == (len(crown) // 2) % 2 \
                     and not (gap is not None and gap[0] < x < gap[1]):
-                parts.append(beam((x, -D + 1.0, z), (x, D - 1.0, z), 1.8, 1.8, _BR_ARCH,
+                parts.append(beam((x, -D + 1.0, z), (x, D - 1.0, z), 1.8, 1.8, _rusty(wr, _BR_ARCH),
                                   layer=1))
         for y in (-D + 1.0, D - 1.0):
             pts = [(x0 + (x1 - x0) * i / segs, y,
@@ -3286,18 +3512,21 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
             for p0, p1 in zip(pts, pts[1:]):
                 if gap is not None and gap[0] < (p0[0] + p1[0]) / 2 < gap[1]:
                     continue
-                parts.append(beam(p0, p1, 2.6, 2.6, _BR_ARCH, layer=1))
+                parts.append(beam(p0, p1, 2.6, 2.6, _rusty(wr, _BR_ARCH), layer=1))
             for x, _y, z in pts[1:-1]:
                 if gap is not None and gap[0] < x < gap[1]:
                     continue
-                parts.append(box_at(x - 0.5, y - 0.5, 1.6, x + 0.5, y + 0.5, z, _BR_STEEL,
+                if wr.random() < 0.2:           # a hanger rusted through
+                    continue
+                parts.append(box_at(x - 0.5, y - 0.5, 1.6, x + 0.5, y + 0.5, z, _rusty(wr, _BR_STEEL),
                                     layer=1))
 
     def pontoon(x):
-        """Low bridge (section 48): a squat float just under the deck."""
-        parts.append(box_at(x - 6, -D - 2, WL - 1.5, x + 6, D + 2, WL + 2.0, _BR_PONTOON))
+        """Low bridge (section 48): a squat rusty float just under the deck."""
+        parts.append(box_at(x - 6, -D - 2, WL - 1.5, x + 6, D + 2, WL + 2.0, _rusty(wr, _BR_PONTOON)))
+        streaks(x - 6, x + 6, D + 2.02, WL + 0.2, WL + 1.9, 0.1)
         parts.append(box_at(x - 5, -D - 1, WL + 2.0, x + 5, D + 1, WL + 2.6,
-                            _BR_PONTOON_TOP))
+                            _rusty(wr, _BR_PONTOON_TOP)))
         parts.append(box_at(x - 7.5, -D - 3.5, WL - 0.2, x + 7.5, D + 3.5, WL + 0.1, foam,
                             layer=-1))
 
@@ -3312,8 +3541,9 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
                                    (x + rng.uniform(-2, 2), y + rng.uniform(-2, 2), top),
                                    (x + rng.uniform(-2, 2), y + rng.uniform(-2, 2), top - 0.8)],
                                   mix(_BR_CONC2, _BR_CHAR, 0.45)))
-                parts.append(box_at(x - 4, y - 4, WL - 0.2, x + 4, y + 4, WL + 0.1,
-                                    (190, 196, 176), layer=-1))
+                parts.append(hull([(x - 3.5, y - 3, WL + 0.1), (x + 3, y - 3.5, WL + 0.1),
+                                   (x + 3.5, y + 3, WL + 0.1), (x - 3, y + 3.5, WL + 0.1),
+                                   (x, y, WL - 0.2)], (128, 146, 134), layer=-1, outline=False))
             return
         parts.append(box_at(x - 3, -D + 1, WL - 3, x + 3, D - 1, -6.0, _BR_CONC2))
         parts.append(box_at(x - 4, -D, WL - 3, x + 4, D, WL + 0.5,
@@ -3322,32 +3552,61 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
                             layer=-1))
 
     def rubble(x0, x1):
+        """Debris in the water: concrete lumps, tilted deck slabs, a twisted
+        girder and railing lengths sticking out."""
         for _ in range(max(2, int((x1 - x0) / 5))):
             x, y = rng.uniform(x0, x1), rng.uniform(-D - 4, D + 4)
             sz = rng.uniform(2.5, 5.5)
             pts = [(x + rng.uniform(-sz, sz), y + rng.uniform(-sz, sz), WL - 1) for _ in range(4)]
             pts.append((x + rng.uniform(-1, 1), y + rng.uniform(-1, 1), WL + rng.uniform(0.5, 3.0)))
             parts.append(hull(pts, mix(_BR_CONC2, _BR_CHAR, rng.uniform(0.1, 0.5))))
+        for _ in range(max(1, int((x1 - x0) / 22))):  # a slab sticking out at an angle
+            x, y = rng.uniform(x0 + 4, x1 - 4), rng.uniform(-D + 3, D - 3)
+            w2, d2 = rng.uniform(3, 5), rng.uniform(3, 5)
+            up = rng.uniform(2.0, 3.5)
+            parts.append(hull([(x - w2, y - d2, WL - 1), (x + w2, y - d2, WL - 1),
+                               (x - w2, y + d2, WL - 1), (x + w2, y + d2, WL - 1),
+                               (x + w2, y - d2, WL + up), (x + w2, y + d2, WL + up - 0.6),
+                               (x + w2 - 1.2, y - d2, WL + up), (x + w2 - 1.2, y + d2, WL + up - 0.6)],
+                              mix(_BR_ASPH, _BR_CHAR, 0.3)))
+        for _ in range(2):                  # twisted steel in the water
+            x, y = rng.uniform(x0, x1), rng.uniform(-D, D)
+            a = rng.uniform(0, math.pi)
+            ln = rng.uniform(6, 10)
+            parts.append(beam((x, y, WL - 0.5), (x + math.cos(a) * ln, y + math.sin(a) * ln * 0.5,
+                                                 WL + rng.uniform(1.0, 3.0)),
+                              1.4, 1.0, _rusty(rng)))
 
     def stub_end(x, sgn):
-        """Jagged broken end of a deck stub at x, pointing along sgn."""
+        """Jagged broken end of a deck stub at x, pointing along sgn: the
+        slab breaks off, bent girders and rebar stick out over the gap, a
+        torn railing hangs down to the water."""
         parts.append(hull([(x, -D, -3), (x, D, -3), (x, -D, 0), (x, D, 0),
                            (x + sgn * rng.uniform(4, 7), rng.uniform(-D + 2, -2), -6),
                            (x + sgn * rng.uniform(3, 6), rng.uniform(2, D - 2), -5)],
                           _BR_CONC2))
+        for y in (-D + 3.0, D - 3.0):       # girders bent down towards the water
+            if rng.random() < 0.15:
+                continue
+            mid = (x + sgn * rng.uniform(5, 8), y + rng.uniform(-2.0, 2.0), -3.0)
+            tip = (mid[0] + sgn * rng.uniform(4, 7), mid[1] + rng.uniform(-4, 4),
+                   WL + rng.uniform(-0.5, 1.0))
+            parts.append(beam((x - sgn * 1.0, y, -2.5), mid, 2.6, 2.0, _rusty(rng, _BR_RUST)))
+            parts.append(beam(mid, tip, 2.4, 1.8, _rusty(rng, _BR_RUST)))
+        for _ in range(3 + wt * 2):         # rebar out of the broken edge
+            y = rng.uniform(-D + 2, D - 2)
+            parts.append(beam((x - sgn * 0.5, y, rng.uniform(-2.0, -0.5)),
+                              (x + sgn * rng.uniform(2.5, 5.0), y + rng.uniform(-2, 2),
+                               rng.uniform(-3.5, 1.2)), 0.5, 0.5, _BR_RUST_DK, outline=False))
+        y = rng.choice((-1, 1)) * (D - 1.0)  # a railing length torn down
+        parts.append(beam((x - sgn * 2.0, y, 4.2), (x + sgn * rng.uniform(1.5, 3.5), y,
+                                                     WL + 1.0), 1.0, 1.0, _rusty(rng)))
 
     piers = [ws + T * k for k in range(1, n)]
-    # abutments on both banks (also hide the road curb / wet band)
-    if high:
-        # the banks stay low; a tall wall drops to the water at each shore
-        # (no wider than the deck, so a N-S deck hides the far one)
-        parts.append(box_at(0, -D - 2, _BR_WL, ws - 2, D + 2, -2.5, _BR_CONC))
-        parts.append(box_at(we + 2, -D - 2, _BR_WL, L, D + 2, -2.5, _BR_CONC))
-        parts.append(box_at(ws - 2, -D, WL, ws + 4, D, -2.5, _BR_CONC, layer=-1))
-        parts.append(box_at(we - 4, -D, WL, we + 2, D, -2.5, _BR_CONC, layer=-1))
-    else:
-        parts.append(box_at(0, -D - 2, WL, ws + 4, D + 2, -2.5, _BR_CONC))
-        parts.append(box_at(we - 4, -D - 2, WL, L, D + 2, -2.5, _BR_CONC))
+    bank(ws, 1)
+    bank(we, -1)
+    bank_wall(ws, 1)
+    bank_wall(we, -1)
 
     gap = None
 
@@ -3361,44 +3620,75 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
             for p in piers:
                 pontoon(p)
 
+    def wear(x0, x1, extra=0, skip=None):
+        """Cosmetic wear of a standing deck over the water ``x0..x1``
+        (``skip``: the broken stretch of a damaged deck)."""
+        holes(x0, x1, min(4, 1 + n // 2), skip)
+        if extra:                           # fresh shell holes
+            holes(x0, x1, extra + n // 2, skip, rng)
+        cracks(x0, x1, 2 + n + extra)
+        for _ in range(1 + n // 2):         # sand blown against the curbs
+            sand_drift(wr.uniform(x0 + 4, x1 - 4), wr.choice((-1, 1)) * (D - 4.0),
+                       wr.uniform(3.0, 6.0), 1.6, wr.uniform(0.2, 0.5))
+
+    def sagging_edge(x0, x1):
+        """A curb piece broken off and hanging over the side."""
+        x = wr.uniform(x0 + 4, x1 - 8)
+        sgn = wr.choice((-1, 1))
+        y0 = sgn * (D - 2.0)
+        parts.append(hull([(x, y0, -0.2), (x + 5, y0, -0.2), (x, y0, 1.0), (x + 5, y0, 1.0),
+                           (x + 0.5, y0 + sgn * 3.0, -3.0), (x + 4.5, y0 + sgn * 3.0, -2.2)],
+                          mix(_BR_CONC, _BR_CONC2, 0.5)))
+
+    land_lo, land_hi = ws - LAND, we + LAND
     if state == "intact":
-        deck(0, L)
+        deck(land_lo, land_hi)
         girders(ws - 2, we + 2)
-        rail(0, L)
+        rail(land_lo + 4, land_hi - 4)
         standing_supports()
+        wear(ws, we)
+        if n >= 2:
+            sagging_edge(ws, we)
     elif state == "damaged":
         mid = (ws + we) / 2 + rng.uniform(-0.25, 0.25) * max(0, n - 2) * T
         hw = min(9.0, (we - ws) / 2 - 2)
-        deck(0, mid - hw)
-        deck(mid + hw, L)
+        deck(land_lo, mid - hw)
+        deck(mid + hw, land_hi)
         deck(mid - hw, mid + hw, sag=2.4, broken=True)
         girders(ws - 2, we + 2)
         g2 = ws + rng.uniform(0.15, 0.7) * (we - ws)
-        rail(0, L, gaps=((mid - hw - 5, mid + hw + 1), (g2, g2 + 7)))
+        rail(land_lo + 4, land_hi - 4, gaps=((mid - hw - 5, mid + hw + 1), (g2, g2 + 7)))
         gap = (mid - hw - 3, mid + hw + 3)
         standing_supports()
+        wear(ws, we, 2, skip=(mid - hw, mid + hw))
+        sagging_edge(ws, we)
         for _ in range(3 + n):              # scorched, broken asphalt
             x = rng.uniform(ws + 4, we - 4)
             y = rng.uniform(-D + 4, D - 4)
             r = rng.uniform(2.5, 4.5)
-            parts.append(box_at(x - r, y - r * 0.9, 0.26, x + r, y + r * 0.9, 0.3,
-                                mix(_BR_CHAR, _BR_ASPH, rng.uniform(0.0, 0.3))))
+            if mid - hw - r < x < mid + hw + r:
+                continue
+            parts.append(box_at(x - r, y - r * 0.9, 0.62, x + r, y + r * 0.9, 0.66,
+                                mix(_BR_CHAR, _BR_ASPH, rng.uniform(0.0, 0.3)), outline=False))
         for _ in range(2):                  # chunks knocked off onto the deck
             x = rng.uniform(ws + 4, we - 4)
             y = rng.uniform(-D + 4, D - 4)
-            parts.append(hull([(x - 2, y - 2, 0.3), (x + 2, y - 1, 0.3), (x, y + 2, 0.3),
-                               (x, y, 2.2)], _BR_CONC2))
+            if mid - hw - 3 < x < mid + hw + 3:
+                continue
+            parts.append(hull([(x - 2, y - 2, 0.7), (x + 2, y - 1, 0.7), (x, y + 2, 0.7),
+                               (x, y, 2.4)], _BR_CONC2))
     else:   # destroyed and the rebuild stages: stubs on both banks
         k = 0 if state == "destroyed" else int(state[-1])
-        a0, b0 = ws + 9, we - 9
+        reach = max(9.0, (we - ws) * 0.22)  # the stubs (the same in every fallen look)
+        a0, b0 = ws + wr.uniform(9.0, reach), we - wr.uniform(9.0, reach)
         if a0 > b0:
             a0 = b0 = (ws + we) / 2
         half = (b0 - a0) / 2.0
         a, b = a0 + half * k / 4.0, b0 - half * k / 4.0
-        deck(0, a0)
-        deck(b0, L)
-        rail(0, a0 - 3)
-        rail(b0 + 3, L)
+        deck(land_lo, a0)
+        deck(b0, land_hi)
+        rail(land_lo + 4, a0 - 3)
+        rail(b0 + 3, land_hi - 4)
         if k:
             # new deck (bare concrete, no lanes yet) on steel scaffolding
             for x0, x1 in ((a0, a), (b, b0)):

@@ -1,4 +1,4 @@
-"""Section 55: offshore fields hold 100% more oil; the Sea Oil Rig shows reserve and fill bars."""
+"""Sections 57-58: offshore fields hold 100% more oil; the Sea Oil Rig shows reserve and fill bars."""
 import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")

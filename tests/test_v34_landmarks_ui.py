@@ -43,7 +43,7 @@ def map3():
 
 @pytest.fixture(scope="module")
 def world3():
-    w = World(3, "medium", fog_of_war=False,
+    w = World(3, "medium", fog_of_war=False, generator=4,
               players=[{"faction": "coalition"}, {"faction": "raiders"}])
     assert w.map.generator == 4 and w.map.landmarks
     return w
@@ -440,7 +440,11 @@ def test_hover_plate_of_a_free_landmark_and_a_crate(game):
     orig = inp._plate
     inp._plate = lambda s, pos, lines, below=18: texts.extend(t for t, *_ in lines)
     try:
-        for kind in ("military", "nuclear", "hospital"):
+        # (generator 5: a medium map has one group besides the plant, military)
+        kinds = [k for k in ("military", "nuclear", "hospital")
+                 if any(s.get("landmark") is not None and s["kind"] == k for s in w.sites)]
+        assert {"military", "nuclear"} <= set(kinds)
+        for kind in kinds:
             st = next(s for s in w.sites if s.get("landmark") is not None and s["kind"] == kind
                       and s["bid"] is None)
             x, y = (st["tx"] + st["w"] / 2) * TILE, (st["ty"] + st["h"] / 2) * TILE

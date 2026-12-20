@@ -170,9 +170,9 @@ def test_old_generators_have_no_plateaus(generator):
 
 
 def test_new_games_use_generator_3():
-    assert GENERATOR_VERSION == 4
-    m = _gen(3, "medium", 2)
-    assert m.generator == 4 and m.to_dict()["generator"] == 4
+    assert GENERATOR_VERSION >= 4
+    m = _gen(3, "medium", 2, generator=GENERATOR_VERSION)
+    assert m.generator == GENERATOR_VERSION and m.to_dict()["generator"] == GENERATOR_VERSION
 
 
 # ---------------------------------------------------------------------------

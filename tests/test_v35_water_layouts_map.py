@@ -400,7 +400,7 @@ def test_layout_ids_on_older_generators_and_normal_water():
 def test_map_dict_round_trip_regenerates_the_layout(args):
     m = _gen(*args)
     d = m.to_dict()
-    assert d["water"] == args[4] and d["generator"] == GENERATOR_VERSION
+    assert d["water"] == args[4] and d["generator"] == 4     # (_gen pins generator 4)
     assert "water_layout" not in d and "deep" not in d and "islands" not in d
     r = GameMap.from_dict(d)
     assert r.tiles == m.tiles and r.water == m.water and r.water_layout == m.water_layout

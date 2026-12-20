@@ -13,12 +13,13 @@ import functools
 
 import pytest
 
-from wasteland.mapgen import (BRIDGE, GENERATOR_VERSION, HIGH_BRIDGE_SPAN, WATER, Bridge,
+from wasteland.mapgen import (BRIDGE, HIGH_BRIDGE_SPAN, WATER, Bridge,
                               GameMap, bridge_default_high)
 
 
 @functools.lru_cache(maxsize=None)
-def _gen(seed, size, np_=2, map_type="mixed", water="high", generator=GENERATOR_VERSION):
+def _gen(seed, size, np_=2, map_type="mixed", water="high", generator=4):
+    # (generator 4 pinned: generator 5 drops bridges that save no detour)
     return GameMap.generate(seed, size, np_, map_type=map_type, water=water,
                             generator=generator)
 
@@ -113,8 +114,7 @@ def test_older_generators_get_the_plain_rule(generator):
 def test_heights_are_deterministic_and_regenerate_from_the_seed():
     for case in CASES[:4]:
         m = _gen(*case)
-        a = GameMap.generate(*case[:3], map_type=case[3], water=case[4],
-                             generator=GENERATOR_VERSION)
+        a = GameMap.generate(*case[:3], map_type=case[3], water=case[4], generator=4)
         assert [(b.tiles, b.high) for b in a.bridges] == [(b.tiles, b.high) for b in m.bridges]
         r = GameMap.from_dict(m.to_dict())
         assert [(b.tiles, b.high) for b in r.bridges] == [(b.tiles, b.high) for b in m.bridges]
@@ -126,7 +126,7 @@ def test_heights_are_deterministic_and_regenerate_from_the_seed():
 # ---------------------------------------------------------------------------
 
 def test_ship_blocked():
-    m = GameMap.generate(5, "medium", 2, water="high", generator=GENERATOR_VERSION)
+    m = GameMap.generate(5, "medium", 2, water="high", generator=4)
     n = m.width
     hi = next(b for b in m.bridges if b.high)
     lo = next(b for b in m.bridges if not b.high)
@@ -299,7 +299,7 @@ def test_high_and_low_bridge_models(horizontal, width):
 def test_high_bridge_sprites_are_taller_and_cast_a_longer_shadow(bank):
     lo = bank.bridge(4, 1, "intact", 0, True)
     hi = bank.bridge(4, 1, "intact", 0, True, True)
-    assert hi is not lo and bank.bridge(4, 1, "intact", 3, True, high=True) is hi
+    assert hi is not lo and bank.bridge(4, 1, "intact", 4, True, high=True) is hi
     # the tall pillars reach well down the screen below the deck
     assert hi[1][1] + hi[0].get_height() >= lo[1][1] + lo[0].get_height() + 14
     # the arch rises over the deck
@@ -326,7 +326,7 @@ def test_warm_bridges_renders_both_heights(bank):
 
 def _view_world():
     from wasteland.world import World
-    return World(1, "small", fog_of_war=False, water="lakes")
+    return World(1, "small", fog_of_war=False, water="lakes", generator=4)
 
 
 def test_view_draws_high_and_low_bridges_differently(bank):
@@ -506,7 +506,8 @@ def test_high_bridge_shadows_are_not_culled_at_the_view_edge(bank):
     # the box ends past - 8 px above the view: 8 px of shadow show at the top
     rec = _Blits()
     ren._draw_bridges(rec, 0, ox, -(y0 + box_h) - (past - 8), vr)
-    assert [b[0] for b in rec.blits][:1] == [sh]
+    # (the shadow clipped to the water, section 55: same size and place)
+    assert [b[0].get_size() for b in rec.blits][:1] == [sh.get_size()]
     assert rec.blits[0][1][1] + sh.get_height() == vr.top + 8
     # a pixel further up nothing of it shows: nothing is blitted at all
     rec = _Blits()
