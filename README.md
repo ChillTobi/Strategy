@@ -122,7 +122,7 @@ mountains are extruded, and everything casts shadows.
   drives away is missed and only the blast can still reach it. The
   artillery's shells explode with a small blast (~0.8 tiles).
 * **Artillery** (Coalition only; needs a factory and a com station) and the
-  Coalition's Bastion Tank can **fortify** (the Raiders' Scrap Crawler cannot): half damage from machine guns, 1.5x range for
+  Coalition's Bastion Tank has **one infantry seat** (right-click it with infantry; UNLOAD / `U` lets the rider out): a rider shoots out of the tank with its own weapon, an engineer repairs the tank, a medic gives no benefit. It can **fortify** (the Raiders' Scrap Crawler cannot): half damage from machine guns, 1.5x range for
   the heavy tank and **2.1x** (12.6 tiles) for the artillery. Fortified
   artillery has a 4-tile dead zone around it and, on **FIRE AT MARK**,
   bombards a sniper mark from up to **4.5 times** its range (27 tiles): it

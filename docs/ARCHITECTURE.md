@@ -3709,3 +3709,14 @@ altitude to `LANDED_ALTITUDE`, `Unit.field_down` makes it a ground target like a
 * **Oil reservoir placement.** `placement_problem` requires the footprint to be edge-adjacent to an own refinery
   or to another own oil reservoir (`World._depot_contact`); otherwise "Must touch a Refinery or another Oil
   Reservoir". The AI anchors its reservoirs at the refinery (`ai._anchor`).
+
+## 38. Bastion Tank seat
+
+* Coalition `heavy` (Bastion Tank): `troop_capacity = 1`, `UnitDef.crew_seat = True` (the Raiders' Scrap Crawler has
+  no seat). It boards, unloads, drops its rider (half health) and cannot be sold with a rider exactly like the
+  Patrol Jeep (`ground_transport` rules).
+* `World.update_crew_seat(u, dt)` (every tick while the seat is taken): an **engineer** repairs the tank at its
+  `field_repair_rate` (free, no oil); a **medic** does nothing; any other infantry **shoots out of the tank** with
+  its own weapons, finding its own targets every 0.3 s, unless the tank holds fire.
+* Smart action: engineers right-clicking an own damaged tank with a free seat **board** it (the engineer inside
+  repairs); with the seat taken they repair from outside as before.
