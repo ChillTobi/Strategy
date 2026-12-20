@@ -1,4 +1,4 @@
-"""The computer player uses boats (ARCHITECTURE.md section 53).
+"""The computer player uses boats (ARCHITECTURE.md section 54).
 
 On an Islands map the AI builds a harbor on its shore, trains landing craft
 there and sails the attack wave over (a *sealift*, the airlift's twin: the
