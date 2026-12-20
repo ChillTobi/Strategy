@@ -698,6 +698,8 @@ def place_barrels(m: GameMap) -> None:
             return False
         if m.tiles[ty * n + tx] in (OIL, BRIDGE, RAMP) or (tx, ty) in field_tiles:
             return False
+        if m.has_levels and m.levels[ty * n + tx]:      # generator 3: level 0 only
+            return False
         if m._landmark_of[ty * n + tx] >= 0 or any(
                 math.hypot(tx + 0.5 - cx, ty + 0.5 - cy) < r for (cx, cy), r in hot):
             return False
@@ -856,8 +858,13 @@ PLATEAU_SHARE = {"open": 0.07, "mixed": 0.06, "mountain": 0.05}
 PLATEAU_START_KEEP = 17.0
 #: ... and from the map centre (room for the nuclear plant, radius ~9)
 PLATEAU_CENTRE_KEEP = 10.5
-#: plateau groups tried per map
+#: plateau groups tried per map (per pass)
 PLATEAU_TRIES = 120
+#: below this share of the target a second pass of small plateaus runs
+#: (high water)
+PLATEAU_SPARSE = 0.25
+#: ... with this many times the tries
+PLATEAU_SPARSE_TRIES = 4
 #: tiles in front of a ramp (foot included) kept open: protected, no oil
 PLATEAU_APRON = 3
 
@@ -3192,19 +3199,37 @@ class _Generator:
         self.ramps = bytearray(n * n)
         self.pkeep = bytearray(n * n)
         rng = random.Random(f"wasteland-plateaus:{self.m.seed}:{n}:{self.np}")
+        target = PLATEAU_SHARE.get(self.map_type, 0.06) * n * n
+        self.plateau_groups = 0
+        self._reserve_stations()
+        exact = max(2, self.np) in (2, 4)
+        crowded = self.plateau_crowded = not exact and self.water == "high"
+        placed = self._plateau_pass(rng, target, 0, crowded)
+        if placed < target * PLATEAU_SPARSE:
+            # (high water often leaves little room: a second pass, with its
+            # own stream, of small plateaus allowed nearer the river network)
+            self.plateau_crowded = True
+            rng2 = random.Random(f"wasteland-plateaus-2:{self.m.seed}:{n}:{self.np}")
+            self._plateau_pass(rng2, target, placed, True, sparse=True)
+            self.plateau_crowded = crowded
+
+    def _plateau_pass(self, rng: random.Random, target: float, placed: int,
+                      crowded: bool, sparse: bool = False) -> int:
+        """Try plateau groups until ``placed`` (tiles) reaches ``target``;
+        returns the new ``placed``.  ``sparse``: the second pass of a sparse
+        map (more tries, small plateaus)."""
+        n = self.n
         k = max(2, self.np)
         exact = k in (2, 4)
         c = n / 2.0
-        target = PLATEAU_SHARE.get(self.map_type, 0.06) * n * n
-        placed = 0
-        self.plateau_groups = 0
-        self._reserve_stations()
-        crowded = self.plateau_crowded = not exact and self.water == "high"
-        for _try in range(PLATEAU_TRIES):
+        tries = PLATEAU_TRIES * (PLATEAU_SPARSE_TRIES if sparse else 1)
+        for _try in range(tries):
             if placed >= target:
                 break
             R = rng.uniform(4.0, 7.5)
-            if crowded:
+            if sparse:
+                R = 3.5 + (R - 4.0) / 3.5      # (3.5 .. 4.5)
+            elif crowded:
                 R = 4.0 + (R - 4.0) * 0.4      # (small ones between the rivers)
             shape = _Shape(rng, R)
             ang = rng.uniform(0.0, math.tau)
@@ -3239,6 +3264,7 @@ class _Generator:
                 self._plateau_commit(p)
             placed += sum(len(p.tiles) for p in plans)
             self.plateau_groups += 1
+        return placed
 
     def _reserve_stations(self) -> None:
         """Keep the ground where the stations will go (half way out on every
@@ -3645,7 +3671,25 @@ class _Generator:
                 self.lm_mask[y * n + x] = 1
         self.lm_boxes.append((tx - 2, ty - 2, tx + W + 2, ty + H + 2))
         self.landmarks.append(lm)
-        self._flood_reached(self.lm_reached, self._lm_ring(lm))
+        # flood the compound into the reached ground only where one of its
+        # now passable tiles touches it (an enclosed plant stays unreached,
+        # so place_nuclear carves it a way out)
+        reached, passable = self.lm_reached, _PASSABLE_LUT
+        seeds = []
+        for y in range(ty - 1, ty + H + 1):
+            for x in range(tx - 1, tx + W + 1):
+                i = y * n + x
+                if not passable[t[i]]:
+                    continue
+                for xx, yy in ((x, y), (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                    if 0 <= xx < n and 0 <= yy < n:
+                        j = yy * n + xx
+                        if reached[j] and passable[t[j]]:
+                            seeds.append(i)
+                            break
+        for i in seeds:
+            reached[i] = 0
+        self._flood_reached(reached, seeds)
         return lm
 
     def _lm_ring(self, lm: Landmark) -> List[int]:

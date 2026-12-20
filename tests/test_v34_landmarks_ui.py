@@ -363,6 +363,13 @@ def _explore(w, pid=0):
     w.players[pid].explored[:] = b"\x01" * len(w.players[pid].explored)
 
 
+def _show(w, x, y, pid=0):
+    """Make the tile under the px point visible to ``pid`` (crates are only
+    known while seen)."""
+    W = w.map.width
+    w.players[pid].visible[int(y // TILE) * W + int(x // TILE)] = 1
+
+
 def _spawn(w, role, x, y, **kw):
     u = w.spawn_unit(0, role, x, y)
     u._test = True
@@ -400,6 +407,7 @@ def test_cursors_for_taking_and_delivering_uranium(game):
         assert inp._command_kind(None, sx, sy) == "take_uranium"
         # a crate: take, even though a bulldozer would otherwise "fix" things
         w.uranium_drops.append({"id": 901, "x": cx + 4 * TILE, "y": cy + 5 * TILE})
+        _show(w, cx + 4 * TILE, cy + 5 * TILE)
         assert inp._command_kind(None, cx + 4 * TILE, cy + 5 * TILE) == "take_uranium"
         # loaded: the main building delivers
         d.uranium = 1
@@ -449,6 +457,7 @@ def test_hover_plate_of_a_free_landmark_and_a_crate(game):
             if kind == "military":
                 assert any("oil" in t.lower() for t in texts)
         w.uranium_drops.append({"id": 902, "x": x + 3 * TILE, "y": y})
+        _show(w, x + 3 * TILE, y)
         a.mouse_pos = tuple(int(v) for v in g.camera.ground_to_screen(x + 3 * TILE, y))
         texts.clear()
         assert inp._draw_landmark_label(a.screen)
@@ -543,3 +552,151 @@ def test_deliver_button_energy_tooltip_notifications_and_minimap(game):
         p.energy_bonus, p.uranium_loads = 0, 0
         hud.hover_area = None
         _clear(w)
+
+
+# ---------------------------------------------------------------------------
+# the fog of war: what a player knows of the landmarks and crates
+# ---------------------------------------------------------------------------
+
+def _fog_world():
+    w = World(3, "medium", fog_of_war=True,
+              players=[{"faction": "coalition"}, {"faction": "raiders"}])
+    w.update(1 / 30)
+    return w
+
+
+def _see(w, st, pid=0, on=True):
+    """Make the core of site ``st`` (not) visible to ``pid`` and run the
+    memory pass the fog update ends with."""
+    W = w.map.width
+    cx, cy = st["tx"] + st["w"] // 2, st["ty"] + st["h"] // 2
+    w.players[pid].explored[cy * W + cx] = 1
+    w.players[pid].visible[cy * W + cx] = 1 if on else 0
+    w._remember_sites()
+    assert w.tile_visible(pid, cx, cy) == on
+
+
+def _lsite(w, kind):
+    return next(s for s in w.sites if s.get("landmark") is not None and s["kind"] == kind)
+
+
+def test_a_crate_under_the_fog_stays_hidden():
+    """A crate dropped where the player cannot see now (an enemy carrier died
+    there) is neither hovered, cursored nor ordered to - like the renderer."""
+    from wasteland.mapgen import DIRT, SAND
+    w = _fog_world()
+    W = w.map.width
+    tx, ty = next((x, y) for y in range(5, w.map.height - 5) for x in range(5, W - 5)
+                  if not w.tile_visible(0, x, y) and w.map.tiles[y * W + x] in (SAND, DIRT))
+    w.players[0].explored[ty * W + tx] = 1
+    x, y = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+    w.uranium_drops.append({"id": 77, "x": x, "y": y})
+    d = w.spawn_unit(0, "bulldozer", 20 * TILE, 20 * TILE)
+    assert w.uranium_at(x, y, 0) is None
+    assert w.smart_action([d.id], x, y) == "move"
+    w.players[0].visible[ty * W + tx] = 1
+    assert w.uranium_at(x, y, 0)["id"] == 77
+    assert w.smart_action([d.id], x, y) == "collect"
+
+
+def test_a_capture_or_a_drained_plant_under_the_fog_does_not_show(bank):
+    w = _fog_world()
+    st = _lsite(w, "nuclear")
+    x, y = (st["tx"] + st["w"] / 2) * TILE, (st["ty"] + st["h"] / 2) * TILE
+    _see(w, st)
+    _see(w, st, on=False)
+    d = w.spawn_unit(0, "bulldozer", (st["tx"] - 30) * TILE, st["ty"] * TILE)
+    assert w.smart_action([d.id], x, y) == "collect"
+    # the enemy empties it in the fog: the cursor still offers it
+    st["uranium"] = 0
+    assert w.smart_action([d.id], x, y) == "collect"
+    assert w.can_take_uranium(d, st["id"], known=True)[0]
+    assert not w.can_take_uranium(d, st["id"])[0]
+    st["uranium"] = 3
+    # ... and takes it: still free as far as player 0 knows
+    sol = w.spawn_unit(1, "soldier", x, y + 3 * TILE)
+    assert w.enter_site(sol, st) and st["bid"] is not None
+    assert not w.is_visible_to(w.entities[st["bid"]], 0)
+    assert w.site_at(x, y) is None                    # (the live sim state)
+    assert w.site_at(x, y, 0) is st
+    assert w.site_known(st, 0)["holder"] is None
+    assert w.smart_action([d.id], x, y) == "collect"
+    # the renderer keeps drawing the neutral plant and its capacity label
+    ren, cam, fx = _renderer(w, bank)
+    drawn = []
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(bank, name)
+
+        def neutral_building(self, faction, role):
+            drawn.append(role)
+            return bank.neutral_building(faction, role)
+    ren.sprites = Spy()
+    cam.center_on(x, y)
+    vr = pygame.Rect(0, 0, 800, 600)
+    ox, oy = -cam.x, -cam.y
+    ren._draw_site_models(pygame.Surface((800, 600)), 0, ox, oy, vr)
+    assert "garrison_nuclear" in drawn
+    # a right-click sends the dozer there (no refusal that would give it away)
+    w.drain_events()
+    w.cmd_smart([d.id], x, y)
+    assert d.order == "move"
+    assert not [e for e in w.drain_events() if e["type"] in ("cannot_build", "cannot_move")]
+    # once seen, the capture is known: the model goes, the cursor too
+    _see(w, st)
+    assert w.site_at(x, y, 0) is None and w.site_known(st, 0)["holder"] == 1
+    drawn.clear()
+    ren._draw_site_models(pygame.Surface((800, 600)), 0, ox, oy, vr)
+    assert "garrison_nuclear" not in drawn
+    assert w.smart_action([d.id], x, y) != "collect"
+    # it stays known as held after the fog closes again
+    _see(w, st, on=False)
+    assert w.site_known(st, 0)["holder"] == 1
+
+
+def test_landmark_info_by_site_id_when_ids_clash():
+    """Site ids and early entity ids overlap: the hover plate asks by site id."""
+    w = World(3, "medium", fog_of_war=False,
+              players=[{"faction": "coalition"}, {"faction": "raiders"}])
+    nuc = _lsite(w, "nuclear")
+    sol = w.spawn_unit(1, "soldier", nuc["tx"] * TILE, (nuc["ty"] - 1) * TILE)
+    other = next(s for s in w.sites if s.get("landmark") is not None and s["bid"] is None
+                 and s["kind"] != "nuclear" and s["id"] >= w.next_id)
+    while w.next_id < other["id"]:
+        w.spawn_unit(0, "soldier", 10 * TILE, 10 * TILE)
+    assert w.enter_site(sol, nuc) and nuc["bid"] == other["id"]
+    assert w.landmark_info(nuc["bid"])["kind"] == "nuclear"      # (a building id)
+    info = w.landmark_info(sid=other["id"])
+    assert info["kind"] == other["kind"] and info["site"] == other["id"]
+    assert info["holder"] is None
+
+
+def test_last_seen_landmark_stock_is_kept_by_the_world_and_saved(bank):
+    """What a player last saw of a plant's uranium / a base's loot is kept
+    world-side (also for sites watched off-screen) and saved."""
+    w = _fog_world()
+    nuc, mil = _lsite(w, "nuclear"), next(s for s in w.sites if s["kind"] == "military")
+    # watched by units while the camera is elsewhere: no renderer involved
+    nuc["uranium"], mil["loot"] = 1, 0
+    for st in (nuc, mil):
+        _see(w, st)
+        _see(w, st, on=False)
+    nuc["uranium"], mil["loot"] = 2, data.MILITARY_LOOT    # (changes in the fog)
+    assert w.site_known(nuc, 0)["uranium"] == 1 and w.site_known(mil, 0)["loot"] == 0
+    # never seen by player 1: the initial stock
+    assert w.site_known(nuc, 1)["uranium"] == data.URANIUM_PER_SITE
+    d = w.to_dict()
+    assert d["site_memory"][0]
+    w2 = World.from_dict(d)
+    assert w2.to_dict()["site_memory"] == d["site_memory"]
+    n2 = next(s for s in w2.sites if s["id"] == nuc["id"])
+    m2 = next(s for s in w2.sites if s["id"] == mil["id"])
+    ren, _cam, _fx = _renderer(w2, bank)
+    assert ren._lm_value(0, n2, "uranium") == 1
+    assert ren._lm_value(0, m2, "loot") == 0
+    # an old save without the key: nothing remembered
+    d.pop("site_memory")
+    w3 = World.from_dict(d)
+    n3 = next(s for s in w3.sites if s["id"] == nuc["id"])
+    assert w3.site_known(n3, 0)["uranium"] == data.URANIUM_PER_SITE

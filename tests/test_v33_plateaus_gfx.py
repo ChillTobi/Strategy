@@ -401,6 +401,54 @@ def test_effects_lift_particles_decals_and_projectiles(world):
     assert isinstance(fx2.particles[0], Particle)
 
 
+def test_building_effects_keep_the_full_plateau_lift(world, bank):
+    """Muzzle flashes / tracers of a tower and chimney smoke rise high above
+    a building on a plateau, but they are not airborne: they keep the full
+    lift the building is drawn with (only aircraft fade)."""
+    import types
+    from wasteland.effects import shooter_air
+    from wasteland.view import WorldRenderer
+    m = world.map
+    x, y = _centre(_interior(m, 1, 2)[0])
+    full = PLATEAU_LIFT[1]
+    fx = Effects(seed=4)
+    fx.world = world
+    for wid in ("tower_mg", "tower_flak", "tower_cannon", "hq_machine_cannon", "mg"):
+        fx.particles.clear()
+        fx.handle({"type": "shot", "x": x, "y": y, "tx": x + 60, "ty": y + 40,
+                   "weapon": wid, "z": 0.0})
+        assert fx.particles and {p.lift for p in fx.particles} == {full}, wid
+    # an aircraft's shot still fades
+    fx.particles.clear()
+    fx.handle({"type": "shot", "x": x, "y": y, "tx": x + 60, "ty": y + 40,
+               "weapon": "heli_mg", "z": float(data.HELI_ALTITUDE)})
+    assert fx.particles and max(p.lift for p in fx.particles) < full
+    # a shell from a tower's high muzzle starts at the tower's lift
+    pr = types.SimpleNamespace(x=x, y=y, sx=x, sy=y, sz=39.0, tx=x + 90, ty=y, air=False,
+                               travelled=0.0, shooter_id=7)
+    tower = types.SimpleNamespace(air_layer=False)
+    heli = types.SimpleNamespace(air_layer=True)
+    assert shooter_air(types.SimpleNamespace(entities={7: tower}), pr) is False
+    assert shooter_air(types.SimpleNamespace(entities={7: heli}), pr) is True
+    assert shooter_air(types.SimpleNamespace(entities={}), pr) is None
+    assert projectile_lift(m, pr, False) == full
+    assert projectile_lift(m, pr, True) < full
+    # chimney smoke / steam of power plants on the plateau (view ambient pass)
+    tr = TerrainRenderer(m)
+    fx2 = Effects(seed=5)
+    ren = WorldRenderer(world, bank, tr, fx2)
+    for k, faction in enumerate(("coalition", "raiders")):
+        ex, ey = bank.building_emitters(faction, "power_plant")[0][:2]
+        b = types.SimpleNamespace(id=-50 - k, complete=True, enabled=True, powered=True,
+                                  hp=100, max_hp=100, tx=(x - ex) / TILE, ty=(y - ey) / TILE,
+                                  w=3, h=3, faction=faction, role="power_plant")
+        fx2.particles.clear()
+        ren._amb_acc[b.id] = 1.0
+        ren._ambient([b], [], [], 0.3)
+        assert fx2.particles and {p.lift for p in fx2.particles} == {full}, faction
+    assert fx2._src_air is None
+
+
 def test_draw_plateau_view_is_fast(world, bank):
     from wasteland.view import WorldRenderer
     w = world

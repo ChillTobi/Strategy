@@ -2085,9 +2085,9 @@ class InputController:
         if target is not None and target.kind == "building" and target.role == "garrison_nuclear":
             st = w.site_of_building(target.id)
         elif target is None:
-            st = w.site_at(wx, wy)
+            st = w.site_at(wx, wy, self.pid)        # (as this player knows it)
         if st is not None and st.get("landmark") is not None and st["kind"] == "nuclear":
-            if any(w.can_take_uranium(u, sid=st["id"])[0] for u in dozers):
+            if any(w.can_take_uranium(u, sid=st["id"], known=True)[0] for u in dozers):
                 return "take_uranium"
         return ""
 
@@ -2882,7 +2882,7 @@ class InputController:
                      ("Radiates: hurts units right next to it", 11, Theme.WARN, False)]
             self._plate(surf, pos, lines, below=22)
             return True
-        st = w.site_at(wx, wy)
+        st = w.site_at(wx, wy, self.pid)           # (free as this player knows it)
         if st is None or st.get("landmark") is None:
             return False
         m = w.map
@@ -2890,9 +2890,10 @@ class InputController:
         cx, cy = st["tx"] + st["w"] // 2, st["ty"] + st["h"] // 2
         if not p.explored[cy * m.width + cx]:
             return False
-        info = w.landmark_info(st["id"])
+        info = w.landmark_info(sid=st["id"])
         if info is None:
             return False
+        known = w.site_known(st, self.pid)
         cap = info.get("capacity") or w.site_capacity(st)
         lines = [(info["name"], 13, Theme.AMBER_GLOW, True),
                  (f"Free - holds {cap} infantry (right-click with infantry)", 11, dim, False)]
@@ -2902,10 +2903,8 @@ class InputController:
         elif info.get("bonus"):
             lines.append((info["bonus"], 11, Theme.GOOD, False))
         visible = w.tile_visible(self.pid, cx, cy)
-        ren = getattr(self.game, "renderer", None)
-        seen = getattr(ren, "_lm_value", None)
         if info["kind"] == "military":
-            loot = seen(self.pid, st, "loot") if seen is not None else info.get("loot")
+            loot = known["loot"]
             lines.append((f"Loot cache: {int(loot)} oil for the first to take it" if loot
                           else "Looted", 11, Theme.AMBER if loot else dim, False))
         elif info["kind"] == "nuclear":

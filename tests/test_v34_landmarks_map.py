@@ -376,3 +376,60 @@ def test_map_dict_round_trip_regenerates_landmarks_and_rails():
                      for lm in g.landmarks]
     assert key(r) == key(m) and r.rail == m.rail and r.rails == m.rails
     assert r._landmark_of == m._landmark_of
+
+
+def test_an_enclosed_nuclear_plant_is_carved_a_way_out(monkeypatch):
+    """The plant is forced onto any ground at the centre; when a lake walls
+    its spot off from the starts, ``place_nuclear`` must carve its ring to
+    the reached ground (the commit must not count the unconnected ring as
+    reached)."""
+    from wasteland import mapgen
+    orig_prune = mapgen._Generator.prune_bridges
+
+    def prune_then_wall(self):
+        orig_prune(self)
+        n, c = self.n, self.n / 2.0
+        for y in range(n):
+            for x in range(n):
+                i = y * n + x
+                if 9.0 <= math.hypot(x + 0.5 - c, y + 0.5 - c) <= 11.5 \
+                        and not self.levels[i] and not self.protect[i]:
+                    self.t[i] = WATER
+
+    orig_pn = mapgen._Generator.place_nuclear
+    after = {}
+
+    def place_nuclear(self):
+        orig_pn(self)
+        lm = self.landmarks[-1]
+        ring = self._lm_ring(lm)
+        after["flag"] = any(self.lm_reached[i] for i in ring)
+        sx, sy = self.m.start_positions[0]
+        comp = _components_of(self.t, self.n, self.idx(sx + 1, sy + 1))
+        after["real"] = any(comp[i] for i in ring)
+
+    monkeypatch.setattr(mapgen._Generator, "prune_bridges", prune_then_wall)
+    monkeypatch.setattr(mapgen._Generator, "place_nuclear", place_nuclear)
+    m = GameMap.generate(3, "medium", 2, map_type="mixed", water="normal", generator=3)
+    assert after == {"flag": True, "real": True}
+    n = m.width
+    nuc = next(lm for lm in m.landmarks if lm.kind == "nuclear")
+    for sx, sy in m.start_positions:
+        comp = _components_of(m.tiles, n, (sy + 1) * n + sx + 1)
+        assert any(comp[y * n + x] for y in range(nuc.ty - 1, nuc.ty + nuc.h + 1)
+                   for x in range(nuc.tx - 1, nuc.tx + nuc.w + 1)
+                   if not (nuc.tx <= x < nuc.tx + nuc.w and nuc.ty <= y < nuc.ty + nuc.h))
+
+
+def _components_of(tiles, n, src):
+    seen = bytearray(n * n)
+    seen[src] = 1
+    stack = [src]
+    while stack:
+        i = stack.pop()
+        x, y = i % n, i // n
+        for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, y > 0), (i + n, y < n - 1)):
+            if ok and not seen[j] and tiles[j] in PASSABLE_TILES:
+                seen[j] = 1
+                stack.append(j)
+    return seen

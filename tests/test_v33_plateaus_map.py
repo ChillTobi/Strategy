@@ -148,6 +148,7 @@ def _check_plateau_rules(m):
         assert not any(lv[y * n + x] for x, y in f.tiles)
     for bx, by, _oil in m.barrels:
         assert m.tiles[by * n + bx] not in (CLIFF, RAMP)
+        assert not lv[by * n + bx], (bx, by)
 
 
 # ---------------------------------------------------------------------------
@@ -190,15 +191,16 @@ def test_generator_3_is_deterministic():
 #: generator 3 maps recorded when it was introduced: (seed, size, players,
 #: map type, water, tile md5, rest md5, levels+ramps md5).  A change here
 #: changes the maps of saved generator 3 games (they regenerate from the seed).
+#: (Re-pinned once before release: barrels moved off plateau tops.)
 GEN3 = [
     (1, "medium", 2, "mixed", "normal", "6432e9310a8c69a0ac8f4df0b8eeccf9",
      "beed2091b245668c", "5116c0979f37f8bc"),
     (2, "large", 3, "open", "high", "2c900153e9d93a01ffaac7fc28445b40",
      "a4572abe2219cf12", "fdd902b2b0c19880"),
     (3, "huge", 4, "mountain", "normal", "b4f8d01f24fb646576d506c3172ab6f4",
-     "a76c1e0a026c1db7", "55db52683155d0a6"),
+     "bd90067a852034ec", "55db52683155d0a6"),
     (4, "giant", 6, "mixed", "high", "5589b3ebd588a2a79c78d2ce7d07c24d",
-     "325ac57d951360da", "94d5106724892648"),
+     "006f3d9c4be78079", "94d5106724892648"),
 ]
 
 
@@ -244,6 +246,15 @@ def test_plateau_invariants(seed, size, np_, map_type, water):
     _check_home_paths(m)
     _check_home_paths(_without_bridges(m))
     _check_bridges(m)
+
+
+@pytest.mark.parametrize("seed,size,np_", [(2136, 128, 4), (4935, 96, 3)])
+def test_barrels_stay_off_plateau_tops(seed, size, np_):
+    """Barrels lie on level 0 only (these maps once put several on top)."""
+    m = GameMap.generate(seed, size, np_, generator=3)
+    n = m.width
+    assert m.has_levels and m.barrels
+    assert [(x, y) for x, y, _o in m.barrels if m.levels[y * n + x]] == []
 
 
 def test_plateaus_are_common_and_sometimes_two_tiered():
@@ -294,6 +305,33 @@ def test_plateaus_are_rotated_copies_for_ring_starts(seed, size, np_, water):
     assert near[-1] - near[0] <= 6.0, near
     sizes = sorted(len(t) for t, _r in comps)
     assert sizes[0] >= 0.6 * sizes[-1] or len({len(t) for t, _r in comps}) > 1
+
+
+@pytest.mark.parametrize("seed,size,np_", [(100, "medium", 4), (101, "medium", 4),
+                                           (104, "medium", 4), (102, "small", 2),
+                                           (106, "small", 2), (100, "large", 6)])
+def test_high_water_maps_still_get_plateaus(seed, size, np_):
+    """High water leaves little room between the rivers: when the first
+    pass places (almost) nothing, a second pass of small plateaus does (these
+    maps once had none).  Still symmetric and within every plateau rule."""
+    m = _gen(seed, size, np_, "mixed", "high")
+    assert m.has_levels and _plateaus(m)
+    _check_i1(m)
+    _check_structure(m)
+    _check_plateau_rules(m)
+    _check_start_guarantees(m)
+    _check_home_paths(m)
+    n = m.width
+    if np_ in (2, 4):
+        step = 2 if np_ == 2 else 1
+        for y in range(n):
+            for x in range(n):
+                xx, yy = x, y
+                for _ in range(step):
+                    xx, yy = n - 1 - yy, xx
+                assert m.levels[y * n + x] == m.levels[yy * n + xx]
+    else:
+        assert len(_plateaus(m)) % np_ == 0
 
 
 def test_cliffs_get_rock_heights_and_ramps_dirt_heights():

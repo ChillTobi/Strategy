@@ -242,6 +242,7 @@ URANIUM_AFTER = 300.0
 URANIUM_SAFE_S = 25.0
 URANIUM_SITE_TILES = 45.0          # ... at least; or 0.7 x the map width
 URANIUM_CRATE_TILES = 30.0
+URANIUM_RETRY_S = 180.0            # a source a trip failed at rests this long
 MUTANT_AFTER = 600.0
 MUTANT_SPARE_OIL = 200.0
 MUTANT_PICKET_TILES = 9.0
@@ -780,6 +781,9 @@ class AIController:
         self.loot_grabs = 0                          # loot cache grabs (military bases)
         self.uranium_trips = 0                       # bulldozers sent for uranium
         self.uranium_loads = 0                       # carriers sent to deliver it
+        self.uranium_job: Optional[Tuple[int, Optional[int], Optional[int]]] = None
+        #   (dozer id, site id, crate id) of the uranium trip under way
+        self.uranium_failed: Dict[str, float] = {}   # "s<sid>" / "c<crate>" -> time a trip failed
         self.rad_escapes = 0                         # units moved out of radiation
         self.mutant_raids = 0                        # sabotage raids sent
         self.mutant_knives = 0                       # knife rushes
@@ -5679,9 +5683,14 @@ class AIController:
         along the ray (dx, dy) from the defence at (tx, ty), each step also
         tries the 8 points 2 tiles around it and takes the highest level
         that has the target within its (high-ground) mark reach ``reach`` and
-        is out of every known defence's reach."""
+        is out of every known defence's reach.  The fortified trucks stand
+        side by side and do not budge, so a point within 2 tiles of a RAMP
+        (they would block the way up or down, cf. ``_open_spot_near``) is
+        only taken when no step of the ray has another."""
+        m = self.world.map
         tl = self._level(tx, ty)
         top = reach * data.ELEV_RANGE_MULT[-1]
+        fallback = None
         for k in SIEGE_TRUCK_TILES:
             if k * TILE > top - TILE:
                 break
@@ -5692,12 +5701,18 @@ class AIController:
                 lv = self._level(px, py)
                 if _dist(px, py, tx, ty) > reach * data.elev_range_mult(lv, tl) - 0.5 * TILE:
                     continue
-                key = (-lv, i)
+                ptx, pty = int(px // TILE), int(py // TILE)
+                ramp = any(m.in_bounds(ptx + ax, pty + ay) and m.tile(ptx + ax, pty + ay) == _RAMP
+                           for ax in range(-2, 3) for ay in range(-2, 3))
+                key = (ramp, -lv, i)
                 if (bestkey is None or key < bestkey) and self._danger_at(px, py) <= 0.0:
                     best, bestkey = (px, py), key
             if best is not None:
-                return best
-        return None
+                if not bestkey[0]:
+                    return best
+                if fallback is None:
+                    fallback = best
+        return fallback
 
     def _start_lob_siege(self, units, bid: int, tx: float, ty: float, bestd: float,
                          cx: float, cy: float) -> bool:
@@ -6166,10 +6181,15 @@ class AIController:
             return None
         pid = self.pid
         W = w.map.width
+        now = self.time
+        failed = self.uranium_failed
+        comp = self._component(*d.tile())
         best, bd = None, 1e18
         for st in w.landmark_sites():
             if st["kind"] != "nuclear" or int(st.get("uranium", 0)) <= 0:
                 continue
+            if now - failed.get("s%d" % st["id"], -1e9) < URANIUM_RETRY_S:
+                continue                    # (a trip there failed lately)
             cx, cy = (st["tx"] + st["w"] / 2.0) * TILE, (st["ty"] + st["h"] / 2.0) * TILE
             if not w.players[pid].explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
                 continue
@@ -6179,18 +6199,39 @@ class AIController:
                 continue
             if self._danger_at(cx, cy) > 0.0 or not w.can_take_uranium(d, st["id"])[0]:
                 continue
-            if dist < bd:
+            if dist < bd and self._site_reachable(st, comp):
                 best, bd = (st["id"], None), dist
         for c in w.uranium_drops:
             dist = _dist(c["x"], c["y"], hq.x, hq.y)
             if dist > URANIUM_CRATE_TILES * TILE or not w.barrel_seen(c, pid):
                 continue
+            if now - failed.get("c%d" % c["id"], -1e9) < URANIUM_RETRY_S:
+                continue
             if self._enemy_armed_near(c["x"], c["y"], 10 * TILE) or \
                     not w.can_take_uranium(d, None, c["id"])[0]:
                 continue
-            if dist < bd:
+            if dist < bd and (not comp or self._component(int(c["x"] // TILE),
+                                                          int(c["y"] // TILE)) == comp):
                 best, bd = (None, c["id"]), dist
         return best
+
+    def _site_reachable(self, st: dict, comp: int) -> bool:
+        """Is a free passable tile next to site ``st`` in ground component
+        ``comp`` (0: unknown - assume so)?"""
+        if not comp:
+            return True
+        w = self.world
+        m = w.map
+        x0, y0, sw, sh = st["tx"], st["ty"], st["w"], st["h"]
+        for ty in range(y0 - 1, y0 + sh + 1):
+            for tx in range(x0 - 1, x0 + sw + 1):
+                if x0 <= tx < x0 + sw and y0 <= ty < y0 + sh:
+                    continue
+                if not m.in_bounds(tx, ty) or w.building_grid[ty * m.width + tx]:
+                    continue
+                if self._component(tx, ty) == comp:
+                    return True
+        return False
 
     def _manage_uranium(self, dozers, own_b) -> None:
         """Normal / hard: one bulldozer at a time fetches uranium (+200
@@ -6199,6 +6240,20 @@ class AIController:
         w = self.world
         if not hasattr(w, "uranium_drops"):
             return
+        job = self.uranium_job
+        if job is not None:
+            # the trip under way: a dozer back to idle without a load gave
+            # up (cannot reach it, the enemy holds it, ...) - that source
+            # rests for URANIUM_RETRY_S
+            d = w.get(job[0])
+            if d is None or not d.alive or d.uranium:
+                self.uranium_job = None
+            elif d.order != "take_uranium" or (d.uranium_site, d.uranium_drop) != \
+                    (job[1], job[2]):
+                if d.order in ("idle", "guard"):
+                    key = "s%d" % job[1] if job[1] is not None else "c%d" % job[2]
+                    self.uranium_failed[key] = self.time
+                self.uranium_job = None
         for d in dozers:
             if d.uranium and d.order in ("idle", "guard") and not d.moving \
                     and d.carried_by is None and w.cmd_deliver_uranium([d.id]):
@@ -6227,6 +6282,7 @@ class AIController:
             return
         if w.cmd_take_uranium([d.id], src[0], src[1]):
             self.uranium_trips += 1
+            self.uranium_job = (d.id, src[0], src[1])
 
     def _escape_radiation(self, combat) -> None:
         """Own ground units hurt by radiation step out of it, also while they
@@ -6892,6 +6948,11 @@ class AIController:
             # counter-fire (older saves have none)
             "flash_seen": [[int(k)] + list(v) for k, v in self.flash_seen.items()],
             "counter": _copy_job(self.counter),
+            # bulldozer tanker-mode flip-flop guard (older saves have none)
+            "tanker_t": [[int(k), float(v)] for k, v in self.tanker_t.items()],
+            # uranium trips (section 34; older saves have none)
+            "uranium_job": None if self.uranium_job is None else list(self.uranium_job),
+            "uranium_failed": [[k, float(v)] for k, v in self.uranium_failed.items()],
         }
 
     @classmethod
@@ -7018,6 +7079,21 @@ class AIController:
         except (TypeError, ValueError, IndexError):
             ai.flash_seen = {}
         ai.counter = _load_counter(d.get("counter"))
+        try:
+            ai.tanker_t = {int(r[0]): float(r[1]) for r in d.get("tanker_t", [])}
+        except (TypeError, ValueError, IndexError):
+            ai.tanker_t = {}
+        try:
+            uj = d.get("uranium_job")
+            ai.uranium_job = None if uj is None else (
+                int(uj[0]), None if uj[1] is None else int(uj[1]),
+                None if uj[2] is None else int(uj[2]))
+        except (TypeError, ValueError, IndexError):
+            ai.uranium_job = None
+        try:
+            ai.uranium_failed = {str(r[0]): float(r[1]) for r in d.get("uranium_failed", [])}
+        except (TypeError, ValueError, IndexError):
+            ai.uranium_failed = {}
         return ai
 
 

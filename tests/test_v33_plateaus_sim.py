@@ -368,6 +368,19 @@ def test_save_load_determinism_on_a_plateau_map(monkeypatch):
     assert a["rng"] == b["rng"]
 
 
+def test_ai_tanker_switch_guard_survives_save_load():
+    # the per-bulldozer flip-flop guard of tanker-mode switches is saved:
+    # a load right after a switch must not switch the bulldozer back at once
+    w = arena()
+    ai = _ai(w)
+    d = w.spawn_unit(1, "bulldozer", T(10), T(45))
+    ai.tanker_t = {d.id: 1172.5}
+    ai2 = AIController.from_dict(w, json.loads(json.dumps(ai.to_dict())))
+    assert ai2.tanker_t == {d.id: 1172.5}
+    ai3 = AIController.from_dict(w, {k: v for k, v in ai.to_dict().items() if k != "tanker_t"})
+    assert ai3.tanker_t == {}               # (older saves)
+
+
 # -- placements stay on the level ----------------------------------------------------------
 def test_formation_onto_a_plateau_puts_every_slot_on_top():
     w = arena()
@@ -487,14 +500,35 @@ def test_ai_siege_spot_uses_the_elevated_reach():
     w = arena()
     ai = _ai(w)
     # a defence on the plain south of the plateau; the wave comes from the
-    # north: the first ray step (12 tiles) ends just below the south rim, a
+    # north (beside the ramp): the first ray step (12 tiles) ends just below the south rim, a
     # point 2 tiles further north is on top - and its reach is longer
-    tx, ty = T(26), T(46)
+    tx, ty = T(30), T(46)
     reach = 13 * TILE
     spot = ai._siege_spot_elevated(tx, ty, 0.0, -1.0, reach)
     assert spot is not None and w.level_px(*spot) == 1
     assert math.hypot(spot[0] - tx, spot[1] - ty) > reach
     assert math.hypot(spot[0] - tx, spot[1] - ty) <= reach * data.elev_range_mult(1, 0)
+
+
+def test_ai_siege_spot_never_blocks_a_ramp():
+    # the defence lined up with the ramp (x 25..27): the highest point of the
+    # first ray step would be right on top of it, and the trucks fortified
+    # side by side (+-1.3 tiles) would wall it off
+    w = arena()
+    ai = _ai(w)
+    ud = data.UNITS[(ai.faction, "cannon_truck")]
+    reach = data.WEAPONS[ud.weapons[0]].range_px * ud.fortify.mark_range_mult
+    tx, ty = T(28), T(46)
+    spot = ai._siege_spot_elevated(tx, ty, 0.0, -1.0, reach)
+    assert spot is not None
+    assert math.hypot(spot[0] - tx, spot[1] - ty) <= reach
+    stx, sty = int(spot[0] // TILE), int(spot[1] // TILE)
+    assert all(w.map.tile(stx + ax, sty + ay) != RAMP
+               for ax in range(-2, 3) for ay in range(-2, 3))
+    for off in (-1.3, 0.0, 1.3):
+        gx, gy = int((spot[0] + off * TILE) // TILE), sty
+        assert all(w.map.tile(gx + ax, gy + ay) != RAMP
+                   for ax in (-1, 0, 1) for ay in (-1, 0, 1))
 
 
 def test_ai_open_spot_prefers_high_ground_but_never_blocks_a_ramp():

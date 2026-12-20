@@ -93,6 +93,7 @@ DESIGNATE_RANGE_REASON = "Out of range"
 DESIGNATE_TARGET_REASON = "Designate an enemy vehicle or soldier"
 #: nothing can be built inside a nuclear plant's radiation zone (section 34)
 RADIATION_BUILD_REASON = "Radiation - cannot build here"
+URANIUM_CRATE_BUILD_REASON = "A uranium crate lies here"
 #: burning fields damage / slow what stands in them every this many ticks
 FIRE_EVERY = 6
 assert FIRE_EVERY * SIM_DT < FIRE_HOLD
@@ -1084,6 +1085,8 @@ class World(StormMixin, BridgeMixin):
                 self._reveal_circle(r["pid"], r["x"], r["y"], r["radius"])
         if self.bridges:
             self._remember_bridges()        # last-seen bridge looks (section 32)
+        if self.sites:
+            self._remember_sites()          # last-seen holders / stock (section 34)
 
     def _reveal_circle(self, pid: int, x: float, y: float, radius_px: float) -> None:
         """Mark a circle around world point (x, y) visible + explored for ``pid``."""
@@ -1195,6 +1198,14 @@ class World(StormMixin, BridgeMixin):
         if self._rad_zones and any(self.radiation_at((x + 0.5) * TILE, (y + 0.5) * TILE, False) > 0.0
                                    for y in range(ty, ty + h) for x in range(tx, tx + w)):
             return RADIATION_BUILD_REASON           # (section 34)
+        for c in self.uranium_drops:
+            # a dropped uranium crate under (or right next to) the footprint
+            # could never be picked up again (section 34)
+            ctx, cty = int(c["x"] // TILE), int(c["y"] // TILE)
+            if tx - 1 <= ctx <= tx + w and ty - 1 <= cty <= ty + h:
+                if p.is_ai or self.tile_visible(pid, ctx, cty):
+                    return URANIUM_CRATE_BUILD_REASON
+                return "Cannot build here"          # (do not reveal it under the fog)
         if defn.requires_oil_field:
             if field.reserve <= 0:
                 return "Oil field is depleted"
@@ -1835,7 +1846,13 @@ class World(StormMixin, BridgeMixin):
             src = self._uranium_source(pid, target, x, y)
             if src is not None:
                 sid, drop = src
-                self.cmd_take_uranium(ids_of("take_uranium"), sid, drop)
+                dz = ids_of("take_uranium")
+                if any(self.can_take_uranium(u, sid, drop)[0] for u in self._units(dz)):
+                    self.cmd_take_uranium(dz, sid, drop)
+                else:
+                    # the player's last look (under the fog) differs from the
+                    # live plant: the dozers just drive there and see for themselves
+                    self.cmd_move(dz, x, y)
         if plan.get("deliver_uranium"):
             self.cmd_deliver_uranium(ids_of("deliver_uranium"), target.id)
         if plan.get("build"):
@@ -1849,6 +1866,9 @@ class World(StormMixin, BridgeMixin):
                   else self.site_at(x, y))
             if st is not None:
                 self.cmd_garrison(ids_of("garrison"), st["id"])
+            elif target is None:
+                # taken under the fog (the player saw it free): just go there
+                self.cmd_move(ids_of("garrison"), x, y)
         if plan.get("sabotage"):
             self.cmd_sabotage(ids_of("sabotage"), target.id)
         if plan.get("remote"):
@@ -4390,14 +4410,106 @@ class World(StormMixin, BridgeMixin):
                 return st
         return None
 
-    def site_at(self, x: float, y: float) -> Optional[dict]:
-        """The FREE (unoccupied) site whose footprint covers the px point."""
+    def site_at(self, x: float, y: float, pid: Optional[int] = None) -> Optional[dict]:
+        """The FREE (unoccupied) site whose footprint covers the px point;
+        with ``pid``: free as that player knows it (:meth:`site_known`: a
+        capture / evacuation under the fog does not show)."""
         tx, ty = int(x // TILE), int(y // TILE)
         for st in self.sites:
-            if (st["bid"] is None and st["tx"] <= tx < st["tx"] + st["w"]
-                    and st["ty"] <= ty < st["ty"] + st["h"]):
+            if not (st["tx"] <= tx < st["tx"] + st["w"] and st["ty"] <= ty < st["ty"] + st["h"]):
+                continue
+            if pid is None or st["kind"] == "hq":
+                if st["bid"] is None:
+                    return st
+            elif self.site_known(st, pid)["holder"] is None:
                 return st
         return None
+
+    # -- what each player knows of the sites (fog of war, section 34) ----------------
+    def _site_mems(self) -> List[dict]:
+        """:attr:`site_memory`, one dict per player (grown as needed)."""
+        mems = getattr(self, "site_memory", None)
+        if mems is None:
+            mems = self.site_memory = []
+        while len(mems) < len(self.players):
+            mems.append({})
+        return mems
+
+    def _site_seen(self, st: dict, vis) -> bool:
+        """Is any tile of site ``st`` in the visibility mask ``vis`` (like a
+        building: then its garrison building is seen too)?"""
+        W = self.map.width
+        for y in range(st["ty"], st["ty"] + st["h"]):
+            row = y * W
+            for x in range(st["tx"], st["tx"] + st["w"]):
+                if vis[row + x]:
+                    return True
+        return False
+
+    def _site_state(self, st: dict) -> dict:
+        """The live ``holder`` (pid or None), ``uranium`` and ``loot`` of ``st``."""
+        b = self.entities.get(st["bid"]) if st["bid"] is not None else None
+        return {"holder": b.owner if b is not None else None,
+                "uranium": int(st.get("uranium", 0) or 0), "loot": int(st.get("loot", 0) or 0)}
+
+    def _remember_sites(self) -> None:
+        """After the fog pass: every player's memory of the sites they see."""
+        if not self.sites or not self.fog_of_war:
+            return
+        mems = self._site_mems()
+        for pid, p in enumerate(self.players):
+            vis = p.visible
+            mem = mems[pid]
+            for st in self.sites:
+                if st["kind"] != "hq" and self._site_seen(st, vis):
+                    mem[st["id"]] = self._site_state(st)
+
+    def site_known(self, st: dict, pid: Optional[int]) -> dict:
+        """Site ``st`` as player ``pid`` knows it: ``holder`` (pid or None),
+        ``uranium`` (loads, nuclear) and ``loot`` (oil, military) - live while
+        the player sees it (or the fog is off / ``pid`` is None), else
+        as last seen (never seen: free with the initial stock).  Every UI
+        decision about a site (model, label, hover plate, cursor, right-click
+        plan) goes through this.  Do not modify the returned dict."""
+        if (pid is None or not self.fog_of_war or st["kind"] == "hq"
+                or not 0 <= pid < len(self.players)):
+            return self._site_state(st)
+        if self._site_seen(st, self.players[pid].visible):
+            return self._site_state(st)
+        mems = getattr(self, "site_memory", None) or ()
+        snap = mems[pid].get(st["id"]) if pid < len(mems) else None
+        if snap is None:
+            snap = {"holder": None,
+                    "uranium": int(data.URANIUM_PER_SITE) if st["kind"] == "nuclear" else 0,
+                    "loot": int(data.MILITARY_LOOT) if st["kind"] == "military" else 0}
+        return snap
+
+    def _site_memory_to_dict(self) -> List[list]:
+        """Per player: ``[site id, holder, uranium, loot]`` rows (JSON-safe)."""
+        if not self.sites:
+            return []
+        return [[[int(sid), k["holder"], int(k["uranium"]), int(k["loot"])]
+                 for sid, k in sorted(mem.items())] for mem in self._site_mems()]
+
+    def _site_memory_from_dict(self, d: dict) -> None:
+        """Restore :attr:`site_memory` (``d["site_memory"]``; old saves: none,
+        every unseen site then shows as generated)."""
+        n = len(self.players)
+        self.site_memory = [{} for _ in range(n)]
+        saved = d.get("site_memory")
+        if not isinstance(saved, list):
+            return
+        for pid, rows in enumerate(saved[:n]):
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                try:
+                    sid, holder, ur, loot = row
+                    self.site_memory[pid][int(sid)] = {
+                        "holder": int(holder) if holder is not None else None,
+                        "uranium": int(ur), "loot": int(loot)}
+                except (TypeError, ValueError):
+                    continue
 
     @staticmethod
     def site_rect_px(st: dict) -> Tuple[float, float, float, float]:
@@ -4681,9 +4793,15 @@ class World(StormMixin, BridgeMixin):
         """The garrison sites made from the map's landmarks (section 34)."""
         return [st for st in self.sites if st.get("landmark") is not None]
 
-    def _landmark_site(self, bid_or_sid) -> Optional[dict]:
+    def _landmark_site(self, bid_or_sid, sid=None) -> Optional[dict]:
         """The landmark site held by building ``bid_or_sid``, else the
-        landmark site with that id (None if neither)."""
+        landmark site with that id (None if neither); ``sid``: by site id
+        only (site and entity ids overlap early in a game)."""
+        if sid is not None:
+            for st in self.sites:
+                if st["id"] == sid and st.get("landmark") is not None:
+                    return st
+            return None
         if bid_or_sid is None:
             return None
         e = self.entities.get(bid_or_sid)
@@ -4705,13 +4823,14 @@ class World(StormMixin, BridgeMixin):
         "nuclear": "Radiation hurts every ground unit nearby; uranium: +200 energy per load",
     }
 
-    def landmark_info(self, bid_or_sid) -> Optional[dict]:
+    def landmark_info(self, bid_or_sid=None, sid=None) -> Optional[dict]:
         """HUD / hover data of a landmark (by its garrison building id or its
-        site id): ``kind``, ``name``, ``bonus`` (text), ``uranium`` (loads
-        left, nuclear only), ``loot`` (oil, military only), ``radius_px``
-        (radiation, nuclear only), ``holder`` (pid or None), ``site`` (id),
-        ``capacity``; None if it is no landmark."""
-        st = self._landmark_site(bid_or_sid)
+        site id; ``sid=``: by site id only): ``kind``, ``name``, ``bonus``
+        (text), ``uranium`` (loads left, nuclear only), ``loot`` (oil,
+        military only), ``radius_px`` (radiation, nuclear only), ``holder``
+        (pid or None), ``site`` (id), ``capacity``; None if it is no
+        landmark.  (Live values: the UI under the fog uses :meth:`site_known`.)"""
+        st = self._landmark_site(bid_or_sid, sid)
         if st is None:
             return None
         kind = st["kind"]
@@ -4953,11 +5072,13 @@ class World(StormMixin, BridgeMixin):
     def uranium_at(self, x: float, y: float, pid: Optional[int] = None,
                    r: float = 30.0) -> Optional[dict]:
         """The dropped uranium crate within ``r`` px of (x, y) that ``pid``
-        has seen (explored tile; fog off: any), nearest first."""
+        sees now (crates come and go: a visible tile, like the renderer and
+        the minimap; fog off: any), nearest first."""
         best, bd = None, r
         for c in self.uranium_drops:
             d = math.hypot(c["x"] - x, c["y"] - y)
-            if d <= bd and (pid is None or self.barrel_seen(c, pid)):
+            if d <= bd and (pid is None or self.tile_visible(
+                    pid, int(c["x"] // TILE), int(c["y"] // TILE))):
                 best, bd = c, d
         return best
 
@@ -4967,19 +5088,29 @@ class World(StormMixin, BridgeMixin):
                 return c
         return None
 
-    def _uranium_loading(self, sid=None, drop=None, but: Optional[Unit] = None) -> int:
-        """Bulldozers on their way to / loading at site ``sid`` (crate ``drop``)."""
+    def _uranium_loading(self, sid=None, drop=None, but: Optional[Unit] = None,
+                         pid: Optional[int] = None) -> int:
+        """Bulldozers (of ``pid``) on their way to / loading at site ``sid``
+        (crate ``drop``).  The reservations of :meth:`can_take_uranium` count
+        only the own ones: an enemy merely ordered there (perhaps under the
+        fog) must not block a dozer nor reveal its intent; races between
+        players are settled by who finishes loading first (each loader
+        re-checks the stock / crate every tick)."""
         n = 0
         for e in self.entities.values():
             if (e.kind == "unit" and e is not but and e.alive and e.order == "take_uranium"
+                    and (pid is None or e.owner == pid)
                     and ((sid is not None and e.uranium_site == sid)
                          or (drop is not None and e.uranium_drop == drop))):
                 n += 1
         return n
 
-    def can_take_uranium(self, u: Optional[Unit], sid=None, drop=None) -> Tuple[bool, str]:
+    def can_take_uranium(self, u: Optional[Unit], sid=None, drop=None,
+                         known: bool = False) -> Tuple[bool, str]:
         """May bulldozer ``u`` take a uranium load from nuclear site ``sid``
-        (free or held by its owner) or pick up crate ``drop``?  (ok, reason)"""
+        (free or held by its owner) or pick up crate ``drop``?  (ok, reason)
+        ``known``: judge the site as ``u``'s owner knows it (cursor and
+        right-click plan; :meth:`site_known`), not by its live state."""
         if u is None or u.kind != "unit" or u.role != "bulldozer":
             return False, "Only bulldozers can carry uranium"
         if u.tanker:
@@ -4992,16 +5123,24 @@ class World(StormMixin, BridgeMixin):
             c = self.uranium_drop(drop)
             if c is None:
                 return False, "The uranium is gone"
-            if self._uranium_loading(drop=drop, but=u) > 0:
+            if self._uranium_loading(drop=drop, but=u, pid=u.owner) > 0:
                 return False, "Another bulldozer is getting it"
             return True, ""
         st = self.site(sid) if sid is not None else None
         if st is None or st.get("landmark") is None or st["kind"] != "nuclear":
             return False, "No uranium here"
-        b = self.entities.get(st["bid"]) if st["bid"] is not None else None
-        if b is not None and b.owner != u.owner:
+        if known:
+            k = self.site_known(st, u.owner)
+            holder, left = k["holder"], k["uranium"]
+            left -= self._uranium_loading(sid=sid, but=u, pid=u.owner)
+        else:
+            b = self.entities.get(st["bid"]) if st["bid"] is not None else None
+            holder = b.owner if b is not None else None
+            left = int(st.get("uranium", 0)) - self._uranium_loading(sid=sid, but=u,
+                                                                     pid=u.owner)
+        if holder is not None and holder != u.owner:
             return False, "The enemy holds it - destroy it first"
-        if int(st.get("uranium", 0)) - self._uranium_loading(sid=sid, but=u) <= 0:
+        if left <= 0:
             return False, "No uranium left"
         return True, ""
 
@@ -5042,9 +5181,27 @@ class World(StormMixin, BridgeMixin):
         u.uranium_drop = drop_id
         u.uranium_t = 0.0
         u.tries = 0
-        others = [o.id for o in units if o is not u]
+        others = [o for o in units if o is not u]
         if others:
-            self.cmd_move(others, tx, ty)
+            # next to it: just outside its radiation (never into the core)
+            zone = None
+            if drop_id is not None:
+                c = self.uranium_drop(drop_id)
+                zone = self._crate_zone(c) if c is not None else None
+            else:
+                zone = next(((cx, cy, r, core) for (zs, cx, cy, r, core) in self._rad_zones
+                             if zs == sid), None)
+            if zone is not None:
+                cx, cy, r, _core = zone
+                gx = sum(o.x for o in others) / len(others)
+                gy = sum(o.y for o in others) / len(others)
+                d = math.hypot(gx - cx, gy - cy)
+                ux, uy = ((gx - cx) / d, (gy - cy) / d) if d >= 1.0 else (1.0, 0.0)
+                out = r + TILE
+                m = self.map
+                tx = min(max(cx + ux * out, TILE * 0.5), (m.width - 0.5) * TILE)
+                ty = min(max(cy + uy * out, TILE * 0.5), (m.height - 0.5) * TILE)
+            self.cmd_move([o.id for o in others], tx, ty)
         return 1
 
     def uranium_reach(self, u: Unit) -> bool:
@@ -5084,18 +5241,26 @@ class World(StormMixin, BridgeMixin):
         """``u`` finished loading: the site has one load less (or the crate
         is gone), ``u`` carries it and drives it home by itself."""
         pid = u.owner
+        st = self.site(u.uranium_site) if u.uranium_drop is None and u.uranium_site is not None \
+            else None
+        c = self.uranium_drop(u.uranium_drop) if u.uranium_drop is not None else None
+        if c is None and (st is None or int(st.get("uranium", 0)) <= 0):
+            # (another player's dozer got it first)
+            self.emit("cannot_move", pid=pid, ids=[u.id],
+                      reason="The uranium is gone" if u.uranium_drop is not None
+                      else "No uranium left")
+            u.uranium_site = u.uranium_drop = None
+            u.uranium_t = 0.0
+            u.stop_moving()
+            u.become_idle()
+            return
         if u.uranium_drop is not None:
-            c = self.uranium_drop(u.uranium_drop)
-            if c is not None:
-                self.uranium_drops.remove(c)
+            self.uranium_drops.remove(c)
             self.emit("uranium_loaded", pid=pid, id=u.id, site=None, drop=u.uranium_drop,
                       left=None, x=u.x, y=u.y)
         else:
-            st = self.site(u.uranium_site)
-            left = None
-            if st is not None:
-                st["uranium"] = max(0, int(st.get("uranium", 0)) - 1)
-                left = st["uranium"]
+            st["uranium"] = int(st.get("uranium", 0)) - 1
+            left = st["uranium"]
             self.emit("uranium_loaded", pid=pid, id=u.id, site=u.uranium_site, drop=None,
                       left=left, x=u.x, y=u.y)
         u.uranium = 1
@@ -6297,7 +6462,7 @@ class World(StormMixin, BridgeMixin):
             return None
         if x is None or y is None:
             return None
-        st = self.site_at(x, y)
+        st = self.site_at(x, y, pid)
         if st is not None and st.get("landmark") is not None and st["kind"] == "nuclear":
             return (st["id"], None)
         if self.uranium_drops:
@@ -6312,7 +6477,7 @@ class World(StormMixin, BridgeMixin):
             return []
         sid, drop = src
         return [u for u in units if u.role == "bulldozer" and not u.tanker
-                and self.can_take_uranium(u, sid, drop)[0]]
+                and self.can_take_uranium(u, sid, drop, known=True)[0]]
 
     def _smart_plan(self, units: List[Unit], target: Optional[Entity],
                     x: Optional[float] = None, y: Optional[float] = None) -> Dict[str, list]:
@@ -6391,7 +6556,7 @@ class World(StormMixin, BridgeMixin):
                     plan["take_uranium"] = dz
                     rest = [u for u in rest if u not in dz]
                 inf = [u for u in rest if u.is_infantry and not u.defn.is_object]
-                if inf and self.site_at(x, y) is not None:
+                if inf and self.site_at(x, y, pid) is not None:
                     plan["garrison"] = inf              # a free fortified ruin (section 22)
                     rest = [u for u in rest if u not in inf]
                 # harvesters on a shallow oil field: scoop it (section 14)
@@ -8289,6 +8454,7 @@ class World(StormMixin, BridgeMixin):
             "next_drop_id": self.next_drop_id,
             "bridges": self._bridges_to_dict(),
             "bridge_memory": self._bridge_memory_to_dict(),
+            "site_memory": self._site_memory_to_dict(),         # (section 34)
             "next_barrel_id": self.next_barrel_id,
             "next_mark_id": self.next_mark_id,
             "fires": [dict(f) for f in self.fires],
@@ -8357,6 +8523,7 @@ class World(StormMixin, BridgeMixin):
         w.next_drop_id = int(d.get("next_drop_id", 1 + max((c["id"] for c in w.uranium_drops),
                                                              default=0)))
         w._index_landmarks()
+        w._site_memory_from_dict(d)
         w._bridges_from_dict(d)                                     # (section 32)
         w.next_barrel_id = int(d.get("next_barrel_id", 1 + max((b["id"] for b in w.barrels),
                                                                default=0)))

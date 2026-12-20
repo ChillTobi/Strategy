@@ -2825,7 +2825,8 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   field (no rig, 150+ oil left in the 10 % tanker share, within 28 tiles of a refinery, no armed enemy
   within 9 tiles) exists. An idle tanker with oil goes to the refinery, an empty one takes the next
   field; it switches back (always empty first) when builders are missing, something essential is
-  to be built, danger shows, or no field is left; 40 s between two switches. On normal maps this
+  to be built, danger shows, or no field is left; 40 s between two switches (`tanker_t`, per
+  bulldozer, saved as `"tanker_t"`). On normal maps this
   is opportunistic: the AI's own rigs use up the 10 % share of its fields quickly.
 - **AI Sand Mutants** (`AIController._manage_mutants`, `_is_mutant`, constants `MUTANT_*`, profile `mutants`
   = 0 easy / 1 medium / 2 hard; counters `mutant_raids`, `mutant_knives`, `mutant_charges`,
@@ -3624,9 +3625,12 @@ camera, picking).
   `PLATEAU_CENTRE_KEEP` from the centre, `PLATEAU_APRON` free tiles round the rim, exact copies for
   1 / 2 / 4 players, rotated copies shifted up to 3 tiles (`_PLATEAU_JITTER`) on ring maps. Each
   plateau gets runs of ramps at least 2 wide (>= 4 level-1 ramp tiles); some get a level-2 tier.
+  When the first pass (`_plateau_pass`) places under `PLATEAU_SPARSE` of the target (high water),
+  a second pass with its own stream tries `PLATEAU_SPARSE_TRIES` times as often with small plateaus
+  (R 3.5-4.5) nearer the river network.
 - Existing passes respect them: `compute_heights` shades CLIFF like rock and RAMP like dirt,
-  `_carve_v2` never opens a CLIFF or jumps over a RAMP, shore spits / bridge abutments / barrels
-  keep off them.
+  `_carve_v2` never opens a CLIFF or jumps over a RAMP, shore spits / bridge abutments keep off
+  them, barrels lie on level 0 only.
 - Height and projection: `LEVEL_Z` (20) x `HEIGHT_SCALE` = `LEVEL_LIFT` (15 px per level),
   `MAX_LIFT` (30, <= TILE). `GameMap.ground_z(x, y)` (ramps interpolate), `lift_px(x, y)`,
   `project(x, y)` (ground point -> flat view point), `unproject(vx, vy)` (the front-most ground
@@ -3664,7 +3668,9 @@ camera, picking).
 - `_danger_at` uses `elev_range_mult(defence level, point level)`; `_covers` and the pass-side
   defence test use the exact factor, `_route_costs` and the pass-side reach the worst case.
 - `_siege_spot_elevated` (level maps): each ray step also tries the 8 points 2 tiles away
-  (`_SIEGE_AROUND`) and keeps the highest level in reach and out of danger; lob sieges use the
+  (`_SIEGE_AROUND`) and keeps the highest level in reach and out of danger, preferring points
+  not within 2 tiles of a RAMP (fortified trucks would wall it off; one is taken only when no
+  step has another); lob sieges use the
   per-spot elevated reach; mark targeting and `_lob_target` include the bonus.
 - High ground: towers / flak towers get `HIGH_GROUND_SPOT_BONUS` (3 tiles per level) in
   `_find_spot` (24 candidates on level maps only, so flat maps draw the same rng);
@@ -3683,8 +3689,11 @@ camera, picking).
   `_blift`, `_ulift`, `_air_gz`, `_tile_lift`: units, buildings, ghosts, shadows, projectiles and
   trails (`effects.projectile_lift`), fires, rally points, links, marks, designations, reveals,
   detectors, scanners and barrels are drawn lifted; aircraft lift fades to 0 at `HELI_ALTITUDE`
-  (`effects.AIR_FADE_Z`, `point_lift`). Stealth / dead-zone rings and `outer_levels` get faint
-  extra rings at the elevated range.
+  (`effects.AIR_FADE_Z`, `point_lift`). Only aircraft fade: high points of buildings and ground
+  units (tower muzzle flashes and tracers via `_on_shot`, chimney smoke / flames via the view's
+  `_ambient` / `_draw_fire_flames`, `Effects.set_source_air(False)`; tower shells via
+  `projectile_lift(m, p, shooter_air(world, p))`) keep the full lift. Stealth / dead-zone rings
+  and `outer_levels` get faint extra rings at the elevated range.
 - **Camera**: `set_map`, `screen_to_ground`, `ground_to_screen`, `view_to_ground`
   (`screen_to_world` stays flat); `app` calls `camera.set_map(m)` and takes `mouse_world` from
   `screen_to_ground`.
@@ -3731,9 +3740,18 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
 - Sites: `_make_landmark_sites` adds a site per landmark (`landmark`, `bid`; `uranium`
   = `URANIUM_PER_SITE` (3) for the plant, `loot` = `MILITARY_LOOT` (1500) for military bases; no rng,
   so ruin sites keep their random stream), `_index_landmarks`, `landmark_sites()`,
-  `landmark_info(bid | sid)` (kind, name, bonus, uranium, loot, radius_px, holder, site,
-  capacity), `LANDMARK_BONUS` (texts). `enter_site` pays the loot once and emits `garrison_taken`
-  with `landmark`.
+  `landmark_info(bid | sid, sid=...)` (kind, name, bonus, uranium, loot, radius_px, holder,
+  site, capacity; `sid=` looks up by site id only, as site and early entity ids overlap),
+  `LANDMARK_BONUS` (texts). `enter_site` pays the loot once and emits `garrison_taken` with
+  `landmark`.
+- Fog of war: `site_memory` (per player: site id -> holder / uranium / loot as last seen,
+  written by `_remember_sites` after every fog pass for the sites any of whose tiles the player
+  sees; saved). `site_known(st, pid)` gives the live state while seen, else that memory (never
+  seen: free, initial stock); `site_at(x, y, pid)`, `can_take_uranium(..., known=True)`, the
+  right-click plan, the cursor, the hover plate, the neutral site models / labels and the
+  plant's drums all go through it (a capture, evacuation or drained plant in the fog does not
+  show; a right-click on a stale plant / ruin is a plain move). Crates (dynamic) count only
+  while their tile is visible.
 - Holder bonuses (`_landmark_tick`): hospital heals own infantry within `HOSPITAL_RADIUS` (4 hp/s)
   and inside (8 hp/s); a held airport repairs own landed aircraft for free (`AIRPORT_REPAIR`,
   `airport_repairs`); the station holder's ground units get x`RAIL_HOLDER_MULT` (1.25) on rails
@@ -3746,12 +3764,16 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
   Nothing can be built in the zone (`RADIATION_BUILD_REASON`); the path finder gets a static cost
   layer (`add_static_cost` / `clear_static_cost` / `static_cost`, `RAD_PATH_COST`, x2 in the core;
   fire cost adds on top and no longer erases it).
-- Uranium: `can_take_uranium` (reasons), `cmd_take_uranium` (the nearest dozer goes, the others
-  follow), `load_uranium` (`URANIUM_LOAD_TIME` 8 s at the plant, `URANIUM_PICKUP_TIME` 2 s for a
+- Uranium: `can_take_uranium` (reasons; the reservation of a crate / the plant's stock counts
+  only the own dozers on their way, races between players go to the first to finish loading),
+  `cmd_take_uranium` (the nearest dozer goes, the others wait just outside the radiation zone),
+  `load_uranium` (nothing if the crate / stock is gone by then) (`URANIUM_LOAD_TIME` 8 s at the plant, `URANIUM_PICKUP_TIME` 2 s for a
   crate; then it auto-delivers), `uranium_target_ok`, `uranium_target`, `cmd_deliver_uranium`,
   `deliver_uranium` (+`URANIUM_ENERGY` = 200 permanent energy, stacking: `Player.energy_bonus`,
   `uranium_loads`; dropped for a defeated player), loaded dozers drive x`URANIUM_SPEED_MULT`.
-  Crates: `uranium_drops` (dicts `id`, `x`, `y`), `uranium_at(x, y, pid)`, `uranium_drop(id)`;
+  Crates: `uranium_drops` (dicts `id`, `x`, `y`), `uranium_at(x, y, pid)` (visible tile),
+  `uranium_drop(id)`; nothing is built over or right next to a crate
+  (`URANIUM_CRATE_BUILD_REASON`; "Cannot build here" while the player does not see it);
   `_drop_uranium` on kill / sell / expire (over water or with no passable tile the load is lost);
   an HQ entered with a load delivers at once; a falling bridge sinks the crates on its deck;
   `can_set_tanker` refuses while loaded. Smart actions `take_uranium` / `deliver_uranium`
@@ -3759,7 +3781,8 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
   state `"landmark"`.
 - Stats: `uranium_delivered`, `landmarks_taken`, `loot_oil`.
 - Save: world `"uranium_drops"`, `"next_drop_id"` (an old save without them regenerates its
-  landmark sites), `"sites"` (with the landmark fields); player `"energy_bonus"`,
+  landmark sites), `"sites"` (with the landmark fields), `"site_memory"` (rows `[sid, holder,
+  uranium, loot]` per player); player `"energy_bonus"`,
   `"uranium_loads"`; unit fields `uranium`, `uranium_site`, `uranium_drop`, `uranium_t`,
   `uranium_bid`, `rad_t`; AI counters below. All read with defaults.
 
@@ -3767,7 +3790,9 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
 - Profile keys `landmarks` (easy 0, normal 1, hard 2), `uranium` (off on easy), `loot`.
 - `_manage_landmarks` takes sites by value, keeps held ones manned and grabs loot;
   `_manage_uranium` starts after 300 s with >= 2 dozers and 25 s without a threat, fetches from
-  the plant or crates (site cap max(45 tiles, 0.7 x map width)); `_escape_radiation`;
+  the plant or crates (site cap max(45 tiles, 0.7 x map width)) the dozer can reach by ground
+  (`_site_reachable`, pf component); a trip that ends idle without a load rests that source for
+  `URANIUM_RETRY_S` (`uranium_job`, `uranium_failed`, saved); `_escape_radiation`;
   `_unirradiated` (from `_unburnt`) pushes `_snap` / `_move` destinations out of the zones;
   `_power_balance` counts `energy_bonus`; `_manage_ruins` skips landmark sites. Counters
   `landmark_garrisons`, `uranium_trips`, `uranium_loads`, `rad_escapes`, `loot_grabs`.

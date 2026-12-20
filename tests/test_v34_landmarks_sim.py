@@ -10,7 +10,7 @@ from wasteland import data
 from wasteland.ai import AIController, COUNTERS
 from wasteland.mapgen import BRIDGE, DIRT, OIL, RUIN, WATER, Bridge, Landmark
 from wasteland.settings import SIM_DT, TILE
-from wasteland.world import RADIATION_BUILD_REASON, World
+from wasteland.world import RADIATION_BUILD_REASON, URANIUM_CRATE_BUILD_REASON, World
 
 AIController.strict = True
 
@@ -454,6 +454,60 @@ def test_only_the_nearest_dozer_goes_the_others_follow():
     assert near.order == "take_uranium" and far.order == "move"
 
 
+def test_the_others_wait_next_to_the_zone_not_in_its_core():
+    w = lm_arena()
+    base(w)
+    st = site(w, "nuclear")
+    cx, cy = centre(st)
+    ds = [w.spawn_unit(0, "bulldozer", T(14 + i), T(30)) for i in range(3)]
+    w.cmd_smart([d.id for d in ds], cx, cy)
+    loader = next(d for d in ds if d.order == "take_uranium")
+    others = [d for d in ds if d is not loader]
+    assert len(others) == 2 and all(d.order == "move" for d in others)
+    worst = 0.0
+    for _ in range(int(25.0 / SIM_DT)):
+        w.update(SIM_DT)
+        worst = max([worst] + [w.radiation_at(d.x, d.y, False) for d in others])
+    assert worst < 0.25
+    assert all(d.hp == d.max_hp for d in others)
+
+
+def test_enemy_orders_do_not_reserve_the_uranium():
+    """The reservation of a crate / the plant's stock counts only the own
+    dozers: an enemy merely ordered there from across the map (perhaps
+    under the fog) neither blocks a dozer nor reveals its intent.  The
+    first to finish loading wins, the other is refused then."""
+    w = lm_arena()
+    a = w.spawn_unit(0, "bulldozer", T(20), T(50))
+    a.uranium = 1
+    w.kill(a)
+    c = w.uranium_drops[0]
+    far = w.spawn_unit(1, "bulldozer", T(60), T(2))
+    assert w.cmd_take_uranium([far.id], drop_id=c["id"]) == 1
+    near = w.spawn_unit(0, "bulldozer", T(21), T(50))
+    assert w.can_take_uranium(near, drop=c["id"]) == (True, "")
+    w.cmd_smart([near.id], c["x"], c["y"])
+    assert near.order == "take_uranium" and near.uranium_drop == c["id"]
+    w.drain_events()
+    evs = collect(w, 10.0, lambda: near.uranium == 1)
+    assert near.uranium == 1 and not w.uranium_drops
+    run(w, SIM_DT)
+    assert far.uranium == 0 and far.order != "take_uranium"
+    # the plant: 3 enemy orders do not empty it for everyone else
+    st = site(w, "nuclear")
+    cx, cy = centre(st)
+    enemies = [w.spawn_unit(1, "bulldozer", T(60), T(4 + 2 * i)) for i in range(3)]
+    for e in enemies:
+        assert w.cmd_take_uranium([e.id], st["id"]) == 1
+    own = w.spawn_unit(0, "bulldozer", cx + 5 * TILE, cy)
+    assert w.can_take_uranium(own, st["id"]) == (True, "")
+    # (a finished load with nothing left gives nothing)
+    st["uranium"] = 0
+    own.order, own.uranium_site, own.uranium_drop = "take_uranium", st["id"], None
+    w.load_uranium(own)
+    assert own.uranium == 0 and st["uranium"] == 0
+
+
 def test_a_loaded_dozer_is_slower():
     w = lm_arena()
     a = w.spawn_unit(0, "bulldozer", T(10), T(40))
@@ -499,6 +553,31 @@ def test_a_lost_carrier_drops_a_crate_another_dozer_picks_up():
     assert b.uranium == 1 and not w.uranium_drops
     t_load = [e for e in evs if e["type"] == "uranium_loading"]
     assert t_load
+
+
+def test_nothing_is_built_over_a_uranium_crate():
+    w = lm_arena(fog=True)
+    base(w)
+    a = w.spawn_unit(0, "bulldozer", T(20) + 5, T(50) + 5)
+    a.uranium = 1
+    w.kill(a)
+    c = w.uranium_drops[0]
+    dz = w.spawn_unit(0, "bulldozer", T(24), T(50))
+    run(w, 1.0)
+    assert w.tile_visible(0, 20, 50)
+    assert w.placement_problem(0, "vehicle_factory", 19, 49) == URANIUM_CRATE_BUILD_REASON
+    assert w.placement_problem(0, "vehicle_factory", 21, 51) == URANIUM_CRATE_BUILD_REASON
+    assert w.placement_problem(0, "vehicle_factory", 22, 49) == ""
+    # (a human enemy who does not see it now is not told why)
+    p1 = w.players[1]
+    p1.is_ai = False
+    p1.explored[:] = b"\x01" * len(p1.explored)
+    assert not w.tile_visible(1, 20, 50)
+    assert w.placement_problem(1, "vehicle_factory", 19, 49) == "Cannot build here"
+    assert w.cmd_take_uranium([dz.id], drop_id=c["id"]) == 1
+    collect(w, 10.0, lambda: dz.uranium == 1)
+    assert dz.uranium == 1 and not w.uranium_drops
+    assert w.placement_problem(0, "vehicle_factory", 19, 49) == ""
 
 
 def test_a_carrier_over_water_loses_the_load_and_crates_sink_with_bridges():
@@ -729,6 +808,68 @@ def test_normal_ai_fetches_uranium_when_safe():
     d2.clear_orders(w)
     easy._manage_uranium([d1, d2], w.buildings_of(1))
     assert easy.uranium_trips == 0
+
+
+def _uranium_ai(water=False):
+    w = lm_arena()
+    if water:                       # the plant (and a crate by it) cut off by a channel
+        m = w.map
+        for y in range(m.height):
+            for x in (38, 39):
+                m.tiles[y * m.width + x] = WATER
+        w.refresh_terrain()
+    hq, _pp = base(w, 1, hq=(48, 28), plant=(54, 36))
+    for p in w.players:
+        p.explored[:] = b"\x01" * len(p.explored)
+    ai = AIController(w, 1, "normal")
+    d1 = w.spawn_unit(1, "bulldozer", T(50), T(33))
+    d2 = w.spawn_unit(1, "bulldozer", T(51), T(33))
+    w.time = 400.0
+    ai.threat_t = -1e9
+    return w, ai, [d1, d2]
+
+
+def test_ai_does_not_send_dozers_to_uranium_it_cannot_reach():
+    w, ai, dz = _uranium_ai(water=True)
+    a = w.spawn_unit(0, "bulldozer", T(34), T(40))
+    a.uranium = 1
+    w.kill(a)                       # (a crate on the far side too)
+    assert w.uranium_drops
+    w.drain_events()
+    for i in range(int(60.0 / SIM_DT)):
+        if i % 10 == 0:
+            ai.planned = None
+            ai._manage_uranium(dz, w.buildings_of(1))
+        w.update(SIM_DT)
+    assert ai.uranium_trips == 0
+    assert not [e for e in w.drain_events() if e["type"] == "cannot_move"]
+
+
+def test_ai_rests_a_uranium_source_after_a_failed_trip():
+    w, ai, dz = _uranium_ai()
+    ai.planned = None
+    ai._manage_uranium(dz, w.buildings_of(1))
+    assert ai.uranium_trips == 1
+    d = next(u for u in dz if u.order == "take_uranium")
+    sid = d.uranium_site
+    assert ai.uranium_job == (d.id, sid, None)
+    # the trip gives up ("Cannot reach it")
+    d.uranium_site = None
+    d.become_idle()
+    ai._manage_uranium(dz, w.buildings_of(1))
+    assert ai.uranium_trips == 1 and ai.uranium_failed == {"s%d" % sid: w.time}
+    # (saved)
+    ai2 = AIController.from_dict(w, json.loads(json.dumps(ai.to_dict())))
+    assert ai2.uranium_failed == ai.uranium_failed and ai2.uranium_job is None
+    for _ in range(3):
+        ai._manage_uranium(dz, w.buildings_of(1))
+    assert ai.uranium_trips == 1
+    from wasteland.ai import URANIUM_RETRY_S
+    w.time += URANIUM_RETRY_S + 1.0
+    ai._manage_uranium(dz, w.buildings_of(1))
+    assert ai.uranium_trips == 2
+    ai3 = AIController.from_dict(w, json.loads(json.dumps(ai.to_dict())))
+    assert ai3.uranium_job == ai.uranium_job is not None
 
 
 class LmDuel:

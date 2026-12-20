@@ -54,28 +54,43 @@ K = HEIGHT_SCALE
 AIR_FADE_Z = 20.0
 
 
-def point_lift(m, x: float, y: float, z: float = 0.0) -> int:
+def point_lift(m, x: float, y: float, z: float = 0.0, air: Optional[bool] = None) -> int:
     """Screen lift (px) of a point ``z`` above the ground point (x, y) of map
-    ``m``: the plateau lift, faded for airborne points; 0 on flat maps."""
+    ``m``: the plateau lift, faded for airborne points; 0 on flat maps.
+    ``air``: whether the point belongs to an aircraft; None judges by ``z``
+    alone, False (a building's chimney, a tower's muzzle) never fades."""
     if m is None or not getattr(m, "has_levels", False):
         return 0
     gz = m.ground_z(x, y)
     if not gz:
         return 0
-    if z > AIR_FADE_Z:
+    if z > AIR_FADE_Z and air is not False:
         gz *= max(0.0, 1.0 - z / data.HELI_ALTITUDE)
     return int(round(gz * K))
 
 
-def projectile_lift(m, p) -> int:
+def shooter_air(world, p) -> Optional[bool]:
+    """Whether the shooter of projectile ``p`` is an aircraft (None when it
+    is gone or unknown)."""
+    ents = getattr(world, "entities", None)
+    sid = getattr(p, "shooter_id", None)
+    if ents is None or sid is None:
+        return None
+    s = ents.get(sid)
+    return None if s is None else bool(getattr(s, "air_layer", False))
+
+
+def projectile_lift(m, p, src_air: Optional[bool] = None) -> int:
     """Screen lift of a flying projectile: the lift of its start point at
     the start, of its target at the end, linear by the share of the flight
-    done (the sim's projectile z stays relative to the ground)."""
+    done (the sim's projectile z stays relative to the ground).  ``src_air``:
+    whether the shooter is an aircraft (see :func:`shooter_air`; a tower's
+    high muzzle keeps the full lift of its plateau)."""
     if m is None or not getattr(m, "has_levels", False):
         return 0
     sx, sy = getattr(p, "sx", p.x), getattr(p, "sy", p.y)
     tx, ty = getattr(p, "tx", p.x), getattr(p, "ty", p.y)
-    ls = point_lift(m, sx, sy, float(getattr(p, "sz", 0.0) or 0.0))
+    ls = point_lift(m, sx, sy, float(getattr(p, "sz", 0.0) or 0.0), src_air)
     lt = 0 if getattr(p, "air", False) else m.lift_px(tx, ty)
     if ls == lt:
         return ls
@@ -235,6 +250,11 @@ class Effects:
         self._beds: Dict[tuple, pygame.Surface] = {}
         #: lift given to the particles spawned now (a projectile's trail)
         self._lift_override: Optional[int] = None
+        #: whether the source of the particles spawned now is an aircraft:
+        #: None judges each point by its height (see :func:`point_lift`),
+        #: False (a building, a ground unit) keeps the full ground lift for
+        #: high points (chimney smoke, a tower's muzzle flash and tracers)
+        self._src_air: Optional[bool] = None
 
     # ------------------------------------------------------------------
     # cached images
@@ -450,13 +470,20 @@ class Effects:
         """Screen lift of the point (x, y, z) (0 on flat maps)."""
         return point_lift(self._map_levels(), x, y, z)
 
+    def set_source_air(self, air: Optional[bool]) -> Optional[bool]:
+        """Set whether the particles spawned from now come from an aircraft
+        (None: judge by height; False: a building or ground unit); returns
+        the previous setting (to restore)."""
+        prev, self._src_air = self._src_air, air
+        return prev
+
     def _add(self, p: Particle) -> None:
         m = self._map_levels()
         if m is not None:
             lo = self._lift_override
-            p.lift = lo if lo is not None else point_lift(m, p.x, p.y, p.z)
-            if p.kind in ("trail", "bolt"):
-                p.elift = point_lift(m, p.ex, p.ey, p.ez)
+            p.lift = lo if lo is not None else point_lift(m, p.x, p.y, p.z, self._src_air)
+            if p.kind in ("trail", "bolt"):     # (their end lies at the source)
+                p.elift = point_lift(m, p.ex, p.ey, p.ez, self._src_air)
             else:
                 p.elift = p.lift
         if len(self.particles) >= self.MAX_PARTICLES:
@@ -1394,6 +1421,16 @@ class Effects:
         return 0.0
 
     def _on_shot(self, ev: dict) -> None:
+        # the muzzle of a tower / gun on a plateau keeps its full lift (only
+        # an aircraft's shots fade toward the flat cruise-height lift)
+        air = float(ev.get("z", 0.0)) > AIR_FADE_Z
+        prev = self.set_source_air(None if air else False)
+        try:
+            self._on_shot_fx(ev)
+        finally:
+            self.set_source_air(prev)
+
+    def _on_shot_fx(self, ev: dict) -> None:
         x, y = float(ev["x"]), float(ev["y"])
         tx, ty = float(ev["tx"]), float(ev["ty"])
         z = float(ev.get("z", 0.0))
@@ -1423,6 +1460,8 @@ class Effects:
             p = Particle("trail", tx, ty, tz, 0.22, 1.0, "white", L_GLOW)
             p.ex, p.ey, p.ez = mx, my, mz
             self._add(p)
+            if self._lift_override is None and self._map_levels() is not None:
+                p.lift = self._lift_at(tx, ty, tz)      # (the target end)
             self.tracer(mx, my, mz, tx, ty, tz, w.projectile_speed)
             self._add(Particle("puff", mx, my, mz, 0.8, 1.6, "smoke", L_SMOKE,
                                vx=math.cos(ang) * 10, vy=math.sin(ang) * 10, vz=4,
@@ -1585,7 +1624,8 @@ class Effects:
             if not getattr(p, "alive", True):
                 continue
             # trail puffs share the projectile's drawn (interpolated) lift
-            self._lift_override = projectile_lift(m, p) if m is not None else None
+            self._lift_override = (projectile_lift(m, p, shooter_air(self.world, p))
+                                   if m is not None else None)
             pid = id(p)
             seen.add(pid)
             kind = getattr(p, "kind", "bullet")

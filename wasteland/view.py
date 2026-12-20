@@ -49,7 +49,7 @@ from typing import Dict, Optional, Tuple
 import pygame
 
 from . import data, models, stormfx
-from .effects import projectile_lift
+from .effects import projectile_lift, shooter_air
 from .sprites import bridge_origin
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
@@ -191,10 +191,8 @@ class WorldRenderer:
         self._memory_t = {}
         self._bridge_mem = {}
         self._bridge_mem_t = {}
-        #: section 34: uranium / loot of landmark sites as the viewer last
-        #: saw them ((pid, site, key) -> n), landmark emitters and their
-        #: emission accumulators
-        self._lm_seen: Dict[tuple, int] = {}
+        #: section 34: landmark emitters and their emission accumulators
+        #: (what the viewer last saw of a site: World.site_known)
         self._lm_emit: Optional[list] = None
         self._lm_acc: Dict[int, float] = {}
         self._view_world: Optional[Tuple[float, float, float, float]] = None
@@ -1178,7 +1176,18 @@ class WorldRenderer:
     def _proj_lift(self, p) -> int:
         """Screen lift of a projectile: the shooter's lift at its start, the
         target's at its end, linear by the share of the flight done."""
-        return projectile_lift(self._lmap, p)
+        if self._lmap is None:
+            return 0
+        return projectile_lift(self._lmap, p, shooter_air(self.world, p))
+
+    def _fx_source(self, air):
+        """Tell the effects whether the particles spawned next come from an
+        aircraft (None: by height; False: buildings / ground units keep the
+        full plateau lift for high points); returns the previous setting."""
+        fx = self.effects
+        if fx is None or not hasattr(fx, "set_source_air"):
+            return None
+        return fx.set_source_air(air)
 
     def _draw_projectiles(self, surf, projs, ox, oy, vr) -> None:
         fx = self.effects
@@ -1650,7 +1659,15 @@ class WorldRenderer:
 
     def _draw_fire_flames(self, surf, buildings, ox, oy, dt) -> None:
         """Flame tongues of the visible fields (after the ground units, which
-        stand in them) and the flames of burning oil rigs; smoke rises."""
+        stand in them) and the flames of burning oil rigs; smoke rises (from
+        the ground: high points keep the full plateau lift)."""
+        prev = self._fx_source(False)
+        try:
+            self._draw_fire_flames_fx(surf, buildings, ox, oy, dt)
+        finally:
+            self._fx_source(prev)
+
+    def _draw_fire_flames_fx(self, surf, buildings, ox, oy, dt) -> None:
         fx = self.effects
         if fx is None or not hasattr(fx, "flame_tongue"):
             return
@@ -1723,6 +1740,16 @@ class WorldRenderer:
     # ambient effects (purely visual)
     # ------------------------------------------------------------------
     def _ambient(self, buildings, ground, air, dt) -> None:
+        """Ambient emitters of buildings, ground units, aircraft and
+        landmarks (buildings / ground units: high points such as chimney
+        smoke keep the full plateau lift; aircraft fade by height)."""
+        prev = self._fx_source(False)
+        try:
+            self._ambient_fx(buildings, ground, air, dt)
+        finally:
+            self._fx_source(prev)
+
+    def _ambient_fx(self, buildings, ground, air, dt) -> None:
         fx = self.effects
         rng = self._rng
         sp = self.sprites
@@ -1787,7 +1814,9 @@ class WorldRenderer:
         for u in air:
             z = getattr(u, "z", 0.0)
             if u.hp < u.max_hp * 0.4 and rng.random() < dt * 5.0:
+                prev = self._fx_source(None)        # (an aircraft: fades by height)
                 fx.emit_smoke(u.x, u.y, z + 6, 2.4, True, 1.4)
+                self._fx_source(prev)
             if z < data.HELI_ALTITUDE * 0.7 and rng.random() < dt * 10.0:
                 # rotor wash kicks up dust while hooking / landing on a pad
                 a = rng.uniform(0, 2 * math.pi)
@@ -2482,8 +2511,13 @@ class WorldRenderer:
             faction = world.players[pid].faction
         except (AttributeError, IndexError):
             return
+        known = getattr(world, "site_known", None)
         for st in sites:
-            if st["bid"] is not None or st["kind"] == "hq":
+            if st["kind"] == "hq":
+                continue
+            # (held as the viewer knows it: a capture under the fog does not show)
+            held = known(st, pid)["holder"] is not None if known else st["bid"] is not None
+            if held:
                 continue
             if not explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
                 continue
@@ -2523,9 +2557,14 @@ class WorldRenderer:
             if not explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
                 continue
             x, y = int(cx), int(cy + st["h"] * TILE / 2.0 + 4)
-            if b is None:
+            if st["kind"] != "hq" and hasattr(world, "site_known"):
+                holder = world.site_known(st, pid)["holder"]      # (as last seen)
+            else:
+                holder = b.owner if b is not None else None
+            if holder is None:
+                b = None
                 label = str(world.site_capacity(st))
-            elif b.owner == pid:
+            elif b is not None and b.owner == pid:
                 label = f"{len(b.passengers)}/{b.defn.garrison}"
                 x, y = int(cx), int(cy + b.h * TILE / 2.0 + 4)
             else:
@@ -2575,26 +2614,14 @@ class WorldRenderer:
     RAD_GLOW = (170, 255, 70)
 
     def _lm_value(self, pid: int, st: dict, key: str) -> Optional[int]:
-        """``st[key]`` (uranium loads / loot) as the viewer last saw it: read
-        while the site's core is visible, remembered under the fog; the
-        initial stock until it was ever seen."""
-        world = self.world
-        tx, ty = st["tx"] + st["w"] // 2, st["ty"] + st["h"] // 2
-        mem = self._lm_seen
-        k = (pid, st["id"], key)
-        try:
-            vis = world.tile_visible(pid, tx, ty)
-        except (AttributeError, IndexError, TypeError):
-            vis = True
-        if vis:
-            mem[k] = int(st.get(key, 0) or 0)
-        if k in mem:
-            return mem[k]
-        if key == "uranium":
-            return int(data.URANIUM_PER_SITE)
-        if key == "loot":
-            return int(data.MILITARY_LOOT)
-        return None
+        """``st[key]`` (uranium loads / loot) as the viewer knows it: live
+        while the site's core is visible, as last seen under the fog (the
+        world's saved memory, :meth:`World.site_known`); the initial stock
+        until it was ever seen."""
+        known = getattr(self.world, "site_known", None)
+        if known is not None:
+            return int(known(st, pid).get(key, 0) or 0)
+        return int(st.get(key, 0) or 0)
 
     def _site_explored(self, pid: int, st: dict) -> bool:
         try:
