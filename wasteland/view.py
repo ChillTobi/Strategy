@@ -345,11 +345,22 @@ class WorldRenderer:
             player = world.players[viewer_pid]
         except (IndexError, TypeError, AttributeError):
             return {}
+        seen = getattr(world, "bridge_seen", None)
+        known = getattr(world, "bridge_known", None)
+        if known is not None:
+            # the world keeps (and saves) every player's last-seen bridge
+            # states, so a load / a new renderer reveals nothing
+            out = {}
+            for b in bridges:
+                if seen is not None and not seen(b, viewer_pid):
+                    continue
+                out[b["id"]] = self.bridge_look_of(known(b, viewer_pid))
+            return out
+        # (worlds without bridge memory: the renderer remembers)
         mem = self._bridge_mem.setdefault(viewer_pid, {})
         t = float(getattr(world, "time", 0.0))
         fresh = self._bridge_mem_t.get(viewer_pid) != t
         self._bridge_mem_t[viewer_pid] = t
-        seen = getattr(world, "bridge_seen", None)
         defs = world.map.bridges
         out = {}
         for b in bridges:

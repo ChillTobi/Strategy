@@ -1204,7 +1204,13 @@ class InputController:
         n = 0
         if kind in BRIDGE_WORK_CURSORS:
             br = self._bridge_work_at(wx, wy)
-            n = w.cmd_rebuild_bridge(ids, br["id"]) if br is not None else 0
+            if br is not None and not w.bridge_needs_work(w.bridge(br["id"])):
+                # last seen needing work, fixed since in the fog: the
+                # dozers drive there (the order looks the same, nothing leaks)
+                w.cmd_move(ids, wx, wy)
+                n = len(ids)
+            else:
+                n = w.cmd_rebuild_bridge(ids, br["id"]) if br is not None else 0
             if n:
                 cx, cy = w.bridge_centre(br["id"])
                 self._add_marker(cx, cy, BRIDGE_WORK_CURSORS[kind])
@@ -2022,6 +2028,17 @@ class InputController:
                 return "ram"
         return ""
 
+    def _ground_passable_as_known(self, tx: int, ty: int, wx: float, wy: float) -> bool:
+        """Is tile (tx, ty) passable for ground units as this player knows
+        it?  A bridge deck counts as the player last saw it (section 30: a
+        deck that fell or was rebuilt in the fog must not change the cursor)."""
+        w = self.world
+        if getattr(w, "bridges", None):
+            br = w.bridge_at(wx, wy, self.pid)
+            if br is not None:
+                return br["state"] != "destroyed"
+        return w.map.ground_passable(tx, ty)
+
     def _command_kind(self, target, wx: float, wy: float) -> str:
         """What a right click at (wx, wy) on ``target`` would do.
 
@@ -2053,7 +2070,7 @@ class InputController:
                 m = self.world.map
                 p = self.world.players[self.pid]
                 explored = (not m.in_bounds(tx, ty)) or p.explored[ty * m.width + tx]
-                if explored and not m.ground_passable(tx, ty):
+                if explored and not self._ground_passable_as_known(tx, ty, wx, wy):
                     return "invalid"
             return "move"
         if target.owner != self.pid:
@@ -2804,9 +2821,10 @@ class InputController:
             if live == "collapsing":
                 head, col = "Bridge collapsing!", Theme.BAD
             lines = [(head, 13, col, True)]
-        cur = br["state"]
-        if w.bridge_needs_work(br) and (cur == "destroyed") == (live == "destroyed"):
-            what = "rebuild" if cur == "destroyed" else "repair"
+        # ``br`` is the bridge as this player knows it (World.bridge_known:
+        # last seen under the fog), so nothing here reads the live deck
+        if w.bridge_needs_work(br):
+            what = "rebuild" if br["state"] == "destroyed" else "repair"
             cost = self._bridge_cost_text(br)
             if dozers:
                 lines.append((f"Right-click with the bulldozer to {what} ({cost})", 11,

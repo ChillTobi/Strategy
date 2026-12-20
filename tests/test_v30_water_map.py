@@ -408,3 +408,103 @@ def test_home_field_paths_never_use_bridges():
     _cross(m, g)
     assert not g.bridges and BRIDGE not in m.tiles
     assert any(all(m.tile(x, y) == DIRT for x in range(20, 24)) for y in range(64))
+
+
+# ---------------------------------------------------------------------------
+# review fixes: ring fallback, thin edge strips, crossings apart, 8-tile jump
+# ---------------------------------------------------------------------------
+
+def _ground_dist(m, src):
+    from collections import deque
+    n = m.width
+    d = [-1] * (n * n)
+    d[src] = 0
+    q = deque([src])
+    while q:
+        i = q.popleft()
+        x, y = i % n, i // n
+        for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, y > 0), (i + n, y < n - 1)):
+            if ok and d[j] < 0 and m.tiles[j] in PASSABLE_TILES:
+                d[j] = d[i] + 1
+                q.append(j)
+    return d
+
+
+def test_ring_crossings_fall_back_round_the_ring():
+    """A lake merged into the ring channel leaves one copy without a span at
+    the usual point: the whole group moves round the ring (all copies the
+    same), so the centre island keeps its symmetric crossings instead of
+    one asymmetric link bridge (fairness)."""
+    m = _gen(5, "medium", 4, "open", "high")
+    river = [b for b in m.bridges if b.kind == "river"]
+    assert len(river) == 12                       # ring + 2 spoke groups, 4 copies each
+    n = m.width
+    c = n // 2
+    dists = [_ground_dist(m, (sy + 1) * n + sx + 1)[c * n + c] for sx, sy in m.start_positions]
+    assert min(dists) > 0 and max(dists) - min(dists) <= 12, dists
+    # every small / medium high map of this seed has its ring group
+    for size in ("small", "medium"):
+        for np_ in (1, 2, 4):
+            for mt in ("open", "mountain", "mixed"):
+                m = _gen(5, size, np_, mt, "high")
+                g_c, r = m.width / 2.0, max(8.0, 0.1 * m.width)
+                ring = [b for b in m.bridges if b.kind == "river" and abs(math.hypot(
+                    b.centre_px()[0] / 32 - g_c, b.centre_px()[1] / 32 - g_c) - r) < 4]
+                assert ring and len(ring) % 4 == 0, (size, np_, mt)
+
+
+def test_no_link_bridge_onto_a_thin_edge_strip():
+    """A strip of land between a river and the map edge is drowned, not
+    bridged: no bridge ever ends on the outer rows / columns."""
+    n = 64
+    m = GameMap(n, n, 0)
+    m.tiles[:] = bytes([DIRT]) * (n * n)
+    for y in (1, 2, 3):
+        for x in range(n):
+            m.tiles[y * n + x] = WATER
+    g = _Generator(m, random.Random(0), 1, generator=2)
+    g.keep_water = bytearray(n * n)
+    strip = list(range(n))                      # row 0
+    assert g._thin_drownable(strip)
+    g._net_ford_ok = False
+    g._carve(lambda i: i // n > 10, strip)
+    assert all(1 <= x < n - 1 and 1 <= y < n - 1 for b in g.bridges for x, y in b.ends)
+    # a 3x3 block of land is worth a bridge
+    for y in (1, 2, 3):
+        for x in (30, 31, 32):
+            m.tiles[y * n + x] = DIRT
+    m.tiles[4 * n + 31] = WATER
+    assert not g._thin_drownable(strip + [y * n + x for y in (1, 2, 3) for x in (30, 31, 32)])
+    for args in ((0, "large", 2, "open"), (1, "large", 2, "open"), (2, "huge", 4, "mixed")):
+        m = _gen(args[0], args[1], args[2], args[3], "high")
+        n = m.width
+        for b in m.bridges:
+            assert all(1 <= x < n - 1 and 1 <= y < n - 1 for x, y in b.ends), (args, b)
+        _check_start_guarantees(m)
+
+
+def test_river_crossing_groups_keep_apart():
+    """The crossings of different groups are never laid side by side (one
+    double deck with two hit-point pools would be a single crossing)."""
+    from wasteland.mapgen import HIGHWAY_BRIDGE_GAP
+    for args in ((8, "small", 2, "mountain"), (9, "small", 1, "mountain"),
+                 (3, "small", 2, "open"), (4, "small", 1, "mixed")):
+        m = _gen(args[0], args[1], args[2], args[3], "high")
+        river = [b for b in m.bridges if b.kind == "river"]
+        assert river
+        for i, a in enumerate(river):
+            for b in river[i + 1:]:
+                d = min(max(abs(x - u), abs(y - v)) for x, y in a.tiles for u, v in b.tiles)
+                assert d > HIGHWAY_BRIDGE_GAP, (args, a, b)
+
+
+def test_link_bridge_spans_exactly_bridge_max_len():
+    """A run of exactly BRIDGE_MAX_LEN water tiles gets a link bridge, not a
+    ford; one tile more is too long."""
+    m, g = _band_map(BRIDGE_MAX_LEN)
+    _cross(m, g)
+    assert [b.span for b in g.bridges] == [BRIDGE_MAX_LEN]
+    assert not any(m.tile(x, y) == DIRT for y in range(64) for x in range(20, 20 + BRIDGE_MAX_LEN))
+    m, g = _band_map(BRIDGE_MAX_LEN + 1)
+    _cross(m, g)
+    assert not g.bridges

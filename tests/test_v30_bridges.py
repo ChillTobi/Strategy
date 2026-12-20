@@ -117,7 +117,9 @@ def test_bridge_at_with_a_player_needs_the_deck_explored():
     w.players[0].explored[int(y // TILE) * m.width + int(x // TILE)] = 0
     assert w.bridge_at(x, y, 0) is None
     w.players[0].explored[int(y // TILE) * m.width + int(x // TILE)] = 1
-    assert w.bridge_at(x, y, 0) is w.bridges[0]
+    # explored but maybe not in sight: the bridge as the player last saw it
+    # (World.bridge_known), here unchanged since it was generated
+    assert w.bridge_at(x, y, 0) == w.bridges[0]
 
 
 # ---------------------------------------------------------------------------
@@ -259,6 +261,43 @@ def test_storm_landings_and_drop_spots_avoid_decks():
     v = w.spawn_unit(0, "buggy", T(5), T(5))
     x, y = deck_centre(w)
     spot = w.drop_spot(x, y, v)
+    assert spot is not None and w.map.bridge_at(int(spot[0] // TILE), int(spot[1] // TILE)) is None
+
+
+def test_a_ground_carrier_on_a_long_bridge_lets_its_passengers_out_on_the_deck():
+    w = World(11, "small", fog_of_war=False, _empty=True, generator=1)
+    m = w.map
+    W = m.width
+    for i, t in enumerate(m.tiles):
+        m.tiles[i] = DIRT if t != OIL else OIL
+    river = range(20, 28)                               # 8 wide: BRIDGE_MAX_LEN
+    for y in range(m.height):
+        for x in river:
+            m.tiles[y * W + x] = WATER
+    tiles = [(x, y) for x in river for y in (30, 31)]
+    for x, y in tiles:
+        m.tiles[y * W + x] = BRIDGE
+    m.bridges = [Bridge(0, tiles, True, 2, ((19, 30), (28, 30)), "river")]
+    m.index_bridges()
+    w.reset_bridges()
+    w.update(SIM_DT)
+    w.drain_events()
+    for role in ("ifv", "patrol_jeep"):
+        u = w.spawn_unit(0, role, 24 * TILE, 31 * TILE)
+        for k in range(2):
+            p = w.spawn_unit(0, "soldier", T(5), T(5) + k * 20)
+            w.entities.pop(p.id)
+            p.carried_by = u.id
+            u.passengers.append(p)
+        w._buckets_dirty = True
+        w.unload_here(u)
+        evs = [e["type"] for e in w.drain_events()]
+        assert not u.passengers and "unload" in evs and "unload_failed" not in evs, role
+        w.kill(u)
+        w.drain_events()
+    # aircraft still never set anything down on the deck
+    v = w.spawn_unit(0, "buggy", T(5), T(5))
+    spot = w.drop_spot(24 * TILE, 31 * TILE, v)
     assert spot is not None and w.map.bridge_at(int(spot[0] // TILE), int(spot[1] // TILE)) is None
 
 
@@ -495,6 +534,79 @@ def test_a_generator_2_game_runs_and_its_bridges_can_fall(water):
     run(w2, 0.5)
 
 
+def bank_arena():
+    """A horizontal river (rows 20..25) under a vertical 2 wide bridge (x 30,
+    31); a refinery at (27, 18) has only water and the deck on its south row."""
+    w = World(11, "small", fog_of_war=False, _empty=True, generator=1)
+    m = w.map
+    W = m.width
+    for i, t in enumerate(m.tiles):
+        m.tiles[i] = DIRT if t != OIL else OIL
+    for y in range(20, 26):
+        for x in range(W):
+            m.tiles[y * W + x] = WATER
+    tiles = [(x, y) for x in (30, 31) for y in range(20, 26)]
+    for x, y in tiles:
+        m.tiles[y * W + x] = BRIDGE
+    m.bridges = [Bridge(0, tiles, False, 2, ((30, 19), (30, 26)), "river")]
+    m.index_bridges()
+    w.reset_bridges()
+    w.update(SIM_DT)
+    w.drain_events()
+    return w
+
+
+def test_a_dock_never_stays_on_a_fallen_deck():
+    w = bank_arena()
+    ref = w.spawn_building(0, "refinery", 27, 18)
+    dock = (int(ref.dock[0] // TILE), int(ref.dock[1] // TILE))
+    assert w.map.bridge_at(*dock) is None and w.pf.passable(*dock)   # land, not the deck
+    ref.dock = (T(30), T(20))                           # e.g. no land tile was free
+    bring_down(w)
+    dock = (int(ref.dock[0] // TILE), int(ref.dock[1] // TILE))
+    assert w.pf.passable(*dock) and dock[1] < 20        # moved back onto the north bank
+    south = w.ground_comp_at(T(30), T(34))
+    assert not w.dock_reachable(ref, south)
+    assert w.nearest_refinery(0, T(30), T(34)) is None
+    assert w.nearest_refinery(0, T(30), T(12)) is ref
+    # a dock reported on a blocked tile counts by the nearest land, not as unknown
+    ref.dock = (T(30), T(20))
+    assert not w.dock_reachable(ref, south)
+    # a harvester from the north bank unloads on land, never on the water
+    w._refresh_docks()
+    h = w.spawn_unit(0, "harvester", T(30), T(10))
+    h.cargo = h.defn.cargo_capacity
+    h._go_refinery(w)
+    for _ in range(int(40 / SIM_DT)):
+        w.update(SIM_DT)
+        t = (int(h.x // TILE), int(h.y // TILE))
+        assert w.map.tile(*t) != WATER
+    assert w.players[0].oil > 0
+
+
+def test_only_weapons_that_hurt_bridges_may_be_ordered_at_one():
+    w = arena()
+    x, y = deck_centre(w)
+    weak = [w.spawn_unit(0, r, T(16), T(28) + i * 12)
+            for i, r in enumerate(("soldier", "buggy", "flamethrower", "sniper"))]
+    for u in weak:
+        assert u.ground_range() > 0.0 and not u.can_hurt_bridges(), u.role
+    ids = [u.id for u in weak]
+    assert w.attack_action(ids, x, y) == ""
+    assert w.cmd_attack_ground(ids, x, y) == 0
+    evs = w.drain_events()
+    assert any(e["type"] == "cannot_move" and e["reason"] == "Cannot damage bridges" for e in evs)
+    assert all(u.order != "attack_ground" and u.fire_bridge is None for u in weak)
+    # off the deck they may still fire at the ground
+    assert w.attack_action(ids, T(14), T(36)) == "attack_ground"
+    # a mixed group: the tank shells the deck, the rest is refused
+    tank = w.spawn_unit(0, "heavy", T(16), T(34))
+    assert tank.can_hurt_bridges()
+    assert w.attack_action(ids + [tank.id], x, y) == "attack_bridge"
+    assert w.cmd_attack_ground(ids + [tank.id], x, y) == 1
+    assert tank.fire_bridge == 0 and all(u.fire_bridge is None for u in weak)
+
+
 # ---------------------------------------------------------------------------
 # the computer player
 # ---------------------------------------------------------------------------
@@ -554,3 +666,75 @@ def test_ground_waves_prefer_targets_they_can_reach():
     assert not ai._ground_reachable([tank], near.x, near.y)
     assert ai._ground_reachable([tank], far.x, far.y)
     assert ai._pick_target([tank])[2] == far.id
+
+
+def two_river_arena():
+    """The arena plus a second river (x 40..45) with bridge 1 (rows 30, 31):
+    left bank | middle | right bank.  Player 1's HQ is on the left bank, its
+    rig on the right bank."""
+    from wasteland.ai import AIController
+    w = World(11, "small", fog_of_war=False, _empty=True, generator=1)
+    m = paint(w.map)
+    W = m.width
+    for y in range(m.height):
+        for x in range(40, 46):
+            m.tiles[y * W + x] = WATER
+    tiles = [(x, y) for x in range(40, 46) for y in ROWS]
+    for x, y in tiles:
+        m.tiles[y * W + x] = BRIDGE
+    m.bridges.append(Bridge(1, tiles, True, 2, ((39, 30), (46, 30)), "river"))
+    m.index_bridges()
+    w.reset_bridges()
+    w.update(SIM_DT)
+    w.drain_events()
+    w.spawn_building(0, "main_building", 54, 4)          # keeps the game going
+    hq = w.spawn_building(1, "main_building", 6, 40)
+    w.spawn_building(1, "oil_rig", 52, 28)
+    w.players[1].oil = 5000.0
+    for f in w.map.oil_fields:
+        f.reserve = 0.0
+    ai = AIController(w, 1, "normal")
+    return w, ai, hq
+
+
+def drop(w, bid):
+    b = w.bridges[bid]
+    w._hurt_bridge(b, b["hp"] + 1.0, 0)
+    run(w, data.BRIDGE_COLLAPSE_DELAY + 0.2)
+    assert b["state"] == "destroyed"
+
+
+def test_the_ai_rebuilds_a_chain_of_fallen_bridges_one_after_the_other():
+    w, ai, hq = two_river_arena()
+    dz = w.spawn_unit(1, "bulldozer", T(10), T(36))
+    drop(w, 0)
+    drop(w, 1)
+    # no single bridge joins home and the rig: the first one of the chain
+    assert ai._rebuild_bridge(dz)
+    assert dz.order == "rebuild_bridge" and dz.bridge_id == 0
+    w._restore_bridge(w.bridges[0])
+    dz.clear_orders(w)
+    assert ai._rebuild_bridge(dz)
+    assert dz.bridge_id == 1
+
+
+def test_a_cut_off_bulldozer_rebuilds_its_way_home_and_is_not_sent_across():
+    w, ai, hq = two_river_arena()
+    dz = w.spawn_unit(1, "bulldozer", T(32), T(36))     # in the middle
+    drop(w, 0)
+    hq.hp = hq.max_hp * 0.3
+    assert ai._dozer_cut_off(dz, hq.x, hq.y)
+    assert not ai._repair_building(dz, w.buildings_of(1))
+    assert ai._rebuild_bridge(dz)
+    assert dz.bridge_id == 0                            # the way home first
+    # through the economy step: rebuild, never 'Building unreachable'
+    dz.clear_orders(w)
+    unreachable = 0
+    for _ in range(int(20 / SIM_DT)):
+        w.update(SIM_DT)
+        ai.update(SIM_DT)
+        for e in w.drain_events():
+            if e["type"] == "cannot_build":
+                unreachable += 1
+    assert unreachable == 0
+    assert dz.order == "rebuild_bridge" or w.bridges[0]["state"] == "intact"

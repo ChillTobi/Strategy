@@ -56,6 +56,11 @@ class BridgeMixin:
             self.bridges.append({"id": bd.id, "hp": mx if ok else 0.0, "max_hp": mx,
                                  "state": "intact" if ok else "destroyed", "t": 0.0,
                                  "progress": 0.0, "by": None})
+        #: per player: bridge id -> the bridge dict as that player last saw it
+        #: (see :meth:`bridge_known`; saved, so a load reveals nothing)
+        self.bridge_memory: List[dict] = [{} for _ in getattr(self, "players", ())]
+        #: the look a player who never had eyes on a deck assumes: as generated
+        self._bridge_seed = [dict(b) for b in self.bridges]
 
     def reset_bridges(self) -> None:
         """Rebuild the live bridge state after the map's bridges / tiles were
@@ -92,6 +97,42 @@ class BridgeMixin:
     def _bridges_to_dict(self) -> List[dict]:
         return [dict(b) for b in self.bridges]
 
+    def _bridge_memory_to_dict(self) -> List[list]:
+        """Per player: ``[bridge id, last-seen dict]`` pairs (JSON-safe)."""
+        out = []
+        if not self.bridges:
+            return out
+        for mem in self._bridge_mems():
+            out.append([[int(bid), dict(snap)] for bid, snap in sorted(mem.items())])
+        return out
+
+    def _bridge_memory_from_dict(self, d: dict) -> None:
+        """Restore :attr:`bridge_memory` (``d["bridge_memory"]``; old saves:
+        none, every unseen deck then looks as generated)."""
+        n = len(self.players)
+        self.bridge_memory = [{} for _ in range(n)]
+        saved = d.get("bridge_memory")
+        if not isinstance(saved, list):
+            return
+        keys = ("id", "hp", "max_hp", "state", "t", "progress", "by")
+        for pid, pairs in enumerate(saved[:n]):
+            if not isinstance(pairs, list):
+                continue
+            mem = self.bridge_memory[pid]
+            for pair in pairs:
+                try:
+                    bid, snap = int(pair[0]), pair[1]
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if not (0 <= bid < len(self.bridges)) or not isinstance(snap, dict):
+                    continue
+                b = dict(self.bridges[bid])
+                b.update({k: snap[k] for k in keys if k in snap})
+                b["id"] = bid
+                if b.get("state") not in ("intact", "collapsing", "destroyed"):
+                    b["state"] = "intact"
+                mem[bid] = b
+
     def _bridges_from_dict(self, d: dict) -> None:
         """Restore the saved bridge state (``d["bridges"]``; old saves: the
         map's own state) and re-apply every bridge that is not standing to the
@@ -113,6 +154,7 @@ class BridgeMixin:
             b["by"] = int(by) if by is not None else None
             if b["state"] == "destroyed":
                 self._set_deck(b["id"], False)
+        self._bridge_memory_from_dict(d)
 
     # ------------------------------------------------------------------
     # queries
@@ -163,7 +205,8 @@ class BridgeMixin:
 
     def bridge_at(self, x: float, y: float, pid: Optional[int] = None) -> Optional[dict]:
         """The bridge whose deck (standing or fallen) covers the point (x, y)
-        px; with ``pid`` only if that player has explored the tile."""
+        px; with ``pid`` only if that player has explored the tile, and as
+        that player knows it (:meth:`bridge_known`: last seen under the fog)."""
         if not self.bridges:
             return None
         tx, ty = int(x // TILE), int(y // TILE)
@@ -173,7 +216,66 @@ class BridgeMixin:
         b = self.bridge(bd.id)
         if b is None or (pid is not None and not self.bridge_seen(b, pid, tx, ty)):
             return None
-        return b
+        return self.bridge_known(b, pid)
+
+    def bridge_visible(self, bid, pid: int) -> bool:
+        """Does player ``pid`` see any deck tile of bridge ``bid`` right now
+        (always with the fog off)?"""
+        if not self.fog_of_war:
+            return True
+        if not 0 <= pid < len(self.players):
+            return False
+        m = self.map
+        vis = self.players[pid].visible
+        W = m.width
+        return any(vis[y * W + x] for x, y in m.bridges[int(bid)].tiles)
+
+    def bridge_known(self, b: Optional[dict], pid: Optional[int]) -> Optional[dict]:
+        """Bridge ``b`` as player ``pid`` knows it: the live dict while the
+        player sees its deck (or the fog is off / ``pid`` is None), else the
+        copy taken when the player last had eyes on it (a collapse, damage or
+        rebuild in the fog does not leak; never seen: as generated).  Every
+        UI decision about a bridge (look, cursor, hover text, order kind)
+        goes through this.  Do not modify the returned dict."""
+        if b is None or pid is None or not self.fog_of_war:
+            return b
+        if not 0 <= pid < len(self.players):
+            return b
+        bid = b["id"]
+        if self.bridge_visible(bid, pid):
+            return b
+        # read-only: the memory is only written by the fog pass
+        # (_remember_bridges), so renderer calls never change sim state
+        mems = getattr(self, "bridge_memory", None) or ()
+        snap = mems[pid].get(bid) if pid < len(mems) else None
+        if snap is None:
+            seeds = getattr(self, "_bridge_seed", ())
+            snap = seeds[bid] if bid < len(seeds) else b
+        return snap
+
+    def _bridge_mems(self) -> List[dict]:
+        """:attr:`bridge_memory`, one dict per player (grown as needed)."""
+        mems = getattr(self, "bridge_memory", None)
+        if mems is None:
+            mems = self.bridge_memory = []
+        while len(mems) < len(self.players):
+            mems.append({})
+        return mems
+
+    def _remember_bridges(self) -> None:
+        """After the fog pass: every player's memory of the decks they see."""
+        if not self.bridges or not self.fog_of_war:
+            return
+        mems = self._bridge_mems()
+        m = self.map
+        W = m.width
+        defs = m.bridges
+        for pid, p in enumerate(self.players):
+            vis = p.visible
+            mem = mems[pid]
+            for b in self.bridges:
+                if any(vis[y * W + x] for x, y in defs[b["id"]].tiles):
+                    mem[b["id"]] = dict(b)
 
     @staticmethod
     def bridge_standing(b: Optional[dict]) -> bool:
@@ -298,6 +400,9 @@ class BridgeMixin:
         for tx, ty in bd.tiles:
             self.pf.set_terrain(tx, ty, ok)
             self._speed[ty * W + tx] = m.speed_mult(tx, ty)
+        # a rig / refinery dock may have stood on the deck (or may move back
+        # off a makeshift spot): never leave a dock on the water
+        self._refresh_docks()
         return list(bd.tiles)
 
     def _collapse_bridge(self, b: dict) -> None:

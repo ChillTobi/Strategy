@@ -288,6 +288,12 @@ class Entity:
         return max((w.range_px for w in self.weapons if w.targets_ground),
                    default=0.0) * self.range_mult
 
+    def can_hurt_bridges(self) -> bool:
+        """Has a ground weapon that damages a bridge deck (section 30; machine
+        guns, flamers and sniper rifles do not)?"""
+        return any(w.targets_ground and data.bridge_damage_multiplier(w.warhead) > 0.0
+                   for w in self.weapons)
+
     def weapon_min_range(self, w: data.WeaponDef, air: bool = False) -> float:
         """Minimum range (px) of weapon ``w`` against the air / ground layer."""
         return w.min_range_px

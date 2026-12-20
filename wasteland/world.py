@@ -72,6 +72,7 @@ BAIL_SEARCH_TILES = 6
 PAD_SWITCH_TILES = 2.5
 #: refusal reasons of the force attack / artillery bombardment (section 13)
 MIN_RANGE_REASON = "Too close - inside the minimum range"
+NO_BRIDGE_DAMAGE_REASON = "Cannot damage bridges"
 FORTIFY_FIRST_REASON = "Fortify first"
 MARK_RANGE_REASON = "Out of range - place between the rings and fortify"
 #: right-click actions shown with an existing cursor (``World.smart_action``)
@@ -926,6 +927,8 @@ class World(StormMixin, BridgeMixin):
         for r in self.reveals:
             if r["until"] > self.time and not (storm and r.get("kind") == "recon"):
                 self._reveal_circle(r["pid"], r["x"], r["y"], r["radius"])
+        if self.bridges:
+            self._remember_bridges()        # last-seen bridge looks (section 30)
 
     def _reveal_circle(self, pid: int, x: float, y: float, radius_px: float) -> None:
         """Mark a circle around world point (x, y) visible + explored for ``pid``."""
@@ -1328,11 +1331,16 @@ class World(StormMixin, BridgeMixin):
         n = 0
         bombers = []
         fire_bridge = None
+        at_bridge = False           # a standing deck, as the player knows it
         if self.bridges:
             own = self._units(ids)
             br = self.bridge_at(x, y, own[0].owner) if own else None
+            # as the player knows it (section 30 fog memory) and as it is: a
+            # deck that fell in the fog is plain ground fire, no instant idle
             if self.bridge_standing(br):
-                fire_bridge = br["id"]
+                at_bridge = True
+                if self.bridge_standing(self.bridge(br["id"])):
+                    fire_bridge = br["id"]
         refused: List[Tuple[Unit, str]] = []
         for u in self._airworthy(self._units(ids)):
             if self._bomber_ready(u, need_bombs=False):
@@ -1341,6 +1349,9 @@ class World(StormMixin, BridgeMixin):
             rng = u.ground_range()
             if rng <= 0.0:
                 refused.append((u, "Cannot attack the ground"))
+                continue
+            if at_bridge and not u.can_hurt_bridges():
+                refused.append((u, NO_BRIDGE_DAMAGE_REASON))
                 continue
             if u.immobile:
                 d = math.hypot(x - u.x, y - u.y)
@@ -1498,7 +1509,11 @@ class World(StormMixin, BridgeMixin):
             return ""
         if any(u.ground_range() > 0.0 and not self._fixed_reach(u, None, x, y) for u in units):
             if self.bridges and self.bridge_standing(self.bridge_at(x, y, pid)):
-                return "attack_bridge"
+                # only weapons that can hurt the deck may be ordered at it
+                if any(u.ground_range() > 0.0 and u.can_hurt_bridges()
+                       and not self._fixed_reach(u, None, x, y) for u in units):
+                    return "attack_bridge"
+                return "bomb" if bombers else ""
             return "attack_ground"
         if bombers:
             return "bomb"
@@ -1631,8 +1646,13 @@ class World(StormMixin, BridgeMixin):
         if plan.get("rebuild_bridge") or plan.get("repair_bridge"):
             br = self.bridge_at(x, y, pid)
             if br is not None:
-                self.cmd_rebuild_bridge(ids_of("rebuild_bridge") + ids_of("repair_bridge"),
-                                        br["id"])
+                dz = ids_of("rebuild_bridge") + ids_of("repair_bridge")
+                if not self.bridge_needs_work(self.bridge(br["id"])):
+                    # the player's last look (under the fog) differs from the
+                    # live deck: the dozers just drive there and see for themselves
+                    self.cmd_move(dz, x, y)
+                else:
+                    self.cmd_rebuild_bridge(dz, br["id"])
         if plan.get("collect"):
             b = self.barrel_at(x, y, pid)
             if b is not None:
@@ -2800,7 +2820,7 @@ class World(StormMixin, BridgeMixin):
         for i, p in enumerate(out):
             ang = heli.angle + math.pi + (i - (n - 1) / 2.0) * (2.0 * math.pi / max(n, 6))
             spot = self.drop_spot(heli.x + math.cos(ang) * ring, heli.y + math.sin(ang) * ring,
-                                  p, max_radius=3)
+                                  p, max_radius=3, avoid_decks=bool(heli.defn.flying))
             if spot is None:
                 continue
             heli.passengers.remove(p)
@@ -3212,11 +3232,18 @@ class World(StormMixin, BridgeMixin):
         return True
 
     def drop_spot(self, x: float, y: float, u: Unit,
-                  max_radius: int = UNLOAD_SEARCH_TILES) -> Optional[Tuple[float, float]]:
-        """Free passable point at or near (x, y) to set vehicle ``u`` down on."""
+                  max_radius: int = UNLOAD_SEARCH_TILES,
+                  avoid_decks: bool = True) -> Optional[Tuple[float, float]]:
+        """Free passable point at or near (x, y) to set vehicle ``u`` down on.
+
+        ``avoid_decks``: skip bridge decks (section 30) - aircraft never land
+        or set a vehicle down there.  Passengers stepping out of a ground
+        troop carrier (``avoid_decks=False``) may: the carrier itself stands
+        on the deck."""
         x, y = self.clamp_point(x, y)
         tx, ty = int(x // TILE), int(y // TILE)
-        deck = self.bridge_on_tile if self.bridges else (lambda _x, _y: False)
+        deck = self.bridge_on_tile if (self.bridges and avoid_decks) \
+            else (lambda _x, _y: False)
         if self.pf.passable(tx, ty) and not deck(tx, ty) and self._spot_free(x, y, u):
             return (x, y)
         for r in range(1, max_radius + 1):
@@ -5755,13 +5782,24 @@ class World(StormMixin, BridgeMixin):
         return first
 
     def _refresh_docks(self) -> None:
+        """Put the dock of every rig / refinery on the first passable ring
+        tile (south first).  A bridge deck (section 30) is only taken when
+        no land tile is free: the deck can fall, and with it the dock."""
+        deck = self.bridge_on_tile if self.bridges else None
         for e in self.entities.values():
             if e.kind == "building" and e.role in ("oil_rig", "refinery"):
                 spot = None
+                on_deck = None
                 for tx, ty in self._ring_tiles(e):
                     if self.pf.passable(tx, ty):
+                        if deck is not None and deck(tx, ty):
+                            if on_deck is None:
+                                on_deck = ((tx + 0.5) * TILE, (ty + 0.5) * TILE)
+                            continue
                         spot = ((tx + 0.5) * TILE, (ty + 0.5) * TILE)
                         break
+                if spot is None:
+                    spot = on_deck
                 if spot is not None:
                     e.dock = spot
 
@@ -6455,7 +6493,9 @@ class World(StormMixin, BridgeMixin):
         of ``b``?  (A fallen bridge can cut a rig / refinery off.)"""
         if not comp:
             return True
-        dc = self.pf.component(int(b.dock[0] // TILE), int(b.dock[1] // TILE))
+        # a dock on a blocked tile (e.g. a deck that just fell) counts by
+        # the nearest passable tile, not as "unknown"
+        dc = self.ground_comp_at(b.dock[0], b.dock[1])
         return not dc or dc == comp
 
     def nearest_refinery(self, pid: int, x: float, y: float,
@@ -7301,6 +7341,7 @@ class World(StormMixin, BridgeMixin):
             "charges": [dict(c) for c in self.charges],
             "sites": [dict(s) for s in self.sites],
             "bridges": self._bridges_to_dict(),
+            "bridge_memory": self._bridge_memory_to_dict(),
             "next_barrel_id": self.next_barrel_id,
             "next_mark_id": self.next_mark_id,
             "fires": [dict(f) for f in self.fires],

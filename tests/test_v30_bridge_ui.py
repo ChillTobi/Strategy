@@ -181,6 +181,7 @@ def _see(w, pid, bd, on=True):
     for x, y in bd.tiles:
         p.explored[y * W + x] = 1
         p.visible[y * W + x] = 1 if on else 0
+    w._remember_bridges()           # what the fog pass does after a visibility update
 
 
 def test_view_draws_every_bridge_state(bank):
@@ -505,6 +506,134 @@ def test_hover_plate_and_hp_bar(game):
     assert not inp._draw_bridge_label(surf)
     _state(w, bd.id, "intact")
     _clear_units(w)
+
+
+def test_cursors_orders_and_texts_use_the_last_seen_bridge_under_the_fog(game):
+    """A bridge damaged, felled or rebuilt out of sight: the hover plate,
+    the cursors, the attack preview and the orders all go by what the
+    player last saw (World.bridge_known), never by the live deck."""
+    a = game
+    g = a.top
+    w = g.world
+    inp = g.input
+    bd = w.map.bridges[9]
+    cx, cy = _focus(a, bd)
+    tank = _spawn(w, "heavy", cx - 4 * TILE if bd.horizontal else cx,
+                  cy if bd.horizontal else cy - 4 * TILE)
+    dz = _spawn(w, "bulldozer", (bd.ends[0][0] + 0.5) * TILE, (bd.ends[0][1] + 0.5) * TILE)
+    b = w.bridges[bd.id]
+    texts = []
+    orig = inp._plate
+    inp._plate = lambda s, pos, lines, below=18: texts.extend(t for t, *_ in lines)
+    try:
+        assert w.bridge_at(cx, cy, 0) is b                   # in sight: the live deck
+        _see(w, 0, bd, False)                                # out of sight (no step:
+        b["hp"] = b["max_hp"] * 0.5                          # the units would see it)
+        known = w.bridge_at(cx, cy, 0)
+        assert known is not b and known["hp"] == b["max_hp"]
+        assert g.renderer.bridge_looks(0)[bd.id][:2] == ("intact", 1.0)
+        inp.selection = set()
+        inp._draw_bridge_label(a.screen)
+        assert texts[0] == f"Bridge  {int(b['max_hp'])}/{int(b['max_hp'])}"
+        assert not any("repair" in t for t in texts)
+        inp.selection = {dz.id}
+        assert inp._command_kind(None, cx, cy) == "move"
+        inp.target_mode = "repair"
+        assert inp.repair_cursor(cx, cy) == "invalid"
+        inp.cancel_target_mode()
+        # the deck falls in the fog: still a standing bridge for the player
+        _state(w, bd.id, "destroyed")
+        _see(w, 0, bd, False)
+        assert inp._command_kind(None, cx, cy) == "move"     # not "build" / "invalid"
+        inp.selection = {tank.id}
+        assert inp.attack_action(cx, cy) == "attack_bridge"
+        inp.target_mode = "attack"
+        assert inp.target_cursor(cx, cy) == "force_attack"
+        a.draw()                                             # preview: last-seen hp
+        inp.cancel_target_mode()
+        texts.clear()
+        inp._draw_bridge_label(a.screen)
+        assert texts[0].startswith("Bridge ") and any("Explosives" in t for t in texts)
+        # ordered at it: plain ground fire (no instant idle that would tell)
+        assert w.cmd_attack_ground([tank.id], cx, cy) == 1
+        assert tank.order == "attack_ground" and tank.fire_bridge is None
+        tank.clear_orders(w)
+        tank.order = "idle"
+        # seen again: the truth
+        _see(w, 0, bd, True)
+        assert w.bridge_at(cx, cy, 0)["state"] == "destroyed"
+        inp.selection = {dz.id}
+        assert inp._command_kind(None, cx, cy) == "build"
+        # rebuilt in the fog: still the fallen bridge for the player
+        _see(w, 0, bd, False)
+        _state(w, bd.id, "intact")
+        _see(w, 0, bd, False)
+        assert w.bridge_at(cx, cy, 0)["state"] == "destroyed"
+        assert inp._command_kind(None, cx, cy) == "build"
+        inp.selection = {tank.id}
+        assert inp.attack_action(cx, cy) == "attack_ground"
+        texts.clear()
+        inp._draw_bridge_label(a.screen)
+        assert texts[0].startswith("Destroyed bridge")
+        # the dozer ordered to rebuild what stands again just drives there
+        inp.selection = {dz.id}
+        assert inp.command_at(cx, cy)
+        assert dz.order == "move" and dz.bridge_id is None
+        dz.clear_orders(w)
+        dz.order = "idle"
+        inp.target_mode = "repair"
+        assert inp._target_repair(cx, cy) and dz.order == "move"
+        inp.cancel_target_mode()
+    finally:
+        inp._plate = orig
+        _see(w, 0, bd, True)
+        _state(w, bd.id, "intact")
+        w.bridge_known(b, 0)
+        inp.selection = set()
+        _clear_units(w)
+
+
+def test_save_and_load_keep_the_last_seen_bridge_state(bank):
+    """The per-player bridge memory is saved: a load (or a new renderer)
+    does not reveal a bridge that fell or was rebuilt in the fog; old saves
+    without it show unseen decks as generated."""
+    import json
+    w = World(5, "small", fog_of_war=True, water="high")
+    ren, _ = _renderer(bank, w)
+    fell, rebuilt = w.map.bridges[3], w.map.bridges[4]
+    _state(w, rebuilt.id, "destroyed")
+    for bd in (fell, rebuilt):
+        _see(w, 0, bd, True)
+        ren.bridge_looks(0)
+        _see(w, 0, bd, False)
+    _state(w, fell.id, "destroyed")
+    _state(w, rebuilt.id, "intact")
+    looks = ren.bridge_looks(0)
+    assert looks[fell.id][0] == "intact" and looks[rebuilt.id][0] == "destroyed"
+    d = json.loads(json.dumps(w.to_dict()))
+    assert d["bridge_memory"][0]
+    w2 = World.from_dict(d)
+    assert w2.bridges[fell.id]["state"] == "destroyed"
+    assert w2.bridges[rebuilt.id]["state"] == "intact"
+    ren2, _ = _renderer(bank, w2)
+    looks = ren2.bridge_looks(0)
+    assert looks[fell.id][0] == "intact" and looks[rebuilt.id][0] == "destroyed"
+    assert w2.bridge_at(*fell.centre_px(), 0)["state"] == "intact"
+    ren.set_world(w2)                                   # same renderer, loaded world
+    assert ren.bridge_looks(0)[fell.id][0] == "intact"
+    # a fog pass while the player sees the deck refreshes the memory
+    _see(w2, 0, fell, True)
+    w2._remember_bridges()
+    _see(w2, 0, fell, False)
+    assert ren2.bridge_looks(0)[fell.id][0] == "destroyed"
+    # an old save (no memory): an unseen deck looks as generated (standing)
+    d.pop("bridge_memory")
+    w3 = World.from_dict(d)
+    ren3, _ = _renderer(bank, w3)
+    assert ren3.bridge_looks(0)[fell.id][0] == "intact"
+    # fog off: always the live state
+    w4 = World.from_dict({**d, "fog_of_war": False})
+    assert w4.bridge_at(*fell.centre_px(), 0)["state"] == "destroyed"
 
 
 def test_hud_minimap_and_notifications(game):

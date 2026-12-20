@@ -1470,9 +1470,12 @@ class _Generator:
         order = sorted(range(len(comps)), key=lambda ci: (-len(comps[ci]), ci))
         n_targets = len(todo)
         todo += [comps[ci] for ci in order if len(comps[ci]) >= _POCKET_MIN]
+        thin_ok = self.generator >= 2 and self.water == "high"
         for k, sources in enumerate(todo):
             if reached[sources[0]]:
                 continue
+            if thin_ok and k >= n_targets and self._thin_drownable(sources):
+                continue      # :meth:`_flood_cut_off` drowns it
             # (generator 2: only a start or a field may, as a last resort,
             # be joined by a ford through the river network; an empty pocket
             # cut off by the rivers stays as it is)
@@ -1480,6 +1483,29 @@ class _Generator:
             path = self._carve_path(reached, sources)
             self.drop_broken_ruins()
             self._flood_reached(reached, path)
+
+    def _thin_drownable(self, comp: List[int]) -> bool:
+        """High water: an empty pocket too thin to build on (no 3x3 block of
+        its own tiles, e.g. a strip of land between a river and the map
+        edge) that is bordered by nothing but water and the map edge.  It is
+        not worth a bridge (one would lead nowhere and could end on the
+        outer rows); :meth:`_flood_cut_off` turns it into water."""
+        n, t = self.n, self.t
+        cs = set(comp)
+        wet = _WATER_SURFACE_LUT
+        for i in comp:
+            if t[i] == OIL or self.protect[i] or t[i] == BRIDGE:
+                return False
+            x, y = i % n, i // n
+            for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, y > 0), (i + n, y < n - 1)):
+                if ok and j not in cs and not wet[t[j]]:
+                    return False
+        for i in comp:
+            x, y = i % n, i // n
+            if x + 2 < n and y + 2 < n and all(
+                    (y + b) * n + x + a in cs for b in range(3) for a in range(3)):
+                return False
+        return True
 
     def home_path_limit(self, p: int, f: OilField) -> float:
         """Longest allowed ground path (tiles) from start ``p`` to its home
@@ -2275,12 +2301,25 @@ class _Generator:
             self._build_bridge(tiles, e0, e1, horizontal, "highway",
                                self._parallel(tiles, e0, e1, horizontal))
 
-    def _span_near(self, x: float, y: float, horizontal: bool, along: Tuple[float, float]):
+    def _bridge_zone(self, gap: int) -> set:
+        """Tiles within ``gap`` (Chebyshev) of a deck tile already laid."""
+        zone = set()
+        for b in self.bridges:
+            for u, v in b.tiles:
+                for yy in range(v - gap, v + gap + 1):
+                    for xx in range(u - gap, u + gap + 1):
+                        zone.add((xx, yy))
+        return zone
+
+    def _span_near(self, x: float, y: float, horizontal: bool, along: Tuple[float, float],
+                   longest: Optional[int] = None):
         """Shortest span crossing the river near the continuous point (x, y):
         tried at 0..``RIVER_BRIDGE_SHIFT`` tiles up and down the river; at
-        most about 1.5 river widths long (straight across, not along it)."""
+        most about 1.5 river widths long (straight across, not along it)
+        unless ``longest`` says otherwise."""
         best = None
-        longest = int(self.river_width() * 1.5) + 2
+        if longest is None:
+            longest = int(self.river_width() * 1.5) + 2
         ux, uy = along
         for d in range(RIVER_BRIDGE_SHIFT + 1):
             for sgn in ((1,) if d == 0 else (1, -1)):
@@ -2314,18 +2353,27 @@ class _Generator:
         groups = []
         # over the ring, between the spokes
         r_ring = self.ring_radius()
-        ring = []
-        for a in angs:
-            # mid-sector, or on a corner map (sector centre on a diagonal,
-            # where an axis-aligned span would run along the channel) a
-            # quarter of the sector further round
-            b = a + (math.pi / 8 if k == 4 else math.pi / k)
-            ca, sa = math.cos(b), math.sin(b)
-            horizontal = abs(ca) >= abs(sa) - 1e-9
-            # along the channel: the tangent, snapped to the other axis
-            along = (0.0, 1.0) if horizontal else (1.0, 0.0)
-            ring.append((c + ca * r_ring, c + sa * r_ring, horizontal, along))
-        groups.append([ring])
+        # mid-sector, or on a corner map (sector centre on a diagonal, where
+        # an axis-aligned span would run along the channel) a quarter of the
+        # sector further round; if a copy finds no span there (a lake merged
+        # into the channel), the same point is tried on every copy turned a
+        # bit round the ring, so the island always gets its symmetric
+        # crossings instead of one asymmetric "link" bridge
+        sector = 2 * math.pi / k
+        fracs = ((0.25, 0.75, 0.375, 0.625, 0.5) if k == 4
+                 else (0.5, 0.375, 0.625, 0.25, 0.75))
+        ring_tries = []
+        for fr in fracs:
+            ring = []
+            for a in angs:
+                b = a + sector * fr
+                ca, sa = math.cos(b), math.sin(b)
+                horizontal = abs(ca) >= abs(sa) - 1e-9
+                # along the channel: the tangent, snapped to the other axis
+                along = (0.0, 1.0) if horizontal else (1.0, 0.0)
+                ring.append((c + ca * r_ring, c + sa * r_ring, horizontal, along))
+            ring_tries.append(ring)
+        groups.append(ring_tries)
         # along the spokes
         spokes = self.river_spokes
         short = min(len(p) for p in spokes) if spokes else 0
@@ -2349,17 +2397,25 @@ class _Generator:
                     cand.append((x, y, horizontal, (dx / ln, dy / ln)))
                 tries.append(cand)
             groups.append(tries)
+        gap = HIGHWAY_BRIDGE_GAP
         for tries in groups:
-            for cand in tries:
+            # every position at the usual length first, then (last resort,
+            # still all or nothing) the same positions with any span up to
+            # BRIDGE_MAX_LEN
+            for cand, longest in ([(cd, None) for cd in tries]
+                                  + [(cd, BRIDGE_MAX_LEN) for cd in tries]):
                 spans = []
                 for x, y, horizontal, along in cand:
-                    sp = self._span_near(x, y, horizontal, along)
+                    sp = self._span_near(x, y, horizontal, along, longest)
                     if sp is None:
                         break
                     spans.append((sp, horizontal))
                 if len(spans) < len(cand):
                     continue
-                # the copies must not share tiles
+                # the copies must not share tiles, and a crossing keeps clear
+                # of the bridges of the groups before it (two decks side by
+                # side would be one crossing point with two hit-point pools)
+                near = self._bridge_zone(gap)
                 used = set()
                 clash = False
                 for (tiles, e0, e1), _h in spans:
@@ -2367,6 +2423,8 @@ class _Generator:
                         if q in used:
                             clash = True
                         used.add(q)
+                    if any(q in near for q in tiles):
+                        clash = True
                 if clash:
                     continue
                 lanes = [self._parallel(sp[0], sp[1], sp[2], h) for sp, h in spans]
@@ -2378,6 +2436,8 @@ class _Generator:
                             if q in used or q in lt:
                                 wide = False
                             lt.add(q)
+                        if any(q in near for q in ln[0]):
+                            wide = False
                 for (sp, h), ln in zip(spans, lanes):
                     self._build_bridge(sp[0], sp[1], sp[2], h, "river", ln if wide else None)
                 break
@@ -2414,7 +2474,10 @@ class _Generator:
                 break
             x, y = i % n, i // n
             ti = t[i]
-            can_jump = not home and ti not in no_jump
+            # the near abutment must be a good one too (not on the outer
+            # rows: a source tile may lie there)
+            can_jump = (not home and ti not in no_jump
+                        and 1 <= x < n - 1 and 1 <= y < n - 1)
             for dx, dy in _N4:
                 xx, yy = x + dx, y + dy
                 if not (1 <= xx < n - 1 and 1 <= yy < n - 1):
@@ -2425,13 +2488,16 @@ class _Generator:
                     continue
                 if tj == WATER:
                     if can_jump:
+                        # k ends on the first tile past the run: k - 1
+                        # water tiles, at most BRIDGE_MAX_LEN of them (a
+                        # longer run leaves water at k: no abutment)
                         k = 1
                         while (k <= BRIDGE_MAX_LEN and 1 <= x + dx * k < n - 1
                                and 1 <= y + dy * k < n - 1
                                and t[(y + dy * k) * n + x + dx * k] == WATER):
                             k += 1
                         ex, ey = x + dx * k, y + dy * k
-                        if k <= BRIDGE_MAX_LEN and self._abutment_ok(ex, ey):
+                        if self._abutment_ok(ex, ey):
                             e = ey * n + ex
                             nd = d + 6 + 3 * (k - 2) + cost_of.get(t[e], 1)
                             if nd < dist.get(e, 1 << 30):

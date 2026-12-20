@@ -1375,9 +1375,16 @@ class AIController:
             if w.get(sid) is None or w.get(sid).complete:
                 del self.site_attempts[sid]
         self.planned = self._next_build(own_b)
+        home = self._home_comp() if getattr(w, "bridges", None) else 0
         for d in idle:
+            # 0) cut off from home by a fallen bridge (section 30): rebuild
+            # the way back first; never send it to work across the water
+            stranded = bool(home) and self._ground_comp(d.x, d.y) not in (0, home)
+            if stranded and self._rebuild_bridge(d):
+                continue
             # 1) resume an abandoned construction site
-            orphan = [s for s in sites if s.id not in working]
+            orphan = [s for s in sites if s.id not in working
+                      and not self._dozer_cut_off(d, s.x, s.y)]
             if orphan:
                 s = min(orphan, key=lambda s: _dist(s.x, s.y, d.x, d.y))
                 n = self.site_attempts.get(s.id, 0) + 1
@@ -1394,26 +1401,30 @@ class AIController:
                 spare = data.building_def(self.faction, role).cost + 500
                 if w.players[self.pid].oil < spare:
                     role = None
-            if role is not None and self._try_build(d, role, own_b):
+            if role is not None and not stranded and self._try_build(d, role, own_b):
                 own_b = w.buildings_of(self.pid)
                 self.planned = self._next_build(own_b)
                 continue
             # 2b) repair a damaged building, (hard) wall off the front, or
             # demolish an undefended enemy wall / building near the base
-            if self._rebuild_bridge(d) or self._repair_building(d, own_b) or \
+            if stranded:
+                if self._repair_building(d, own_b):
+                    continue
+            elif self._rebuild_bridge(d) or self._repair_building(d, own_b) or \
                     self._build_wall(d, own_b) or self._ram_building(d):
                 own_b = w.buildings_of(self.pid)
                 continue
             # 3) help with the biggest site
-            if sites:
-                s = max(sites, key=lambda s: s.defn.build_time * (1.0 - s.build_progress))
+            near_sites = [s for s in sites if not self._dozer_cut_off(d, s.x, s.y)]
+            if near_sites:
+                s = max(near_sites, key=lambda s: s.defn.build_time * (1.0 - s.build_progress))
                 if len(working.get(s.id, [])) < 2 and s.defn.build_time >= 12:
                     w.cmd_resume_build([d.id], s.id)
                     working.setdefault(s.id, []).append(d)
                     continue
             # 4) wait near the base core, out of the way
             hx, hy = hq.x, hq.y
-            if _dist(d.x, d.y, hx, hy) > 9 * TILE:
+            if _dist(d.x, d.y, hx, hy) > 9 * TILE and not stranded:
                 fx, fy = self._front_dir()
                 w.cmd_move([d.id], *self._snap(hx - fx * 3 * TILE + 2 * TILE,
                                                 hy - fy * 3 * TILE))
@@ -4516,6 +4527,8 @@ class AIController:
                 continue
             if not w.building_repairable(b, dozer) or self._enemy_armed_near(b.x, b.y, 8 * TILE):
                 continue
+            if self._dozer_cut_off(dozer, b.x, b.y):
+                continue                    # across the water (section 30)
             score = REPAIR_IMPORTANCE.get(b.role, 1.0) * (1.0 - b.hp / b.max_hp) / (
                 1.0 + _dist(b.x, b.y, dozer.x, dozer.y) / (20 * TILE))
             if score > bests:
@@ -4547,12 +4560,34 @@ class AIController:
         b = self._ground_comp(x, y)
         return not a or not b or a == b
 
+    def _home_comp(self) -> int:
+        """Terrain component of the HQ exit (0: no HQ / unknown)."""
+        hq = self._hq()
+        spot = self._exit_tile(hq) if hq is not None else None
+        if spot is None:
+            return 0
+        return self._ground_comp((spot[0] + 0.5) * TILE, (spot[1] + 0.5) * TILE)
+
+    def _dozer_cut_off(self, dozer, x: float, y: float) -> bool:
+        """Is (x, y) across the water from ``dozer`` (a fallen bridge between
+        them, section 30)?  False when there are no bridges or unknown."""
+        if not getattr(self.world, "bridges", None):
+            return False
+        a = self._ground_comp(dozer.x, dozer.y)
+        b = self._ground_comp(x, y)
+        return bool(a and b and a != b)
+
     def _rebuild_bridge(self, dozer) -> bool:
-        """Send an idle bulldozer to rebuild a fallen bridge that cuts the
-        home side (the HQ exit's ground component) off from own buildings /
-        units, the wave target or a free oil field near the base.  Only from
-        spare oil, never into a fight, at most 2 crews per bridge.  Returns
-        True if it was sent."""
+        """Send an idle bulldozer to rebuild a fallen bridge on the way from
+        its own ground component to one it wants: the home side (the HQ
+        exit's component) for a cut-off dozer, own buildings / units, the
+        wave target, the known enemy base or a free oil field near the base.
+
+        The components form a graph whose edges are the fallen bridges; the
+        dozer takes the bridge at its own bank that starts the shortest chain
+        of rebuilds to a wanted component (2+ fallen bridges in a row are
+        rebuilt one after the other).  Only from spare oil, never into a
+        fight, at most 2 crews per bridge.  Returns True if it was sent."""
         w = self.world
         bridges = getattr(w, "bridges", None)
         if not bridges or not any(b["state"] == "destroyed" for b in bridges):
@@ -4566,12 +4601,11 @@ class AIController:
                 oil < data.building_def(self.faction, self.planned).cost + BUILDING_REPAIR_MIN_OIL:
             return False
         hq = self._hq()
-        spot = self._exit_tile(hq) if hq is not None else None
-        home = self._ground_comp((spot[0] + 0.5) * TILE, (spot[1] + 0.5) * TILE) \
-            if spot is not None else 0
-        if not home or self._ground_comp(dozer.x, dozer.y) != home:
+        home = self._home_comp()
+        start = self._ground_comp(dozer.x, dozer.y)
+        if not home or not start:
             return False
-        # components (other than home) we want to get to
+        # components we want to get to
         want = set()
         for b in w.buildings_of(self.pid):
             want.add(self._ground_comp(b.x, b.y))
@@ -4580,33 +4614,63 @@ class AIController:
                 want.add(self._ground_comp(u.x, u.y))
         if self.wave_target is not None:
             want.add(self._ground_comp(self.wave_target[0], self.wave_target[1]))
+        if self.known_buildings:
+            want.add(self._ground_comp(*self._enemy_base()))
         hx, hy = hq.x, hq.y
         for f in w.map.oil_fields:
             if f.reserve > 0 and w.field_rig(f.id) is None and \
                     _dist((f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE, hx, hy) < 40 * TILE:
                 want.add(self._ground_comp((f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE))
         want.discard(0)
-        want.discard(home)
+        if start == home:
+            want.discard(home)
+        else:
+            want.add(home)                  # cut off: rebuild the way home first
+        want.discard(start)
         if not want:
             return False
+        # fallen bridges as edges between the components of their two ends
+        edges: List[Tuple[dict, int, int]] = []
+        adj: Dict[int, List[int]] = {}
+        for b in bridges:
+            if b["state"] != "destroyed":
+                continue
+            bd = w.bridge_def(b["id"])
+            e0, e1 = [self._ground_comp((ex + 0.5) * TILE, (ey + 0.5) * TILE)
+                      for ex, ey in bd.ends]
+            if not e0 or not e1 or e0 == e1:
+                continue
+            edges.append((b, e0, e1))
+            adj.setdefault(e0, []).append(e1)
+            adj.setdefault(e1, []).append(e0)
+        # hops from every component to the nearest wanted one
+        hops: Dict[int, int] = {c: 0 for c in want}
+        frontier = list(want)
+        while frontier:
+            nxt = []
+            for c in frontier:
+                for o in adj.get(c, ()):
+                    if o not in hops:
+                        hops[o] = hops[c] + 1
+                        nxt.append(o)
+            frontier = nxt
         crews: Dict[int, int] = {}
         for u in w.units_of(self.pid):
             if u.order == "rebuild_bridge" and u.bridge_id is not None:
                 crews[u.bridge_id] = crews.get(u.bridge_id, 0) + 1
-        best, bestd = None, 1e18
-        for b in bridges:
-            if b["state"] != "destroyed" or crews.get(b["id"], 0) >= 2:
+        best, bestk = None, None
+        for b, e0, e1 in edges:
+            if start not in (e0, e1) or crews.get(b["id"], 0) >= 2:
                 continue
-            bd = w.bridge_def(b["id"])
-            ends = {self._ground_comp((ex + 0.5) * TILE, (ey + 0.5) * TILE) for ex, ey in bd.ends}
-            if home not in ends or not (ends & want):
+            far = e1 if e0 == start else e0
+            if far not in hops:
                 continue
             cx, cy = w.bridge_centre(b["id"])
             if self._enemy_armed_near(cx, cy, 8 * TILE):
                 continue
-            d = _dist(cx, cy, dozer.x, dozer.y)
-            if d < bestd:
-                best, bestd = b, d
+            k = (hops[far], _dist(cx, cy, dozer.x, dozer.y))
+            if bestk is None or k < bestk:
+                best, bestk = b, k
         if best is None or not w.cmd_rebuild_bridge([dozer.id], best["id"]):
             return False
         self.bridge_rebuilds += 1
