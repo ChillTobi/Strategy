@@ -195,6 +195,11 @@ class WeaponDef:
         return self.min_range * TILE
 
 
+#: Hawk tank destroyer mode: rockets per sortie, and the bonus at designated targets
+TD_AMMO = 10
+TD_DESIGNATED_DAMAGE = 1.2
+TD_DESIGNATED_RANGE = 1.5
+
 WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("rifle", "Assault Rifle", 8, 4.5, 0.7, "mg", "bullet", 900),
     WeaponDef("rocket_launcher", "Rocket Launcher", 45, 6.0, 2.2, "rocket", "rocket", 320,
@@ -233,6 +238,10 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=16, turret=True, homing=False),
     WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
               targets_ground=False, targets_air=True, splash=16, burst=2, turret=True),
+    # Hawk / Vulture tank destroyer mode (needs the heliport upgrade): ground only,
+    # 10 of them per sortie; at a sniper-designated target +20 % damage, +50 % range
+    WeaponDef("td_rocket", "Tank Rocket", 70, 7.5, 1.4, "rocket", "rocket", 380,
+              targets_air=False),
     WeaponDef("guided_rocket", "Guided Rocket", 48, 8.0, 1.8, "rocket", "rocket", 300,
               targets_air=True, turret=True, indirect=True),
     # not auto-fired: used by the salvo ability (SalvoDef) and the bomb load (BombDef)
@@ -1219,7 +1228,7 @@ _BUILDING_BASE = {
                                         "harvesters. Requires {barracks}."),
     "heliport": dict(footprint=(2, 2), hp=900, cost=1000, build_time=18, power=-30, sight=6,
                      prereqs=("barracks",), produces=("light_heli", "heavy_heli"),
-                     rearms_aircraft=True,
+                     researches=("tank_destroyer",), rearms_aircraft=True,
                      description="Builds helicopters; one helicopter at a time lands on its "
                                  "pad to rearm, reload or switch mode. Requires {barracks}."),
     # -- content update ------------------------------------------------------
@@ -1268,7 +1277,7 @@ _BUILDING_BASE = {
     "science_center": dict(footprint=(3, 3), hp=1200, cost=1500, build_time=24, power=-50,
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
-                                       "trophy_system", "napalm", "heavy_armor"),
+                                       "trophy_system", "napalm", "heavy_armor", "dozer_blade"),
                            description="Researches upgrades. Research halts while it is "
                                        "disabled or the base is low on power. "
                                        "Requires {vehicle_factory}."),
@@ -1528,6 +1537,7 @@ class UpgradeDef:
     # -- artillery rework (ARCHITECTURE.md section 13) ----------------------------
     armor_mult: float = 1.0        # damage taken by ``roles`` (heavy armor: 0.6)
     ram_mult: float = 1.0          # ram (blade) damage of ``roles``
+    front_mult: float = 1.0        # damage taken from the front arc by ``roles`` (dozer blade)
 
 
 _UPGRADE_BASE = {
@@ -1570,6 +1580,19 @@ _UPGRADE_BASE = {
                         description="Welded plates for every bulldozer: 40 % less damage "
                                     "taken, +50 % ram damage vs buildings, and the blade can "
                                     "also attack light vehicles."),
+    # -- tank destroyer / dozer blade ----------------------------------------------------
+    "tank_destroyer": dict(cost=1200, time=45.0, researched_at="heliport",
+                           roles=("light_heli",), unlocks=("td",),
+                           description="Rocket racks for the Hawk / Vulture Copter: on a {heliport} pad it "
+                                       "switches to TANK DESTROYER mode - 10 rockets for "
+                                       "ground targets only (no machine gun, no scanner "
+                                       "drop). At a sniper-designated target the rockets "
+                                       "do 20 % more damage and reach 50 % further."),
+    "dozer_blade": dict(cost=1000, time=40.0, researched_at="science_center",
+                        roles=("heavy",), front_mult=0.4, factions=("raiders",),
+                        description="A welded dozer blade on the front of the Scrap Crawler "
+                                    "(the tank with the two rocket pods): shots from the "
+                                    "front do 60 % less damage."),
 }
 
 #: upgrade ids in menu order
@@ -1579,11 +1602,13 @@ _UPGRADE_NAMES = {
     "coalition": dict(cannon_150mm="150mm Cannon", drill_improvement="Drill Improvement",
                       recon_drop="Recon Drop", medic_training="Advanced Medic Training",
                       trophy_system="Trophy System", napalm="Napalm",
-                      heavy_armor="Heavy Armor"),
+                      heavy_armor="Heavy Armor", tank_destroyer="Tank Destroyer Kit",
+                      dozer_blade="Dozer Blade"),
     "raiders": dict(cannon_150mm="Big Bore Barrels", drill_improvement="Deep Drill Bits",
                     recon_drop="Junk Scanner Drop", medic_training="Field Surgery",
                     trophy_system="Rocket Swatter", napalm="Napalm",
-                    heavy_armor="Scrap Plating"),
+                    heavy_armor="Scrap Plating", tank_destroyer="Rocket Rack",
+                    dozer_blade="Dozer Blade"),
 }
 
 

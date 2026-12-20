@@ -2397,7 +2397,7 @@ class SoundManager:
                     self.play("hydraulic", 1.0, x, y)
             elif t == "ammo_empty":
                 self.play("dry_fire")
-            elif t == "heli_mode":
+            elif t in ("heli_mode", "td_mode"):
                 self.play("clunk")
             elif t == "med_vehicle":
                 # section 15: a Patrol Jeep with two trained medics is a MedVehicle

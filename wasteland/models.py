@@ -1086,7 +1086,23 @@ def _heavy(f, P) -> UnitModel:
                 for k, d in (("deploy", 0.5), ("fortified", 1.0))}
     return UnitModel(body=m, turret=t, turret_mount=(-2.0, 0.0), muzzle=(6.0, 14.0),
                      variants=variants, lazy_variants=("deploy",),
-                     extras={"trophy": _trophy(P, False, -10.4, 0.0, 10.0)})
+                     extras={"trophy": _trophy(P, False, -10.4, 0.0, 10.0),
+                             "plates": _crawler_blade(P)})
+
+
+def _crawler_blade(P) -> Model:
+    """The dozer blade welded to the front of a Raiders Scrap Crawler (upgrade
+    "Dozer Blade", ``Unit.plated``): a bright steel blade on two push arms
+    with a row of welded teeth."""
+    m = Model()
+    steel = _ARMOUR_STEEL
+    for s in (-1, 1):
+        m.add(beam((11.0, s * 7.2, 3.6), (16.0, s * 7.8, 3.2), 1.3, 1.5, P.gun))
+    m.add(prism_y([(15.6, 0.4), (17.6, 0.4), (17.0, 5.4), (15.6, 6.0)], -10.4, 10.4, steel))
+    m.add(prism_y([(15.6, 6.0), (17.0, 5.4), (18.0, 8.6), (16.6, 9.0)], -10.4, 10.4, steel))
+    for y in (-8.5, -4.2, 0.0, 4.2, 8.5):
+        m.add(_spike((17.8, y, 1.0), (19.8, y, 1.2), 0.7, P.metal2))
+    return m
 
 
 def _tank_dug_in(P, coal: bool, d: float) -> Model:

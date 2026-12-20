@@ -276,7 +276,8 @@ def test_production_menus_offer_rocket_truck_and_heavy_heli(app):
     app.draw()
     g.input.select_ids([hp.id])
     g.hud.update(0.0)
-    assert [b.role for b in g.hud.buttons] == list(hp.defn.produces)
+    # (the heliport also researches the tank destroyer kit: its button follows)
+    assert [b.role for b in g.hud.buttons][:len(hp.defn.produces)] == list(hp.defn.produces)
     assert "heavy_heli" in hp.defn.produces
     app.draw()
 

@@ -200,6 +200,7 @@ class Entity:
         self.upgrade_range = 1.0
         self.upgrade_armor = 1.0           # damage taken (Raiders' heavy armor: bulldozers)
         self.upgrade_ram = 1.0             # ram damage (bulldozer blade)
+        self.upgrade_front = 1.0           # damage taken from the front (rocket truck dozer blade)
 
     # -- descriptive properties ------------------------------------------
     @property
@@ -397,7 +398,7 @@ class Entity:
                 continue
             if magazine > 0 and self.ammo <= 0:
                 break           # out of ammunition: rearm on a heliport
-            if world.line_blocked(self, w, tx, ty, target):
+            if world.line_blocked(self, w, tx, ty, target, marked=(target is None and point[2] is not None)):
                 # a wall is in the way: direct fire is held; a unit that picked
                 # the target itself looks for another one
                 if target is not None and self.auto_target:
@@ -510,6 +511,7 @@ class Unit(Entity):
         d = self.defn
         # heavy helicopter: "bomber" | "transport" ("" for every other unit)
         self.heli_mode = "bomber" if d.can_bomb else ""
+        self.td = False                 # Hawk tank destroyer mode (section 32)
         self.bombs = d.bomb_load.count if d.bomb_load is not None else 0
         self.reload = 0.0           # bomb reload progress on a heliport pad, 0..1
         self.rearm_id: Optional[int] = None
@@ -664,7 +666,9 @@ class Unit(Entity):
                # Patrol Jeep / MedVehicle (section 15)
                "med_active", "med_targets", "med_t", "med_pulse_t",
                # sandstorm (section 27)
-               "storm_grounded", "storm_spot")
+               "storm_grounded", "storm_spot",
+               # tank destroyer mode (section 32)
+               "td")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
@@ -684,6 +688,8 @@ class Unit(Entity):
         u._load_fields(d)
         if u.tanker:
             u.defn = data.tanker_def(u.faction)
+        if u.td:
+            u.apply_td(True)            # weapons are not saved: swap them back
         u.path = [_tup(p) for p in u.path]
         u.move_queue = [_tup(p) for p in u.move_queue]
         u.patrol_pts = [_tup(p) for p in u.patrol_pts]
@@ -752,7 +758,7 @@ class Unit(Entity):
     def plated(self) -> bool:
         """Armoured by an upgrade (the Raiders' heavy armor on bulldozers):
         takes less damage and is drawn with extra plates."""
-        return self.upgrade_armor < 1.0
+        return self.upgrade_armor < 1.0 or self.upgrade_front < 1.0
 
     @property
     def cargo_count(self) -> int:
@@ -839,7 +845,33 @@ class Unit(Entity):
     @property
     def ammo_max(self) -> int:
         """Magazine size (0: unlimited ammunition)."""
-        return self.defn.ammo
+        return data.TD_AMMO if self.td else self.defn.ammo
+
+    # -- tank destroyer mode (section 32) ------------------------------------
+    def apply_td(self, on: bool) -> None:
+        """Swap the chin gun for the tank rockets (or back).  Ammunition and
+        cooldowns are the caller's business."""
+        self.td = on
+        ids = ("td_rocket",) if on else self.defn.weapons
+        self.weapons = [data.WEAPONS[w] for w in ids]
+        self.cooldowns = [0.0] * len(self.weapons)
+        self._weapon_min = any(w.min_range > 0.0 for w in self.weapons)
+
+    def td_designated(self, world, target: "Entity") -> bool:
+        """Is ``target`` marked by an own sniper (rockets: +20 % damage, +50 % range)?"""
+        return self.td and target is not None and world.is_designated(target.id, self.owner)
+
+    def weapon_reach(self, world, w: data.WeaponDef, target: "Entity") -> float:
+        r = self.weapon_range(w)
+        if self.td_designated(world, target):
+            r *= data.TD_DESIGNATED_RANGE
+        return r
+
+    def reach_vs(self, world, target: "Entity") -> float:
+        r = self.range_vs(target)
+        if self.td_designated(world, target):
+            r *= data.TD_DESIGNATED_RANGE
+        return r
 
     @property
     def fortified(self) -> bool:
@@ -867,8 +899,8 @@ class Unit(Entity):
     def scanner_max(self, world) -> int:
         """Scanner boxes this helicopter can carry (0 until the upgrade)."""
         sd = self.defn.scanner
-        if sd is None or not world.ability_unlocked(self.owner, self.role, "scanner"):
-            return 0
+        if self.td or sd is None or not world.ability_unlocked(self.owner, self.role, "scanner"):
+            return 0                    # (tank destroyer mode: no recon drop)
         return sd.count
 
     def in_fire(self, world) -> bool:

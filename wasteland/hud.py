@@ -55,11 +55,11 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: tank), D the sniper's DESIGNATE (W / D no longer scroll the camera while
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
 ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "mark", "clear_mark",
-                 "designate", "fire_on_sight", "mode", "unload", "rearm", "land", "scanner", "repair", "sabotage",
+                 "designate", "fire_on_sight", "mode", "td", "unload", "rearm", "land", "scanner", "repair", "sabotage",
                  "dig", "knife", "remote", "detonate", "tanker", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
-                "mark": pygame.K_m, "mode": pygame.K_g, "unload": pygame.K_u,
+                "mark": pygame.K_m, "mode": pygame.K_g, "td": pygame.K_PERIOD, "unload": pygame.K_u,
                 "rearm": pygame.K_r, "land": pygame.K_l, "scanner": pygame.K_c,
                 "repair": pygame.K_k, "sabotage": pygame.K_j, "sell_unit": pygame.K_DELETE,
                 "buy_missile": pygame.K_b, "launch": pygame.K_n,
@@ -69,7 +69,7 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "fire_on_sight": pygame.K_v, "stance": pygame.K_COMMA, "dig": pygame.K_i, "knife": pygame.K_y,
                 "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g,
                 "detect": pygame.K_c, "launch_designated": pygame.K_e}
-ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G",
+ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G", "td": ".",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
@@ -612,7 +612,8 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
 #: (glyph, colour) of the research buttons' pictures
 _UPGRADE_GLYPHS = {"cannon_150mm": "shell", "drill_improvement": "drill",
                    "recon_drop": "scanner", "medic_training": "medic",
-                   "trophy_system": "trophy", "napalm": "flame", "heavy_armor": "plates"}
+                   "trophy_system": "trophy", "napalm": "flame", "heavy_armor": "plates",
+                   "dozer_blade": "plates", "tank_destroyer": "rockets"}
 _upgrade_icons: Dict[tuple, pygame.Surface] = {}
 
 
@@ -730,6 +731,19 @@ def upgrade_icon(uid: str, faction: str, size: Tuple[int, int]) -> pygame.Surfac
         pygame.draw.polygon(img, (250, 200, 70), [(cx + int(13 * k), cy - int(14 * k)),
                                                    (cx + int(17 * k), cy - int(8 * k)),
                                                    (cx + int(9 * k), cy - int(8 * k))])
+    elif kind == "rockets":
+        # three tank rockets side by side
+        for dx in (-9, 0, 9):
+            body = pygame.Rect(0, 0, int(6 * k), int(22 * k))
+            body.center = (cx + int(dx * k), cy + int(3 * k))
+            tip = [(body.x, body.y), (body.centerx, body.y - int(7 * k)), (body.right, body.y)]
+            pygame.draw.rect(img, dark, body.inflate(3, 3))
+            pygame.draw.polygon(img, dark, [(x, y + (-1 if y < body.y else 0)) for x, y in tip])
+            pygame.draw.rect(img, (170, 168, 160), body)
+            pygame.draw.polygon(img, (226, 90, 60), tip)
+            pygame.draw.polygon(img, (255, 200, 80), [(body.x + 1, body.bottom),
+                                                      (body.centerx, body.bottom + int(7 * k)),
+                                                      (body.right - 1, body.bottom)])
     pygame.draw.line(img, (96, 90, 80), (0, 0), (w - 1, 0))
     pygame.draw.line(img, (96, 90, 80), (0, 0), (0, h - 1))
     pygame.draw.line(img, (10, 10, 10), (0, h - 1), (w - 1, h - 1))
@@ -1167,6 +1181,9 @@ class Sidebar:
         elif t == "heli_mode":
             self.notify("Bomber mode" if ev.get("mode") == "bomber" else "Transport mode",
                         "info")
+        elif t == "td_mode" and ev.get("pid") == pid:
+            self.notify("Tank destroyer mode: 10 rockets" if ev.get("on") else "Chin gun mode",
+                        "info")
         elif t == "tanker_mode" and ev.get("pid") == pid:
             self.notify("Tanker mode" if ev.get("on") else "Build mode", "info")
         elif t == "storage_full" and ev.get("pid") == pid:
@@ -1536,8 +1553,11 @@ class Sidebar:
                 out.add("fire_mark")
             if "land" in d.abilities and u.is_air:
                 out.add("land")
-            if d.scanner is not None and world.ability_unlocked(pid, u.role, "scanner"):
+            if (d.scanner is not None and not u.td
+                    and world.ability_unlocked(pid, u.role, "scanner")):
                 out.add("scanner")
+            if u.role == "light_heli" and (u.td or world.ability_unlocked(pid, u.role, "td")):
+                out.add("td")
             if d.can_repair_buildings or d.can_field_repair:
                 out.add("repair")
             if d.can_sabotage:
@@ -1651,8 +1671,11 @@ class Sidebar:
         if ability == "land":
             return [u for u in units if "land" in u.defn.abilities and u.is_air]
         if ability == "scanner":
-            return [u for u in units if u.defn.scanner is not None
+            return [u for u in units if u.defn.scanner is not None and not u.td
                     and world.ability_unlocked(u.owner, u.role, "scanner")]
+        if ability == "td":
+            return [u for u in units if u.role == "light_heli"
+                    and (u.td or world.ability_unlocked(u.owner, u.role, "td"))]
         if ability == "repair":
             return [u for u in units if u.defn.can_repair_buildings or u.defn.can_field_repair]
         if ability == "sabotage":
@@ -1991,6 +2014,25 @@ class Sidebar:
             b.enabled = False
             b.reason = f"Build a {self._bname(self.game.pid, 'heliport', 'Heliport')}"
 
+    def _refresh_td(self, b: ActionButton, units) -> None:
+        world = self.game.world
+        on = bool(units) and all(u.td for u in units)
+        b.name, b.glyph = "TANK KILLER" if on else "GUN MODE", "salvo"
+        b.name = "ROCKETS" if on else "CHIN GUN"
+        if on:
+            ammo = sum(u.ammo for u in units)
+            total = sum(u.ammo_max for u in units)
+            b.pips = (ammo, total)
+            b.status = f"ROCKETS {ammo}/{total}"
+            b.status_col = Theme.AMBER if ammo else Theme.BAD
+        else:
+            b.status = "10 ROCKETS"
+        new = not on
+        checks = [world.can_td_mode(u.id, new) for u in units if u.td != new]
+        if units and checks and not any(ok for ok, _ in checks):
+            b.enabled = False
+            b.reason = checks[0][1] or "Cannot switch mode"
+
     def _refresh_scanner(self, b: ActionButton, units) -> None:
         b.name, b.glyph = "SCANNER", "scanner"
         count = sum(u.scanners for u in units)
@@ -2312,6 +2354,14 @@ class Sidebar:
                 refuse(world.can_set_heli_mode(ids[0], new)[1] or "Cannot switch mode")
                 return
             world.cmd_set_heli_mode(ok, new)
+        elif b.role == "td":
+            ids = [u.id for u in units]
+            new = not all(u.td for u in units)
+            ok = [i for i in ids if world.can_td_mode(i, new)[0]]
+            if not ok:
+                refuse(world.can_td_mode(ids[0], new)[1] or "Cannot switch mode")
+                return
+            world.cmd_td_mode(ok, new)
         elif b.role == "unload":
             carrying = [u for u in units if u.has_cargo]
             if not carrying:
@@ -2868,6 +2918,17 @@ class Sidebar:
             if b.reason:
                 lines.append((b.reason, Theme.WARN))
             return f"Mode: {b.name.title()}"
+        if b.role == "td":
+            lines.append(("Rocket racks: 10 tank rockets for ground targets only - no chin "
+                          "gun, no scanner drop, and no fire at aircraft.", T))
+            lines.append(("At a target designated by an own sniper the rockets do 20 % more "
+                          "damage and reach 50 % further.", T))
+            lines.append(("Switch on a heliport pad (LAND [L]); the helicopter reloads there.",
+                          D))
+            lines.append((f"{key}switches the mode.", D))
+            if b.reason:
+                lines.append((b.reason, Theme.WARN))
+            return "Tank Destroyer" if b.name == "ROCKETS" else "Tank Destroyer Mode"
         if b.role == "unload":
             units = self._ability_units("unload")
             jeeps = [u for u in units if getattr(u.defn, "ground_transport", False)]

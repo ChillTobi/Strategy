@@ -3471,3 +3471,28 @@ launcher went back to 14 min, small hard was 10-11-11 / 4-6-6 (45 % pooled).
   draws, while it is positive, four phase-shifted expanding rings, a faint dashed
   outline and a sweeping arm out to the detector radius (green for the viewer's
   own, orange for an enemy building that is visible to the viewer).
+
+
+## 32. Mountain line of fire, dozer blade, tank destroyer
+
+* **Mountains.** `World.mountain_between(x0, y0, x1, y1)` steps along the line (0.4 tile)
+  and is True if a `MOUNTAIN` tile other than the shooter's / target's own lies on it.
+  `World.line_blocked(shooter, weapon, x, y, target, marked)`: air shooters, buildings and
+  air targets never block; **indirect** weapons are blocked by mountains unless `marked`
+  (a bombardment of a sniper mark); direct weapons keep the wall rule (section 17).
+  `_can_shoot_over` / `find_target` apply the same rule, so lobbers do not choose targets
+  behind a ridge. `Unit.update_weapons` passes `marked=(target is None and mark point)`.
+* **Dozer Blade.** `UpgradeDef.front_mult` (0.4), Raiders only, researched at the
+  Science Center, roles `heavy` (the Scrap Crawler, the tank with the two rocket pods). `Entity.upgrade_front` is cached by
+  `apply_upgrades`; `World.damage` applies it when the attacker (`by_id`) lies within
+  `FRONT_ARC` (70 degrees) of the target's heading. `Unit.plated` is also True, which
+  adds the "plates" model extra (`models._crawler_blade`). The AI researches it with
+  two or more heavy tanks.
+* **Tank destroyer.** Upgrade `tank_destroyer` (heliport, 1200 oil, unlocks `"td"`).
+  `Unit.td` (saved) swaps `weapons` to `td_rocket` (`Unit.apply_td`, restored in
+  `from_dict`), `ammo_max` is `data.TD_AMMO` (10) and `scanner_max` 0.
+  `World.cmd_td_mode` / `can_td_mode` follow `cmd_set_heli_mode` (heliport pad, landed or
+  hovering next to a free pad; the Hawk reloads there; event `td_mode`).
+  `Unit.td_designated` (own sniper designation): `weapon_reach` / `reach_vs` x1.5
+  (`TD_DESIGNATED_RANGE`) and `World.fire` damage x1.2 (`TD_DESIGNATED_DAMAGE`).
+  `td_rocket` has `targets_air=False`. HUD: TD button (key `.`), glyph "rockets".
