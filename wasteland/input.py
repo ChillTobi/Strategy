@@ -631,14 +631,27 @@ def _dashed_circle(surf: pygame.Surface, col, center, radius: float, segments: i
                       int(2 * radius + 4))
     if not box.colliderect(vr):
         return
-    layer = pygame.Surface(box.size, pygame.SRCALPHA)
-    ox, oy = cx - box.x, cy - box.y
+    # the layer only covers the visible part of the ring: a big ring (artillery
+    # mark range, high ground) would otherwise allocate and blend a surface of
+    # thousands of pixels square every frame
+    clip = box.clip(vr)
+    if len(col) < 4 or col[3] >= 255:
+        layer, ox, oy = surf, cx, cy               # opaque: draw straight onto the screen
+    else:
+        layer = pygame.Surface(clip.size, pygame.SRCALPHA)
+        ox, oy = cx - clip.x, cy - clip.y
+    lw, lh = layer.get_size() if layer is not surf else (0, 0)
     for i in range(0, segments, 2):
         a0 = 2 * math.pi * i / segments
         a1 = 2 * math.pi * (i + 1) / segments
-        pygame.draw.line(layer, col, (ox + math.cos(a0) * radius, oy + math.sin(a0) * radius),
-                         (ox + math.cos(a1) * radius, oy + math.sin(a1) * radius), 2)
-    surf.blit(layer, box.topleft)
+        p0 = (ox + math.cos(a0) * radius, oy + math.sin(a0) * radius)
+        p1 = (ox + math.cos(a1) * radius, oy + math.sin(a1) * radius)
+        if layer is not surf and (max(p0[0], p1[0]) < -2 or min(p0[0], p1[0]) > lw + 2
+                                  or max(p0[1], p1[1]) < -2 or min(p0[1], p1[1]) > lh + 2):
+            continue                                # dash off screen
+        pygame.draw.line(layer, col, p0, p1, 2)
+    if layer is not surf:
+        surf.blit(layer, clip.topleft)
 
 
 def _elev_ring(surf: pygame.Surface, col, center, rng: float, e, extra: float = 0.0) -> None:
