@@ -1,4 +1,4 @@
-"""Water level and bridges: graphics and UI (ARCHITECTURE.md section 30).
+"""Water level and bridges: graphics and UI (ARCHITECTURE.md section 32).
 
 Terrain (a deck is drawn as water, never baked into chunks), the bridge
 model / sprites, the view (deck sprites, last-seen looks under the fog, hp
@@ -816,7 +816,7 @@ def test_bridge_data_is_documented():
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(os.path.dirname(here), "docs", "ARCHITECTURE.md")) as f:
         doc = f.read()
-    assert "## 30. Water level and bridges" in doc
+    assert "## 32. Water level and bridges" in doc
     for ev in ("bridge_damaged", "bridge_destroyed", "bridge_rebuilt", "bridge_repaired"):
         assert ev in doc
     assert data.BRIDGE_HP_PER_TILE > 0

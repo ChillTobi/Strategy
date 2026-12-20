@@ -30,6 +30,13 @@ CHASE_STOP = 0.85
 LEASH_PX = 6 * TILE
 #: extra px an idle unit will chase beyond its weapon range
 CHASE_MARGIN_PX = 3 * TILE
+#: stances (``Unit.stance``): offense chases much further and sees further for
+#: targets, defense hardly leaves its post
+STANCES = ("normal", "offense", "defense")
+OFFENSE_LEASH_PX = 16 * TILE
+OFFENSE_CHASE_MARGIN_PX = 10 * TILE
+DEFENSE_LEASH_PX = 1.0 * TILE
+DEFENSE_CHASE_MARGIN_PX = 0.5 * TILE
 #: minimum seconds between re-paths while chasing a target
 CHASE_REPATH = 0.6
 #: seconds without progress before a moving unit re-paths
@@ -112,6 +119,10 @@ def turn_toward(cur: float, target: float, max_step: float) -> float:
     if -max_step <= d <= max_step:
         return target
     return cur + (max_step if d > 0 else -max_step)
+
+
+#: a bulldozer this close to the main building (tiles from its footprint) may change mode
+MODE_CHANGE_REACH = 2.0
 
 
 def point_rect_dist(px: float, py: float, x0: float, y0: float, x1: float, y1: float) -> float:
@@ -289,7 +300,7 @@ class Entity:
                    default=0.0) * self.range_mult
 
     def can_hurt_bridges(self) -> bool:
-        """Has a ground weapon that damages a bridge deck (section 30; machine
+        """Has a ground weapon that damages a bridge deck (section 32; machine
         guns, flamers and sniper rifles do not)?"""
         return any(w.targets_ground and data.bridge_damage_multiplier(w.warhead) > 0.0
                    for w in self.weapons)
@@ -563,6 +574,9 @@ class Unit(Entity):
         self.remote_target: Optional[int] = None  # vehicle it is walking to
         self.remote_t = 0.0         # s the remote charge has been planted so far
         self.garrison_site: Optional[int] = None   # neutral ruin it walks to (section 22)
+        self.stance: str = "normal"                # "normal" | "offense" | "defense" (stances)
+        self.mode_bid: Optional[int] = None        # main building a bulldozer walks to to change its mode
+        self.mode_want: bool = False               # ... True: become a tanker, False: back to builder
         self.life_t = d.lifetime    # s until a unit with a lifetime expires (0: never)
         # faction update: world.time when the burn pass last found it in a fire
         self.fire_t = -1e9
@@ -623,7 +637,7 @@ class Unit(Entity):
         self.storm_grounded = False
         #: forced landing in progress: the spot it comes down on (None: down)
         self.storm_spot: Optional[Tuple[float, float]] = None
-        # -- bridges (ARCHITECTURE.md section 30) ----------------------------------
+        # -- bridges (ARCHITECTURE.md section 32) ----------------------------------
         #: bulldozer: the bridge it rebuilds / repairs (order "rebuild_bridge")
         self.bridge_id: Optional[int] = None
         #: rebuild progress (0..1) of that bridge, for the status line
@@ -659,12 +673,12 @@ class Unit(Entity):
                "designate_id", "designate_pos",
                # Sand Mutant (section 21)
                "dig_state", "dig_t", "knife_cd", "knife_left", "knife_id", "remote_id",
-               "remote_target", "remote_t", "garrison_site",
+               "remote_target", "remote_t", "garrison_site", "mode_bid", "mode_want", "stance",
                # Patrol Jeep / MedVehicle (section 15)
                "med_active", "med_targets", "med_t", "med_pulse_t",
                # sandstorm (section 27)
                "storm_grounded", "storm_spot",
-               # bridges (section 30)
+               # bridges (section 32)
                "bridge_id", "bridge_progress", "fire_bridge")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
@@ -963,6 +977,7 @@ class Unit(Entity):
         self.sabotage_id = None
         self.sabotage_t = 0.0
         self.garrison_site = None
+        self.mode_bid = None            # a new order cancels a pending mode change
         self.knife_id = None            # a new order ends a knife rush / a charge walk
         self.knife_left = 0
         self.remote_target = None
@@ -976,7 +991,7 @@ class Unit(Entity):
         self.field_id = None
         self.scoop_pos = None
         self.designate_id = None        # a new order ends a designation (section 14)
-        self.bridge_id = None           # (section 30)
+        self.bridge_id = None           # (section 32)
         self.fire_bridge = None
         self._clear_ability_orders()
         self.stop_moving()
@@ -1244,6 +1259,8 @@ class Unit(Entity):
             self._update_sabotage(world, dt)
         elif order == "garrison":
             self._update_garrison(world, dt)
+        elif order == "modechange":
+            self._update_modechange(world, dt)
         elif order == "knife":
             self._update_knife(world, dt)
         elif order == "remote_plant":
@@ -1444,7 +1461,7 @@ class Unit(Entity):
                 in_range = (target is not None
                             and gap(self, target) <= self.reach_vs(world, target))
                 if not in_range:
-                    t2 = self.acquire(world)
+                    t2 = self.acquire(world, self.acquire_radius())
                     if t2 is not None:
                         target = t2
                         self.target_id = t2.id
@@ -1502,6 +1519,20 @@ class Unit(Entity):
                 if not self.weapons:
                     self.guard_pos = (self.x, self.y)
 
+    def acquire_radius(self) -> Optional[float]:
+        """Search radius for an idle unit's auto target (``None``: its weapon range)."""
+        if self.stance == "offense":
+            return self.max_range() + OFFENSE_CHASE_MARGIN_PX
+        return None
+
+    def leash_limits(self) -> Tuple[float, float]:
+        """(leash from the guard post, chase margin beyond weapon range) in px."""
+        if self.stance == "offense":
+            return OFFENSE_LEASH_PX, OFFENSE_CHASE_MARGIN_PX
+        if self.stance == "defense":
+            return DEFENSE_LEASH_PX, DEFENSE_CHASE_MARGIN_PX
+        return LEASH_PX, CHASE_MARGIN_PX
+
     def _engage(self, world, target: Entity, dt: float, leash: bool) -> None:
         """Close in on ``target`` until in range (optionally on a leash).
 
@@ -1541,8 +1572,9 @@ class Unit(Entity):
             return
         if leash:
             gx, gy = self.guard_pos or (self.x, self.y)
-            too_far = (math.hypot(target.x - gx, target.y - gy) > LEASH_PX + rng
-                       or dist > rng + CHASE_MARGIN_PX)
+            leash_px, margin_px = self.leash_limits()
+            too_far = (math.hypot(target.x - gx, target.y - gy) > leash_px + rng
+                       or dist > rng + margin_px)
             if too_far:
                 self.target_id = None
                 self.auto_target = False
@@ -1662,7 +1694,7 @@ class Unit(Entity):
         rng = self.ground_range()
         if self.fire_bridge is not None and not world.bridge_standing(
                 world.bridge(self.fire_bridge)):
-            pos = None                  # the bridge it shelled is down (section 30)
+            pos = None                  # the bridge it shelled is down (section 32)
         if pos is None or rng <= 0.0:
             self.fire_pos = None
             self.fire_bridge = None
@@ -1980,7 +2012,7 @@ class Unit(Entity):
             return
         self.step_move(world, dt)
 
-    # -- bulldozer: rebuild / repair a bridge (section 30) --------------------------
+    # -- bulldozer: rebuild / repair a bridge (section 32) --------------------------
     def _update_bridge_work(self, world, dt: float) -> None:
         """Order ``rebuild_bridge``: drive next to the deck of bridge
         ``bridge_id`` and rebuild it (destroyed) or repair it (damaged),
@@ -2166,6 +2198,39 @@ class Unit(Entity):
                 self.tries = MAX_BUILD_TRIES
                 return
             self.set_goal(world, spot[0], spot[1])
+            self.tries += 1
+            return
+        self.step_move(world, dt)
+
+    # bulldozer mode change (builder <-> tanker) happens at the main building ------
+    def _update_modechange(self, world, dt: float) -> None:
+        """Order ``modechange``: walk next to the main building, then switch mode."""
+        b = world.get(self.mode_bid) if self.mode_bid is not None else None
+        if b is None or not b.alive or b.owner != self.owner or not b.complete:
+            self.mode_bid = None
+            self.stop_moving()
+            self.become_idle()
+            world.emit("cannot_move", pid=self.owner, ids=[self.id], reason="The main building is gone")
+            return
+        if point_rect_dist(self.x, self.y, *b.rect_px()) <= MODE_CHANGE_REACH * TILE:
+            self.stop_moving()
+            want, self.mode_bid = self.mode_want, None
+            self.become_idle()
+            ok, reason = world.can_set_tanker(self.id, want)
+            if ok:
+                world.apply_tanker(self, want)
+            else:
+                world.emit("cannot_build", pid=self.owner, reason=reason)
+            return
+        if self.goal is None and not self.path_pending:
+            if self.tries >= MAX_BUILD_TRIES:
+                world.emit("cannot_move", pid=self.owner, ids=[self.id], reason="Cannot reach it")
+                self.mode_bid = None
+                self.tries = 0
+                self.become_idle()
+                return
+            bx0, by0, bx1, by1 = b.rect_px()
+            self.set_goal(world, (bx0 + bx1) / 2, by1 + TILE)
             self.tries += 1
             return
         self.step_move(world, dt)
@@ -2508,7 +2573,7 @@ class Unit(Entity):
         self.harvest_state = "to_rig" if next_state == "loading" else "to_refinery"
         if self.goal is None and not self.path_pending:
             if self.tries >= MAX_BUILD_TRIES:
-                # cannot get there (e.g. a fallen bridge, section 30): other work
+                # cannot get there (e.g. a fallen bridge, section 32): other work
                 self.tries = 0
                 if next_state == "loading":
                     world.harvester_seek_work(self, exclude=b.id)
@@ -3524,6 +3589,7 @@ class Building(Entity):
         #: running research: {"id": upgrade id, "progress": 0..1, "cost": oil paid}
         self.research: Optional[dict] = None
         self.recon_cd = 0.0         # com station: s until the recon ability is ready
+        self.detect_t = 0.0         # main building: s the detector stays active (radar waves)
         #: radar disturbed by a sandstorm (derived every tick, not saved; section 27)
         self.jammed = False
         self.pad_queue: List[int] = []   # heliport: helicopters waiting to land, in order
@@ -3553,7 +3619,7 @@ class Building(Entity):
 
     _FIELDS = ("tx", "ty", "w", "h", "complete", "build_progress", "queue", "rally",
                "powered", "stored_oil", "field_id", "dock", "docked_id", "free_unit_given",
-               "scan_t", "enabled", "paid", "research", "recon_cd", "pad_queue",
+               "scan_t", "enabled", "paid", "research", "recon_cd", "detect_t", "pad_queue",
                # faction update
                "burn_t", "burn_by", "missile_state", "missile_progress", "missile_paid",
                # review fixes
@@ -3674,6 +3740,8 @@ class Building(Entity):
             return
         if self.recon_cd > 0.0:
             self.recon_cd = max(0.0, self.recon_cd - dt)    # reloads even when disabled
+        if self.detect_t > 0.0:
+            self.detect_t = max(0.0, self.detect_t - dt)    # the detector's radar waves
         if self.burn_t > 0.0:
             world.burn_rig(self, dt)        # a burning oil rig (also when disabled)
             if not self.alive:

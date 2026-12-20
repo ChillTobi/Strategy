@@ -56,7 +56,7 @@ MINIMAP_COLORS = {
 
 #: tiles drawn as water: a bridge deck (standing or fallen) is a dynamic
 #: sprite of view.py over the water, so its fall / rebuild never touches the
-#: cached chunks or minimaps (ARCHITECTURE.md section 30)
+#: cached chunks or minimaps (ARCHITECTURE.md section 32)
 _WET = frozenset((WATER, BRIDGE))
 
 Color = Tuple[int, int, int]

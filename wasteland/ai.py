@@ -158,11 +158,12 @@ PROFILES: Dict[str, dict] = {
         snipers=3, engineers=3, mutants=2, ruins=2, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
         recon_pause=0.0, dozer_repair_hp=0.75, manage_power=True, dodge=True,
         crush_hunt=True, walls=1, sell_spent=True,
-        # Coalition AI balance pass: the launcher (Coalition only) comes from
-        # spare oil, or is saved for only late (launcher_after + launcher_wait
-        # = 14 min instead of 12 min) - not an early oil sink that starves the army
+        # the launcher (Coalition only) is due at 11 min (launcher_after +
+        # launcher_wait) and its first missile is saved for at once
+        # (``missile_first``), so it fires before most hard games are decided
         catapults=4, burn_raids=True, launcher_after=540.0, launcher_oil=4000.0,
-        launcher_wait=300.0, missile_save=True, missile_reserve=1000.0, missile_min=1000.0,
+        launcher_wait=120.0, missile_save=True, missile_reserve=500.0, missile_min=1000.0,
+        missile_first=True,
         army_spill=True,
         counter_hunters=4,
         route_danger=0.04, route_margin=3, route_units=True, flank_chance=0.55,
@@ -302,8 +303,9 @@ RAIDER_LOBBER_SHARE = 0.1
 #: air defence of recently seen enemy units near a bomb target
 AIR_DEFENSE_UNITS = {"aa_jeep": 45.0, "rocket_soldier": 14.0, "rocket_truck": 25.0,
                      "light_heli": 15.0,     # feature update 3: Hawks shoot aircraft
-                     # balance pass: the IFV's cannon and rockets, the jeeps' MGs
-                     "ifv": 45.0, "patrol_jeep": 10.0, "buggy": 8.0}
+                     # balance pass: the IFV's cannon and rockets
+                     # (Buggy and Patrol Jeep MGs hit ground only)
+                     "ifv": 45.0}
 #: worth of enemy buildings as bomb-run targets (high-value economy first)
 BOMB_TARGET_VALUE = {"refinery": 10.0, "power_plant": 9.0, "vehicle_factory": 9.0,
                      "heliport": 7.0, "com_station": 7.0, "oil_rig": 6.0, "barracks": 6.0,
@@ -762,7 +764,7 @@ class AIController:
         self.raid: Optional[dict] = None
         #: counters (statistics / tests)
         self.building_repairs = 0
-        self.bridge_rebuilds = 0        # fallen bridges sent a bulldozer to (section 30)
+        self.bridge_rebuilds = 0        # fallen bridges sent a bulldozer to (section 32)
         self.researches = 0
         self.sabotages = 0
         self.marks = 0
@@ -1377,7 +1379,7 @@ class AIController:
         self.planned = self._next_build(own_b)
         home = self._home_comp() if getattr(w, "bridges", None) else 0
         for d in idle:
-            # 0) cut off from home by a fallen bridge (section 30): rebuild
+            # 0) cut off from home by a fallen bridge (section 32): rebuild
             # the way back first; never send it to work across the water
             stranded = bool(home) and self._ground_comp(d.x, d.y) not in (0, home)
             if stranded and self._rebuild_bridge(d):
@@ -1646,7 +1648,7 @@ class AIController:
         tankers = [u for u in self.tanker_list if u.alive]
         # --- the tankers ---------------------------------------------------
         for u in tankers:
-            if u.order in ("harvest",) or (u.order == "move" and u.moving):
+            if u.order in ("harvest", "modechange") or (u.order == "move" and u.moving):
                 if danger and u.cargo > 0 and refs and u.order == "harvest" and \
                         u.harvest_state in ("to_field", "loading"):
                     w.harvester_seek_work(u)          # take the oil home
@@ -2074,7 +2076,7 @@ class AIController:
                        and getattr(h, "dock_id", None) is None)
             if not idle and not heading:
                 continue
-            # only docks it can reach by ground (a fallen bridge, section 30)
+            # only docks it can reach by ground (a fallen bridge, section 32)
             comp = w.ground_comp_at(h.x, h.y) if hasattr(w, "ground_comp_at") else 0
             h_rigs = [r for r in rigs if w.dock_reachable(r, comp)] if comp else rigs
             h_refs = [f for f in refs if w.dock_reachable(f, comp)] if comp else refs
@@ -3017,7 +3019,7 @@ class AIController:
         safest = None
         safest_d = 1e18
         bx, by = self._base_centre()
-        # ground waves prefer targets they can reach (fallen bridges, section 30)
+        # ground waves prefer targets they can reach (fallen bridges, section 32)
         wcomp = 0
         if getattr(self.world, "bridges", None) and not all(u.is_air for u in units):
             ground = [u for u in units if not u.is_air]
@@ -3674,7 +3676,7 @@ class AIController:
                 ent = w.get(eid)
                 if ent is not None and getattr(w, "bridges", None) and \
                         not self._ground_reachable(units, tx, ty):
-                    # cut off by water (a fallen bridge, section 30): the
+                    # cut off by water (a fallen bridge, section 32): the
                     # building still stands - keep it, call the wave off
                     self._end_wave(units, self.prof["attack_interval"] * 0.5)
                     return
@@ -4528,7 +4530,7 @@ class AIController:
             if not w.building_repairable(b, dozer) or self._enemy_armed_near(b.x, b.y, 8 * TILE):
                 continue
             if self._dozer_cut_off(dozer, b.x, b.y):
-                continue                    # across the water (section 30)
+                continue                    # across the water (section 32)
             score = REPAIR_IMPORTANCE.get(b.role, 1.0) * (1.0 - b.hp / b.max_hp) / (
                 1.0 + _dist(b.x, b.y, dozer.x, dozer.y) / (20 * TILE))
             if score > bests:
@@ -4538,7 +4540,7 @@ class AIController:
         self.building_repairs += 1
         return True
 
-    # -- bridges (section 30) ----------------------------------------------
+    # -- bridges (section 32) ----------------------------------------------
     def _ground_comp(self, x: float, y: float) -> int:
         """Terrain component at (x, y) (buildings / walls ignored: walls are
         sieged or rammed, water is not; 0: unknown)."""
@@ -4570,7 +4572,7 @@ class AIController:
 
     def _dozer_cut_off(self, dozer, x: float, y: float) -> bool:
         """Is (x, y) across the water from ``dozer`` (a fallen bridge between
-        them, section 30)?  False when there are no bridges or unknown."""
+        them, section 32)?  False when there are no bridges or unknown."""
         if not getattr(self.world, "bridges", None):
             return False
         a = self._ground_comp(dozer.x, dozer.y)
@@ -5983,6 +5985,10 @@ class AIController:
                 b = w.get(job["target"])
                 if u.order == "sabotage":
                     continue
+                if b is None or not b.alive:
+                    # the target is gone (destroyed, sold) - drop the raid
+                    self.mutant_jobs.pop(u.id, None)
+                    continue
                 if w.is_visible_to(b, self.pid):
                     w.cmd_sabotage([u.id], b.id)
                 elif u.order == "idle" or not u.moving:
@@ -6206,8 +6212,9 @@ class AIController:
                 ready.append(b)
             elif st == "" and not threatened and self._army_ready():
                 need = b.defn.missile.cost + self.prof["missile_reserve"]
+                first = self.prof.get("missile_first", False) and self.missiles_bought == 0
                 if self.prof["missile_save"] and (
-                        overdue or self._army_share() >= MISSILE_ARMY_SHARE):
+                        first or overdue or self._army_share() >= MISSILE_ARMY_SHARE):
                     self.missile_save = float(need)     # production keeps the oil
                 if self.planned is not None and self.planned_essential:
                     need += data.building_def(self.faction, self.planned).cost
@@ -6726,7 +6733,7 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             # sneaky approaches (section 24)
             "avoid_waves", "flank_waves", "rear_waves", "route_detours",
             "approach_switches", "failed_approaches", "flank_degrades",
-            # bridges (section 30)
+            # bridges (section 32)
             "bridge_rebuilds")
 
 

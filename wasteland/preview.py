@@ -39,7 +39,7 @@ Color = Tuple[int, int, int]
 #: only appended when it is not "normal" (keys of normal maps keep 5 fields)
 Key = Tuple
 
-#: colours of a bridge over the water (deck, dark edge), section 30
+#: colours of a bridge over the water (deck, dark edge), section 32
 BRIDGE_DECK = (196, 186, 160)
 BRIDGE_EDGE = (30, 27, 24)
 #: colour of an oil field dot (with a light rim so it shows on dark ground)

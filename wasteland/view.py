@@ -170,7 +170,7 @@ class WorldRenderer:
         self._fires_vis: list = []                # burning fields drawn this frame
         self._fire_layout: Dict[tuple, list] = {} # (fire id, n) -> flame tongue spots
         self._fire_acc: Dict[object, float] = {}  # smoke emission accumulators
-        #: section 30: bridge looks the viewer last saw (pid -> {bridge id:
+        #: section 32: bridge looks the viewer last saw (pid -> {bridge id:
         #: (sprite state, hp ratio, rebuild progress, live state)})
         self._bridge_mem: Dict[int, Dict[int, tuple]] = {}
         self._bridge_mem_t: Dict[int, float] = {}
@@ -297,7 +297,7 @@ class WorldRenderer:
                 del mem[bid]
 
     # ------------------------------------------------------------------
-    # bridges (section 30): dynamic deck sprites over the water, last-seen looks
+    # bridges (section 32): dynamic deck sprites over the water, last-seen looks
     # ------------------------------------------------------------------
     #: hp ratio below which a standing bridge shows the damaged (sagging) deck
     BRIDGE_DAMAGED_RATIO = 0.6
@@ -639,6 +639,7 @@ class WorldRenderer:
 
         # ---- overlays ------------------------------------------------------
         self._draw_reveals(surf, viewer_pid, ox, oy, vr)
+        self._draw_detectors(surf, viewer_pid, ox, oy, vr)
         self._draw_marks(surf, viewer_pid, ox, oy, vr, selection)
         self._draw_dead_zones(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_stealth_ranges(surf, selection, viewer_pid, ox, oy, vr)
@@ -1359,7 +1360,7 @@ class WorldRenderer:
                         fx.sparks(px, py, pz, 3, 50, 0.35)
             elif order == "rebuild_bridge" and getattr(u, "fix_state", "") in ("repairing",
                                                                                 "rebuilding"):
-                # section 30: welding sparks where the blade meets the deck
+                # section 32: welding sparks where the blade meets the deck
                 if now - getattr(u, "last_fire", -99.0) > self.WORK_FLASH:
                     continue
                 box = getattr(world, "_bridge_box", None)
@@ -2113,6 +2114,46 @@ class WorldRenderer:
                 pygame.draw.line(surf, (40, 100, 116), c, (c[0] + math.cos(a - k) * rad,
                                                            c[1] + math.sin(a - k) * rad), 1)
             pygame.draw.circle(surf, _SCAN, (int(c[0]), int(c[1])), 2)
+
+    def _draw_detectors(self, surf, pid, ox, oy, vr) -> None:
+        """Main-building detectors while they are active: radar waves rolling
+        out of the building up to the detector radius (a faint dashed outline
+        and a sweeping arm), drawn for everyone who can see the building."""
+        ents = getattr(self.world, "entities", None)
+        if not ents:
+            return
+        vis = getattr(self.world, "is_visible_to", None)
+        for b in ents.values():
+            if b.kind != "building" or not b.alive or getattr(b, "detect_t", 0.0) <= 0.0:
+                continue
+            dd = getattr(b.defn, "detector", None)
+            if dd is None:
+                continue
+            if b.owner != pid and vis is not None and not vis(b, pid):
+                continue
+            rad = float(dd.radius_px)
+            c = (b.x + ox, b.y + oy)
+            if not vr.inflate(2 * rad, 2 * rad).collidepoint(c):
+                continue
+            left = b.detect_t
+            fade = min(1.0, left / 1.5)                    # the waves fade out at the end
+            col = (110, 255, 150) if b.owner == pid else (255, 150, 90)
+            for i in range(4):                              # four waves, phase-shifted
+                k = (self.anim_time * 0.55 + i / 4.0) % 1.0
+                rr = rad * k
+                a = (1.0 - k) * fade
+                if rr > 4 and a > 0.05:
+                    lvl = (int(col[0] * a), int(col[1] * a), int(col[2] * a))
+                    self._ring(surf, c, rr, lvl, 3 if k < 0.5 else 2)
+            edge = (int(col[0] * 0.45 * fade), int(col[1] * 0.45 * fade), int(col[2] * 0.45 * fade))
+            self._ring(surf, c, rad, edge, 1, 36, self.anim_time * 0.3)
+            ang = self.anim_time * 3.0
+            for j, f in enumerate((1.0, 0.55, 0.3)):
+                aa = ang - j * 0.12
+                end = (c[0] + math.cos(aa) * rad, c[1] + math.sin(aa) * rad)
+                pygame.draw.line(surf, (int(col[0] * f * fade), int(col[1] * f * fade),
+                                        int(col[2] * f * fade)), c, end, 2 if j == 0 else 1)
+            pygame.draw.circle(surf, col, (int(c[0]), int(c[1])), 3)
 
     def _mark_disc(self, r: int) -> pygame.Surface:
         s = self._mark_fill.get(r)

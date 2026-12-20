@@ -126,10 +126,11 @@ def test_all_unit_types_selectable_in_the_smallest_window(app):
         g = app.top
         w = g.world
         hq = own(w, "main_building")[0]
-        roles = ["rocket_truck", "heavy_heli", "cannon_truck", "buggy", "soldier", "heavy",
+        roles = ["rocket_truck", "heavy_heli", "buggy", "soldier",
                  "harvester", "aa_jeep", "light_heli", "medic", "rocket_soldier"]
-        # (no bulldozer: with its REPAIR the command rows of this mixed selection
-        # would need a third row once PATROL is among them)
+        # (no bulldozer, no artillery: with REPAIR / FORTIFY+STOP FIRING the command
+        # rows of this mixed selection would need a third row once PATROL and STANCE
+        # are among them)
         ids = [w.spawn_unit(0, r, hq.x - 150 + (i % 6) * 40, hq.y + 150 + (i // 6) * 40).id
                for i, r in enumerate(roles)]
         g.input.select_ids(ids)

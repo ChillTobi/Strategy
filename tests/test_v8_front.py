@@ -470,7 +470,8 @@ def test_ai_designation_is_an_ability_order_and_raiders_rules(app):
     x, y = near_hq(w, 0, 0, pid=pid)
     heavy = w.spawn_unit(pid, "heavy", x, y + 3 * TILE)
     cat = w.spawn_unit(pid, "catapult_truck", x, y + 4 * TILE)
-    assert ai._home_gun(heavy) and not ai._home_gun(cat)
+    # the Scrap Crawler cannot fortify, so the Raiders have no home gun
+    assert not ai._home_gun(heavy) and not ai._home_gun(cat)
     # the Coalition keeps its artillery as the home gun, not its heavies
     w.players[0].faction = "coalition"
     ai0 = AIController(w, 0, "normal")

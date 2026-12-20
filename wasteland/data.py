@@ -199,11 +199,10 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("rifle", "Assault Rifle", 8, 4.5, 0.7, "mg", "bullet", 900),
     WeaponDef("rocket_launcher", "Rocket Launcher", 45, 6.0, 2.2, "rocket", "rocket", 320,
               targets_air=True),
-    WeaponDef("buggy_mg", "Machine Gun", 9, 5.0, 0.25, "mg", "bullet", 950, turret=True,
-              targets_air=True),
+    # Buggy, Patrol Jeep and Light/Lamp Tower guns hit ground targets only
+    WeaponDef("buggy_mg", "Machine Gun", 9, 5.0, 0.25, "mg", "bullet", 950, turret=True),
     # Patrol Jeep (section 15): roof machine gun, a little heavier than the buggy's
-    WeaponDef("jeep_mg", "Roof Machine Gun", 10, 5.0, 0.25, "mg", "bullet", 950, turret=True,
-              targets_air=True),
+    WeaponDef("jeep_mg", "Roof Machine Gun", 10, 5.0, 0.25, "mg", "bullet", 950, turret=True),
     # cannons fire unguided shells: aimed at the target's position at the shot,
     # a target that drives away is missed (only the blast can still reach it)
     WeaponDef("truck_cannon", "Field Cannon", 55, 6.0, 2.0, "cannon", "shell", 420,
@@ -228,7 +227,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("ifv_rocket", "IFV Rocket", 60, 5.5, 4.0, "rocket", "rocket", 320,
               targets_ground=False, targets_air=True, turret=True, hit_chance=0.8),
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
-              targets_air=True, turret=True),
+              turret=True),
     # -- content update: towers, rocket truck, heavy helicopter ------------
     WeaponDef("tower_cannon", "Tower Cannon", 85, 9.4, 2.2, "cannon", "shell", 480,
               splash=16, turret=True, homing=False),
@@ -1041,6 +1040,9 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             if role == "heavy":
                 kw["weapons"] = _HEAVY_WEAPONS[fid]
+                if fid == "raiders":     # the Scrap Crawler cannot fortify
+                    kw["abilities"] = tuple(a for a in kw.get("abilities", ()) if a != "fortify")
+                    kw["fortify"] = None
                 kw["description"] = _HEAVY_DESC[fid]
             elif role == "cannon_truck" and fid in _ARTILLERY_DESC:
                 kw["description"] = _ARTILLERY_DESC[fid]
@@ -1208,7 +1210,7 @@ _BUILDING_BASE = {
     "light_tower": dict(footprint=(1, 1), hp=500, cost=350, build_time=8, power=0, sight=11,
                         weapons=("tower_mg",),
                         description="Search-light tower: wide vision and an autocannon "
-                                    "against ground and air. Needs no energy."),
+                                    "against ground units (not aircraft). Needs no energy."),
     "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=1200, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
                             produces=("buggy", "patrol_jeep", "cannon_truck", "aa_jeep", "rocket_truck",
@@ -1391,7 +1393,7 @@ BARREL_BLAST_MIN_RADIUS = 1.1    # tiles for the smallest one
 BARREL_BLAST_DAMAGE = 230.0      # at the centre of a full barrel; linear falloff
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
 
-# -- bridges (generator 2 maps, ARCHITECTURE.md section 30) -------------------
+# -- bridges (generator 2 maps, ARCHITECTURE.md section 32) -------------------
 #: neutral: anybody's explosives wear them down, anybody's bulldozer rebuilds
 BRIDGE_HP_PER_TILE = 200.0       # max hp of a bridge = this x its deck tiles
 BRIDGE_COLLAPSE_DELAY = 0.6      # s from 0 hp until the deck falls (crumble)

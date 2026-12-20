@@ -22,7 +22,7 @@ import random
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
-from .entities import (FIRE_HOLD, FORTIFIED_REASON, PATROL_MAX_POINTS, Building, Entity, Projectile, Unit, gap,
+from .entities import (FIRE_HOLD, FORTIFIED_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, gap,
                        point_rect_dist)
 from .bridges import BridgeMixin
 from .mapgen import GENERATOR_VERSION, OIL, GameMap, OilField
@@ -286,7 +286,7 @@ class World(StormMixin, BridgeMixin):
         entities (used by :meth:`from_dict` and by tests).  ``_map`` lets
         callers reuse an already generated map (it needs a start per player).
         ``water`` (settings.WATER_LEVELS) and ``generator`` (map generator
-        version, None: ``mapgen.GENERATOR_VERSION``; section 30) are passed
+        version, None: ``mapgen.GENERATOR_VERSION``; section 32) are passed
         to :meth:`GameMap.generate`; a given ``_map`` keeps its own.
         """
         slots = self.player_slots(players, human_faction, difficulty, seed)
@@ -317,9 +317,9 @@ class World(StormMixin, BridgeMixin):
                              water=water if water in WATER_LEVELS else "normal",
                              generator=int(generator))
         m = self.map
-        #: water level of the map (settings.WATER_LEVELS; section 30)
+        #: water level of the map (settings.WATER_LEVELS; section 32)
         self.water = getattr(m, "water", "normal")
-        #: live state of the map's bridges (section 30, ``BridgeMixin``)
+        #: live state of the map's bridges (section 32, ``BridgeMixin``)
         self._make_bridges()
         W, H = m.width, m.height
         self.rng = random.Random(self.seed * 7919 + 17)
@@ -545,7 +545,7 @@ class World(StormMixin, BridgeMixin):
 
     def refresh_terrain(self) -> None:
         """Re-read terrain passability / speed after the map tiles were edited
-        (bridges whose deck was painted over are dropped, section 30)."""
+        (bridges whose deck was painted over are dropped, section 32)."""
         m = self.map
         self._sync_bridges()
         self.pf.reset_static(m.ground_passable)
@@ -928,7 +928,7 @@ class World(StormMixin, BridgeMixin):
             if r["until"] > self.time and not (storm and r.get("kind") == "recon"):
                 self._reveal_circle(r["pid"], r["x"], r["y"], r["radius"])
         if self.bridges:
-            self._remember_bridges()        # last-seen bridge looks (section 30)
+            self._remember_bridges()        # last-seen bridge looks (section 32)
 
     def _reveal_circle(self, pid: int, x: float, y: float, radius_px: float) -> None:
         """Mark a circle around world point (x, y) visible + explored for ``pid``."""
@@ -1324,7 +1324,7 @@ class World(StormMixin, BridgeMixin):
         a bomb run on the point.  Fortified units only fire if the point is
         between their minimum range and their range; units without a ground
         weapon (and bulldozers) ignore the order - one ``cannot_move`` notice
-        names the reason.  A point on a seen standing bridge (section 30)
+        names the reason.  A point on a seen standing bridge (section 32)
         marks the order as fire on that bridge (``Unit.fire_bridge``): the
         units go idle once it is down.  Returns the number of units ordered."""
         x, y = self.clamp_point(x, y)
@@ -1335,7 +1335,7 @@ class World(StormMixin, BridgeMixin):
         if self.bridges:
             own = self._units(ids)
             br = self.bridge_at(x, y, own[0].owner) if own else None
-            # as the player knows it (section 30 fog memory) and as it is: a
+            # as the player knows it (section 32 fog memory) and as it is: a
             # deck that fell in the fog is plain ground fire, no instant idle
             if self.bridge_standing(br):
                 at_bridge = True
@@ -1473,7 +1473,7 @@ class World(StormMixin, BridgeMixin):
         ``"bomb"`` (bomb run: a ground target / point only the bombers of
         the group can hit), ``"ram"`` (bulldozers on a building / a light
         vehicle), ``"attack_bridge"`` (a ground point on a seen standing
-        bridge, section 30), ``"attack_ground"`` (a ground point) or ``""``
+        bridge, section 32), ``"attack_ground"`` (a ground point) or ``""``
         (nobody selected can attack that - the UI shows an invalid cursor).
         """
         units = [u for u in self._units(ids) if u.defn.can_attack_cmd]
@@ -3236,7 +3236,7 @@ class World(StormMixin, BridgeMixin):
                   avoid_decks: bool = True) -> Optional[Tuple[float, float]]:
         """Free passable point at or near (x, y) to set vehicle ``u`` down on.
 
-        ``avoid_decks``: skip bridge decks (section 30) - aircraft never land
+        ``avoid_decks``: skip bridge decks (section 32) - aircraft never land
         or set a vehicle down there.  Passengers stepping out of a ground
         troop carrier (``avoid_decks=False``) may: the carrier itself stands
         on the deck."""
@@ -3364,6 +3364,7 @@ class World(StormMixin, BridgeMixin):
                     found += 1
                 e.reveal(dd.duration)
         b.recon_cd = dd.cooldown
+        b.detect_t = dd.duration
         self.emit("detector", pid=b.owner, id=b.id, x=b.x, y=b.y, radius=dd.radius_px,
                   found=found, duration=dd.duration)
         return True
@@ -3480,6 +3481,34 @@ class World(StormMixin, BridgeMixin):
             u.fortify_t = max(0.0, min(f.deploy_time, left))
             n += 1
             self.emit("fortify", pid=u.owner, id=u.id, state=u.fortify_state, x=u.x, y=u.y)
+        return n
+
+    @staticmethod
+    def can_stance(u) -> bool:
+        """Armed fighters (not builders, harvesters or medics) have a stance."""
+        d = u.defn
+        return (u.kind == "unit" and bool(u.weapons) and not d.can_harvest and not d.can_build
+                and not d.can_heal and not u.immobile)
+
+    def cmd_stance(self, ids, stance: Optional[str] = None) -> int:
+        """Set the stance of fighters: "normal", "offense" (chase enemies far longer) or
+        "defense" (stay around the post).  ``None`` cycles normal -> offense -> defense.
+        Returns the number changed."""
+        n = 0
+        for u in self._units(ids):
+            if not self.can_stance(u):
+                continue
+            want = stance
+            if want is None:
+                want = STANCES[(STANCES.index(u.stance) + 1) % len(STANCES)]
+            if want not in STANCES or want == u.stance:
+                continue
+            u.stance = want
+            if want == "defense" and u.order in ("idle", "guard"):
+                u.guard_pos = (u.x, u.y)         # defends where it stands now
+            if u.order in ("idle", "guard") and u.chase_pos is not None:
+                u.chase_pos = None
+            n += 1
         return n
 
     def cmd_fire_on_sight(self, ids, on: Optional[bool] = None) -> int:
@@ -5155,6 +5184,8 @@ class World(StormMixin, BridgeMixin):
                                   "inner": inner, "outer": outer}
         if d.can_fire_on_sight:
             out["fire_on_sight"] = {"on": u.fire_on_sight}
+        if self.can_stance(u):
+            out["stance"] = {"value": u.stance}
         if d.can_hold_fire:
             out["hold_fire"] = {"on": u.hold_fire,
                                 "paused": u.order if u.hold_fire and u.order == "bombard"
@@ -5385,7 +5416,7 @@ class World(StormMixin, BridgeMixin):
         ``"attack"`` (also: bulldozers ramming, fortified artillery
         bombarding a clicked own sniper mark), ``"rebuild_bridge"`` /
         ``"repair_bridge"`` (bulldozers on a seen destroyed / damaged bridge,
-        section 30), ``"pickup"`` (also: infantry
+        section 32), ``"pickup"`` (also: infantry
         boarding a clicked own transport), ``"move"`` or ``""`` (no own
         units).  The most specific action of the group wins.
         """
@@ -5440,7 +5471,7 @@ class World(StormMixin, BridgeMixin):
         rest = []
         if target is None and x is not None and y is not None and self.bridges:
             # bulldozers: a right-click on a seen destroyed / damaged bridge
-            # rebuilds / repairs it (section 30)
+            # rebuilds / repairs it (section 32)
             br = self.bridge_at(x, y, pid)
             if self.bridge_needs_work(br):
                 dz = [u for u in units if self.can_work_bridge(u)]
@@ -5783,7 +5814,7 @@ class World(StormMixin, BridgeMixin):
 
     def _refresh_docks(self) -> None:
         """Put the dock of every rig / refinery on the first passable ring
-        tile (south first).  A bridge deck (section 30) is only taken when
+        tile (south first).  A bridge deck (section 32) is only taken when
         no land tile is free: the deck can fall, and with it the dock."""
         deck = self.bridge_on_tile if self.bridges else None
         for e in self.entities.values():
@@ -6057,7 +6088,7 @@ class World(StormMixin, BridgeMixin):
                     self.damage(e, p.damage * f * self.warhead_factor(w.warhead, e),
                                 p.owner, p.shooter_id)
         if self.bridges and not p.air:
-            # section 30: splash always, the direct hit only for point fire
+            # section 32: splash always, the direct hit only for point fire
             self.damage_bridges(p.x, p.y, splash, p.damage, w.warhead, p.owner,
                                 direct=p.target_id is None, falloff=w.splash_falloff)
         self.emit("impact", x=p.x, y=p.y, z=p.z, warhead=w.warhead, splash=splash)
@@ -6161,7 +6192,8 @@ class World(StormMixin, BridgeMixin):
             return
         self._help_t[victim.id] = now
         owner = victim.owner
-        radius = (HELP_RADIUS_BUILDING if victim.kind == "building" else HELP_RADIUS_UNIT) * TILE
+        base_radius = (HELP_RADIUS_BUILDING if victim.kind == "building" else HELP_RADIUS_UNIT) * TILE
+        radius = base_radius * 1.5     # offense units come from further (stance filter below)
         seen = self.is_visible_to(attacker, owner)
         vx, vy = victim.x, victim.y
         for u in self._query(vx, vy, radius):
@@ -6171,7 +6203,9 @@ class World(StormMixin, BridgeMixin):
             d = u.defn
             if (d.can_heal or d.can_field_repair or d.can_harvest or d.can_build
                     or u.carried_by is not None or getattr(u, "hold_fire", False)
-                    or not u.fire_on_sight):
+                    or not u.fire_on_sight or u.stance == "defense"):
+                continue                    # (a defending unit holds its post)
+            if u.stance != "offense" and math.hypot(u.x - vx, u.y - vy) > base_radius:
                 continue
             cur = self.get(u.target_id) if u.target_id is not None else None
             if cur is not None and cur.alive:
@@ -6593,20 +6627,45 @@ class World(StormMixin, BridgeMixin):
             return False, "Unload the oil at a refinery first"
         return True, ""
 
+    def nearest_main_building(self, u: Unit):
+        """The own finished main building (Command Center / Stronghold) nearest to ``u``."""
+        best, bd = None, 1e18
+        for b in self.buildings_of(u.owner):
+            if b.alive and b.complete and b.role == "main_building":
+                d = math.hypot(b.x - u.x, b.y - u.y)
+                if d < bd:
+                    best, bd = b, d
+        return best
+
+    def apply_tanker(self, u: Unit, on: bool) -> None:
+        """The actual mode switch (orders end; a tanker cannot build or repair)."""
+        u.clear_orders(self)
+        u.tanker = bool(on)
+        u.defn = data.tanker_def(u.faction) if on else data.unit_def(u.faction, "bulldozer")
+        u.harvest_state = ""
+        self.emit("tanker_mode", pid=u.owner, id=u.id, on=bool(on), x=u.x, y=u.y)
+
     def cmd_tanker(self, ids, on: bool) -> int:
-        """Switch bulldozers between build mode and tanker mode.  Returns the
-        number switched.  Orders end; a tanker cannot build or repair."""
+        """Switch bulldozers between build mode and tanker mode.  A bulldozer must
+        be at its main building to change: next to it it switches at once, else it
+        drives there first (order ``modechange``).  Returns the number switched or
+        sent."""
         n = 0
         for u in self._units(ids):
             ok, reason = self.can_set_tanker(u.id, on)
             if not ok:
                 self.emit("cannot_build", pid=u.owner, reason=reason)
                 continue
-            u.clear_orders(self)
-            u.tanker = bool(on)
-            u.defn = data.tanker_def(u.faction) if on else data.unit_def(u.faction, "bulldozer")
-            u.harvest_state = ""
-            self.emit("tanker_mode", pid=u.owner, id=u.id, on=bool(on), x=u.x, y=u.y)
+            hq = self.nearest_main_building(u)
+            if hq is None:
+                self.emit("cannot_build", pid=u.owner, reason="Needs a main building to change mode")
+                continue
+            if point_rect_dist(u.x, u.y, *hq.rect_px()) <= MODE_CHANGE_REACH * TILE:
+                self.apply_tanker(u, on)
+            else:
+                u.clear_orders(self)
+                u.order = "modechange"
+                u.mode_bid, u.mode_want, u.tries = hq.id, bool(on), 0
             n += 1
         return n
 
@@ -7401,7 +7460,7 @@ class World(StormMixin, BridgeMixin):
             w.sites = [dict(s) for s in d["sites"]]
         else:
             w._make_sites()                                         # (old saves: fresh ruins)
-        w._bridges_from_dict(d)                                     # (section 30)
+        w._bridges_from_dict(d)                                     # (section 32)
         w.next_barrel_id = int(d.get("next_barrel_id", 1 + max((b["id"] for b in w.barrels),
                                                                default=0)))
         w.next_mark_id = int(d.get("next_mark_id", 1))

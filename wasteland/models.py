@@ -2743,7 +2743,7 @@ def wall_model(faction: str, mask: int, state: str = "complete") -> Model:
 
 
 # ---------------------------------------------------------------------------
-# bridges (ARCHITECTURE.md section 30)
+# bridges (ARCHITECTURE.md section 32)
 # ---------------------------------------------------------------------------
 
 #: looks of a bridge sprite: standing, damaged (sagging, charred), fallen

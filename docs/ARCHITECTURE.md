@@ -477,8 +477,9 @@ its missing artillery weight to the Scrap Crawler; both build fewer
 helicopters the more ground anti-air they see. On normal and hard (profile key
 `army_spill`, never easy) oil banked above 2500 stretches `army_cap` by up to
 half, and a normal or hard AI with 4000+ oil adds its second factory from
-10 min. The hard Coalition AI saves for its missile launcher only from 14 min
-(was 12). A broke AI whose oil rigs are all gone sells a spare harvester on its
+10 min. The hard Coalition AI's launcher is due at 11 min (`launcher_wait` 120)
+and it saves for the first missile at once (`missile_first`, `missile_reserve`
+500), so the missile usually flies before the game is decided. A broke AI whose oil rigs are all gone sells a spare harvester on its
 repair pad, then a building, to rebuild one; a harvester sent there goes back
 to work when the sale is no longer needed.
 
@@ -2720,7 +2721,7 @@ units only matter for new games.
 
 - **Landing on a pad:** `PAD_ALTITUDE` is 1 px (the skids touch the pad); aircraft descend at `DESCEND_RATE` (26 px/s, slower than the 60 px/s climb). On the pad the sprite stops bobbing and the rotor slows (`View`'s `grounded`).
 - **Low power:** the cruise missile keeps loading at `LOW_POWER_MISSILE_FACTOR` (0.5) instead of pausing; only a disabled or unfinished launcher halts. The repair station keeps repairing at `LOW_POWER_REPAIR_FACTOR` (0.5), as before.
-- **Air targets:** the Buggy's and Patrol Jeep's machine guns (`buggy_mg`, `jeep_mg`) now have `targets_air`. The Light / Lamp Tower's `tower_mg` already did.
+- **Air targets:** (reverted later, section 30) the Buggy's and Patrol Jeep's machine guns (`buggy_mg`, `jeep_mg`) had `targets_air` here.
 
 ### 19.y Raiders armour classes and flame immunity
 
@@ -3427,8 +3428,55 @@ except the harvester sale fixes.) No AI errors. Hard stays at the Raiders' edge 
 and medium seeds 3-10, and held-out seeds came out a little lower each time. Before the
 launcher went back to 14 min, small hard was 10-11-11 / 4-6-6 (45 % pooled).
 
+## 30. Rules fixes: ground-only guns, no Scrap Crawler fortify, hard launcher
 
-## 30. Water level and bridges
+- **Ground-only guns:** `tower_mg` (Light Tower / Lamp Tower), `buggy_mg` and
+  `jeep_mg` have no `targets_air`. Air defence comes from flak, rockets, the IFV,
+  Hawks / Vultures and the main building's `hq_machine_cannon`.
+  `ai.AIR_DEFENSE_UNITS` no longer lists the Buggy or Patrol Jeep.
+- **Scrap Crawler:** `data._build_units` strips `fortify` from the Raiders'
+  `heavy` (ability and `FortifyDef`). The Coalition's Bastion Tank keeps it.
+  The Raiders AI therefore has no home gun (`AIController._home_gun` is False
+  for every Raider unit).
+- **Hard cruise missile launcher** (Coalition only): `launcher_wait` 120 (due at
+  `launcher_after` 540 + 120 = 11 min, was 14), `missile_reserve` 500 (was 1000),
+  and the new profile key `missile_first` (hard only): until the first missile is
+  bought, production saves for it at once instead of waiting for
+  `MISSILE_IDLE_SAVE` or `MISSILE_ARMY_SHARE`. Small hard, 35 min, seeds 3-18:
+  Coalition 8, Raiders 12, undecided 12 (before: 9-13-10); 23 missiles bought
+  and 14 launched in 32 games, with a launch in 13 games.
+- **AI crash fix:** `_manage_mutants` drops a sabotage raid whose target
+  building no longer exists (it called `is_visible_to(None)`).
+
+## 31. Mode change at the main building, stances, detector waves
+
+* **Bulldozer mode change.** `World.cmd_tanker(ids, on)` no longer switches in place:
+  a bulldozer within `MODE_CHANGE_REACH` (2 tiles) of its nearest own finished
+  `main_building` switches at once (`World.apply_tanker`); otherwise it gets order
+  `modechange` with `Unit.mode_bid` / `mode_want` (both saved) and walks next to the
+  building (`Unit._update_modechange`, retries `MAX_BUILD_TRIES`), then runs the same
+  `can_set_tanker` check. Any new order (`clear_orders`) cancels it. No main building:
+  `cannot_build` "Needs a main building to change mode". The AI's `_manage_tankers`
+  skips tankers/builders that are still walking (`modechange`).
+* **Stances.** `Unit.stance` in `entities.STANCES` ("normal" default, "offense",
+  "defense"; saved). `World.can_stance(u)` (armed, not harvester/builder/medic, not
+  immobile), `World.cmd_stance(ids, stance=None)` (None cycles; defense re-anchors
+  `guard_pos` where the unit stands). `Unit.leash_limits()` replaces the fixed
+  `LEASH_PX` / `CHASE_MARGIN_PX` in `_engage`: offense 16 / 10 tiles
+  (`OFFENSE_*`), defense 1 / 0.5 tiles (`DEFENSE_*`), normal 6 / 3. Offense also
+  searches `max_range + 10 tiles` for an auto target (`acquire_radius`). Calls for
+  help (`World._call_for_help`) reach 1.5x as far but only offense units use the
+  extra reach; defense units never answer. HUD: one `stance` button (hotkey `,`) after
+  PATROL in `ABILITY_ORDER`, state `ability_state(id)["stance"]["value"]`. The AI keeps
+  every unit on "normal".
+* **Detector waves.** `Building.detect_t` (saved) is set to `DetectorDef.duration` by
+  `cmd_detect` and counts down in `Building.update`. `WorldRenderer._draw_detectors`
+  draws, while it is positive, four phase-shifted expanding rings, a faint dashed
+  outline and a sweeping arm out to the detector radius (green for the viewer's
+  own, orange for an enemy building that is visible to the viewer).
+
+
+## 32. Water level and bridges
 
 User request: an option for maps with more water (naval units come later) and bridges that can be
 destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"high"`,
@@ -3436,7 +3484,7 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
 `tests/test_v30_water_map.py` (map), `tests/test_v30_bridges.py` (simulation),
 `tests/test_v30_bridge_ui.py` (graphics / UI).
 
-### 30.1 Map (`mapgen.py`)
+### 32.1 Map (`mapgen.py`)
 - New tile `BRIDGE` (9): passable, not buildable, `SPEED_MULT` 1.1; `WATER_SURFACE =
   {WATER, BRIDGE}`. A standing deck is BRIDGE, a fallen one WATER; the `Bridge` objects persist
   (`GameMap.bridges`, indexed by `id`: deck `tiles` sorted, `horizontal`, `width` 1 | 2, `ends`
@@ -3457,7 +3505,7 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   start reaches every other by ground; on "high" the largest 2x2-navigable water component holds
   >= 90 % of the water. Heights: a deck sits at water height.
 
-### 30.2 Simulation (`bridges.py`, `BridgeMixin`, a base class of `World`)
+### 32.2 Simulation (`bridges.py`, `BridgeMixin`, a base class of `World`)
 - `World(..., water="normal", generator=None)`: None = `GENERATOR_VERSION`. `world.bridges` is a
   list of dicts indexed like `map.bridges`: `{"id", "hp", "max_hp" (BRIDGE_HP_PER_TILE x deck tiles),
   "state": "intact" | "collapsing" | "destroyed", "t", "progress" (0..1 rebuild of a fallen deck),
@@ -3484,7 +3532,7 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   path finder), unit fields `bridge_id`, `bridge_progress`, `fire_bridge`, AI counter
   `bridge_rebuilds`; all read with defaults (old saves: generator 1, no bridges).
 
-### 30.3 Rendering
+### 32.3 Rendering
 - **Terrain** (`terrain.py`): BRIDGE is drawn exactly like WATER everywhere (`_WET`: hill-shade
   height, `_compute_water_depth`, decal placement, the `_draw_water` mask, the minimap colour and
   depth). Nothing of a bridge is baked into the chunks or the cached minimap, so a deck falling or
@@ -3520,7 +3568,7 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   -> "crumble"; rebuilt / repaired -> "repaired"; a bulldozer rebuilding plays the construction
   work sound (no new sound, `SYNTH_VERSION` unchanged).
 
-### 30.4 Input, HUD, menus
+### 32.4 Input, HUD, menus
 - **Input**: "attack_bridge" shows `input.BRIDGE_ATTACK_CURSOR` ("force_attack", via `attack_cursor`); the ATTACK preview reads "ATTACK
   BRIDGE" with its hp; the marker sits on the bridge centre. Smart actions map through
   `input.BRIDGE_WORK_CURSORS` ("rebuild_bridge" -> "build", "repair_bridge" ->

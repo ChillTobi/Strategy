@@ -1805,7 +1805,7 @@ class Effects:
         surf.blit(img, (sx - 5, sy - 5), special_flags=pygame.BLEND_RGB_ADD)
 
     # ------------------------------------------------------------------
-    # -- bridges (section 30) ---------------------------------------------------
+    # -- bridges (section 32) ---------------------------------------------------
     def _bridge_def(self, bid):
         w = self.world
         try:

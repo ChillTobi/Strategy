@@ -1,4 +1,4 @@
-"""Bridges: destroyable, rebuildable crossings over water (ARCHITECTURE.md section 30).
+"""Bridges: destroyable, rebuildable crossings over water (ARCHITECTURE.md section 32).
 
 ``BridgeMixin`` is a base class of :class:`wasteland.world.World` (like
 :class:`wasteland.weather.StormMixin`).  The map (generator 2+) supplies the

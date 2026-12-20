@@ -111,10 +111,10 @@ PATROL_COLOR = (120, 200, 255)
 ATTACK_CURSORS = {"attack": "attack", "force_attack": "force_attack",
                   "attack_ground": "attack_ground", "bomb": "bomb", "ram": "ram",
                   "bombard": "bombard"}
-#: section 30: ATTACK mode on a standing bridge (``"attack_bridge"``): a
+#: section 32: ATTACK mode on a standing bridge (``"attack_bridge"``): a
 #: neutral target, the yellow force-attack cursor
 BRIDGE_ATTACK_CURSOR = "force_attack"
-#: section 30: bridge work actions (``World.smart_action`` / the REPAIR mode)
+#: section 32: bridge work actions (``World.smart_action`` / the REPAIR mode)
 #: -> the cursor they show and the command marker they leave
 BRIDGE_WORK_CURSORS = {"rebuild_bridge": "build", "repair_bridge": "repair_building"}
 
@@ -854,7 +854,7 @@ class InputController:
                 w.cmd_smart(ids, wx, wy)
             br = self._bridge_work_at(wx, wy) if target is None else None
             if br is not None and kind in ("build", "repair_building"):
-                # section 30: bulldozers sent to rebuild / repair a bridge
+                # section 32: bulldozers sent to rebuild / repair a bridge
                 cx, cy = w.bridge_centre(br["id"])
                 self._add_marker(cx, cy, kind)
             elif target is not None and (kind in SMART_CURSORS or kind == "ignite") \
@@ -1163,7 +1163,7 @@ class InputController:
 
     def _bridge_work_at(self, wx: float, wy: float) -> Optional[dict]:
         """The seen bridge under (wx, wy) a bulldozer could work on
-        (destroyed: rebuild, damaged: repair), or None (section 30)."""
+        (destroyed: rebuild, damaged: repair), or None (section 32)."""
         w = self.world
         if not getattr(w, "bridges", None):
             return None
@@ -2030,7 +2030,7 @@ class InputController:
 
     def _ground_passable_as_known(self, tx: int, ty: int, wx: float, wy: float) -> bool:
         """Is tile (tx, ty) passable for ground units as this player knows
-        it?  A bridge deck counts as the player last saw it (section 30: a
+        it?  A bridge deck counts as the player last saw it (section 32: a
         deck that fell or was rebuilt in the fog must not change the cursor)."""
         w = self.world
         if getattr(w, "bridges", None):
@@ -2793,7 +2793,7 @@ class InputController:
         return (st, br["hp"] / max(1.0, br["max_hp"]), float(br.get("progress", 0.0)), st)
 
     def _draw_bridge_label(self, surf: pygame.Surface) -> bool:
-        """Hover plate over a seen bridge (section 30): its state (hp, fallen,
+        """Hover plate over a seen bridge (section 32): its state (hp, fallen,
         rebuild progress, as last seen), what a bulldozer would do (with the
         oil cost) and that explosives can bring it down."""
         cam = self.camera

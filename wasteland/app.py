@@ -534,7 +534,7 @@ class LoadingScene(Scene):
         terrain.prerender_all(self._cb(0.14, 0.5))
         terrain.minimap_base(sidebar_metrics(app.screen.get_height())[1])
         if getattr(world.map, "bridges", None) and hasattr(app.sprites, "warm_bridges"):
-            # section 30: the standing and fallen looks of the map's bridges
+            # section 32: the standing and fallen looks of the map's bridges
             app.sprites.warm_bridges(world.map.bridges)
         if not app.sprites_ready:
             self._set("Building 3D models", 0.5)

@@ -16,7 +16,7 @@ looks like a path (contains a directory separator or ends in ``.sav`` /
 ``name``, ``human_pid``, ``human_faction``, ``difficulty``, ``map_size``,
 ``seed``, ``game_time``, ``camera`` ([x, y] world px), ``date`` (unix time),
 ``players`` (count, section 26), ``map_type``, ``weather`` and ``water``
-(section 30; older saves lack the last four: 2, "mixed", "clear", "normal").
+(section 32; older saves lack the last four: 2, "mixed", "clear", "normal").
 """
 from __future__ import annotations
 

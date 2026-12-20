@@ -2345,7 +2345,7 @@ class SoundManager:
             elif t in ("storm_crash", "storm_damage") and event.get("pid") == self.human_pid:
                 self.play("explosion_medium" if t == "storm_crash" else "crumble", 1.0, x, y)
             elif t == "bridge_destroyed":
-                # section 30: the deck blows apart and crashes into the water
+                # section 32: the deck blows apart and crashes into the water
                 self.play("explosion_large", 1.0, x, y)
                 self.schedule(0.25, "collapse", 1.0, x, y)
             elif t == "bridge_damaged":

@@ -1,4 +1,4 @@
-"""Destroyable, rebuildable bridges: the simulation side (ARCHITECTURE.md section 30).
+"""Destroyable, rebuildable bridges: the simulation side (ARCHITECTURE.md section 32).
 
 Most tests use a hand-made arena: flat DIRT, a 6 tile wide river (x 20..25)
 over the whole map height and one 2 tile wide bridge across it (rows 30, 31).

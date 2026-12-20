@@ -531,7 +531,7 @@ class SpriteBank:
             self._wall_sprites[key] = spr
         return spr
 
-    # -- bridges (section 30) --------------------------------------------------
+    # -- bridges (section 32) --------------------------------------------------
     @staticmethod
     def _bridge_key(n_water: int, width: int, state: str, variant: int,
                     horizontal: bool) -> tuple:
