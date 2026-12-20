@@ -3045,9 +3045,18 @@ def _oil_reservoir(f, P):
                                                          (6.6, shell, False)], n=14):
             m.add(part)
         m.add(cylinder(11.6, 0.8, 14, P.concrete2, x=cx, y=16, z=13.5))
-        m.add(cylinder(2.2, 2.0, 8, P.metal, x=cx, y=16, z=14.3))
+        m.add(dome(10.6, 3.2, 14, 3, shell, x=cx, y=16, z=14.3))               # domed roof
+        m.add(cylinder(2.2, 2.0, 8, P.metal, x=cx, y=16, z=17.3))
+        m.add(cylinder(11.4, 0.5, 14, P.hazard, x=cx, y=16, z=1.5))            # hazard foot band
+        m.add(box_at(cx - 3, 3.0, 1.5, cx + 3, 5.0, 5.0, P.dark))              # inlet valve housing
+        m.add(cylinder(1.4, 1.0, 8, (170, 40, 30), x=cx, y=4.0, z=5.0))        # red valve wheel
         m.add(box_at(cx + 7, 26, 1.5, cx + 9, 28, 12.5, P.hazard))        # ladder rail
     m.add(beam((18, 16, 4.0), (46, 16, 4.0), 1.6, 1.6, P.dark))              # pipe between
+    m.add(beam((18, 16, 14.2), (46, 16, 14.2), 1.0, 0.5, P.metal))           # roof catwalk
+    m.add(beam((18, 26, 3.0), (46, 26, 3.0), 1.1, 1.1, P.dark))              # lower manifold
+    m.add(box_at(30, 20, 1.5, 34, 28, 3.0, P.dark))                          # pipe saddle
+    m.add(box_at(1, 1, 1.5, 63, 2.5, 3.2, P.concrete))                       # bund wall (front)
+    m.add(box_at(1, 29.5, 1.5, 63, 31, 3.2, P.concrete))
     m.add(box_at(27, 5, 1.5, 37, 9, 4.5, P.metal))                           # pump box
     return m, None, None, [], 16.0, {}
 
@@ -3367,6 +3376,19 @@ def _garrison(floors: int):
         for j in range(int((H - 6) // 7)):
             m.add(box_at(4, 4 + j * 7, z + 4.0, 8, 10 + j * 7, z + 7.0, sandr))
             m.add(box_at(W - 8, 4 + j * 7, z + 4.0, W - 4, 10 + j * 7, z + 7.0, sandr))
+        # broken-off corner of the top floor, rebar and rubble heaps around the base
+        m.add(box_at(W - 14, 3, z + 1.6, W - 3, 13, z + 6.5, P.dark))          # collapsed corner void
+        for k in range(4):
+            m.add(beam((W - 12 + k * 2.6, 6, z + 1.6), (W - 11 + k * 2.6, 7, z + 10.5 + (k % 2) * 2.5),
+                       0.35, 0.35, (70, 52, 40)))                                # bent rebar
+        m.add(box_at(0, 0, 0, 7, 6, 3.4, P.concrete2))
+        m.add(box_at(W - 6, H - 5, 0, W + 1, H, 2.6, P.concrete2))
+        m.add(box_at(2, H - 7, 0, 8, H - 1, 2.0, P.concrete3))
+        for fl in range(floors):                                                 # dark window frames + crack
+            zf = 1.2 + fl * 15.0
+            m.add(box_at(5, H * 0.3, zf + 4.0, 5.5, H * 0.3 + 5.0, zf + 11.0, (12, 12, 10)))
+            m.add(box_at(5, H * 0.3 - 0.6, zf + 3.4, 5.6, H * 0.3 + 5.6, zf + 4.0, P.concrete2))
+            m.add(box_at(W * 0.55, 5, zf + 2.0, W * 0.55 + 0.9, 5.4, zf + 14.0, P.dark))   # crack
         m.add(box_at(W / 2 - 6, H / 2 - 5, z + 1.6, W / 2 + 6, H / 2 + 5, z + 5.0, P.dark))
         m.add(box_at(W / 2 - 4, H / 2 - 3, z + 5.0, W / 2 + 4, H / 2 + 3, z + 5.6, P.metal))
         # sandbag wall along the front

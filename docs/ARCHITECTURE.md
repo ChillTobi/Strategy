@@ -3757,3 +3757,9 @@ embers, a convoy of tank / truck / buggy silhouettes on the road (dust behind it
 helicopter fly-bys every 14-26 s, vultures circling, distant explosions flashing on the horizon every 4-9 s, and a
 rocket with a smoke trail every 16-30 s that ends in a flash. The layers are cached per window size (`_build`);
 the scene costs about 5 ms per frame at 1100x650.
+
+## 42. Building model and menu skyline polish
+
+- `models._oil_reservoir`: domed roofs, a roof catwalk, a lower manifold, hazard foot bands, valve housings with red valve wheels and a raised bund wall (the 2 x 1 footprint and light plating are unchanged).
+- `models._garrison`: a broken-off roof corner with bent rebar, rubble heaps at the base, window frames and a crack per floor. The 5/8/12 capacity, the sandbags and the banner are unchanged.
+- `menus.Backdrop._detail_building`: every skyline silhouette now gets floor slabs, a window grid (about 55% knocked out, some lit), a sunlit left edge and a dark right edge, sometimes a collapsed corner with a hanging slab, rooftop water tanks or aerials, and dangling cables. It is baked into the cached layers, so it costs nothing per frame.
