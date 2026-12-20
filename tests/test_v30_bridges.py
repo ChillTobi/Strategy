@@ -444,7 +444,7 @@ def test_tankers_and_other_units_do_not_rebuild():
     w = arena()
     bring_down(w)
     t = w.spawn_unit(0, "bulldozer", T(14), T(31))
-    w.cmd_tanker([t.id], True)
+    w.apply_tanker(t, True)                 # tanker mode (no main building in the arena)
     tank = w.spawn_unit(0, "heavy", T(14), T(33))
     assert w.cmd_rebuild_bridge([t.id, tank.id], 0) == 0
 
