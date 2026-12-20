@@ -38,18 +38,34 @@ def _lerp(a, b, t):
 
 
 class Backdrop:
-    """Animated post-apocalyptic skyline, cached per window size."""
+    """Animated post-apocalyptic skyline, cached per window size.
+
+    The scene is built from separate layers that sway against each other (parallax):
+    sky with a hazy sun and slow god rays, a far and a near ruined skyline, a hazy
+    ground layer with a moving convoy, and the foreground (broken highway, pylon,
+    rubble). On top of that the scene is alive: smoke columns with flickering fire
+    glow and rising embers, distant explosions flashing on the horizon, a rocket
+    streaking across, helicopters crossing the sky, vultures circling and drifting dust.
+    """
+
+    PAD = 48                     # extra width of the swaying layers (px at 720p)
 
     def __init__(self, seed: int = 1983):
         self.seed = seed
-        self._cache: Dict[Tuple[int, int], pygame.Surface] = {}
-        self._fg: Dict[Tuple[int, int], pygame.Surface] = {}
+        self._cache: Dict[Tuple[int, int], dict] = {}
         self._emitters: Dict[Tuple[int, int], List[Tuple[float, float, float]]] = {}
         self._puffs: List[pygame.Surface] = []
-        self._haze: Dict[Tuple[int, int], pygame.Surface] = {}
+        self._glows: Dict[int, pygame.Surface] = {}
         self.t = 0.0
         self._particles: List[list] = []
+        self._embers: List[list] = []
+        self._actors: List[dict] = []
+        self._flashes: List[dict] = []
         self._rng = random.Random(seed)
+        self._next_heli = 5.0
+        self._next_flash = 3.0
+        self._next_rocket = 9.0
+        self._seeded: set = set()
 
     # -- static layers ----------------------------------------------------
     def _sky(self, w: int, h: int) -> pygame.Surface:
@@ -59,6 +75,12 @@ class Backdrop:
             t = y / max(1, h - 1)
             c = _lerp(top, mid, t / 0.55) if t < 0.55 else _lerp(mid, low, (t - 0.55) / 0.45)
             pygame.draw.line(s, c, (0, y), (w, y))
+        # a few stars high up where the sky is still dark
+        srng = random.Random(self.seed + 11)
+        for _ in range(60):
+            x, y = srng.randrange(w), srng.randrange(0, int(h * 0.22))
+            v = srng.randrange(90, 190) * (1.0 - y / (h * 0.3))
+            s.set_at((x, y), (int(v), int(v * 0.8), int(v * 0.65)))
         # hazy sun
         sun = pygame.Surface((w // 4, w // 4), pygame.SRCALPHA)
         cx = cy = w // 8
@@ -80,6 +102,22 @@ class Backdrop:
         band = pygame.transform.smoothscale(band, (lw // 2, lh // 2))
         s.blit(pygame.transform.smoothscale(band, (w, h)), (0, 0))
         return s
+
+    def _rays(self, w: int, h: int) -> pygame.Surface:
+        """Slow god rays fanning out of the sun through the dusty air."""
+        s = pygame.Surface((w, h), pygame.SRCALPHA)
+        sx, sy = int(w * 0.68), int(h * 0.38)
+        rng = random.Random(self.seed + 21)
+        for _ in range(11):
+            ang = math.radians(rng.uniform(60, 150))
+            spread = math.radians(rng.uniform(1.5, 4.5))
+            ln = h * rng.uniform(0.8, 1.3)
+            pts = [(sx, sy),
+                   (sx + math.cos(ang - spread) * ln, sy + math.sin(ang - spread) * ln),
+                   (sx + math.cos(ang + spread) * ln, sy + math.sin(ang + spread) * ln)]
+            pygame.draw.polygon(s, (255, 190, 120, rng.randrange(9, 20)), pts)
+        return pygame.transform.smoothscale(
+            pygame.transform.smoothscale(s, (max(8, w // 3), max(8, h // 3))), (w, h))
 
     @staticmethod
     def _building(rng: random.Random, x: int, base: int, bw: int, bh: int):
@@ -232,6 +270,13 @@ class Backdrop:
                                             (cx + 44, cy - 12), (cx + 44, cy)])
         pygame.draw.circle(s, (8, 6, 6), (cx - 24, cy), 8)
         pygame.draw.circle(s, (8, 6, 6), (cx + 28, cy), 8)
+        # a crashed helicopter hulk lying in the rubble
+        hx, hy = int(w * 0.30), ground + 14
+        pygame.draw.ellipse(s, (14, 9, 9), (hx - 34, hy - 16, 62, 24))
+        pygame.draw.polygon(s, (14, 9, 9), [(hx + 24, hy - 8), (hx + 64, hy - 14), (hx + 66, hy - 9),
+                                            (hx + 26, hy + 2)])
+        pygame.draw.line(s, (14, 9, 9), (hx - 10, hy - 16), (hx - 54, hy - 26), 2)    # bent rotor
+        pygame.draw.line(s, (14, 9, 9), (hx - 10, hy - 16), (hx + 30, hy - 30), 2)
         # bottom vignette
         vg = pygame.Surface((1, 64), pygame.SRCALPHA)
         for y in range(64):
@@ -239,26 +284,30 @@ class Backdrop:
         s.blit(pygame.transform.scale(vg, (w, int(h * 0.2))), (0, h - int(h * 0.2)))
         return s
 
-    def _build(self, w: int, h: int) -> pygame.Surface:
-        surf = self._sky(w, h)
+    def _build(self, w: int, h: int) -> dict:
+        pad = max(24, int(self.PAD * h / 720))
+        wp = w + 2 * pad
         base_far, base_mid = int(h * 0.80), int(h * 0.86)
-        far = self._skyline(w, h, base_far, (120, 66, 46), 0.12, 0.34, 0.9, self.seed + 2,
+        far = self._skyline(wp, h, base_far, (120, 66, 46), 0.12, 0.34, 0.9, self.seed + 2,
                             windows=(255, 150, 70, 150))
         far.set_alpha(150)
-        surf.blit(far, (0, 0))
-        # haze between layers
+        # haze between the layers, drawn into the far layer's lower part
         hz = pygame.Surface((1, 32), pygame.SRCALPHA)
         for y in range(32):
             hz.set_at((0, y), (220, 140, 80, int(110 * math.sin(y / 31 * math.pi))))
-        surf.blit(pygame.transform.smoothscale(hz, (w, int(h * 0.22))), (0, int(h * 0.62)))
-        mid = self._skyline(w, h, base_mid, (52, 30, 26), 0.10, 0.42, 0.75, self.seed + 3,
+        haze = pygame.transform.smoothscale(hz, (wp, int(h * 0.22)))
+        mid = self._skyline(wp, h, base_mid, (52, 30, 26), 0.10, 0.42, 0.75, self.seed + 3,
                             windows=(255, 120, 50, 170))
-        surf.blit(mid, (0, 0))
-        surf.blit(self._foreground(w, h), (0, 0))
         rng = random.Random(self.seed + 9)
         self._emitters[(w, h)] = [(rng.uniform(0.08, 0.92) * w, base_mid - rng.uniform(0.08, 0.3) * h,
                                    rng.uniform(0.6, 1.4)) for _ in range(4)]
-        return surf.convert() if pygame.display.get_surface() is not None else surf
+        conv = pygame.display.get_surface() is not None
+        def cv(x, alpha=False):
+            return (x.convert_alpha() if alpha else x.convert()) if conv else x
+        layers = dict(pad=pad, sky=cv(self._sky(w, h)), rays=cv(self._rays(w, h), True),
+                      far=cv(far, True), haze=cv(haze, True), mid=cv(mid, True),
+                      fg=cv(self._foreground(w, h), True))
+        return layers
 
     def _puff_imgs(self) -> List[pygame.Surface]:
         if not self._puffs:
@@ -270,46 +319,237 @@ class Backdrop:
                 self._puffs.append(s)
         return self._puffs
 
+    def _glow(self, r: int) -> pygame.Surface:
+        """Soft orange fire glow (additive)."""
+        g = self._glows.get(r)
+        if g is None:
+            g = pygame.Surface((r * 2, r * 2))
+            for i in range(r, 0, -2):
+                k = (1 - i / r) ** 2
+                pygame.draw.circle(g, (int(210 * k), int(100 * k), int(34 * k)), (r, r), i)
+            self._glows[r] = g
+        return g
+
     # -- animation --------------------------------------------------------
+    def _spawn_convoy(self, size: Tuple[int, int]) -> None:
+        w, h = size
+        rng = self._rng
+        x = -40.0
+        direction = 1 if rng.random() < 0.6 else -1
+        if direction < 0:
+            x = w + 40.0
+        for kind in rng.sample(("tank", "truck", "buggy", "tank", "truck"), 4):
+            self._actors.append(dict(type="car", kind=kind, x=x, dir=direction, t=0.0,
+                                     speed=rng.uniform(16, 22) * h / 720))
+            x -= direction * rng.uniform(70, 100) * h / 720
+
     def update(self, dt: float, size: Tuple[int, int]) -> None:
         self.t += dt
         rng = self._rng
+        w, h = size
+        if size not in self._seeded:                      # a convoy is already on the road
+            self._seeded.add(size)
+            self._actors = [a for a in self._actors if a["type"] != "car"]
+            self._spawn_convoy(size)
+            for a in self._actors:
+                if a["type"] == "car":
+                    a["x"] += a["dir"] * w * 0.15
+            self._actors = [a for a in self._actors if a["type"] != "bird"]
+            for k in range(3):
+                self._actors.append(dict(type="bird", cx=rng.uniform(0.2, 0.7) * w,
+                                         cy=rng.uniform(0.1, 0.22) * h, rx=rng.uniform(60, 130),
+                                         ry=rng.uniform(14, 30), ph=rng.uniform(0, 6.28),
+                                         sp=rng.uniform(0.25, 0.4), t=0.0))
         ems = self._emitters.get(size)
         if ems:
             for (x, y, k) in ems:
                 if rng.random() < dt * 5 * k:
                     self._particles.append([x + rng.uniform(-6, 6), y, rng.uniform(4, 10),
                                             -rng.uniform(14, 26), 0.0, rng.uniform(7, 12)])
+                if rng.random() < dt * 4 * k:             # embers lifting off the fires
+                    self._embers.append([x + rng.uniform(-8, 8), y + 6, rng.uniform(-6, 12),
+                                         -rng.uniform(20, 46), 0.0, rng.uniform(1.4, 3.0)])
         if rng.random() < dt * 8:
-            w, h = size
             self._particles.append([-10, rng.uniform(0.55, 0.95) * h, rng.uniform(40, 90), 0.0,
                                     0.0, rng.uniform(10, 16), "dust"])
         for p in self._particles:
             p[0] += p[2] * dt
             p[1] += p[3] * dt
             p[4] += dt
-        self._particles = [p for p in self._particles if p[4] < p[5] and p[0] < size[0] + 40]
+        self._particles = [p for p in self._particles if p[4] < p[5] and p[0] < w + 40]
+        for e in self._embers:
+            e[0] += e[2] * dt + math.sin(self.t * 3 + e[5]) * 6 * dt
+            e[1] += e[3] * dt
+            e[4] += dt
+        self._embers = [e for e in self._embers if e[4] < e[5]]
+        # scheduled events: helicopter fly-bys, horizon explosions, a rocket streak
+        self._next_heli -= dt
+        if self._next_heli <= 0:
+            self._next_heli = rng.uniform(14, 26)
+            d = 1 if rng.random() < 0.5 else -1
+            self._actors.append(dict(type="heli", x=-60.0 if d > 0 else w + 60.0, dir=d,
+                                     y=rng.uniform(0.12, 0.36) * h, speed=rng.uniform(70, 105),
+                                     big=rng.random() < 0.3, t=0.0))
+        self._next_flash -= dt
+        if self._next_flash <= 0:
+            self._next_flash = rng.uniform(4, 9)
+            fx = rng.uniform(0.1, 0.9) * w
+            fy = rng.uniform(0.68, 0.8) * h
+            self._flashes.append(dict(x=fx, y=fy, t=0.0, life=rng.uniform(1.4, 2.2),
+                                      r=int(rng.uniform(34, 64) * h / 720)))
+            for _ in range(6):                            # smoke from the blast
+                self._particles.append([fx + rng.uniform(-10, 10), fy, rng.uniform(-8, 8),
+                                        -rng.uniform(14, 28), 0.0, rng.uniform(5, 9)])
+        self._next_rocket -= dt
+        if self._next_rocket <= 0:
+            self._next_rocket = rng.uniform(16, 30)
+            d = 1 if rng.random() < 0.5 else -1
+            self._actors.append(dict(type="rocket", x=0.1 * w if d > 0 else 0.9 * w, dir=d,
+                                     y=0.62 * h, t=0.0, trail=[]))
+        for a in self._actors:
+            a["t"] += dt
+            ty = a["type"]
+            if ty == "car":
+                a["x"] += a["dir"] * a["speed"] * dt
+                if rng.random() < dt * 6:                # dust kicked up behind
+                    self._particles.append([a["x"] - a["dir"] * 14, 0.845 * h, -a["dir"] * 10,
+                                            -rng.uniform(2, 8), 0.0, rng.uniform(2.5, 4.5)])
+            elif ty == "heli":
+                a["x"] += a["dir"] * a["speed"] * dt
+            elif ty == "rocket":
+                a["x"] += a["dir"] * 330.0 * dt
+                a["y"] -= (60.0 - 70.0 * a["t"]) * dt        # a flat arc, climbing then diving
+                a["trail"].append((a["x"], a["y"], a["t"]))
+                a["trail"] = [q for q in a["trail"] if a["t"] - q[2] < 1.2]
+                if a["t"] > 1.8:
+                    a["dead"] = True
+                    self._flashes.append(dict(x=a["x"], y=0.8 * h, t=0.0, life=1.4,
+                                              r=int(40 * h / 720)))
+        self._actors = [a for a in self._actors if not a.get("dead") and (
+            (a["type"] == "bird") or (a["type"] == "rocket") or
+            (-120 < a["x"] < w + 120 or (a["type"] == "car" and a["t"] < 1.0)))]
+        # keep the road busy: a new convoy once the last one is gone
+        if not any(a["type"] == "car" for a in self._actors):
+            self._spawn_convoy(size)
+        for f in self._flashes:
+            f["t"] += dt
+        self._flashes = [f for f in self._flashes if f["t"] < f["life"]]
+
+    # -- actor silhouettes ---------------------------------------------------
+    @staticmethod
+    def _draw_car(surf, x, y, kind, d, s, t):
+        col, lamp = (14, 9, 9), (255, 170, 80)
+        def P(pts):
+            return [(x + d * px * s, y + py * s) for px, py in pts]
+        if kind == "tank":
+            pygame.draw.rect(surf, col, (x - 17 * s, y - 5 * s, 34 * s, 5 * s))              # tracks
+            pygame.draw.polygon(surf, col, P([(-16, -5), (16, -5), (13, -10), (-13, -10)]))
+            pygame.draw.polygon(surf, col, P([(-6, -10), (7, -10), (5, -16), (-4, -16)]))
+            pygame.draw.line(surf, col, (x + d * 5 * s, y - 13 * s), (x + d * 24 * s, y - 14 * s),
+                             max(1, int(2 * s)))
+        elif kind == "truck":
+            pygame.draw.polygon(surf, col, P([(-18, -4), (-18, -13), (4, -13), (4, -8), (14, -8),
+                                              (14, -4)]))
+            pygame.draw.polygon(surf, col, P([(5, -8), (5, -13), (10, -13), (13, -8)]))
+            for wx in (-12, -3, 9):
+                pygame.draw.circle(surf, col, (int(x + d * wx * s), int(y - 2 * s)), max(2, int(3 * s)))
+        else:
+            pygame.draw.polygon(surf, col, P([(-10, -4), (-10, -8), (-3, -9), (0, -13), (6, -13),
+                                              (9, -8), (11, -4)]))
+            for wx in (-6, 7):
+                pygame.draw.circle(surf, col, (int(x + d * wx * s), int(y - 2 * s)), max(2, int(3 * s)))
+        pygame.draw.circle(surf, lamp, (int(x + d * 15 * s), int(y - 6 * s)), max(1, int(1.3 * s)))
+
+    @staticmethod
+    def _draw_heli(surf, x, y, d, big, t, s):
+        col = (16, 10, 10)
+        L = (1.5 if big else 1.0) * 22 * s
+        pygame.draw.ellipse(surf, col, (x - L, y - 7 * s, 2 * L, 14 * s))
+        pygame.draw.polygon(surf, col, [(x - d * L * 0.8, y - 3 * s), (x - d * L * 2.1, y - 6 * s),
+                                        (x - d * L * 2.1, y - 3 * s), (x - d * L * 0.8, y + 3 * s)])
+        pygame.draw.line(surf, col, (x, y - 7 * s), (x, y - 11 * s), 2)
+        blur = abs(math.sin(t * 40.0))                       # spinning rotor blur
+        rl = L * (1.7 + 0.2 * blur)
+        pygame.draw.line(surf, col, (x - rl, y - 11 * s), (x + rl, y - 11 * s), 2)
+        if int(t * 2) % 2 == 0:
+            pygame.draw.circle(surf, (255, 60, 40), (int(x - d * L * 2.0), int(y - 5 * s)), 2)
 
     def draw(self, surf: pygame.Surface) -> None:
         size = surf.get_size()
-        bg = self._cache.get(size)
-        if bg is None:
+        w, h = size
+        lay = self._cache.get(size)
+        if lay is None:
             if len(self._cache) > 3:
                 self._cache.clear()
-            bg = self._build(*size)
-            self._cache[size] = bg
-        surf.blit(bg, (0, 0))
+            lay = self._build(w, h)
+            self._cache[size] = lay
+        pad = lay["pad"]
+        t = self.t
+        s = h / 720.0
+        # parallax sway: far layers move a little, near ones more
+        far_dx = int(math.sin(t * 0.045) * pad * 0.45)
+        mid_dx = int(math.sin(t * 0.045 + 0.3) * pad * 0.9)
+        surf.blit(lay["sky"], (0, 0))
+        ray = lay["rays"]
+        ray.set_alpha(int(150 + 90 * math.sin(t * 0.35)))
+        surf.blit(ray, (0, 0))
+        for b in self._actors:                                   # vultures high in the haze
+            if b["type"] == "bird":
+                ang = b["ph"] + t * b["sp"]
+                bx, by = b["cx"] + math.cos(ang) * b["rx"], b["cy"] + math.sin(ang) * b["ry"]
+                flap = math.sin(t * 2.2 + b["ph"]) * 4 * s
+                pygame.draw.lines(surf, (22, 14, 14), False,
+                                  [(bx - 9 * s, by - flap), (bx, by + 2 * s), (bx + 9 * s, by - flap)], 2)
+        for a in self._actors:
+            if a["type"] == "heli":
+                self._draw_heli(surf, a["x"], a["y"], a["dir"], a["big"], a["t"], s)
+        for a in self._actors:                                   # the rocket and its smoke trail
+            if a["type"] == "rocket":
+                for qx, qy, qt in a["trail"]:
+                    age = (a["t"] - qt) / 1.2
+                    r = int(1 + 3 * age)
+                    col = (int(255 - 130 * age), int(170 - 100 * age), int(90 - 40 * age))
+                    pygame.draw.circle(surf, col, (int(qx), int(qy)), r)
+                pygame.draw.circle(surf, (255, 240, 200), (int(a["x"]), int(a["y"])), 3)
+        surf.blit(lay["far"], (-pad + far_dx, 0))
+        surf.blit(lay["haze"], (-pad + far_dx, int(h * 0.62)))
+        for f in self._flashes:                                  # distant explosions
+            k = f["t"] / f["life"]
+            inten = (1.0 - k) ** 2 * (1.0 if k > 0.04 else k / 0.04)
+            r = int(f["r"] * (0.6 + 1.4 * min(1.0, k * 3)))
+            g = self._glow(r)
+            g.set_alpha(int(255 * inten))
+            surf.blit(g, (int(f["x"]) - r, int(f["y"]) - r), special_flags=pygame.BLEND_RGB_ADD)
+        surf.blit(lay["mid"], (-pad + mid_dx, 0))
+        ems = self._emitters.get(size, [])
+        for i, (ex, ey, k) in enumerate(ems):                    # flickering fire glow
+            flick = 0.65 + 0.35 * math.sin(t * (7.0 + i) + i * 2.1) * math.sin(t * 3.3 + i)
+            r = int((34 + 14 * k) * s)
+            g = self._glow(max(8, r))
+            g.set_alpha(int(220 * max(0.2, flick)))
+            surf.blit(g, (int(ex + mid_dx) - g.get_width() // 2, int(ey) - g.get_height() // 2),
+                      special_flags=pygame.BLEND_RGB_ADD)
+        for a in self._actors:                                   # the convoy on the road
+            if a["type"] == "car":
+                bob = math.sin(a["t"] * 9.0 + a["x"]) * 0.6 * s
+                self._draw_car(surf, a["x"] + mid_dx * 0.4, 0.845 * h + bob, a["kind"], a["dir"],
+                               1.15 * s, a["t"])
         puffs = self._puff_imgs()
         for p in self._particles:
             life = p[4] / p[5]
             if len(p) > 6:   # dust mote
-                a = int(120 * math.sin(life * math.pi))
                 pygame.draw.circle(surf, (230, 170, 110), (int(p[0]), int(p[1])), 1)
                 continue
             idx = min(len(puffs) - 1, int(life * len(puffs)))
             img = puffs[idx]
             img.set_alpha(int(255 * (1 - life) ** 0.8))
             surf.blit(img, (int(p[0]) - img.get_width() // 2, int(p[1]) - img.get_height() // 2))
+        for e in self._embers:
+            life = e[4] / e[5]
+            v = int(255 * (1 - life))
+            surf.fill((v, int(v * 0.55), int(v * 0.18)), (int(e[0]), int(e[1]), 2, 2),
+                      special_flags=pygame.BLEND_RGB_ADD)
+        surf.blit(lay["fg"], (0, 0))
 
 
 _title_cache: Dict[tuple, pygame.Surface] = {}
