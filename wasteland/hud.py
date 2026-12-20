@@ -1351,8 +1351,13 @@ class Sidebar:
         elif t == "no_rearm_pad":
             self.notify("No heliport to rearm", "warn")
         elif t == "unload_failed":
-            self.notify("No land within reach - fly closer to the shore"
-                        if ev.get("reason") == "no_land" else "No room to set down", "warn")
+            reason = ev.get("reason")
+            if reason == "no_land":
+                self.notify("No land within reach - fly closer to the shore", "warn")
+            elif reason in (None, "", "no_room"):
+                self.notify("No room to set down", "warn")
+            else:
+                self.notify(str(reason), "warn")     # transport boat (section 52)
         elif t == "unload" and ev.get("bailout"):
             n = int(ev.get("count", 0) or 0)
             self.notify(f"Jeep destroyed - {n} soldier{'s' if n != 1 else ''} bailed out",
@@ -2424,6 +2429,9 @@ class Sidebar:
         b.status_col = Theme.AMBER if oil > 1e-6 else Theme.TEXT_DIM
         if units and not b.active and any(u.cargo > u.defn.mixed_capacity + 1e-6 for u in units):
             b.enabled, b.reason = False, "Unload the oil first (mixed mode holds 600)"
+        world = self.game.world
+        if units and not any(world.at_harbor(u) for u in units):
+            b.enabled, b.reason = False, "Change the tanker mode at a harbor"
     def _refresh_deliver_uranium(self, b: ActionButton, units) -> None:
         """DELIVER URANIUM (section 46): carriers bring their load to the
         nearest own main building / power plant; the loading progress of a
@@ -2718,6 +2726,10 @@ class Sidebar:
                 refuse(b.reason or "Nothing on board")
                 return
             for u in carrying:
+                if getattr(u.defn, "boat_transport", False):
+                    # a transport boat unloads only at a shore (section 52)
+                    world.cmd_unload_here([u.id])
+                    continue
                 # a Patrol Jeep lets them out where it is; an Atlas lands there
                 world.cmd_unload([u.id], u.x, u.y)
         elif b.role == "fire_mark":
@@ -3309,7 +3321,12 @@ class Sidebar:
         if b.role == "unload":
             units = self._ability_units("unload")
             jeeps = [u for u in units if getattr(u.defn, "ground_transport", False)]
-            if jeeps and len(jeeps) == len(units):
+            boats = [u for u in units if getattr(u.defn, "boat_transport", False)]
+            if boats and len(boats) == len(units):
+                lines.append(("Put everyone ashore here - the boat must touch a shore.", T))
+                lines.append(("Alt+right-click land: UNLOAD AT - sail to the nearest shore "
+                              "and unload there.", D))
+            elif jeeps and len(jeeps) == len(units):
                 lines.append(("Let the passengers out here, around the jeep.", T))
                 lines.append(("Right-click the ground just drives there with the passengers "
                               "on board.", D))
@@ -4269,10 +4286,40 @@ class Sidebar:
             blit_text(surf, fit_text(label, room, 11), (cx + 2, y + 3), 11,
                       Theme.AMBER_GLOW if names else Theme.TEXT_DIM, shadow=False)
 
+    def _boat_lines(self, u, ps: dict) -> List[Tuple[str, object]]:
+        """Transport boat (section 52): vehicles / infantry on board, slots."""
+        lines: List[Tuple[str, object]] = []
+        veh = int(ps.get("vehicles", 0) or 0)
+        inf = int(ps.get("infantry", 0) or 0)
+        slots = int(ps.get("slots", 0) or 0)
+        cap = int(ps.get("capacity", 0) or 0)
+        vcap = int(ps.get("vehicle_capacity", 0) or 0)
+        vs = int(ps.get("vehicle_slots", 4) or 4)
+        lines.append((f"CARGO {veh} veh + {inf} inf / {slots}/{cap} slots",
+                      Theme.AMBER_GLOW if slots else Theme.TEXT_DIM))
+        lines.append(("bar", slots / cap if cap else 0.0))
+        own = u.owner == self.game.pid
+        if ps.get("loading"):
+            bd = ps.get("boarding", 0) or 0
+            waiting = bd if isinstance(bd, int) else len(bd)
+            lines.append((f"Loading at the shore ({waiting} to come)" if waiting
+                          else "Loading at the shore", Theme.AMBER))
+        elif slots == 0 and own:
+            lines.append((f"Right-click it with ground units to board ({vcap} vehicles "
+                          f"or {cap} infantry; a vehicle takes {vs} slots)", Theme.TEXT_DIM))
+        if slots and own:
+            lines.append(("UNLOAD (U) at a shore, Alt+right-click land to unload there",
+                          Theme.TEXT_DIM))
+            if not ps.get("shore"):
+                lines.append(("Not at a shore", Theme.WARN))
+        return lines
+
     def _jeep_lines(self, u, st: dict) -> List[Tuple[str, object]]:
         """Patrol Jeep (section 15): passengers and the MedVehicle state."""
         lines: List[Tuple[str, object]] = []
         ps = st.get("passengers")
+        if ps and ps.get("boat"):
+            return self._boat_lines(u, ps)
         if ps:
             cnt, cap = int(ps.get("count", 0) or 0), int(ps.get("capacity", 0) or 0)
             lines.append((f"Passengers {cnt}/{cap}", Theme.AMBER_GLOW if cnt else Theme.TEXT_DIM))

@@ -69,6 +69,8 @@ PAD_CLAIM_PX = 3.0 * TILE
 HOOK_RANGE_PX = 6.0
 #: seconds an unloading helicopter waits for a free drop spot before giving up
 UNLOAD_PATIENCE = 4.0
+#: transport boat (section 52): path attempts to a berth before the order is given up
+MAX_BERTH_TRIES = 4
 #: px a vehicle may move beyond the distance of the transport's landing spot
 #: (chosen next to it) and still be lifted; further: the transport lands again
 LIFT_REACH_SLACK = 0.75 * TILE
@@ -730,6 +732,9 @@ class Unit(Entity):
         self.passengers: List["Unit"] = []
         self.load_ids: List[int] = []         # transport: units to take on board
         self.land_pos: Optional[Tuple[float, float]] = None   # field landing spot
+        #: transport boat (section 52): the land point next to its berth where the
+        #: units gather to board / are put ashore
+        self.shore_pos: Optional[Tuple[float, float]] = None
         self.cargo_t = 0.0          # transport: s landed for the current load / unload
         self.board_id: Optional[int] = None   # infantry: the transport it boards
         self.attack_force = False   # the attack / ram order is a force attack (own target)
@@ -850,11 +855,14 @@ class Unit(Entity):
                # old-world landmarks (section 46)
                "uranium", "uranium_site", "uranium_drop", "uranium_t", "uranium_bid", "rad_t",
                # sea mines and the U-Boat (section 51)
-               "sub_state", "sub_t", "sub_idle", "mine_cd")
+               "sub_state", "sub_t", "sub_idle", "mine_cd",
+
+               # transport boat (section 52)
+               "shore_pos")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
-                     "scoop_pos", "designate_pos", "storm_spot")
+                     "scoop_pos", "designate_pos", "storm_spot", "shore_pos")
 
     def to_dict(self) -> dict:
         d = super().to_dict()
@@ -965,11 +973,40 @@ class Unit(Entity):
     @property
     def cargo_room(self) -> int:
         """Infantry this transport can still take on board (0 while it carries
-        a vehicle or is not a troop transport)."""
+        a vehicle or is not a troop transport).  A transport boat (section 52):
+        free slots (a vehicle on board takes ``BOAT_VEHICLE_SLOTS``)."""
         cap = self.troop_cap
         if cap <= 0 or self.carried is not None:
             return 0
-        return max(0, cap - len(self.passengers))
+        return max(0, cap - self.cargo_slots)
+
+    def slot_of(self, e) -> int:
+        """Slots unit ``e`` takes on board: a vehicle on a transport boat
+        ``BOAT_VEHICLE_SLOTS``, anybody else 1 (section 52)."""
+        if self.defn.vehicle_capacity > 0 and not e.is_infantry:
+            return data.BOAT_VEHICLE_SLOTS
+        return 1
+
+    @property
+    def cargo_slots(self) -> int:
+        """Slots taken by the passengers on board."""
+        return sum(self.slot_of(p) for p in self.passengers)
+
+    @property
+    def cargo_vehicles(self) -> int:
+        """Vehicles on board (a transport boat, section 52)."""
+        return sum(1 for p in self.passengers if not p.is_infantry)
+
+    @property
+    def vehicle_room(self) -> int:
+        """Vehicles this transport boat can still take on board (0: none, or
+        not a boat): ``vehicle_capacity`` minus those on board, limited by
+        the free slots (section 52)."""
+        vc = self.defn.vehicle_capacity
+        if vc <= 0:
+            return 0
+        return max(0, min(vc - self.cargo_vehicles,
+                          self.cargo_room // data.BOAT_VEHICLE_SLOTS))
 
     @property
     def troop_cap(self) -> int:
@@ -1605,6 +1642,8 @@ class Unit(Entity):
         if d.ground_transport and self.passengers:
             for p in self.passengers:       # riding along (section 15)
                 p.x, p.y = self.x, self.y
+                for q in p.passengers:      # riders of a vehicle on a boat (section 52)
+                    q.x, q.y = self.x, self.y
 
     def _storm_hold(self, world, dt: float) -> bool:
         """An aircraft grounded by the sandstorm (section 27).  Returns True
@@ -2203,6 +2242,9 @@ class Unit(Entity):
             self.stop_moving()
             self.become_idle()
             return
+        if h.defn.boat_transport:
+            self._update_board_boat(world, dt, h)
+            return
         if h.board_ready:
             tx, ty = h.x, h.y
             if math.hypot(tx - self.x, ty - self.y) <= (
@@ -2215,6 +2257,29 @@ class Unit(Entity):
                 if self.goal is not None or self.path_pending:
                     self.stop_moving()      # wait beside the landing spot
                 return
+        self.chase_t -= dt
+        g = self.goal
+        if (g is None and not self.path_pending) or (
+                self.chase_t <= 0.0 and g is not None
+                and math.hypot(g[0] - tx, g[1] - ty) > TILE):
+            self.chase_t = CHASE_REPATH * 2
+            self.set_goal(world, tx, ty)
+        if self.goal is not None:
+            self.step_move(world, dt)
+
+    def _update_board_boat(self, world, dt: float, h: "Unit") -> None:
+        """Order ``board`` toward a transport boat (section 52): go to the land
+        point next to its berth (``shore_pos``) and get in once the boat lies
+        there (within ``BOAT_BOARD_REACH`` tiles of its edge)."""
+        if h.board_ready and math.hypot(h.x - self.x, h.y - self.y) <= (
+                h.radius + self.radius + data.BOAT_BOARD_REACH * TILE):
+            world.board(h, self)
+            return
+        tx, ty = h.shore_pos if h.shore_pos is not None else (h.x, h.y)
+        if not h.board_ready and math.hypot(tx - self.x, ty - self.y) <= self.radius + TILE:
+            if self.goal is not None or self.path_pending:
+                self.stop_moving()          # wait on the shore for the boat
+            return
         self.chase_t -= dt
         g = self.goal
         if (g is None and not self.path_pending) or (
@@ -3884,6 +3949,9 @@ class Unit(Entity):
     def _update_pickup(self, world, dt: float, scan: bool = False) -> None:
         """Order ``pickup``: fly to a free spot next to the cargo, land, lift
         the vehicle / let the infantry board (``World.board``), take off."""
+        if self.defn.boat_transport:
+            self._update_boat_pickup(world, dt, scan)
+            return
         if not self.defn.flying:
             self._update_ground_pickup(world, dt, scan)
             return
@@ -3945,9 +4013,101 @@ class Unit(Entity):
             # the rest does not come: take off with whoever got in
             self._take_off()
 
+    # -- transport boat (section 52) ------------------------------------------------
+    def _sail_to_berth(self, world, dt: float, spot) -> bool:
+        """Sail to the berth ``spot``.  True once there.  Every new path attempt
+        counts in ``tries``; past ``MAX_BERTH_TRIES`` (the ship found no way
+        there) it returns False for good and the caller gives the order up."""
+        if math.hypot(spot[0] - self.x, spot[1] - self.y) <= TILE * 0.25:
+            if self.goal is not None or self.path_pending:
+                self.stop_moving()
+            return True
+        if self.goal is None and not self.path_pending:
+            if math.hypot(spot[0] - self.x, spot[1] - self.y) <= TILE * 0.9 and self.tries:
+                return True                 # nudged off the berth by another ship
+            self.tries += 1
+            if self.tries > MAX_BERTH_TRIES:
+                return False
+            self.set_goal(world, *spot)
+        self.step_move(world, dt)
+        return False
+
+    def _update_boat_pickup(self, world, dt: float, scan: bool) -> None:
+        """Order ``pickup`` of a transport boat: sail to the berth ``land_pos``
+        (``carry_state`` ``"to_unit"``), then wait there (``"loading"``) while
+        the units of ``load_ids`` come over from the shore and get in; done
+        when full, when everybody is in or after ``BOARD_PATIENCE``."""
+        cands = []
+        for i in self.load_ids:
+            e = world.get(i)
+            if (e is None or not world.can_load(self, e) or e.order != "board"
+                    or e.board_id != self.id):
+                continue
+            cands.append(e)
+        self.load_ids = [e.id for e in cands]
+        if not cands or self.cargo_room <= 0 or self.land_pos is None:
+            self._take_off()
+            return
+        if self.carry_state != "loading":
+            self.carry_state = "to_unit"
+            if not self._sail_to_berth(world, dt, self.land_pos):
+                if self.tries > MAX_BERTH_TRIES:
+                    world.emit("cannot_move", pid=self.owner, id=self.id, ids=[self.id],
+                               reason="No shore the boat can reach")
+                    self._take_off()
+                    return
+                self._fire_at_will(world, scan, dt)
+                return
+            self.carry_state = "loading"
+            self.cargo_t = 0.0
+        if self.goal is not None or self.path_pending:
+            self.stop_moving()
+        self.cargo_t += dt
+        self._fire_at_will(world, scan, dt)
+        if self.cargo_t > data.BOARD_PATIENCE:
+            self._take_off()
+
+    def _update_boat_unload(self, world, dt: float, scan: bool = False) -> None:
+        """Order ``unload`` of a transport boat: sail to the berth
+        ``unload_pos``, put everyone ashore around ``shore_pos``
+        (``World.boat_unload``); who does not fit stays on board
+        (``unload_failed`` after ``UNLOAD_PATIENCE``)."""
+        if not self.has_cargo or self.unload_pos is None or self.shore_pos is None:
+            self._take_off()
+            return
+        if self.carry_state != "unloading":
+            self.carry_state = "to_drop"
+            if not self._sail_to_berth(world, dt, self.unload_pos):
+                if self.tries > MAX_BERTH_TRIES:
+                    world.emit("unload_failed", pid=self.owner, id=self.id,
+                               x=self.unload_pos[0], y=self.unload_pos[1],
+                               reason="No shore the boat can reach there")
+                    self._take_off()
+                    return
+                self._fire_at_will(world, scan, dt)
+                return
+            self.carry_state = "unloading"
+            self.cargo_t = 0.0
+        if self.goal is not None or self.path_pending:
+            self.stop_moving()
+        self.cargo_t += dt
+        self._fire_at_will(world, scan, dt)
+        if self.cargo_t < data.CARGO_DWELL:
+            return
+        if world.boat_unload(self, self.shore_pos):
+            self._take_off()
+            return
+        if self.cargo_t > data.CARGO_DWELL + UNLOAD_PATIENCE:
+            world.emit("unload_failed", pid=self.owner, id=self.id, x=self.x, y=self.y,
+                       reason="no_room")
+            self._take_off()
+
     def _update_unload(self, world, dt: float) -> None:
         """Order ``unload``: fly to ``unload_pos``, land, set the vehicle down /
         let the passengers out around it, take off."""
+        if self.defn.boat_transport:
+            self._update_boat_unload(world, dt)
+            return
         if not self.has_cargo or self.unload_pos is None:
             self._take_off()
             return
@@ -4080,6 +4240,13 @@ class Unit(Entity):
         if self.defn.is_object:
             return f"Scanning {int(math.ceil(max(0.0, self.life_t)))} s" \
                 if self.defn.lifetime > 0 else "Scanning"
+        if self.defn.boat_transport and self.order in ("pickup", "unload"):
+            cargo = f"{self.cargo_slots}/{self.troop_cap}"
+            if self.order == "pickup":
+                return (f"Loading at the shore {cargo}" if self.carry_state == "loading"
+                        else f"Sailing to the shore {cargo}")
+            return (f"Unloading {cargo}" if self.carry_state == "unloading"
+                    else f"Sailing to unload {cargo}")
         if self.order == "pickup" and not self.defn.flying:
             return f"Waiting for passengers {len(self.passengers)}/{self.troop_cap}"
         if self.order == "pickup":
@@ -4117,6 +4284,8 @@ class Unit(Entity):
                 return ("Recon Outpost - hidden" if self.hidden else
                         "Recon Outpost - ready" if self.fortify_state == "fortified"
                         else "Recon Outpost")
+            if self.defn.boat_transport:
+                return f"Idle - {self.cargo_slots}/{self.troop_cap} slots taken"
             return f"Idle - {len(self.passengers)}/{self.troop_cap} on board"
         if self.has_cargo:
             return "Hovering with cargo"

@@ -294,6 +294,9 @@ class Player:
 # World
 # ---------------------------------------------------------------------------
 
+#: an oil tanker changes its mode only at an own harbor
+TANK_MODE_HARBOR_REASON = "Change the tanker mode at a harbor"
+
 class World(StormMixin, BridgeMixin):
     """Complete simulation state plus the command / query API (the
     sandstorm rules live in :class:`wasteland.weather.StormMixin`, the
@@ -650,11 +653,18 @@ class World(StormMixin, BridgeMixin):
         passengers, slung vehicles (and their riders) and garrisons."""
         for e in self.entities.values():
             yield e
-            if e.kind == "unit":
-                if e.carried is not None:
-                    yield e.carried
-                    yield from e.carried.passengers
-            yield from e.passengers
+            yield from self._inner_entities(e)
+
+    @classmethod
+    def _inner_entities(cls, e):
+        """Everybody carried by ``e``, nested (a vehicle on a transport boat
+        keeps its own riders, section 52)."""
+        if e.kind == "unit" and e.carried is not None:
+            yield e.carried
+            yield from cls._inner_entities(e.carried)
+        for p in e.passengers:
+            yield p
+            yield from cls._inner_entities(p)
 
     def level_at(self, tx: int, ty: int) -> int:
         """Combat level of tile (tx, ty) (0 on flat maps / off the map)."""
@@ -3201,11 +3211,27 @@ class World(StormMixin, BridgeMixin):
         the sling, fewer than ``troop_capacity`` passengers; section 13)?"""
         if e is None or e.kind != "unit" or heli is None:
             return False
+        if heli.kind == "unit" and heli.defn.boat_transport:
+            return self.boat_can_load(heli, e)
         if not e.is_infantry:
             return self.can_lift(heli, e)
         return (heli.alive and e.alive and self.troop_carrier(heli) and heli.cargo_room > 0
                 and e.owner == heli.owner and e.carried_by is None and e is not heli
                 and not e.defn.is_object)
+
+    def boat_can_load(self, boat: Unit, e: Optional[Entity]) -> bool:
+        """Can transport boat ``boat`` take own ground unit ``e`` on board now
+        (section 52)?  Infantry while a slot is free; a ground vehicle
+        (``defn.carryable``, not a ship, not fortified) while
+        ``vehicle_room`` > 0 - a vehicle keeps its own passengers."""
+        if (e is None or e.kind != "unit" or not boat.alive or not e.alive
+                or e is boat or e.owner != boat.owner or e.carried_by is not None
+                or e.defn.is_object or e.defn.flying or e.is_air or e.defn.naval):
+            return False
+        if e.is_infantry:
+            return boat.cargo_room >= 1
+        return (e.defn.carryable and not e.immobile and e.carried is None
+                and boat.vehicle_room > 0)
 
     @staticmethod
     def troop_carrier(u: Optional[Entity]) -> bool:
@@ -3233,7 +3259,19 @@ class World(StormMixin, BridgeMixin):
             return self.drop_spot(x, y, heli.carried)
         return self.drop_spot(x, y, heli)
 
-    def _order_load(self, heli: Unit, cargo: List[Unit]) -> None:
+    def _order_load(self, heli: Unit, cargo: List[Unit]) -> bool:
+        berth = None
+        if heli.defn.boat_transport:
+            # section 52: the boat sails to the shore nearest the units
+            cx = sum(e.x for e in cargo) / len(cargo)
+            cy = sum(e.y for e in cargo) / len(cargo)
+            berth = self.boat_berth(heli, cx, cy, data.BOAT_PICKUP_SEARCH,
+                                    ground_from=cargo)
+            if berth is None:
+                self.emit("cannot_move", pid=heli.owner, id=heli.id,
+                          ids=[heli.id] + [e.id for e in cargo],
+                          reason="No shore the boat can reach")
+                return False
         heli.clear_orders(self)
         heli.order = "pickup"
         heli.load_ids = [e.id for e in cargo]
@@ -3241,13 +3279,42 @@ class World(StormMixin, BridgeMixin):
         # a ground carrier (Patrol Jeep) just stands still and waits
         heli.carry_state = "to_unit" if heli.defn.flying else "loading"
         heli.land_pos = None
+        if berth is not None:
+            heli.carry_target_id = None
+            heli.carry_state = "to_unit"
+            heli.land_pos, heli.shore_pos = berth
+            heli.tries = 0
         for e in cargo:
-            if e.is_infantry:
+            if e.is_infantry or berth is not None:
                 e.clear_orders(self)
                 e.order = "board"
                 e.board_id = heli.id
             elif e.order != "idle" or e.moving:
                 e.clear_orders(self)
+        return True
+
+    def _boat_take(self, boat: Unit, units: List[Unit], pending: Optional[List[Unit]] = None
+                   ) -> List[Unit]:
+        """The units of ``units`` that fit on transport boat ``boat`` besides
+        those already on board and ``pending`` (nearest to the boat first;
+        section 52: 1 slot per infantry, ``BOAT_VEHICLE_SLOTS`` and one of
+        ``vehicle_capacity`` per vehicle)."""
+        pending = pending or []
+        room = boat.cargo_room - sum(boat.slot_of(e) for e in pending)
+        vroom = boat.defn.vehicle_capacity - boat.cargo_vehicles - sum(
+            1 for e in pending if not e.is_infantry)
+        out = []
+        for e in sorted(units, key=lambda e: math.hypot(e.x - boat.x, e.y - boat.y)):
+            if e in pending or not self.boat_can_load(boat, e):
+                continue
+            need = boat.slot_of(e)
+            if need > room or (not e.is_infantry and vroom <= 0):
+                continue
+            out.append(e)
+            room -= need
+            if not e.is_infantry:
+                vroom -= 1
+        return out
 
     def cmd_load(self, heli_ids, target_ids) -> int:
         """Transport helicopters of ``heli_ids`` pick up the own units of
@@ -3261,6 +3328,18 @@ class World(StormMixin, BridgeMixin):
         helis = self._airworthy([u for u in self._units(heli_ids) if self._loader(u)])
         cargo = [e for e in self._units(target_ids) if e not in helis]
         n = 0
+        # transport boats (section 52) take vehicles and infantry alike
+        boats = [h for h in helis if h.defn.boat_transport]
+        helis = [h for h in helis if h not in boats]
+        while cargo and boats:
+            cx = sum(e.x for e in cargo) / len(cargo)
+            cy = sum(e.y for e in cargo) / len(cargo)
+            b = min(boats, key=lambda u: math.hypot(u.x - cx, u.y - cy))
+            boats.remove(b)
+            take = self._boat_take(b, cargo)
+            if take and self._order_load(b, take):
+                cargo = [e for e in cargo if e not in take]
+                n += 1
         used = set()
         for v in [e for e in cargo if not e.is_infantry]:
             best = None
@@ -3271,9 +3350,8 @@ class World(StormMixin, BridgeMixin):
                 d = math.hypot(h.x - v.x, h.y - v.y)
                 if d < bestd:
                     best, bestd = h, d
-            if best is not None:
+            if best is not None and self._order_load(best, [v]):
                 used.add(best.id)
-                self._order_load(best, [v])
                 n += 1
         inf = [e for e in cargo if e.is_infantry]
         free = [h for h in helis if h.id not in used and h.carried is None]
@@ -3285,9 +3363,8 @@ class World(StormMixin, BridgeMixin):
             take = [e for e in inf if self.can_load(h, e)]
             take.sort(key=lambda e: math.hypot(e.x - h.x, e.y - h.y))
             take = take[:h.cargo_room]
-            if not take:
+            if not take or not self._order_load(h, take):
                 continue
-            self._order_load(h, take)
             inf = [e for e in inf if e not in take]
             n += 1
         return n
@@ -3300,6 +3377,8 @@ class World(StormMixin, BridgeMixin):
         room for; refused with a ``cannot_move`` notice when it cannot take
         any.  Returns the number of infantry ordered to board."""
         h = self.get(heli_id)
+        if h is not None and h.kind == "unit" and h.defn.boat_transport:
+            return self._board_boat(inf_ids, h)
         inf = [e for e in self._units(inf_ids) if e.is_infantry and e is not h]
         if not inf:
             return 0
@@ -3335,8 +3414,37 @@ class World(StormMixin, BridgeMixin):
                 e.clear_orders(self)
                 e.order = "board"
                 e.board_id = h.id
-        else:
-            self._order_load(h, take)
+        elif not self._order_load(h, take):
+            return 0
+        return len(take)
+
+    def _board_boat(self, ids, boat: Unit) -> int:
+        """Ground units of ``ids`` board own transport boat ``boat`` (selected
+        units + right-click on the boat, section 52): the boat sails to the
+        shore nearest them (a pickup in progress takes them along) and they
+        go there and get in.  Refused with ``cannot_move`` "No room on board"
+        when none fits.  Returns the number of units ordered to board."""
+        units = [e for e in self._units(ids) if e is not boat and e.owner == boat.owner
+                 and not e.is_air and not e.defn.naval and not e.defn.is_object]
+        if not units:
+            return 0
+        pending = []
+        if boat.order == "pickup":
+            pending = [self.get(i) for i in boat.load_ids]
+            pending = [e for e in pending if e is not None and e not in units]
+        take = self._boat_take(boat, units, pending)
+        if not take:
+            self.emit("cannot_move", pid=boat.owner, id=boat.id, ids=[e.id for e in units],
+                      reason="No room on board")
+            return 0
+        if pending:
+            boat.load_ids = [e.id for e in pending + take]
+            for e in take:
+                e.clear_orders(self)
+                e.order = "board"
+                e.board_id = boat.id
+        elif not self._order_load(boat, take):
+            return 0
         return len(take)
 
     def board(self, heli: Unit, inf: Unit) -> None:
@@ -3351,9 +3459,11 @@ class World(StormMixin, BridgeMixin):
         heli.passengers.append(inf)
         if inf.id in heli.load_ids:
             heli.load_ids.remove(inf.id)
+        boat = heli.defn.boat_transport
         self.emit("pickup", pid=heli.owner, id=heli.id, unit=inf.id, role=inf.role,
-                  x=heli.x, y=heli.y, infantry=True, passengers=len(heli.passengers),
-                  ground=not heli.defn.flying)
+                  x=heli.x, y=heli.y, infantry=inf.is_infantry or not boat,
+                  passengers=len(heli.passengers), ground=not heli.defn.flying,
+                  boat=boat, vehicle=not inf.is_infantry)
 
     def unload_cargo(self, heli: Unit) -> bool:
         """The landed transport sets its vehicle down / lets its passengers
@@ -3515,6 +3625,20 @@ class World(StormMixin, BridgeMixin):
         for u in units:
             if not u.has_cargo:
                 continue
+            if u.defn.boat_transport:
+                # section 52: sail to the shore nearest (x, y) and put them ashore
+                berth = self.boat_berth(u, x, y, data.BOAT_UNLOAD_SEARCH)
+                if berth is None:
+                    self.emit("unload_failed", pid=u.owner, id=u.id, x=x, y=y,
+                              reason="No shore the boat can reach there")
+                    continue
+                u.clear_orders(self)
+                u.order = "unload"
+                u.unload_pos, u.shore_pos = berth
+                u.land_pos = None
+                u.carry_state = "to_drop"
+                u.tries = 0
+                continue
             if u.defn.ground_transport:
                 # a Patrol Jeep lets its passengers out where it is (section 15)
                 self.unload_here(u)
@@ -3558,9 +3682,135 @@ class World(StormMixin, BridgeMixin):
         for u in self._units(ids):
             if not u.has_cargo:
                 continue
+            if u.defn.boat_transport:
+                # section 52: only where the boat touches a shore
+                shore = self.boat_shore(u)
+                if shore is None:
+                    self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y,
+                              reason="Move the boat to a shore")
+                    continue
+                if u.order == "pickup":
+                    u._take_off()
+                before = len(u.passengers)
+                self.boat_unload(u, shore)
+                if len(u.passengers) == before:
+                    self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y,
+                              reason="no_room")
+                n += 1
+                continue
             self.cmd_unload([u.id], u.x, u.y)
             n += 1
         return n
+
+    # -- transport boat (section 52) ------------------------------------------------
+    def _shore_tile(self, tx: int, ty: int, gcomp: int = 0) -> bool:
+        """Is tile (tx, ty) land a unit can be put on / gather on: passable
+        ground (no building), not a bridge deck, in ground component
+        ``gcomp`` when given?"""
+        pf = self.pf
+        if not pf.passable(tx, ty) or self.map.bridge_at(tx, ty) is not None:
+            return False
+        return not gcomp or pf.component(tx, ty) == gcomp
+
+    def boat_berth(self, boat: Unit, x: float, y: float, max_tiles: int,
+                   ground_from: Optional[List[Unit]] = None
+                   ) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+        """Where transport boat ``boat`` loads / unloads for point (x, y):
+        ``(berth, shore)`` - the open water tile (centre, px) in the boat's
+        own water body next to land (8 neighbours) and that land tile's centre,
+        the shore tile nearest (x, y) within ``max_tiles`` tiles; berths other
+        ships sit on count 4 tiles further.  ``ground_from`` (units to pick
+        up): only land the first of them that can walk there reaches.  None
+        when there is no such shore."""
+        npf, m = self.npf, self.map
+        btx, bty = boat.tile()
+        bcomp = npf.component(btx, bty)
+        if not bcomp:
+            near = npf.nearest_passable(btx, bty, max_radius=3)
+            bcomp = npf.component(*near) if near is not None else 0
+        gcomp = 0
+        if ground_from:
+            for e in ground_from:
+                c = self.pf.component(int(e.x // TILE), int(e.y // TILE))
+                if c:
+                    gcomp = c
+                    break
+        x, y = self.clamp_point(x, y)
+        cx0, cy0 = int(x // TILE), int(y // TILE)
+        best, bestd = None, 1e18
+        for ty in range(max(0, cy0 - max_tiles), min(m.height, cy0 + max_tiles + 1)):
+            for tx in range(max(0, cx0 - max_tiles), min(m.width, cx0 + max_tiles + 1)):
+                if not self._shore_tile(tx, ty, gcomp):
+                    continue
+                sx, sy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+                d0 = math.hypot(sx - x, sy - y)
+                if d0 > max_tiles * TILE or d0 >= bestd:
+                    continue
+                for oy in (-1, 0, 1):
+                    for ox in (-1, 0, 1):
+                        wx, wy = tx + ox, ty + oy
+                        if ((ox or oy) and npf.passable(wx, wy)
+                                and npf.component(wx, wy) == bcomp
+                                and m.bridge_at(wx, wy) is None):
+                            px, py = (wx + 0.5) * TILE, (wy + 0.5) * TILE
+                            d = d0 + (0.2 * TILE if ox and oy else 0.0)
+                            if any(e.kind == "unit" and e is not boat and e.alive
+                                   and e.defn.naval and abs(e.x - px) < TILE * 0.6
+                                   and abs(e.y - py) < TILE * 0.6
+                                   for e in self._query(px, py, TILE)):
+                                d += 4 * TILE
+                            if d < bestd:
+                                best, bestd = ((px, py), (sx, sy)), d
+        return best
+
+    def boat_shore(self, boat: Unit) -> Optional[Tuple[float, float]]:
+        """The land tile centre the transport boat touches where it lies (a
+        passable, non-bridge land tile whose centre lies within
+        ``BOAT_SHORE_REACH`` tiles of the boat's centre, the nearest), or None
+        (section 52)."""
+        tx, ty = boat.tile()
+        best, bestd = None, data.BOAT_SHORE_REACH * TILE
+        for oy in (-2, -1, 0, 1, 2):
+            for ox in (-2, -1, 0, 1, 2):
+                if not self._shore_tile(tx + ox, ty + oy):
+                    continue
+                sx, sy = (tx + ox + 0.5) * TILE, (ty + oy + 0.5) * TILE
+                d = math.hypot(sx - boat.x, sy - boat.y)
+                if d <= bestd:
+                    best, bestd = (sx, sy), d
+        return best
+
+    def boat_unload(self, boat: Unit, shore: Tuple[float, float]) -> bool:
+        """Transport boat ``boat`` puts its passengers ashore on free land
+        spots around ``shore`` (vehicles need room of their own; bridge decks
+        and water never).  Who does not fit stays on board.  ``unload``
+        event (``boat``, ``count``, ``vehicles``).  True once nobody is left."""
+        out = list(boat.passengers)
+        if not out:
+            return True
+        # vehicles first: they need the most room
+        out.sort(key=lambda p: p.is_infantry)
+        sx, sy = shore
+        ang0 = math.atan2(sy - boat.y, sx - boat.x)
+        lv = self.level_px(sx, sy) if self.levels is not None else None
+        n = veh = 0
+        first = None
+        for i, p in enumerate(out):
+            spot = self.drop_spot(sx, sy, p, max_radius=4, level=lv)
+            if spot is None:
+                continue
+            boat.passengers.remove(p)
+            self._place_passenger(p, spot, ang0)
+            for q in p.passengers:          # riders of a vehicle stay inside it
+                q.x, q.y = p.x, p.y
+            n += 1
+            veh += 0 if p.is_infantry else 1
+            first = first or p
+        if first is not None:
+            self.emit("unload", pid=boat.owner, id=boat.id, unit=first.id, role=first.role,
+                      x=boat.x, y=boat.y, infantry=veh == 0, count=n, vehicles=veh,
+                      ground=True, boat=True)
+        return not boat.passengers
 
     def cmd_repair(self, ids, station_id: int, park: bool = False) -> int:
         """Send damaged vehicles / helicopters to an own repair station.
@@ -3883,6 +4133,10 @@ class World(StormMixin, BridgeMixin):
             for p in e.passengers:
                 if p.id == unit_id:
                     return e
+                # a rider of a vehicle on a transport boat (section 52): its vehicle
+                for q in p.passengers:
+                    if q.id == unit_id:
+                        return p
         return None
 
     def carried_units(self, pid: Optional[int] = None) -> List[Unit]:
@@ -6592,6 +6846,15 @@ class World(StormMixin, BridgeMixin):
                 "boarding": len(u.load_ids) if u.order == "pickup" else 0,
                 "can_unload": bool(u.passengers),
             }
+            if d.boat_transport:
+                # transport boat (section 52): vehicles and slots
+                out["passengers"].update(
+                    boat=True, vehicles=u.cargo_vehicles,
+                    infantry=len(u.passengers) - u.cargo_vehicles,
+                    vehicle_capacity=d.vehicle_capacity, slots=u.cargo_slots,
+                    vehicle_slots=data.BOAT_VEHICLE_SLOTS,
+                    shore=self.boat_shore(u) is not None,
+                    can_unload=bool(u.passengers) and self.boat_shore(u) is not None)
         if d.med_vehicle is not None:
             out["med_vehicle"] = self.med_vehicle_state(u.id)
         if d.repairable and u.order == "repair":
@@ -7268,6 +7531,12 @@ class World(StormMixin, BridgeMixin):
                 if dz:
                     plan["repair_building"] = dz
                     rest = [u for u in rest if u not in dz]
+        elif (target.kind == "unit" and target.defn.boat_transport
+              and any(self.boat_can_load(target, u) for u in rest)):
+            # ground units right-clicking an own transport boat: board it (section 52)
+            on = [u for u in rest if self.boat_can_load(target, u)]
+            plan["board"] = on
+            rest = [u for u in rest if u not in on]
         elif (target.kind == "unit"
               and (target.defn.can_transport or target.defn.ground_transport)
               and any(u.is_infantry and self.can_load(target, u) for u in rest)):
@@ -8075,7 +8344,7 @@ class World(StormMixin, BridgeMixin):
                 self.kill(cargo, by_pid, by_id, blast=False)
             if e.passengers:
                 riders, e.passengers = e.passengers, []
-                if e.defn.ground_transport and blast:
+                if e.defn.ground_transport and blast and not e.defn.boat_transport:
                     # a ground carrier's passengers bail out (section 15) -
                     # after the blast / splash / fire that killed it is over
                     if self._bail_defer > 0:
@@ -8084,7 +8353,9 @@ class World(StormMixin, BridgeMixin):
                         self._bail_out(e, riders)
                 else:
                     # the infantry on board dies with the transport (an Atlas,
-                    # or a jeep going down with the Atlas carrying it)
+                    # or a jeep going down with the Atlas carrying it); a sinking
+                    # transport boat takes everyone down, vehicles and their
+                    # riders too (section 52)
                     for p in riders:
                         p.carried_by = None
                         p.x, p.y, p.z = e.x, e.y, e.z
@@ -8389,12 +8660,23 @@ class World(StormMixin, BridgeMixin):
                 best, bestd = e, d
         return best
 
+    def at_harbor(self, u: Entity) -> bool:
+        """Ship ``u`` lies within ``data.HARBOR_REACH`` tiles of an own complete
+        harbor (where it can be repaired and an oil tanker may change its mode)."""
+        rng = data.HARBOR_REACH * TILE
+        for b in self._query(u.x, u.y, rng + TILE):
+            if (b.kind == "building" and b.owner == u.owner and b.alive and b.complete
+                    and b.defn.ship_repair > 0
+                    and math.hypot(u.x - b.x, u.y - b.y) <= rng):
+                return True
+        return False
+
     def harbor_repair(self, b: Building, dt: float) -> None:
         """A working harbor repairs the own ships around it for a little oil."""
         if not b.powered:
             return
         p = self.players[b.owner]
-        rng = 7 * TILE
+        rng = data.HARBOR_REACH * TILE
         for u in self._query(b.x, b.y, rng + TILE):
             if (u.kind != "unit" or u.owner != b.owner or not u.alive or not u.defn.naval
                     or u.hp >= u.max_hp - 1e-6 or math.hypot(u.x - b.x, u.y - b.y) > rng):
@@ -8544,12 +8826,16 @@ class World(StormMixin, BridgeMixin):
 
     def cmd_tank_mode(self, ids, mode: str) -> bool:
         """Switch oil tanker ships between "transport" (1500 oil) and "mixed" (600 oil
-        and a crane that builds).  Refused while more oil is on board than fits."""
+        and a crane that builds).  Refused while more oil is on board than fits, and
+        away from an own harbor (:meth:`at_harbor`)."""
         if mode not in ("transport", "mixed"):
             return False
         done = False
         for u in self._units(ids):
             if not u.defn.crane:
+                continue
+            if u.tank_mode != mode and not self.at_harbor(u):
+                self.emit("cannot_build", pid=u.owner, reason=TANK_MODE_HARBOR_REASON)
                 continue
             if mode == "mixed" and u.cargo > u.defn.mixed_capacity + 1e-6:
                 self.emit("cannot_build", pid=u.owner,

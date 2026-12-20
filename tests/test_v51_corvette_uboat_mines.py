@@ -1,4 +1,4 @@
-"""Section 52: the Coalition Corvette, the Raiders' U-Boat and sea mines."""
+"""Section 53: the Coalition Corvette, the Raiders' U-Boat and sea mines."""
 import math
 
 import pytest

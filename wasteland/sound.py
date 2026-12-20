@@ -158,7 +158,7 @@ _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_
                  "heli_mg": "heli_mg",
                  "tower_mg": "autocannon", "hq_machine_cannon": "hq_cannon", "aa_cannon": "flak",
                  "ifv_cannon": "hq_cannon",
-                 "tower_flak": "flak", "sniper_rifle": "sniper", "truck_cannon": "artillery",
+                 "tower_flak": "flak", "boat_flak": "flak", "sniper_rifle": "sniper", "truck_cannon": "artillery",
                  "heavy_cannon": "tank_cannon", "tower_cannon": "tower_cannon", "harbor_cannon": "tank_cannon",
                  "rocket_launcher": "rocket", "guided_rocket": "guided_rocket",
                  "rocket_pods": "rocket_pods", "ifv_rocket": "rocket", "salvo_rocket": "salvo_rocket",
@@ -2652,6 +2652,10 @@ class SoundManager:
             elif t == "unload" and event.get("bailout"):
                 # section 15: the crew of a wrecked Patrol Jeep scrambles out
                 self.play("clunk", 0.7, x, y)
+            elif t in ("pickup", "unload") and event.get("boat"):
+                # transport boat (section 52): over the bow ramp - boots, or a
+                # heavier clunk for a vehicle
+                self.play("clunk", 0.4 if event.get("infantry") else 0.7, x, y)
             elif t in ("pickup", "unload") and event.get("infantry"):
                 # soldiers climb in / jump out of the landed transport
                 # (a Patrol Jeep: a softer door clunk)

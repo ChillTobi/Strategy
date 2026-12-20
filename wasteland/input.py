@@ -2186,6 +2186,23 @@ class InputController:
                 return br["state"] != "destroyed"
         return w.map.ground_passable(tx, ty)
 
+    def _ship_passable_as_known(self, tx: int, ty: int, wx: float, wy: float) -> bool:
+        """Can a ship be at tile (tx, ty) as this player knows it: open water,
+        under a HIGH bridge or where a bridge fell; not on land or under a
+        standing LOW bridge (as the player last saw the deck)."""
+        w = self.world
+        m = w.map
+        if not m.in_bounds(tx, ty):
+            return False
+        if getattr(w, "bridges", None):
+            br = w.bridge_at(wx, wy, self.pid)
+            if br is not None:
+                bid = br.get("id")
+                high = bool(m.bridges[bid].high) if isinstance(bid, int) and \
+                    0 <= bid < len(m.bridges) else False
+                return br["state"] == "destroyed" or high
+        return not m.ship_blocked(tx, ty)
+
     def _command_kind(self, target, wx: float, wy: float) -> str:
         """What a right click at (wx, wy) on ``target`` would do.
 
@@ -2221,8 +2238,14 @@ class InputController:
                 m = self.world.map
                 p = self.world.players[self.pid]
                 explored = (not m.in_bounds(tx, ty)) or p.explored[ty * m.width + tx]
-                if explored and not self._ground_passable_as_known(tx, ty, wx, wy):
-                    return "invalid"
+                if explored:
+                    # ships sail on water, the others drive / walk on land: the
+                    # spot is a move if any selected unit can get there
+                    ships = any(u.defn.naval for u in units)
+                    ground = any(not u.defn.naval for u in units)
+                    if not ((ground and self._ground_passable_as_known(tx, ty, wx, wy))
+                            or (ships and self._ship_passable_as_known(tx, ty, wx, wy))):
+                        return "invalid"
             return "move"
         if target.owner != self.pid:
             return "move"
@@ -2232,8 +2255,9 @@ class InputController:
         """The selection when it is only flying transports with cargo (the
         Alt + right-click UNLOAD AT order, section 47), else []."""
         units = self.own_units()
-        if units and all(u.defn.flying and u.defn.can_transport and u.has_cargo
-                         for u in units):
+        if units and all(((u.defn.flying and u.defn.can_transport)
+                          or getattr(u.defn, "boat_transport", False))   # section 52
+                         and u.has_cargo for u in units):
             return units
         return []
 
@@ -2499,7 +2523,18 @@ class InputController:
         if w.smart_action([u.id for u in units], wx, wy) != "pickup":
             return
         col = _MARK_COLORS["pickup"]
-        if getattr(target.defn, "ground_transport", False):
+        if getattr(target.defn, "boat_transport", False):
+            # transport boat (section 52): ground units board at the shore
+            can = getattr(w, "boat_can_load", None)
+            on = [u for u in units if can is not None and can(target, u)]
+            veh = sum(1 for u in on if not u.is_infantry)
+            lines = [("BOARD", 13, col, True),
+                     (f"{veh} vehicle{'s' if veh != 1 else ''} + {len(on) - veh} infantry "
+                      f"- the boat comes to the shore", 11, Theme.TEXT_DIM, False),
+                     (f"{int(getattr(target, 'cargo_room', 0) or 0)} slots free "
+                      f"(a vehicle takes {data.BOAT_VEHICLE_SLOTS})", 11, Theme.TEXT_DIM,
+                      False)]
+        elif getattr(target.defn, "ground_transport", False):
             # engineers on a damaged jeep repair it first (World._smart_plan)
             fr = getattr(w, "field_repairable", None)
             rep = [u for u in units if u.is_infantry and fr is not None
@@ -2513,6 +2548,10 @@ class InputController:
             if rep:
                 lines.append((f"{len(rep)} engineer{'s' if len(rep) != 1 else ''}"
                               f" repair it first", 11, Theme.TEXT_DIM, False))
+        elif any(getattr(u.defn, "boat_transport", False) for u in units):
+            lines = [("LOAD", 13, col, True),
+                     ("the boat sails to the nearest shore - they get in there", 11,
+                      Theme.TEXT_DIM, False)]
         elif target.is_infantry and any(getattr(u.defn, "ground_transport", False)
                                         for u in units):
             lines = [("LOAD", 13, col, True),

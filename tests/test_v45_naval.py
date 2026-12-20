@@ -62,6 +62,17 @@ def _scene(fac="coalition"):
     return w, hb, rig, ref, tanker
 
 
+def _to_harbor(w, hb, ship):
+    """Put ``ship`` on the water next to harbor ``hb`` (where it may change its mode)."""
+    c = sorted((math.hypot((tx + 0.5) * TILE - hb.x, (ty + 0.5) * TILE - hb.y), tx, ty)
+               for ty in range(w.map.height) for tx in range(w.map.width)
+               if w.npf.passable(tx, ty))
+    _d, tx, ty = c[0]
+    ship.x, ship.y = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+    assert w.at_harbor(ship)
+    return ship.x, ship.y
+
+
 # -- data -------------------------------------------------------------------
 @pytest.mark.parametrize("fac", ["coalition", "raiders"])
 def test_prices_and_numbers(fac):
@@ -134,6 +145,7 @@ def test_water_refinery_costs_more_docks_and_brings_a_tanker(fac):
 def test_tanker_hauls_sea_oil_and_mixed_mode_caps_at_600():
     w, hb, rig, ref, tanker = _scene()
     assert tanker.tank_capacity == 1500
+    _to_harbor(w, hb, tanker)
     assert w.cmd_tank_mode([tanker.id], "mixed") is True
     assert tanker.tank_capacity == 600
     w.cmd_tank_mode([tanker.id], "transport")
@@ -148,8 +160,30 @@ def test_tanker_hauls_sea_oil_and_mixed_mode_caps_at_600():
 def test_mixed_mode_refused_with_too_much_oil_on_board():
     w, hb, rig, ref, tanker = _scene()
     tanker.cargo = 900.0
+    _to_harbor(w, hb, tanker)
     assert w.cmd_tank_mode([tanker.id], "mixed") is False
     assert tanker.tank_mode != "mixed"
+
+
+def test_the_tanker_changes_its_mode_only_at_a_harbor():
+    w, hb, rig, ref, tanker = _scene()
+    far = max(((tx + 0.5) * TILE, (ty + 0.5) * TILE)
+              for ty in range(w.map.height) for tx in range(w.map.width)
+              if w.npf.passable(tx, ty) and math.hypot((tx + 0.5) * TILE - hb.x,
+                                                      (ty + 0.5) * TILE - hb.y) > 12 * TILE)
+    tanker.x, tanker.y = far
+    assert not w.at_harbor(tanker)
+    w.drain_events()
+    assert w.cmd_tank_mode([tanker.id], "mixed") is False
+    assert tanker.tank_mode == "transport"
+    assert any(e.get("reason") == "Change the tanker mode at a harbor" for e in w.drain_events())
+    _to_harbor(w, hb, tanker)
+    assert w.cmd_tank_mode([tanker.id], "mixed") is True
+    assert tanker.tank_mode == "mixed"
+    # an enemy harbor does not count
+    hb.owner = 1
+    assert not w.at_harbor(tanker)
+    assert w.cmd_tank_mode([tanker.id], "transport") is False
 
 
 def test_haul_to_a_rig_in_another_water_body_is_refused():
@@ -194,6 +228,7 @@ def test_harbor_builds_tankers_and_repairs_ships_nearby():
 # -- save / load -------------------------------------------------------------
 def test_naval_scene_survives_save_and_load():
     w, hb, rig, ref, tanker = _scene()
+    _to_harbor(w, hb, tanker)
     w.cmd_tank_mode([tanker.id], "mixed")
     rig.stored_oil = 500.0
     w.cmd_tank_haul([tanker.id], rig.id)
