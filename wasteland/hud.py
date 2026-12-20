@@ -132,7 +132,7 @@ def _mmss(t: float) -> str:
     return f"{t // 60}:{t % 60:02d}"
 
 
-#: sandstorm colours (section 26)
+#: sandstorm colours (section 27)
 STORM_COL = (232, 182, 104)
 STORM_BG = (34, 24, 10, 185)
 
@@ -1101,7 +1101,7 @@ class Sidebar:
                                    else "Cannot move")), "warn")
         elif t == "radar":
             if ev.get("reason") == "sandstorm":
-                # (section 26: the storm start / end notifications say it)
+                # (section 27: the storm start / end notifications say it)
                 return
             if ev.get("online"):
                 self.notify("Radar online", "good")
@@ -2649,7 +2649,7 @@ class Sidebar:
     def storm_banner(self, view_rect: pygame.Rect):
         """``(band, label, size, colour)`` of the storm banner, top centre:
         "SANDSTORM 1:43" while it rages, "SANDSTORM IN 0:25" during the
-        warning (section 26); None in clear weather.  The band is returned
+        warning (section 27); None in clear weather.  The band is returned
         during the warning's off-flash too (the message stack below it must
         not jump), the drawing skips it."""
         info = self.storm_info()
@@ -3182,7 +3182,7 @@ class Sidebar:
             pygame.draw.circle(surf, (255, 190, 170), (led[0] - 1, led[1] - 1), 1)
         info = self.storm_info()
         if info["state"] == "storm":
-            # section 26: the sandstorm jams the radar - and says for how long
+            # section 27: the sandstorm jams the radar - and says for how long
             flicker = STORM_COL if int(self.time * 9) % 11 else (150, 110, 60)
             blit_text(surf, "SANDSTORM", (plate.centerx + 8, plate.y + 19), 20, flicker,
                       bold=True, anchor="center")
@@ -3523,7 +3523,7 @@ class Sidebar:
         if e.owner == pid:
             tag = fname
         elif len(world.players) > 2:
-            # free-for-all (section 25): which of the enemies it belongs to
+            # free-for-all (section 26): which of the enemies it belongs to
             tag = f"Enemy - {getattr(owner, 'label', fname)} ({fname})"
         else:
             tag = f"Enemy - {fname}"
@@ -3732,7 +3732,7 @@ class Sidebar:
                                                          if slow else ""), Theme.BAD))
         sg = st.get("storm")
         if sg:
-            # section 26: held on the ground by the sandstorm
+            # section 27: held on the ground by the sandstorm
             lines.append((("Emergency landing - " if sg.get("landing") else "Grounded - ")
                           + f"sandstorm {_mmss(sg.get('left', 0.0))}", STORM_COL))
             if sg.get("passengers"):

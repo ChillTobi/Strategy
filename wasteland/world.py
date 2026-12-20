@@ -135,7 +135,7 @@ _MAX_RISE = max(max(v) for v in BUILDING_RISE.values())
 
 
 def resolve_faction(faction, seed, slot: int) -> str:
-    """The concrete faction of player slot ``slot`` (section 25): ``faction``
+    """The concrete faction of player slot ``slot`` (section 26): ``faction``
     itself when it is a faction id, else ("random" or an unknown id) a draw
     keyed by the map seed and the slot only, so the New Game screen
     (menus.slot_colors), ``App.new_game_options`` and
@@ -176,7 +176,7 @@ class Player:
                  color=None):
         self.id = pid
         self.faction = faction
-        #: trim / minimap / label colour (section 25): ``data.PLAYER_COLORS``,
+        #: trim / minimap / label colour (section 26): ``data.PLAYER_COLORS``,
         #: the faction colour unless another player already has it
         self.color = _rgb(color) or tuple(data.FACTIONS[faction].color)
         self.is_ai = is_ai
@@ -274,7 +274,7 @@ class World(StormMixin):
                  weather: str = "clear"):
         """Create a new game.
 
-        ``players`` lists the sides of a free-for-all (section 25), slot i
+        ``players`` lists the sides of a free-for-all (section 26), slot i
         becoming player i: ``{"faction": fid | "random", "ai": bool,
         "difficulty": str}``; slot 0 is the human.  None gives the classic
         duel: ``human_faction`` against an AI of the other faction playing at
@@ -301,7 +301,7 @@ class World(StormMixin):
         self.weather = weather if weather in WEATHERS else "clear"
         if _map is not None and _map.num_players < len(slots):
             raise ValueError(f"the map has {_map.num_players} starts for {len(slots)} players")
-        self._init_weather()            # sandstorm schedule (section 26)
+        self._init_weather()            # sandstorm schedule (section 27)
         self.map: GameMap = _map if _map is not None else \
             GameMap.generate(self.seed, size, num_players=len(slots), resources=self.resources,
                              map_type=self.map_type)
@@ -875,7 +875,7 @@ class World(StormMixin):
         ones = self._ones
         for p in self.players:
             p.visible[:] = self._zero
-        storm = self.storm_on       # sandstorm: sight halved, no recon (section 26)
+        storm = self.storm_on       # sandstorm: sight halved, no recon (section 27)
         for e in self.entities.values():
             if not e.alive:
                 continue
@@ -1106,7 +1106,7 @@ class World(StormMixin):
     def _mobile(self, units: List[Unit]) -> List[Unit]:
         """``units`` without the immobile (fortified / deploying) ones; those
         refuse the move with one ``cannot_move`` event per command.  In a
-        sandstorm the grounded aircraft refuse too (section 26)."""
+        sandstorm the grounded aircraft refuse too (section 27)."""
         units = self._airworthy(units)
         stuck = [u for u in units if u.immobile]
         if not stuck:
@@ -1517,7 +1517,7 @@ class World(StormMixin):
         ``force``), else the ground point (:meth:`cmd_attack_ground`).
         Towers among ``ids`` take a target in their range.  Returns the
         action (see :meth:`attack_action`; ``""``: nothing could attack)."""
-        ids = self._storm_ids(ids)          # grounded aircraft refuse (section 26)
+        ids = self._storm_ids(ids)          # grounded aircraft refuse (section 27)
         if not ids:
             return ""
         action = self.attack_action(ids, x, y)
@@ -1551,7 +1551,7 @@ class World(StormMixin):
 
     def cmd_smart(self, ids, x: float, y: float) -> None:
         """Right-click semantics (see ARCHITECTURE.md sections 5 and 9)."""
-        units = self._airworthy(self._units(ids))     # (section 26)
+        units = self._airworthy(self._units(ids))     # (section 27)
         if not units:
             return
         pid = units[0].owner
@@ -2365,7 +2365,7 @@ class World(StormMixin):
         n = 0
         units = self._units(ids)
         units = [u for u in units if u.landed] + self._airworthy(
-            [u for u in units if not u.landed])     # (section 26)
+            [u for u in units if not u.landed])     # (section 27)
         for u in units:
             ok, _reason = self.can_set_heli_mode(u.id, mode)
             if not ok or u.heli_mode == mode:
@@ -2488,7 +2488,7 @@ class World(StormMixin):
         pad = self.get(pad_id) if pad_id is not None else None
         n = 0
         units = self._units(ids)
-        # section 26: in a sandstorm only helicopters already on a pad may
+        # section 27: in a sandstorm only helicopters already on a pad may
         # take the order (they stay there)
         units = [u for u in units if u.landed] + self._airworthy(
             [u for u in units if not u.landed])
@@ -2702,7 +2702,7 @@ class World(StormMixin):
             return 0
         take = [e for e in inf if self.can_load(h, e)]
         if take and h.storm_grounded:
-            self._airworthy([h])        # a grounded Atlas cannot land to load (section 26)
+            self._airworthy([h])        # a grounded Atlas cannot land to load (section 27)
             return 0
         if not take:
             reason = ("Switch to transport mode" if h.defn.flying
@@ -2873,7 +2873,7 @@ class World(StormMixin):
         is refused with an ``unload_failed`` event (the helicopter keeps its
         cargo and its current order).
 
-        Section 26: a transport grounded by the sandstorm in the field lets
+        Section 27: a transport grounded by the sandstorm in the field lets
         its passengers out where it sits; other grounded ones refuse.
         """
         units = self._units(heli_ids)
@@ -3053,7 +3053,7 @@ class World(StormMixin):
         ``back``: where it flies to after reloading (default: beside the pad).
         """
         if u.storm_grounded:
-            return False        # held on the ground by the sandstorm (section 26)
+            return False        # held on the ground by the sandstorm (section 27)
         pad = self.nearest_rearm_pad(u.owner, u.x, u.y, u)
         if pad is None:
             return False
@@ -3266,7 +3266,7 @@ class World(StormMixin):
         if not b.operational:
             return False, "No power"
         if self.recon_blocked():
-            return False, STORM_RECON_REASON    # section 26
+            return False, STORM_RECON_REASON    # section 27
         if b.recon_cd > 0.0:
             return False, f"Recharging {int(math.ceil(b.recon_cd))} s"
         return True, ""
@@ -3345,7 +3345,7 @@ class World(StormMixin):
         bestd = 1e18
         units = self._units(ids)
         if self.recon_blocked():
-            # section 26: no recon in a sandstorm (the helicopters are grounded)
+            # section 27: no recon in a sandstorm (the helicopters are grounded)
             droppers = [u for u in units if u.scanners > 0 and u.defn.scanner is not None]
             if droppers:
                 self.emit("cannot_move", pid=droppers[0].owner, id=droppers[0].id,
@@ -3547,7 +3547,7 @@ class World(StormMixin):
         x its weapon range."""
         r = u.ground_range() * data.DESIGNATE_RANGE_MULT
         if self.storm_hinders(u):
-            r *= data.STORM_MARK_RANGE_MULT     # sandstorm (section 26)
+            r *= data.STORM_MARK_RANGE_MULT     # sandstorm (section 27)
         return r
 
     def _designatable(self, u: Unit, t: Optional[Entity]) -> str:
@@ -3886,7 +3886,7 @@ class World(StormMixin):
             spread = (mark["radius"] * (1.0 + f.mark_scatter * min(1.0, d / reach))
                       * f.mark_precision)       # section 14: 25 % more precise
             if self.storm_on:
-                spread *= data.STORM_MARK_SPREAD_MULT   # sandstorm (section 26)
+                spread *= data.STORM_MARK_SPREAD_MULT   # sandstorm (section 27)
             ang = self.rng.uniform(0.0, 2.0 * math.pi)
             r = spread * math.sqrt(self.rng.random())
             x, y = x + math.cos(ang) * r, y + math.sin(ang) * r
@@ -4871,7 +4871,7 @@ class World(StormMixin):
             p.track_id = t.id
             p.track_pid = b.owner
         if self.storm_on:
-            # sandstorm (section 26): the strike is imprecise
+            # sandstorm (section 27): the strike is imprecise
             self._scatter_missile(p, f"launch:{b.id}:{self.tick}")
         self.projectiles.append(p)
         b.missile_state = ""
@@ -4909,7 +4909,7 @@ class World(StormMixin):
         now = self.time
         self.missile_afterglow = [m for m in self.missile_afterglow if m["until"] > now]
         # (a storm-scattered missile: the mark sits on the AIMED point and
-        # grows by the possible miss - section 26)
+        # grows by the possible miss - section 27)
         out = [{"x": self.missile_aim(p)[0], "y": self.missile_aim(p)[1],
                 "radius": p.weapon.splash + p.scatter, "pid": p.owner,
                 "flying": True, "left": None, "scatter": p.scatter}
@@ -4954,7 +4954,7 @@ class World(StormMixin):
         if not 0 <= pid < len(self.players) or self.players[pid].low_power:
             return False
         if self.storm_on:
-            return False        # disturbed by the sandstorm (section 26)
+            return False        # disturbed by the sandstorm (section 27)
         for e in self.entities.values():
             if (e.kind == "building" and e.owner == pid and e.complete
                     and e.defn.provides_radar and e.enabled):
@@ -4982,7 +4982,7 @@ class World(StormMixin):
                                                              "bombard", "ram") else "",
                              "point": u.fire_pos if u.order == "attack_ground" else None}
         if u.storm_grounded:
-            # section 26: held on the ground by the sandstorm until it ends
+            # section 27: held on the ground by the sandstorm until it ends
             out["storm"] = {"grounded": True, "landing": u.storm_spot is not None,
                             "left": max(0.0, self.storm_end - self.time),
                             "passengers": bool(u.passengers) and u.storm_down}
@@ -6304,7 +6304,7 @@ class World(StormMixin):
         if item["progress"] < 1.0:
             return
         if self.storm_holds_production(udef):
-            item["wait"] = "storm"      # section 26: it waits for the storm to pass
+            item["wait"] = "storm"      # section 27: it waits for the storm to pass
             return
         item.pop("wait", None)
         if udef.flying:
@@ -6716,7 +6716,7 @@ class World(StormMixin):
                 self.emit("low_power", pid=p.id)
             p.was_low_power = low
         radar = [False] * len(self.players)
-        jammed = self.storm_on          # the sandstorm disturbs every radar (section 26)
+        jammed = self.storm_on          # the sandstorm disturbs every radar (section 27)
         for e in self.entities.values():
             if e.kind == "building":
                 e.powered = not self.players[e.owner].low_power
@@ -6740,7 +6740,7 @@ class World(StormMixin):
         self.time += dt
         ev0 = len(self._events)
         if self.weather == "sandstorm":
-            self._update_weather()          # storm warning / start / end (section 26)
+            self._update_weather()          # storm warning / start / end (section 27)
         self._rebuild_buckets()
         self._update_power()
         self._serve_paths()
@@ -7165,7 +7165,7 @@ class World(StormMixin):
         for p in self.players:
             if not p.defeated and assets[p.id] == 0:
                 p.defeated = True
-                # free-for-all (section 25): every elimination is announced;
+                # free-for-all (section 26): every elimination is announced;
                 # the human's ends its game even while two AIs fight on
                 self.emit("player_defeated", pid=p.id)
         alive = [p for p in self.players if not p.defeated]
@@ -7213,7 +7213,7 @@ class World(StormMixin):
             "next_mark_id": self.next_mark_id,
             "fires": [dict(f) for f in self.fires],
             "next_fire_id": self.next_fire_id,
-            **self._weather_to_dict(),      # weather (section 26)
+            **self._weather_to_dict(),      # weather (section 27)
         }
 
     def _pending_path_ids(self) -> List[int]:
@@ -7239,7 +7239,7 @@ class World(StormMixin):
         v, internal, gauss = d["rng"]
         w.rng.setstate((v, tuple(internal), gauss))
         w.players = [Player.from_dict(p) for p in d["players"]]
-        # section 25: saves before the free-for-all have no per-player
+        # section 26: saves before the free-for-all have no per-player
         # difficulty / colour - the world's difficulty and the faction colours
         colors = data.assign_player_colors([p.faction for p in w.players])
         for p, pd in zip(w.players, d["players"]):
@@ -7297,5 +7297,5 @@ class World(StormMixin):
         w._apply_all_upgrades()
         w._populated = bool(d.get("populated", bool(w.entities)))
         w._buckets_dirty = True
-        w._weather_from_dict(d)             # weather (section 26; old saves: clear)
+        w._weather_from_dict(d)             # weather (section 27; old saves: clear)
         return w

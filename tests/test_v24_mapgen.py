@@ -1,4 +1,4 @@
-"""Section 24: giant map, map types, up to 6 starts, map preview."""
+"""Section 25: giant map, map types, up to 6 starts, map preview."""
 import hashlib
 import math
 import threading

@@ -519,7 +519,7 @@ class AIController:
         #: id -> [role, x, y, tx, ty, w, h, last_seen, owner]  (the owner is
         #: missing in old saves / hand-made entries: see :meth:`_kb_owner`)
         self.known_buildings: Dict[int, list] = {}
-        #: free-for-all (section 25): the enemy whose base the army aims at
+        #: free-for-all (section 26): the enemy whose base the army aims at
         self.focus_pid: Optional[int] = None
         #: id -> [role, last_seen, x, y, faction]   (recently seen enemy units,
         #: for counters; older entries may be shorter)
@@ -779,7 +779,7 @@ class AIController:
     def _enemy_base(self) -> Tuple[float, float]:
         """Best estimate of the enemy base position (known HQ > known buildings > guess).
 
-        Free-for-all (section 25): the known buildings are grouped per owner
+        Free-for-all (section 26): the known buildings are grouped per owner
         and the army aims at one focus enemy - the one whose base is closest
         (it stays the focus while it is not much further than the closest)."""
         kb = self.known_buildings
@@ -2276,7 +2276,7 @@ class AIController:
         _, _, combat = self._classify_units()
         storm = self._storm_state()
         if storm != "clear":
-            # sandstorm (section 26): aircraft land before it hits and sit it
+            # sandstorm (section 27): aircraft land before it hits and sit it
             # out - grounded ones leave the waves and the defence
             self._storm_air(storm)
             combat = [u for u in combat if not getattr(u, "storm_grounded", False)]
@@ -3243,7 +3243,7 @@ class AIController:
         return [u for u in home if u.id not in taken]
 
     # -- scouting --------------------------------------------------------
-    # -- sandstorm (ARCHITECTURE.md section 26) -------------------------------
+    # -- sandstorm (ARCHITECTURE.md section 27) -------------------------------
     def _storm_state(self) -> str:
         """``"clear"``, ``"warning"`` (a sandstorm is coming) or ``"storm"``."""
         info = getattr(self.world, "storm_info", None)
@@ -3574,7 +3574,7 @@ class AIController:
         """Loaded, idle heavy helicopters fly bomb runs (they rearm on their own)."""
         w = self.world
         if self._storm_state() != "clear":
-            return              # no air orders around a sandstorm (section 26)
+            return              # no air orders around a sandstorm (section 27)
         ferry_heli = self.ferry["heli"] if self.ferry is not None else None
         ready = []
         for h in self._heavies():
@@ -3644,7 +3644,7 @@ class AIController:
         """A heavy helicopter flies a fresh vehicle from home to a distant wave."""
         storm = self._storm_state()
         if storm != "clear":
-            # sandstorm (section 26): a ferry on its way sets the vehicle down
+            # sandstorm (section 27): a ferry on its way sets the vehicle down
             # before the storm hits (or is called off); none starts meanwhile
             f = self.ferry
             if f is not None:
@@ -4234,7 +4234,7 @@ class AIController:
         where the AI needs eyes."""
         w = self.world
         if self._storm_state() != "clear":
-            return              # no air orders around a sandstorm (section 26)
+            return              # no air orders around a sandstorm (section 27)
         for u in combat:
             if u.is_air and u.order == "land" and u.defn.bomb_load is None \
                     and u.rearm_state != "reloading":
@@ -5565,7 +5565,7 @@ class AIController:
         """Recreate a controller saved with :meth:`to_dict` for ``world``."""
         pid = int(d.get("pid", 1))
         dif = d.get("difficulty")
-        if dif is None:         # (the player's own difficulty, section 25)
+        if dif is None:         # (the player's own difficulty, section 26)
             try:
                 dif = world.players[pid].difficulty
             except (AttributeError, IndexError, TypeError):

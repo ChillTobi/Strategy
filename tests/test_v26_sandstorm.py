@@ -1,4 +1,4 @@
-"""Weather: the sandstorm (ARCHITECTURE.md section 26).
+"""Weather: the sandstorm (ARCHITECTURE.md section 27).
 
 Schedule and events, radar jammed, recon blind, sight halved (not the Sand
 Mutant), marks short and imprecise, cruise missiles scattered, aircraft

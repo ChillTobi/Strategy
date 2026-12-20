@@ -96,7 +96,7 @@ def sanitize_meta(meta, world) -> dict:
 
 def extra_colors(world) -> List[Tuple[str, Tuple[int, int, int]]]:
     """(faction, colour) pairs of the players whose colour is not their
-    faction's (their sprites are rendered separately, section 25)."""
+    faction's (their sprites are rendered separately, section 26)."""
     out = []
     for p in getattr(world, "players", ()):
         col = tuple(getattr(p, "color", ()) or ())
@@ -108,7 +108,7 @@ def extra_colors(world) -> List[Tuple[str, Tuple[int, int, int]]]:
 
 def sanitize_players(raw, map_size: str, faction: str = "coalition",
                      difficulty: str = "normal", seed: int = 0) -> List[dict]:
-    """Validated player slots of a new game (section 25).
+    """Validated player slots of a new game (section 26).
 
     ``raw`` is the New Game screen's list (``{"faction", "ai", "difficulty"}``
     per slot) or None for the classic duel (``faction`` against one AI of the
@@ -374,7 +374,7 @@ class GameScene(Scene):
         return events
 
     def _player_defeated(self, pid) -> None:
-        """Section 25: an eliminated AI is announced; the human's own defeat
+        """Section 26: an eliminated AI is announced; the human's own defeat
         ends the game for them even while two or more AIs fight on."""
         players = self.world.players
         if not isinstance(pid, int) or not 0 <= pid < len(players):
@@ -477,7 +477,7 @@ class LoadingScene(Scene):
     """Builds a :class:`GameScene` across several frames with a progress bar.
 
     ``new_game`` is the dict from the New Game screen (faction, difficulty,
-    map_size, seed, fog_of_war, resources and, section 25, players, map_type,
+    map_size, seed, fog_of_war, resources and, section 26, players, map_type,
     weather - see :meth:`App.start_new_game`); ``loaded`` is
     ``(world, ais, meta)`` from :func:`saveload.load_game`.
     """

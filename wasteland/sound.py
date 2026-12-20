@@ -181,7 +181,7 @@ _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": 
                  "catapult_truck": "loop_truck", "heavy": "loop_heavy",
                  "bulldozer": "loop_dozer", "harvester": "loop_harvester",
                  "light_heli": "rotor_light", "heavy_heli": "rotor_heavy"}
-#: the sandstorm's wind bed (section 26): a loop like the engines, but its
+#: the sandstorm's wind bed (section 27): a loop like the engines, but its
 #: level follows ``World.storm_level()`` instead of the units
 STORM_LOOP = "storm_wind"
 LOOP_NAMES = ("loop_light", "loop_truck", "loop_heavy", "loop_dozer", "loop_harvester",
@@ -1548,7 +1548,7 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                                            clank_hz=6.0, hiss=0.05, drive=1.9), 2, _P2)
     add("heli_takeoff", lambda r: _rotor_spool(r, up=True))
     add("heli_land", lambda r: _rotor_spool(r, up=False))
-    # -- weather (section 26) -------------------------------------------------------------
+    # -- weather (section 27) -------------------------------------------------------------
     add(STORM_LOOP, _storm_wind)
     add("storm_gust", _storm_gust)
     # -- people --------------------------------------------------------------------------
@@ -2332,10 +2332,10 @@ class SoundManager:
                     event.get("pid") != self.human_pid:
                 self.play("lock")                       # an enemy laser is on a unit
             elif t == "player_defeated":
-                # free-for-all (section 25): our base fell / an opponent is out
+                # free-for-all (section 26): our base fell / an opponent is out
                 self.play("power_down" if event.get("pid") == self.human_pid else "complete")
             elif t == "storm_warning":
-                self.play("alarm")                      # a sandstorm is coming (section 26)
+                self.play("alarm")                      # a sandstorm is coming (section 27)
             elif t == "storm_start":
                 self.play("storm_gust")
                 self.play("radar_off")

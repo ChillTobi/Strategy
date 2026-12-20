@@ -184,7 +184,7 @@ class WorldRenderer:
                 fx.pid_factions = {p.id: p.faction for p in world.players}
             except (AttributeError, TypeError):
                 pass
-        #: section 25: owner -> trim colour, only for players whose colour is
+        #: section 26: owner -> trim colour, only for players whose colour is
         #: not their faction's (a duel draws exactly as before)
         self._pcolors: Dict[int, tuple] = {}
         for p in getattr(world, "players", None) or ():
@@ -464,7 +464,7 @@ class WorldRenderer:
                 self.terrain.draw_fog(surf, cam_x, cam_y, vr, player)
         if own_missiles:
             self._draw_projectiles(surf, own_missiles, ox, oy, vr)
-        # ---- sandstorm haze and blowing sand (section 26) ------------------
+        # ---- sandstorm haze and blowing sand (section 27) ------------------
         self._draw_storm(surf, vr, cam_x, cam_y)
 
         # ---- overlays ------------------------------------------------------
@@ -1836,7 +1836,7 @@ class WorldRenderer:
             pygame.draw.line(surf, (230, 230, 210), (sx + ux * t, sy + uy * t),
                              (sx + ux * t1, sy + uy * t1), 1)
             t += dash * 2
-        col = self.owner_color(b.owner, b.faction)       # the owner's flag (section 25)
+        col = self.owner_color(b.owner, b.faction)       # the owner's flag (section 26)
         pygame.draw.ellipse(surf, (20, 20, 20), (rx - 4, ry - 2, 8, 4))
         pygame.draw.line(surf, (220, 220, 210), (rx, ry), (rx, ry - 14), 1)
         wave = math.sin(self.anim_time * 6.0) * 1.5
@@ -2109,7 +2109,7 @@ class WorldRenderer:
             self._ring(surf, c, rad * 0.45, col, 1, 8, -self.anim_time)
             scatter = float(m.get("scatter") or 0.0)
             if scatter > 0.0 and rad - scatter > 6.0:
-                # sandstorm (section 26): the outer circle is the possible
+                # sandstorm (section 27): the outer circle is the possible
                 # miss; the dashed one the blast of an exact hit
                 self._ring(surf, c, rad - scatter, (230, 180, 100), 1, 18,
                            self.anim_time * 0.4)
@@ -2305,7 +2305,7 @@ class WorldRenderer:
 
     def _draw_scanner_rings(self, surf, ground, pid, ox, oy) -> None:
         """Own scanner boxes send out a faint radar ring to their sight radius
-        (none in a sandstorm: the boxes see nothing then, section 26)."""
+        (none in a sandstorm: the boxes see nothing then, section 27)."""
         if getattr(self.world, "storm_active", False):
             return
         for u in ground:

@@ -1,4 +1,4 @@
-"""New Game screen (ARCHITECTURE section 27): player slot table, map options,
+"""New Game screen (ARCHITECTURE section 28): player slot table, map options,
 live map preview, persisted setup and the start of a free-for-all game."""
 import itertools
 

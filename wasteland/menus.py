@@ -524,7 +524,7 @@ def slot_colors(factions: Sequence[str], seed: Optional[int] = None,
 
 
 class NewGameScene(OverlayMenu):
-    """New Game setup (section 27): a table of player slots (you plus 1-5 AIs
+    """New Game setup (section 28): a table of player slots (you plus 1-5 AIs
     with faction and difficulty), the map options, a live map preview with
     the numbered starts in the slot colours, and Start.
 
@@ -893,7 +893,7 @@ class NewGameScene(OverlayMenu):
 
     # -- result -----------------------------------------------------------
     def players(self) -> List[dict]:
-        """The ``players`` slot list of the options (section 25)."""
+        """The ``players`` slot list of the options (section 26)."""
         out = [{"faction": self.slots[0]["faction"], "ai": False, "difficulty": None}]
         for s in self.slots[1:self.num_players]:
             out.append({"faction": s["faction"], "ai": True, "difficulty": s["difficulty"]})
@@ -1475,7 +1475,7 @@ STAT_ROWS = (("units_built", "Units built"), ("units_lost", "Units lost"),
 
 class GameOverScene(OverlayMenu):
     """Victory / defeat screen with statistics for every player (one column
-    each, the human first; section 25)."""
+    each, the human first; section 26)."""
 
     window_size = (680, 560)
     #: width of the label column and of one player column (px)

@@ -489,7 +489,7 @@ MAP_TYPE_TERRAIN: Dict[str, Tuple[float, float, float, float]] = {
 #: with the classic corner starts so they stay exactly as they were)
 _LEGACY_CONNECT_ROUNDS = 60
 #: the classic loop is only kept up to this size (the sizes that existed
-#: before section 24; "giant" (196) is newer, so no save depends on it)
+#: before section 25; "giant" (196) is newer, so no save depends on it)
 _LEGACY_MAX_SIZE = 160
 #: an unreachable open area at least this big is connected to the rest
 _POCKET_MIN = 20

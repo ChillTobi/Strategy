@@ -1,4 +1,4 @@
-"""Sandstorm visuals (ARCHITECTURE.md section 26): a sand-coloured haze and
+"""Sandstorm visuals (ARCHITECTURE.md section 27): a sand-coloured haze and
 blowing sand streaks over the battlefield view.
 
 Everything is pre-rendered once into a few tileable textures (screen

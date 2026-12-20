@@ -1,4 +1,4 @@
-"""Weather: the sandstorm (ARCHITECTURE.md section 26).
+"""Weather: the sandstorm (ARCHITECTURE.md section 27).
 
 ``StormMixin`` is a base class of :class:`wasteland.world.World`: it keeps
 the storm schedule and state and implements every storm rule of the

@@ -15,7 +15,7 @@ looks like a path (contains a directory separator or ends in ``.sav`` /
 ``meta`` holds the HUD-independent game state the app needs to resume:
 ``name``, ``human_pid``, ``human_faction``, ``difficulty``, ``map_size``,
 ``seed``, ``game_time``, ``camera`` ([x, y] world px), ``date`` (unix time),
-``players`` (count, section 25), ``map_type`` and ``weather`` (older saves
+``players`` (count, section 26), ``map_type`` and ``weather`` (older saves
 lack the last three: 2, "mixed", "clear").
 """
 from __future__ import annotations

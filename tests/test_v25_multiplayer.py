@@ -1,4 +1,4 @@
-"""Free-for-all with up to 6 players (ARCHITECTURE.md section 25): player
+"""Free-for-all with up to 6 players (ARCHITECTURE.md section 26): player
 slots, colours, per-AI difficulty, elimination events, the human's defeat
 while AIs fight on, saves (new and old), New Game option validation, the
 N-player AI and the per-player sprite colours."""

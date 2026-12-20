@@ -30,7 +30,7 @@ absolutely necessary and must be mentioned in your final report).
 * Deterministic simulation: use `world.rng` (a `random.Random`) inside the
   simulation, never the global `random`.
 * Player 0 is the human, players 1..N-1 (N = 2..6) are AIs in a free-for-all
-  (section 25: everyone is hostile to everyone, `owner != pid`).
+  (section 26: everyone is hostile to everyone, `owner != pid`).
   `world.players[i].id == i`.
 * Everything that must survive save/load lives in the World / AI and is
   serialised by their `to_dict()`/`from_dict()` (JSON-safe types only).
@@ -107,7 +107,7 @@ class GameMap:
     start_positions: list[tuple[int, int]]  # top-left tile of a guaranteed free 3x3
                                     # main-building area, one per player (index = player id)
 
-    num_players: int; resources: str; map_type: str   # generation parameters (section 24)
+    num_players: int; resources: str; map_type: str   # generation parameters (section 25)
 
     @classmethod
     def generate(cls, seed: int, size: int, num_players: int = 2,
@@ -129,7 +129,7 @@ Generation must be **deterministic** for `(seed, size, num_players, resources, m
 must look post-apocalyptic (desert, rocky ground, dirt, cracked roads, destroyed
 cities = ruin clusters + rubble + roads, lakes, mountain ridges), and guarantee:
 start positions in opposite corners for 2 players, the four corners for 4, a fair ring
-around the centre for 3, 5 or 6 (section 24) (≥ 6 tiles from edges), a buildable 3x3
+around the centre for 3, 5 or 6 (section 25) (≥ 6 tiles from edges), a buildable 3x3
 plus ~10x10 of mostly buildable land around each start, two oil fields
 (each ≥ 4 OIL tiles, at least 2x2 contiguous so a 2x2 oil rig fits fully on OIL)
 within ~6–14 tiles of each start, 2–4 extra fields mid-map, and that all starts
@@ -162,7 +162,7 @@ class TerrainRenderer:
 ```python
 class Player:
     id: int; faction: str; color: tuple; is_ai: bool
-    difficulty: str | None     # AI difficulty, None for the human (section 25)
+    difficulty: str | None     # AI difficulty, None for the human (section 26)
     @property label -> str     # "You" / "AI 3 (Hard)"; @property number -> id + 1
     oil: float
     power_produced: int; power_consumed: int   # recomputed every tick
@@ -181,7 +181,7 @@ class World:
                  fog_of_war: bool = True, _empty: bool = False, _map=None,
                  resources="mid", players=None, map_type="mixed", weather="clear")
         # creates GameMap (num_players = len(players)), the players of the slot
-        # list (section 25; None = 2 players: human = player 0, AI = other faction),
+        # list (section 26; None = 2 players: human = player 0, AI = other faction),
         # places each main building (completed) at its start position, data.START_UNITS (bulldozer + buggy)
         # next to it, STARTING_OIL each; reveals around the start.
     map: GameMap
@@ -254,8 +254,8 @@ Otherwise → move. Air units ignore terrain.
 {"type":"field_depleted", "field_id"}
 {"type":"production_refund", "pid", "id", "amount"}      # queue of a destroyed producer refunded
 {"type":"game_over", "winner": pid | None}               # None = draw (both sides wiped out together)
-{"type":"player_defeated", "pid"}                        # section 25: a player is out (before game_over)
-{"type":"storm_warning", "eta", "start", "duration"}     # sandstorm games only (section 26), global
+{"type":"player_defeated", "pid"}                        # section 26: a player is out (before game_over)
+{"type":"storm_warning", "eta", "start", "duration"}     # sandstorm games only (section 27), global
 {"type":"storm_start", "until", "duration"} / {"type":"storm_end", "index"}   # global
 ```
 
@@ -365,7 +365,7 @@ class Projectile:
 * **Victory**: a player with no buildings and no armed units (only bulldozers,
   harvesters or medics left, or nothing at all) is defeated; when only
   one player remains, set `winner` and emit `game_over` (every elimination
-  also emits `player_defeated`, section 25). If the last players
+  also emits `player_defeated`, section 26). If the last players
   are wiped out in the same tick it is a draw (`winner` None, `game_over`
   still emitted once; `world.game_over` is True).
 * `to_dict()`/`from_dict()` round-trip the full state (map via seed + reserves,
@@ -394,10 +394,10 @@ class SpriteBank:
     ROTATIONS = 32
     def __init__(self)                      # requires pygame display initialised
     def warmup(self, factions=None, progress_cb=None)  # pre-render everything
-    def warm_colors(self, pairs, progress_cb=None)     # extra (faction, colour) trims (section 25)
+    def warm_colors(self, pairs, progress_cb=None)     # extra (faction, colour) trims (section 26)
     def unit_body(self, faction, role, angle) -> tuple[Surface, tuple[int,int]]  # surf, anchor offset
     # unit_body / unit_turret / building / building_turret / building_spinner /
-    # building_overlay / wall take an optional color= (the owner's trim, section 25)
+    # building_overlay / wall take an optional color= (the owner's trim, section 26)
     def unit_turret(self, faction, role, angle) -> tuple[Surface, tuple[int,int]] | None
     def unit_shadow(self, faction, role, angle) -> tuple[Surface, tuple[int,int]]
     def building(self, faction, role, state="complete"|"construct"|"damaged") -> tuple[Surface, tuple[int,int]]
@@ -498,7 +498,7 @@ guards such a rig with a small escort.
   e.g. a ruined skyline): Main menu: **New Game**, **Load Game**, **Settings**,
   **Exit**. New Game screen: player slots (faction / AI difficulty each), map
   size, map type, resources, weather, seed, fog of war, live map preview,
-  Start (section 27).
+  Start (section 28).
   In-game pause menu (Esc / Menu button): Resume, **Save Game**, **Load Game**,
   **Settings**, Exit to Main Menu, **Exit** (desktop). Save/Load screen:
   slots list (name, faction, date, game time), save to slot/overwrite,
@@ -2628,7 +2628,7 @@ units only matter for new games.
 * `GameMap.barrels` is a list of `(tx, ty, oil)`, made by `place_barrels` from
   its own RNG (`wasteland-barrels:<seed>:<size>`), so existing maps do not
   change. Mirrored pairs, 4 / 8 / 14 / 24 / 34 on small / medium / large / huge / giant
-  (with 3, 5 or 6 players: rotated groups of one per player instead, section 24),
+  (with 3, 5 or 6 players: rotated groups of one per player instead, section 25),
   oil 200-1000 in steps of 10. Barrels are not entities (owners are always
   players): `World.barrels` holds dicts `id, x, y, oil, hp, burn[, fuse]`
   and is saved as `"barrels"` / `"next_barrel_id"` (old saves have none).
@@ -2824,7 +2824,7 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   idle riflemen (no support, sniper or mutant), preferring larger ones nearer the staging area; a held
   ruin whose garrison fell is topped up. The garrisoned units stay inside (they defend the base).
 
-## 24. Giant map, map types, up to 6 starts, map preview
+## 25. Giant map, map types, up to 6 starts, map preview
 
 `mapgen.py` and the new `preview.py` (no `world` / `entities` imports).
 
@@ -2912,7 +2912,7 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   retries. Debouncing option changes is the caller's job. The cached maps are shared and must
   not be changed (a game generates its own map).
 
-## 25. Free-for-all with up to 6 players
+## 26. Free-for-all with up to 6 players
 
 `world.py` (players, colours, victory, saves), `entities.py` (income), `ai.py`, `app.py`,
 `saveload.py`, `sprites.py`, `view.py`, `effects.py`, `hud.py`, `menus.py` (`GameOverScene`).
@@ -2923,7 +2923,7 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   difficulty, seed)` validates: unknown / `"random"` factions are resolved by
   `world.resolve_faction(faction, seed, i)` = `random.Random(f"faction:{seed}:{i}")` (never
   `world.rng`; the ONE resolver also used by `App.new_game_options` and the New Game screen's
-  slot colours, section 27), a bad AI difficulty becomes
+  slot colours, section 28), a bad AI difficulty becomes
   "normal", the human's is None. `players=None` is the classic duel (`human_faction` against an
   AI of the other faction at `difficulty`), so every old caller and test is unchanged. The map is
   generated with `num_players=len(players)` and the world's `map_type`; a given `_map` needs
@@ -2993,13 +2993,13 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   the player colour, faction, WINNER / DEFEATED / FIGHTING ON), its window widens with the
   players (`LABEL_W + 60 + COL_W * n`, clamped to the screen; 6 columns fit 1024x600).
 
-## 26. Weather: sandstorm
+## 27. Weather: sandstorm
 
 New Game option `weather` (`settings.WEATHERS`: `"clear"` | `"sandstorm"`), stored as `World.weather`.
 All storm rules live in `wasteland/weather.py` (`StormMixin`, a base class of `World`); the rest of the
 code calls a few hooks. Tests: `tests/test_v26_sandstorm.py`.
 
-### 26.1 Schedule and state
+### 27.1 Schedule and state
 - Only `weather == "sandstorm"` ever storms; `World.update` calls `_update_weather()` first thing
   (before `_update_power`), clear games skip it and never touch `world.rng` (their simulation is
   unchanged).
@@ -3021,7 +3021,7 @@ code calls a few hooks. Tests: `tests/test_v26_sandstorm.py`.
   `damage`), and `landed` with `storm: True` for every touchdown that is not a crash. The `radar`
   event fires for every player whose radar drops / returns with `reason: "sandstorm"`.
 
-### 26.2 Effects while the storm rages
+### 27.2 Effects while the storm rages
 The Sand Mutant (`UnitDef.storm_immune`) is exempt from every unit-level effect (sight, mark range).
 1. **Radar jammed.** `has_radar` and the `_update_power` radar loop are False; `Building.jammed`
    (derived, not saved) marks radar buildings (`radar_active` False, status "Radar jammed - sandstorm").
@@ -3076,7 +3076,7 @@ The Sand Mutant (`UnitDef.storm_immune`) is exempt from every unit-level effect 
    that came to rearm leave. While a storm is announced or raging a helicopter parked on a pad with
    order `land` does not make room for a queued one.
 
-### 26.3 Presentation
+### 27.3 Presentation
 - **View** (`stormfx.py`, called from `WorldRenderer._draw_storm` after the fog, before the overlays,
   clipped to the battlefield): a sand-coloured haze plus three pre-rendered tileable layers (dust
   billows, fine and coarse streaks) scrolled with the camera and the wind; intensity `storm_level()`,
@@ -3092,7 +3092,7 @@ The Sand Mutant (`UnitDef.storm_immune`) is exempt from every unit-level effect 
   whose level follows `storm_level()` in `update_world`; `storm_gust` at the start; `alarm` for the
   warning; `radar_off` / `radar_on` at start / end; a crash / hard landing of an own aircraft is heard.
 
-### 26.4 AI
+### 27.4 AI
 `AIController._storm_state()`; during the warning `_storm_air` lands every airborne aircraft once
 (`cmd_land` on a heliport - a full one queues and is forced down next to it; a transport with a vehicle
 sets it down where it is; without heliport a `cmd_stop`). Around a storm (warning or raging) it issues
@@ -3107,7 +3107,7 @@ without one; a running siege whose sniper cannot mark any more walks the sniper 
 home (`_end_wave`) instead of idling or walking half blind into the defences. After the storm Hawks
 parked with order `land` are released (`cmd_stop`).
 
-## 27. New Game screen
+## 28. New Game screen
 
 `menus.NewGameScene` (tests: `tests/test_v27_new_game.py`).
 
@@ -3136,7 +3136,7 @@ parked with order `land` are released (`cmd_stop`).
 * **Colours**: every swatch and preview marker is the `Player.color` the slot gets in the game.
   `slot_colors(factions, seed, reveal=True)` resolves the "random" slots with
   `slot_factions(factions, seed)` (= `world.resolve_faction`, the same seed-keyed draw as
-  `new_game_options` / `World.player_slots`, section 25) and runs `data.assign_player_colors`
+  `new_game_options` / `World.player_slots`, section 26) and runs `data.assign_player_colors`
   over ALL slots, so a random slot also takes its colour and a later fixed slot gets the colour it
   really plays with. A random slot still reads "Random" with a "?" badge (the drawn faction is not
   named). While the seed field is empty the screen assigns with `blank_seed` (drawn when the
@@ -3153,7 +3153,7 @@ parked with order `land` are released (`cmd_stop`).
 * **Start** (Enter or START): `options()` = `faction` (slot 0), `difficulty` (summary),
   `map_size`, `map_type`, `resources`, `weather`, `seed` (`blank_seed` if empty), `fog_of_war` and
   `players` (`[{"faction", "ai", "difficulty"}]` for the active slots) -> `App.start_new_game`
-  (validated by `new_game_options`, section 25). `start()` persists difficulty, map size,
+  (validated by `new_game_options`, section 26). `start()` persists difficulty, map size,
   resources, fog, map type, weather, `num_players` and `ai_slots` (all five AI slots) in
   `UserSettings`, and `app.last_faction`; the next screen restores them. Left / Right cycle the
   human's faction (not while typing the seed or with a list open); Esc closes a list, else goes back.

@@ -98,7 +98,7 @@ class SpriteBank:
 
     @staticmethod
     def team_color(faction: str, color=None) -> Tuple[int, int, int]:
-        """Trim colour: the player's ``color`` (section 25) or the faction's."""
+        """Trim colour: the player's ``color`` (section 26) or the faction's."""
         return tuple(color) if color is not None else data.FACTIONS[faction].color
 
     @staticmethod
@@ -717,7 +717,7 @@ class SpriteBank:
     def warm_colors(self, pairs: Iterable[Tuple[str, Tuple[int, int, int]]],
                     progress_cb: Optional[Callable[[float], None]] = None) -> None:
         """Pre-render the team-coloured sprites of extra player colours
-        (section 25): for each ``(faction, colour)`` the unit bodies / walk
+        (section 26): for each ``(faction, colour)`` the unit bodies / walk
         frames / variants / turrets, the buildings with their overlays, guns
         and antennas, and the walls.  Shadows, rotors, wrecks and icons do not
         depend on the colour and are shared.  Already cached sprites cost

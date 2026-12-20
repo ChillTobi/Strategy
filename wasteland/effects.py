@@ -173,7 +173,7 @@ class Effects:
         self.fires: List[_Fire] = []
         self.sprites = sprites
         self.pid_factions: Dict[int, str] = {}
-        #: owner -> trim colour of players not in their faction colour (section 25)
+        #: owner -> trim colour of players not in their faction colour (section 26)
         self.pid_colors: Dict[int, tuple] = {}
         self.world = None
         self._tracked: Dict[int, list] = {}

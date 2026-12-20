@@ -973,7 +973,7 @@ class InputController:
                 self.game.notify(reason or "Recon not ready", "warn")
                 return False
         if mode == "scanner" and getattr(self.world, "storm_active", False):
-            self.game.notify("Sandstorm - no recon", "warn")     # (section 26)
+            self.game.notify("Sandstorm - no recon", "warn")     # (section 27)
             return False
         if mode == "launch":
             ok, reason = self.world.can_launch_missile(self.target_actors(mode)[0].id)

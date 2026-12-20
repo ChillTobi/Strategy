@@ -611,7 +611,7 @@ class Unit(Entity):
         self.med_targets: List[int] = []
         self.med_t = 0.0            # s until the next target choice
         self.med_pulse_t = 0.0      # s until the next "med_heal" event
-        # -- sandstorm (ARCHITECTURE.md section 26) --------------------------------
+        # -- sandstorm (ARCHITECTURE.md section 27) --------------------------------
         #: an aircraft the storm holds on the ground (until it ends): it does
         #: not take off, move or shoot; off a pad it is a ground target
         self.storm_grounded = False
@@ -649,7 +649,7 @@ class Unit(Entity):
                "remote_target", "remote_t", "garrison_site",
                # Patrol Jeep / MedVehicle (section 15)
                "med_active", "med_targets", "med_t", "med_pulse_t",
-               # sandstorm (section 26)
+               # sandstorm (section 27)
                "storm_grounded", "storm_spot")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
@@ -710,7 +710,7 @@ class Unit(Entity):
     @property
     def storm_down(self) -> bool:
         """Held on the ground by a sandstorm off any pad (after its forced
-        landing): a ground target like a touched-down transport (section 26)."""
+        landing): a ground target like a touched-down transport (section 27)."""
         return self.storm_grounded and self.storm_spot is None and self.dock_id is None
 
     @property
@@ -902,7 +902,7 @@ class Unit(Entity):
         if not self.is_air:
             return 0.0
         if self.storm_grounded:
-            # sandstorm (section 26): down on the pad / the ground until it
+            # sandstorm (section 27): down on the pad / the ground until it
             # ends - nothing else (a stop, a lost pad) makes it climb
             if self.carried is not None:
                 return float(data.CARRY_HANG_Z + 2)
@@ -1257,7 +1257,7 @@ class Unit(Entity):
                 p.x, p.y = self.x, self.y
 
     def _storm_hold(self, world, dt: float) -> bool:
-        """An aircraft grounded by the sandstorm (section 26).  Returns True
+        """An aircraft grounded by the sandstorm (section 27).  Returns True
         when this tick is handled here: a forced landing in progress (fly
         to the spot, sink, touch down and roll), or sitting on the ground
         (no movement, no shots; the order is kept for after the storm).
@@ -2613,7 +2613,7 @@ class Unit(Entity):
             self.become_idle()
             return
         full = self.hp >= self.max_hp - 1e-6
-        hold = self.storm_grounded      # sandstorm: it never leaves the pad (section 26)
+        hold = self.storm_grounded      # sandstorm: it never leaves the pad (section 27)
         if hold and self.dock_id != st.id:
             if self.goal is not None or self.path_pending:
                 self.stop_moving()
@@ -2837,7 +2837,7 @@ class Unit(Entity):
         ``rearm_return`` or just beside the pad); ``"land"`` stays landed
         until ordered away or another helicopter waits for the pad."""
         stay = self.order == "land"
-        #: sandstorm (section 26): it reloads on the pad but never leaves it
+        #: sandstorm (section 27): it reloads on the pad but never leaves it
         hold = self.storm_grounded
         pad = world.get(self.rearm_id) if self.rearm_id is not None else None
         on_pad = pad is not None and self.dock_id == pad.id
@@ -3255,7 +3255,7 @@ class Unit(Entity):
         if self.cargo_t < data.CARGO_DWELL:
             return
         if self.storm_grounded and self.carried is not None:
-            # sandstorm (section 26): it stays on the ground afterwards, so
+            # sandstorm (section 27): it stays on the ground afterwards, so
             # the vehicle is set down beside it, not below it
             if world.storm_set_down(self):
                 self._take_off()
@@ -3430,7 +3430,7 @@ class Building(Entity):
         #: running research: {"id": upgrade id, "progress": 0..1, "cost": oil paid}
         self.research: Optional[dict] = None
         self.recon_cd = 0.0         # com station: s until the recon ability is ready
-        #: radar disturbed by a sandstorm (derived every tick, not saved; section 26)
+        #: radar disturbed by a sandstorm (derived every tick, not saved; section 27)
         self.jammed = False
         self.pad_queue: List[int] = []   # heliport: helicopters waiting to land, in order
         # -- faction update (ARCHITECTURE.md section 11) -------------------------
@@ -3562,7 +3562,7 @@ class Building(Entity):
             q = self.queue[0]
             name = data.unit_def(self.faction, q["role"]).name
             if q.get("wait") == "storm":
-                return f"{name} ready - waiting for the storm"   # section 26
+                return f"{name} ready - waiting for the storm"   # section 27
             return f"Producing {name} {int(q['progress'] * 100)}%"
         if self.defn.needs_power_to_fire and not self.powered:
             return "Offline - low power"
@@ -3673,7 +3673,7 @@ class Projectile:
         #: flies on to the last designated position); splash damage only
         self.track_id: Optional[int] = None
         self.track_pid: Optional[int] = None
-        #: sandstorm miss of a cruise missile (section 26): offset (px) of the
+        #: sandstorm miss of a cruise missile (section 27): offset (px) of the
         #: impact from the aimed point, and the largest possible miss (0: none)
         self.aim_dx = 0.0
         self.aim_dy = 0.0
