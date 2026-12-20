@@ -355,10 +355,15 @@ def _wipe(size: Tuple[int, int], progress: float) -> pygame.Surface:
     return s
 
 
-def weapon_text(d) -> str:
-    """Weapon summary of a unit definition (abilities included)."""
+def weapon_text(d, weapon_ids=None) -> str:
+    """Weapon summary of a unit definition (abilities included).  ``weapon_ids``:
+    the weapons a unit carries right now when they differ from the definition's
+    (a Hawk with its tank rockets loaded, a fortified Rocket Tank)."""
+    ids = tuple(d.weapons) if weapon_ids is None else tuple(weapon_ids)
     parts = [data.WEAPONS[w].name + _target_kinds((w,)) + _min_range_text(w)
-             for w in d.weapons]
+             for w in ids]
+    if ids != tuple(d.weapons):
+        return ", ".join(parts) or "Unarmed"
     if getattr(d, "bomb_load", None) is not None:
         bl = d.bomb_load
         parts.append(f"{bl.count} x {data.WEAPONS[bl.weapon].name}")
@@ -4022,11 +4027,13 @@ class Sidebar:
                     wpn = f"Unarmed (transport: 1 vehicle or {cap} infantry)" if cap \
                         else "Unarmed (transport)"
                 else:
-                    wpn = weapon_text(d)
+                    # the weapons it carries now (a Hawk's tank rockets replace its chin gun)
+                    cur = tuple(w.id for w in e.weapons)
+                    wpn = weapon_text(d, cur)
                 lines.append((f"Weapon: {wpn}", Theme.TEXT))
                 lines.append((f"Armour: {d.armor}  |  Speed: {int(d.speed)}", Theme.TEXT_DIM))
                 if e.owner == self.game.pid:
-                    lines.extend((t, Theme.AMBER) for t in _fire_traits(d.weapons))
+                    lines.extend((t, Theme.AMBER) for t in _fire_traits(tuple(w.id for w in e.weapons)))
             lines.extend(self._ability_lines(e))
             if d.can_harvest:
                 frac = e.cargo / max(1, d.cargo_capacity)

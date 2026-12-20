@@ -197,3 +197,21 @@ def test_td_mode_is_saved_and_loaded():
     from wasteland.entities import Unit
     u = Unit.from_dict(d)
     assert u.td and [x.id for x in u.weapons] == ["td_rocket"] and u.ammo_max == 10
+
+
+def test_the_info_panel_and_the_model_show_the_rockets_not_the_chin_gun():
+    from wasteland import hud, models
+    from wasteland.view import WorldRenderer
+    w, hp, h = _hawk_on_pad()
+    d = h.defn
+    assert "Chin Gun" in hud.weapon_text(d, tuple(x.id for x in h.weapons))
+    assert w.cmd_td_mode([h.id], True) == 1
+    text = hud.weapon_text(d, tuple(x.id for x in h.weapons))
+    assert "Tank Rocket" in text and "Chin Gun" not in text
+    assert hud.weapon_text(d) == hud.weapon_text(d, d.weapons)     # the build-menu text is unchanged
+    # the model: the chin gun comes off, rocket pods go on
+    um = models.unit_model("coalition", "light_heli")
+    assert "td" in um.variants
+    assert WorldRenderer._body_variant(None, h) == "td"
+    w.cmd_td_mode([h.id], False)
+    assert WorldRenderer._body_variant(None, h) == ""
