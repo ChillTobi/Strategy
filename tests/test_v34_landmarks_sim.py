@@ -1,4 +1,4 @@
-"""Old-world landmarks in the simulation (ARCHITECTURE.md section 45): garrison
+"""Old-world landmarks in the simulation (ARCHITECTURE.md section 46): garrison
 sites with holder bonuses, radiation, uranium loads and crates, the rail
 boost, save / load and the AI (landmarks, uranium, radiation avoidance)."""
 import json
@@ -776,7 +776,7 @@ def test_easy_ai_grabs_a_loot_cache_and_hard_holds_landmarks():
             p.explored[:] = b"\x01" * len(p.explored)
         ai = AIController(w, 1, dif)
         # (12 riflemen, the first wave not due yet: a landmark squad only
-        # comes out of the fighters above the next wave's size, section 45)
+        # comes out of the fighters above the next wave's size, section 46)
         sol = [w.spawn_unit(1, "soldier", T(16 + i % 4), T(16 + i // 4)) for i in range(12)]
         w.time = 400.0
         ai.next_attack_t = w.time + 300.0

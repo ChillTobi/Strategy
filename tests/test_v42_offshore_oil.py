@@ -1,4 +1,4 @@
-"""Section 47: offshore oil fields (map generator 4).
+"""Section 48: offshore oil fields (map generator 4).
 
 "The oil fields are in the water, there is no island.  This is for naval
 units later" - asked whether to keep oil fields in the water as offshore

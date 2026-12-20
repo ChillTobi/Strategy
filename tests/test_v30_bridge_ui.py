@@ -736,7 +736,7 @@ def test_new_game_water_option(bank, tmp_path, monkeypatch, res):
     from wasteland.ui_widgets import Dropdown, font
     a, ng = _ng_app(bank, res, tmp_path, monkeypatch)
     dd = ng.water_dd
-    # section 46: four levels in a Dropdown (a four-cell segment does not fit)
+    # section 47: four levels in a Dropdown (a four-cell segment does not fit)
     assert isinstance(dd, Dropdown)
     assert dd.value == "normal"
     assert [v for v, _ in dd.options] == ["normal", "high", "lakes", "islands"]
@@ -792,12 +792,12 @@ def test_preview_keys_generation_and_bridges():
     bd = m.bridges[0]
     cx, cy = bd.centre_px()
     c = s.get_at((int(cx / TILE * 4), int(cy / TILE * 4)))[:3]
-    # (section 47: a high bridge is drawn a little brighter)
+    # (section 48: a high bridge is drawn a little brighter)
     assert c == (BRIDGE_DECK_HIGH if bd.high else BRIDGE_DECK)
     cache = PreviewCache()
     k = cache.request(5, "small", 2, "mid", "mixed", "high")
     assert k == hk and cache.wait(k, 20) is not None
-    # section 46: lakes / islands keys, the layout the seed picked
+    # section 47: lakes / islands keys, the layout the seed picked
     from wasteland.mapgen import WATER_LAYOUTS
     for level in ("lakes", "islands"):
         lk = make_key(5, "small", 2, water=level)

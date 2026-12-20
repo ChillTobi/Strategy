@@ -1,4 +1,4 @@
-"""Plateaus in the simulation and the AI (ARCHITECTURE.md section 44).
+"""Plateaus in the simulation and the AI (ARCHITECTURE.md section 45).
 
 The plateau map generator lands separately, so these tests paint hand-made
 level maps: a flat DIRT arena with one or two raised rectangles, each with a

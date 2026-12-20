@@ -42,14 +42,14 @@ Color = Tuple[int, int, int]
 Key = Tuple
 
 #: colours of a bridge over the water (deck, dark edge), section 32; a high
-#: bridge (ships pass under, section 47) a little brighter
+#: bridge (ships pass under, section 48) a little brighter
 BRIDGE_DECK = (196, 186, 160)
 BRIDGE_DECK_HIGH = (226, 218, 194)
 BRIDGE_EDGE = (30, 27, 24)
 #: colour of an oil field dot (with a light rim so it shows on dark ground)
 OIL_DOT = (12, 10, 10)
 OIL_RIM = (210, 180, 90)
-#: an offshore oil field (section 47): a dark oil slick on the water with a
+#: an offshore oil field (section 48): a dark oil slick on the water with a
 #: rusty rim (no light rim: it is not a land field)
 OFFSHORE_OIL = (34, 26, 20)
 OFFSHORE_RIM = (150, 84, 44)
@@ -63,7 +63,7 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
     hs = m.heights
     wdepth = getattr(m, "_water_depth", None)
     pal = [MINIMAP_COLORS.get(i, (0, 0, 0)) for i in range(256)]
-    # plateaus (section 44): brighter tops, dark south cliff faces
+    # plateaus (section 45): brighter tops, dark south cliff faces
     lv = m.levels if getattr(m, "has_levels", False) else None
     buf = bytearray(w * h * 3)
     j = 0
@@ -175,7 +175,7 @@ def draw_bridges(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
                          a, b, thick)
 
 
-#: old-world landmarks on the preview / minimap (section 45): railway (line,
+#: old-world landmarks on the preview / minimap (section 46): railway (line,
 #: light edge), then per kind (compound fill, core mark)
 RAIL_LINE = (92, 58, 40)
 RAIL_EDGE = (150, 120, 90)

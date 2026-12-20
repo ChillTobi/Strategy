@@ -14,7 +14,7 @@ Features
   when buildings change.  A request whose goal lies in another component, or
   on a blocked tile, is redirected to the nearest tile reachable from the
   start - unreachable goals therefore never trigger a full-map search.
-  Goals whose ring search finds nothing (far across an ocean, section 46)
+  Goals whose ring search finds nothing (far across an ocean, section 47)
   are cached per 4x4 block and fall back to the nearest tile of the start's
   component (:meth:`PathFinder.far_goal_tile`): the unit drives to its shore.
 * An expansion cap; when it is hit the path to the explored node closest to
@@ -106,11 +106,11 @@ class PathFinder:
         self._tcomp_dirty = True
         #: bumped whenever the terrain components may change (a deck falls or
         #: is rebuilt: :meth:`set_terrain`; :meth:`reset_static`); callers
-        #: cache terrain-component derived data on it (section 46)
+        #: cache terrain-component derived data on it (section 47)
         self.tcomp_version = 0
         #: bumped by :meth:`reset_static` only (the whole terrain re-read)
         self.static_version = 0
-        #: unreachable-goal cache (section 46): ``(gx >> 2, gy >> 2, comp)`` ->
+        #: unreachable-goal cache (section 47): ``(gx >> 2, gy >> 2, comp)`` ->
         #: fallback tile (or None) of a 4x4 goal block that has no tile of
         #: ``comp`` within ``NEAR_RADIUS + 3`` (so every goal of the block
         #: fails the ring search); emptied whenever ``_comp`` is relabelled
@@ -139,7 +139,7 @@ class PathFinder:
         self.fire_tiles = 0
         #: extra cost of one burning tile (World sets data.FIRE_PATH_COST)
         self.fire_cost = 8.0
-        #: static cost layer (radiation zones, section 45): ``extra`` is
+        #: static cost layer (radiation zones, section 46): ``extra`` is
         #: ``base`` plus the fire cost of burning tiles; fires never erase it
         self.base = [0.0] * self.size
         #: tiles with a static cost (0: the layer is empty)
@@ -227,7 +227,7 @@ class PathFinder:
 
     def add_static_cost(self, tx: int, ty: int, cost: float) -> None:
         """Add ``cost`` to the static A* cost of tile (tx, ty) (radiation,
-        section 45): the tile stays passable, fires add on top of it."""
+        section 46): the tile stays passable, fires add on top of it."""
         if not (0 <= tx < self.width and 0 <= ty < self.height) or cost == 0.0:
             return
         i = (ty + 1) * self.pw + tx + 1
@@ -341,7 +341,7 @@ class PathFinder:
         Searches square rings of growing radius and returns the closest
         (Euclidean) candidate of the first ring that has any.  With ``comp``
         a goal block known to be far from every tile of ``comp`` answers
-        None at once (the unreachable-goal cache, section 46; exact: it only
+        None at once (the unreachable-goal cache, section 47; exact: it only
         holds blocks proven to fail for every goal in them).
         """
         comps = self._components() if comp else None
@@ -405,7 +405,7 @@ class PathFinder:
 
     def far_goal_tile(self, tx: int, ty: int, comp: int) -> Optional[Tuple[int, int]]:
         """Fallback of a goal (tx, ty) whose ring search for ``comp`` failed
-        (section 46): the nearest tile of ``comp`` to the goal's 4x4 block,
+        (section 47): the nearest tile of ``comp`` to the goal's 4x4 block,
         from a search over the rest of the map, cached per block - so a far
         click across an ocean takes the unit to its nearest shore.  The
         answer depends on the block only (deterministic whatever the cache
@@ -450,7 +450,7 @@ class PathFinder:
         if self.component(gx, gy) != comp:
             near = self.nearest_passable(gx, gy, comp)
             if near is None:
-                # far across the water (section 46): the nearest shore
+                # far across the water (section 47): the nearest shore
                 near = self.far_goal_tile(gx, gy, comp)
                 if near is None:
                     return sx, sy, sx, sy

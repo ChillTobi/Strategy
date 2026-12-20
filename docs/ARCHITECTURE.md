@@ -260,16 +260,16 @@ Otherwise → move. Air units ignore terrain.
 {"type":"bridge_damaged", "id", "x","y", "hp", "max_hp", "by"}    # section 30; ~1/s per bridge, global
 {"type":"bridge_destroyed", "id", "x","y", "x0","y0","x1","y1", "horizontal", "by", "killed"}
 {"type":"bridge_rebuilt", "id", "x","y", "by"} / {"type":"bridge_repaired", "id", "x","y", "by"}
-{"type":"garrison_taken", "pid", "id", "role", "x","y", "landmark": kind}   # section 45: "landmark" only for landmarks
-{"type":"loot_cache", "pid", "id", "x","y", "oil", "site"}           # section 45: military base, first taker
-{"type":"hospital_heal", "pid", "id", "targets": [ids], "x","y"}     # section 45: every HOSPITAL_PULSE s
-{"type":"radiation", "pid", "ids", "x","y"}                          # section 45: own units hurt, RAD_EVENT_GAP
-{"type":"uranium_loading", "pid", "id", "site", "drop", "x","y"}     # section 45: a dozer starts loading
+{"type":"garrison_taken", "pid", "id", "role", "x","y", "landmark": kind}   # section 46: "landmark" only for landmarks
+{"type":"loot_cache", "pid", "id", "x","y", "oil", "site"}           # section 46: military base, first taker
+{"type":"hospital_heal", "pid", "id", "targets": [ids], "x","y"}     # section 46: every HOSPITAL_PULSE s
+{"type":"radiation", "pid", "ids", "x","y"}                          # section 46: own units hurt, RAD_EVENT_GAP
+{"type":"uranium_loading", "pid", "id", "site", "drop", "x","y"}     # section 46: a dozer starts loading
 {"type":"uranium_loaded", "pid", "id", "site", "drop", "left": int|None, "x","y"}
 {"type":"uranium_delivered", "pid", "id", "bid", "role", "energy", "total", "x","y"}
 {"type":"uranium_dropped", "pid", "id", "x","y", "drop"}             # a carrier died / was sold: a crate
 {"type":"uranium_lost", "pid"|None, "id"|None, "x","y"[, "drop"]}    # over water / a crate on a falling bridge
-{"type":"repair_finished", ..., "airport": True}                     # section 45: a held airport repaired it
+{"type":"repair_finished", ..., "airport": True}                     # section 46: a held airport repaired it
 ```
 
 ### Entities (`entities.py`)
@@ -3307,12 +3307,12 @@ parked with order `land` are released (`cmd_stop`).
   minimum 1024x600 the window is 984x560): right column a square preview (`min(38 % of the
   width, height - 156)`: 264 px at the minimum, 384 px at 1280x720), a two-line caption
   (`L["caption"]`: size, type and players, at 14 px or 13 px when that does not fit;
-  `L["water_cap"]`: the water layout, section 46 - always reserved so the preview never jumps)
+  `L["water_cap"]`: the water layout, section 47 - always reserved so the preview never jumps)
   and a faction info box (name in the faction colour, blurb, "ONLY HERE" from `faction_specials`, cut to what
   fits); left column the players header (`Segmented` "Players" with 2..max cells and a hint),
   one 30-40 px row per slot (numbered marker via `preview.draw_start_marker` in the slot colour, name, faction `Dropdown`,
   difficulty `Segmented` for AIs), a separator, then four option rows (Map size, Map type +
-  Water (`Dropdown`, section 46), Resources + Weather, Fog of war + Seed + RANDOMISE); spare height goes into the separator gap
+  Water (`Dropdown`, section 47), Resources + Weather, Fog of war + Seed + RANDOMISE); spare height goes into the separator gap
   so the options end level with the info box. BACK / START and a one-line summary at the bottom.
   No click handler runs before the widgets (open drop-down lists get every click first); hover
   tooltips (players, map type, weather - the storm summary; `weather_tip()` builds the schedule
@@ -3596,7 +3596,7 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   down with it" (good) / "A bridge was destroyed" (warn + minimap ping), "Bridge rebuilt" /
   "A bridge was rebuilt", "Bridge repaired".
 - **New Game** (`menus.py`): "Water" shares the "Map type" row (`water_dd`, a `Dropdown` since
-  section 46 - four levels do not fit a `Segmented` there; 212 px, label 64; the map type keeps
+  section 47 - four levels do not fit a `Segmented` there; 212 px, label 64; the map type keeps
   the rest with label 90 - a fifth option row does not fit at 1024 x 600), tooltip `WATER_TIP`;
   part of `map_key`, `_sync_rows`, `options()`, `start()` (saved in the settings) and the status
   line (`settings.WATER_SUMMARY`, e.g. "rivers and bridges"). Changing it regenerates the preview.
@@ -3604,7 +3604,7 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   last optional parameter; the key gets a sixth field only when the water is not "normal" (keys of
   normal maps keep their five fields), `key_water(key)`. `_generate` uses
   `generator=GENERATOR_VERSION` (what a new game plays on); `draw_bridges` draws the decks as
-  light lines; caption line 2 names the water layout (`preview.water_caption`, section 46).
+  light lines; caption line 2 names the water layout (`preview.water_caption`, section 47).
 - **App**: `new_game_options` validates `water`, `LoadingScene` passes it to `World` and warms the
   bridge sprites, CLI `--water normal|high|lakes|islands` (quickstart, default from the
   settings), save meta `"water"` (`saveload.build_meta` setdefault; older saves "normal").
@@ -3786,7 +3786,7 @@ the scene costs about 5 ms per frame at 1100x650.
 - **Construction:** `construct` (3 variants, ~2.2 s, played every 2.2 s near a working builder) shuffles a rivet-gun burst, an arc welder with spark pops, a heavy steel plate thud with a long clang and a chain rattle. `placed` is a foundation thud with settling gravel and a hydraulic sigh. The new `build_complete` (bolts clunk home, hydraulic hiss, a rising power hum, then a short chime) replaces the plain `complete` chime for finished buildings; `complete` stays for the other UI uses.
 - `SYNTH_VERSION` 12 (stale sound caches are rebuilt).
 
-## 44. Plateaus and high ground
+## 45. Plateaus and high ground
 
 User request: raised terrain that matters in combat. Generator 4 (`mapgen.GENERATOR_VERSION` = 4,
 new games) adds plateaus with cliffs and ramps; generators 1 to 3 stay flat and byte-identical
@@ -3794,7 +3794,7 @@ new games) adds plateaus with cliffs and ramps; generators 1 to 3 stay flat and 
 `tests/test_v33_plateaus_sim.py` (simulation, AI), `tests/test_v33_plateaus_gfx.py` (rendering,
 camera, picking).
 
-### 44.1 Map (`mapgen.py`)
+### 45.1 Map (`mapgen.py`)
 - New tiles `CLIFF` (10, impassable, unbuildable: the raised rim and its face) and `RAMP` (11,
   passable; `RAMP_N/E/S/W` = the direction one climbs). Every tile has a level 0..`MAX_LEVEL` (2)
   in `GameMap.levels` (bytearray; a ramp stores its UPPER level), `ramps` (direction per tile),
@@ -3818,7 +3818,7 @@ camera, picking).
   `combat_level(tx, ty)` / `combat_levels()` (a ramp counts as its LOWER level).
 - Save: nothing new (the map is regenerated from the seed; `to_dict` writes `generator`).
 
-### 44.2 Simulation (`entities.py`, `world.py`)
+### 45.2 Simulation (`entities.py`, `world.py`)
 - `data.ELEV_RANGE_BONUS` / `ELEV_SIGHT_BONUS` (0.15 per level), `ELEV_RANGE_MULT`,
   `ELEV_SIGHT_MULT`, `elev_range_mult(shooter_level, target_level)`: a ground target one / two
   levels below is hit at x1.15 / x1.30 range; no bonus against aircraft or upwards; minimum ranges
@@ -3844,7 +3844,7 @@ camera, picking).
   positions on maps with levels; `drawn_z(e)`.
 - Save: nothing new (levels follow the map; entities re-attach on load).
 
-### 44.3 AI (`ai.py`)
+### 45.3 AI (`ai.py`)
 - `_danger_at` uses `elev_range_mult(defence level, point level)`; `_covers` and the pass-side
   defence test use the exact factor, `_route_costs` and the pass-side reach the worst case.
 - `_siege_spot_elevated` (level maps): each ray step also tries the 8 points 2 tiles away
@@ -3856,7 +3856,7 @@ camera, picking).
   `_find_spot` (24 candidates on level maps only, so flat maps draw the same rng);
   `_open_spot_near` (home artillery) takes the highest valid spot, never within 2 tiles of a RAMP.
 
-### 44.4 Rendering and input
+### 45.4 Rendering and input
 - **Terrain** (`terrain.py`, all gated on `has_levels`): `_chunk_raised`, `_compose_ground`
   (raised chunks compose one tile row taller), `_draw_plateaus` per level: cast shadow, cliff wall
   extruded from the masks with a strata texture, the raised top (ground lifted 15 / 30 px, a
@@ -3883,7 +3883,7 @@ camera, picking).
 - Known limits: a unit at the north foot of a cliff overlaps the raised rim; salvo rings are not
   elevated (the salvo range is not either).
 
-## 45. Old-world landmarks, railways, radiation and uranium
+## 46. Old-world landmarks, railways, radiation and uranium
 
 User request: pre-war ruins worth fighting over. Generator 4 places neutral landmark compounds
 (military base, train station, airport, hospital, one nuclear plant) whose core is a garrison
@@ -3892,7 +3892,7 @@ the plant and uranium loads bulldozers bring home for permanent energy. Generato
 none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py`,
 `tests/test_v34_landmarks_ui.py`.
 
-### 45.1 Map (`mapgen.py`)
+### 46.1 Map (`mapgen.py`)
 - `place_landmarks` (after `prune_bridges`, before `finalise_ruins`): exactly one nuclear plant
   at the map centre (it replaces the centre oil field; ids renumbered), stations on the rails,
   groups of military bases / hospitals / airports (airports only on maps >= 128) as exact copies
@@ -3911,7 +3911,7 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
   planned through them (`landmark_layout(...)["rail"]` = the station's track row); ring maps try
   `STATION_OFFSETS` at the same radius on every spoke.
 
-### 45.2 Simulation (`data.py`, `world.py`, `entities.py`, `pathfinding.py`, `bridges.py`)
+### 46.2 Simulation (`data.py`, `world.py`, `entities.py`, `pathfinding.py`, `bridges.py`)
 - Roles `garrison_military` (3x3, 3000 hp, 12 seats, weapon `base_mg`; a building gun without a
   turret fires all round), `garrison_station` (4x2), `garrison_airport` (4x2, rearms aircraft),
   `garrison_hospital` (4x3), `garrison_nuclear` (3x3); cost 0, not buildable / sellable, not
@@ -3966,7 +3966,7 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
   `"uranium_loads"`; unit fields `uranium`, `uranium_site`, `uranium_drop`, `uranium_t`,
   `uranium_bid`, `rad_t`; AI counters below. All read with defaults.
 
-### 45.3 AI (`ai.py`)
+### 46.3 AI (`ai.py`)
 - Profile keys `landmarks` (easy 0, normal 1, hard 2), `uranium` (off on easy), `loot`.
 - `_manage_landmarks` takes sites by value, keeps held ones manned and grabs loot - never at
   the cost of the next wave: no fresh landmark job while the first wave is due within
@@ -3987,7 +3987,7 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
   `landmark_garrisons`, `uranium_trips`, `uranium_loads`, `rad_escapes`, `loot_grabs`,
   `uranium_aborts`.
 
-### 45.4 Models and sprites (`models.py`)
+### 46.4 Models and sprites (`models.py`)
 - `OLD_WORLD` (`_OW`): the shared pre-war palette (weathered concrete, olive, brick, terracotta,
   cream, hazard yellow, rust, glass); helpers `_ow_slits`, `_ow_windows`, `_ow_rubble`,
   `_ow_banner` (team flag + a cloth streamer in the holder faction's colours: the factions look
@@ -4006,7 +4006,7 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
   for vertical stations), the cooling tower (frustums, n = 12) and turbine hall; hospitals have
   none. `landmark_emitters(kind, w, h, blocks, site)` -> `(x, y, z, "steam_big" | "steam")`.
 
-### 45.5 Terrain, preview and minimap
+### 46.5 Terrain, preview and minimap
 - `TerrainRenderer._init_landmarks`: `_lms`, `_lm_mask` (compound rects), `_lm_keep` (rect + 1
   ring: no decals, checked before any rng draw so generators 1 / 2 are unchanged), `_rail` (None
   without rails), `_rail_lines` (`_rail_line`: 5-tile moving average turns a staircase into a
@@ -4027,7 +4027,7 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
   hospital with a red cross), the plant's radiation as a dashed yellow ring. A no-op for maps
   without landmarks.
 
-### 45.6 View, effects, sound
+### 46.6 View, effects, sound
 - **View** (`WorldRenderer`): `_draw_site_models` draws the neutral core with its shadow;
   `_draw_landmark_items` (after the site models): the plant's uranium drums at
   `spots["uranium"]` (as many as the player last saw), the military loot crates with a gold glint
@@ -4051,7 +4051,7 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
   `uranium_loading` -> "winch", `uranium_loaded` -> "clunk", `uranium_delivered` ->
   "uranium_charge", `uranium_dropped` -> "geiger_burst", `uranium_lost` -> "fizzle" (anyone's).
 
-### 45.7 Input and HUD
+### 46.7 Input and HUD
 - **Input**: cursors "take_uranium" (trefoil + green arrow) and "deliver_uranium" (trefoil +
   bolt), `URANIUM_CURSORS`; `_uranium_kind(units, target, wx, wy)` turns the "collect" / "unload"
   smart actions into them in `_command_kind` (before the dozer repair / barrel cases) and
@@ -4070,7 +4070,7 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
   lost. Minimap: landmarks, rails and the radiation ring come with the cached base
   (`draw_landmarks`); `_draw_minimap_uranium` adds blinking seen crates and rings own carriers.
 
-## 46. Water layouts, Lakes and Islands
+## 47. Water layouts, Lakes and Islands
 
 User request: "The map generator always creates a center island, that shall not be always the
 case, also add maps with greater lakes or oceans, where no bridge is or unit can shoot over it."
@@ -4080,7 +4080,7 @@ a random layout per seed (the ring with the central island is one of four); the 
 layout. Tests: `tests/test_v35_water_layouts_map.py` (map), `tests/test_v35_water_sim.py`
 (simulation), `tests/test_v35_water_ai.py` (AI), `tests/test_v35_water_ui.py` (UI, save, docs).
 
-### 46.1 Map (`settings.py`, `mapgen.py`)
+### 47.1 Map (`settings.py`, `mapgen.py`)
 - `settings.WATER_LEVELS = ("normal", "high", "lakes", "islands")` (least to most water and
   isolation; "normal" stays first, preview keys depend on it), `WATER_NAMES`, `WATER_GEN3 =
   {"lakes", "islands"}`, `WATER_SUMMARY` (New Game status line). Generator gate in
@@ -4108,7 +4108,7 @@ layout. Tests: `tests/test_v35_water_layouts_map.py` (map), `tests/test_v35_wate
   (at least 3). The nuclear plant is skipped for `mapgen.NO_PLANT_LAYOUTS` (`lake`, `great`,
   `split`, `cross`, `star`). Plateaus keep `PLATEAU_SEA_KEEP` (4) tiles from deep water.
 
-### 46.2 Simulation (`pathfinding.py`, `bridges.py`, `world.py`, `entities.py`, `weather.py`)
+### 47.2 Simulation (`pathfinding.py`, `bridges.py`, `world.py`, `entities.py`, `weather.py`)
 - `PathFinder.tcomp_version` (terrain components may have changed), an unreachable-goal cache for
   `nearest_passable` and a bounded far-goal fallback (`far_goal_tile`): a click across an ocean
   drives the units to their nearest shore instead of doing nothing.
@@ -4123,7 +4123,7 @@ layout. Tests: `tests/test_v35_water_layouts_map.py` (map), `tests/test_v35_wate
   `World.nearest_land_drop(x, y, max_tiles)`: where an aircraft can come down (storm rules are
   unchanged: an aircraft with no land within `STORM_LAND_SEARCH_TILES` crashes).
 
-### 46.3 AI (`ai.py`)
+### 47.3 AI (`ai.py`)
 - `_land_split()` replaces the bridge-only gates; on Islands (`_island_mode()`) the AI trains
   lifters (transport helicopters kept out of the ordinary heavy pool), picks a safe landing zone on
   the target island and runs an airlift (assemble -> lift -> hold -> assault, with stall and
@@ -4132,7 +4132,7 @@ layout. Tests: `tests/test_v35_water_layouts_map.py` (map), `tests/test_v35_wate
   the front. Nothing changes (no new rng draws) on Normal / High maps where all starts are
   land-connected. Airlift state is saved; old saves get the defaults.
 
-### 46.4 UI (`menus.py`, `preview.py`, `hud.py`, `input.py`, `app.py`)
+### 47.4 UI (`menus.py`, `preview.py`, `hud.py`, `input.py`, `app.py`)
 - **New Game**: Water is a `Dropdown` (`water_dd`, 212 px slot, label 64; its list opens over
   Weather and Seed and gets every click first), compact `WATER_TIP` (one sentence per level), the
   status line appends `WATER_SUMMARY[water]`. Lakes and Islands are offered for every map size
@@ -4158,14 +4158,14 @@ layout. Tests: `tests/test_v35_water_layouts_map.py` (map), `tests/test_v35_wate
   and orders nothing. Documented in the UNLOAD ability tooltip.
 - **CLI**: `--water {normal,high,lakes,islands}`.
 
-### 46.5 Save and load
+### 47.5 Save and load
 - No new keys: `water` and `generator` are in the map dict as before; the layout, `deep` and the
   islands are derived from the seed. `saveload._check_version` refuses a save whose map generator
   is newer than `GENERATOR_VERSION` or whose water level is not in `WATER_LEVELS` ("This save
   needs a newer version of the game"); `read_meta` / `list_saves` mark it incompatible, so a
   future build's map is never loaded onto a different one.
 
-## 47. Rivers on Lakes, offshore oil, high and low bridges
+## 48. Rivers on Lakes, offshore oil, high and low bridges
 
 User requests: "With lakes there shall be still rivers"; "Rivers on lakes should also have bridges
 that can be destroyed and the oil fields are in the water, there is no island. This is for naval
@@ -4178,8 +4178,8 @@ generators 1-3 stay byte-identical (888 fingerprints checked). Tests:
 AI, terrain, minimap) and `tests/test_v42_bridge_height.py` (map, simulation, models, sprites,
 view, minimap, hover plates).
 
-### 47.1 Rivers on Lakes (`mapgen.py`)
-- The great lakes stay as in section 46: deep, never bridged, too wide to shoot across. `deepw`
+### 48.1 Rivers on Lakes (`mapgen.py`)
+- The great lakes stay as in section 47: deep, never bridged, too wide to shoot across. `deepw`
   is a copy of them; `keep_water` also holds the rivers.
 - `add_lake_rivers` (end of `add_lakes`, own stream `wasteland-lake-rivers:`) adds narrow rivers
   like High water's: "great" and "inland_ring" get symmetric rivers from the lake to the map edge,
@@ -4197,7 +4197,7 @@ view, minimap, hover plates).
   `menus.WATER_TIP`, `menus.WATER_HINTS["lakes"]` (armies march "round the shores and over the
   river bridges"), the `--water` help and the README say so.
 
-### 47.2 Offshore oil fields
+### 48.2 Offshore oil fields
 - **Data**: `OilField.offshore` (bool). `to_dict` writes `"offshore": true` only when true,
   `from_dict` defaults to False (old saves unchanged). The tiles stay WATER in `GameMap.tiles`
   (ground pathing, building and passability unchanged; impassable for ground units).
@@ -4244,7 +4244,7 @@ view, minimap, hover plates).
   under the oil rig placement ghost) and shows `OFFSHORE_FIELD_TEXT` "Offshore oil field - needs
   naval units (coming later)" and the reserve.
 
-### 47.3 High and low bridges
+### 48.3 High and low bridges
 - **Data**: `Bridge.high` (True: ships pass underneath; False: the standing deck blocks them) and
   `Bridge.group` (symmetry group, -1 none). Derived, never saved (bridges regenerate from the
   seed; the map dict has no new keys); `Bridge.to_dict` / `from_dict` carry them for tools, a

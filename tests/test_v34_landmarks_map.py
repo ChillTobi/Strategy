@@ -1,4 +1,4 @@
-"""Section 45: old-world landmarks and railways in the map generator
+"""Section 46: old-world landmarks and railways in the map generator
 (generator 4).
 
 Every generator 4 map has one nuclear plant at the centre (variant A: it
@@ -203,7 +203,7 @@ def _check_landmarks(m):
     for f in m.oil_fields:
         for x, y in f.tiles:
             assert m._landmark_of[y * n + x] == -1
-            assert t[y * n + x] == (WATER if f.offshore else OIL)    # (offshore: section 47)
+            assert t[y * n + x] == (WATER if f.offshore else OIL)    # (offshore: section 48)
     for bx, by, _o in m.barrels:
         assert m._landmark_of[by * n + bx] == -1
 
@@ -274,7 +274,7 @@ def test_generation_is_deterministic():
 #: generator 4 landmark layouts recorded when it was introduced (the two
 #: "high" maps re-pinned when generator 4 got its water layouts: "radial",
 #: and "lake" without a plant; all of them again for the 2x2 oil fields; the
-#: two "high" maps again for section 47's offshore basins, dug on every river
+#: two "high" maps again for section 48's offshore basins, dug on every river
 #: course of a high-water map)
 GEN3 = [
     (1, "medium", 2, "mixed", "normal",
@@ -373,7 +373,7 @@ def test_the_nuclear_plant_replaces_the_centre_oil_field():
         centre2 = [f for f in m2.oil_fields
                    if math.hypot(sum(x for x, _ in f.tiles) / len(f.tiles) + 0.5 - n / 2,
                                  sum(y for _, y in f.tiles) / len(f.tiles) + 0.5 - n / 2) <= 5.5]
-        # (land fields: generator 4 adds offshore ones, section 47)
+        # (land fields: generator 4 adds offshore ones, section 48)
         assert len(m3.land_fields()) == len(m2.oil_fields) - len(centre2)
         nuc = next(lm for lm in m3.landmarks if lm.kind == "nuclear")
         for f in m3.oil_fields:

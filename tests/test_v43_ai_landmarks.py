@@ -1,4 +1,4 @@
-"""AI regressions on generator 4 maps (ARCHITECTURE.md section 45).
+"""AI regressions on generator 4 maps (ARCHITECTURE.md section 46).
 
 1. A landmark squad never strips the army below what the next wave needs:
    no fresh landmark job while the first wave is due, squads only out of the

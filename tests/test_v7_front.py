@@ -134,7 +134,7 @@ def test_new_ability_buttons_have_conflict_free_hotkeys():
     # (abilities that share a key never appear on the same unit: FORTIFY /
     # SALVO, REARM / RECON, the building pair SELL / SELL unit, and POWER / PATROL)
     # (DETECTOR is a main-building command, TANKER shares G with the helicopter's MODE,
-    # DELIVER URANIUM shares H with DETONATE: no bulldozer plants charges - section 45)
+    # DELIVER URANIUM shares H with DETONATE: no bulldozer plants charges - section 46)
     shared = {pygame.K_f, pygame.K_r, pygame.K_DELETE, pygame.K_o, pygame.K_c, pygame.K_g,
               pygame.K_h}
     for k in set(keys) - shared:

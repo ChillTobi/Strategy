@@ -1,4 +1,4 @@
-"""Section 47: rivers on "lakes" maps (map generator 4).
+"""Section 48: rivers on "lakes" maps (map generator 4).
 
 "With lakes there shall be still rivers" / "Rivers on lakes should also have
 bridges that can be destroyed": the great lakes stay deep (no bridge, no
@@ -69,7 +69,7 @@ def _joined_without_bridges(m):
 def test_lakes_maps_have_bridged_rivers(seed, size, np_, mt, layout):
     m = _gen(seed, size, np_, mt)
     assert m.water_layout == layout
-    _check_lakes(m)             # section 46 still holds (deep water, land, plant, ...)
+    _check_lakes(m)             # section 47 still holds (deep water, land, plant, ...)
     river = [b for b in m.bridges if b.kind == "river"]
     assert river, "a Lakes map has river bridges"
     assert len(_river_water(m)) >= 40

@@ -1,4 +1,4 @@
-"""Section 46: water layouts, "lakes" and "islands" (map generator 4).
+"""Section 47: water layouts, "lakes" and "islands" (map generator 4).
 
 Generator 3 picks a water layout per seed (``GameMap.water_layout``, from
 its own "wasteland-water3" stream): High water is "ring" (generator 2's
@@ -309,7 +309,7 @@ def _check_islands(m):
         i = y * n + x
         return isl[i] >= 0 and comp_of[i] == anchor[isl[i]]
 
-    for f in m.land_fields():          # (offshore fields lie in open water, section 47)
+    for f in m.land_fields():          # (offshore fields lie in open water, section 48)
         assert all(reached(x, y) for x, y in f.tiles), f
     for lm in m.landmarks:
         ring = [(x, y) for y in range(lm.ty - 1, lm.ty + lm.h + 1)
@@ -357,7 +357,7 @@ def _check_high(m):
     assert river % _river_group(m) == 0, (m.water_layout, river)
     plants = sum(1 for lm in m.landmarks if lm.kind == "nuclear")
     assert plants == (0 if m.water_layout == "lake" else 1)
-    # (up to 0.24: the offshore basins of section 47 add a little water)
+    # (up to 0.24: the offshore basins of section 48 add a little water)
     assert 0.06 <= _water_share(m) <= 0.24
 
 
@@ -416,8 +416,8 @@ def test_map_dict_round_trip_regenerates_the_layout(args):
 #: today's generator 4 "high" maps whose layout pick is "ring" (recorded
 #: before the layouts were added: the ring layout is that map, byte for byte;
 #: re-recorded with the 2x2 oil fields of generator 3+; the huge one again for
-#: section 47: its group of mid-map fields moved, a generator 4 land field
-#: never takes a 2x2 of water or an islet; all three again for section 47's
+#: section 48: its group of mid-map fields moved, a generator 4 land field
+#: never takes a 2x2 of water or an islet; all three again for section 48's
 #: offshore basins: generator 4 digs an open basin on every river course of
 #: a high-water map, the ring layout included, so that offshore oil fields
 #: are placed by design - the ring network is otherwise generator 3's)
@@ -495,7 +495,7 @@ def test_lakes(seed, size, np_, mt, layout):
 
 
 def test_lakes_have_no_bridge_over_deep_water_and_rails_dodge_them():
-    # (section 47: Lakes maps have bridged rivers too; no deck touches the
+    # (section 48: Lakes maps have bridged rivers too; no deck touches the
     # deep water, see _check_deep in _check_lakes)
     for case in LAKES:
         m = _gen(*case[:4], "lakes")

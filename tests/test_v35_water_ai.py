@@ -1,4 +1,4 @@
-"""Water layouts, Lakes and Islands: the computer player (ARCHITECTURE.md section 46).
+"""Water layouts, Lakes and Islands: the computer player (ARCHITECTURE.md section 47).
 
 Most tests use a hand-made island arena (a generator 1 small map, flat DIRT):
 a water band ``width`` tiles wide over the whole map height between the AI

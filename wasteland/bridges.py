@@ -36,7 +36,7 @@ from .entities import BUILD_REACH_PX, point_rect_dist
 from .mapgen import WATER_SURFACE, Bridge
 from .settings import TILE
 
-#: bridge height lines (section 47: ``Bridge.high``)
+#: bridge height lines (section 48: ``Bridge.high``)
 HIGH_BRIDGE_NOTE = "High bridge - ships pass under"
 LOW_BRIDGE_NOTE = "Low bridge - blocks ships"
 
@@ -194,15 +194,15 @@ class BridgeMixin:
         return self.map.bridges[int(bid)].centre_px()
 
     def bridge_high(self, bid) -> bool:
-        """Do ships pass under bridge ``bid`` (section 47, ``Bridge.high``)?"""
+        """Do ships pass under bridge ``bid`` (section 48, ``Bridge.high``)?"""
         return bool(getattr(self.map.bridges[int(bid)], "high", False))
 
     def bridge_height_note(self, bid) -> str:
-        """Tooltip / selection line of bridge ``bid``'s height (section 47)."""
+        """Tooltip / selection line of bridge ``bid``'s height (section 48)."""
         return HIGH_BRIDGE_NOTE if self.bridge_high(bid) else LOW_BRIDGE_NOTE
 
     def ship_blocked(self, tx: int, ty: int) -> bool:
-        """Navigation query for the naval units that come later (section 47):
+        """Navigation query for the naval units that come later (section 48):
         :meth:`wasteland.mapgen.GameMap.ship_blocked` on the live map - the
         decks follow :meth:`_set_deck` (collapse / rebuild / load), so a
         fallen low bridge opens the waterway and a rebuilt one closes it."""
@@ -348,7 +348,7 @@ class BridgeMixin:
         return 0
 
     # ------------------------------------------------------------------
-    # land masses (section 46: Lakes / Islands)
+    # land masses (section 47: Lakes / Islands)
     # ------------------------------------------------------------------
     def _hq_spots(self) -> dict:
         """pid -> (x, y) px of the player's main building (the lowest id of
@@ -549,7 +549,7 @@ class BridgeMixin:
                             if (int(br["x"] // TILE), int(br["y"] // TILE)) not in deck]
         drops = getattr(self, "uranium_drops", None)
         if drops:
-            # uranium crates on the deck sink with it (section 45)
+            # uranium crates on the deck sink with it (section 46)
             for c in [c for c in drops if (int(c["x"] // TILE), int(c["y"] // TILE)) in deck]:
                 drops.remove(c)
                 self.emit("uranium_lost", pid=None, id=None, x=c["x"], y=c["y"], drop=c["id"])

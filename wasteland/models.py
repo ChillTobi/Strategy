@@ -2850,7 +2850,7 @@ _BR_HAZARD = (196, 160, 52)
 #: drawn on the ground stand on it
 _BR_WL = -7.0
 BRIDGE_WATER_Z = _BR_WL
-#: section 47: the water line under a standing HIGH bridge (ships pass
+#: section 48: the water line under a standing HIGH bridge (ships pass
 #: under it): far below the deck, so the deck stands on tall pillars and
 #: arches and casts its shadow well off to the side
 _BR_WL_HIGH = -34.0
@@ -2864,7 +2864,7 @@ _bridge_cache: Dict[Tuple[int, int, str, int, bool, bool], Model] = {}
 def bridge_high_look(high: bool, state: str) -> bool:
     """Does a bridge of height ``high`` in ``state`` use the high look?  Only a
     standing deck (intact / damaged): a fallen deck and the rebuild stages
-    look the same for both heights (section 47)."""
+    look the same for both heights (section 48)."""
     return bool(high) and state in ("intact", "damaged")
 
 
@@ -2881,7 +2881,7 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
     pier stumps and rubble, ``rebuildK``: the stubs grown back K/4 of the
     way over scaffolding).
 
-    ``high`` (section 47, ships pass under): the standing deck rides high
+    ``high`` (section 48, ships pass under): the standing deck rides high
     over the water (z = :data:`BRIDGE_WATER_Z_HIGH`) on tall paired pillars
     with steel arches between them; a low bridge sits just above the water
     (z = :data:`BRIDGE_WATER_Z`) on squat pontoon piers.  The fallen and
@@ -2951,7 +2951,7 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
     foam = (190, 196, 176)
 
     def tall_pier(x):
-        """High bridge (section 47): a cap beam under the deck sticking out
+        """High bridge (section 48): a cap beam under the deck sticking out
         past both edges on two tall columns standing in the water."""
         parts.append(box_at(x - 3, -D - 5, -12.0, x + 3, D + 5, -8.0, _BR_CONC2, layer=-1))
         for y in (-D - 2.5, D + 2.5):
@@ -3008,7 +3008,7 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
                                     layer=1))
 
     def pontoon(x):
-        """Low bridge (section 47): a squat float just under the deck."""
+        """Low bridge (section 48): a squat float just under the deck."""
         parts.append(box_at(x - 6, -D - 2, WL - 1.5, x + 6, D + 2, WL + 2.0, _BR_PONTOON))
         parts.append(box_at(x - 5, -D - 1, WL + 2.0, x + 5, D + 1, WL + 2.6,
                             _BR_PONTOON_TOP))
@@ -3464,7 +3464,7 @@ def _garrison(floors: int, size: Optional[Tuple[int, int]] = None):
     """A fortified ruin that infantry can occupy (neutral sites, section 22):
     concrete shell with firing slits, sandbags, a parapet and a team banner.
     ``size``: footprint (default by ``floors``; placeholder looks of the
-    old-world landmarks, section 45, until they get their own models)."""
+    old-world landmarks, section 46, until they get their own models)."""
     def build(f, P):
         w, h = size or {1: (2, 2), 2: (3, 2), 3: (3, 3)}[floors]
         W, H = 32.0 * w, 32.0 * h
@@ -3524,7 +3524,7 @@ def _garrison(floors: int, size: Optional[Tuple[int, int]] = None):
 
 
 # ---------------------------------------------------------------------------
-# old-world landmarks (ARCHITECTURE.md section 45): the garrison cores and the
+# old-world landmarks (ARCHITECTURE.md section 46): the garrison cores and the
 # baked scenery of each compound
 # ---------------------------------------------------------------------------
 
@@ -3583,7 +3583,7 @@ def _ow_banner(m: Model, x: float, y: float, z: float, P=None) -> None:
 
 def _lm_military(f, P):
     """3x3 command bunker: sloped blast walls, sandbagged roof, radar, a
-    camouflage net and the gun position of the base (section 45)."""
+    camouflage net and the gun position of the base (section 46)."""
     W = H = 3 * T
     m = Model()
     m.add(box_at(1, 1, 0, W - 1, H - 1, 1.2, _OW.concrete3))
@@ -3941,7 +3941,7 @@ _BUILDING_BUILDERS = {
     "garrison_low": _garrison(1),
     "garrison_mid": _garrison(2),
     "garrison_high": _garrison(3),
-    # old-world landmarks (section 45): pre-war palette, the same for both factions
+    # old-world landmarks (section 46): pre-war palette, the same for both factions
     "garrison_military": _lm_military,
     "garrison_station": _lm_station,
     "garrison_airport": _lm_airport,

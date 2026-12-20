@@ -1,4 +1,4 @@
-"""Water layouts, Lakes and Islands: the UI side (ARCHITECTURE.md section 46).
+"""Water layouts, Lakes and Islands: the UI side (ARCHITECTURE.md section 47).
 
 New Game screen (Water Dropdown, the second preview caption line with the
 layout the seed picked, the status summary), the preview texts, the CLI /
@@ -136,7 +136,7 @@ def test_water_caption_names_the_layout(bank, home, monkeypatch):
             assert font(14).size(txt)[0] <= 264, txt
     assert water_caption("high", "radial") == "High water: rivers across the map"
     assert water_caption("high", "ring") == "High water: river ring, central island"
-    assert water_caption("lakes", "great") == "Lakes: one great lake and rivers"   # (section 47)
+    assert water_caption("lakes", "great") == "Lakes: one great lake and rivers"   # (section 48)
     assert {water_caption("islands", lay) for lay in WATER_LAYOUTS["islands"]} == \
         {"Islands: one island per player"}
     assert water_caption("high", "") == "High water"
@@ -197,7 +197,7 @@ def test_status_summary_per_water_level(bank, home, monkeypatch):
             assert not any(s in status[0] for s in WATER_SUMMARY.values())
         else:
             assert WATER_SUMMARY[level] in status[0]
-    assert WATER_SUMMARY["lakes"] == "great lakes and rivers"        # (section 47)
+    assert WATER_SUMMARY["lakes"] == "great lakes and rivers"        # (section 48)
     assert WATER_SUMMARY["islands"] == "islands - airlift only"
 
 
@@ -489,8 +489,8 @@ def test_water_docs_section():
     root = os.path.dirname(here)
     with open(os.path.join(root, "docs", "ARCHITECTURE.md"), encoding="utf-8") as f:
         doc = f.read()
-    assert "## 46. Water layouts, Lakes and Islands" in doc
-    sec = doc[doc.index("## 46."):]
+    assert "## 47. Water layouts, Lakes and Islands" in doc
+    sec = doc[doc.index("## 47."):]
     for level in WATER_LEVELS:
         assert level in sec
     for layouts in WATER_LAYOUTS.values():

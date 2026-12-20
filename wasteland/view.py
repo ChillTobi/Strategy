@@ -137,7 +137,7 @@ class WorldRenderer:
     it can spawn wreck hulks and aim tracers at aircraft.
     """
 
-    #: section 44: the map with levels (None: flat; also for renderers built
+    #: section 45: the map with levels (None: flat; also for renderers built
     #: without ``__init__`` in tests)
     _lmap = None
 
@@ -188,7 +188,7 @@ class WorldRenderer:
     def set_world(self, world) -> None:
         """Switch to another world (e.g. after loading a save)."""
         self.world = world
-        #: section 44: the map when it has plateaus (everything standing on
+        #: section 45: the map when it has plateaus (everything standing on
         #: one is drawn lifted), None on flat maps (no lift work at all)
         m = getattr(world, "map", None)
         self._lmap = m if getattr(m, "has_levels", False) else None
@@ -196,7 +196,7 @@ class WorldRenderer:
         self._memory_t = {}
         self._bridge_mem = {}
         self._bridge_mem_t = {}
-        #: section 45: landmark emitters and their emission accumulators
+        #: section 46: landmark emitters and their emission accumulators
         #: (what the viewer last saw of a site: World.site_known)
         self._lm_emit: Optional[list] = None
         self._lm_acc: Dict[int, float] = {}
@@ -222,7 +222,7 @@ class WorldRenderer:
             fx.pid_colors = dict(self._pcolors)
 
     # ------------------------------------------------------------------
-    # plateaus (section 44): screen lift of things standing on high ground
+    # plateaus (section 45): screen lift of things standing on high ground
     # ------------------------------------------------------------------
     def _lift(self, x: float, y: float) -> int:
         """Screen lift (px) of the ground point (x, y): 0 on flat maps."""
@@ -475,7 +475,7 @@ class WorldRenderer:
             if look[3] == "collapsing":            # the crumbling deck shudders
                 jx = int(round(math.sin(self.anim_time * 61.0 + bid) * 1.5))
                 jy = int(round(math.cos(self.anim_time * 47.0 + bid)))
-            hi = bool(getattr(bd, "high", False))   # section 47: ships pass under
+            hi = bool(getattr(bd, "high", False))   # section 48: ships pass under
             sh, (sx, sy) = sp.bridge_shadow(bd.span, bd.width, state, bid, bd.horizontal, hi)
             s, (ax, ay) = sp.bridge(bd.span, bd.width, state, bid, bd.horizontal, hi)
             sh_at = (x0 + ox + sx, y0 + oy + sy)
@@ -1216,7 +1216,7 @@ class WorldRenderer:
             if kind == "bullet":
                 continue        # bullets are shown as tracers by Effects
             z = getattr(p, "z", 0.0)
-            # section 44: the lift is interpolated from the shooter's to the
+            # section 45: the lift is interpolated from the shooter's to the
             # target's (no sim change: the projectile's z is relative)
             oy = oy0 - self._proj_lift(p) if self._lmap is not None else oy0
             sx = p.x + ox
@@ -2382,7 +2382,7 @@ class WorldRenderer:
                     self._ring(surf, c, outer, (30, 20, 10), 3, 72, self.anim_time * 0.05)
                 self._ring(surf, c, outer, oc, 1, 72, self.anim_time * 0.05)
                 if self._lmap is not None and bright:
-                    # section 44: how far artillery 1 / 2 levels above reaches
+                    # section 45: how far artillery 1 / 2 levels above reaches
                     for k, ro in enumerate(rings.get("outer_levels") or ()):
                         if ro and ro > outer:
                             self._ring(surf, c, ro, (120, 92, 60) if k else (150, 112, 70),
@@ -2579,7 +2579,7 @@ class WorldRenderer:
             except Exception:                      # (sprite banks without the model)
                 continue
             if st.get("landmark") is not None and hasattr(sp, "building_shadow"):
-                # an old-world landmark (section 45) casts its shadow like a building
+                # an old-world landmark (section 46) casts its shadow like a building
                 sh, (sx, sy) = sp.building_shadow(faction, "garrison_" + st["kind"])
                 surf.blit(sh, (bx + sx, by + sy))
             surf.blit(s, (bx + ax, by + ay))
@@ -2618,7 +2618,7 @@ class WorldRenderer:
                 x, y = int(cx), int(cy + b.h * TILE / 2.0 + 4)
             else:
                 label = ""
-            # old-world landmarks (section 45): uranium loads left / the loot
+            # old-world landmarks (section 46): uranium loads left / the loot
             # cache, as the viewer last saw them
             extra = None
             if st.get("landmark") is not None:
@@ -2656,7 +2656,7 @@ class WorldRenderer:
                 px += img.get_width() + gap
 
     # ------------------------------------------------------------------
-    # old-world landmarks (section 45): uranium, loot, crates, radiation
+    # old-world landmarks (section 46): uranium, loot, crates, radiation
     # ------------------------------------------------------------------
     #: radiation ring / trefoil yellow, the glow of uranium
     RAD_COL = (236, 206, 46)
@@ -2969,7 +2969,7 @@ class WorldRenderer:
             self._ring(surf, c, rng, (20, 30, 40), 3, 64, self.anim_time * 0.05)
             self._ring(surf, c, rng, (130, 210, 255), 1, 64, self.anim_time * 0.05)
             if hi > rng + 1:
-                # high ground (section 44): the reach against lower ground
+                # high ground (section 45): the reach against lower ground
                 self._ring(surf, c, hi, (80, 130, 160), 1, 96, -self.anim_time * 0.04)
 
     def _draw_dead_zones(self, surf, selection, pid, ox, oy, vr) -> None:
@@ -2992,7 +2992,7 @@ class WorldRenderer:
             if rng > mn:
                 self._ring(surf, c, rng, (210, 170, 90), 1, 56, self.anim_time * 0.08)
             if hi > rng + 1:
-                # high ground (section 44): the reach against lower ground
+                # high ground (section 45): the reach against lower ground
                 self._ring(surf, c, hi, (140, 112, 66), 1, 96, -self.anim_time * 0.04)
             r = int(mn)
             key = ("dead", r)
@@ -3175,7 +3175,7 @@ class WorldRenderer:
             gs, (gx, gy) = self.sprites.ghost(faction, role)
         else:
             gs, (gx, gy) = self.sprites.building(faction, role, "complete")
-        # on a plateau the ghost stands on the raised top (section 44)
+        # on a plateau the ghost stands on the raised top (section 45)
         oy -= self._lift((tx + w * 0.5) * TILE, (ty + h * 0.5) * TILE)
         surf.blit(gs, (tx * TILE + ox + gx, ty * TILE + oy + gy))
         col = (90, 240, 110) if valid else (250, 70, 50)
