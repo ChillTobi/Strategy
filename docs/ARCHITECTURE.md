@@ -3775,3 +3775,15 @@ the scene costs about 5 ms per frame at 1100x650.
 ## 44. Oil rig placement ghost
 
 `InputController._tile_ok` (the per-tile green / red of the placement ghost) used `ground_passable`, which has been false for every oil tile since oil fields were closed to driving units (section 37), so the oil rig's ghost was red on a field where `World.placement_problem` accepted it. For the rig the ghost now checks the static terrain (`pf.terrain_passable`) and the OIL tile, exactly like `placement_problem`; every other building still needs walkable ground.
+
+## 45. Harbor, ships and offshore oil
+
+**Map generator 4** adds `GameMap.sea_fields`: 2x2 oil fields standing in water (`OilField.offshore`), found by `place_sea_fields` after the barrels (lake of at least `SEA_LAKE_MIN` tiles, at least `SEA_FIELD_KEEP` tiles from every start, a 6x6 water box around the core; mirrored groups all-or-none, otherwise single fields). Field ids continue after the land fields: always use `field_by_id(fid)` / `all_fields`, not `oil_fields[fid]`.
+
+**Water path finding.** `World.npf` is a second `PathFinder` whose static terrain is "tile is WATER"; buildings standing in the water block it like they block `pf` (`_occupy` / `_unregister_building`). Units with `defn.naval` are routed by `_ship_path` (goal snapped to the nearest water), ignore terrain speed and are kept apart by `_separate_ships`; formations group by domain (ground / naval / air).
+
+**Buildings.** `BuildingDef.water_mode`: `"shore"` (harbor: both water and land tiles plus a free water ring tile), `"partial"` (refinery: land plus an optional water part, a free water ring tile when it is in the water; costs `naval_cost` then) and `"sea"` (sea oil rig: only on an offshore field). AI players are refused every water tile except for `"sea"` roles (the AI has no ships). `Building.in_water` is set by `spawn_building` and saved. `water_free_unit` (refinery: `oil_tanker`) is spawned on the water by `complete_building` when `in_water`. `ship_repair` (harbor) heals own ships within 7 tiles for `repair_cost` of their price, only while powered.
+
+**Oil tanker.** `UnitDef.naval`, `cargo_capacity` 1500, `mixed_capacity` 600, `crane`. `tank_mode` ("transport" / "mixed", `cmd_tank_mode`, refused while more oil is on board than fits) decides `tank_capacity` and `Unit.builds` (a crane tanker builds naval buildings from the water, `ship_build_spot`). `order == "tank"` runs `_update_tank` (`to_rig` -> `loading` -> `to_ref` -> `unloading`, at 3x the harvester rates, waits while the oil storage is full); `ship_berth` picks a water tile next to the target in the ship's own water body, and `cmd_tank_haul` / `cmd_tank_unload` refuse with a notice when there is none ("No sea route"). A refinery or harbor can split a lake: only reachable berths count.
+
+**Not done on purpose:** no warships, no naval AI (the AI keeps its refineries on land and ignores sea fields); sea fields are fair only on symmetric high-water maps. Tests: `tests/test_v45_naval.py`.

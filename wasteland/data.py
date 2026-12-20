@@ -261,6 +261,8 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("tank_flame", "Flame Cannon", 16, 4.0, 0.25, "flamer", "flame", 360,
               turret=True, fire=TANK_FLAME_PATCH, ignites=True, stream=3.0, stream_rest=4.0),
     # -- content update: towers, rocket truck, heavy helicopter ------------
+    WeaponDef("harbor_cannon", "Harbor Cannon", 70, 10.5, 2.0, "cannon", "shell", 500,
+              splash=24.0, turret=True),
     WeaponDef("tower_cannon", "Tower Cannon", 85, 9.4, 2.2, "cannon", "shell", 480,
               splash=16, turret=True, homing=False),
     WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
@@ -785,6 +787,10 @@ class UnitDef:
     outpost: Optional[OutpostDef] = None         # becomes a Recon Outpost with 2 snipers
     #: rockets fly 1.5x as far / hit 20 % harder at a sniper-designated target (Rocket Tank)
     designated_fire: bool = False
+    # -- naval update (ARCHITECTURE.md section 45) --------------------------------
+    naval: bool = False            # a ship: moves on water only (own path finder)
+    mixed_capacity: int = 0        # oil it carries with its crane on (mixed mode)
+    crane: bool = False            # a crane (mixed mode) builds naval buildings
 
     @property
     def sight_px(self) -> float:
@@ -882,7 +888,7 @@ class UnitDef:
     @property
     def repairable(self) -> bool:
         """Accepted by repair stations (vehicles and aircraft, not infantry)."""
-        return self.category in ("vehicle", "air")
+        return self.category in ("vehicle", "air") and not self.naval
 
 
 # Base (faction-neutral) stats. Faction modifiers are applied below.
@@ -894,6 +900,17 @@ _UNIT_BASE = {
                       description="Constructs buildings and walls, repairs own buildings "
                                   "for a little oil. No gun, but its blade demolishes "
                                   "enemy buildings when ordered to attack."),
+    # naval update (section 45): ships are slower than vehicles
+    "oil_tanker": dict(category="vehicle", armor="medium", hp=800, speed=38, turn_rate=1.3,
+                       sight=6, cost=1000, build_time=20, produced_at=("harbor",),
+                       radius=18, cargo_capacity=1500, mixed_capacity=600, crane=True,
+                       naval=True, abilities=("tanker_mode",), blast=TANKER_BLAST,
+                       description="Ship. Carries up to 1500 oil from Sea Oil Rigs to a "
+                                   "refinery standing in the water. TANKER MODE: transport "
+                                   "only (1500 oil) or mixed (600 oil plus a crane that "
+                                   "builds naval buildings). Slower than any vehicle; "
+                                   "bursts when destroyed with oil on board. Built at the "
+                                   "{harbor}."),
     "harvester": dict(category="vehicle", armor="heavy", hp=900, speed=60, turn_rate=2.6,
                       sight=5, cost=1000, build_time=15,
                       produced_at=("vehicle_factory",),
@@ -1072,7 +1089,7 @@ _UNIT_NAMES = {
                       engineer="Combat Engineer", recon_scanner="Recon Scanner",
                       flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
                       patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant",
-                      flame_tank="Flame Tank"),
+                      flame_tank="Flame Tank", oil_tanker="Oil Tanker"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
                     buggy="Dune Buggy", cannon_truck="Boomstick Truck",
@@ -1081,7 +1098,7 @@ _UNIT_NAMES = {
                     heavy_heli="Scrap Condor", sniper="Deadeye", engineer="Wrecker",
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
                     catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
-                    sand_mutant="Sand Mutant", flame_tank="Flame Tank"),
+                    sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Slop Barge"),
 }
 
 # faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
@@ -1093,7 +1110,8 @@ _FACTION_MODS = {
 }
 # the oil economy costs the same for both factions (no faction discount)
 _FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank")
-_FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir")
+_FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir", "harbor",
+                        "sea_oil_rig")
 
 # faction-unique heavy weapons
 _HEAVY_WEAPONS = {"coalition": ("heavy_cannon",), "raiders": ("rocket_pods",)}
@@ -1277,6 +1295,13 @@ class BuildingDef:
     # -- faction update --------------------------------------------------------
     missile: Optional[MissileDef] = None  # cruise missile launcher ability ('missile')
     available: bool = True         # this faction can build it (``factions`` of the base)
+    # -- naval update (section 45) ---------------------------------------------------
+    #: "" land only; "shore" the footprint touches land AND water (harbor); "partial"
+    #: land, or partly in the water (refinery: dock + free tanker); "sea" water only
+    water_mode: str = ""
+    naval_cost: int = 0            # price when built partly in the water (refinery)
+    water_free_unit: Optional[str] = None  # free unit when finished in the water
+    ship_repair: float = 0.0       # hp / s restored to own ships near it (harbor)
 
     @property
     def sight_px(self) -> float:
@@ -1334,11 +1359,30 @@ _BUILDING_BASE = {
     "power_plant": dict(footprint=(2, 2), hp=700, cost=300, build_time=10, power=100, sight=5,
                         description="Generates energy for the base."),
     "refinery": dict(footprint=(3, 2), hp=1100, cost=2000, build_time=18, power=-30, sight=5,
-                     free_unit="harvester", oil_store=2000,
-                     description="Harvesters unload crude oil here. Comes with one harvester."),
+                     free_unit="harvester", oil_store=2000, water_mode="partial",
+                     naval_cost=2500, water_free_unit="oil_tanker",
+                     description="Harvesters unload crude oil here. Comes with one harvester. "
+                                 "May stand partly in the water (2500): it then gets a dock "
+                                 "for ships and one oil tanker instead of a harvester; "
+                                 "bulldozers still reach it from the land."),
     "oil_rig": dict(footprint=(2, 2), hp=600, cost=500, build_time=12, power=-10, sight=5,
                     requires_oil_field=True, pump_rate=30.0, storage=1500,
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
+    # naval update (section 45)
+    "harbor": dict(footprint=(3, 3), hp=1600, cost=3500, build_time=32, power=-40, sight=10,
+                   prereqs=("vehicle_factory",), produces=("oil_tanker",),
+                   weapons=("harbor_cannon",), abilities=("detect",), detector=DetectorDef(),
+                   water_mode="shore", ship_repair=25.0, repair_cost=0.25, repair_value=3500,
+                   description="Naval base: build it on the shore, partly in the water. "
+                               "Builds ships, repairs own ships near it for a little oil, "
+                               "has a cannon against ground and sea targets and a DETECTOR "
+                               "that uncovers hidden units. Requires {vehicle_factory}."),
+    "sea_oil_rig": dict(footprint=(2, 2), hp=700, cost=1200, build_time=16, power=-20, sight=6,
+                        prereqs=("harbor",), requires_oil_field=True, pump_rate=50.0,
+                        storage=1500, water_mode="sea",
+                        description="Sea only: must be placed on an offshore oil field, built "
+                                    "by an oil tanker with its crane (mixed mode). Pumps 50 "
+                                    "oil/s for tankers. Requires {harbor}."),
     "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=0, sight=5,
                      produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer",
                                "flamethrower", "sand_mutant"),
@@ -1429,7 +1473,8 @@ ALL_BUILDING_ROLES = tuple(_BUILDING_BASE)
 _CONSTRUCTION_ORDER = ("power_plant", "refinery", "oil_rig", "barracks", "light_tower",
                        "vehicle_factory", "heliport", "com_station", "repair_station",
                        "cannon_tower", "flak_tower", "science_center", "missile_launcher",
-                       "main_building", "concrete_wall", "oil_reservoir")
+                       "main_building", "concrete_wall", "oil_reservoir", "harbor",
+                       "sea_oil_rig")
 
 #: Roles whose 3D models / icons the GFX owner still has to add
 #: (``models.py``).  Such roles are fully defined (``unit_def`` /
@@ -1454,7 +1499,8 @@ _BUILDING_NAMES = {
                       repair_station="Repair Depot", cannon_tower="Cannon Tower",
                       flak_tower="Flak Tower", concrete_wall="Concrete Wall",
                       science_center="Science Center", oil_reservoir="Oil Reservoir",
-                      missile_launcher="Cruise Missile Launcher",
+                      missile_launcher="Cruise Missile Launcher", harbor="Harbor",
+                      sea_oil_rig="Sea Oil Rig",
                       garrison_low="Watch Post", garrison_mid="Fortified House",
                       garrison_high="Bunker Tower"),
     "raiders": dict(main_building="Stronghold", power_plant="Scrap Generator",
@@ -1464,7 +1510,8 @@ _BUILDING_NAMES = {
                     repair_station="Grease Pit", cannon_tower="Thumper Tower",
                     flak_tower="Sky Shredder", concrete_wall="Scrap Wall",
                     science_center="Tinker Lab", missile_launcher="Scrap Missile Rack",
-                    oil_reservoir="Fuel Tank",
+                    oil_reservoir="Fuel Tank", harbor="Scrap Harbor",
+                    sea_oil_rig="Sea Derrick",
                     garrison_low="Lookout Shack", garrison_mid="Scrap Fort",
                     garrison_high="Junk Citadel"),
 }
@@ -1514,6 +1561,10 @@ def building_def(faction: str, role: str) -> BuildingDef:
 #: 3500 since the refinery costs 2000 (section 14): the opening (power plant,
 #: refinery, rig, barracks) is as affordable as before
 STARTING_OIL = 3500
+#: offshore oil (generator 4): the lake around a sea field has at least this many tiles
+#: and a field keeps this far (tiles) from every start
+SEA_LAKE_MIN = 60
+SEA_FIELD_KEEP = 14
 OIL_FIELD_RESERVE = 30000        # oil per field before it runs dry (25 min for one rig)
 #: the field of view reaches at least the longest weapon range x this (5% further)
 SIGHT_RANGE_MARGIN = 1.05
@@ -1881,9 +1932,11 @@ def faction_buildings(faction: str) -> Tuple[str, ...]:
     return tuple(r for r in BUILDING_ROLES if BUILDINGS[(faction, r)].available)
 
 
-def construction_menu(faction: str) -> Tuple[str, ...]:
-    """The bulldozer's build menu of ``faction`` (``CONSTRUCTION_MENU`` order)."""
-    return tuple(r for r in CONSTRUCTION_MENU if BUILDINGS[(faction, r)].available)
+def construction_menu(faction: str, naval: bool = False) -> Tuple[str, ...]:
+    """The bulldozer's build menu of ``faction`` (``CONSTRUCTION_MENU`` order); with
+    ``naval`` the menu of an oil tanker's crane (only the sea-only buildings)."""
+    return tuple(r for r in CONSTRUCTION_MENU if BUILDINGS[(faction, r)].available
+                 and (BUILDINGS[(faction, r)].water_mode == "sea") == naval)
 
 
 def faction_upgrades(faction: str) -> Tuple[str, ...]:

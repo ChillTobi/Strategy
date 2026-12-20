@@ -106,7 +106,7 @@ def test_hotkeys_do_not_collide_within_a_panel():
     # (detect is a main-building command and TANKER shares G with the helicopter's
     # MODE: no unit has both)
     unit_cmds = [a for a in ABILITY_ORDER
-                 if a not in ("recon", "power", "sell", "detect", "tanker")]
+                 if a not in ("recon", "power", "sell", "detect", "tanker", "shipmode")]
     keys = [ABILITY_KEYS[a] for a in unit_cmds if a != "fortify"]
     assert len(keys) == len(set(keys))
     # building panels: positional buttons + building commands never share a key

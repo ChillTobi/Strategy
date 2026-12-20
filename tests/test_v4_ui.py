@@ -227,7 +227,8 @@ def test_missile_abilities_have_keys_glyph_cursors():
     # the 14th build menu entry has a key, and the positional keys are unique
     assert len(BUTTON_KEYS) >= 14 and len(set(BUTTON_KEYS)) == len(BUTTON_KEYS)
     for fid in data.FACTION_IDS:
-        assert len(data.construction_menu(fid)) <= len(BUTTON_KEYS)
+        # the 17th entry (the harbor) is click-only: it has no positional key
+        assert len(data.construction_menu(fid)) <= len(BUTTON_KEYS) + 1
 
 
 def test_texts_for_lobbed_and_fire_weapons():

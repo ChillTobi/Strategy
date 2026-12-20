@@ -25,7 +25,7 @@ def bank():
 TURRET_ROLES = {"buggy", "cannon_truck", "aa_jeep", "heavy", "rocket_truck", "catapult_truck",
                 "patrol_jeep", "ifv", "flame_tank"}
 ROTOR_ROLES = {"light_heli", "heavy_heli"}
-TURRET_BUILDINGS = {"main_building", "light_tower", "cannon_tower", "flak_tower"}
+TURRET_BUILDINGS = {"main_building", "light_tower", "cannon_tower", "flak_tower", "harbor"}
 
 
 @pytest.mark.parametrize("faction", data.FACTION_IDS)

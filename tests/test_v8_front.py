@@ -87,7 +87,7 @@ def test_new_commands_have_keys_cursors_and_free_grid_keys():
     assert ABILITY_KEY_NAMES["launch_designated"] == "E"
     # one key per unit command (F is shared by salvo / fortify only)
     unit_cmds = [a for a in ABILITY_ORDER
-                 if a not in ("recon", "power", "sell", "fortify", "detect", "tanker")]
+                 if a not in ("recon", "power", "sell", "fortify", "detect", "tanker", "shipmode")]
     keys = [ABILITY_KEYS[a] for a in unit_cmds]
     assert len(keys) == len(set(keys))
     # every construction menu has a grid key per entry; the bulldozer's own
@@ -95,7 +95,8 @@ def test_new_commands_have_keys_cursors_and_free_grid_keys():
     assert len(set(BUTTON_KEYS)) == len(BUTTON_KEYS) == len(BUTTON_KEY_NAMES)
     for fid in data.FACTION_IDS:
         n = len(data.construction_menu(fid))
-        assert n <= len(BUTTON_KEYS)
+        assert n <= len(BUTTON_KEYS) + 1          # the 17th entry (harbor) has no key
+        n = min(n, len(BUTTON_KEYS))
         for c in ("repair", "attack", "sell_unit"):
             assert ABILITY_KEYS[c] not in BUTTON_KEYS[:n]
     assert "main_building" in data.construction_menu("coalition")
@@ -123,8 +124,10 @@ def test_build_menu_offers_the_main_building_for_4000(app):
     for b in g.hud.buttons:
         assert _label_fit(b.name, b.rect.w - 8) is not None, b.name
     # the 16th entry (oil reservoir joined the menu) has the hotkey L
-    last = max(g.hud.buttons, key=lambda b: b.index)
-    assert last.index == 15 and last.hotkey_name == "L"
+    last = next(b for b in g.hud.buttons if b.index == 15)
+    assert last.hotkey_name == "L"
+    harbor = max(g.hud.buttons, key=lambda b: b.index)
+    assert harbor.role == "harbor" and harbor.hotkey_name == ""   # the 17th entry: click only
     press(app, pygame.K_l)
     assert g.input.placement_role == last.role
     g.input.cancel_placement()

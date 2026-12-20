@@ -71,7 +71,7 @@ SPEED_MULT: Dict[int, float] = {ROAD: 1.15, SAND: 0.9, RUBBLE: 0.75, BRIDGE: 1.1
 #: current map generator.  New games use it; saves without a "generator" key
 #: are generator 1 (the maps before water levels and bridges) and regenerate
 #: exactly as they were.
-GENERATOR_VERSION = 3
+GENERATOR_VERSION = 4
 #: longest bridge span (water tiles)
 BRIDGE_MAX_LEN = 8
 
@@ -90,8 +90,11 @@ class OilField:
     """A cluster of OIL tiles sharing one oil reserve."""
 
     def __init__(self, fid: int, cx: int, cy: int, tiles: List[Tuple[int, int]],
-                 reserve: float = data.OIL_FIELD_RESERVE):
+                 reserve: float = data.OIL_FIELD_RESERVE, offshore: bool = False):
         self.id = fid
+        #: generator 4: oil under open water (the tiles stay WATER); only a sea oil rig
+        #: built by a tanker's crane can pump it (section 45)
+        self.offshore = bool(offshore)
         self.cx = cx
         self.cy = cy
         self.tiles: List[Tuple[int, int]] = sorted(tiles)
@@ -307,6 +310,8 @@ class GameMap:
         #: world copies them at the start of a game and saves their live state
         self.barrels: List[Tuple[int, int, int]] = []
         self.oil_fields: List[OilField] = []
+        #: generator 4: offshore oil fields (ids continue after ``oil_fields``)
+        self.sea_fields: List[OilField] = []
         self.ruins: List[Ruin] = []
         self.start_positions: List[Tuple[int, int]] = []
         self._field_of = [-1] * (width * height)
@@ -345,8 +350,21 @@ class GameMap:
         if 0 <= tx < self.width and 0 <= ty < self.height:
             fid = self._field_of[ty * self.width + tx]
             if fid >= 0:
-                return self.oil_fields[fid]
+                return self.field_by_id(fid)
         return None
+
+    def field_by_id(self, fid: int) -> Optional[OilField]:
+        """A field of ``oil_fields`` or (ids after them) of ``sea_fields``."""
+        n = len(self.oil_fields)
+        if 0 <= fid < n:
+            return self.oil_fields[fid]
+        if n <= fid < n + len(self.sea_fields):
+            return self.sea_fields[fid - n]
+        return None
+
+    @property
+    def all_fields(self) -> List[OilField]:
+        return self.oil_fields + self.sea_fields
 
     def bridge_at(self, tx: int, ty: int) -> Optional[Bridge]:
         """The bridge whose deck covers tile (tx, ty) (standing or not)."""
@@ -397,8 +415,8 @@ class GameMap:
         """JSON-safe description; the terrain is regenerated from the seed."""
         d = {"seed": self.seed, "size": self.width, "num_players": self.num_players,
              "resources": self.resources, "map_type": self.map_type,
-             "reserves": [f.reserve for f in self.oil_fields],
-             "capacities": [f.capacity for f in self.oil_fields]}
+             "reserves": [f.reserve for f in self.all_fields],
+             "capacities": [f.capacity for f in self.all_fields]}
         if self.generator != 1:
             d["generator"] = self.generator
             d["water"] = self.water
@@ -411,9 +429,9 @@ class GameMap:
                          map_type=d.get("map_type", "mixed"),
                          water=d.get("water", "normal"),
                          generator=int(d.get("generator", 1)))
-        for f, r in zip(m.oil_fields, d.get("reserves", [])):
+        for f, r in zip(m.all_fields, d.get("reserves", [])):
             f.reserve = float(r)
-        for f, c in zip(m.oil_fields, d.get("capacities", [])):
+        for f, c in zip(m.all_fields, d.get("capacities", [])):
             f.capacity = float(c)
         return m
 
@@ -466,6 +484,8 @@ class GameMap:
                    water=water, generator=generator).run()
         mark_deep_fields(m)
         place_barrels(m)
+        if generator >= 4:
+            place_sea_fields(m)
         return m
 
 
@@ -535,6 +555,121 @@ def place_barrels(m: GameMap) -> None:
         out.append((mx, my, oil))
         taken.append((mx, my))
     m.barrels = out
+
+
+def place_sea_fields(m: GameMap) -> None:
+    """Offshore oil (generator 4): 2x2 fields under open water, for sea oil rigs.
+
+    Like the barrels this has its own string-seeded random stream, so terrain,
+    cities, oil fields and barrels are exactly as in generator 3.  A field's 2x2
+    core and the ring of tiles around it are all open WATER (a ship can sail
+    all round it) in a lake of at least ``data.SEA_LAKE_MIN`` tiles.  Fields
+    come in groups of ``num_players`` rotated about the centre (point mirrored
+    for 2 and 4 players), all or none, so every player has the same share.
+    Maps without a big enough lake simply get none.
+    """
+    rng = random.Random(f"wasteland-seaoil:{m.seed}:{m.width}")
+    n, k = m.width, max(1, m.num_players)
+    t = m.tiles
+    # water components (4-connected), bridges are decks and not water for ships
+    comp = [-1] * (n * n)
+    sizes: List[int] = []
+    for i in range(n * n):
+        if t[i] != WATER or comp[i] >= 0:
+            continue
+        cid = len(sizes)
+        comp[i] = cid
+        stack, cnt = [i], 0
+        while stack:
+            j = stack.pop()
+            cnt += 1
+            x, y = j % n, j // n
+            for nx_, ny_ in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if 0 <= nx_ < n and 0 <= ny_ < n:
+                    q = ny_ * n + nx_
+                    if t[q] == WATER and comp[q] < 0:
+                        comp[q] = cid
+                        stack.append(q)
+        sizes.append(cnt)
+    starts = [(sx + 1.5, sy + 1.5) for sx, sy in m.start_positions[:m.num_players]]
+    taken: List[Tuple[int, int]] = []
+
+    def core_ok(x: int, y: int) -> bool:
+        if not (4 <= x <= n - 6 and 4 <= y <= n - 6):
+            return False
+        c0 = comp[y * n + x]
+        if c0 < 0 or sizes[c0] < data.SEA_LAKE_MIN:
+            return False
+        for yy in range(y - 2, y + 4):
+            for xx in range(x - 2, x + 4):
+                if t[yy * n + xx] != WATER:
+                    return False
+        if any(math.hypot(x + 1 - sx, y + 1 - sy) < data.SEA_FIELD_KEEP for sx, sy in starts):
+            return False
+        return all(abs(x - ax) > 5 or abs(y - ay) > 5 for ax, ay in taken)
+
+    groups = {64: 1, 96: 1, 128: 2, 160: 2, 196: 3}.get(n, 1)
+    made = 0
+    fid = len(m.oil_fields)
+    reserve = data.OIL_FIELD_RESERVE * RESOURCE_RESERVE_MULT.get(m.resources, 1.0)
+    for _try in range(1500):
+        if made >= groups:
+            break
+        x, y = rng.randint(5, n - 7), rng.randint(5, n - 7)
+        if k in (1, 2, 4) and k != 1:
+            spots = [(x, y)]
+            if k >= 2:
+                spots.append((n - 2 - x, n - 2 - y))
+            if k == 4:
+                spots += [(y, n - 2 - x), (n - 2 - y, x)]
+        else:
+            spots = []
+            c = n / 2.0
+            for i in range(k):
+                a = 2.0 * math.pi * i / k
+                ca, sa = math.cos(a), math.sin(a)
+                dx, dy = x + 1 - c, y + 1 - c
+                spots.append((int(round(c + dx * ca - dy * sa)) - 1,
+                              int(round(c + dx * sa + dy * ca)) - 1))
+        if len(set(spots)) < k:
+            continue
+        mark = len(taken)
+        ok = True
+        for sx_, sy_ in spots:
+            if not core_ok(sx_, sy_):
+                ok = False
+                break
+            taken.append((sx_, sy_))
+        if not ok:
+            del taken[mark:]
+            continue
+        for sx_, sy_ in spots:
+            tiles = [(sx_ + i, sy_ + j) for j in (0, 1) for i in (0, 1)]
+            f = OilField(fid, sx_, sy_, tiles, reserve=reserve, offshore=True)
+            m.sea_fields.append(f)
+            for (tx, ty) in tiles:
+                m._field_of[ty * n + tx] = fid
+            fid += 1
+        made += 1
+    if made == 0:
+        # Lakes of the plain "normal" water are noise, not symmetric: no mirrored group
+        # fits.  Fall back to single fields in the biggest lakes, one per ``k`` starts
+        # worth of share (fair only by chance - the river network of high water is
+        # symmetric and gets the mirrored groups above).
+        solo = groups * k
+        for _try in range(2000):
+            if len(m.sea_fields) >= solo:
+                break
+            x, y = rng.randint(5, n - 7), rng.randint(5, n - 7)
+            if not core_ok(x, y):
+                continue
+            taken.append((x, y))
+            tiles = [(x + i, y + j) for j in (0, 1) for i in (0, 1)]
+            f = OilField(fid, x, y, tiles, reserve=reserve, offshore=True)
+            m.sea_fields.append(f)
+            for (tx, ty) in tiles:
+                m._field_of[ty * n + tx] = fid
+            fid += 1
 
 
 def _point_mirrored(num_players: int) -> bool:

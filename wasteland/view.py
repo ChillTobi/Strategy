@@ -514,6 +514,8 @@ class WorldRenderer:
         if fx is not None and hasattr(fx, "draw_decals"):
             fx.draw_decals(surf, cam_x, cam_y, vr)
         self._draw_deep_fields(surf, viewer_pid, ox, oy, vr)
+        self._draw_sea_fields(surf, viewer_pid, ox, oy, vr)
+        self._draw_docks(surf, ox, oy)
         self._draw_barrels(surf, viewer_pid, ox, oy, vr)
         self._draw_fire_beds(surf, viewer_pid, cam_x, cam_y, ox, oy, vr)
         if hasattr(self.terrain, "draw_ruins"):
@@ -880,6 +882,8 @@ class WorldRenderer:
             z += falling * self.SCANNER_DROP_Z
         sx = u.x + ox
         sy = u.y - z * K + oy
+        if u.defn.naval:
+            self._draw_wake(surf, u, sx, sy)
         cargo = getattr(u, "carried", None)
         if cargo is not None:
             self._draw_cargo(surf, u, cargo, sx, sy, z)
@@ -2641,6 +2645,97 @@ class WorldRenderer:
             sx = (spot[0] + 0.5) * TILE + ox
             sy = (spot[1] + 0.5) * TILE + oy
             self._deep_marker(surf, sx, sy, boosted, f.id)
+
+    def _draw_wake(self, surf, u, sx: float, sy: float) -> None:
+        """A ship's bow wave and foam trail (a faint ring when it lies still)."""
+        t = self.anim_time
+        r = u.radius
+        if not getattr(u, "moving", False):
+            pygame.draw.ellipse(surf, (150, 190, 205), (sx - r - 3, sy - r * 0.5, 2 * r + 6, r + 4), 1)
+            return
+        a = u.angle
+        ca, sa = math.cos(a), math.sin(a)
+        for k in range(6):
+            d = r * 0.9 + k * 7
+            spread = 3 + k * 2.2
+            alpha = max(30, 150 - k * 22)
+            wob = math.sin(t * 6 + k) * 1.2
+            for s in (-1, 1):
+                px = sx - ca * d - sa * s * (spread + wob)
+                py = sy - sa * d + ca * s * (spread + wob)
+                dot = pygame.Surface((8, 8), pygame.SRCALPHA)
+                pygame.draw.circle(dot, (225, 240, 245, alpha), (4, 4), max(1, 3 - k // 3))
+                surf.blit(dot, (px - 4, py - 4))
+
+    def _draw_sea_fields(self, surf, pid, ox, oy, vr) -> None:
+        """Offshore oil fields (section 45): a dark oil slick with a rainbow sheen on the
+        water, until a sea rig stands on it (or the field has run dry)."""
+        world = self.world
+        fields = getattr(getattr(world, "map", None), "sea_fields", None)
+        if not fields:
+            return
+        player = world.players[pid]
+        explored = getattr(player, "explored", None) if getattr(world, "fog_of_war", True) \
+            else None
+        W = world.map.width
+        x0, y0 = vr.x - ox - 2 * TILE, vr.y - oy - 2 * TILE
+        x1, y1 = x0 + vr.w + 4 * TILE, y0 + vr.h + 4 * TILE
+        t = self.anim_time
+        for f in fields:
+            if f.reserve <= 0:
+                continue
+            cx, cy = (f.cx + 1.0) * TILE, (f.cy + 1.0) * TILE
+            if not (x0 < cx < x1 and y0 < cy < y1):
+                continue
+            if explored is not None and not explored[f.cy * W + f.cx]:
+                continue
+            rig = world.field_rig(f.id)
+            if rig is not None and rig.alive:
+                continue
+            sx, sy = int(cx + ox), int(cy + oy)
+            rad = TILE + 6 + int(math.sin(t * 0.8 + f.id) * 2)
+            slick = pygame.Surface((rad * 2 + 8, rad * 2 + 8), pygame.SRCALPHA)
+            c = rad + 4
+            pygame.draw.ellipse(slick, (12, 14, 18, 150), (c - rad, c - int(rad * 0.8),
+                                                            rad * 2, int(rad * 1.6)))
+            pygame.draw.ellipse(slick, (20, 24, 30, 170), (c - rad // 2, c - rad // 3,
+                                                            rad, int(rad * 0.7)))
+            for i, col in enumerate(((120, 70, 160, 90), (60, 150, 130, 80), (170, 150, 60, 70))):
+                a = t * 0.6 + i * 2.1
+                pygame.draw.arc(slick, col, (c - rad + 4 + i * 4, c - int(rad * 0.8) + 3 + i * 3,
+                                             rad * 2 - 8 - i * 8, int(rad * 1.6) - 6 - i * 6),
+                                a, a + 1.6, 2)
+            surf.blit(slick, (sx - c, sy - c))
+            bob = int(math.sin(t * 2.0 + f.id) * 1.5)
+            pygame.draw.circle(surf, (210, 190, 90), (sx + 6, sy - 4 + bob), 2)    # gas bubbles
+            pygame.draw.circle(surf, (230, 220, 150), (sx - 8, sy + 5 - bob), 1)
+
+    def _draw_docks(self, surf, ox, oy) -> None:
+        """Piers of refineries standing in the water (section 45): planks and posts on the
+        open water tiles next to them, where tanker ships moor."""
+        world = self.world
+        for e in world.entities.values():
+            if (e.kind != "building" or e.role != "refinery" or not getattr(e, "in_water", False) or not e.complete
+                    or not e.alive):
+                continue
+            n = 0
+            for tx, ty in world._ring_tiles(e):
+                if not world.npf.passable(tx, ty):
+                    continue
+                sx, sy = tx * TILE + ox, ty * TILE + oy
+                inside = (e.tx - 1 <= tx <= e.tx + e.w and e.ty - 1 <= ty <= e.ty + e.h)
+                if not inside:
+                    continue
+                pygame.draw.rect(surf, (96, 70, 44), (sx + 4, sy + 4, TILE - 8, TILE - 8))
+                for i in range(1, 4):
+                    pygame.draw.line(surf, (60, 42, 26), (sx + 4, sy + 4 + i * (TILE - 8) // 4),
+                                     (sx + TILE - 5, sy + 4 + i * (TILE - 8) // 4), 1)
+                for px, py in ((sx + 3, sy + 3), (sx + TILE - 5, sy + 3),
+                               (sx + 3, sy + TILE - 5), (sx + TILE - 5, sy + TILE - 5)):
+                    pygame.draw.circle(surf, (50, 40, 32), (px, py), 3)
+                n += 1
+                if n >= 2:
+                    break
 
     def _draw_barrels(self, surf, pid, ox, oy, vr) -> None:
         """Loose oil barrels the viewer has seen (their tile is explored): a

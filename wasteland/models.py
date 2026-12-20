@@ -1661,7 +1661,150 @@ def _flame_tank(f, P) -> UnitModel:
     return UnitModel(body=m, turret=t, turret_mount=(0.0, 0.0), muzzle=(14.8, 11.0))
 
 
+# ---------------------------------------------------------------------------
+# naval update (ARCHITECTURE.md section 45): oil tanker ship, harbor, sea oil rig
+# ---------------------------------------------------------------------------
+
+def _oil_tanker(f, P) -> UnitModel:
+    """A slow tanker ship: pointed hull, stern bridge, oil tanks on deck, a crane."""
+    coal = f == "coalition"
+    m = Model()
+    hullc = P.metal if coal else P.rust2
+    deck = P.main if coal else P.rust
+    pts = []
+    for s in (-1, 1):
+        pts += [(-17.0, 6.4 * s, 0.6), (8.0, 7.2 * s, 0.6), (-17.5, 7.0 * s, 5.0),
+                (8.0, 8.4 * s, 5.0)]
+    pts += [(21.0, 0.0, 0.6), (22.5, 0.0, 5.0), (15.0, 4.6, 5.0), (15.0, -4.6, 5.0),
+            (14.0, 4.0, 0.6), (14.0, -4.0, 0.6)]
+    m.add(hull(pts, hullc))
+    m.add(box_at(-16.5, -6.6, 2.6, 8.0, 6.6, 3.1, (0, 0, 0), team=True))       # team band
+    m.add(prism_z([(-17.5, -7.0), (8.0, -8.4), (15.0, -4.6), (22.5, 0.0), (15.0, 4.6),
+                   (8.0, 8.4), (-17.5, 7.0)], 5.0, 5.8, deck))                  # main deck
+    # stern bridge house
+    m.add(box_at(-16.0, -5.4, 5.8, -8.0, 5.4, 11.4, P.concrete if coal else P.rust3))
+    m.add(box_at(-15.0, -6.0, 11.4, -8.4, 6.0, 12.4, P.dark))
+    m.add(box_at(-8.2, -4.6, 8.0, -7.8, 4.6, 10.4, P.glass, shine=0.9))
+    m.add(cylinder(1.6, 5.0, 8, P.metal2 if coal else P.rust3, x=-12.0, y=3.0, z=12.4))
+    m.add(cylinder(1.6, 1.0, 8, (0, 0, 0), x=-12.0, y=3.0, z=16.6, team=True))
+    # cargo tanks (segments along x, team bands)
+    for cx in (-3.0, 3.6):
+        m.add(cyl_between((cx - 2.2, 0, 8.6), (cx + 2.2, 0, 8.6), 4.6, 12,
+                          P.metal2 if coal else P.rust, ))
+        m.add(cyl_between((cx - 0.4, 0, 8.6), (cx + 0.4, 0, 8.6), 4.8, 12, (0, 0, 0), team=True))
+    m.add(beam((-7.0, 0, 6.8), (11.0, 0, 6.8), 1.4, 1.2, P.dark))               # pipe run
+    # deck crane at the bow side (its arm folds for transport mode in the HUD text only)
+    m.add(cylinder(1.8, 6.0, 8, P.hazard, x=11.0, y=-4.4, z=5.8))
+    m.add(beam((11.0, -4.4, 11.4), (17.0, -1.5, 9.0), 1.2, 1.2, P.metal2))
+    m.add(cyl_between((17.0, -1.5, 9.0), (17.0, -1.5, 6.2), 0.25, 4, P.black))
+    m.add(box_at(16.2, -2.3, 5.8, 17.8, -0.7, 6.4, P.hazard))
+    for x in (-14.0, 0.0, 12.0):                                                  # bollards
+        for s in (-1, 1):
+            m.add(cylinder(0.7, 1.4, 6, P.dark, x=x, y=s * 6.6, z=5.8))
+    m.add(cyl_between((-12.0, 0, 16.6), (-12.0, 0, 20.0), 0.2, 4, P.metal2, fragile=True))
+    return UnitModel(body=m, muzzle=(20.0, 6.0))
+
+
+def _harbor(f, P):
+    """Harbor (3 x 3 tiles): a concrete quay across the footprint (the part over water
+    is the pier), a warehouse, a gantry crane, bollards and a cannon turret."""
+    coal = f == "coalition"
+    m = Model()
+    m.add(box_at(1, 1, 0, 95, 95, 2.2, P.concrete2))                             # quay slab
+    m.add(box_at(1, 1, 2.2, 95, 3.4, 3.6, P.hazard))                            # kerb
+    m.add(box_at(1, 92.6, 2.2, 95, 95, 3.6, P.hazard))
+    m.add(box_at(1, 1, 2.2, 2.4, 95, 3.6, P.concrete))
+    m.add(box_at(93.6, 1, 2.2, 95, 95, 3.6, P.concrete))
+    # warehouse / control block
+    wall = P.concrete if coal else P.rust3
+    m.add(box_at(8, 8, 2.2, 56, 40, 16, wall))
+    m.add(box_at(7, 7, 16, 57, 41, 17.4, P.roof if coal else P.rust2, tag="roof"))
+    m.add(box_at(8.4, 8.4, 2.2, 55.6, 40, 5.0, P.main if coal else P.rust))
+    m.add(box_at(8, 39.6, 7.0, 56, 40.4, 9.4, (0, 0, 0), team=True))
+    for x in (14, 28, 42):
+        m.add(box_at(x, 40, 6.0, x + 8, 40.8, 13.0, P.glass, shine=0.9))
+    m.add(box_at(22, 40, 2.2, 36, 40.9, 8.0, P.metal))                           # big door
+    m.add(cylinder(4.2, 5.0, 10, P.metal2, x=48, y=20, z=17.4))                  # radar mast base
+    m.add(cyl_between((48, 20, 22.4), (48, 20, 27.0), 0.6, 4, P.metal2))
+    m.add(box_at(43, 18, 27.0, 53, 22, 27.8, P.dark))                            # detector dish
+    m.add(dome(6.0, 3.0, 10, 2, P.white, x=18, y=24, z=17.4))
+    # gantry crane along the pier edge
+    for x in (62, 88):
+        m.add(box_at(x - 1.2, 56, 2.2, x + 1.2, 58, 26, P.hazard))
+        m.add(box_at(x - 1.2, 84, 2.2, x + 1.2, 86, 26, P.hazard))
+    for y0 in (55, 85):
+        m.add(box_at(60, y0, 26, 90, y0 + 2, 28.4, P.metal2 if coal else P.rust2))
+    m.add(box_at(72, 57, 26, 78, 85, 28.0, P.metal2 if coal else P.rust2))
+    m.add(box_at(70, 64, 22, 80, 76, 26, P.dark))                                # trolley
+    m.add(cyl_between((75, 70, 22), (75, 70, 8), 0.3, 4, P.black))
+    m.add(box_at(72, 67, 5.0, 78, 73, 8.0, P.hazard))                            # spreader
+    m.add(box_at(62, 54, 28.4, 88, 56, 29.4, (0, 0, 0), team=True))
+    # crates, bollards, fenders
+    for i, (x, y) in enumerate(((12, 56), (22, 60), (14, 70), (30, 74))):
+        m.add(box_at(x, y, 2.2, x + 8, y + 6, 7.4, (P.rust3, P.blue, P.olive, P.rust)[i % 4]))
+    for x in (8, 30, 52, 74, 90):
+        m.add(cylinder(1.3, 2.4, 6, P.dark, x=x, y=93.0, z=3.4))
+        m.add(cylinder(1.3, 2.4, 6, P.dark, x=x, y=3.0, z=3.4))
+    m.add(_flag(90, 8, 3.6, 22, P, (8, 5)))
+    # cannon turret on a plinth
+    m.add(cylinder(9.4, 3.0, 14, P.concrete2, x=76, y=24, z=2.2))
+    z0 = 5.4
+    t = Model()
+    t.add(cylinder(7.0, 1.2, 12, P.dark, z=z0))
+    t.add(hull([(6.0, -3.6, z0 + 1.2), (6.0, 3.6, z0 + 1.2), (-6.6, -5.6, z0 + 1.2),
+                (-6.6, 5.6, z0 + 1.2), (4.6, -2.8, z0 + 5.6), (4.6, 2.8, z0 + 5.6),
+                (-5.8, -4.4, z0 + 5.8), (-5.8, 4.4, z0 + 5.8)], P.main if coal else P.rust))
+    t.add(box_at(-5.6, -3.6, z0 + 5.9, -2.6, 3.6, z0 + 6.5, (0, 0, 0), team=True))
+    t.add(cyl_between((5.0, 0, z0 + 3.2), (24.0, 0, z0 + 3.2), 1.2, 8, P.gun))
+    t.add(cyl_between((11.0, 0, z0 + 3.2), (13.0, 0, z0 + 3.2), 1.7, 8, P.gun))
+    t.add(box_at(24.0, -1.8, z0 + 1.8, 26.4, 1.8, z0 + 4.6, P.gun))
+    return m, t, (76.0, 24.0), [], 30.0
+
+
+def _sea_oil_rig(f, P):
+    """Offshore platform on four legs (2 x 2 tiles) with a derrick, flare and a landing."""
+    coal = f == "coalition"
+    m = Model()
+    leg = P.metal2 if coal else P.rust3
+    for (x, y) in ((10, 10), (54, 10), (10, 54), (54, 54)):
+        m.add(cylinder(3.2, 12.0, 8, leg, x=x, y=y, z=0.0))
+        m.add(cylinder(3.5, 1.2, 8, P.hazard, x=x, y=y, z=1.0))
+    for (a, b) in (((10, 10), (54, 10)), ((54, 10), (54, 54)), ((54, 54), (10, 54)),
+                   ((10, 54), (10, 10))):
+        m.add(beam((a[0], a[1], 3.0), (b[0], b[1], 3.0), 1.4, 1.4, P.dark))
+    deckc = P.concrete2 if coal else P.wood
+    m.add(box_at(4, 4, 12.0, 60, 60, 14.2, deckc))
+    m.add(box_at(4, 4, 14.2, 60, 5.4, 15.6, P.hazard))
+    m.add(box_at(4, 58.6, 14.2, 60, 60, 15.6, P.hazard))
+    # derrick
+    base = [(14, 14), (30, 14), (30, 30), (14, 30)]
+    top = [(20, 20), (24, 20), (24, 24), (20, 24)]
+    for (bx, by), (tx, ty) in zip(base, top):
+        m.add(beam((bx, by, 14.2), (tx, ty, 46.0), 1.2, 1.2, P.metal2 if coal else P.rust2))
+    for z in (24.0, 34.0):
+        k = (46.0 - z) / 31.8
+        lo, hi = 22 - 8 * k, 22 + 8 * k
+        m.add(beam((lo, lo, z), (hi, lo, z), 0.8, 0.8, P.metal))
+        m.add(beam((hi, lo, z), (hi, hi, z), 0.8, 0.8, P.metal))
+        m.add(beam((hi, hi, z), (lo, hi, z), 0.8, 0.8, P.metal))
+        m.add(beam((lo, hi, z), (lo, lo, z), 0.8, 0.8, P.metal))
+    m.add(box_at(19, 19, 46.0, 25, 25, 48.0, P.dark))
+    m.add(box_at(18, 36, 14.2, 34, 56, 24.0, P.concrete if coal else P.rust3))       # module
+    m.add(box_at(17, 35, 24.0, 35, 57, 25.2, P.roof if coal else P.rust2, tag="roof"))
+    m.add(box_at(18, 35.6, 18.0, 34, 36.2, 20.4, (0, 0, 0), team=True))
+    m.add(cylinder(5.0, 9.0, 10, P.metal2 if coal else P.rust, x=46, y=44, z=14.2))  # oil tank
+    m.add(cylinder(5.2, 1.0, 10, (0, 0, 0), x=46, y=44, z=17.6, team=True))
+    m.add(cyl_between((46, 20, 14.2), (46, 20, 40.0), 0.8, 6, P.metal))             # flare stack
+    m.add(cylinder(1.4, 1.6, 6, P.black, x=46, y=20, z=40.0))
+    m.add(box_at(40, 6, 14.2, 56, 14, 14.8, P.hazard))                               # landing mark
+    m.add(box_at(50, 12, 14.2, 56, 18, 17.0, P.dark))
+    m.add(_flag(8, 56, 15.6, 20, P, (7, 4)))
+    return m, None, None, [(46.0, 20.0, 41.8, "flame")], 48.0, dict(
+        fire_points=[(46.0, 20.0, 41.0), (30.0, 46.0, 24.0), (22.0, 22.0, 46.0)])
+
+
 _UNIT_BUILDERS = {
+    "oil_tanker": _oil_tanker,
     "flame_tank": _flame_tank,
     "bulldozer": _bulldozer,
     "harvester": _harvester,
@@ -3403,6 +3546,8 @@ def _garrison(floors: int):
 
 
 _BUILDING_BUILDERS = {
+    "harbor": _harbor,
+    "sea_oil_rig": _sea_oil_rig,
     "main_building": _main_building,
     "power_plant": _power_plant,
     "refinery": _refinery,

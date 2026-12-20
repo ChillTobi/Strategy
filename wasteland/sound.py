@@ -154,7 +154,7 @@ _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_
                  "tower_mg": "autocannon", "hq_machine_cannon": "hq_cannon", "aa_cannon": "flak",
                  "ifv_cannon": "hq_cannon",
                  "tower_flak": "flak", "sniper_rifle": "sniper", "truck_cannon": "artillery",
-                 "heavy_cannon": "tank_cannon", "tower_cannon": "tower_cannon",
+                 "heavy_cannon": "tank_cannon", "tower_cannon": "tower_cannon", "harbor_cannon": "tank_cannon",
                  "rocket_launcher": "rocket", "guided_rocket": "guided_rocket",
                  "rocket_pods": "rocket_pods", "ifv_rocket": "rocket", "salvo_rocket": "salvo_rocket",
                  "flamethrower": "flame", "tower_flame": "flame", "tank_flame": "flame",
@@ -181,7 +181,7 @@ _WHISTLE_LEAD = 0.85
 _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": "loop_light",
                  "cannon_truck": "loop_truck", "rocket_truck": "loop_truck", "ifv": "loop_heavy",
                  "catapult_truck": "loop_truck", "flame_tank": "loop_truck", "heavy": "loop_heavy",
-                 "bulldozer": "loop_dozer", "harvester": "loop_harvester",
+                 "bulldozer": "loop_dozer", "harvester": "loop_harvester", "oil_tanker": "loop_dozer",
                  "light_heli": "rotor_light", "heavy_heli": "rotor_heavy"}
 #: the sandstorm's wind bed (section 27): a loop like the engines, but its
 #: level follows ``World.storm_level()`` instead of the units
