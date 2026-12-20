@@ -2,7 +2,7 @@
 
 ``python main.py [--windowed|--fullscreen] [--seed N] [--quickstart FACTION]
 [--difficulty D] [--map-size S] [--players N] [--map-type T] [--weather W]
-[--no-sound]``
+[--water normal|high] [--no-sound]``
 
 Structure
 ---------
@@ -46,7 +46,8 @@ from .input import (MINIMAP_TARGET_MODES, SCROLL_CURSORS, TARGET_CURSORS, InputC
 from .menus import (TIPS, Backdrop, GameOverScene, MainMenuScene, MessageScene, NewGameScene,
                     PauseScene, draw_loading)
 from .settings import (DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
-                       RESOURCE_LEVELS, SIM_DT, TILE, WEATHERS, UserSettings, max_players)
+                       RESOURCE_LEVELS, SIM_DT, TILE, WATER_LEVELS, WEATHERS, UserSettings,
+                       max_players)
 from .music import CombatMeter, MusicPlayer
 from .sound import SoundManager
 from .ui_widgets import Scene, Theme, Widget, blit_text
@@ -254,6 +255,7 @@ class GameScene(Scene):
                 "map_size": getattr(w, "map_size", "medium"),
                 "players": len(w.players), "map_type": getattr(w, "map_type", "mixed"),
                 "weather": getattr(w, "weather", "clear"),
+                "water": getattr(w, "water", "normal"),
                 "seed": w.seed, "camera": [cx, cy], "game_time": w.time}
 
     def on_resize(self) -> None:
@@ -518,7 +520,7 @@ class LoadingScene(Scene):
                           o.get("faction", "coalition"), o.get("difficulty", "normal"),
                           bool(o.get("fog_of_war", True)), resources=o.get("resources", "mid"),
                           players=o.get("players"), map_type=o.get("map_type", "mixed"),
-                          weather=o.get("weather", "clear"))
+                          weather=o.get("weather", "clear"), water=o.get("water", "normal"))
             ais = [make_ai(world, p.id, p.difficulty or world.difficulty)
                    for p in world.players if p.is_ai]
             meta = {"human_pid": 0}
@@ -531,6 +533,9 @@ class LoadingScene(Scene):
         yield
         terrain.prerender_all(self._cb(0.14, 0.5))
         terrain.minimap_base(sidebar_metrics(app.screen.get_height())[1])
+        if getattr(world.map, "bridges", None) and hasattr(app.sprites, "warm_bridges"):
+            # section 32: the standing and fallen looks of the map's bridges
+            app.sprites.warm_bridges(world.map.bridges)
         if not app.sprites_ready:
             self._set("Building 3D models", 0.5)
             yield
@@ -643,6 +648,7 @@ class App:
                     "resources": self.args.resources or self.settings.resources,
                     "map_type": self.args.map_type or self.settings.map_type,
                     "weather": self.args.weather or self.settings.weather,
+                    "water": self.args.water or getattr(self.settings, "water", "normal"),
                     "seed": self.args.seed if self.args.seed is not None
                     else random.randrange(1, 999999),
                     "fog_of_war": self.settings.fog_of_war}
@@ -763,7 +769,7 @@ class App:
     @staticmethod
     def new_game_options(options: dict) -> dict:
         """Validated copy of the New Game options (also legacy dicts with only
-        faction / difficulty): seed, sizes, map type, weather and the
+        faction / difficulty): seed, sizes, map type, weather, water and the
         ``players`` slot list (see :func:`sanitize_players`; "random"
         factions are resolved from the seed, so the result is deterministic
         and matches the New Game screen's slot colours).  ``faction`` becomes
@@ -784,6 +790,8 @@ class App:
             o["map_type"] = "mixed"
         if o.get("weather") not in WEATHERS:
             o["weather"] = "clear"
+        if o.get("water") not in WATER_LEVELS:
+            o["water"] = "normal"
         if o.get("faction") not in data.FACTIONS:
             o["faction"] = resolve_faction("random", o["seed"], 0) \
                 if o.get("faction") == "random" else "coalition"
@@ -952,6 +960,9 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
                    help="map type for --quickstart (default: from settings)")
     p.add_argument("--weather", choices=WEATHERS, default=None,
                    help="weather for --quickstart (default: from settings)")
+    p.add_argument("--water", choices=WATER_LEVELS, default=None,
+                   help="water level for --quickstart: high adds rivers and bridges "
+                        "(default: from settings)")
     p.add_argument("--no-sound", dest="no_sound", action="store_true", help="disable audio")
     return p.parse_args(argv)
 

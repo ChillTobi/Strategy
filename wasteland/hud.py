@@ -919,6 +919,43 @@ class Sidebar:
     def notify(self, msg: str, kind: str = "info") -> None:
         self.notifications.push(msg, kind)
 
+    def _bridge_seen_now(self, ev: dict) -> bool:
+        """Does the player see the deck of the bridge of event ``ev``?"""
+        world = self.game.world
+        pid = self.game.pid
+        try:
+            bd = world.map.bridges[int(ev["id"])]
+            return any(world.tile_visible(pid, x, y) for x, y in bd.tiles)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            try:
+                return world.tile_visible(pid, int(float(ev["x"]) // TILE),
+                                          int(float(ev["y"]) // TILE))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                return False
+
+    def _bridge_event(self, ev: dict) -> None:
+        """Section 30: a bridge fell / was rebuilt / repaired - told when the
+        player caused it or sees it happen."""
+        t = ev.get("type")
+        pid = self.game.pid
+        mine = ev.get("by") == pid
+        if not mine and not self._bridge_seen_now(ev):
+            return
+        if t == "bridge_destroyed":
+            n = int(ev.get("killed", 0) or 0)
+            tail = f" - {n} unit{'s' if n != 1 else ''} went down with it" if n else ""
+            if mine:
+                self.notify(f"Bridge destroyed{tail}", "good")
+            else:
+                self.notify(f"A bridge was destroyed{tail}", "warn")
+            if "x" in ev and "y" in ev and not mine:
+                self.ping(float(ev["x"]), float(ev["y"]))
+        elif t == "bridge_rebuilt":
+            self.notify("Bridge rebuilt" if mine else "A bridge was rebuilt",
+                        "good" if mine else "info")
+        elif t == "bridge_repaired" and mine:
+            self.notify("Bridge repaired", "good")
+
     def _storm_event(self, ev: dict) -> None:
         """Sandstorm warning / start / end messages (global events)."""
         t = ev.get("type")
@@ -1036,6 +1073,9 @@ class Sidebar:
             return
         if t == "field_depleted":
             self.notify("An oil field has run dry", "info")
+            return
+        if t in ("bridge_destroyed", "bridge_rebuilt", "bridge_repaired"):
+            self._bridge_event(ev)
             return
         if t in ("storm_warning", "storm_start", "storm_end"):
             self._storm_event(ev)
@@ -3286,6 +3326,50 @@ class Sidebar:
         surf.set_clip(old_clip)
         pygame.draw.rect(surf, Theme.AMBER_DIM, r.inflate(2, 2), 1)
 
+    #: minimap colours of a standing bridge (deck, outline) and of the stubs
+    #: of a fallen one (section 32)
+    MM_BRIDGE = (196, 186, 160)
+    MM_BRIDGE_EDGE = (34, 30, 26)
+    MM_BRIDGE_DOWN = (150, 64, 48)
+
+    def _draw_minimap_bridges(self, surf, ox: float, oy: float, k: float) -> None:
+        """Bridges the player has explored, as last seen (the renderer's
+        memory): a light deck line over the water; a fallen one only as two
+        reddish stubs at its banks."""
+        game = self.game
+        world = game.world
+        if not getattr(world, "bridges", None):
+            return
+        renderer = getattr(game, "renderer", None)
+        if renderer is not None and hasattr(renderer, "bridge_looks"):
+            looks = renderer.bridge_looks(game.pid)
+        else:
+            looks = {b["id"]: (b["state"],) for b in world.bridges
+                     if world.bridge_seen(b, game.pid)}
+        defs = world.map.bridges
+        for bid, look in looks.items():
+            bd = defs[bid]
+            tx, ty, w, h = bd.rect_tiles()
+            # the centre line of the deck, from bank to bank
+            if bd.horizontal:
+                a = (ox + (tx - 0.5) * TILE * k, oy + (ty + h / 2.0) * TILE * k)
+                b = (ox + (tx + w + 0.5) * TILE * k, a[1])
+            else:
+                a = (ox + (tx + w / 2.0) * TILE * k, oy + (ty - 0.5) * TILE * k)
+                b = (a[0], oy + (ty + h + 0.5) * TILE * k)
+            thick = max(1, int(round(TILE * k * bd.width * 0.8)))
+            down = look[-1] == "destroyed" if len(look) >= 4 else look[0] == "destroyed"
+            if down:
+                st = max(1.5, 0.6 * TILE * k)
+                for p, q in ((a, b), (b, a)):
+                    dx, dy = q[0] - p[0], q[1] - p[1]
+                    d = max(1e-6, math.hypot(dx, dy))
+                    e = (p[0] + dx / d * st, p[1] + dy / d * st)
+                    pygame.draw.line(surf, self.MM_BRIDGE_DOWN, p, e, thick)
+                continue
+            pygame.draw.line(surf, self.MM_BRIDGE_EDGE, a, b, thick + 2)
+            pygame.draw.line(surf, self.MM_BRIDGE, a, b, thick)
+
     def _draw_minimap_fire_and_missiles(self, surf, ox: float, oy: float, k: float) -> None:
         """Visible burning fields, the player's missiles in flight and the
         cruise missile target preview / lock on the minimap."""
@@ -3294,6 +3378,7 @@ class Sidebar:
         pid = game.pid
         m = world.map
         flick = 0.5 + 0.5 * math.sin(self.time * 11.0)
+        self._draw_minimap_bridges(surf, ox, oy, k)
         for b in getattr(world, "barrels", ()):
             # loose oil barrels the player has seen: small amber dots
             if world.barrel_seen(b, pid):

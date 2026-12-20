@@ -111,6 +111,12 @@ PATROL_COLOR = (120, 200, 255)
 ATTACK_CURSORS = {"attack": "attack", "force_attack": "force_attack",
                   "attack_ground": "attack_ground", "bomb": "bomb", "ram": "ram",
                   "bombard": "bombard"}
+#: section 32: ATTACK mode on a standing bridge (``"attack_bridge"``): a
+#: neutral target, the yellow force-attack cursor
+BRIDGE_ATTACK_CURSOR = "force_attack"
+#: section 32: bridge work actions (``World.smart_action`` / the REPAIR mode)
+#: -> the cursor they show and the command marker they leave
+BRIDGE_WORK_CURSORS = {"rebuild_bridge": "build", "repair_bridge": "repair_building"}
 
 
 # ---------------------------------------------------------------------------
@@ -846,7 +852,12 @@ class InputController:
                 w.cmd_repair_building(ids, target.id)
             else:
                 w.cmd_smart(ids, wx, wy)
-            if target is not None and (kind in SMART_CURSORS or kind == "ignite") \
+            br = self._bridge_work_at(wx, wy) if target is None else None
+            if br is not None and kind in ("build", "repair_building"):
+                # section 32: bulldozers sent to rebuild / repair a bridge
+                cx, cy = w.bridge_centre(br["id"])
+                self._add_marker(cx, cy, kind)
+            elif target is not None and (kind in SMART_CURSORS or kind == "ignite") \
                     and kind not in ("unload", "bomb"):
                 self._add_marker(target.x, target.y, kind)
             elif kind in ("bomb", "unload", "pickup", "bombard"):
@@ -1091,6 +1102,8 @@ class InputController:
         if act in ("attack", "force_attack") and self.ignites(
                 self.own_units(), self._target_entity(wx, wy), force=True):
             return "ignite"
+        if act == "attack_bridge":
+            return BRIDGE_ATTACK_CURSOR
         return ATTACK_CURSORS.get(act, "invalid")
 
     def _target_attack(self, wx: float, wy: float) -> bool:
@@ -1115,6 +1128,10 @@ class InputController:
         elif act == "bombard":
             m = w.mark_at(self.pid, wx, wy)
             self._add_marker(m["x"] if m else wx, m["y"] if m else wy, "bombard")
+        elif act == "attack_bridge":
+            br = w.bridge_at(wx, wy, self.pid)
+            cx, cy = w.bridge_centre(br["id"]) if br is not None else (wx, wy)
+            self._add_marker(cx, cy, "force_attack")
         else:
             self._add_marker(wx, wy, "bomb" if act == "bomb" else "attack_ground")
         self._ui_sound()
@@ -1139,13 +1156,34 @@ class InputController:
                    if w.is_artillery(u) and w.artillery_can_fire_at_mark(u.id, m["id"])[0])
 
     def repair_cursor(self, wx: float, wy: float) -> str:
-        """Cursor of the REPAIR mode: building (bulldozers) / vehicle (engineers)."""
-        kind, _ = self._repair_plan(self._target_entity(wx, wy))
-        return kind or "invalid"
+        """Cursor of the REPAIR mode: building (bulldozers) / vehicle
+        (engineers) / bridge (bulldozers: repair, or "build" to rebuild)."""
+        kind, _ = self._repair_plan(self._target_entity(wx, wy), wx, wy)
+        return BRIDGE_WORK_CURSORS.get(kind, kind) or "invalid"
 
-    def _repair_plan(self, t) -> Tuple[str, List[int]]:
-        """(``"repair_building"`` | ``"field_repair"`` | "", unit ids) for target ``t``."""
+    def _bridge_work_at(self, wx: float, wy: float) -> Optional[dict]:
+        """The seen bridge under (wx, wy) a bulldozer could work on
+        (destroyed: rebuild, damaged: repair), or None (section 32)."""
         w = self.world
+        if not getattr(w, "bridges", None):
+            return None
+        br = w.bridge_at(wx, wy, self.pid)
+        return br if w.bridge_needs_work(br) else None
+
+    def _repair_plan(self, t, wx: Optional[float] = None,
+                     wy: Optional[float] = None) -> Tuple[str, List[int]]:
+        """(``"repair_building"`` | ``"field_repair"`` | ``"rebuild_bridge"`` |
+        ``"repair_bridge"`` | "", unit ids) for target ``t`` (None: the
+        ground at (wx, wy), maybe a bridge)."""
+        w = self.world
+        if t is None and wx is not None and wy is not None:
+            br = self._bridge_work_at(wx, wy)
+            if br is not None:
+                ids = [u.id for u in self.target_actors("repair") if w.can_work_bridge(u)]
+                if ids:
+                    return ("rebuild_bridge" if br["state"] == "destroyed"
+                            else "repair_bridge"), ids
+            return "", []
         if t is None or t.owner != self.pid:
             return "", []
         units = self.target_actors("repair")
@@ -1162,8 +1200,23 @@ class InputController:
     def _target_repair(self, wx: float, wy: float) -> bool:
         w = self.world
         t = self._target_entity(wx, wy)
-        kind, ids = self._repair_plan(t)
+        kind, ids = self._repair_plan(t, wx, wy)
         n = 0
+        if kind in BRIDGE_WORK_CURSORS:
+            br = self._bridge_work_at(wx, wy)
+            if br is not None and not w.bridge_needs_work(w.bridge(br["id"])):
+                # last seen needing work, fixed since in the fog: the
+                # dozers drive there (the order looks the same, nothing leaks)
+                w.cmd_move(ids, wx, wy)
+                n = len(ids)
+            else:
+                n = w.cmd_rebuild_bridge(ids, br["id"]) if br is not None else 0
+            if n:
+                cx, cy = w.bridge_centre(br["id"])
+                self._add_marker(cx, cy, BRIDGE_WORK_CURSORS[kind])
+                self._ui_sound()
+                return True
+            return False
         if kind == "repair_building":
             n = w.cmd_repair_building(ids, t.id)
         elif kind == "field_repair":
@@ -1975,6 +2028,17 @@ class InputController:
                 return "ram"
         return ""
 
+    def _ground_passable_as_known(self, tx: int, ty: int, wx: float, wy: float) -> bool:
+        """Is tile (tx, ty) passable for ground units as this player knows
+        it?  A bridge deck counts as the player last saw it (section 32: a
+        deck that fell or was rebuilt in the fog must not change the cursor)."""
+        w = self.world
+        if getattr(w, "bridges", None):
+            br = w.bridge_at(wx, wy, self.pid)
+            if br is not None:
+                return br["state"] != "destroyed"
+        return w.map.ground_passable(tx, ty)
+
     def _command_kind(self, target, wx: float, wy: float) -> str:
         """What a right click at (wx, wy) on ``target`` would do.
 
@@ -1996,6 +2060,8 @@ class InputController:
                     return special
             if act == "harvest" and self.world.barrel_at(wx, wy, self.pid) is not None:
                 return "collect"            # a loose oil barrel: oil drop with a plus
+            if act in BRIDGE_WORK_CURSORS:
+                return BRIDGE_WORK_CURSORS[act]
             if act in SMART_CURSORS:
                 return act
         if target is None or self.game.app.ctrl_held():
@@ -2004,7 +2070,7 @@ class InputController:
                 m = self.world.map
                 p = self.world.players[self.pid]
                 explored = (not m.in_bounds(tx, ty)) or p.explored[ty * m.width + tx]
-                if explored and not m.ground_passable(tx, ty):
+                if explored and not self._ground_passable_as_known(tx, ty, wx, wy):
                     return "invalid"
             return "move"
         if target.owner != self.pid:
@@ -2064,6 +2130,7 @@ class InputController:
                 not self.placement_role and not self.target_mode and self._press is None
                 and self.hover_id is None and self._hover_still > 0.45):
             if self.placement_role or not (self._draw_barrel_label(surf)
+                                           or self._draw_bridge_label(surf)
                                            or self._draw_fire_label(surf)):
                 self._draw_field_label(surf)
         if not self.markers:
@@ -2333,7 +2400,11 @@ class InputController:
                 _dashed_circle(surf, (255, 110, 70, 110), cam.world_to_screen(b.x, b.y),
                                rng + b.w * TILE / 2.0)
             t = self._target_entity(wx, wy)
+            if kind == "force_attack" and t is None and self.attack_action(wx, wy) \
+                    == "attack_bridge":
+                kind = "attack_bridge"
             label = {"attack": "ATTACK", "bomb": "BOMB RUN", "ignite": "IGNITE",
+                     "attack_bridge": "ATTACK BRIDGE",
                      "force_attack": "FORCE ATTACK", "attack_ground": "FIRE AT GROUND",
                      "ram": "RAM", "bombard": "BOMBARD MARK",
                      "invalid": ("OUT OF RANGE" if b is not None and not self.own_units()
@@ -2347,6 +2418,13 @@ class InputController:
                               Theme.WARN if own else dim, False))
             elif kind == "attack_ground":
                 lines.append(("keeps firing at the spot (S stops)", 11, dim, False))
+            elif kind == "attack_bridge":
+                br = w.bridge_at(wx, wy, self.pid)
+                if br is not None:
+                    lines.append((f"hp {int(br['hp'])}/{int(br['max_hp'])} - units keep "
+                                  "shelling it until it falls", 11, dim, False))
+                lines.append(("only explosives hurt it - units on it die when it falls", 11,
+                              Theme.WARN, False))
             elif kind == "ignite":
                 lines.append(("set the oil rig on fire", 11, dim, False))
             elif kind == "ram":
@@ -2414,10 +2492,16 @@ class InputController:
             lines.append((f"DROP SCANNER  reveals {life / 60.0:g} min", 13, (140, 230, 255),
                           True))
         elif mode == "repair":
+            plan, _ids = self._repair_plan(self._target_entity(wx, wy), wx, wy)
             kind = self.repair_cursor(wx, wy)
             lines.append(({"repair_building": "REPAIR BUILDING", "field_repair":
-                           "REPAIR VEHICLE"}.get(kind, "REPAIR"), 13, (190, 230, 90), True))
-            if kind == "invalid":
+                           "REPAIR VEHICLE", "rebuild_bridge": "REBUILD BRIDGE",
+                           "repair_bridge": "REPAIR BRIDGE"}.get(plan or kind, "REPAIR"), 13,
+                          (190, 230, 90), True))
+            if plan in BRIDGE_WORK_CURSORS:
+                lines.append((self._bridge_cost_text(self._bridge_work_at(wx, wy)), 11, dim,
+                              False))
+            elif kind == "invalid":
                 lines.append(("click a damaged own building / vehicle", 11, dim, False))
         elif mode == "sabotage":
             ok = self.sabotage_target(wx, wy) is not None
@@ -2680,6 +2764,75 @@ class InputController:
                   else "A tanker (bulldozer, G) loads 100 per trip - unload at a refinery", 11,
                   Theme.GOOD if harv else Theme.TEXT_DIM, False),
                  ("Explodes when hit!", 11, Theme.WARN, False)]
+        self._plate(surf, pos, lines, below=22)
+        return True
+
+    def _bridge_cost_text(self, br: Optional[dict]) -> str:
+        """"rebuild: 320 oil" / "repair: about 40 oil" for a bridge a
+        bulldozer could work on (paid as the work goes on)."""
+        w = self.world
+        if br is None:
+            return ""
+        full = w.bridge_rebuild_cost(br["id"])
+        if br["state"] == "destroyed":
+            left = full * (1.0 - float(br.get("progress", 0.0)))
+            return f"rebuild: {int(round(left))} oil, paid as the work goes on"
+        miss = 1.0 - br["hp"] / max(1.0, br["max_hp"])
+        cost = full * data.BRIDGE_REPAIR_COST * miss
+        return f"repair: about {max(1, int(round(cost)))} oil"
+
+    def _bridge_look(self, br: dict) -> tuple:
+        """The look of ``br`` the player last saw (view memory: a bridge that
+        fell under the fog still shows standing)."""
+        ren = getattr(self.game, "renderer", None)
+        if ren is not None and hasattr(ren, "bridge_looks"):
+            look = ren.bridge_looks(self.pid).get(br["id"])
+            if look is not None:
+                return look
+        st = br["state"]
+        return (st, br["hp"] / max(1.0, br["max_hp"]), float(br.get("progress", 0.0)), st)
+
+    def _draw_bridge_label(self, surf: pygame.Surface) -> bool:
+        """Hover plate over a seen bridge (section 32): its state (hp, fallen,
+        rebuild progress, as last seen), what a bulldozer would do (with the
+        oil cost) and that explosives can bring it down."""
+        cam = self.camera
+        pos = self.game.app.mouse_pos
+        w = self.world
+        if not getattr(w, "bridges", None) or not cam.view_rect.collidepoint(pos):
+            return False
+        wx, wy = cam.screen_to_world(*pos)
+        br = w.bridge_at(wx, wy, self.pid)
+        if br is None:
+            return False
+        _look, ratio, prog, live = self._bridge_look(br)
+        dozers = [u for u in self.own_units() if w.can_work_bridge(u)]
+        dim = Theme.TEXT_DIM
+        if live == "destroyed":
+            head = "Destroyed bridge" + (f"  rebuilt {int(prog * 100)}%" if prog > 0 else "")
+            lines = [(head, 13, Theme.BAD, True),
+                     ("Impassable" if dozers else "Impassable - a bulldozer can rebuild it",
+                      11, dim, False)]
+        else:
+            mx = br["max_hp"]
+            head = f"Bridge  {int(round(ratio * mx))}/{int(mx)}"
+            col = Theme.AMBER_GLOW if ratio >= 0.999 else (Theme.WARN if ratio > 0.33
+                                                            else Theme.BAD)
+            if live == "collapsing":
+                head, col = "Bridge collapsing!", Theme.BAD
+            lines = [(head, 13, col, True)]
+        # ``br`` is the bridge as this player knows it (World.bridge_known:
+        # last seen under the fog), so nothing here reads the live deck
+        if w.bridge_needs_work(br):
+            what = "rebuild" if br["state"] == "destroyed" else "repair"
+            cost = self._bridge_cost_text(br)
+            if dozers:
+                lines.append((f"Right-click with the bulldozer to {what} ({cost})", 11,
+                              Theme.GOOD, False))
+            else:
+                lines.append((f"Bulldozer: right-click to {what} ({cost})", 11, dim, False))
+        if live != "destroyed":
+            lines.append(("Explosives can destroy it (A + click)", 11, Theme.WARN, False))
         self._plate(surf, pos, lines, below=22)
         return True
 

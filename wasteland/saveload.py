@@ -15,8 +15,8 @@ looks like a path (contains a directory separator or ends in ``.sav`` /
 ``meta`` holds the HUD-independent game state the app needs to resume:
 ``name``, ``human_pid``, ``human_faction``, ``difficulty``, ``map_size``,
 ``seed``, ``game_time``, ``camera`` ([x, y] world px), ``date`` (unix time),
-``players`` (count, section 26), ``map_type`` and ``weather`` (older saves
-lack the last three: 2, "mixed", "clear").
+``players`` (count, section 26), ``map_type``, ``weather`` and ``water``
+(section 32; older saves lack the last four: 2, "mixed", "clear", "normal").
 """
 from __future__ import annotations
 
@@ -108,6 +108,7 @@ def build_meta(world, meta: Optional[dict] = None) -> dict:
     m.setdefault("players", len(getattr(world, "players", ()) or ()) or 2)
     m.setdefault("map_type", getattr(world, "map_type", "mixed"))
     m.setdefault("weather", getattr(world, "weather", "clear"))
+    m.setdefault("water", getattr(world, "water", "normal"))
     m.setdefault("seed", getattr(world, "seed", 0))
     m["game_time"] = float(getattr(world, "time", 0.0))
     m.setdefault("camera", None)

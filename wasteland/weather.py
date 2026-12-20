@@ -343,8 +343,11 @@ class StormMixin:
 
     def _storm_ground_ok(self, rx: int, ry: int) -> bool:
         """Tile (rx, ry) can take an aircraft / a vehicle coming down in the
-        storm: on the map, passable (no water / cliff), no building, no fire."""
+        storm: on the map, passable (no water / cliff), no bridge deck (it
+        may fall, section 32), no building, no fire."""
         if not self.map.in_bounds(rx, ry) or not self.pf.passable(rx, ry):
+            return False
+        if getattr(self, "bridges", None) and self.map.bridge_at(rx, ry) is not None:
             return False
         return not self.building_grid[ry * self.map.width + rx] and not self.pf.burning(rx, ry)
 

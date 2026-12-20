@@ -38,8 +38,10 @@ class V3Duel:
     """Two AIControllers fighting each other; records the new content."""
 
     def __init__(self, seed, size, d0, d1, faction="coalition"):
+        # generator 1: these duels pin the classic maps (generator 2 adds bridges,
+        # which changes how the long seeded games play out)
         self.world = w = World(seed, size, human_faction=faction, difficulty=d1,
-                               fog_of_war=True)
+                               fog_of_war=True, generator=1)
         w.players[0].is_ai = True
         self.ais = [AIController(w, 0, d0), AIController(w, 1, d1)]
         self.built = [Counter(), Counter()]
