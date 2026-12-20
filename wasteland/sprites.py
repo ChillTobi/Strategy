@@ -15,6 +15,7 @@ top-left corner for buildings.
 from __future__ import annotations
 
 import math
+import random
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 import pygame
@@ -427,6 +428,316 @@ def bridge_approach_decals(m, bd, textures=None) -> List[Tuple[pygame.Surface, T
     return out
 
 
+# ---------------------------------------------------------------------------
+# section 57: ships in the water - foam line, hull shadow, bow wave and wake
+# ---------------------------------------------------------------------------
+
+#: ship water looks: lying still, under way, submerged still, submerged under way
+SHIP_WATER_MODES = ("idle", "moving", "sub", "sub_moving")
+#: animation frames of the foam (the view steps them with the clock)
+SHIP_WATER_PHASES = 4
+_FOAM = (232, 242, 240)
+_HULL_SHADE = (6, 20, 24)
+#: the wake trails this many hull lengths behind a moving ship
+SHIP_WAKE_LEN = 1.3
+#: half angle of the wake arms (the Kelvin angle, ~19.5 deg)
+_KELVIN = 0.354
+
+
+def _grow(poly, d: float):
+    """A convex outline pushed ``d`` px outwards from its centre."""
+    cx = sum(p[0] for p in poly) / len(poly)
+    cy = sum(p[1] for p in poly) / len(poly)
+    out = []
+    for x, y in poly:
+        dx, dy = x - cx, y - cy
+        ln = math.hypot(dx, dy) or 1.0
+        out.append((x + dx / ln * d, y + dy / ln * d))
+    return out
+
+
+def ship_water_sprite(outline, yaw: float, mode: str = "idle", phase: int = 0,
+                      point: Tuple[float, float] = (0.0, 0.0)) -> Sprite:
+    """The water round a ship hull (section 57), drawn under the ship: a soft dark
+    shade under the hull and a thin foam line hugging the water line; under way
+    (``moving``) also a bow wave curling off the stem, two foam arms of the wake
+    spreading behind at the Kelvin angle and churned white water astern.  A
+    submerged boat (``sub`` / ``sub_moving``) is only a dark shape under the
+    surface with a ripple (still) or a small feather and trail (moving) at
+    ``point`` (its periscope).  ``outline`` is the convex water line outline in
+    body space (x forward); deterministic for (outline, yaw, mode, phase).
+    Anchor relative to the ship's centre on the water."""
+    ss = 2
+    rng = random.Random(int(round(yaw * 1000)) * 31 + SHIP_WATER_MODES.index(mode) * 7 + phase)
+    ca, sa = math.cos(yaw), math.sin(yaw)
+    xs_ = [p[0] for p in outline]
+    xb, xst = max(xs_), min(xs_)
+    L = max(1.0, xb - xst)
+    beam = max(abs(p[1]) for p in outline)
+    moving = mode in ("moving", "sub_moving")
+    sub = mode in ("sub", "sub_moving")
+    wl = L * SHIP_WAKE_LEN if moving and not sub else (L * 0.7 if moving else 0.0)
+    pad = 6.0
+    # body-space box of everything drawn
+    bx0, bx1 = xst - wl - pad, xb + pad
+    by = beam + pad + (L + wl) * _KELVIN * (0.0 if sub else 1.0) * (1.0 if moving else 0.0)
+    corners = [(bx0, -by), (bx1, -by), (bx1, by), (bx0, by)]
+    scr = [(x * ca - y * sa, x * sa + y * ca) for x, y in corners]
+    ox = math.floor(min(p[0] for p in scr)) - 1
+    oy = math.floor(min(p[1] for p in scr)) - 1
+    w = int(math.ceil(max(p[0] for p in scr))) - ox + 2
+    h = int(math.ceil(max(p[1] for p in scr))) - oy + 2
+    big = pygame.Surface((w * ss, h * ss), pygame.SRCALPHA)
+
+    def P(x, y):
+        return ((x * ca - y * sa - ox) * ss, (x * sa + y * ca - oy) * ss)
+
+    def poly(pts, col, width=0):
+        pygame.draw.polygon(big, col, [P(x, y) for x, y in pts], width)
+
+    def blob(x, y, r, col):
+        px, py = P(x, y)
+        pygame.draw.circle(big, col, (int(px), int(py)), max(1, int(r * ss)))
+
+    if sub:
+        # the dark boat under the surface
+        for d, a in ((1.6, 40), (0.6, 60), (-0.6, 90)):
+            poly(_grow(outline, d), _HULL_SHADE + (a,))
+        px, py = point
+        if moving:
+            for k in range(7):          # a thin trail of bubbles behind the periscope
+                t = k + (phase % 2) * 0.5
+                blob(px - 2.0 - t * 3.2, py + rng.uniform(-0.6, 0.6), 1.0 - k * 0.08,
+                     _FOAM + (int(150 - k * 18),))
+            for s in (-1, 1):           # the feather: a small V off the periscope
+                pygame.draw.line(big, _FOAM + (190,), P(px + 1.0, py), P(px - 4.0, py + s * 2.2),
+                                 ss)
+        else:
+            r = 2.0 + (phase % SHIP_WATER_PHASES) * 0.6
+            pts = [(px + math.cos(t * math.pi / 8) * r, py + math.sin(t * math.pi / 8) * r)
+                   for t in range(16)]
+            poly(pts, _FOAM + (int(120 - phase * 22),), ss)
+        surf = pygame.transform.smoothscale(big, (w, h))
+        return surf, (ox, oy)
+    # shade under the hull (the ship sits in the water, not on it)
+    for d, a in ((2.6, 26), (1.6, 34), (0.6, 46)):
+        poly(_grow(outline, d), _HULL_SHADE + (a,))
+    if moving:
+        # churned water astern: a white band of blobs, widening and fading
+        n = 64
+        for k in range(n):
+            t = (k + rng.random()) / n
+            x = xst + 1.0 - t * wl * 0.85
+            spread = beam * (0.35 + t * 0.7)
+            y = max(-1.0, min(1.0, rng.gauss(0.0, 0.45))) * spread
+            a = int(235 * (1.0 - t) ** 1.3)
+            if a > 12:
+                blob(x, y, rng.uniform(0.7, 1.6) * (1.0 + t * 0.5), _FOAM + (a,))
+        for k in range(3):                  # the prop wash right astern: solid white
+            blob(xst - 0.5 - k * 1.6, 0.0, beam * (0.45 - k * 0.08), _FOAM + (210 - k * 40,))
+        # the wake arms from the bow at the Kelvin angle: short feathered strokes
+        for s in (-1, 1):
+            d = L * 0.45 + (phase % SHIP_WATER_PHASES) * 1.2
+            end = L + wl * 0.22
+            while d < end:
+                seg = rng.uniform(1.6, 3.0)
+                x0 = xb - d
+                y0 = s * (beam * 0.75 + max(0.0, d - L * 0.45) * _KELVIN)
+                a = int(200 * max(0.0, 1.0 - (d - L * 0.45) / (end - L * 0.45)) ** 0.9)
+                if a > 10:
+                    # a stroke slanting outwards-back like a breaking wave crest
+                    pygame.draw.line(big, _FOAM + (a,), P(x0, y0),
+                                     P(x0 - seg, y0 + s * seg * 0.75), ss + (1 if a > 120 else 0))
+                d += seg + rng.uniform(1.6, 3.4)
+        # bow wave: a crescent of white water pushed out round the stem
+        tip = max(outline, key=lambda p: p[0])
+        for s in (-1, 1):
+            side = sorted([p for p in outline if p[1] * s > 0.01], key=lambda p: -p[0])
+            if len(side) < 2:
+                continue
+            (x1, y1), (x2, y2) = side[0], side[1]
+            inner = [(tip[0] + 0.6, 0.0), (x1, y1 + s * 0.6), (x2 - 2.0, y2 + s * 0.6)]
+            outer = [(x2 - 6.0, y2 + s * 1.2), (x2, y2 + s * 3.2), (x1, y1 + s * 2.8),
+                     (tip[0] + 2.0, 0.0)]
+            pygame.draw.polygon(big, _FOAM + (170,), [P(*q) for q in inner + outer])
+            pygame.draw.lines(big, _FOAM + (235,), False, [P(*q) for q in outer], ss)
+    # the foam line at the water line (lapping: a few brighter flecks)
+    rim = _grow(outline, 2.0)
+    poly(rim, _FOAM + (235 if moving else 200,), ss + 1)
+    for k in range(5):
+        i = (k * 3 + phase * 2) % len(rim)
+        x, y = rim[i]
+        blob(x, y, 0.7, _FOAM + (120,))
+    surf = pygame.transform.smoothscale(big, (w, h))
+    return surf, (ox, oy)
+
+
+#: px the waterfront decal of a building reaches beyond its footprint
+WATERFRONT_PAD = 10
+#: a harbor's pier reaches this far (px) into the water
+HARBOR_PIER = 22
+_WF_SHADE = (8, 24, 28)
+_WF_SAND = (180, 150, 104)
+
+
+def waterfront_decal(m, tx: int, ty: int, w: int, h: int, role: str,
+                     seed: int = 0) -> Optional[Sprite]:
+    """Where a building standing in the water meets it (section 57), drawn under
+    the building: along every footprint edge over water a dark wet band and a
+    broken double foam line (a harbor also gets the shade of its tyre fenders,
+    and pile stubs under its south face); along edges over land the quay's sand
+    and grit spill softly onto the terrain.  A sea oil rig gets a soft shade
+    under its deck and an oil sheen.  None when no footprint tile is water.
+    Deterministic for its arguments; anchor = world px of the top-left corner."""
+    def wet(x, y):
+        try:
+            return m.tile(x, y) in _mg.WATER_SURFACE
+        except (IndexError, AttributeError):
+            return False
+    if not any(wet(x, y) for y in range(ty, ty + h) for x in range(tx, tx + w)):
+        return None
+    pad = HARBOR_PIER if role == "harbor" else WATERFRONT_PAD
+    W, H = w * TILE + 2 * pad, h * TILE + 2 * pad
+    surf = pygame.Surface((W, H), pygame.SRCALPHA)
+    rng = random.Random(seed * 7919 + tx * 131 + ty * 17 + len(role))
+    if role == "sea_oil_rig":
+        r = pygame.Rect(pad + 6, pad + 10, w * TILE - 4, h * TILE - 8)
+        for k, a in enumerate((18, 26, 34)):
+            pygame.draw.rect(surf, _WF_SHADE + (a,), r.inflate(-k * 6, -k * 6),
+                             border_radius=8)
+        sx, sy = pad + w * TILE * 0.7, pad + h * TILE + 2
+        for col in ((60, 40, 70, 34), (40, 70, 60, 30), (70, 60, 30, 26)):
+            pygame.draw.ellipse(surf, col, (sx + rng.uniform(-6, 2), sy + rng.uniform(-4, 1),
+                                            rng.uniform(10, 16), rng.uniform(4, 6)))
+        return surf, (tx * TILE - pad, ty * TILE - pad)
+    sand = pygame.Surface((W, H), pygame.SRCALPHA)
+    foam = pygame.Surface((W, H), pygame.SRCALPHA)
+    edges = []
+    for y in range(ty, ty + h):
+        for x in range(tx, tx + w):
+            for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+                nx, ny = x + dx, y + dy
+                if tx <= nx < tx + w and ty <= ny < ty + h:
+                    continue
+                edges.append((x, y, dx, dy, wet(nx, ny)))
+    for x, y, dx, dy, water in edges:
+        # the edge segment in decal px: from (x0, y0) to (x1, y1), outward (dx, dy)
+        bx, by = (x - tx) * TILE + pad, (y - ty) * TILE + pad
+        if dy:
+            ey = by + (TILE if dy > 0 else 0)
+            seg = [(bx + i, ey) for i in range(TILE)]
+        else:
+            ex = bx + (TILE if dx > 0 else 0)
+            seg = [(ex, by + i) for i in range(TILE)]
+        if water:
+            for k, (px, py) in enumerate(seg):
+                for d, a in ((1, 70), (2, 56), (3, 40), (4, 24)):
+                    surf.set_at((int(px + dx * d), int(py + dy * d)), _WF_SHADE + (a,))
+            for d, alpha in ((2 + (dy > 0) * 2, 255), (5 + (dy > 0) * 2, 150)):
+                v = rng.random()
+                for i, (px, py) in enumerate(seg):
+                    v = max(0.0, min(1.0, v + rng.uniform(-0.22, 0.22)))
+                    a = int(alpha * (0.25 + 0.75 * v))
+                    j = 1 if v > 0.75 else 0
+                    foam.set_at((int(px + dx * (d + j)), int(py + dy * (d + j))), _FOAM + (a,))
+            if role == "harbor" and dy > 0:
+                for i in (6, 20):                       # pile stubs under the quay face
+                    px, py = seg[i]
+                    pygame.draw.rect(surf, (40, 36, 32, 220), (px - 1, py + 2, 3, 4))
+                    pygame.draw.line(surf, _FOAM + (170,), (px - 2, py + 6), (px + 2, py + 6))
+        else:
+            for px, py in seg:
+                depth = rng.uniform(3.0, 8.0)
+                for d in range(1, int(depth) + 1):
+                    a = int(150 * (1.0 - d / (depth + 1.0)))
+                    c = mix(_WF_SAND, (150, 126, 92), rng.random() * 0.4)
+                    sand.set_at((int(px + dx * d), int(py + dy * d)), c + (a,))
+            for _ in range(3):
+                i = rng.randrange(TILE)
+                px, py = seg[i]
+                d = rng.uniform(2, 6)
+                pygame.draw.circle(sand, (128, 120, 108, 200),
+                                   (int(px + dx * d), int(py + dy * d)), 1)
+    # soften the foam: a blurred copy under a fainter crisp one
+    soft = pygame.transform.smoothscale(pygame.transform.smoothscale(foam, (W // 2, H // 2)),
+                                        (W, H))
+    surf.blit(soft, (0, 0))
+    foam.fill((255, 255, 255, 120), special_flags=pygame.BLEND_RGBA_MULT)
+    surf.blit(foam, (0, 0))
+    surf.blit(sand, (0, 0))
+    if role == "harbor":
+        _harbor_pier(surf, edges, tx, ty, pad, rng)
+    return surf, (tx * TILE - pad, ty * TILE - pad)
+
+
+def _harbor_pier(surf, edges, tx: int, ty: int, pad: int, rng) -> None:
+    """A short concrete pier on piles reaching out from the middle of the harbor's
+    longest water side (where the decal's margin allows)."""
+    sides: Dict[Tuple[int, int], List[Tuple[int, int]]] = {}
+    for x, y, dx, dy, water in edges:
+        if water:
+            sides.setdefault((dx, dy), []).append((x, y))
+    if not sides:
+        return
+    (dx, dy), tiles = max(sides.items(), key=lambda kv: (len(kv[1]), kv[0]))
+    x, y = sorted(tiles)[len(tiles) // 2]
+    cx = (x - tx) * TILE + pad + TILE // 2
+    cy = (y - ty) * TILE + pad + TILE // 2
+    half = TILE // 2
+    ln = pad - 2
+    if dx:
+        x0 = cx + dx * half
+        r = pygame.Rect(min(x0, x0 + dx * ln), cy - 5, ln, 10)
+    else:
+        y0 = cy + dy * half
+        r = pygame.Rect(cx - 5, min(y0, y0 + dy * ln), 10, ln)
+    piles = [(r.left + 1, r.top + 1), (r.right - 2, r.top + 1), (r.left + 1, r.bottom - 2),
+             (r.right - 2, r.bottom - 2)]
+    for px, py in piles:
+        pygame.draw.circle(surf, _FOAM + (150,), (px, py + 3), 3, 1)
+        pygame.draw.rect(surf, (52, 46, 40, 255), (px - 1, py, 2, 4))
+    pygame.draw.rect(surf, (128, 124, 114, 255), r)
+    pygame.draw.rect(surf, (96, 92, 84, 255), r, 1)
+    pygame.draw.line(surf, (196, 160, 52, 255), r.topleft, r.topright)
+
+
+_JETTY_PLANK = ((112, 84, 56), (96, 72, 48), (124, 96, 64), (84, 66, 46))
+
+
+def jetty_tile(variant: int = 0, horizontal: bool = True) -> pygame.Surface:
+    """One tile of a refinery's mooring jetty (section 57): weathered planks with
+    gaps on rusty steel stringers, pile heads with foam at their feet, a bollard
+    and two tyre fenders; ``horizontal``: the planks run across x."""
+    rng = random.Random(4057 + variant * 31)
+    T = TILE
+    s = pygame.Surface((T, T), pygame.SRCALPHA)
+    for (px, py) in ((4, 4), (T - 5, 4), (4, T - 5), (T - 5, T - 5)):
+        pygame.draw.circle(s, _FOAM + (120,), (px, py + 2), 4, 1)
+    pygame.draw.rect(s, _WF_SHADE + (60,), (4, 7, T - 8, T - 7))
+    for y in (8, T - 10):
+        pygame.draw.rect(s, (110, 62, 38, 255), (3, y, T - 6, 2))           # stringers
+    y = 4
+    while y < T - 5:
+        hgt = rng.choice((3, 3, 4))
+        col = _JETTY_PLANK[rng.randrange(len(_JETTY_PLANK))]
+        x0 = 4 + (rng.randint(0, 3) if rng.random() < 0.25 else 0)
+        pygame.draw.rect(s, col + (255,), (x0, y, T - 8 - (x0 - 4), hgt - 1))
+        pygame.draw.line(s, mix(col, (255, 240, 200), 0.18) + (255,), (x0, y), (T - 5, y))
+        y += hgt
+    if rng.random() < 0.6:                                                   # a missing plank
+        gy = rng.randint(10, T - 14)
+        pygame.draw.rect(s, (24, 40, 44, 255), (rng.randint(6, 12), gy, rng.randint(6, 12), 2))
+    for (px, py) in ((4, 4), (T - 5, 4), (4, T - 5), (T - 5, T - 5)):
+        pygame.draw.circle(s, (64, 48, 36), (px, py), 3)
+        pygame.draw.circle(s, (120, 70, 42), (px - 1, py - 1), 1)
+    pygame.draw.circle(s, (40, 38, 36), (T // 2, 6), 2)                         # bollard
+    for px in (10, T - 11):
+        pygame.draw.circle(s, (26, 26, 26), (px, T - 3), 2)                      # tyres
+    if not horizontal:
+        s = pygame.transform.rotate(s, 90)
+    return s
+
+
 def outlined(sprite: Sprite, alpha: int = 120) -> Sprite:
     """Add a soft 1 px dark outline around a sprite (readability on busy ground)."""
     surf, (ax, ay) = sprite
@@ -459,6 +770,8 @@ class SpriteBank:
     #: the 8 drag directions); corners / junctions render on first use
     WARM_WALL_MASKS = (0, 1, 2, 4, 8, 16, 32, 64, 128, 0x11, 0x22, 0x44, 0x88)
     WRECK_ROTATIONS = 8
+    #: the warmup renders every SHIP_WARM_STEP-th heading of a ship (section 57)
+    SHIP_WARM_STEP = 4
     ICON_SIZE = (96, 64)
 
     def __init__(self):
@@ -565,6 +878,45 @@ class SpriteBank:
         return self._cached_rot(key, self.rot_index(angle),
                                 self.ROTATIONS, lambda a: outlined(render(model, a, col)))
 
+    def ship_water(self, faction: str, role: str, angle: float, mode: str = "idle",
+                   phase: int = 0) -> Optional[Sprite]:
+        """The water round a ship (section 57, :func:`ship_water_sprite`): None for
+        units without a water line.  ``mode`` is one of :data:`SHIP_WATER_MODES`;
+        rendered lazily per rotation, mode and foam ``phase``, then cached."""
+        um = models.unit_model(faction, role)
+        if not um.waterline:
+            return None
+        if mode not in SHIP_WATER_MODES:
+            mode = "idle"
+        phase = int(phase) % SHIP_WATER_PHASES
+        point = (0.0, 0.0)
+        sub = um.variants.get("sub")
+        if sub is not None:
+            b = sub.bounds()
+            point = ((b[0] + b[3]) / 2.0, (b[1] + b[4]) / 2.0)
+        key = ("water", faction, role, mode, phase)
+        return self._cached_rot(key, self.rot_index(angle), self.ROTATIONS,
+                                lambda a: ship_water_sprite(um.waterline, a, mode, phase,
+                                                            point))
+
+    def sea_mine(self) -> Sprite:
+        """The sea mine (section 57, :func:`models.sea_mine_model`), cached; anchor
+        relative to its point on the water."""
+        spr = self._building_sprites.get(("sea_mine",))
+        if spr is None:
+            spr = _fin(outlined(render(models.sea_mine_model(), 0.0, None), 90))
+            self._building_sprites[("sea_mine",)] = spr
+        return spr
+
+    def jetty(self, variant: int = 0, horizontal: bool = True) -> pygame.Surface:
+        """A cached refinery jetty tile (:func:`jetty_tile`)."""
+        key = ("jetty", int(variant) % 3, bool(horizontal))
+        spr = self._building_sprites.get(key)
+        if spr is None:
+            spr = _fin((jetty_tile(int(variant) % 3, horizontal), (0, 0)))
+            self._building_sprites[key] = spr
+        return spr[0]
+
     def unit_turret(self, faction: str, role: str, angle: float,
                     body_angle: Optional[float] = None, variant: str = "",
                     color=None) -> Optional[Sprite]:
@@ -620,6 +972,9 @@ class SpriteBank:
 
         def make(a: float) -> Sprite:
             m = Model([um.body])
+            if um.waterline:
+                # ships (section 57): the fine deck details cast no shadow worth its cost
+                m = Model([p for p in um.body.parts if p.outline and not p.fragile])
             if um.turret is not None:
                 mx, my = um.turret_mount
                 m.add(um.turret.move(mx, my))
@@ -1131,7 +1486,10 @@ class SpriteBank:
                     continue
                 um = models.unit_model(f, role)
                 frames = [0] + ([1, 2] if um.walk else [])
-                for i in range(n):
+                # ships (section 57: detailed, slow to turn) warm every 4th
+                # heading; the others render on first use (~3 ms each)
+                step = self.SHIP_WARM_STEP if um.waterline else 1
+                for i in range(0, n, step):
                     a = i * _TWO_PI / n
                     for fr in frames:
                         jobs.append(lambda f=f, r=role, a=a, fr=fr: self.unit_body(f, r, a, fr))
@@ -1203,7 +1561,10 @@ class SpriteBank:
                     continue
                 um = models.unit_model(f, role)
                 frames = [0] + ([1, 2] if um.walk else [])
-                for i in range(n):
+                # ships (section 57: detailed, slow to turn) warm every 4th
+                # heading; the others render on first use (~3 ms each)
+                step = self.SHIP_WARM_STEP if um.waterline else 1
+                for i in range(0, n, step):
                     a = i * _TWO_PI / n
                     for fr in frames:
                         jobs.append(lambda f=f, r=role, a=a, fr=fr, c=col:
