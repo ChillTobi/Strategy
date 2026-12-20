@@ -4318,7 +4318,7 @@ apart by `_separate_ships`; formations group by domain (ground / naval / air).
 water ring tile), `"partial"` (refinery: land plus an optional water part; `naval_cost` when it
 stands in the water) and `"sea"` (sea oil rig: all four tiles on one offshore field, which is the
 only way to use it; a land rig is still refused there). AI players are refused every water tile
-except for `"sea"` roles (the AI has no ships). `Building.in_water` is set by `spawn_building`
+except for `"sea"` roles and the `"shore"` harbor (section 53: the AI sails landing craft). `Building.in_water` is set by `spawn_building`
 and saved. `water_free_unit` (refinery: `oil_tanker`) is spawned on the water by
 `complete_building` when `in_water`. `ship_repair` (harbor) heals own ships within 7 tiles for
 `repair_cost` of their price while powered.
@@ -4334,8 +4334,9 @@ refinery or harbor can split a water body: only reachable berths count. The bull
 menu has the harbor as its 17th entry (no positional hotkey); a mixed tanker's menu holds only
 the sea oil rig (`data.construction_menu(faction, naval=True)`).
 
-**Not done on purpose:** no warships and no naval AI (the AI keeps its refineries on land and
-ignores sea fields). Tests: `tests/test_v45_naval.py`.
+**Not done on purpose:** no warships, no AI sea oil rigs or tankers (the AI keeps its refineries
+on land and ignores sea fields); on Islands maps the AI does use harbors and landing craft for
+sealifts (section 53). Tests: `tests/test_v45_naval.py`.
 
 ## 50. Longbow range and designated damage, cheap range rings
 
@@ -4487,3 +4488,114 @@ weapon `torpedo`). Both are slower than any vehicle.
   mark_range_mult=2.5, min_range=3)` lets it bombard sniper marks while sailing (rings 4 -
   18.8 tiles); it has no FORTIFY ability.
 - Not done: the AI builds neither ship (it builds no Harbor).
+
+**AI.** On Islands maps the AI builds a harbor and sails its waves over (section 53); it never
+builds a harbor anywhere else. `landing_craft` is not in `ARMY_ROLES`, and its jeep ferrying
+(`_pack_carriers`, `_hold_lz`) skips naval carriers.
+
+## 54. AI boats
+
+User request: "Let Ai use boats". On Islands maps (`AIController._island_mode()`: a living enemy
+on land that no bridge joins) the AI used to airlift its attack waves with transport helicopters
+(section 47.3). It now also builds a harbor, trains landing craft (section 52) and **sails** its
+waves over where a sea route exists; helicopters stay for places boats cannot reach and for the
+time before the harbor stands. Land-connected maps (Normal / High / Lakes) are untouched: no new
+random draw, no harbor, no boat (a 200 s duel hashed byte-identical before and after on all three).
+Tests: `tests/test_v54_ai_boats.py` (including one whole headless Islands game).
+
+### 53.1 Rules (`world.py`)
+- `placement_problem`: an AI player may now place `water_mode == "shore"` buildings (the harbor)
+  besides `"sea"` ones; every other water tile (refinery, towers, ...) is still refused for it.
+  The harbor's other checks (free water ring tile, builder reaches the ring) apply as for a human.
+- `_no_land_route_notice` skips ships (a boat sailing to a berth next to land no longer emits
+  "No land route - use a transport helicopter").
+
+### 53.2 Harbor and boats (`ai.py`)
+- **Harbor** (`_next_build`): island mode, a vehicle factory, `harbor_after` reached (easy 840 s,
+  normal 480 s, hard 360 s) and `_sea_route()` (open water reaches a shore of an enemy land) -> a
+  `("harbor", ...)` want: optional (spare oil, army ready) at first, essential (saved for) from
+  `harbor_after + 120 s` with two rigs. Counted by `_role_counts`, so it is built once and rebuilt
+  only when gone. Power is added as for any building.
+- **Site** (`_harbor_spot`, called by `_find_spot("harbor")`, no rng): every 3x3 within
+  `HARBOR_SITE_TILES` (34) of the main building that holds land and water, avoids the reserved
+  lanes, has a ring water tile in a water body (`World.npf` component) listed by `_sea_reach()` and
+  at least 3 land ring tiles of the home land; scored by the distance to the enemy shore of that
+  water body nearest the enemy base + 0.5 x the distance to the main building; the first 40
+  by score are checked with `World.can_place`. `_sea_reach()` = `{water body: land tiles of the
+  enemy land next to it}`, cached on the npf component list identity and `pf.tcomp_version`
+  (deterministic: derived from the world only, never saved).
+- **Boats**: `profile["boats"]` (easy 1, normal 2, hard 3) landing craft are kept (`_train_boats`,
+  before the heavy helicopters in `_think_production`): the first is saved for (the army waits for
+  the oil), further ones come from spare oil (+ 500); a lost one is replaced after `heavy_gap`
+  (`boat_next_t`). The harbor gets no land rally point. `self.boats` (saved) is adopted from the
+  world each think (`_sync_boats`); a loss is counted (`boat_losses`) and remembered in `lift_lost`
+  while a sealift runs. The island army cap grows by `ISLAND_ARMY_PER_BOAT` (6) per boat.
+- **Not army**: `_classify_units` leaves ships out of `combat`, so boats are never fighters, wave
+  members, escorts, defenders or repaired / retreated like the army (the harbor repairs them within
+  `HARBOR_REACH`); `_home_engineers` skips ships. `_park_boats` (every military think) sends idle
+  empty boats (and damaged ones) back to a harbor berth (`World.ship_berth`, within
+  `SEA_PARK_TILES` = 6 of it), and puts the cargo of a boat that has no sealift to serve ashore
+  at the pier.
+
+### 53.3 The sealift (`ai.py`)
+The sealift is the **same job** as the airlift: `self.airlift` with `"sea": True` plus `"bz"`
+(landing berth), `"pb"` (pier berth), `"tries"`; `lz` is the landing shore (land) and `pz` the
+pier (land). Everything that resets, recalls, ends or saves the airlift (`_manage_wave`, `_defend`
+recall, `_end_wave`, `_finish_airlift`, `_load_airlift`) works for it unchanged; `_drive_airlift`
+hands a sea job to `_drive_sealift`, and `_airlift_assault`, `_hold_lz`, `_finish_airlift`,
+`_cargo_claims`, `_airborne_ids` (units on boats stay in the wave), the beachhead and the
+assault / hold / stall rules are shared. States are the airlift's (`assemble`, `lift`, `hold`,
+`assault`; `lift_assault_share`, `lift_hold_s`, `LIFT_*` timers, `lift_reinforce`).
+- **Start** (`_start_lift` = `_start_sealift` or else `_start_airlift`, in `_launch_island` and
+  `_drive_wave_body`): `airlift_after` reached, a harbor, a ready boat (`_ready_boats`: empty,
+  not on a pickup / unload, at least `SEA_REPAIR_HP` of its hp), a **pier** (`_pier`:
+  `World.boat_berth` around the harbor, on the home land) and a **landing shore**
+  (`_sea_landing_zone`): every land tile of the target's land within `SEA_LZ_TILES` (46) of the
+  target that is explored, no bridge deck, not burning / irradiated, has `SEA_SHORE_ROOM` free
+  land tiles around and open water of the boat's own water body next to it (the berth search of
+  the player's UNLOAD AT confirms the best six: `World.boat_berth(boat, x, y, BOAT_UNLOAD_SEARCH)`).
+  Score as for the airlift's landing zone (known defence x 50, sail distance x 0.3, walk to the
+  target x 0.5, lost-corridor penalty, hard: flanks / rear; easy: the nearest undefended one).
+  No route / no berth / no explored shore -> `sea_fail_t` (retry after 10 s; fog: a recon is asked
+  for) and the helicopters take over, without them the wave is called off as before.
+- **Load**: units gather at the pier (`LIFT_PZ_TILES`), `assemble` ends at 60 % there or after
+  `LIFT_ASSEMBLE_S`; `_assign_boats` gives every ready boat a batch (`_boat_batch`: vehicles by
+  `LIFT_ORDER`, at most 3 while infantry waits, then infantry with medics / engineers last, then the
+  vehicles that still fit - the slot rule) of units within `SEA_LOAD_TILES` of the pier with
+  `cmd_load`; the boat sails to the shore by them, they board, it leaves after `BOARD_PATIENCE`
+  at the latest (so never waits for ever). The rest is fetched by the next trip.
+- **Sail and unload**: a loaded boat that is not in a pickup gets `cmd_unload(boat, lz)`;
+  a boat that comes back with its cargo counts a try, `SEA_UNLOAD_TRIES` (3) end the sealift
+  (`sea_stalls`, `sea_fail_t`, `_finish_airlift(stalled=True)`: wave failed, back-off, the loaded
+  boats unload at the pier). If an armed enemy stands at the shore before anyone landed the shore
+  is chosen again (as the airlift's landing zone).
+- **Sandstorm**: no rule. `weather.py` / the storm code touch aircraft (forced landing, grounded
+  orders), ranges and production, never ships, so a crossing runs on in a storm.
+- **Lost boat**: the cargo goes down with it (section 52); `_sync_boats` counts it
+  (`boat_losses`), `boat_next_t` delays the replacement and the corridor goes to `lift_lost`. The
+  sealift goes on with the other boats; with none left and nobody landed it ends as stalled
+  (`_wave_failed`, `next_attack_t` back-off), landed survivors hold the shore as a beachhead.
+- **Watchdogs**: `LIFT_STALL_S` without progress (a boat loading or sailing with cargo, units
+  landing) and `LIFT_TIMEOUT` as for the airlift. Beachhead survivors are never evacuated by boat
+  (`lift_evacuate` / `beach_evac` stay a helicopter job; they are not set after a sealift).
+- Left as they are for sealifts: the escort / SEAD / commando options (`lift_escort`, `lift_sead`,
+  `lift_commando`) act only on the airlift's flights; IFV packing (`lift_pack_ifv`) is not needed
+  (an IFV is just a vehicle on the boat and keeps its riders).
+
+### 53.4 Save and load
+New saved keys: `boats`, `boat_next_t`, `sea_fail_t`; counters `sealifts`, `sea_trips`,
+`sea_stalls`, `boat_losses`, `harbors` (harbors ordered); the airlift job carries `sea`, `bz`,
+`pb`, `tries`. Old saves and malformed values load the defaults (no boats, no sealift; a sea job
+with a missing key is dropped). A game saved while a boat sails with its load continues
+identically (tested on the arena and in the whole-game test).
+
+### 53.5 Profile numbers
+| | easy | normal | hard |
+|---|---|---|---|
+| `boats` | 1 | 2 | 3 |
+| `harbor_after` | 840 s | 480 s | 360 s |
+| `transports` (helicopters, unchanged) | 1 | 2 | 3 |
+
+### 53.6 Not done on purpose
+No warships, no AI sea oil rigs or tankers, no escort for a crossing, no evacuation by boat, no
+second pier; one harbor per AI.
