@@ -3647,3 +3647,28 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   `_outpost_garrison_tick` while it is fortified, FIRE ON SIGHT is on and it is not holding fire.
   The HUD gates FORTIFY / MARK / CLEAR MARK / FIRE ON SIGHT for jeeps on `outpost_active` /
   `outpost_ready` and shows the "Recon Outpost" lines; `sound.py` voices `outpost`.
+
+
+## 35. Coalition Rocket Tank, Hollow Point, Uranium Ammunition, Advanced Artillery Shells
+
+* **Longbow Rocket Tank** replaces the Coalition `rocket_truck` role (the Raiders keep the Screamer Truck with
+  its guided rocket and 8-rocket salvo; the Coalition has no salvo any more).  Medium armour, hp 420, speed of
+  the heavy tank, 800 oil, needs a Com Station.  Weapon `tank_rocket` (130 dmg, 8 tiles, reload 4.5 s, ground
+  only, `indirect`, splash 22).  `UnitDef.designated_fire` gives it the Tank Destroyer's designated-target bonus
+  (+50 % range, +20 % damage).  It marks like artillery (`FortifyDef.mark_when = "mobile"`: `Unit.mark_ready`
+  is true while *not* fortified, `mark_range_mult` 1.8, FIRE AT MARK, precision 0.5).  Fortified (3 s) it swaps
+  to `FortifyDef.fortified_weapons = ("tank_rocket_aa",)` (air only, range x1.5) through `Unit.sync_weapons()`,
+  which also serves the Hawk's tank-destroyer weapons.
+* **Upgrades** (`UpgradeDef.warhead_mult`, `vs_armor`, role `"*"` = every unit): **Hollow Point Load**
+  (Raiders, 1500 oil, 90 s, role `heavy`): `World.damage` multiplies by `attacker.upgrade_vs[target.armor]`
+  (heavy x1.4, medium x1.15, light x1).  **Uranium Ammunition** (Raiders, 1800 oil, 75 s): `Entity.damage_for(w)`
+  applies `upgrade_warhead` (mg / autocannon / cannon x1.1).  **Advanced Artillery Shells** (Coalition, 1800 oil,
+  75 s) unlocks `shells`.
+* **Shells**: `Unit.shell` ("blast" | "long", saved) is switched by `World.cmd_set_shell` (event `shell_mode`,
+  HUD ability `shell`, key `/`).  Long shells: range x1.5, damage x0.85, splash 0, scatter x0.6 on sniper marks,
+  mark reach x3 (`SHELL_LONG_*`).  Blast shells with the upgrade: `Projectile.blast_mult` 1.15 on the splash.
+* **Defence cannons** (the cannon tower's `tower_cannon`) do x0.9 damage to infantry and 30 % of their shells land
+  1.5-2.5 tiles beside an infantry target (`TOWER_CANNON_INFANTRY_*`).
+* **Oil rig under construction** no longer blocks direct scooping: `World._field_rig_done` (a *finished* rig)
+  replaces "any rig" in `field_problem`; harvesters keep scooping the free field tiles and switch to the rig when
+  it is done.  Deep fields still need a rig.

@@ -1467,7 +1467,7 @@ class World(StormMixin, BridgeMixin):
         mark = self.mark_at(units[0].owner, x, y)
         if mark is None:
             return [], None
-        arty = [u for u in units if u.immobile and self.is_artillery(u)]
+        arty = [u for u in units if (u.immobile or u.mark_ready) and self.is_artillery(u)]
         return arty, (mark if arty else None)
 
     def attack_action(self, ids, x: float, y: float) -> str:
@@ -1883,7 +1883,7 @@ class World(StormMixin, BridgeMixin):
         over ``pid``'s researched upgrades that affect ``role``."""
         f = 1.0
         for u in self._researched(pid):
-            if role in u.roles:
+            if role in u.roles or "*" in u.roles:
                 f *= getattr(u, attr)
         return f
 
@@ -1903,6 +1903,17 @@ class World(StormMixin, BridgeMixin):
             e.upgrade_armor = self.upgrade_factor(pid, role, "armor_mult")
             e.upgrade_ram = self.upgrade_factor(pid, role, "ram_mult")
             e.upgrade_front = self.upgrade_factor(pid, role, "front_mult")
+        # section 35: damage by warhead (Uranium Ammunition) and vs armour classes (Hollow Point)
+        wh: Dict[str, float] = {}
+        vs: Dict[str, float] = {}
+        for u in self._researched(pid):
+            if role in u.roles or "*" in u.roles:
+                for k, m in u.warhead_mult:
+                    wh[k] = wh.get(k, 1.0) * m
+                for k, m in u.vs_armor:
+                    vs[k] = vs.get(k, 1.0) * m
+        e.upgrade_warhead = wh
+        e.upgrade_vs = vs
 
     def _apply_all_upgrades(self) -> None:
         for e in self.entities.values():
@@ -2442,6 +2453,37 @@ class World(StormMixin, BridgeMixin):
                 u.rearm_state = "reloading"
                 u.reload = 0.0
             self.emit("heli_mode", pid=u.owner, id=u.id, mode=mode)
+            n += 1
+        return n
+
+    def can_set_shell(self, uid, shell: str) -> Tuple[bool, str]:
+        """May Artillery ``uid`` switch to shell type ``shell`` ("blast" | "long")?"""
+        u = self.get(uid)
+        if u is None or u.kind != "unit" or u.role != "cannon_truck":
+            return False, "Not an Artillery"
+        if shell not in ("blast", "long"):
+            return False, "Unknown shell type"
+        if not self.ability_unlocked(u.owner, u.role, "shells"):
+            fac = self.players[u.owner].faction
+            if not data.upgrade_available(fac, "advanced_shells"):
+                return False, "Not available to the Rust Raiders"
+            return False, f"Research {data.upgrade_def(fac, 'advanced_shells').name} first"
+        return True, ""
+
+    def cmd_set_shell(self, ids, shell: str) -> int:
+        """SHELL: switch the Artillery of ``ids`` between blast shells (+15 % blast damage) and
+        long-range shells (+50 % range, -15 % damage, no blast, 3x the mark reach, more
+        precise at a mark) - section 35, needs Advanced Artillery Shells.  Takes effect with
+        the next shot; an artillery that can no longer reach its mark stops bombarding.
+        Returns the number switched (event ``shell_mode``)."""
+        n = 0
+        for u in self._units(ids):
+            ok, _reason = self.can_set_shell(u.id, shell)
+            if not ok or u.shell == shell:
+                continue
+            u.shell = shell
+            u.target_id = None
+            self.emit("shell_mode", pid=u.owner, id=u.id, shell=shell)
             n += 1
         return n
 
@@ -3914,7 +3956,7 @@ class World(StormMixin, BridgeMixin):
             w.targets_ground for w in u.weapons)
 
     def _artillery_rings(self, pid: int, defn: data.UnitDef,
-                         radius: float = 0.0) -> Tuple[float, float]:
+                         radius: float = 0.0, long_shell: bool = False) -> Tuple[float, float]:
         """(inner, outer) px of the mark rings of ``pid``'s artillery type
         ``defn`` for a mark of ``radius`` px: the outer ring is
         ``mark_range_mult`` x its normal ground range (the 150mm upgrade
@@ -3929,11 +3971,15 @@ class World(StormMixin, BridgeMixin):
         rng = max((w.range_px for w in weapons if w.targets_ground), default=0.0)
         upg = self.upgrade_factor(pid, defn.role, "range_mult")
         outer = rng * upg * f.mark_range_mult
+        if long_shell:
+            outer *= data.SHELL_LONG_MARK_RANGE     # long-range shells (section 35)
         inner = max([f.min_range_px] + [w.min_range_px for w in weapons if w.targets_ground])
         if f.mark_inner_ref > 0.0:
             ref, spread = rng * upg * f.mark_inner_ref, radius
         else:
             ref, spread = outer, radius * f.mark_precision
+            if long_shell:
+                spread *= data.SHELL_LONG_PRECISION
         if spread > 0.0 and ref > 0.0:
             # d - spread * (1 + scatter * d / ref) >= inner, solved for d
             inner = (inner + spread) / max(0.5, 1.0 - spread * f.mark_scatter / ref)
@@ -3955,7 +4001,9 @@ class World(StormMixin, BridgeMixin):
             f = d.fortify
             if f is None or f.mark_range_mult <= 0.0:
                 continue
-            rings = self._artillery_rings(pid, d, float(mark.get("radius", 0.0)))
+            rings = self._artillery_rings(
+                pid, d, float(mark.get("radius", 0.0)),
+                long_shell=(role == "cannon_truck" and self.has_upgrade(pid, "advanced_shells")))
             if rings[1] > best[1]:
                 best = rings
         return {"inner": best[0], "outer": best[1]}
@@ -3984,12 +4032,14 @@ class World(StormMixin, BridgeMixin):
             marks = self.marks_of(u.owner)
         if not marks:
             return False, "No mark", None
-        if not u.fortified:
+        if not u.mark_ready:
+            if u.defn.fortify.mark_when == "mobile":
+                return False, "Unfortify first", None
             return False, FORTIFY_FIRST_REASON, None
         best = None
         bestd = 1e18
         for m in marks:
-            inner, outer = self._artillery_rings(u.owner, u.defn, m["radius"])
+            inner, outer = self._artillery_rings(u.owner, u.defn, m["radius"], u.shell_long)
             d = math.hypot(m["x"] - u.x, m["y"] - u.y)
             if inner <= d <= outer and d < bestd:
                 best, bestd = m, d
@@ -4042,6 +4092,8 @@ class World(StormMixin, BridgeMixin):
             d = math.hypot(x - shooter.x, y - shooter.y)
             spread = (mark["radius"] * (1.0 + f.mark_scatter * min(1.0, d / reach))
                       * f.mark_precision)       # section 14: 25 % more precise
+            if shooter.kind == "unit" and shooter.shell_long:
+                spread *= data.SHELL_LONG_PRECISION     # long-range shells (section 35)
             if self.storm_on:
                 spread *= data.STORM_MARK_SPREAD_MULT   # sandstorm (section 27)
             ang = self.rng.uniform(0.0, 2.0 * math.pi)
@@ -4066,14 +4118,21 @@ class World(StormMixin, BridgeMixin):
             z0 = shooter.z + 8.0
         mx = shooter.x + math.cos(ang) * r0
         my = shooter.y + math.sin(ang) * r0
-        dmg = weapon.damage * shooter.damage_mult
+        dmg = weapon.damage * shooter.damage_for(weapon)
+        blast = 1.0
+        if shooter.kind == "unit" and shooter.defn.role == "cannon_truck":
+            if shooter.shell_long:
+                splash = 0.0                # long-range shells have no blast (section 35)
+            elif self.has_upgrade(shooter.owner, "advanced_shells"):
+                blast = data.SHELL_BLAST_SPLASH
         for k in range(max(1, weapon.burst)):
             off = (k - (weapon.burst - 1) / 2.0) * 5.0
             px = mx - math.sin(ang) * off
             py = my + math.cos(ang) * off
-            self.projectiles.append(Projectile(px, py, z0, weapon, shooter.owner, None, x, y,
-                                               0.0, dmg, shooter.id, force=True,
-                                               splash=splash))
+            proj = Projectile(px, py, z0, weapon, shooter.owner, None, x, y, 0.0, dmg,
+                              shooter.id, force=True, splash=splash)
+            proj.blast_mult = blast
+            self.projectiles.append(proj)
         self.emit("shot", x=shooter.x, y=shooter.y, tx=x, ty=y, weapon=weapon.id,
                   owner=shooter.owner, z=shooter.z, tz=0.0, id=shooter.id, ground=True,
                   mark=mark["id"] if mark is not None else None)
@@ -6232,9 +6291,25 @@ class World(StormMixin, BridgeMixin):
         mx = shooter.x + math.cos(ang) * r
         my = shooter.y + math.sin(ang) * r
         tz = target.z + (4.0 if target.kind == "unit" else 10.0)
-        dmg = weapon.damage * shooter.damage_mult
+        dmg = weapon.damage * shooter.damage_for(weapon)
         if shooter.kind == "unit" and shooter.td_designated(self, target):
             dmg *= data.TD_DESIGNATED_DAMAGE     # tank rockets at a designated target
+        tx, ty = target.x, target.y
+        if (weapon.id == "tower_cannon" and target.kind == "unit"
+                and target.defn.category == "infantry"):
+            # defence cannons are poor against infantry (section 35)
+            dmg *= data.TOWER_CANNON_INFANTRY_DAMAGE
+            if self.rng.random() < data.TOWER_CANNON_INFANTRY_MISS:
+                a = self.rng.uniform(0.0, 2.0 * math.pi)
+                r = self.rng.uniform(1.5, 2.5) * TILE
+                tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)
+        shell_splash = None
+        blast = 1.0
+        if shooter.kind == "unit" and shooter.defn.role == "cannon_truck" and weapon.indirect:
+            if shooter.shell_long:
+                shell_splash = 0.0
+            elif self.has_upgrade(shooter.owner, "advanced_shells"):
+                blast = data.SHELL_BLAST_SPLASH
         # lobbed weapons fly to where the target was (splash only, no homing)
         aim = target if weapon.homing else None
         # friendly fire on purpose (force attack on an own entity, section 13)
@@ -6245,10 +6320,11 @@ class World(StormMixin, BridgeMixin):
             off = (k - (weapon.burst - 1) / 2.0) * 5.0
             px = mx - math.sin(ang) * off
             py = my + math.cos(ang) * off
-            self.projectiles.append(Projectile(px, py, z0, weapon, shooter.owner, aim,
-                                               target.x, target.y, tz, dmg, shooter.id,
-                                               force=force))
-        self.emit("shot", x=shooter.x, y=shooter.y, tx=target.x, ty=target.y,
+            proj = Projectile(px, py, z0, weapon, shooter.owner, aim, tx, ty, tz, dmg,
+                              shooter.id, force=force, splash=shell_splash)
+            proj.blast_mult = blast
+            self.projectiles.append(proj)
+        self.emit("shot", x=shooter.x, y=shooter.y, tx=tx, ty=ty,
                   weapon=weapon.id, owner=shooter.owner, z=shooter.z, tz=tz, id=shooter.id)
         if shooter.kind == "unit" and (shooter.defn.stealth is not None
                                        or shooter.defn.outpost is not None):
@@ -6319,8 +6395,8 @@ class World(StormMixin, BridgeMixin):
                     d = point_rect_dist(p.x, p.y, *e.rect_px())
                 f = max(0.0, 1.0 - w.splash_falloff * d / splash)
                 if f > 0:
-                    self.damage(e, p.damage * f * self.warhead_factor(w.warhead, e),
-                                p.owner, p.shooter_id)
+                    self.damage(e, p.damage * f * p.blast_mult
+                                * self.warhead_factor(w.warhead, e), p.owner, p.shooter_id)
         if self.bridges and not p.air:
             # section 32: splash always, the direct hit only for point fire
             self.damage_bridges(p.x, p.y, splash, p.damage, w.warhead, p.owner,
@@ -6378,6 +6454,10 @@ class World(StormMixin, BridgeMixin):
                     to_att = math.atan2(att.y - target.y, att.x - target.x)
                     if abs(angdiff(target.angle, to_att)) <= FRONT_ARC:
                         amount *= target.upgrade_front
+        if by_id is not None:
+            att_v = self.get(by_id)         # Hollow Point: more vs heavy / medium armour
+            if att_v is not None and att_v.upgrade_vs:
+                amount *= att_v.upgrade_vs.get(target.armor, 1.0)
         target.hp -= amount
         if by_id is not None:
             target.last_attacker = by_id
@@ -6916,8 +6996,9 @@ class World(StormMixin, BridgeMixin):
     def field_problem(self, field_id, u: Optional[Unit] = None) -> str:
         """Why harvesters cannot scoop oil field ``field_id`` directly ("" if
         they can): deep fields need a rig, the surface oil (the first
-        ``data.SURFACE_OIL_SHARE`` of its capacity) may be used up, or a rig
-        stands on it (harvest at the rig instead)."""
+        ``data.SURFACE_OIL_SHARE`` of its capacity) may be used up, or a
+        finished rig stands on it (harvest at the rig instead; a rig under
+        construction does not block scooping)."""
         f = self.oil_field(field_id)
         if f is None:
             return "No oil field"
@@ -6927,16 +7008,23 @@ class World(StormMixin, BridgeMixin):
             # a tanker pumps any field, but only its first 10% (section 23)
             if self.tanker_field_left(f) <= 1e-6:
                 return "A tanker can only take 10% of a field"
-            if self.field_rig(f.id) is not None:
+            if self._field_rig_done(f.id):
                 return "Oil field has a rig"
             return ""
         if f.deep:
             return DEEP_FIELD_NOTE
         if f.surface_oil <= 1e-6:
             return SURFACE_DEPLETED_NOTE
-        if self.field_rig(f.id) is not None:
+        if self._field_rig_done(f.id):
             return "Oil field has a rig"
         return ""
+
+    def _field_rig_done(self, field_id) -> bool:
+        """A finished rig stands on the field.  A rig still under construction
+        does not block direct scooping (harvesters keep working the field's
+        free tiles until the rig is done, then switch to it)."""
+        rig = self.field_rig(field_id)
+        return rig is not None and bool(rig.complete)
 
     def field_scoopable(self, field_id, u: Optional[Unit] = None) -> bool:
         """Can harvesters collect oil from field ``field_id`` without a rig?"""

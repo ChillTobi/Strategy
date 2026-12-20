@@ -1,6 +1,7 @@
 """Content update: save / load of the new state, and loading older saves."""
 import json
 
+from salvo_helpers import spawn_screamer
 from wasteland import data, saveload
 from wasteland.entities import Building, Projectile, Unit
 from wasteland.mapgen import DIRT, OIL
@@ -67,7 +68,7 @@ def busy_content_world():
     # an empty bomber reloading
     bomber = w.spawn_unit(0, "heavy_heli", T(8), T(8))
     w.cmd_bomb([bomber.id], fac.x, fac.y, fac.id)
-    truck = w.spawn_unit(0, "rocket_truck", T(18), T(10))
+    truck = spawn_screamer(w, 0, T(18), T(10))
     tank = w.spawn_unit(0, "heavy", T(13), T(25))
     tank.hp = 200.0
     w.cmd_repair([tank.id], st.id)
@@ -162,7 +163,7 @@ def test_old_save_heavy_heli_defaults():
     """A unit dict without the new fields gets the defaults of its role."""
     w = arena()
     h = w.spawn_unit(0, "heavy_heli", T(5), T(5))
-    t = w.spawn_unit(0, "rocket_truck", T(8), T(5))
+    t = spawn_screamer(w, 0, T(8), T(5))
     st = w.spawn_building(0, "repair_station", 10, 10)
     d = strip_new_fields(json.loads(json.dumps(w.to_dict())))
     w2 = World.from_dict(d)

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pygame
 import pytest
 
+from salvo_helpers import spawn_screamer
 from wasteland import data, models
 from wasteland.effects import Effects
 from wasteland.mapgen import DIRT, OIL
@@ -65,7 +66,7 @@ def test_heavy_heli_rotors_hook_and_empty_racks(faction):
     assert um.turret is None
 
 
-@pytest.mark.parametrize("faction", data.FACTION_IDS)
+@pytest.mark.parametrize("faction", ["raiders"])
 def test_rocket_truck_launcher_turret(faction):
     um = models.unit_model(faction, "rocket_truck")
     assert um.turret is not None and len(um.turret) >= 8     # 8 tubes + box / frame
@@ -645,7 +646,7 @@ def test_real_world_content_renders(bank):
     w.cmd_set_heli_mode([bomber.id], "bomber")
     target = w.spawn_building(1, "barracks", 14, 18)
     assert w.cmd_bomb([bomber.id], target.x, target.y, target.id)
-    truck = w.spawn_unit(0, "rocket_truck", _T(4), _T(22))
+    truck = spawn_screamer(w, 0, _T(4), _T(22))
     assert w.cmd_salvo([truck.id], _T(14), _T(22)) == 1
 
     fx = Effects(seed=1)

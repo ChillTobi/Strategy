@@ -71,7 +71,8 @@ def test_new_roles_have_faction_names_and_stats(faction):
 
 
 def test_new_data_fields_and_weapons():
-    rt = data.unit_def("coalition", "rocket_truck")
+    rt = data.unit_def("raiders", "rocket_truck")             # (the Screamer Truck keeps the salvo)
+    assert not data.unit_def("coalition", "rocket_truck").can_salvo
     hh = data.unit_def("coalition", "heavy_heli")
     assert rt.can_salvo and rt.abilities == ("salvo",) and rt.prereqs == ("com_station",)
     assert rt.salvo.count == 8 and 25 <= rt.salvo.reload <= 30

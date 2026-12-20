@@ -8,6 +8,7 @@ The real App is driven headlessly with posted pygame events, like a player
 import pygame
 import pytest
 
+from salvo_helpers import spawn_screamer
 from wasteland import data
 from wasteland.app import App, GameScene
 from wasteland.hud import ABILITY_KEYS, _fit_status, _label_fit, sidebar_metrics
@@ -290,7 +291,7 @@ def _trucks(app, n=2):
     g = app.top
     w = g.world
     h = own(w, "main_building")[0]
-    trucks = [w.spawn_unit(0, "rocket_truck", h.x - TILE + i * TILE, h.y + 3 * TILE)
+    trucks = [spawn_screamer(w, 0, h.x - TILE + i * TILE, h.y + 3 * TILE)
               for i in range(n)]
     g.camera.center_on(h.x, h.y)
     g.input.select_ids([t.id for t in trucks])
@@ -580,7 +581,7 @@ def test_ability_row_draws_in_every_state(app):
     w = g.world
     h = own(w, "main_building")[0]
     heli, truck = _heli_and_truck(app)
-    rt = w.spawn_unit(0, "rocket_truck", h.x, h.y + 3 * TILE)
+    rt = spawn_screamer(w, 0, h.x, h.y + 3 * TILE)
     g.input.select_ids([heli.id, rt.id])
     g.hud.update(0.0)
     assert [b.role for b in g.hud.ability_buttons] == ["attack", "patrol", "stance", "salvo", "mode", "rearm",

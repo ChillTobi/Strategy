@@ -54,7 +54,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: recon for a com station.  Section 14: W is STOP FIRING (artillery / heavy
 #: tank), D the sniper's DESIGNATE (W / D no longer scroll the camera while
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
-ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "mark", "clear_mark",
+ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "shell", "mark", "clear_mark",
                  "designate", "fire_on_sight", "mode", "td", "unload", "rearm", "land", "scanner", "repair", "sabotage",
                  "dig", "knife", "remote", "detonate", "tanker", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell")
@@ -66,6 +66,7 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "recon": pygame.K_r, "power": pygame.K_o, "sell": pygame.K_DELETE,
                 "fire_mark": pygame.K_t, "clear_mark": pygame.K_x,
                 "stop_fire": pygame.K_w, "designate": pygame.K_d,
+                "shell": pygame.K_SLASH,
                 "fire_on_sight": pygame.K_v, "stance": pygame.K_COMMA, "dig": pygame.K_i, "knife": pygame.K_y,
                 "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g,
                 "detect": pygame.K_c, "launch_designated": pygame.K_e}
@@ -73,7 +74,7 @@ ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
-                     "clear_mark": "X", "stop_fire": "W", "designate": "D", "fire_on_sight": "V", "stance": ",",
+                     "clear_mark": "X", "shell": "/", "stop_fire": "W", "designate": "D", "fire_on_sight": "V", "stance": ",",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
                      "evacuate": "Q", "detect": "C", "tanker": "G",
                      "launch_designated": "E"}
@@ -458,6 +459,16 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
         pygame.draw.polygon(surf, col, dia, 2)
         pygame.draw.circle(surf, (255, 90, 40), (cx, cy), 3)
         return
+    if kind == "shell":
+        body = pygame.Rect(0, 0, 9, 16)
+        body.center = (cx, cy + 1)
+        pygame.draw.rect(surf, dark, body.inflate(3, 3), border_radius=3)
+        pygame.draw.rect(surf, col, body, border_radius=3)
+        tip = [(body.x, body.y + 1), (cx, body.y - 8), (body.right - 1, body.y + 1)]
+        pygame.draw.polygon(surf, dark, [(x, y + (0 if y > body.y else -1)) for x, y in tip])
+        pygame.draw.polygon(surf, (255, 150, 60), tip)
+        pygame.draw.line(surf, dark, (body.x, body.bottom - 4), (body.right - 1, body.bottom - 4), 2)
+        return
     if kind == "fire_mark":
         # shells falling scattered into a dashed mark ring
         box = pygame.Rect(cx - 11, cy - 3, 22, 13)
@@ -613,7 +624,9 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
 _UPGRADE_GLYPHS = {"cannon_150mm": "shell", "drill_improvement": "drill",
                    "recon_drop": "scanner", "medic_training": "medic",
                    "trophy_system": "trophy", "napalm": "flame", "heavy_armor": "plates",
-                   "dozer_blade": "plates", "tank_destroyer": "rockets"}
+                   "dozer_blade": "plates", "tank_destroyer": "rockets",
+                   "hollow_point": "rockets", "uranium_ammo": "shell",
+                   "advanced_shells": "shell"}
 _upgrade_icons: Dict[tuple, pygame.Surface] = {}
 
 
@@ -1598,6 +1611,8 @@ class Sidebar:
                     out.add("clear_mark")
             if world.is_artillery(u) and world.marks_of(pid):
                 out.add("fire_mark")
+            if u.role == "cannon_truck" and world.ability_unlocked(pid, u.role, "shells"):
+                out.add("shell")
             if "land" in d.abilities and u.is_air:
                 out.add("land")
             if (d.scanner is not None and not u.td
@@ -1723,6 +1738,9 @@ class Sidebar:
         if ability == "scanner":
             return [u for u in units if u.defn.scanner is not None and not u.td
                     and world.ability_unlocked(u.owner, u.role, "scanner")]
+        if ability == "shell":
+            return [u for u in units if u.role == "cannon_truck"
+                    and world.ability_unlocked(u.owner, u.role, "shells")]
         if ability == "td":
             return [u for u in units if u.role == "light_heli"
                     and (u.td or world.ability_unlocked(u.owner, u.role, "td"))]
@@ -2032,7 +2050,8 @@ class Sidebar:
             reasons = [x.get("reason", "") for x in st if x.get("reason")]
             reason = reasons[0] if reasons else "No mark"
             b.reason = reason
-            b.status = {"Fortify first": "FORTIFY", "No mark": "NO MARK"}.get(
+            b.status = {"Fortify first": "FORTIFY", "Unfortify first": "UNFORTIFY",
+                        "No mark": "NO MARK"}.get(
                 reason, "OUT OF RANGE")
             b.status_col = Theme.BAD
 
@@ -2063,6 +2082,18 @@ class Sidebar:
             b.status, b.status_col = "NO PAD", Theme.BAD
             b.enabled = False
             b.reason = f"Build a {self._bname(self.game.pid, 'heliport', 'Heliport')}"
+
+    def _refresh_shell(self, b: ActionButton, units) -> None:
+        """SHELL: switches the Artillery between blast and long-range shells (section 35)."""
+        b.name, b.glyph = "SHELL", "shell"
+        longs = [u for u in units if u.shell == "long"]
+        if units and len(longs) == len(units):
+            b.active = True
+            b.status, b.status_col = "LONG RANGE", Theme.AMBER_GLOW
+        elif longs:
+            b.status, b.status_col = f"{len(longs)}/{len(units)} LONG", Theme.AMBER
+        else:
+            b.status, b.status_col = "BLAST", Theme.GOOD
 
     def _refresh_td(self, b: ActionButton, units) -> None:
         world = self.game.world
@@ -2476,6 +2507,11 @@ class Sidebar:
             world.cmd_fire_on_sight([u.id for u in units], on)
             self.notify("Fire on sight" if on else "Holding fire until ordered - stays hidden",
                         "info")
+        elif b.role == "shell":
+            new = "blast" if all(u.shell == "long" for u in units) else "long"
+            world.cmd_set_shell([u.id for u in units], new)
+            self.notify("Long-range shells: +50% range, 15% less damage, no blast"
+                        if new == "long" else "Blast shells: +15% blast damage", "info")
         elif b.role == "stop_fire":
             on = not all(u.hold_fire for u in units)
             world.cmd_hold_fire([u.id for u in units], on)
@@ -3016,6 +3052,12 @@ class Sidebar:
                               f"{fd.mark_range_mult:g}x range, 25% tighter spread.", T))
             lines.append((key.strip(), D))
             return "Fortify"
+        if b.role == "shell":
+            lines.append(("Blast shells (default): 15 % more blast damage.", T))
+            lines.append(("Long-range shells: 50 % more range, 15 % less damage, no blast; "
+                          "more precise at a sniper mark, and 3x the mark reach.", T))
+            lines.append((f"{key}switches the shell type.", D))
+            return "Artillery Shells"
         if b.role == "stop_fire":
             lines.append(("Toggle: while ON (lit) the units fire at nothing - no targets of "
                           "their own, no shots back, no barrage into a mark (it pauses). "

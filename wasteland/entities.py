@@ -12,7 +12,7 @@ JSON-safe types only.
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from . import data
 from .settings import SIM_DT, TILE
@@ -200,7 +200,9 @@ class Entity:
         self.upgrade_range = 1.0
         self.upgrade_armor = 1.0           # damage taken (Raiders' heavy armor: bulldozers)
         self.upgrade_ram = 1.0             # ram damage (bulldozer blade)
-        self.upgrade_front = 1.0           # damage taken from the front (rocket truck dozer blade)
+        self.upgrade_front = 1.0           # damage taken from the front (Scrap Crawler dozer blade)
+        self.upgrade_warhead: Dict[str, float] = {}   # damage by warhead (Uranium Ammunition)
+        self.upgrade_vs: Dict[str, float] = {}        # damage vs armour classes (Hollow Point)
 
     # -- descriptive properties ------------------------------------------
     @property
@@ -252,6 +254,14 @@ class Entity:
         """Weapon damage factor: faction weapon quality, veterancy and upgrades."""
         return (getattr(self.defn, "damage_mult", 1.0) * (1.0 + VETERANCY_BONUS * self.veterancy)
                 * self.upgrade_damage)
+
+    def damage_for(self, w: data.WeaponDef) -> float:
+        """Damage factor of one shot of weapon ``w``: :attr:`damage_mult` x the warhead
+        upgrades (Uranium Ammunition: +10 % mg / autocannon / cannon)."""
+        d = self.damage_mult
+        if self.upgrade_warhead:
+            d *= self.upgrade_warhead.get(w.warhead, 1.0)
+        return d
 
     @property
     def range_mult(self) -> float:
@@ -632,6 +642,7 @@ class Unit(Entity):
         #: a Patrol Jeep with 2 snipers on board and the owner's Recon Drop (section 34):
         #: a Recon Outpost (detects hidden units, 2 extra seats, can fortify)
         self.outpost_active = False
+        self.shell = "blast"            # Advanced Artillery Shells: "blast" | "long" (section 35)
         #: MedVehicle: ids of the infantry it heals right now (GFX heal effect)
         self.med_targets: List[int] = []
         self.med_t = 0.0            # s until the next target choice
@@ -688,7 +699,9 @@ class Unit(Entity):
                # tank destroyer mode (section 33)
                "td",
                # Recon Outpost (section 34)
-               "outpost_active")
+               "outpost_active",
+               # artillery shell type (section 35)
+               "shell")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
@@ -710,6 +723,8 @@ class Unit(Entity):
             u.defn = data.tanker_def(u.faction)
         if u.td:
             u.apply_td(True)            # weapons are not saved: swap them back
+        else:
+            u.sync_weapons()            # a fortified Rocket Tank keeps its air rockets
         u.path = [_tup(p) for p in u.path]
         u.move_queue = [_tup(p) for p in u.move_queue]
         u.patrol_pts = [_tup(p) for p in u.patrol_pts]
@@ -836,7 +851,7 @@ class Unit(Entity):
     def point_target(self, world):
         if self.order == "attack_ground" and self.fire_pos is not None:
             return (self.fire_pos[0], self.fire_pos[1], None)
-        if self.order == "bombard" and self.mark_id is not None and self.fortified:
+        if self.order == "bombard" and self.mark_id is not None and self.mark_ready:
             m = world.mark_by_id(self.mark_id)
             if m is not None:
                 return (m["x"], m["y"], m)
@@ -893,9 +908,40 @@ class Unit(Entity):
         self.cooldowns = [0.0] * len(self.weapons)
         self._weapon_min = any(w.min_range > 0.0 for w in self.weapons)
 
+    def sync_weapons(self) -> None:
+        """Weapons now in use: the Hawk's tank rockets (``td``), the fortified weapons
+        of a Rocket Tank (air only, section 35) or the unit's normal ones.  Cooldowns
+        restart on a change."""
+        f = self.defn.fortify
+        if self.td:
+            ids = ("td_rocket",)
+        elif f is not None and f.fortified_weapons and self.fortify_state == "fortified":
+            ids = f.fortified_weapons
+        else:
+            ids = self.defn.weapons
+        cur = tuple(w.id for w in self.weapons)
+        if cur == tuple(ids):
+            return
+        self.weapons = [data.WEAPONS[w] for w in ids]
+        self.cooldowns = [0.0] * len(self.weapons)
+        self._weapon_min = any(w.min_range > 0.0 for w in self.weapons)
+        self.target_id = None
+
+    @property
+    def mark_ready(self) -> bool:
+        """May this unit bombard a sniper mark now: fortified artillery, or a Rocket
+        Tank that is NOT fortified (``FortifyDef.mark_when``)."""
+        f = self.defn.fortify
+        if f is None or f.mark_range_mult <= 0.0:
+            return False
+        if f.mark_when == "mobile":
+            return self.fortify_state == ""
+        return self.fortify_state == "fortified"
+
     def td_designated(self, world, target: "Entity") -> bool:
         """Is ``target`` marked by an own sniper (rockets: +20 % damage, +50 % range)?"""
-        return self.td and target is not None and world.is_designated(target.id, self.owner)
+        return ((self.td or self.defn.designated_fire) and target is not None
+                and world.is_designated(target.id, self.owner))
 
     def weapon_reach(self, world, w: data.WeaponDef, target: "Entity") -> float:
         r = self.weapon_range(w)
@@ -953,9 +999,22 @@ class Unit(Entity):
     @property
     def range_mult(self) -> float:
         f = self.defn.fortify
+        r = self.upgrade_range
         if f is not None and self.fortify_state == "fortified":
-            return self.upgrade_range * f.range_mult
-        return self.upgrade_range
+            r *= f.range_mult
+        if self.shell == "long":
+            r *= data.SHELL_LONG_RANGE       # long-range shells (section 35)
+        return r
+
+    @property
+    def shell_long(self) -> bool:
+        return self.shell == "long" and self.defn.role == "cannon_truck"
+
+    def damage_for(self, w: data.WeaponDef) -> float:
+        d = Entity.damage_for(self, w)
+        if self.shell_long and w.indirect:
+            d *= data.SHELL_LONG_DAMAGE      # 15 % less damage per long-range shell
+        return d
 
     @property
     def marks_artillery(self) -> bool:
@@ -967,7 +1026,8 @@ class Unit(Entity):
         """Artillery reach (px) of weapon ``w`` into a sniper mark: a multiple
         of its NORMAL (unfortified) range, upgrades included."""
         f = self.defn.fortify
-        return w.range_px * self.upgrade_range * (f.mark_range_mult if f is not None else 0.0)
+        r = w.range_px * self.upgrade_range * (f.mark_range_mult if f is not None else 0.0)
+        return r * (data.SHELL_LONG_MARK_RANGE if self.shell_long else 1.0)
 
     def max_mark_range(self) -> float:
         """Longest artillery reach (px) of the ground weapons (0: none)."""
@@ -1401,6 +1461,7 @@ class Unit(Entity):
                 self.fortify_state = "fortified" if st == "deploying" else ""
                 if not self.fortify_state:
                     self.guard_pos = (self.x, self.y)
+                self.sync_weapons()
                 world.emit("fortify", pid=self.owner, id=self.id,
                            state=self.fortify_state or "mobile", x=self.x, y=self.y)
 
@@ -1815,7 +1876,7 @@ class Unit(Entity):
         (random points inside it, ``update_weapons`` / ``World.fire_at_point``)
         until stopped, undeployed or the mark is gone."""
         m = world.mark_by_id(self.mark_id) if self.mark_id is not None else None
-        if m is None or not self.fortified or not world.artillery_can_fire_at_mark(
+        if m is None or not self.mark_ready or not world.artillery_can_fire_at_mark(
                 self.id, m["id"])[0]:
             self.mark_id = None
             self.stop_moving()
@@ -3862,11 +3923,11 @@ class Projectile:
     _FIELDS = ("x", "y", "z", "angle", "kind", "owner", "alive", "weapon_id", "target_id",
                "tx", "ty", "tz", "speed", "damage", "shooter_id", "sx", "sy", "sz", "air",
                "travelled", "total", "fall_t", "fall_time", "force", "splash",
-               "track_id", "track_pid", "aim_dx", "aim_dy", "scatter")
+               "track_id", "track_pid", "aim_dx", "aim_dy", "scatter", "blast_mult")
     #: fields added after the first release: (name, default) for old saves
     _DEFAULTS = {"fall_t": 0.0, "fall_time": 0.0, "force": False, "splash": None,
                  "track_id": None, "track_pid": None, "aim_dx": 0.0, "aim_dy": 0.0,
-                 "scatter": 0.0}
+                 "scatter": 0.0, "blast_mult": 1.0}
 
     def __init__(self, x: float, y: float, z: float, weapon: data.WeaponDef, owner: int,
                  target: Optional[Entity], tx: float, ty: float, tz: float,
@@ -3907,6 +3968,8 @@ class Projectile:
         self.aim_dx = 0.0
         self.aim_dy = 0.0
         self.scatter = 0.0
+        #: blast shells (section 35): factor on the SPLASH damage only
+        self.blast_mult = 1.0
 
     @property
     def weapon(self) -> data.WeaponDef:
