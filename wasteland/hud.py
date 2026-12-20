@@ -56,7 +56,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
 ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "shell", "mark", "clear_mark",
                  "designate", "fire_on_sight", "mode", "td", "unload", "rearm", "land", "scanner", "repair", "sabotage",
-                 "dig", "knife", "remote", "detonate", "tanker", "shipmode", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
+                 "dig", "knife", "remote", "detonate", "tanker", "shipmode", "mine", "dive", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "td": pygame.K_PERIOD, "unload": pygame.K_u,
@@ -69,6 +69,7 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "shell": pygame.K_SLASH,
                 "fire_on_sight": pygame.K_v, "stance": pygame.K_COMMA, "dig": pygame.K_i, "knife": pygame.K_y,
                 "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g, "shipmode": pygame.K_g,
+                "mine": pygame.K_SEMICOLON, "dive": pygame.K_QUOTE,
                 "deliver_uranium": pygame.K_h,
                 "detect": pygame.K_c, "launch_designated": pygame.K_e}
 ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G", "td": ".",
@@ -77,7 +78,7 @@ ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
                      "clear_mark": "X", "shell": "/", "stop_fire": "W", "designate": "D", "fire_on_sight": "V", "stance": ",",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
-                     "evacuate": "Q", "detect": "C", "tanker": "G", "shipmode": "G", "deliver_uranium": "H",
+                     "evacuate": "Q", "detect": "C", "tanker": "G", "shipmode": "G", "mine": ";", "dive": "'", "deliver_uranium": "H",
                      "launch_designated": "E"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
@@ -468,6 +469,23 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
         pygame.draw.arc(surf, dark, hook.inflate(2, 2), math.pi, 2 * math.pi, 5)
         pygame.draw.arc(surf, col, hook, math.pi, 2 * math.pi, 3)
         pygame.draw.line(surf, col, (hook.x + 1, hook.centery), (hook.x + 1, hook.centery - 3), 3)
+        return
+    if kind == "mine":
+        for k in range(8):                       # a spiked sea mine
+            ang = k * math.pi / 4
+            pygame.draw.line(surf, dark, (cx, cy), (cx + math.cos(ang) * 11, cy + math.sin(ang) * 11), 4)
+            pygame.draw.line(surf, col, (cx, cy), (cx + math.cos(ang) * 10, cy + math.sin(ang) * 10), 2)
+        pygame.draw.circle(surf, dark, (cx, cy), 7)
+        pygame.draw.circle(surf, (96, 100, 108), (cx, cy), 6)
+        pygame.draw.circle(surf, (255, 90, 60), (cx, cy - 1), 2)
+        return
+    if kind == "dive":
+        pts = [(cx, cy + 8), (cx - 7, cy - 1), (cx - 3, cy - 1), (cx - 3, cy - 8),
+               (cx + 3, cy - 8), (cx + 3, cy - 1), (cx + 7, cy - 1)]
+        pygame.draw.polygon(surf, dark, [(x + 1, y + 1) for x, y in pts])
+        pygame.draw.polygon(surf, col, pts)
+        for wx in (-8, 0, 8):                    # waves above
+            pygame.draw.arc(surf, (140, 190, 230), (cx + wx - 4, cy - 12, 8, 6), 0, math.pi, 2)
         return
     if kind == "unload":
         pts = [(cx, cy + 4), (cx - 7, cy - 3), (cx - 3, cy - 3), (cx - 3, cy - 10),
@@ -1765,7 +1783,7 @@ class Sidebar:
                     out.add("clear_mark")
             if world.is_artillery(u) and world.marks_of(pid):
                 out.add("fire_mark")
-            if u.role == "cannon_truck" and world.ability_unlocked(pid, u.role, "shells"):
+            if d.shells and world.ability_unlocked(pid, u.role, "shells"):
                 out.add("shell")
             if "land" in d.abilities and u.is_air:
                 out.add("land")
@@ -1784,6 +1802,10 @@ class Sidebar:
                 out.add("tanker")
             if "tanker_mode" in d.abilities:
                 out.add("shipmode")
+            if "mine" in d.abilities:
+                out.add("mine")
+            if d.submarine:
+                out.add("dive")
             if getattr(u, "uranium", 0) or getattr(u, "order", "") == "take_uranium":
                 out.add("deliver_uranium")      # section 46
             if d.knife is not None:
@@ -1908,7 +1930,7 @@ class Sidebar:
             return [u for u in units if u.defn.scanner is not None and not u.td
                     and world.ability_unlocked(u.owner, u.role, "scanner")]
         if ability == "shell":
-            return [u for u in units if u.role == "cannon_truck"
+            return [u for u in units if u.defn.shells
                     and world.ability_unlocked(u.owner, u.role, "shells")]
         if ability == "td":
             return [u for u in units if u.role == "light_heli"
@@ -1923,6 +1945,10 @@ class Sidebar:
             return [u for u in units if "tanker" in u.defn.abilities]
         if ability == "shipmode":
             return [u for u in units if u.defn.crane]
+        if ability == "mine":
+            return [u for u in units if "mine" in u.defn.abilities]
+        if ability == "dive":
+            return [u for u in units if u.defn.submarine]
         if ability == "deliver_uranium":
             return [u for u in units if getattr(u, "uranium", 0)
                     or getattr(u, "order", "") == "take_uranium"]
@@ -2359,6 +2385,38 @@ class Sidebar:
         else:
             b.status, b.status_col = "200 OIL", Theme.TEXT_DIM
 
+    def _refresh_mine(self, b: ActionButton, units) -> None:
+        """MINE (section 51): the Corvette lays a sea mine where it floats (3 per ship)."""
+        world = self.game.world
+        b.glyph, b.name = "mine", "LAY MINE"
+        laid = sum(world.mines_of(u.id) for u in units)
+        b.status = f"{laid}/{data.MINE_MAX_PER_SHIP * max(1, len(units))} LAID"
+        b.status_col = Theme.AMBER if laid else Theme.TEXT_DIM
+        b.enabled, b.reason = False, "Needs the Sea Mines upgrade"
+        for u in units:
+            ok, reason = world.can_lay_mine(u)
+            if ok:
+                b.enabled, b.reason = True, ""
+                break
+            b.reason = reason
+        cd = max((u.mine_cd for u in units), default=0.0)
+        if cd > 0.0 and units:
+            b.progress = 1.0 - cd / data.MINE_COOLDOWN
+
+    def _refresh_dive(self, b: ActionButton, units) -> None:
+        """DIVE / SURFACE of the U-Boat (section 51); both take 2 s."""
+        b.glyph = "dive"
+        down = [u for u in units if u.sub_state in ("sub", "diving")]
+        b.active = bool(units) and len(down) == len(units)
+        b.name = "SURFACE" if b.active else "DIVE"
+        names = {"sub": "SUBMERGED", "surfacing": "SURFACING", "surf": "SURFACED",
+                 "diving": "DIVING"}
+        sts = {u.sub_state for u in units}
+        b.status = names[next(iter(sts))] if len(sts) == 1 else "MIXED"
+        b.status_col = Theme.GOOD if b.active else Theme.AMBER
+        if units and all(u.sub_state in ("surfacing", "diving") for u in units):
+            b.enabled, b.reason = False, "Wait for it to finish (2 s)"
+
     def _refresh_shipmode(self, b: ActionButton, units) -> None:
         """TRANSPORT / MIXED toggle of the oil tanker ship (section 45)."""
         b.glyph = "transport"
@@ -2695,6 +2753,14 @@ class Sidebar:
         elif b.role == "fortify":
             deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
             world.cmd_fortify([u.id for u in units], not deployed)
+        elif b.role == "mine":
+            if not b.enabled or not world.cmd_lay_mine([u.id for u in units]):
+                refuse(b.reason or "Cannot lay a mine now")
+                return
+        elif b.role == "dive":
+            if not b.enabled or not world.cmd_dive([u.id for u in units]):
+                refuse(b.reason or "Cannot change now")
+                return
         elif b.role == "shipmode":
             mixed = all(u.tank_mode == "mixed" for u in units)
             if not world.cmd_tank_mode([u.id for u in units], "transport" if mixed else "mixed"):
@@ -3371,6 +3437,21 @@ class Sidebar:
                               "free, slower than a repair station.", T))
             lines.append((f"{key}Also: right-click the target. {cancel}", D))
             return "Repair"
+        if b.role == "mine":
+            lines.append(("The Corvette lays a sea mine where it floats: up to 3 per ship, one "
+                          "at a time. Mines are invisible to the enemy, blow up under any "
+                          "enemy ship that comes close (U-Boats too) and hurt every ship in "
+                          "the blast. Radar detection (a Harbor or main building detector) "
+                          "shows enemy mines for a while.", T))
+            lines.append((f"{key}Needs the Sea Mines upgrade (Science Center).", D))
+            return "Lay mine"
+        if b.role == "dive":
+            lines.append(("The U-Boat dives (2 s, no firing meanwhile) and stays down: hidden, "
+                          "out of reach of ships, only a recon scanner box or a sea mine "
+                          "finds it. Its first torpedo is fired submerged, then it comes up "
+                          "(2 s) and keeps firing on the surface.", T))
+            lines.append((f"{key}Press again to surface.", D))
+            return "Dive / surface"
         if b.role == "shipmode":
             lines.append(("Oil tanker mode. TRANSPORT: carries up to 1500 oil and cannot "
                           "build. MIXED: only 600 oil, but its crane builds naval buildings "

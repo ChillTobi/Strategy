@@ -4443,3 +4443,47 @@ section 51; boarding / unloading over the ramp is a clunk (heavier for vehicles)
 
 **AI.** None: the AI never builds harbors in the water and `landing_craft` is not in
 `ARMY_ROLES`; its jeep ferrying (`_pack_carriers`, `_hold_lz`) skips naval carriers.
+
+## 53. Corvette, U-Boat and sea mines
+
+Two more ships for the Harbor (`produces`), both `naval=True` (own path finder, section 45):
+the Coalition's **Corvette** (`corvette`, 900 oil, medium armour, shell cannon `corvette_cannon`,
+`indirect`, unguided like the Artillery's) and the Raiders' **U-Boat** (`u_boat`, 1100 oil x0.9, `submarine=True`,
+weapon `torpedo`). Both are slower than any vehicle.
+
+- **Torpedo**: `WeaponDef.naval_only` - `Entity._wet(target)` is true for a ship or a building
+  with `in_water`; `weapon_hits`, `can_attack` and `range_vs` skip the weapon otherwise. Its
+  projectile kind is `torpedo` (homing, drawn as a dark body with a bubble wake); warhead
+  `torpedo` in `DAMAGE_TABLE`.
+- **U-Boat state** (`Unit.sub_state`): `sub` (submerged) -> first shot (`World.fire` hook) ->
+  `surfacing` (`SUB_SURFACE_TIME` 2 s, no fire) -> `surf` (fires, visible) -> `diving` (2 s,
+  no fire) -> `sub`. `update_weapons` refuses fire in `surfacing` / `diving`. `hidden` is true in
+  `sub` and `surfacing`; hidden units are never targeted (the existing stealth rule), but the
+  U-Boat has no `StealthDef`, so detectors never reveal it. `World.cmd_dive` (DIVE / SURFACE
+  button, `'`) toggles; a manual dive sets `hold_fire` so it stays down. On the surface with no
+  target for `SUB_AUTO_DIVE` (7 s) it dives by itself.
+- **Detection**: `World._scanner_sees` - an enemy recon scanner box within its sight radius makes
+  a submerged U-Boat visible (`is_visible_to`). Ships cannot shoot at what they cannot see.
+- **Sea mines**: `World.mines` (`id, owner, x, y, t0, ship, rev{pid: until}`, saved with the
+  world, old saves: none). The Sea Mines upgrade (Science Center, 1200 oil, Coalition only)
+  unlocks the `mine` ability: `cmd_lay_mine` lays one mine where the Corvette floats (3 per
+  ship, `MINE_COOLDOWN` 3 s between two). `_update_mines`: after `MINE_ARM_TIME` an enemy
+  ship (`naval`, a different owner) within `MINE_TRIGGER` (1.4 tiles) sets it off; every
+  ship in `MINE_BLAST` (2.2 tiles, any owner) takes up to `MINE_DAMAGE` (260). A submerged
+  U-Boat triggers and is hurt by mines too - the only thing that can harm it besides its
+  own kind of detection. `mine_visible_to`: own mines are drawn; enemy mines only while
+  `cmd_detect` (main building / Harbor detector) lists them in `rev` (for the detector's
+  duration).
+- **HUD**: `mine` (LAY MINE, `;`, shows laid/total and the reload) and `dive` (DIVE /
+  SURFACE, `'`, shows the state). Models `_corvette` (turret) and `_u_boat`; mines are drawn
+  by `View._draw_mines`.
+- **Sea oil rig fix**: `spawn_building` looked only at land fields (`field_at`), so a sea oil
+  rig got `field_id = None` and never pumped. It now falls back to `offshore_at`; saves
+  with such a rig are repaired on load.
+- **Corvette cannon**: `UnitDef.shells` (Artillery and Corvette) replaces the old
+  `role == "cannon_truck"` checks - the SHELL button / `cmd_set_shell`, long-shell range and
+  no-blast shells, and the blast shells all work on both. The 150mm Cannon and Advanced
+  Artillery Shells upgrades list the `corvette` role. Its `FortifyDef(mark_when="mobile",
+  mark_range_mult=2.5, min_range=3)` lets it bombard sniper marks while sailing (rings 4 -
+  18.8 tiles); it has no FORTIFY ability.
+- Not done: the AI builds neither ship (it builds no Harbor).

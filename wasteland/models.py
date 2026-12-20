@@ -1726,6 +1726,60 @@ def _oil_tanker(f, P) -> UnitModel:
     return UnitModel(body=m, muzzle=(20.0, 6.0))
 
 
+def _corvette(f, P) -> UnitModel:
+    """The Coalition's Corvette: a lean grey hull, a bridge, a rotating auto cannon."""
+    m = Model()
+    pts = []
+    for sd in (-1, 1):
+        pts += [(-14.0, 5.4 * sd, 0.6), (6.0, 6.2 * sd, 0.6), (-14.5, 5.8 * sd, 4.4),
+                (6.0, 6.8 * sd, 4.4)]
+    pts += [(19.0, 0.0, 0.6), (20.5, 0.0, 4.4), (12.0, 3.8, 4.4), (12.0, -3.8, 4.4),
+            (11.0, 3.2, 0.6), (11.0, -3.2, 0.6)]
+    m.add(hull(pts, P.metal))
+    m.add(box_at(-13.5, -5.6, 2.4, 7.0, 5.6, 2.9, (0, 0, 0), team=True))          # team band
+    m.add(prism_z([(-14.5, -5.8), (6.0, -6.8), (12.0, -3.8), (20.5, 0.0), (12.0, 3.8),
+                   (6.0, 6.8), (-14.5, 5.8)], 4.4, 5.0, P.main))                    # deck
+    m.add(box_at(-9.0, -4.0, 5.0, 0.0, 4.0, 9.4, P.concrete))                       # bridge
+    m.add(box_at(-8.0, -4.4, 9.4, -1.0, 4.4, 10.2, P.dark))
+    m.add(box_at(-0.4, -3.2, 6.4, 0.2, 3.2, 8.8, P.glass, shine=0.9))
+    m.add(cylinder(1.2, 4.0, 8, P.metal2, x=-5.0, y=0.0, z=10.2))                   # funnel
+    m.add(cyl_between((-5.0, 0, 14.0), (-5.0, 0, 17.0), 0.2, 4, P.metal2, fragile=True))
+    m.add(box_at(-13.0, -2.6, 5.0, -10.0, 2.6, 6.2, P.hazard))                      # stern rail
+    for x in (-11.0, 3.0):
+        for sd in (-1, 1):
+            m.add(cylinder(0.6, 1.3, 6, P.dark, x=x, y=sd * 6.2, z=4.6))
+    t = Model()
+    t.add(cylinder(2.6, 2.2, 10, P.metal2, x=0.0, y=0.0, z=0.0))
+    t.add(box_at(-1.8, -2.0, 2.2, 1.8, 2.0, 4.2, P.main))
+    t.add(cyl_between((1.0, -0.7, 3.4), (7.8, -0.7, 3.4), 0.45, 6, P.dark))
+    t.add(cyl_between((1.0, 0.7, 3.4), (7.8, 0.7, 3.4), 0.45, 6, P.dark))
+    return UnitModel(body=m, turret=t, turret_mount=(11.0, 0.0), muzzle=(18.0, 8.0))
+
+
+def _u_boat(f, P) -> UnitModel:
+    """The Raiders' submarine: a rusty cigar hull low in the water, a conning tower
+    with a periscope and a patched stern fin."""
+    m = Model()
+    pts = []
+    for sd in (-1, 1):
+        pts += [(-16.0, 3.2 * sd, 0.4), (10.0, 4.4 * sd, 0.4), (-16.5, 3.0 * sd, 3.8),
+                (10.0, 4.6 * sd, 3.8)]
+    pts += [(21.0, 0.0, 0.4), (21.0, 0.0, 3.0), (15.0, 3.4, 3.8), (15.0, -3.4, 3.8),
+            (14.0, 3.0, 0.4), (14.0, -3.0, 0.4)]
+    m.add(hull(pts, P.rust2))
+    m.add(box_at(-15.0, -3.4, 2.0, 12.0, 3.4, 2.5, (0, 0, 0), team=True))         # team band
+    m.add(prism_z([(-16.5, -3.0), (10.0, -4.6), (15.0, -3.4), (21.0, 0.0), (15.0, 3.4),
+                   (10.0, 4.6), (-16.5, 3.0)], 3.8, 4.4, P.rust))                   # back
+    m.add(box_at(-4.0, -2.2, 4.4, 4.0, 2.2, 9.0, P.rust3))                          # conning tower
+    m.add(box_at(-3.0, -2.5, 9.0, 3.2, 2.5, 9.6, P.dark))
+    m.add(cyl_between((1.0, 0, 9.6), (1.0, 0, 15.0), 0.3, 6, P.metal2, fragile=True))   # periscope
+    m.add(box_at(0.4, -0.4, 14.4, 2.4, 0.4, 15.0, P.black))
+    m.add(box_at(-17.0, -0.5, 3.8, -13.0, 0.5, 8.4, P.rust3))                       # stern fin
+    m.add(box_at(-18.0, -4.6, 2.0, -15.0, 4.6, 2.6, P.rust3))                       # diving planes
+    m.add(box_at(8.0, -1.0, 3.8, 14.0, 1.0, 4.4, P.hazard))                         # torpedo hatch
+    return UnitModel(body=m, muzzle=(20.0, 3.4))
+
+
 def _landing_craft(f, P) -> UnitModel:
     """Transport boat (section 52): a flat, open well deck between high side walls,
     a bow ramp, a small stern wheelhouse and a twin flak gun on a ring behind it.
@@ -1883,6 +1937,10 @@ def _sea_oil_rig(f, P):
 
 _UNIT_BUILDERS = {
     "oil_tanker": _oil_tanker,
+    "corvette": _corvette,
+    "u_boat": _u_boat,
+
+
     "landing_craft": _landing_craft,
     "flame_tank": _flame_tank,
     "bulldozer": _bulldozer,

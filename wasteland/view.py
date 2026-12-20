@@ -595,6 +595,7 @@ class WorldRenderer:
         self._draw_deep_fields(surf, viewer_pid, ox, oy, vr)
         self._draw_docks(surf, ox, oy)
         self._draw_barrels(surf, viewer_pid, ox, oy, vr)
+        self._draw_mines(surf, viewer_pid, ox, oy, vr)
         self._draw_fire_beds(surf, viewer_pid, cam_x, cam_y, ox, oy, vr)
         if hasattr(self.terrain, "draw_ruins"):
             self.terrain.draw_ruins(surf, cam_x, cam_y, vr)
@@ -1278,6 +1279,15 @@ class WorldRenderer:
                 pygame.draw.circle(surf, (255, 240, 190), (int(sx), int(sy)), 1)
             elif kind == "flak":
                 pygame.draw.line(surf, (255, 170, 80), (sx - ca * 4, sy - sa * 4), (sx, sy), 2)
+            elif kind == "torpedo":
+                # a dark torpedo body and a short white bubble wake
+                for k in range(1, 5):
+                    pygame.draw.circle(surf, (210, 230, 240), (int(sx - ca * (5 + k * 5)),
+                                                               int(sy - sa * (5 + k * 5))), max(1, 3 - k // 2))
+                pygame.draw.line(surf, (36, 38, 42), (sx - ca * 5, sy - sa * 5),
+                                 (sx + ca * 4, sy + sa * 4), 3)
+                pygame.draw.line(surf, (190, 70, 50), (sx + ca * 2, sy + sa * 2),
+                                 (sx + ca * 4, sy + sa * 4), 3)
             else:
                 pygame.draw.circle(surf, (255, 230, 160), (int(sx), int(sy)), 1)
 
@@ -3143,6 +3153,35 @@ class WorldRenderer:
                 n += 1
                 if n >= 2:
                     break
+
+    def _draw_mines(self, surf, pid, ox, oy, vr) -> None:
+        """Sea mines (section 51): own mines and the ones radar detection shows - a dark
+        spiked ball bobbing on the water; a radar-revealed enemy mine blinks red."""
+        world = self.world
+        mines = getattr(world, "mines", None)
+        if not mines:
+            return
+        x0, y0 = vr.x - ox - TILE, vr.y - oy - TILE
+        x1, y1 = x0 + vr.w + 2 * TILE, y0 + vr.h + 2 * TILE
+        for m in mines:
+            if not (x0 < m["x"] < x1 and y0 < m["y"] < y1):
+                continue
+            if not world.mine_visible_to(m, pid):
+                continue
+            own = m["owner"] == pid
+            bob = math.sin(self.anim_time * 2.2 + m["id"]) * 1.2
+            sx, sy = int(m["x"] + ox), int(m["y"] + oy - self._lift(m["x"], m["y"]) + bob)
+            armed = world.time - m["t0"] >= 2.0
+            pygame.draw.ellipse(surf, (30, 60, 80), (sx - 7, sy - 1, 14, 6))          # ripple
+            for k in range(8):
+                a = k * math.pi / 4
+                pygame.draw.line(surf, (50, 50, 54), (sx, sy - 4),
+                                 (sx + math.cos(a) * 7, sy - 4 + math.sin(a) * 7), 2)
+            pygame.draw.circle(surf, (36, 38, 42), (sx, sy - 4), 5)
+            pygame.draw.circle(surf, (84, 88, 94), (sx - 1, sy - 5), 2)
+            blink = int(self.anim_time * 3) % 2 == 0
+            led = (255, 70, 50) if (not own or armed) and blink else (90, 30, 26)
+            pygame.draw.circle(surf, led, (sx, sy - 9), 2)
 
     def _draw_barrels(self, surf, pid, ox, oy, vr) -> None:
         """Loose oil barrels the viewer has seen (their tile is explored): a
