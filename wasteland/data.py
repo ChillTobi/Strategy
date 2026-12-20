@@ -272,6 +272,9 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=16, turret=True, homing=False),
     WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
               targets_ground=False, targets_air=True, splash=16, burst=2, turret=True),
+    # transport boat (section 52): a deck flak gun, air targets only
+    WeaponDef("boat_flak", "Deck Flak", 20, 8.0, 0.55, "flak", "flak", 680,
+              targets_ground=False, targets_air=True, splash=14, turret=True),
     # Hawk / Vulture tank destroyer mode (needs the heliport upgrade): ground only,
     # 10 of them per sortie; at a sniper-designated target +20 % damage, +50 % range
     WeaponDef("td_rocket", "Tank Rocket", 70, 7.5, 1.4, "rocket", "rocket", 380,
@@ -796,6 +799,10 @@ class UnitDef:
     naval: bool = False            # a ship: moves on water only (own path finder)
     mixed_capacity: int = 0        # oil it carries with its crane on (mixed mode)
     crane: bool = False            # a crane (mixed mode) builds naval buildings
+    # -- transport boat (ARCHITECTURE.md section 52) -------------------------------
+    #: ground vehicles a boat carries (each takes ``BOAT_VEHICLE_SLOTS`` of the
+    #: ``troop_capacity`` slots, an infantry unit takes 1); 0 = no vehicles
+    vehicle_capacity: int = 0
 
     @property
     def sight_px(self) -> float:
@@ -811,9 +818,17 @@ class UnitDef:
 
     @property
     def ground_transport(self) -> bool:
-        """A ground vehicle that carries ``troop_capacity`` infantry (the
-        Patrol Jeep, section 15): no landing, no mode switch, never vehicles."""
+        """A carrier that does not fly and carries ``troop_capacity`` infantry
+        (the Patrol Jeep, section 15): no landing, no mode switch.  Also true
+        for the transport boat (:attr:`boat_transport`, section 52), which in
+        addition takes ground vehicles and loads / unloads only at a shore."""
         return self.troop_capacity > 0 and not self.flying
+
+    @property
+    def boat_transport(self) -> bool:
+        """A ship that carries troops and vehicles (the Landing Craft,
+        section 52): loads and unloads at a shore."""
+        return self.naval and self.troop_capacity > 0
 
     @property
     def is_object(self) -> bool:
@@ -916,6 +931,19 @@ _UNIT_BASE = {
                                    "builds naval buildings). Slower than any vehicle; "
                                    "bursts when destroyed with oil on board. Built at the "
                                    "{harbor}."),
+    # transport boat (section 52): 5 vehicles or 20 infantry (a vehicle takes
+    # BOAT_VEHICLE_SLOTS of the 20 slots), a deck flak gun; slower than any vehicle
+    "landing_craft": dict(category="vehicle", armor="medium", hp=1000, speed=42,
+                          turn_rate=1.4, sight=7, cost=1200, build_time=20,
+                          produced_at=("harbor",), radius=18, naval=True,
+                          weapons=("boat_flak",), troop_capacity=20, vehicle_capacity=5,
+                          description="Ship. Carries 5 vehicles or 20 infantry (a vehicle "
+                                      "takes the room of 4 soldiers: e.g. 3 vehicles and 8 "
+                                      "infantry). Loads and unloads at a shore: right-click "
+                                      "it with ground units, UNLOAD at the shore or "
+                                      "Alt+right-click land to unload there. A deck flak "
+                                      "gun shoots at aircraft only. Everyone on board goes "
+                                      "down with it. Built at the {harbor}."),
     "harvester": dict(category="vehicle", armor="heavy", hp=900, speed=60, turn_rate=2.6,
                       sight=5, cost=1000, build_time=15,
                       produced_at=("vehicle_factory",),
@@ -1095,7 +1123,8 @@ _UNIT_NAMES = {
                       engineer="Combat Engineer", recon_scanner="Recon Scanner",
                       flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
                       patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant",
-                      flame_tank="Flame Tank", oil_tanker="Oil Tanker"),
+                      flame_tank="Flame Tank", oil_tanker="Oil Tanker",
+                      landing_craft="Landing Craft"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
                     buggy="Dune Buggy", cannon_truck="Boomstick Truck",
@@ -1104,7 +1133,8 @@ _UNIT_NAMES = {
                     heavy_heli="Scrap Condor", sniper="Deadeye", engineer="Wrecker",
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
                     catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
-                    sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Slop Barge"),
+                    sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Slop Barge",
+                    landing_craft="Scrap Ferry"),
 }
 
 # faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
@@ -1115,7 +1145,7 @@ _FACTION_MODS = {
     "raiders": (0.85, 1.12, 0.90, 0.92),
 }
 # the oil economy costs the same for both factions (no faction discount)
-_FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank")
+_FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank", "landing_craft")
 _FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir", "harbor",
                         "sea_oil_rig")
 
@@ -1379,7 +1409,7 @@ _BUILDING_BASE = {
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
     # naval update (section 45)
     "harbor": dict(footprint=(3, 3), hp=1600, cost=3500, build_time=32, power=-40, sight=10,
-                   prereqs=("vehicle_factory",), produces=("oil_tanker",),
+                   prereqs=("vehicle_factory",), produces=("oil_tanker", "landing_craft"),
                    weapons=("harbor_cannon",), abilities=("detect",), detector=DetectorDef(),
                    water_mode="shore", ship_repair=25.0, repair_cost=0.25, repair_value=3500,
                    description="Naval base: build it on the shore, partly in the water. "
@@ -1781,8 +1811,22 @@ FIRE_ESCAPE_TILES = 5            # idle units look this far for a spot out of th
 RIG_BURN_DPS = 40.0              # damage per second a burning oil rig takes itself
 
 # -- artillery rework tuning (ARCHITECTURE.md section 13) ---------------------
+#: tiles from an own harbor's footprint within which ships are repaired and an
+#: oil tanker may change its mode
+HARBOR_REACH = 7
 LANDED_ALTITUDE = 3              # px: a transport landed in the field (loading / unloading)
 BOARD_REACH = 0.9                # tiles from a landed transport's edge at which infantry boards
+#: transport boat (section 52): slots a ground vehicle takes of the boat's
+#: ``troop_capacity`` (an infantry unit takes 1)
+BOAT_VEHICLE_SLOTS = 4
+#: tiles from the boat's edge at which units on the shore get in
+BOAT_BOARD_REACH = 1.5
+#: tiles around the units / the unload point searched for a shore berth
+BOAT_PICKUP_SEARCH = 30
+#: a boat "touches a shore" (UNLOAD where it is) when a land tile's centre lies
+#: within this many tiles of its centre (a berth next to land: 1 - 1.41)
+BOAT_SHORE_REACH = 1.8
+BOAT_UNLOAD_SEARCH = 8
 BOARD_PATIENCE = 20.0            # s a landed transport waits for infantry that does not come
 CARGO_DWELL = 0.5                # s a landed transport sits while its cargo gets in / out
 
