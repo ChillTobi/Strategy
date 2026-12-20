@@ -96,8 +96,10 @@ assert MAX_LIFT <= TILE
 #: exactly as they were.  2: water levels and bridges; 3: 2x2 oil fields;
 #: 4: plateaus (levels, cliffs, ramps), old-world landmarks, railways and the
 #: water layouts, "lakes" (with bridged rivers) and "islands", offshore oil
-#: fields (land fields never on an islet) and high / low bridges.
-GENERATOR_VERSION = 4
+#: fields (land fields never on an islet) and high / low bridges; 5: fewer
+#: landmarks, bridges only where they save a real detour, railways routed
+#: from end to end (plant, station, map edge; section 55).
+GENERATOR_VERSION = 5
 #: longest bridge span (water tiles)
 BRIDGE_MAX_LEN = 8
 
@@ -458,6 +460,8 @@ def _percentile(vals: Sequence[float], frac: float) -> float:
 
 _N4 = ((1, 0), (-1, 0), (0, 1), (0, -1))
 _N8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+#: the 8 headings of a railway track search, in turning order
+_DIRS8 = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))
 
 
 # ---------------------------------------------------------------------------
@@ -1167,6 +1171,33 @@ LANDMARK_ORDER = ("military", "hospital", "airport", "military", "hospital", "ai
                   "military", "hospital")
 #: the airport needs a large map
 AIRPORT_MIN_SIZE = 128
+# generator 5 (section 55): fewer landmarks
+#: symmetric groups (bar stations and the plant) per map size, one per kind
+#: at most, in ``LANDMARK_ORDER_V5``
+LANDMARK_GROUPS_V5 = {64: 0, 96: 1, 128: 2, 160: 3, 196: 3}
+#: compounds per map (stations included, the plant not); the first group of
+#: a medium or bigger map is always tried
+LANDMARK_BUDGET_V5 = {64: 3, 96: 6, 128: 8, 160: 10, 196: 12}
+LANDMARK_ORDER_V5 = ("military", "hospital", "airport")
+AIRPORT_MIN_SIZE_V5 = 160
+# generator 5: bridges only where they make sense (_Generator.drop_pointless_bridges)
+#: a bridge's water body (4-connected water and decks) has at least this many tiles
+BRIDGE_MIN_WATER = 40
+#: without the bridge, the ground path between its ends is at least
+#: ``BRIDGE_DETOUR_MULT * span + BRIDGE_DETOUR_SLACK`` tiles (or there is none)
+BRIDGE_DETOUR_MULT = 3
+BRIDGE_DETOUR_SLACK = 10
+# generator 5: routed railways (_Generator.place_rails_v5)
+#: step costs of the track search: a diagonal step (two tiles, a staircase),
+#: a 45 degree turn, a mountain cutting and a ruin on the line
+RAIL_DIAG_COST = 1.45
+RAIL_TURN_COST = 3.0
+#: a 90 degree turn (a tight spot only; the renderer rounds it off)
+RAIL_SHARP_COST = 14.0
+RAIL_MOUNTAIN_COST = 2.0
+RAIL_RUIN_COST = 1.0
+#: search states popped per track leg before it gives up
+RAIL_SEARCH_MAX = 250000
 #: orientations (quarter turns) a kind's layout may take: a core model always
 #: faces south, so only layouts that keep the core's footprint and leave no
 #: scenery right in front of (south of) the core qualify
@@ -2853,6 +2884,8 @@ class _Generator:
         self.prune_bridges()
         if self.generator >= 4:
             self.place_landmarks()
+        if self.generator >= 5:
+            self.drop_pointless_bridges()
         self.finalise_ruins()
         self.compute_heights()
         m = self.m
@@ -4591,6 +4624,53 @@ class _Generator:
         for k, b in enumerate(self.bridges):
             b.id = k
 
+    def drop_pointless_bridges(self) -> None:
+        """Generator 5: take every bridge off again that crosses water where
+        no bridge is needed (section 55).  A bridge stays if, with its deck
+        gone, there is no ground path between its two ends (a connectivity
+        guarantee may rest on it), or that path is at least
+        ``BRIDGE_DETOUR_MULT * span + BRIDGE_DETOUR_SLACK`` tiles and its
+        water body has ``BRIDGE_MIN_WATER`` tiles or more.  A symmetry group
+        goes only as a whole (every copy pointless with all of them gone:
+        fair).  Bridges are judged in id order; taking one off only makes
+        the others' detours longer, so the ones kept stay justified.  The
+        water stays; ``prune_bridges`` runs again afterwards (an islet that
+        lost one of its two bridges)."""
+        n, t = self.n, self.t
+        wcomp, wsize = self._label(_WATER_SURFACE_LUT)
+        self.bridges_dropped = 0
+        done = set()
+        for b in list(self.bridges):
+            if b.id in done:
+                continue
+            copies = ([c for c in self.bridges if c.group == b.group] if b.group >= 0 else [b])
+            done.update(c.id for c in copies)
+            for c in copies:
+                for x, y in c.tiles:
+                    t[y * n + x] = WATER
+            pointless = True
+            for c in copies:
+                (x0, y0), (x1, y1) = c.ends
+                limit = BRIDGE_DETOUR_MULT * c.span + BRIDGE_DETOUR_SLACK
+                body = wsize[wcomp[self.idx(*c.tiles[0])]]
+                d = self.ground_dist(self.idx(x0, y0), [self.idx(x1, y1)],
+                                     math.inf if body < BRIDGE_MIN_WATER else limit)
+                if d == math.inf or (d > limit and body >= BRIDGE_MIN_WATER):
+                    pointless = False
+                    break
+            if pointless:
+                for c in copies:
+                    self.bridges.remove(c)
+                self.bridges_dropped += len(copies)
+            else:
+                for c in copies:
+                    for x, y in c.tiles:
+                        t[y * n + x] = BRIDGE
+        if self.bridges_dropped:
+            self.prune_bridges()
+        for k, b in enumerate(self.bridges):
+            b.id = k
+
     # ------------------------------------------------------------------------
     # generator 4: plateaus (high ground)
     # ------------------------------------------------------------------------
@@ -5055,8 +5135,14 @@ class _Generator:
         self.spoke_polys: List[List[Tuple[int, int]]] = []
         if self.water != "islands":     # (no railways on islands)
             self.place_stations()
-        self.place_rails()
+        if self.generator >= 5:
+            self.place_rails_v5()
+        else:
+            self.place_rails()
         self._lm_build_sat()
+        if self.generator >= 5:
+            self._place_lm_groups_v5()
+            return
         budget = LANDMARK_BUDGET.get(n, 10)
         used = sum(1 for lm in self.landmarks if lm.kind == "station")
         k = self.lm_k
@@ -5067,6 +5153,28 @@ class _Generator:
                 continue
             if self.place_lm_group(kind):
                 used += k
+
+    def _place_lm_groups_v5(self) -> None:
+        """Generator 5: at most ``LANDMARK_GROUPS_V5`` symmetric groups, one
+        per kind (``LANDMARK_ORDER_V5``; airports from
+        ``AIRPORT_MIN_SIZE_V5``), within ``LANDMARK_BUDGET_V5`` compounds
+        (stations count) except the first group of a medium or bigger map."""
+        n, k = self.n, self.lm_k
+        size = min(LANDMARK_GROUPS_V5, key=lambda s: (abs(s - n), s))
+        groups = LANDMARK_GROUPS_V5[size]
+        budget = LANDMARK_BUDGET_V5[size]
+        used = sum(1 for lm in self.landmarks if lm.kind == "station")
+        placed = 0
+        for kind in LANDMARK_ORDER_V5:
+            if placed >= groups:
+                break
+            if kind == "airport" and n < AIRPORT_MIN_SIZE_V5:
+                continue
+            if used + k > budget and not (placed == 0 and n >= 96):
+                break
+            if self.place_lm_group(kind):
+                used += k
+                placed += 1
 
     def _reach_seeds(self) -> List[int]:
         """Seeds of the ground the landmarks must reach: start 0 (on
@@ -5515,6 +5623,439 @@ class _Generator:
         if self.rails:          # cuttings may have opened pockets: flood afresh
             self.lm_reached = bytearray(n * n)
             self._flood_reached(self.lm_reached, self._reach_seeds())
+
+    # -- routed railways (generator 5, section 55) ----------------------------
+    def _rail_costs(self) -> None:
+        """Per tile: -1 no track, -2 a landmark's keep-out (only where a
+        route allows it), else the extra cost of laying track there."""
+        n, t = self.n, self.t
+        rc = [-1.0] * (n * n)
+        for y in range(n):
+            for x in range(n):
+                if not self._rail_tile_ok(x, y):
+                    continue
+                i = y * n + x
+                if self.rail[i]:
+                    continue
+                rc[i] = -2.0 if self.lm_mask[i] else self._rail_tile_cost(i)
+        self._rc = rc
+
+    def _rail_tile_cost(self, i: int) -> float:
+        tt = self.t[i]
+        return RAIL_MOUNTAIN_COST if tt == MOUNTAIN else (RAIL_RUIN_COST if tt == RUIN else 0.0)
+
+    def _rail_cost_fn(self, allow):
+        n, rc = self.n, self._rc
+
+        def cost(x: int, y: int) -> Optional[float]:
+            i = y * n + x
+            v = rc[i]
+            if v >= 0.0:
+                return v
+            if i in allow and self._rail_tile_ok(x, y):
+                return self._rail_tile_cost(i)
+            return None
+        return cost
+
+    def _rail_reachable(self, start, cost, reach) -> bool:
+        """A 4-connected way of trackable tiles from ``start`` to a tile
+        where ``reach(x, y)`` (cheap check before the search)."""
+        n = self.n
+        seen = {start}
+        stack = [start]
+        while stack:
+            x, y = stack.pop()
+            if (x, y) != start and reach(x, y):
+                return True
+            for dx, dy in _N4:
+                q = (x + dx, y + dy)
+                if q in seen or not (0 <= q[0] < n and 0 <= q[1] < n):
+                    continue
+                if cost(*q) is None:
+                    continue
+                seen.add(q)
+                stack.append(q)
+        return False
+
+    def _goal_tile(self, goal: Tuple[int, int], goal_dir: int):
+        """(is_goal, heuristic, reach) of a track arriving on tile ``goal``
+        heading ``_DIRS8[goal_dir]``."""
+        gx, gy = goal
+
+        def h(x, y):
+            dx, dy = abs(x - gx), abs(y - gy)
+            return max(dx, dy) + (RAIL_DIAG_COST - 1.0) * min(dx, dy)
+        return (lambda x, y, d: x == gx and y == gy and d == goal_dir, h,
+                lambda x, y: x == gx and y == gy)
+
+    def _goal_edges(self, edges):
+        """... of a track ending on one of the map edge lines ``edges``
+        ((0, x) or (1, y))."""
+        def on(x, y):
+            return any((x if a == 0 else y) == v for a, v in edges)
+
+        def h(x, y):
+            return float(min(abs((x if a == 0 else y) - v) for a, v in edges))
+        return (lambda x, y, d: on(x, y), h, on)
+
+    def _goal_set(self, tiles):
+        """... of a track ending on one of ``tiles`` (a junction)."""
+        n = self.n
+        dist = [-1] * (n * n)
+        q = [y * n + x for x, y in tiles]
+        for i in q:
+            dist[i] = 0
+        k = 0
+        while k < len(q):
+            i = q[k]
+            k += 1
+            x, y = i % n, i // n
+            for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, y > 0), (i + n, y < n - 1)):
+                if ok and dist[j] < 0:
+                    dist[j] = dist[i] + 1
+                    q.append(j)
+        s = set(tiles)
+        return (lambda x, y, d: (x, y) in s,
+                lambda x, y: 0.7 * dist[y * n + x],
+                lambda x, y: (x, y) in s)
+
+    def _rail_route(self, start, d0: int, cost, goal) -> Optional[List[Tuple[int, int]]]:
+        """Cheapest track from tile ``start`` heading ``_DIRS8[d0]`` to a
+        ``goal`` (:meth:`_goal_tile`, :meth:`_goal_edges`,
+        :meth:`_goal_set`).  A* over (tile, heading): straight steps,
+        diagonal steps (laid as a two-tile staircase, x first, so a 45
+        degree stretch is an even staircase the renderer smooths into a
+        line), turns of 45 degrees (``RAIL_TURN_COST`` each: long straight
+        stretches, no zig-zag) and, only where nothing else fits, of 90
+        degrees (``RAIL_SHARP_COST``).  Returns the tiles after ``start``
+        (4-connected), or None."""
+        import heapq
+        n = self.n
+        D = _DIRS8
+        is_goal, h, reach = goal
+        if not self._rail_reachable(start, cost, reach):
+            return None
+        sx, sy = start
+        k0 = (sy * n + sx) * 8 + d0
+        best = {k0: 0.0}
+        prev: Dict[int, int] = {}
+        heap = [(h(sx, sy), 0.0, k0)]
+        end = None
+        pops = 0
+        inf = math.inf
+        while heap:
+            _f, g, key = heapq.heappop(heap)
+            if g > best.get(key, inf):
+                continue
+            i, d = divmod(key, 8)
+            x, y = i % n, i // n
+            if key != k0 and is_goal(x, y, d):
+                end = key
+                break
+            pops += 1
+            if pops > RAIL_SEARCH_MAX:
+                break
+            for nd in (d, (d + 1) % 8, (d - 1) % 8, (d + 2) % 8, (d - 2) % 8):
+                dx, dy = D[nd]
+                tx, ty = x + dx, y + dy
+                if not (0 <= tx < n and 0 <= ty < n):
+                    continue
+                c = cost(tx, ty)
+                if c is None:
+                    continue
+                if dx and dy:
+                    cm = cost(tx, y)
+                    if cm is None:
+                        continue
+                    step = RAIL_DIAG_COST + c + cm
+                else:
+                    step = 1.0 + c
+                if nd != d:
+                    step += RAIL_TURN_COST if (nd - d) % 2 else RAIL_SHARP_COST
+                nk = (ty * n + tx) * 8 + nd
+                ng = g + step
+                if ng < best.get(nk, inf):
+                    best[nk] = ng
+                    prev[nk] = key
+                    heapq.heappush(heap, (ng + h(tx, ty), ng, nk))
+        if end is None:
+            return None
+        keys = [end]
+        while keys[-1] in prev:
+            keys.append(prev[keys[-1]])
+        keys.reverse()
+        tiles: List[Tuple[int, int]] = []
+        for a, b in zip(keys, keys[1:]):
+            ia, ib = a // 8, b // 8
+            ax, ay, bx, by = ia % n, ia // n, ib % n, ib // n
+            if ax != bx and ay != by:
+                tiles.append((bx, ay))
+            tiles.append((bx, by))
+        return tiles
+
+    def _ray_edge(self, x: float, y: float, ang: float) -> Tuple[int, int]:
+        """The map edge line ((0, x) or (1, y)) a ray from (x, y) at ``ang``
+        leaves the map by."""
+        n = self.n
+        ca, sa = math.cos(ang), math.sin(ang)
+        tx = ((n - x) / ca if ca > 1e-9 else (-x / ca if ca < -1e-9 else math.inf))
+        ty = ((n - y) / sa if sa > 1e-9 else (-y / sa if sa < -1e-9 else math.inf))
+        if tx <= ty:
+            return (0, n - 1 if ca > 0 else 0)
+        return (1, n - 1 if sa > 0 else 0)
+
+    def _plant_exit(self, plant: "Landmark", ang: float):
+        """Where a line leaves the plant towards ``ang``: the two tiles from
+        its fence ring out through its keep-out band on the side facing
+        ``ang`` (as near the ray as they can be laid), and the heading out
+        (``_DIRS8`` index); None if that side takes no track."""
+        cx, cy = plant.tx + plant.w / 2.0, plant.ty + plant.h / 2.0
+        ca, sa = math.cos(ang), math.sin(ang)
+        rc = self._rc
+        n = self.n
+        if abs(ca) >= abs(sa):
+            sgn = 1 if ca > 0 else -1
+            want = cy + (plant.w / 2.0) * sa / abs(ca)
+            lo, hi = plant.ty + 1, plant.ty + plant.h - 2
+            x0 = plant.tx + plant.w if sgn > 0 else plant.tx - 1
+            cands = [(x0, y, (sgn, 0)) for y in range(lo, hi + 1)]
+            cands.sort(key=lambda c: (abs(c[1] + 0.5 - want), c[1]))
+        else:
+            sgn = 1 if sa > 0 else -1
+            want = cx + (plant.h / 2.0) * ca / abs(sa)
+            lo, hi = plant.tx + 1, plant.tx + plant.w - 2
+            y0 = plant.ty + plant.h if sgn > 0 else plant.ty - 1
+            cands = [(x, y0, (0, sgn)) for x in range(lo, hi + 1)]
+            cands.sort(key=lambda c: (abs(c[0] + 0.5 - want), c[0]))
+        for x, y, d in cands:
+            pre = [(x, y), (x + d[0], y + d[1])]
+            if all(0 <= u < n and 0 <= v < n and rc[v * n + u] != -1.0 for u, v in pre):
+                return pre, _DIRS8.index(d)
+        return None
+
+    def _station_row(self, lm: "Landmark", inner: Tuple[float, float]):
+        """A station's track row, two tiles beyond the rect at each end,
+        ordered from the end nearer ``inner`` (the plant): (tiles, heading
+        into the row at the inner end, heading out at the outer end)."""
+        lay = landmark_layout("station", self.n, lm.orient)
+        rx, ry, rw, rh = lay["rail"]
+        if rw > 1:
+            row = [(lm.tx + rx + k, lm.ty + ry) for k in range(-2, rw + 2)]
+            d = (1, 0)
+        else:
+            row = [(lm.tx + rx, lm.ty + ry + k) for k in range(-2, rh + 2)]
+            d = (0, 1)
+        a, b = row[0], row[-1]
+        if (b[0] - inner[0]) ** 2 + (b[1] - inner[1]) ** 2 < \
+                (a[0] - inner[0]) ** 2 + (a[1] - inner[1]) ** 2:
+            row.reverse()
+            d = (-d[0], -d[1])
+        return row, _DIRS8.index(d), _DIRS8.index(d)
+
+    def _claim(self, tiles, line: bool = True) -> None:
+        """Keep other track off ``tiles``; ``line``: a junction may join them."""
+        n = self.n
+        for x, y in tiles:
+            self._rc[y * n + x] = -1.0
+            if line:
+                self._line_tiles.append((x, y))
+
+    def _junctions(self, own) -> List[Tuple[int, int]]:
+        """Free tiles next to the line tiles claimed so far (not ``own``):
+        where a leg may join another line."""
+        n, rc = self.n, self._rc
+        own = set(own)
+        out = set()
+        for x, y in self._line_tiles:
+            if (x, y) in own:
+                continue
+            for dx, dy in _N4:
+                u, v = x + dx, y + dy
+                if 0 <= u < n and 0 <= v < n and rc[v * n + u] >= 0.0:
+                    out.add((u, v))
+        return sorted(out)
+
+    def _lay_run(self, run: List[Tuple[int, int]]) -> None:
+        n, t = self.n, self.t
+        for (x, y) in run:
+            i = y * n + x
+            if t[i] == MOUNTAIN:
+                t[i] = ROCK
+            elif t[i] == RUIN:
+                t[i] = RUBBLE
+            self.rail[i] = 1
+            self._rc[i] = -1.0
+        self.rails.append(run)
+
+    def place_rails_v5(self) -> None:
+        """Generator 5 railways (section 55): every line runs between two
+        meaningful ends (the plant, a station, the map edge, a junction with
+        another line), routed round what a track may not cross
+        (:meth:`_rail_route`) instead of being cut into pieces.
+
+        With stations (:meth:`place_stations`, one per spoke): each line
+        runs from the plant's fence (:meth:`_plant_exit`) to the station's
+        track row, through it and on to the map edge in the station's
+        direction (any edge if that one is out of reach); 1, 2, 4 players
+        route the outer legs as exact turned copies where they fit.  A leg
+        that cannot be routed then tries to join another line (a junction);
+        failing that it is left out and the line ends at the station (a
+        station with neither leg runs its inner side to any edge instead).
+        Without stations: one line per spoke from the plant to the edge, or
+        none.  No railways on "islands"."""
+        n = self.n
+        if self.water == "islands":
+            return
+        self._rail_costs()
+        self._line_tiles: List[Tuple[int, int]] = []
+        c = n / 2.0
+        plant = next((lm for lm in self.landmarks if lm.kind == "nuclear"), None)
+        inner = (plant.tx + plant.w / 2.0, plant.ty + plant.h / 2.0) if plant else (c, c)
+        stations = [lm for lm in self.landmarks if lm.kind == "station"]
+        if not stations:
+            if plant is None:
+                return
+            for ang in self.rail_angles(1):
+                ex = self._plant_exit(plant, ang)
+                if ex is None:
+                    continue
+                pre, d0 = ex
+                r = self._rail_route(pre[-1], d0, self._rail_cost_fn(()),
+                                     self._goal_edges([self._ray_edge(inner[0], inner[1], ang)]))
+                if r is not None:
+                    self._claim(pre, False)
+                    self._claim(r)
+                    self._lay_run(pre + r)
+            self._rails_done()
+            return
+        rows = [self._station_row(lm, inner) for lm in stations]
+        for row, _a, _b in rows:
+            self._claim(row, False)
+        legs_b = self._station_outer_legs(stations, rows)
+        legs_a: List[Optional[List[Tuple[int, int]]]] = [None] * len(stations)
+        if plant is not None:
+            for j, (row, d_in, _d_out) in enumerate(rows):
+                ex = self._plant_exit(plant, math.atan2(row[0][1] + 0.5 - inner[1],
+                                                        row[0][0] + 0.5 - inner[0]))
+                if ex is None:
+                    continue
+                pre, d0 = ex
+                if not all(self._rail_tile_ok(*q) for q in row[:2]):
+                    continue
+                cost = self._rail_cost_fn({self.idx(*row[0])})
+                r = self._rail_route(pre[-1], d0, cost, self._goal_tile(row[0], d_in))
+                if r is not None:
+                    legs_a[j] = pre + r[:-1]
+                    self._claim(pre, False)
+                    self._claim(r[:-1])
+        # junctions for the legs still missing
+        for j, (row, d_in, d_out) in enumerate(rows):
+            for side in (0, 1):
+                if (legs_a, legs_b)[side][j] is not None:
+                    continue
+                ends = row[:2] if side == 0 else row[-2:]
+                if not all(self._rail_tile_ok(*q) for q in ends):
+                    continue
+                cost = self._rail_cost_fn(())
+                own = (legs_a[j] or []) + (legs_b[j] or [])
+                goals = self._junctions(own)
+                if not goals:
+                    continue
+                start = row[0] if side == 0 else row[-1]
+                head = (d_in + 4) % 8 if side == 0 else d_out
+                r = self._rail_route(start, head, cost, self._goal_set(goals))
+                if r is None:
+                    continue
+                self._claim(r)
+                if side == 0:
+                    legs_a[j] = r[::-1]
+                else:
+                    legs_b[j] = r
+        # a station cut off on its outer side: its inner side to an edge
+        every = self._goal_edges([(0, 0), (0, n - 1), (1, 0), (1, n - 1)])
+        for j, (row, d_in, _d_out) in enumerate(rows):
+            if legs_a[j] is not None or legs_b[j] is not None:
+                continue
+            if not all(self._rail_tile_ok(*q) for q in row[:2]):
+                continue
+            r = self._rail_route(row[0], (d_in + 4) % 8, self._rail_cost_fn(()), every)
+            if r is not None:
+                self._claim(r)
+                legs_a[j] = r[::-1]
+        for j, (row, _d_in, _d_out) in enumerate(rows):
+            run = list(legs_a[j] or []) + (row if legs_a[j] else row[2:])
+            if legs_b[j] is not None:
+                run += legs_b[j]
+            else:
+                run = run[:-2]
+            self._lay_run(run)
+        self._rails_done()
+
+    def _rails_done(self) -> None:
+        n = self.n
+        self.drop_broken_ruins()
+        if self.rails:          # cuttings may have opened pockets: flood afresh
+            self.lm_reached = bytearray(n * n)
+            self._flood_reached(self.lm_reached, self._reach_seeds())
+
+    def _station_outer_legs(self, stations, rows) -> List[Optional[List[Tuple[int, int]]]]:
+        """The leg from each station's outer row end to the map edge in its
+        direction from the map centre, else to any edge (None where none
+        fits); exact turned copies of the first one for 1, 2, 4 players
+        where they fit.  Their tiles take no other track (the caller lays
+        them with the rest of each line)."""
+        n = self.n
+        c = n / 2.0
+        k = len(stations)
+        out: List[Optional[List[Tuple[int, int]]]] = [None] * k
+        every = [(0, 0), (0, n - 1), (1, 0), (1, n - 1)]
+
+        def edge_of(lm):
+            sx, sy = lm.tx + lm.w / 2.0, lm.ty + lm.h / 2.0
+            return self._ray_edge(sx, sy, math.atan2(sy - c, sx - c))
+
+        if self.lm_exact and k in (2, 4):
+            step = 4 // k
+
+            def turned(x, y, j):
+                for _ in range(step * j):
+                    x, y = n - 1 - y, x
+                return x, y
+
+            costs = [self._rail_cost_fn(()) for j in range(k)]
+            row0 = rows[0][0]
+            # the copies must line up exactly (they do for exact stations)
+            if all([turned(x, y, j) for x, y in row0] == rows[j][0] for j in range(k)):
+                def agg(x, y):
+                    worst = 0.0
+                    for j in range(k):
+                        v = costs[j](*turned(x, y, j))
+                        if v is None:
+                            return None
+                        worst = max(worst, v)
+                    return worst
+                if all(self._rail_tile_ok(*turned(x, y, j)) for x, y in row0[-2:]
+                       for j in range(k)):
+                    for edges in ([edge_of(stations[0])], every):
+                        r = self._rail_route(row0[-1], rows[0][2], agg, self._goal_edges(edges))
+                        if r is None:
+                            continue
+                        legs = [[turned(x, y, j) for x, y in r] for j in range(k)]
+                        flat = [q for leg in legs for q in leg]
+                        if len(set(flat)) == len(flat):
+                            self._claim(flat)
+                            return legs
+        for j, (lm, (row, _d_in, d_out)) in enumerate(zip(stations, rows)):
+            cost = self._rail_cost_fn(())
+            if not all(self._rail_tile_ok(*q) for q in row[-2:]):
+                continue
+            for edges in ([edge_of(lm)], every):
+                r = self._rail_route(row[-1], d_out, cost, self._goal_edges(edges))
+                if r is not None:
+                    out[j] = r
+                    self._claim(r)          # (the next leg keeps off it)
+                    break
+        return out
 
     # -- stations ------------------------------------------------------------
     def _station_at(self, x: int, y: int, q: int):

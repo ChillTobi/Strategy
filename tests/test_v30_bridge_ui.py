@@ -143,7 +143,9 @@ def test_bridge_model_states_fit_their_box(horizontal, width):
 def test_sprite_bank_bridges_are_cached_and_warmed(bank, high_world):
     bd = high_world.map.bridges[0]
     s1 = bank.bridge(bd.span, bd.width, "intact", bd.id, bd.horizontal)
-    assert bank.bridge(bd.span, bd.width, "intact", bd.id + 2, bd.horizontal) is s1
+    # four worn looks per size (section 55): the variant counts modulo 4
+    assert bank.bridge(bd.span, bd.width, "intact", bd.id + 4, bd.horizontal) is s1
+    assert bank.bridge(bd.span, bd.width, "intact", bd.id + 1, bd.horizontal) is not s1
     sh = bank.bridge_shadow(bd.span, bd.width, "intact", bd.id, bd.horizontal)
     assert s1[0].get_width() > 0 and sh[0].get_width() > 0
     d0 = bank.bridge(bd.span, bd.width, "destroyed", 0, bd.horizontal)

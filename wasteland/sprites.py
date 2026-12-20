@@ -20,6 +20,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 import pygame
 
 from . import data, models
+from . import mapgen as _mg
 from .render3d import LIGHT, Model, mix, render, render_shadow
 from .settings import HEIGHT_SCALE, TILE
 
@@ -48,6 +49,382 @@ def bridge_origin(bd) -> Tuple[float, float]:
     if bd.horizontal:
         return (tx - 1) * TILE, ty * TILE
     return tx * TILE, (ty - 1) * TILE
+
+
+# ---------------------------------------------------------------------------
+# section 55: worn bridge ends and sand-covered approach roads
+# ---------------------------------------------------------------------------
+
+def _noise_mask(w: int, h: int, cell: int, rng, lo: int = 0, hi: int = 255) -> pygame.Surface:
+    """A white surface whose alpha is smooth value noise in lo..hi (a coarse
+    random grid of ``cell`` px, smooth-scaled up)."""
+    gw, gh = max(2, w // cell + 2), max(2, h // cell + 2)
+    small = pygame.Surface((gw, gh), pygame.SRCALPHA)
+    for y in range(gh):
+        for x in range(gw):
+            small.set_at((x, y), (255, 255, 255, rng.randint(lo, hi)))
+    big = pygame.transform.smoothscale(small, ((gw - 1) * cell, (gh - 1) * cell))
+    out = pygame.Surface((w, h), pygame.SRCALPHA)
+    out.blit(big, (-(cell // 2), -(cell // 2)))
+    return out
+
+
+def _mask_mult(surf: pygame.Surface, mask: pygame.Surface, at=(0, 0)) -> None:
+    surf.blit(mask, at, special_flags=pygame.BLEND_RGBA_MULT)
+
+
+def fade_bridge_ends(surf: pygame.Surface, anchor: Tuple[int, int], n_water: int,
+                     horizontal: bool, seed: int = 0) -> None:
+    """Dissolve the outer :data:`models.BRIDGE_END_FADE` px at both ends of a
+    rendered bridge layer (``anchor``: its offset from the sprite box's
+    top-left corner) with a ragged, noisy edge (in place)."""
+    import random as _random
+    w, h = surf.get_size()
+    if w < 2 or h < 2:
+        return
+    rng = _random.Random(f"bridge-end:{seed}")
+    L = (max(1, int(n_water)) + 2) * TILE
+    F = float(models.BRIDGE_END_FADE)
+    ax, ay = anchor
+    along, off = (w, ax) if horizontal else (h, ay)
+    mask = pygame.Surface((w, h), pygame.SRCALPHA)
+    mask.fill((255, 255, 255, 255))
+    for i in range(along):
+        u = i + off + 0.5
+        d = min(u, L - u)
+        if d >= F + 8:
+            continue
+        a = int(255 * max(0.0, min(1.0, (d - 3.0) / F)))
+        if horizontal:
+            pygame.draw.line(mask, (255, 255, 255, a), (i, 0), (i, h - 1))
+        else:
+            pygame.draw.line(mask, (255, 255, 255, a), (0, i), (w - 1, i))
+    # a ragged, blotchy dissolve: + noise - its mean, the middle kept solid
+    mask.blit(_noise_mask(w, h, 4, rng, 0, 150), (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+    mask.fill((0, 0, 0, 75), special_flags=pygame.BLEND_RGBA_SUB)
+    lo, hi = int(F + 8 - off), int(L - F - 8 - off)
+    if hi > lo:
+        r = pygame.Rect(lo, 0, hi - lo, h) if horizontal else pygame.Rect(0, lo, w, hi - lo)
+        mask.fill((255, 255, 255, 255), r)
+    _mask_mult(surf, mask)
+
+
+#: section 55: tiles an approach road may cross (land at ground level)
+_APPROACH_GROUND = frozenset((_mg.SAND, _mg.DIRT, _mg.ROCK, _mg.ROAD, _mg.RUBBLE))
+#: approach road length past the bank tile (tiles, inclusive range), per end
+BRIDGE_APPROACH_TILES = (2, 4)
+#: sand shoulders (px) on both sides of an approach road
+BRIDGE_APPROACH_PAD = 10
+_APPROACH_ASPH = (84, 80, 74)
+_APPROACH_SAND = (186, 156, 106)
+_APPROACH_LANE = (196, 182, 140)
+
+
+def _approach_ok(m, tx: int, ty: int, level: int = 0) -> bool:
+    """May an approach road (or its shoulder) lie on tile (tx, ty)?  Ground
+    (no water, deck, cliff, ramp, mountain, ruin or oil), no landmark
+    compound, no railway, on the bank tile's plateau level."""
+    if not m.in_bounds(tx, ty):
+        return False
+    i = ty * m.width + tx
+    if m.tiles[i] not in _APPROACH_GROUND:
+        return False
+    rail = getattr(m, "rail", None)
+    if rail is not None and len(rail) > i and rail[i]:
+        return False
+    lm = getattr(m, "landmark_at", None)
+    if lm is not None and lm(tx, ty) is not None:
+        return False
+    if getattr(m, "has_levels", False) and m.levels[i] != level:
+        return False
+    return True
+
+
+def bridge_ends(bd) -> List[Tuple[int, int, int, int]]:
+    """The two bank ends of bridge ``bd``: ``(step x, step y, tx, ty)`` -
+    the outward direction and the first lane's bank tile (the end tile of
+    the sprite box)."""
+    tx, ty, w, h = bd.rect_tiles()
+    if bd.horizontal:
+        return [(-1, 0, tx - 1, ty), (1, 0, tx + w, ty)]
+    return [(0, -1, tx, ty - 1), (0, 1, tx, ty + h)]
+
+
+def _bank_level(m, tx: int, ty: int) -> int:
+    return m.level_at(tx, ty) if getattr(m, "has_levels", False) else 0
+
+
+def bridge_approach_tiles(m, bd) -> List[List[Tuple[int, int]]]:
+    """Per bridge end (:func:`bridge_ends` order) the tiles of its approach
+    road: the bank tile and 2-4 more outwards (deterministic per map seed
+    and bridge), stopping where any lane leaves the ground
+    (:func:`_approach_ok`).  An end whose bank tile is not ground has none."""
+    import random as _random
+    out = []
+    lanes = max(1, int(bd.width))
+    for k, (dx, dy, ex, ey) in enumerate(bridge_ends(bd)):
+        rng = _random.Random(f"bridge-approach:{getattr(m, 'seed', 0)}:{bd.id}:{k}")
+        want = 1 + rng.randint(*BRIDGE_APPROACH_TILES)
+        level = _bank_level(m, ex, ey)
+        tiles: List[Tuple[int, int]] = []
+        for s in range(want):
+            row = [(ex + dx * s + (0 if dx else j), ey + dy * s + (0 if dy else j))
+                   for j in range(lanes)]
+            if not all(_approach_ok(m, x, y, level) for x, y in row):
+                break
+            tiles.extend(row)
+        out.append(tiles)
+    return out
+
+
+def _tiled_tex(tex, w: int, h: int, ox: int, oy: int, fallback) -> pygame.Surface:
+    """A w x h opaque surface of the periodic texture ``tex`` from (ox, oy)
+    (a flat ``fallback`` colour without one)."""
+    out = pygame.Surface((w, h), pygame.SRCALPHA)
+    if tex is None:
+        out.fill(tuple(fallback) + (255,))
+        return out
+    tw, th = tex.get_size()
+    y = -(oy % th)
+    while y < h:
+        x = -(ox % tw)
+        while x < w:
+            out.blit(tex, (x, y))
+            x += tw
+        y += th
+    out.fill((0, 0, 0, 255), special_flags=pygame.BLEND_RGBA_MAX)
+    return out
+
+
+def _approach_local(rng, Lp: int, lanes: int, textures) -> pygame.Surface:
+    """One approach road drawn running east from the bank (x = along the
+    road, 0 at the water side of the bank tile; y = across)."""
+    pad = BRIDGE_APPROACH_PAD
+    Wp = lanes * TILE + 2 * pad
+    vc = Wp / 2.0
+    hw = lanes * TILE / 2.0 - 4.0
+    tex = textures or {}
+    # -- asphalt, sun-bleached, worn lane marks and cracks
+    road = _tiled_tex(tex.get(_mg.ROAD), Lp, Wp, rng.randrange(256), rng.randrange(256),
+                      _APPROACH_ASPH)
+    road.fill((16, 13, 7, 0), special_flags=pygame.BLEND_RGB_ADD)
+    u = 4
+    while u < Lp - 4:
+        if rng.random() < 0.7:
+            ln = rng.randint(6, 11)
+            pygame.draw.rect(road, _APPROACH_LANE + (255,), (u, int(vc) - 1, ln, 2))
+        u += 22
+    if lanes > 1:
+        for s in (-1, 1):
+            u = 0
+            y = int(vc + s * (hw - 3.0))
+            while u < Lp:
+                ln = rng.randint(4, 18)
+                if rng.random() < 0.6:
+                    pygame.draw.rect(road, _APPROACH_LANE + (255,), (u, y, ln, 1))
+                u += ln + rng.randint(1, 8)
+    for _ in range(3 + Lp // 16):
+        x, y = rng.uniform(0, Lp), rng.uniform(vc - hw + 2, vc + hw - 2)
+        a = rng.uniform(0, 2 * math.pi)
+        pts = [(x, y)]
+        for _s in range(rng.randint(2, 5)):
+            a += rng.uniform(-0.8, 0.8)
+            ln = rng.uniform(3, 8)
+            pts.append((pts[-1][0] + math.cos(a) * ln, pts[-1][1] + math.sin(a) * ln))
+        pygame.draw.lines(road, (40, 38, 36, 255), False, pts, 1)
+    for _ in range(Lp // 20):                   # potholes
+        x, y = rng.uniform(4, Lp - 4), rng.uniform(vc - hw + 4, vc + hw - 4)
+        r = rng.uniform(1.5, 3.5)
+        pygame.draw.ellipse(road, (46, 44, 42, 255), (x - r, y - r * 0.8, 2 * r, 1.6 * r))
+    # ragged edges: a polygon mask, the corners crumbling off
+    mask = pygame.Surface((Lp, Wp), pygame.SRCALPHA)
+    top, bot = [], []
+    for x in range(0, Lp + 4, 4):
+        top.append((x, vc - hw + rng.uniform(-1.5, 2.5)))
+        bot.append((x, vc + hw + rng.uniform(-2.5, 1.5)))
+    pygame.draw.polygon(mask, (255, 255, 255, 255), top + bot[::-1])
+    for _ in range(Lp // 6):                    # bites out of the edge
+        x = rng.uniform(0, Lp)
+        y = vc + rng.choice((-1, 1)) * (hw + rng.uniform(-1.0, 1.0))
+        r = rng.uniform(1.5, 3.5)
+        pygame.draw.circle(mask, (255, 255, 255, 0), (int(x), int(y)), int(r))
+    _mask_mult(road, mask)
+    # -- drifted sand: rippled, deeper away from the bridge, creeping in from
+    # the edges, spilling over the shoulders
+    sand = _tiled_tex(tex.get(_mg.SAND), Lp, Wp, rng.randrange(256), rng.randrange(256),
+                      _APPROACH_SAND)
+    ang = rng.uniform(-0.7, 0.7) + math.pi / 2
+    ca, sa = math.cos(ang), math.sin(ang)
+    rip = pygame.Surface((Lp, Wp), pygame.SRCALPHA)
+    k = -Wp - Lp
+    while k < Wp + Lp:                          # faint ripple crests on the dunes
+        pts = []
+        ph = rng.uniform(0, 6.3)
+        for i in range(0, 2 * (Lp + Wp), 5):
+            t = i - (Lp + Wp)
+            px = Lp / 2 + ca * t - sa * k
+            py = Wp / 2 + sa * t + ca * k + math.sin(t * 0.17 + ph) * 1.6
+            pts.append((px, py))
+        for a, b in zip(pts[::3], pts[1::3]):   # broken crests, not ruled lines
+            if rng.random() < 0.75:
+                pygame.draw.line(rip, (222, 200, 156, 70), a, b, 1)
+                pygame.draw.line(rip, (128, 102, 70, 55), (a[0] + sa, a[1] - ca),
+                                 (b[0] + sa, b[1] - ca), 1)
+        k += rng.uniform(5.0, 7.5)
+    sand.blit(rip, (0, 0))
+    sm = pygame.Surface((Lp, Wp), pygame.SRCALPHA)
+    # shoulders: sand along both sides, thinning out away from the road
+    for j in range(pad + 3):
+        a = int(170 * (1.0 - j / (pad + 3.0)))
+        for y in (int(vc - hw) - j, int(vc + hw) + j):
+            pygame.draw.line(sm, (255, 255, 255, a), (0, y), (Lp, y))
+    for _ in range(Lp // 4):                    # sand creeping in from the edges
+        x = Lp * rng.random() ** 0.7
+        depth = x / Lp
+        r = rng.uniform(1.5, 2.5 + 6.0 * depth * depth) * (1.0 + 0.3 * (lanes - 1))
+        y = vc + rng.choice((-1, 1)) * (hw - rng.uniform(0, r * 0.6))
+        pygame.draw.ellipse(sm, (255, 255, 255, rng.randint(140, 230)),
+                            (x - r * 1.6, y - r * 0.7, r * 3.2, r * 1.4))
+    x = rng.uniform(0.7, 1.0) * TILE
+    while x < Lp + 8:                           # drifts across the road
+        depth = x / Lp
+        if rng.random() < 0.15 + 0.8 * depth ** 1.3:
+            ln = rng.uniform(5, 9) + 10 * depth
+            th = rng.uniform(2.5, 4.5) + 5 * depth
+            a2 = ang + rng.uniform(-0.3, 0.3)
+            c2, s2 = math.cos(a2), math.sin(a2)
+            cy = vc + rng.uniform(-hw * 0.7, hw * 0.7)
+            n = 10
+            pts = []
+            for i in range(n):
+                t = 2 * math.pi * i / n
+                ex = math.cos(t) * ln * rng.uniform(0.8, 1.1)
+                ey = math.sin(t) * th * rng.uniform(0.7, 1.1)
+                pts.append((x + ex * c2 - ey * s2, cy + ex * s2 + ey * c2))
+            pygame.draw.polygon(sm, (255, 255, 255, rng.randint(150, 230)), pts)
+        x += rng.uniform(8, 14) / lanes
+    blur = pygame.transform.smoothscale(pygame.transform.smoothscale(sm, (max(1, Lp // 2),
+                                                                         max(1, Wp // 2))),
+                                        (Lp, Wp))
+    _mask_mult(sand, blur)
+    out = road
+    out.blit(sand, (0, 0))
+    # bank embankment stones next to the road on the bank tile
+    for _ in range(4 * lanes):
+        x = rng.uniform(0, TILE * 0.9)
+        y = vc + rng.choice((-1, 1)) * (hw + rng.uniform(2, pad))
+        r = rng.uniform(1.0, 2.2)
+        c = rng.randint(104, 140)
+        pygame.draw.ellipse(out, (c, c - 6, c - 14, 230), (x - r, y - r * 0.8, 2 * r, 1.6 * r))
+    # -- fade-out along the road: solid on the bank tile, dissolving to the end
+    fm = pygame.Surface((Lp, Wp), pygame.SRCALPHA)
+    s0 = TILE * 0.9
+    for x in range(Lp):
+        t = max(0.0, min(1.0, (x - s0) / max(1.0, Lp - s0)))
+        pygame.draw.line(fm, (255, 255, 255, int(255 * max(0.0, 1.0 - t ** 1.5 * 1.3))),
+                         (x, 0), (x, Wp))
+    fm.blit(_noise_mask(Lp, Wp, 7, rng, 0, 120), (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+    fm.fill((0, 0, 0, 60), special_flags=pygame.BLEND_RGBA_SUB)
+    for x in range(int(Lp * 0.92), Lp):         # nothing left at the very end
+        pygame.draw.line(fm, (255, 255, 255, 0), (x, 0), (x, Wp))
+    fm.fill((255, 255, 255, 255), (0, 0, int(s0), Wp))
+    _mask_mult(out, fm)
+    return out
+
+
+def clip_to_water(m, surf: pygame.Surface, wx: int, wy: int) -> pygame.Surface:
+    """A copy of ``surf`` (blitted at world px ``wx, wy``) faded out over the
+    tiles of ``m`` that are not water or a deck, with a soft edge: a high
+    deck's shadow falls on the far water, never on the banks (section 55)."""
+    w, h = surf.get_size()
+    out = surf.copy()
+    if w < 1 or h < 1:
+        return out
+    mask = pygame.Surface((w, h), pygame.SRCALPHA)
+    mask.fill((255, 255, 255, 255))
+    wet = _mg.WATER_SURFACE
+    for ty in range(wy // TILE, (wy + h - 1) // TILE + 1):
+        for tx in range(wx // TILE, (wx + w - 1) // TILE + 1):
+            if m.tile(tx, ty) not in wet:
+                mask.fill((255, 255, 255, 0), (tx * TILE - wx, ty * TILE - wy, TILE, TILE))
+    q = 6
+    soft = pygame.transform.smoothscale(
+        pygame.transform.smoothscale(mask, (max(1, w // q), max(1, h // q))), (w, h))
+    # keep the open water fully dark: only the edge is softened
+    soft.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MAX)
+    # ... and nothing more than a faint edge over the land
+    soft.fill((0, 0, 0, 40), special_flags=pygame.BLEND_RGBA_SUB)
+    soft.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MAX)
+    out.blit(soft, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    return out
+
+
+def bridge_approach_decals(m, bd, textures=None) -> List[Tuple[pygame.Surface, Tuple[int, int]]]:
+    """Ground decals of the approach roads at both ends of bridge ``bd``:
+    ``[(surface, (world x, world y)), ...]`` (one per end that has a road).
+
+    Cracked old asphalt (``textures[ROAD]``: the terrain's own textures when
+    given) with worn lane marks and potholes, the width of the deck, half
+    buried by drifted sand (``textures[SAND]``): rippled drifts that thicken
+    away from the bridge and creep in from the edges, sand shoulders and a
+    few embankment stones, and a ragged end that dissolves into the terrain.
+    Only on the tiles of :func:`bridge_approach_tiles` and their ground
+    neighbours (shoulders; never water, cliffs, landmarks or rails).
+    Deterministic per map seed and bridge; lifted with the bank's plateau
+    level (section 45)."""
+    import random as _random
+    out = []
+    lanes = max(1, int(bd.width))
+    pad = BRIDGE_APPROACH_PAD
+    for k, ((dx, dy, ex, ey), tiles) in enumerate(zip(bridge_ends(bd),
+                                                      bridge_approach_tiles(m, bd))):
+        if not tiles:
+            continue
+        rng = _random.Random(f"bridge-road:{getattr(m, 'seed', 0)}:{bd.id}:{k}")
+        nt = len(tiles) // lanes
+        Lp, Wp = nt * TILE, lanes * TILE + 2 * pad
+        surf = _approach_local(rng, Lp, lanes, textures)
+        if dx < 0:
+            surf = pygame.transform.flip(surf, True, False)
+        elif dy:
+            # transpose: the road runs south; flipped once more to run north
+            surf = pygame.transform.flip(pygame.transform.rotate(surf, -90), True, False)
+            if dy < 0:
+                surf = pygame.transform.flip(surf, False, True)
+        if dx:
+            x0 = ex * TILE if dx > 0 else (ex - nt + 1) * TILE
+            y0 = ey * TILE - pad
+        else:
+            x0 = ex * TILE - pad
+            y0 = ey * TILE if dy > 0 else (ey - nt + 1) * TILE
+        # shoulders only on ground: clear the parts over neighbouring tiles
+        # that are not (water, cliffs, landmarks, rails ...)
+        allowed = set(tiles)
+        level = _bank_level(m, ex, ey)
+        w, h = surf.get_size()
+        cut = pygame.Surface((w, h), pygame.SRCALPHA)
+        cut.fill((255, 255, 255, 255))
+        for ty in range(y0 // TILE, (y0 + h - 1) // TILE + 1):
+            for tx in range(x0 // TILE, (x0 + w - 1) // TILE + 1):
+                if (tx, ty) in allowed or _approach_ok(m, tx, ty, level):
+                    continue
+                r = pygame.Rect(tx * TILE - x0, ty * TILE - y0, TILE, TILE)
+                cut.fill((255, 255, 255, 0), r)
+                # a short soft edge beside the road instead of a hard cut
+                for j in range(5):
+                    a = (255, 255, 255, int(255 * (1.0 - (j + 1) / 6.0)))
+                    if dx and ty < ey:
+                        pygame.draw.line(cut, a, (r.left, r.bottom - 1 - j), (r.right - 1, r.bottom - 1 - j))
+                    elif dx and ty >= ey + lanes:
+                        pygame.draw.line(cut, a, (r.left, r.top + j), (r.right - 1, r.top + j))
+                    elif dy and tx < ex:
+                        pygame.draw.line(cut, a, (r.right - 1 - j, r.top), (r.right - 1 - j, r.bottom - 1))
+                    elif dy and tx >= ex + lanes:
+                        pygame.draw.line(cut, a, (r.left + j, r.top), (r.left + j, r.bottom - 1))
+        _mask_mult(surf, cut)
+        lift = int(round(_mg.LEVEL_LIFT * level)) if level else 0
+        out.append((surf, (int(x0), int(y0) - lift)))
+    return out
 
 
 def outlined(sprite: Sprite, alpha: int = 120) -> Sprite:
@@ -537,9 +914,10 @@ class SpriteBank:
                     horizontal: bool, high: bool = False) -> tuple:
         if state not in models.BRIDGE_STATES:
             state = "intact"
-        # intact / rebuild looks do not depend on the variant (fewer renders);
+        # four worn looks per size (section 55); the rebuild looks do not
+        # depend on the variant (fewer renders);
         # only a standing deck has a high look (section 48)
-        v = int(variant) & 1 if state in ("damaged", "destroyed") else 0
+        v = int(variant) & 3 if state in ("intact", "damaged", "destroyed") else 0
         return (max(1, int(n_water)), 2 if int(width) >= 2 else 1, state, v, bool(horizontal),
                 models.bridge_high_look(high, state))
 
@@ -547,11 +925,31 @@ class SpriteBank:
                horizontal: bool = True, high: bool = False) -> Sprite:
         """Bridge deck sprite (:func:`models.bridge_model`); anchor relative
         to the top-left corner of the box including one abutment tile per
-        bank.  ``high``: the tall look of a bridge ships pass under."""
+        bank.  ``high``: the tall look of a bridge ships pass under.
+
+        Section 55: the flat land-end parts (``models.BRIDGE_LAND_TAG``) are
+        rendered on their own and dissolve towards the box ends
+        (:func:`fade_bridge_ends`) into the approach road decal below, so the
+        deck has no hard edge on the bank."""
         key = ("br",) + self._bridge_key(n_water, width, state, variant, horizontal, high)
         spr = self._wall_sprites.get(key)
         if spr is None:
-            spr = _fin(render(models.bridge_model(*key[1:]), 0.0))
+            mdl = models.bridge_model(*key[1:])
+            land = [p for p in mdl.parts if p.tag == models.BRIDGE_LAND_TAG]
+            rest = [p for p in mdl.parts if p.tag != models.BRIDGE_LAND_TAG]
+            if land:
+                ls, la = render(Model(land), 0.0)
+                fade_bridge_ends(ls, la, key[1], key[5], seed=key[4] * 7 + key[1])
+                ms, ma = render(Model(rest), 0.0)
+                x0, y0 = min(la[0], ma[0]), min(la[1], ma[1])
+                x1 = max(la[0] + ls.get_width(), ma[0] + ms.get_width())
+                y1 = max(la[1] + ls.get_height(), ma[1] + ms.get_height())
+                surf = pygame.Surface((x1 - x0, y1 - y0), pygame.SRCALPHA)
+                surf.blit(ls, (la[0] - x0, la[1] - y0))
+                surf.blit(ms, (ma[0] - x0, ma[1] - y0))
+                spr = _fin((surf, (x0, y0)))
+            else:
+                spr = _fin(render(mdl, 0.0))
             self._wall_sprites[key] = spr
         return spr
 
@@ -564,7 +962,12 @@ class SpriteBank:
             # onto the deck's own ground plane: a high deck's shadow falls
             # far off to the side
             wl = models.bridge_water_z(key[6], key[3])
-            mdl = models.bridge_model(*key[1:]).move(0, 0, -wl)
+            mdl = models.bridge_model(*key[1:])
+            # the flat bank parts cast nothing (section 55: no dark box on the
+            # land beside a high deck)
+            mdl = Model([p for p in mdl.parts
+                         if p.tag not in (models.BRIDGE_LAND_TAG, models.BRIDGE_BANK_TAG)])
+            mdl = mdl.move(0, 0, -wl)
             surf, (ax, ay) = render_shadow(mdl, 0.0, alpha=110)
             spr = _fin((surf, (ax, ay + int(round(-wl * HEIGHT_SCALE)))))
             self._wall_sprites[key] = spr

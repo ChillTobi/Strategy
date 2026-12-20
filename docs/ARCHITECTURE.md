@@ -4599,3 +4599,97 @@ identically (tested on the arena and in the whole-game test).
 ### 53.6 Not done on purpose
 No warships, no AI sea oil rigs or tankers, no escort for a crossing, no evacuation by boat, no
 second pier; one harbor per AI.
+
+## 55. Map generator 5: fewer landmarks, sensible bridges and railways
+
+User feedback: "The amount of other buildings is too high, like military bases, hospitals,
+airports", "bridges sometimes are set into just a small piece of water", "Railways also placed
+without sense". `mapgen.GENERATOR_VERSION` 4 -> 5; new games use generator 5. Generators 1-4 are
+byte-identical (every change below is behind `generator >= 5`; `tests/test_v55_map_gen5.py` pins
+generator 4 maps including their landmarks, rails and bridges). Everything that branched on
+`generator >= 4` (plateaus, landmarks, water layouts, offshore oil, AI, saves) holds for 5 too;
+`saveload._check_generator` accepts 5. Tests that check generator 4 specifics (bridge heights,
+"Lakes" river bridges, landmark kinds on a medium map) pin `generator=4`.
+
+### 55.1 Fewer landmarks (`_Generator._place_lm_groups_v5`)
+- `LANDMARK_GROUPS_V5` = {64: 0, 96: 1, 128: 2, 160: 3, 196: 3} symmetric groups besides the
+  plant and the stations, **one per kind** in `LANDMARK_ORDER_V5` (military, hospital, airport);
+  airports only from `AIRPORT_MIN_SIZE_V5` (160).
+- `LANDMARK_BUDGET_V5` = {64: 3, 96: 6, 128: 8, 160: 10, 196: 12} compounds (stations count, the
+  plant not); the first group of a medium or bigger map is always tried, so the feature stays
+  visible on 4-6 player maps. The plant (one, centre) and the symmetric-group fairness rule are
+  unchanged. A 2-player map: small 2 stations; medium + 1 military; large + hospital; huge /
+  giant + airport (generator 4: up to 24 compounds on a giant map).
+
+### 55.2 Bridges only where they make sense (`_Generator.drop_pointless_bridges`)
+Runs after the landmarks (the terrain is final bar ruins), over every bridge (river, highway,
+lake-river and the connectivity pass's link bridges) in id order. With its deck taken off, a
+bridge **stays** if there is no ground path between its two ends (a connectivity guarantee may
+rest on it), or the path is at least `BRIDGE_DETOUR_MULT * span + BRIDGE_DETOUR_SLACK` (3 x span
++ 10) tiles **and** its water body (4-connected water + decks) has `BRIDGE_MIN_WATER` (40) tiles
+or more. Otherwise it is taken off (the deck becomes water again; the water stays). A symmetry
+group goes only as a whole (every copy pointless with all copies gone). Taking one off only
+lengthens the others' detours, so the kept ones stay justified; `prune_bridges` runs again
+(an islet that lost one of two bridges). Sweep (seeds 1-6, small..giant, 2-6 players): normal
+water 21 of 34 bridges dropped (mostly highway bridges over ponds), high 35 of 665, lakes 65 of
+574 (river bridges next to a dry ford); every high-water map keeps river bridges.
+
+### 55.3 Railways (`_Generator.place_rails_v5`)
+Stations are chosen as before (`place_stations`). Instead of cutting the planned spokes into
+pieces at water / oil / plateaus and dropping short runs, each line is **routed**:
+- `_rail_route`: A* over (tile, heading) with 8 headings. Straight steps cost 1, diagonal steps
+  `RAIL_DIAG_COST` (laid as a two-tile staircase, x first, so a 45 degree stretch is an even
+  staircase that `terrain._rail_line` smooths into a straight line), a 45 degree turn
+  `RAIL_TURN_COST`, a 90 degree turn `RAIL_SHARP_COST` (tight spots only); mountains
+  (`RAIL_MOUNTAIN_COST`, become rock cuttings) and ruins (`RAIL_RUIN_COST`, rubble) cost extra.
+  The track rules are unchanged (`_rail_tile_ok`: no water, bridge, oil + ring, plateau, start
+  area `RAIL_START_KEEP`; landmark keep-outs only where the route allows it). A cheap 4-connected
+  flood checks the goal is reachable first; `RAIL_SEARCH_MAX` bounds a search.
+- With stations, one line per station: **plant** (`_plant_exit`: two tiles from the plant's fence
+  ring out through its keep-out band, on the side facing the station) -> the station's track row
+  (two tiles beyond the rect at each end, `_station_row`) -> **map edge** (`_station_outer_legs`:
+  the edge in the station's direction from the centre, else any edge; 1, 2, 4 players route the
+  outer legs as exact turned copies where the stations line up and the copies fit). A leg that
+  cannot be routed tries a **junction** with another line; a station cut off on both sides runs
+  its inner side to any edge; failing all that the line ends at the station (the run is trimmed
+  to the station rect). Without stations: one line per spoke from the plant to the edge, or none.
+  No railways on "islands" (unchanged).
+- Result: every run (`GameMap.rails`, 4-connected) ends at a station / the plant (within one tile
+  of its rect), the map edge or next to another run; stations sit on their line; about one line
+  per spoke (generator 4: up to 28 fragments on a giant map). A station whose surroundings are
+  closed in by water on every side keeps just its own track row (rare: 5 of 243 stations in an
+  84-map sweep). `RAIL_SPEED_MULT` and the station holder boost (section 46) are unchanged.
+
+## 56. Bridge look: rusty, broken, sand-covered approaches
+
+User request: "the bridges look like they where somehow placed there. Make it better by adding some
+street parts to it covered in sand. The bridges shall look rusty. They have holes, are interrupted
+and broken, make transitions smoother." Render only: tiles, simulation, picking and the fog memory
+(`bridge_known`) are unchanged, for every generator and old saves. Minimap and preview unchanged.
+Tests: `tests/test_v55_bridge_look.py`.
+
+- **Model** (`models.bridge_model`): rust-brown girders, railings, arches and pontoons with streaks
+  (`_rusty`), weathered grey-brown concrete, patched and cracked asphalt, worn lane dashes, chipped
+  and interrupted curbs, missing railing sections with sagging loose ends and bent posts, a curb
+  piece hanging over the side, sand drifts against the curbs and a few cosmetic deck holes (dark
+  water, jagged rim, rebar) or riveted plates; units still cross. The wear has its own random
+  streams (holes a dedicated one), so it is identical in every state of one bridge; damaged adds
+  shell holes and scorch, destroyed shows long jagged stubs with rusty girders bent into the water,
+  rebar, a torn railing and debris (lumps, tilted slabs, twisted steel).
+- **Banks**: an earth/sand embankment with riprap sloping into the water, a stained bank wall (on
+  the south bank of a N-S deck it leans back under the deck) and a rusty expansion joint where the
+  slab starts 10 px inland. Land parts (`BRIDGE_LAND_TAG`) are rendered separately by
+  `SpriteBank.bridge` and dissolve over the outer `BRIDGE_END_FADE` (16) px of each end
+  (`sprites.fade_bridge_ends`). Bank and land parts (`BRIDGE_BANK_TAG`) cast no shadow; a high
+  deck's shadow is clipped to water and deck tiles with a soft fringe (`sprites.clip_to_water`,
+  cached per bridge and look). Sprite variants: `id & 3` for intact, damaged and destroyed.
+- **Approach roads**: `sprites.bridge_approach_tiles(m, bd)` covers the bank tile plus 2-4 tiles
+  outward per lane (`BRIDGE_APPROACH_TILES`, deterministic from map seed and bridge id), stopping at
+  the first tile that is not ground (SAND / DIRT / ROCK / ROAD / RUBBLE on the bank's level, no
+  landmark compound, no rail; player buildings are ignored so the fog leaks nothing).
+  `bridge_approach_decals(m, bd, textures)` (pygame only) draws sun-bleached cracked asphalt with
+  potholes and worn lane marks, ragged edges, rippled sand creeping in and drifting across (thicker
+  away from the bridge), sand shoulders (`BRIDGE_APPROACH_PAD` = 10 px, softly cut over non-ground
+  tiles), embankment stones and an end that dissolves into the terrain. `WorldRenderer.bridge_roads`
+  builds them once per bridge on first sight (~5 ms), caches them (cleared by `set_world`), and
+  `_draw_bridges` blits them for explored bridges before any deck, unit or effect.
