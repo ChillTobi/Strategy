@@ -50,7 +50,7 @@ def test_ifv_rocket_is_air_only_short_and_imprecise():
     r = data.WEAPONS["ifv_rocket"]
     assert r.targets_air and not r.targets_ground
     assert r.range < 7.0 and r.hit_chance < 1.0
-    assert data.unit_def("coalition", "ifv").weapons[0] == "hq_machine_cannon"
+    assert data.unit_def("coalition", "ifv").weapons[0] == "ifv_cannon"
 
 
 def test_sniper_costs_800_and_needs_a_com_station():

@@ -466,6 +466,19 @@ guards such a rig with a small escort.
 Approach modes (direct / avoid / flank / rear, routes around known
 defences, failed-side memory): see section 24.
 
+Balance pass (details and measurements in section 29): the Coalition AI
+trains IFVs (at most one per `ifv_share` = 12 combat units, 14 on normal),
+answers flamethrowers with artillery, heavies and IFVs instead of jeeps and
+caps its Patrol Jeeps at a quarter of the army; the Raiders' AI gives most of
+its missing artillery weight to the Scrap Crawler; both build fewer
+helicopters the more ground anti-air they see. On normal and hard (profile key
+`army_spill`, never easy) oil banked above 2500 stretches `army_cap` by up to
+half, and a normal or hard AI with 4000+ oil adds its second factory from
+10 min. The hard Coalition AI saves for its missile launcher only from 14 min
+(was 12). A broke AI whose oil rigs are all gone sells a spare harvester on its
+repair pad, then a building, to rebuild one; a harvester sent there goes back
+to work when the sale is no longer needed.
+
 ## 8. APP — `app.py`, `camera.py`, `hud.py`, `input.py`, `menus.py`, `saveload.py`, `sound.py`, `ui_widgets.py`
 
 * Window: `UserSettings.resolution` (resizable not required), fullscreen option.
@@ -2716,7 +2729,7 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
 
 ### 19.v Coalition IFV
 
-`UNITS[("coalition", "ifv")]`: medium armour, 520 hp, speed 80, 950 oil, built at the Factory with no extra requirement, `troop_capacity` 5 (boards and unloads like the Atlas and the Patrol Jeep). Weapons: `hq_machine_cannon` (air + ground) and `ifv_rocket` (60 dmg, 7 tiles, 4 s reload, air + ground). Model `models._ifv` (tracked hull, turret with machine cannon and twin rocket pod); `loop_heavy` engine bed; AI weight in every army mix. Coalition only; the Raiders never see it.
+`UNITS[("coalition", "ifv")]`: medium armour, 520 hp, speed 80, 950 oil, built at the Factory with no extra requirement, `troop_capacity` 5 (boards and unloads like the Atlas and the Patrol Jeep). Weapons: `ifv_cannon` (12 dmg, 0.35 s, 6.5 tiles, air + ground) and `ifv_rocket` (60 dmg, 4 s reload; air only and 5.5 tiles since section 23). Model `models._ifv` (tracked hull, turret with machine cannon and twin rocket pod); `loop_heavy` engine bed; AI weight in every army mix (in `ARMY_ROLES` since section 29, at most one per `IFV_SHARE` = 12 combat units). Coalition only; the Raiders never see it.
 
 ### 20.1 Sniper and cruise missile marks
 
@@ -2752,6 +2765,7 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
 - **IFV / sniper / walls.** `ifv_rocket`: `targets_ground=False`, range 5.5, `hit_chance=0.8` (a
   `WeaponDef.hit_chance < 1` homing shot flies wide; only the splash counts). Sniper: 800 oil,
   prerequisite `com_station`. `line_blocked` / `_can_shoot_over`: buildings never stop at walls.
+  The IFV has its own `ifv_cannon` (section 29); only the main building fires `hq_machine_cannon`.
 - **Main building.** `BuildingDef.garrison=6`, `dozer_slot=1`, `engineer_repair` (share of max hp per
   engineer and second; a hidden bulldozer heals twice as fast), `detector=DetectorDef` (10.125 tiles =
   75% of the sniper rifle, 10 s, 150 s; the cooldown is `Building.recon_cd`). Its gun
@@ -3311,3 +3325,101 @@ parked with order `land` are released (`cmd_stop`).
   resources, fog, map type, weather, `num_players` and `ai_slots` (all five AI slots) in
   `UserSettings`, and `app.last_faction`; the next screen restores them. Left / Right cycle the
   human's faction (not while typing the seed or with a list open); Esc closes a list, else goes back.
+
+## 29. Coalition AI balance pass
+
+AI-vs-AI games on hard went clearly to the Raiders (small maps 4-13). Changes:
+
+- **IFV in the army.** `ARMY_ROLES` gains `ifv` (the profile weights easy 1.5 / normal 2.0 /
+  hard 2.5 had never been used; normal is now 1.3). `_pick_unit` caps it at
+  `max(1, len(combat) // ifv_share)` (queued ones count; profile key `ifv_share`, default
+  `IFV_SHARE` = 12 on easy and hard, normal 14; easy's `army_cap` of 12 allows one at a time): its medium armour shrugs off the Raiders' MGs and flames, so
+  a few go a long way (small hard, seeds 3-18, Coalition-Raiders wins: one per 8 units 15-7,
+  one per 10 12-8; 12 since the second round below). The rifleman dampener (x0.6) also applies once the IFV is available.
+- **IFV gun.** New `ifv_cannon` (12 dmg, 6.5 tiles, 0.35 s, air + ground): the IFV had shared
+  `hq_machine_cannon` and so gained its 10.125-tile range. The main building keeps that gun.
+  Presentation: double tracer and `hq_cannon` sound like `hq_machine_cannon`; the muzzle
+  (`effects._MUZZLE`, 13 forward / 11.2 up) is the IFV model's own (`models._ifv`).
+- **Fire counters.** Against flamers (`mix["fire"]`, Coalition AIs only) artillery, heavies and
+  IFVs get `x (1 + 3 fire)`; buggies and Patrol Jeeps `x max(0.5, 1 - 1.5 fire)` (light armour
+  burns; aircraft are fire-immune and lost the bonus). Patrol Jeeps: at most
+  `max(3, len(combat) // 4)`.
+- **Anti-air aware helicopters.** `_enemy_mix` adds `aa`: the share of seen non-flying enemy
+  units with an anti-air weapon; `light_heli` weight `x max(0.3, 1 - 1.5 aa)` (both factions).
+  `AIR_DEFENSE_UNITS` adds `ifv` 45, `patrol_jeep` 10, `buggy` 8 for bomb runs.
+- **Hard cruise missiles** (Coalition only): `launcher_oil` 4000 (was 3000), `launcher_wait`
+  300 (was 180), `missile_reserve` 1000 (was 500), `missile_save` stays True: before
+  `launcher_after + launcher_wait` = 14 min (was 12 min) the launcher comes only from spare
+  oil, and a missile is bought only with 1000 oil to spare besides its price. (A first
+  review-round version - `launcher_oil` 6000, `launcher_wait` 99999, no saving - meant a hard
+  Coalition AI in practice never built its launcher, 0 of 6 instrumented games, while easy did
+  in 4 of 6; with 14 min it stands in 8 of 8 small hard games at 14-16 min, and the win split is
+  unchanged within noise: 9-13-10 against 10-12-10 with the 19 min variant.)
+- **No-rig restart.** `_emergency_sell` also counts a missing oil rig (harvesters but no rig
+  standing or being built, a free field known): the rig's cost joins the reserve at once
+  (unless the rig is already planned) and the sale threshold after `EMERGENCY_RIG_GRACE`
+  (30 s; `norig_t`, harvesters may still scoop shallow fields). Bulldozers in tanker mode
+  (`can_harvest`) do not count as harvesters here. Broke, it first sells a spare harvester
+  (`_emergency_sell_harvester`: at least `EMERGENCY_KEEP_HARVESTERS` = 2 stay; an idle / empty
+  one is parked on an own repair station and sold there, waiting at most
+  `EMERGENCY_HARV_WAIT` = 40 s), then a building as before. A harvester on its way to the pad
+  is stopped (`_release_emergency_harv`, so the harvester manager sends it back to work) as
+  soon as the sale is no longer needed (enough oil, the rig no longer missing, only
+  `EMERGENCY_KEEP_HARVESTERS` left) or it is late; a parked full-hp unit would otherwise stay
+  on the pad for good. `emergency_harv` and `norig_t` are saved (`to_dict`; older saves load
+  with none).
+- **Remote blast on buildings.** `World.remote_blast` (Sand Mutant charge) measured its splash
+  with `e.radius`, which buildings lack (an AI error in the balance runs); buildings now use the
+  distance to their footprint.
+- **Dozer hide.** `_manage_main_building` no longer re-sends a bulldozer into the main building
+  while another one is already on its way in (each try was refused with a `cannot_move`).
+
+Second round (normal games went 86 % to the Coalition, medium hard about 70 %):
+
+- **Army cap spill.** `army_cap` counts heads, so the AI of cheap units (the Raiders,
+  mostly on normal: at the cap with 2500+ oil a fifth of the time, storage full 12 %) banked
+  oil it could not spend. `_army_cap(spare)`: oil above `ARMY_SPILL_OIL` = 2500 (after the
+  production reserve) adds one unit per `ARMY_SPILL_STEP` = 500, at most half the cap again.
+  Normal and hard only (profile key `army_spill`; easy keeps its `army_cap` of 12 - it banks
+  the most oil and would field 18 for about half of every game). Hard AIs are rarely rich
+  enough to notice (cap stretched in 0-2 % of 30 s samples).
+- **Second factory when rich.** `_second_factory_due`: besides `factory2_after` (hard: 720 s),
+  a normal or hard AI adds the second vehicle factory after `FACTORY2_RICH_AFTER` = 600 s once
+  oil exceeds `FACTORY2_RICH_OIL` = 4000 (easy never; for hard this only moves it up to 120 s
+  earlier when rich).
+- **Raider heavies.** The Raiders split the missing artillery weight `RAIDER_HEAVY_SHARE` =
+  0.75 to the Scrap Crawler and `RAIDER_LOBBER_SHARE` = 0.1 to the catapult truck (were
+  0.25 / 0.25): in AI-vs-AI games the Crawler destroys about 2-3x its price (kills by the
+  shooter's role), the catapult about half.
+- **IFV share** `IFV_SHARE` 10 -> 12 (easy and hard; normal keeps 14).
+
+Review round:
+
+- **Easy unchanged in practice.** No earlier round measured easy, and with the army-cap
+  spill the easy Coalition won every decided game (small easy seeds 3-12: 8-0-12, main
+  0-0-20). Easy now has `army_spill=False` (see above); it keeps the IFV in its mix, at most
+  one at a time. Small easy seeds 3-22: 0-0-40, the same per-game picture as main (Coalition
+  buildings destroyed 10 vs 4, main 9 vs 3; units destroyed 137 vs 101, main 138 vs 104).
+- **Hard keeps its launcher** (14 min, see "Hard cruise missiles" above).
+- **Harvester sale fixes** (released when no longer needed, tankers excluded, state saved)
+  and the IFV muzzle (see above). Tests: `tests/test_v25_balance.py`; the hard duel in
+  `tests/test_v4_ai.py` checks that the launcher is built, the normal medium duel that a
+  missile is launched and every strike hits something.
+
+Measured with both side assignments per seed (Coalition-Raiders-undecided; only decided
+games count, main in brackets), final code:
+
+| map / difficulty | seeds | result | Coalition share |
+|---|---|---|---|
+| small hard, 35 min | 3-18 | 9-13-10 (main 4-13-15) | 41 % (main 24 %) |
+| small hard, 35 min | 19-26 (not tuned on) | 3-5-8 | 38 % |
+| small hard, 35 min | 3-26 pooled | 12-18-18 | 40 % |
+| medium hard, 40 min | 3-18 | 9-11-12 (seeds 3-10: 2-3-11, main 2-5-9) | 45 % |
+| small normal, 35 min | 3-22 | 16-11-13 (seeds 3-12: 9-6-5, main 4-2-14) | 59 % |
+| small easy, 35 min | 3-22 | 0-0-40 (seeds 3-12 main 0-0-20) | - |
+
+(Small normal was measured before the review round, whose changes do not touch normal
+except the harvester sale fixes.) No AI errors. Hard stays at the Raiders' edge of even
+(40-45 %, about +-9 % for 30 decided games): the knobs were picked on small hard seeds 3-18
+and medium seeds 3-10, and held-out seeds came out a little lower each time. Before the
+launcher went back to 14 min, small hard was 10-11-11 / 4-6-6 (45 % pooled).
