@@ -3720,3 +3720,18 @@ altitude to `LANDED_ALTITUDE`, `Unit.field_down` makes it a ground target like a
   its own weapons, finding its own targets every 0.3 s, unless the tank holds fire.
 * Smart action: engineers right-clicking an own damaged tank with a free seat **board** it (the engineer inside
   repairs); with the seat taken they repair from outside as before.
+
+## 39. Flame Lamp Tower, Flame Tank, Vulture speed
+
+* **Flame streams.** `WeaponDef.stream` (s of constant fire per burst) and `stream_rest` (s of rest afterwards):
+  `Entity.update_weapons` keeps a per-weapon `stream_t`; every shot costs `cooldown` of the stream, when it is used
+  up the weapon rests for `stream_rest`. A lost target ends the stream. Not saved (a loaded game starts a new stream).
+* **Warhead `flamer`** (mounted flame cannons): infantry x1.0, light x1.0, medium x0.35, heavy x0.12, building x0.55.
+* **Raiders' Lamp Tower** (`light_tower`) has `tower_flame` instead of the autocannon: 16 dmg every 0.3 s, 4.5 tiles
+  (the autocannon reaches 7), 2 s streams with a 1 s rest; during a stream it out-damages the autocannon against
+  infantry and light vehicles. The Coalition's Light Tower is unchanged.
+* **Flame Tank** (`flame_tank`, Raiders only): light armour, 380 hp, 1000 oil flat (no Raiders discount), 20 s, needs
+  a Factory and the Science Center. `tank_flame`: 16 dmg every 0.25 s, 4 tiles, a 3 s stream then 4 s rest, ground only;
+  the fire it starts (`TANK_FLAME_PATCH`) burns just 1 s. Napalm (`roles` now include `flame_tank` and `light_tower`)
+  raises fire damage and duration. Has its own model and engine sound; the Raiders AI builds it (`flame_tank` weight).
+* **Vulture Copter** speed = Hawk speed x1.10 (the Raiders' generic x1.12 speed bonus does not apply to it).
