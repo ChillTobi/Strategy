@@ -421,12 +421,13 @@ def test_map_dict_round_trip_regenerates_the_layout(args):
 #: offshore basins: generator 4 digs an open basin on every river course of
 #: a high-water map, the ring layout included, so that offshore oil fields
 #: are placed by design - the ring network is otherwise generator 3's)
+#: the second digest holds the oil fields: offshore ones carry OFFSHORE_RESERVE_MULT (x2) oil
 RING = [
-    (10, "medium", 2, "open", "adc019e9fac8cac2425494f2ac41ff58", "c07dbc2877e0ff1c",
+    (10, "medium", 2, "open", "adc019e9fac8cac2425494f2ac41ff58", "f7fc38b5a367474b",
      "58c8e5f68bfa3e73"),
-    (6, "large", 4, "open", "b25ac1bc9ff8892c65621933dd6ef23c", "39da971a875fdf68",
+    (6, "large", 4, "open", "b25ac1bc9ff8892c65621933dd6ef23c", "e4079893dd92ad8a",
      "b4abee87d8a2ad5e"),
-    (7, "huge", 5, "mixed", "619211ddbd064b507bf8460d6b1dfc45", "cf2ec42ea6882964",
+    (7, "huge", 5, "mixed", "619211ddbd064b507bf8460d6b1dfc45", "e3600dae46a4c736",
      "7be2b9d79d906d07"),
 ]
 

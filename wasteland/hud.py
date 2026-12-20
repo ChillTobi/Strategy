@@ -4198,11 +4198,13 @@ class Sidebar:
                     lines.append(("DISABLED - uses no energy, does nothing", Theme.BAD))
                 else:
                     lines.append((f"Energy: {pw}", Theme.GOOD if d.power > 0 else Theme.TEXT_DIM))
-                if e.role == "oil_rig" and e.field_id is not None:
+                if e.role in ("oil_rig", "sea_oil_rig") and e.field_id is not None:
                     try:
                         f = world.map.field_by_id(e.field_id)
                         lines.append((f"Field reserve: {int(f.reserve)}", Theme.AMBER))
-                        if getattr(f, "deep", False):
+                        if getattr(f, "offshore", False):
+                            lines.append(("Offshore field", Theme.AMBER_GLOW))
+                        elif getattr(f, "deep", False):
                             lines.append(("Deep field", Theme.AMBER_GLOW))
                     except (IndexError, AttributeError):
                         pass

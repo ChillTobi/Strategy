@@ -92,7 +92,7 @@ def test_offshore_fields_lie_in_open_water(case):
             assert not m.ground_passable(x, y) and not m.buildable(x, y)
             assert m.offshore_at(x, y) is f and m.field_at(x, y) is None
         assert not f.deep
-        assert f.reserve == f.capacity == data.OIL_FIELD_RESERVE
+        assert f.reserve == f.capacity == data.OIL_FIELD_RESERVE * data.OFFSHORE_RESERVE_MULT
     assert m.offshore_at(-1, 0) is None and m.offshore_at(0, n) is None
     assert m.land_fields() == [f for f in m.oil_fields if not f.offshore]
     # never on a bridge line: no deck or abutment near

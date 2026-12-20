@@ -1435,6 +1435,10 @@ class Unit(Entity):
             speed *= self.defn.knife.speed_mult         # the knife rush
         naval = self.defn.naval
         ok = world.npassable_px if naval else world.passable_px
+        if naval and self.defn.cargo_capacity and self.cargo > 0.0:
+            # a loaded tanker wallows: up to 20% slower when full
+            speed *= 1.0 - data.TANKER_FULL_SLOWDOWN * min(
+                1.0, self.cargo / max(1.0, float(self.defn.cargo_capacity)))
         if not air and not naval:
             speed *= world.speed_mult_at(self.x, self.y, self.owner)
             if self.uranium:

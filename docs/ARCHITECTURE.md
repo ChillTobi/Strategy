@@ -4599,3 +4599,27 @@ identically (tested on the arena and in the whole-game test).
 ### 53.6 Not done on purpose
 No warships, no AI sea oil rigs or tankers, no escort for a crossing, no evacuation by boat, no
 second pier; one harbor per AI.
+
+## 55. Sea Oil Rig bars, richer offshore fields
+Request: "The sea oil rig does not have a bar that shows how it fills up and the field reserve
+like the other rigs. - the sea reserve has 100% more oil than deep reserves".
+- **Sidebar**: the "Field reserve", fill bar and "Pumps n oil/s" lines of a selected rig were
+  keyed to role `oil_rig` only; they now also apply to `sea_oil_rig` (the field is found with
+  `field_by_id`, which covers offshore fields). Offshore fields are labelled "Offshore field".
+- **Reserve**: `data.OFFSHORE_RESERVE_MULT = 2.0`; the generator gives offshore fields
+  `OIL_FIELD_RESERVE * 2.0 * resource level`. A deep land field has the plain reserve (deep only
+  adds the Drill Improvement pump bonus), so offshore fields hold twice as much. Saved maps keep
+  the reserve they were generated with. Tests: `tests/test_v55_sea_rig_bars.py`.
+
+
+### 55.2 Ships do not fortify, longer Corvette, lighter tanker
+Request: "The boats can't fortify - make the Cannon Boats bigger in the length by 20% - the
+oiltanker can now only hold 1000 and is 20% slower when filled".
+- `UnitDef.can_fortify` is False for naval units: no FORTIFY button or hotkey. The Corvette keeps
+  its `FortifyDef`, which only carries the mark-fire numbers (it still fires at sniper marks).
+- `models.CORVETTE_LENGTH = 1.2` stretches the Corvette's hull along its axis (the turret is not
+  stretched; turret mount and muzzle move with it).
+- Oil Tanker: `cargo_capacity` 1500 -> 1000 (mixed mode stays 600). `step_move` multiplies a
+  naval carrier's speed by `1 - TANKER_FULL_SLOWDOWN * cargo/capacity` (`TANKER_FULL_SLOWDOWN =
+  0.20`), so a full tanker is 20% slower and a half-full one 10%. An old save holding more than
+  1000 oil keeps it (it just counts as full for the slowdown).

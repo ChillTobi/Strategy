@@ -1726,6 +1726,10 @@ def _oil_tanker(f, P) -> UnitModel:
     return UnitModel(body=m, muzzle=(20.0, 6.0))
 
 
+#: the Corvette's hull is 20% longer than first drawn
+CORVETTE_LENGTH = 1.2
+
+
 def _corvette(f, P) -> UnitModel:
     """The Coalition's Corvette: a lean grey hull, a bridge, a rotating auto cannon."""
     m = Model()
@@ -1753,7 +1757,10 @@ def _corvette(f, P) -> UnitModel:
     t.add(box_at(-1.8, -2.0, 2.2, 1.8, 2.0, 4.2, P.main))
     t.add(cyl_between((1.0, -0.7, 3.4), (7.8, -0.7, 3.4), 0.45, 6, P.dark))
     t.add(cyl_between((1.0, 0.7, 3.4), (7.8, 0.7, 3.4), 0.45, 6, P.dark))
-    return UnitModel(body=m, turret=t, turret_mount=(11.0, 0.0), muzzle=(18.0, 8.0))
+    # 20% longer hull (user request): stretch the body along the ship's axis only
+    return UnitModel(body=m.scale(CORVETTE_LENGTH, 1.0, 1.0), turret=t,
+                     turret_mount=(11.0 * CORVETTE_LENGTH, 0.0),
+                     muzzle=(18.0 * CORVETTE_LENGTH, 8.0))
 
 
 def _u_boat(f, P) -> UnitModel:

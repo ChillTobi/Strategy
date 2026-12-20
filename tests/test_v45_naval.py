@@ -84,7 +84,7 @@ def test_prices_and_numbers(fac):
     assert harbor.cost == 3500 and rig.cost == 1200
     assert ref.cost == 2000 and ref.naval_cost == 2500 and ref.water_mode == "partial"
     assert rig.pump_rate == 50.0 and rig.water_mode == "sea"
-    assert tk.cargo_capacity == 1500 and tk.mixed_capacity == 600 and tk.crane
+    assert tk.cargo_capacity == 1000 and tk.mixed_capacity == 600 and tk.crane
     assert tk.speed < data.unit_def(fac, "harvester").speed
     assert tk.speed < data.unit_def(fac, "buggy" if fac == "raiders" else "patrol_jeep").speed
     assert harbor.weapons and harbor.weapons[0] == "harbor_cannon"
@@ -144,7 +144,7 @@ def test_water_refinery_costs_more_docks_and_brings_a_tanker(fac):
 
 def test_tanker_hauls_sea_oil_and_mixed_mode_caps_at_600():
     w, hb, rig, ref, tanker = _scene()
-    assert tanker.tank_capacity == 1500
+    assert tanker.tank_capacity == 1000
     _to_harbor(w, hb, tanker)
     assert w.cmd_tank_mode([tanker.id], "mixed") is True
     assert tanker.tank_capacity == 600
@@ -154,7 +154,7 @@ def test_tanker_hauls_sea_oil_and_mixed_mode_caps_at_600():
     w.cmd_tank_haul([tanker.id], rig.id)
     _run(w, 150)
     assert w.players[0].oil > 100.0 + 1000.0
-    assert tanker.cargo <= 1500.0 + 1e-6
+    assert tanker.cargo <= 1000.0 + 1e-6
 
 
 def test_mixed_mode_refused_with_too_much_oil_on_board():
