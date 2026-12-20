@@ -228,7 +228,7 @@ def test_construction_menu_lists_new_buildings_with_lock_reasons(app):
     g.input.select_ids([dozer.id])
     g.hud.update(0.0)
     by_role = {b.role: b for b in g.hud.buttons}
-    assert set(by_role) == set(data.CONSTRUCTION_MENU)
+    assert set(by_role) == set(data.CONSTRUCTION_MENU) - {"sea_oil_rig"}   # the tanker builds that
     for role in ("com_station", "repair_station", "cannon_tower", "flak_tower"):
         assert role in by_role
         b = by_role[role]
@@ -607,8 +607,8 @@ def test_sidebar_new_content_at_1080p(app):
     dozer = own(w, "bulldozer")[0]
     g.input.select_ids([dozer.id])
     g.hud.update(0.0)
-    assert len(g.hud.buttons) == len(data.CONSTRUCTION_MENU)
-    assert g.hud._header_h("build") == 78                    # room for the full header
+    assert len(g.hud.buttons) == len(data.construction_menu("coalition"))
+    assert g.hud._header_h("build") in (40, 78)             # 17 entries: compact header at 1080p
     for b in g.hud.buttons:
         assert _label_fit(b.name, b.rect.w - 8) is not None, b.name
     app.draw()

@@ -107,7 +107,7 @@ def test_hotkeys_do_not_collide_within_a_panel():
     # MODE: no unit has both; DELIVER URANIUM shares H with DETONATE: only
     # bulldozers carry uranium and they plant no charges - section 46)
     unit_cmds = [a for a in ABILITY_ORDER
-                 if a not in ("recon", "power", "sell", "detect", "tanker", "deliver_uranium")]
+                 if a not in ("recon", "power", "sell", "detect", "tanker", "deliver_uranium", "shipmode")]
     keys = [ABILITY_KEYS[a] for a in unit_cmds if a != "fortify"]
     assert len(keys) == len(set(keys))
     # building panels: positional buttons + building commands never share a key

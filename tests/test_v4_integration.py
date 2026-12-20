@@ -299,8 +299,10 @@ def test_placing_label_does_not_cover_the_hotkey_badge(make_app, monkeypatch):
     drawn = _drawn_texts(monkeypatch)
     app.draw()
     placing = [p for s, p in drawn if s == "PLACING"]
-    assert placing
     r = b.rect
+    if r.h < 32:                          # 17 entries at 720p: the pulsing frame says it
+        return
+    assert placing
     if r.h < 44:                          # the compact menu: label between the badges
         x, _ = placing[0]
         img_w = hud_mod.text("PLACING", 11, (0, 0, 0), True).get_width()

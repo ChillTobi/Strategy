@@ -513,6 +513,7 @@ class BridgeMixin:
         W = m.width
         for tx, ty in bd.tiles:
             self.pf.set_terrain(tx, ty, ok)
+            self.npf.set_terrain(tx, ty, not m.ship_blocked(tx, ty))    # ships (section 49)
             self._speed[ty * W + tx] = m.speed_mult(tx, ty)
         # a rig / refinery dock may have stood on the deck (or may move back
         # off a makeshift spot): never leave a dock on the water

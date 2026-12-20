@@ -26,7 +26,7 @@ from . import data
 from .entities import (FIRE_HOLD, FORTIFIED_REASON, NO_LAND_ROUTE_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, angdiff, gap,
                        point_rect_dist)
 from .bridges import BridgeMixin
-from .mapgen import GENERATOR_VERSION, MOUNTAIN, OIL, GameMap, OilField
+from .mapgen import GENERATOR_VERSION, MOUNTAIN, OIL, WATER, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
 from .settings import (DIFFICULTIES, HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
                        RESOURCE_LEVELS, SIM_DT, TILE, WATER_LEVELS, WEATHERS)
@@ -81,7 +81,7 @@ MARK_RANGE_REASON = "Out of range - place between the rings and fortify"
 _SMART_ALIASES = {"park": "repair", "board": "pickup", "bombard": "attack", "ram": "attack",
                   "harvest_field": "harvest", "collect": "harvest", "remote": "sabotage",
                   "garrison": "pickup", "take_uranium": "collect",
-                  "deliver_uranium": "unload"}
+                  "deliver_uranium": "unload", "haul": "harvest", "tank_unload": "harvest"}
 #: px added to a target's score (``World.target_score``) when the weapons
 #: do no damage to it at all (scaled by the missing effectiveness)
 TARGET_EFF_WEIGHT = 4 * TILE
@@ -91,8 +91,8 @@ DEEP_FIELD_NOTE = "Deep field - needs an oil rig"
 SURFACE_DEPLETED_NOTE = "Surface oil depleted - build an oil rig"
 #: offshore oil fields (section 48, map generator 4): for the naval units that
 #: come later - no rig, harvester, tanker or AI plan uses them yet
-OFFSHORE_OIL_REASON = "Offshore oil - needs naval units"
-OFFSHORE_FIELD_NOTE = "Offshore oil field - needs naval units (coming later)"
+OFFSHORE_OIL_REASON = "Offshore oil - needs a Sea Oil Rig"
+OFFSHORE_FIELD_NOTE = "Offshore oil field - needs a Sea Oil Rig (Harbor + Oil Tanker)"
 #: sniper designation refusals (section 14)
 DESIGNATE_RANGE_REASON = "Out of range"
 DESIGNATE_TARGET_REASON = "Designate an enemy vehicle or soldier"
@@ -138,6 +138,9 @@ BUILDING_RISE: Dict[Tuple[str, str], Tuple[float, float]] = {
     ("coalition", "missile_launcher"): (14, 12), ("raiders", "missile_launcher"): (14, 12),
     # oil reservoir (section 23)
     ("coalition", "oil_reservoir"): (10, 12), ("raiders", "oil_reservoir"): (10, 12),
+    # harbor and sea oil rig (section 45; measured from the sprites)
+    ("coalition", "harbor"): (12, 14), ("raiders", "harbor"): (12, 14),
+    ("coalition", "sea_oil_rig"): (17, 18), ("raiders", "sea_oil_rig"): (17, 18),
     # neutral fortified ruins (section 22)
     ("coalition", "garrison_low"): (18, 16), ("raiders", "garrison_low"): (18, 16),
     ("coalition", "garrison_mid"): (29, 21), ("raiders", "garrison_mid"): (29, 21),
@@ -379,7 +382,7 @@ class World(StormMixin, BridgeMixin):
         #: per player: world time of the last "under_attack" event
         self.under_attack_t: List[float] = [-1e9] * len(slots)
         self._help_t: Dict[int, float] = {}     # victim id -> last call for help
-        self.depleted_fields: List[int] = [f.id for f in m.oil_fields if f.reserve <= 0]
+        self.depleted_fields: List[int] = [f.id for f in m.all_fields if f.reserve <= 0]
         #: temporary fog reveals: dicts with "pid", "x", "y" (world px),
         #: "radius" (px), "until" (world time), "kind" ("recon": com station;
         #: "flash": a glimpse of a long-range shooter, with its id as "src")
@@ -433,6 +436,9 @@ class World(StormMixin, BridgeMixin):
         #: fire id -> tiles it adds to the path finder's cost overlay (derived)
         self._fire_cells: Dict[int, List[Tuple[int, int]]] = {}
         self.pf = PathFinder(W, H, m.ground_passable)
+        #: ships (section 45) move on WATER only: their own path finder; buildings standing
+        #: in the water (harbor, refinery dock, sea rigs) block it
+        self.npf = PathFinder(W, H, lambda x, y: not m.ship_blocked(x, y))
         # ground units never drive over an oil field (section 37): its tiles are blocked for
         # path finding like a building (placement still uses the terrain layer);
         # offshore fields (section 48) are open water already
@@ -579,6 +585,7 @@ class World(StormMixin, BridgeMixin):
         if b.defn.requires_oil_field:
             f = self.map.field_at(b.tx, b.ty)
             b.field_id = f.id if f is not None else None
+        b.in_water = any(self.map.tile(x, y) == WATER for (x, y) in b.tiles())
         self._buckets_dirty = True
         self._refresh_docks()
         return b
@@ -594,6 +601,9 @@ class World(StormMixin, BridgeMixin):
         for (x, y) in b.blocked_tiles():
             if self.map.in_bounds(x, y):
                 self.pf.set_blocked(x, y, True)
+        for (x, y) in b.tiles():
+            if self.map.tile(x, y) == WATER:
+                self.npf.set_blocked(x, y, True)
 
     def refresh_terrain(self) -> None:
         """Re-read terrain passability / speed after the map tiles were edited
@@ -601,6 +611,7 @@ class World(StormMixin, BridgeMixin):
         m = self.map
         self._sync_bridges()
         self.pf.reset_static(m.ground_passable)
+        self.npf.reset_static(lambda x, y: not m.ship_blocked(x, y))
         self._speed = [m.speed_mult(tx, ty) for ty in range(m.height) for tx in range(m.width)]
         self._refresh_docks()
         self._read_levels()
@@ -714,6 +725,14 @@ class World(StormMixin, BridgeMixin):
 
     def passable_px(self, x: float, y: float) -> bool:
         return self.pf.passable(int(x // TILE), int(y // TILE))
+
+    def npassable_px(self, x: float, y: float) -> bool:
+        """Open water (no building) at world point (x, y): where ships sail."""
+        return self.npf.passable(int(x // TILE), int(y // TILE))
+
+    def pf_of(self, u) -> PathFinder:
+        """The path finder of ``u``'s domain (ships: water, the rest: land)."""
+        return self.npf if u.defn.naval else self.pf
 
     def fire_spot(self, u: Unit, x: float, y: float, rng: float,
                   min_rng: float = 0.0) -> Optional[Tuple[float, float]]:
@@ -1195,13 +1214,15 @@ class World(StormMixin, BridgeMixin):
         W = m.width
         explored = p.explored if (self.fog_of_war and not p.is_ai) else None
         field = None
+        wm = defn.water_mode
+        n_water = n_land = 0
         for y in range(ty, ty + h):
             for x in range(tx, tx + w):
                 if not m.in_bounds(x, y):
                     return "Out of bounds"
                 if explored is not None and not explored[y * W + x]:
                     return "Unexplored area"
-                if defn.requires_oil_field and m.offshore_at(x, y) is not None:
+                if defn.requires_oil_field and wm != "sea" and m.offshore_at(x, y) is not None:
                     return OFFSHORE_OIL_REASON          # (section 48)
                 bid = self.building_grid[y * W + x]
                 if bid:
@@ -1210,6 +1231,19 @@ class World(StormMixin, BridgeMixin):
                             or self.tile_visible(pid, x, y)):
                         return "Blocked by a building"
                     return "Cannot build here"      # do not reveal hidden buildings
+                if wm and m.tile(x, y) == WATER:
+                    if p.is_ai and wm != "sea":
+                        return "Terrain is blocked"     # the computer player builds on land only
+                    n_water += 1
+                    if wm == "sea":
+                        f = m.offshore_at(x, y)
+                        if f is None or (field is not None and f is not field):
+                            return "Must be placed on an offshore oil field"
+                        field = f
+                    continue
+                if wm == "sea":
+                    return "Must be placed in the water"
+                n_land += 1
                 if not self.pf.terrain_passable(x, y):
                     return "Terrain is blocked"
                 if defn.requires_oil_field:
@@ -1221,6 +1255,12 @@ class World(StormMixin, BridgeMixin):
                     field = f
                 elif not m.buildable(x, y):
                     return "Cannot build here"
+        if wm == "shore" and (n_water == 0 or n_land == 0):
+            return "Must be built on the shore, partly in the water"
+        if wm in ("shore", "partial") and n_water and (
+                n_land == 0 or not any(self.npf.passable(rx, ry)
+                                       for rx, ry in self._ring_rect(tx, ty, w, h))):
+            return "No open water next to it" if n_land else "Must touch the land"
         if self._rad_zones and any(self.radiation_at((x + 0.5) * TILE, (y + 0.5) * TILE, False) > 0.0
                                    for y in range(ty, ty + h) for x in range(tx, tx + w)):
             return RADIATION_BUILD_REASON           # (section 46)
@@ -1233,6 +1273,8 @@ class World(StormMixin, BridgeMixin):
                     return URANIUM_CRATE_BUILD_REASON
                 return "Cannot build here"          # (do not reveal it under the fog)
         if defn.requires_oil_field:
+            if field is None:
+                return "Must be placed on an oil field"
             if field.reserve <= 0:
                 return "Oil field is depleted"
             for e in self.entities.values():
@@ -1251,9 +1293,30 @@ class World(StormMixin, BridgeMixin):
             if (e.kind == "unit" and e.alive and e.owner == pid and e.immobile
                     and x0 - 2 <= e.x <= x1 + 2 and y0 - 2 <= e.y <= y1 + 2):
                 return "Blocked by a fortified unit"
+        ring = self._ring_rect(tx, ty, w, h)
+        if wm == "sea" or (builder is not None and builder.defn.naval):
+            ships = [builder] if builder is not None else [
+                u for u in self.entities.values()
+                if u.kind == "unit" and u.owner == pid and u.alive and u.builds and u.defn.naval]
+            if not ships:
+                return "Needs an oil tanker in mixed mode (crane)"
+            npf = self.npf
+            comps = set()
+            for u in ships:
+                utx, uty = u.tile()
+                c = npf.component(utx, uty)
+                if not c:
+                    near = npf.nearest_passable(utx, uty, max_radius=4)
+                    c = npf.component(*near) if near is not None else 0
+                if c:
+                    comps.add(c)
+            if comps and not any(npf.passable(rx, ry) and npf.component(rx, ry) in comps
+                                 for rx, ry in ring):
+                return "The tanker cannot reach this place"
+            return ""
         comps = self._builder_components(pid, builder)
         if comps and not any(self.pf.passable(rx, ry) and self.pf.component(rx, ry) in comps
-                             for rx, ry in self._ring_rect(tx, ty, w, h)):
+                             for rx, ry in ring):
             return "Bulldozer cannot reach this place"
         return ""
 
@@ -1428,11 +1491,14 @@ class World(StormMixin, BridgeMixin):
         if len(units) == 1 and not avoid:
             out[units[0].id] = (x, y)
             return out
-        for air in (False, True):
-            group = [u for u in units if u.is_air == air]
+        for dom in ("ground", "naval", "air"):
+            air = dom == "air"
+            group = [u for u in units if ("air" if u.is_air else
+                                          "naval" if u.defn.naval else "ground") == dom]
             if not group:
                 continue
             n = len(group)
+            fpf = self.npf if dom == "naval" else self.pf
             if air:
                 spacing = 40.0
             else:
@@ -1442,17 +1508,17 @@ class World(StormMixin, BridgeMixin):
             gx, gy = x, y
             if not air:
                 tx, ty = int(x // TILE), int(y // TILE)
-                near = self.pf.nearest_passable(tx, ty)
+                near = fpf.nearest_passable(tx, ty, max_radius=40 if dom == "naval" else 12)
                 if near is not None:
-                    shore = self._own_land_goal(group, near)
+                    shore = self._own_land_goal(group, near) if dom == "ground" else None
                     if shore is not None:
                         # the goal is on other land (section 47): the slots
                         # spread on the units' own land, around its nearest
                         # point to the goal (they drive to the shore)
                         near = shore
                         gx, gy = (near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE
-                    comp = self.pf.component(*near)
-                    if self.levels is not None:
+                    comp = fpf.component(*near)
+                    if self.levels is not None and dom == "ground":
                         # plateaus (section 45): slots on the goal's level
                         # first, so half the group does not end up at the
                         # foot of the cliff
@@ -1483,13 +1549,13 @@ class World(StormMixin, BridgeMixin):
                             continue
                         if not air:
                             ptx, pty = int(px // TILE), int(py // TILE)
-                            if not self.pf.passable(ptx, pty):
+                            if not fpf.passable(ptx, pty):
                                 continue
-                            if comp and self.pf.component(ptx, pty) != comp:
+                            if comp and fpf.component(ptx, pty) != comp:
                                 continue
                             if avoid and (ptx, pty) in avoid:
                                 continue
-                            if want_lv is not None and not self._on_level(ptx, pty, want_lv):
+                            if want_lv is not None and dom == "ground" and not self._on_level(ptx, pty, want_lv):
                                 continue
                         if goal_lv is not None:
                             if (px, py) in taken:
@@ -1944,6 +2010,10 @@ class World(StormMixin, BridgeMixin):
                 h.return_cargo(self, target)
         elif plan.get("harvest"):
             self.cmd_harvest(ids_of("harvest"), target.id)
+        if plan.get("haul"):
+            self.cmd_tank_haul(ids_of("haul"), target.id)
+        if plan.get("tank_unload"):
+            self.cmd_tank_unload(ids_of("tank_unload"), target.id)
         if plan.get("harvest_field"):
             f = self.field_at_px(x, y)
             if f is not None:
@@ -2017,7 +2087,7 @@ class World(StormMixin, BridgeMixin):
         ``build_queued``); an idle / otherwise busy bulldozer starts at once.
         """
         dozer = self.get(dozer_id)
-        if dozer is None or dozer.kind != "unit" or not dozer.defn.can_build:
+        if dozer is None or dozer.kind != "unit" or not dozer.builds:
             return False
         pid = dozer.owner
         p = self.players[pid]
@@ -2030,12 +2100,13 @@ class World(StormMixin, BridgeMixin):
             self.emit("cannot_build", pid=pid, reason=problem)
             return False
         defn = data.building_def(p.faction, role)
-        if p.oil < defn.cost:
+        cost = self.build_cost(pid, role, tx, ty)
+        if p.oil < cost:
             self.emit("insufficient_oil", pid=pid)
             return False
-        p.oil -= defn.cost
+        p.oil -= cost
         b = self.spawn_building(pid, role, tx, ty, complete=False)
-        b.paid = float(defn.cost)
+        b.paid = float(cost)
         self.emit("building_placed", pid=pid, id=b.id, role=role)
         self._nudge_units_from(b)
         self._repath_through(set(b.blocked_tiles()))
@@ -2046,6 +2117,17 @@ class World(StormMixin, BridgeMixin):
         else:
             self.cmd_resume_build([dozer.id], b.id)
         return True
+
+    def build_cost(self, pid: int, role: str, tx: int, ty: int) -> int:
+        """Oil ``role`` costs at (tx, ty): a refinery standing partly in the water
+        costs its naval price (section 45)."""
+        defn = data.building_def(self.players[pid].faction, role)
+        if defn.naval_cost:
+            w, h = defn.footprint
+            if any(self.map.tile(x, y) == WATER for y in range(ty, ty + h)
+                   for x in range(tx, tx + w) if self.map.in_bounds(x, y)):
+                return defn.naval_cost
+        return defn.cost
 
     def _building_now(self, dozer: Unit) -> bool:
         """Is ``dozer`` on a construction job (current site or queued ones)?"""
@@ -2103,11 +2185,11 @@ class World(StormMixin, BridgeMixin):
             return
         problem = self.construction_problem(site.owner, site.role)
         if problem:
-            if any(u.defn.can_build and u.owner == site.owner for u in self._units(dozer_ids)):
+            if any(u.builds and u.owner == site.owner for u in self._units(dozer_ids)):
                 self.emit("cannot_build", pid=site.owner, reason=problem)
             return
         for u in self._units(dozer_ids):
-            if not u.defn.can_build or u.owner != site.owner:
+            if not u.builds or u.owner != site.owner:
                 continue
             u.clear_orders(self)
             u.order = "build"
@@ -6937,6 +7019,7 @@ class World(StormMixin, BridgeMixin):
         target = self._smart_target(units, self.entity_at(x, y, visible_to=pid), x, y)
         plan = self._smart_plan(units, target, x, y)
         for kind in ("bomb", "pickup", "board", "unload", "repair", "park", "land", "harvest",
+                     "haul", "tank_unload",
                      "rebuild_bridge", "repair_bridge", "collect", "deliver_uranium",
                      "take_uranium", "harvest_field", "build", "repair_building", "heal",
                      "field_repair", "sabotage",
@@ -7141,14 +7224,23 @@ class World(StormMixin, BridgeMixin):
                 if hv:
                     plan["harvest"] = hv
                     rest = [u for u in rest if u not in hv]
+            elif target.role == "sea_oil_rig" and target.complete:
+                tk = [u for u in rest if u.defn.naval and u.defn.cargo_capacity]
+                if tk:
+                    plan["haul"] = tk
+                    rest = [u for u in rest if u not in tk]
             elif target.role == "refinery" and target.complete:
                 hv = [u for u in rest if u.defn.can_harvest and u.cargo > 0]
                 if hv:
                     plan["unload_oil"] = hv
                     plan["harvest"] = hv
                     rest = [u for u in rest if u not in hv]
+                tk = [u for u in rest if u.defn.naval and u.defn.cargo_capacity and u.cargo > 0]
+                if tk and target.in_water:
+                    plan["tank_unload"] = tk
+                    rest = [u for u in rest if u not in tk]
             if not target.complete:
-                dz = [u for u in rest if u.defn.can_build]
+                dz = [u for u in rest if u.builds]
                 if dz:
                     plan["build"] = dz
                     rest = [u for u in rest if u not in dz]
@@ -7207,6 +7299,11 @@ class World(StormMixin, BridgeMixin):
         first thing next tick (the unit keeps waiting with ``path_pending``).
         """
         q = self.path_queue
+        if q:
+            for uid in [i for i in q if getattr(self.entities.get(i), "kind", "") == "unit"
+                        and self.entities[i].defn.naval]:
+                q.remove(uid)
+                self._ship_path(self.entities[uid])
         pf = self.pf
         work0 = pf.work
         searched = 0
@@ -7276,6 +7373,29 @@ class World(StormMixin, BridgeMixin):
                 continue
             u.path_pending = False
             u.path = list(path)
+
+    def _ship_path(self, u: Unit) -> None:
+        """Path of a ship over water (computed at once: few ships, small grids)."""
+        if not u.alive or not u.path_pending:
+            return
+        u.path_pending = False
+        if u.goal is None:
+            return
+        npf = self.npf
+        gx, gy = u.goal
+        gtx, gty = int(gx // TILE), int(gy // TILE)
+        if not npf.passable(gtx, gty):
+            near = npf.nearest_passable(gtx, gty, max_radius=40)
+            if near is None:
+                u.stop_moving()
+                return
+            gx, gy = (near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE
+        u.goal = (gx, gy)
+        path = npf.find_path(u.x, u.y, gx, gy, clearance=min(14.0, u.radius))
+        if not path:
+            u.stop_moving()
+            return
+        u.path = list(path)
 
     @staticmethod
     def _share(shared, u: Unit, goal, path, search) -> None:
@@ -7355,11 +7475,13 @@ class World(StormMixin, BridgeMixin):
         out += [(x, ty - 1) for x in north]
         return out
 
-    def spawn_spot(self, b: Building) -> Optional[Tuple[float, float]]:
-        """Free passable tile centre next to the building's exit (south first)."""
+    def spawn_spot(self, b: Building, naval: bool = False) -> Optional[Tuple[float, float]]:
+        """Free passable tile centre next to the building's exit (south first); ships
+        appear on open water next to it."""
         first = None
+        grid = self.npf if naval else self.pf
         for tx, ty in self._ring_tiles(b):
-            if not self.pf.passable(tx, ty):
+            if not grid.passable(tx, ty):
                 continue
             cx, cy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
             if first is None:
@@ -7972,6 +8094,8 @@ class World(StormMixin, BridgeMixin):
                 self.building_grid[y * W + x] = 0
                 if (x, y) in blocked:
                     self.pf.set_blocked(x, y, False)
+                if self.map.tile(x, y) == WATER:
+                    self.npf.set_blocked(x, y, False)
         occ = self.get(e.docked_id)
         if occ is not None and occ.kind == "unit":
             occ.dock_id = None
@@ -8042,8 +8166,12 @@ class World(StormMixin, BridgeMixin):
         self._update_power()
         if b.defn.free_unit and not b.free_unit_given:
             b.free_unit_given = True
-            spot = self.spawn_spot(b) or (b.x, b.y + b.h * TILE / 2 + TILE / 2)
-            u = self.spawn_unit(b.owner, b.defn.free_unit, spot[0], spot[1])
+            free_role = b.defn.free_unit
+            if b.in_water and b.defn.water_free_unit:
+                free_role = b.defn.water_free_unit      # a ship instead of a harvester
+            naval = data.unit_def(b.faction, free_role).naval
+            spot = self.spawn_spot(b, naval) or (b.x, b.y + b.h * TILE / 2 + TILE / 2)
+            u = self.spawn_unit(b.owner, free_role, spot[0], spot[1])
             u.paid = 0.0                # nothing was paid for it: sells for nothing
             b.free_unit_id = u.id
             self.emit("unit_ready", pid=b.owner, id=u.id, role=u.role)
@@ -8071,7 +8199,7 @@ class World(StormMixin, BridgeMixin):
             if occ is not None and occ.kind == "unit" and occ.dock_id == b.id:
                 pos = self.pad_hover_spot(b)      # the landing slot is taken
         else:
-            pos = self.spawn_spot(b)
+            pos = self.spawn_spot(b, udef.naval)
             if pos is None:
                 return      # exit blocked - hold the finished unit
         b.queue.pop(0)
@@ -8097,7 +8225,7 @@ class World(StormMixin, BridgeMixin):
                 dx, dy, d = 0.0, 1.0, 1.0
             off = 1.5 * TILE + (self.tick % 3) * 6
             tx, ty = u.x + dx / d * off, u.y + dy / d * off
-            if udef.flying or self.passable_px(tx, ty):
+            if udef.flying or (self.npassable_px if udef.naval else self.passable_px)(tx, ty):
                 u.order = "move"
                 u.set_goal(self, tx, ty)
 
@@ -8105,8 +8233,8 @@ class World(StormMixin, BridgeMixin):
         """Pump oil from the rig's field into its storage."""
         if rig.field_id is None:
             return
-        field = self.map.oil_fields[rig.field_id]
-        if field.reserve <= 0:
+        field = self.map.field_by_id(rig.field_id)
+        if field is None or field.reserve <= 0:
             return
         space = rig.defn.storage - rig.stored_oil
         if space <= 0:
@@ -8123,14 +8251,15 @@ class World(StormMixin, BridgeMixin):
     def pump_rate(self, rig: Building) -> float:
         """Oil / s ``rig`` pumps (deep fields: upgrade bonus)."""
         rate = rig.defn.pump_rate
-        if rig.field_id is not None and self.map.oil_fields[rig.field_id].deep:
+        if rig.field_id is not None and getattr(self.map.field_by_id(rig.field_id), "deep", False):
             rate *= self.upgrade_factor(rig.owner, rig.role, "pump_mult")
         return rate
 
     def field_dry(self, rig: Building) -> bool:
         if rig.field_id is None:
             return True
-        return self.map.oil_fields[rig.field_id].reserve <= 0
+        f = self.map.field_by_id(rig.field_id)
+        return f is None or f.reserve <= 0
 
     def rig_usable(self, rig: Entity, pid: int) -> bool:
         """Is ``rig`` an alive, completed own rig that has (or will have) oil?"""
@@ -8184,6 +8313,130 @@ class World(StormMixin, BridgeMixin):
                 best, bestd = e, d
         return best
 
+    # -- naval update (section 45) -----------------------------------------------
+    def ship_berth(self, b: Building, u: Unit) -> Optional[Tuple[float, float]]:
+        """Open water tile (centre, px) next to building ``b`` nearest to ship ``u``
+        (in the water body it sails in; tiles other ships sit on count further)."""
+        npf = self.npf
+        utx, uty = u.tile()
+        comp = npf.component(utx, uty)
+        best, bestd = None, 1e18
+        for tx, ty in self._ring_tiles(b):
+            if not npf.passable(tx, ty) or (comp and npf.component(tx, ty) != comp):
+                continue
+            cx, cy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+            d = math.hypot(cx - u.x, cy - u.y)
+            if any(e.kind == "unit" and e is not u and e.alive and e.defn.naval
+                   and abs(e.x - cx) < TILE * 0.6 and abs(e.y - cy) < TILE * 0.6
+                   for e in self._query(cx, cy, TILE)):
+                d += 4 * TILE
+            if d < bestd:
+                best, bestd = (cx, cy), d
+        return best
+
+    def ship_build_spot(self, site: Building, unit: Unit, attempt: int = 0
+                        ) -> Tuple[float, float]:
+        """Where a tanker with its crane up sails to work on ``site`` (open water next
+        to it, ``attempt`` cycles through the candidates)."""
+        npf = self.npf
+        comp = npf.component(*unit.tile())
+        cands = []
+        for tx, ty in self._ring_tiles(site):
+            if npf.passable(tx, ty) and (not comp or npf.component(tx, ty) == comp):
+                cx, cy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+                cands.append(((cx - unit.x) ** 2 + (cy - unit.y) ** 2, cx, cy))
+        if not cands:
+            return unit.x, unit.y
+        cands.sort()
+        _d, cx, cy = cands[attempt % len(cands)]
+        return cx, cy
+
+    def nearest_naval_refinery(self, pid: int, x: float, y: float) -> Optional[Building]:
+        """The own working refinery standing in the water (with a dock for ships)
+        nearest to (x, y)."""
+        best, bestd = None, 1e18
+        for e in self.entities.values():
+            if (e.kind != "building" or e.owner != pid or e.role != "refinery" or not e.in_water
+                    or not e.complete or not e.alive or not e.enabled):
+                continue
+            d = math.hypot(e.x - x, e.y - y)
+            if d < bestd:
+                best, bestd = e, d
+        return best
+
+    def harbor_repair(self, b: Building, dt: float) -> None:
+        """A working harbor repairs the own ships around it for a little oil."""
+        if not b.powered:
+            return
+        p = self.players[b.owner]
+        rng = 7 * TILE
+        for u in self._query(b.x, b.y, rng + TILE):
+            if (u.kind != "unit" or u.owner != b.owner or not u.alive or not u.defn.naval
+                    or u.hp >= u.max_hp - 1e-6 or math.hypot(u.x - b.x, u.y - b.y) > rng):
+                continue
+            amt = min(b.defn.ship_repair * dt, u.max_hp - u.hp)
+            cost = amt * u.defn.cost / max(1.0, u.max_hp) * b.defn.repair_cost
+            if p.oil < cost:
+                continue
+            p.oil -= cost
+            u.hp += amt
+
+    def cmd_tank_haul(self, ids, rig_id: int) -> None:
+        """Order oil tanker ships to haul the oil of a sea oil rig to a refinery."""
+        rig = self.get(rig_id)
+        if rig is None or rig.kind != "building" or rig.role != "sea_oil_rig":
+            return
+        for u in self._units(ids):
+            if u.defn.naval and u.defn.cargo_capacity and u.owner == rig.owner:
+                if self.ship_berth(rig, u) is None:
+                    self.emit("cannot_build", pid=u.owner,
+                              reason="No sea route: the rig is in another body of water")
+                    continue
+                u.clear_orders(self)
+                u.order = "tank"
+                u.tank_rig = rig.id
+                u.tank_state = "to_ref" if u.cargo >= u.tank_capacity - 1e-6 else "to_rig"
+                u.wait_t = 0.0
+
+    def cmd_tank_unload(self, ids, ref_id: int) -> None:
+        """Order oil tanker ships to unload at refinery ``ref_id`` (standing in the water)."""
+        ref = self.get(ref_id)
+        if ref is None or ref.kind != "building" or ref.role != "refinery" or not ref.in_water:
+            return
+        for u in self._units(ids):
+            if u.defn.naval and u.defn.cargo_capacity and u.owner == ref.owner:
+                if self.ship_berth(ref, u) is None:
+                    self.emit("cannot_build", pid=u.owner,
+                              reason="No sea route: the refinery is in another body of water")
+                    continue
+                keep = u.tank_rig
+                u.clear_orders(self)
+                u.order = "tank"
+                u.tank_rig = keep
+                u.tank_state = "to_ref"
+                u.wait_t = 0.0
+
+    def cmd_tank_mode(self, ids, mode: str) -> bool:
+        """Switch oil tanker ships between "transport" (1500 oil) and "mixed" (600 oil
+        and a crane that builds).  Refused while more oil is on board than fits."""
+        if mode not in ("transport", "mixed"):
+            return False
+        done = False
+        for u in self._units(ids):
+            if not u.defn.crane:
+                continue
+            if mode == "mixed" and u.cargo > u.defn.mixed_capacity + 1e-6:
+                self.emit("cannot_build", pid=u.owner,
+                          reason="Too much oil on board for mixed mode (600 max)")
+                continue
+            if u.tank_mode != mode:
+                u.tank_mode = mode
+                if mode == "mixed" and u.order == "tank":
+                    u.clear_orders(self)
+                    u.become_idle()
+                done = True
+        return done
+
     def harvester_seek_work(self, u: Unit, exclude: Optional[int] = None) -> None:
         """Send an idle (or redirected) harvester to the best rig / refinery."""
         cap = u.defn.cargo_capacity
@@ -8231,12 +8484,11 @@ class World(StormMixin, BridgeMixin):
         """The oil field with id ``field_id`` (or None)."""
         if field_id is None:
             return None
-        fields = self.map.oil_fields
         try:
             i = int(field_id)
         except (TypeError, ValueError):
             return None
-        return fields[i] if 0 <= i < len(fields) else None
+        return self.map.field_by_id(i)
 
     def field_rig(self, field_id) -> Optional[Building]:
         """The oil rig (or rig construction site, any owner) on a field."""
@@ -8598,6 +8850,7 @@ class World(StormMixin, BridgeMixin):
                 e.update(self, dt)
         ground: List[Unit] = []
         air: List[Unit] = []
+        ships: List[Unit] = []
         crushers: List[Tuple[Unit, float, float]] = []
         trophies: List[Unit] = []
         for e in ents:
@@ -8606,7 +8859,7 @@ class World(StormMixin, BridgeMixin):
                 x0, y0 = e.x, e.y
                 e.update(self, dt)
                 if e.alive:
-                    (air if e.is_air else ground).append(e)
+                    (air if e.is_air else ships if d.naval else ground).append(e)
                     if d.crushes and not e.is_air and (e.x != x0 or e.y != y0):
                         crushers.append((e, e.x - x0, e.y - y0))
                     if d.trophy is not None and e.trophy_cd <= 0.0:
@@ -8615,6 +8868,8 @@ class World(StormMixin, BridgeMixin):
             self._crush(crushers)
             ground = [u for u in ground if u.alive]
         self._separate(ground, air, dt)
+        if ships:
+            self._separate_ships(ships, dt)
         if self.fires:
             self._update_fires(dt)
         if self.charges:
@@ -8973,6 +9228,45 @@ class World(StormMixin, BridgeMixin):
                 a.y -= dy / d * ka
                 b.x += dx / d * kb
                 b.y += dy / d * kb
+
+    def _separate_ships(self, ships: List[Unit], dt: float) -> None:
+        """Soft separation between ships (open water only; there are few of them)."""
+        npf = self.npf
+        n = len(ships)
+        for i in range(n):
+            a = ships[i]
+            for j in range(i + 1, n):
+                b = ships[j]
+                dx, dy = b.x - a.x, b.y - a.y
+                md = (a.radius + b.radius) * 0.9
+                d2 = dx * dx + dy * dy
+                if d2 >= md * md:
+                    continue
+                d = math.sqrt(d2)
+                if d < 1e-3:
+                    ang = (a.id * 2.399) % (2 * math.pi)
+                    dx, dy, d = math.cos(ang), math.sin(ang), 1.0
+                k = min(md - d, 4.0) * 0.25
+                for u, sgn in ((a, -1.0), (b, 1.0)):
+                    if u.moving and not (a.moving and b.moving):
+                        continue
+                    nx, ny = u.x + sgn * dx / d * k, u.y + sgn * dy / d * k
+                    if npf.passable(int(nx // TILE), int(ny // TILE)):
+                        u.x, u.y = nx, ny
+        for u in ships:                    # push-out of building tiles / land
+            tx, ty = int(u.x // TILE), int(u.y // TILE)
+            if npf.passable(tx, ty):
+                continue
+            near = npf.nearest_passable(tx, ty, max_radius=5)
+            if near is None:
+                continue
+            gx, gy = (near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE
+            dx, dy = gx - u.x, gy - u.y
+            d = math.hypot(dx, dy)
+            step = min(d, PUSH_OUT_SPEED * dt)
+            if d > 1e-6:
+                u.x += dx / d * step
+                u.y += dy / d * step
 
     @staticmethod
     def _push_weight(u: Unit, other: Unit) -> float:

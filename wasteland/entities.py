@@ -622,6 +622,10 @@ class Unit(Entity):
         self.rig_id: Optional[int] = None
         self.refinery_id: Optional[int] = None
         self.dock_id: Optional[int] = None
+        # oil tanker ship (section 45): hauling state, rig / refinery and mode
+        self.tank_state = ""
+        self.tank_rig: Optional[int] = None
+        self.tank_mode = "transport"        # "transport" (1500 oil) | "mixed" (600 + crane)
         self.wait_t = 0.0
         self.idle_t = 0.0
         self.delivered = 0.0
@@ -815,6 +819,8 @@ class Unit(Entity):
                "bridge_id", "bridge_progress", "fire_bridge",
                # tank destroyer mode (section 33)
                "td",
+               # oil tanker ship (section 45)
+               "tank_state", "tank_rig", "tank_mode",
                # Recon Outpost (section 34)
                "outpost_active",
                # artillery shell type (section 35)
@@ -1000,6 +1006,17 @@ class Unit(Entity):
     @property
     def is_infantry(self) -> bool:
         return self.defn.category == "infantry"
+
+    @property
+    def builds(self) -> bool:
+        """Can construct buildings: a bulldozer, or a tanker ship with its crane up."""
+        return self.defn.can_build or (self.defn.crane and self.tank_mode == "mixed")
+
+    @property
+    def tank_capacity(self) -> int:
+        """Oil an oil tanker ship carries in its current mode."""
+        d = self.defn
+        return d.mixed_capacity if self.tank_mode == "mixed" else d.cargo_capacity
 
     @property
     def is_dug(self) -> bool:
@@ -1355,7 +1372,9 @@ class Unit(Entity):
             speed *= self.defn.dig.speed_mult           # crawling through the sand
         elif self.order == "knife" and self.defn.knife is not None:
             speed *= self.defn.knife.speed_mult         # the knife rush
-        if not air:
+        naval = self.defn.naval
+        ok = world.npassable_px if naval else world.passable_px
+        if not air and not naval:
             speed *= world.speed_mult_at(self.x, self.y, self.owner)
             if self.uranium:
                 speed *= data.URANIUM_SPEED_MULT        # a uranium load (section 46)
@@ -1374,7 +1393,7 @@ class Unit(Entity):
             if dist <= eps:
                 path.pop(0)
                 if last:
-                    if dist > 0.0 and (air or world.passable_px(wx, wy)):
+                    if dist > 0.0 and (air or ok(wx, wy)):
                         self.x, self.y = wx, wy
                     self.stop_moving()
                     return True
@@ -1396,13 +1415,13 @@ class Unit(Entity):
             expected += step
             nx = self.x + dx / dist * step
             ny = self.y + dy / dist * step
-            if air or world.passable_px(nx, ny):
+            if air or ok(nx, ny):
                 self.x, self.y = nx, ny
                 moved_any = True
-            elif world.passable_px(nx, self.y):
+            elif ok(nx, self.y):
                 self.x = nx
                 moved_any = True
-            elif world.passable_px(self.x, ny):
+            elif ok(self.x, ny):
                 self.y = ny
                 moved_any = True
             budget -= step / max(factor, 1e-3)
@@ -1488,6 +1507,8 @@ class Unit(Entity):
             self._update_attack(world, dt)
         elif order == "harvest":
             self._update_harvest(world, dt)
+        elif order == "tank":
+            self._update_tank(world, dt)
         elif order == "build":
             self._update_build(world, dt)
         elif order == "repair_building":
@@ -2199,11 +2220,90 @@ class Unit(Entity):
                     return
                 self._give_up_build()
                 return
-            sx, sy = world.build_spot(site, self, self.tries)
+            sx, sy = (world.ship_build_spot(site, self, self.tries) if self.defn.naval
+                      else world.build_spot(site, self, self.tries))
             self.set_goal(world, sx, sy)
             self.tries += 1
             return
         self.step_move(world, dt)
+
+    # -- oil tanker ship (section 45) ------------------------------------------------
+    def _update_tank(self, world, dt: float) -> None:
+        """Haul oil: sea rig -> a refinery with a dock in the water, again and again."""
+        cap = self.tank_capacity
+        rig = world.get(self.tank_rig) if self.tank_rig is not None else None
+        rig_ok = (rig is not None and rig.alive and rig.kind == "building"
+                  and rig.role == "sea_oil_rig" and rig.owner == self.owner and rig.complete
+                  and (rig.stored_oil > 1e-6 or not world.field_dry(rig)))
+        st = self.tank_state
+        if st in ("", "to_rig", "loading"):
+            if not rig_ok:
+                if self.cargo > 1e-6:
+                    self.tank_state = "to_ref"
+                    self.stop_moving()
+                    return
+                self.tank_state = ""
+                self.tank_rig = None
+                self.stop_moving()
+                self.become_idle()
+                return
+            if self.cargo >= cap - 1e-6:
+                self.tank_state = "to_ref"
+                self.stop_moving()
+                return
+            spot = world.ship_berth(rig, self)
+            if spot is None:
+                self.become_idle()
+                return
+            if math.hypot(spot[0] - self.x, spot[1] - self.y) > TILE * 0.7:
+                self.tank_state = "to_rig"
+                if self.goal is None and not self.path_pending:
+                    self.set_goal(world, *spot)
+                self.step_move(world, dt)
+                return
+            self.stop_moving()
+            self.tank_state = "loading"
+            amt = min(data.HARVEST_LOAD_RATE * 3 * dt, rig.stored_oil, cap - self.cargo)
+            if amt > 0:
+                rig.stored_oil -= amt
+                self.cargo += amt
+            return
+        if st in ("to_ref", "unloading"):
+            ref = world.nearest_naval_refinery(self.owner, self.x, self.y)
+            if ref is None:
+                self.stop_moving()
+                self.tank_state = "to_ref"       # wait for a refinery with a dock
+                return
+            spot = world.ship_berth(ref, self)
+            if spot is None:
+                return
+            if math.hypot(spot[0] - self.x, spot[1] - self.y) > TILE * 0.7:
+                self.tank_state = "to_ref"
+                if self.goal is None and not self.path_pending:
+                    self.set_goal(world, *spot)
+                self.step_move(world, dt)
+                return
+            self.stop_moving()
+            self.tank_state = "unloading"
+            amt = min(data.HARVEST_UNLOAD_RATE * 3 * dt, self.cargo)
+            if amt > 0:
+                mult = world.income_mult(self.owner)
+                amt = min(amt, world.oil_room(self.owner) / max(mult, 1e-6))
+                if amt <= 1e-6:
+                    if self.wait_t <= 0.0:
+                        world.emit("storage_full", pid=self.owner, id=self.id)
+                    self.wait_t = 5.0 if self.wait_t <= 0.0 else self.wait_t - dt
+                    return
+                self.cargo -= amt
+                self.delivered += world.deliver_oil(self.owner, amt)
+            if self.cargo <= 1e-6:
+                self.cargo = 0.0
+                world.emit("oil_delivered", pid=self.owner, amount=round(self.delivered, 1))
+                self.delivered = 0.0
+                self.tank_state = "to_rig" if rig_ok else ""
+                if not rig_ok:
+                    self.tank_rig = None
+                    self.become_idle()
 
     ASSIST_RADIUS_TILES = 9.0
 
@@ -3834,6 +3934,11 @@ class Unit(Entity):
             if not (self.order in ("pickup", "unload")
                     and self.carry_state in ("loading", "unloading")):
                 return "Grounded - sandstorm"
+        if self.defn.naval and self.order == "tank":
+            txt = {"to_rig": "Sailing to sea rig", "loading": "Loading oil",
+                   "to_ref": "Sailing to refinery",
+                   "unloading": "Unloading oil"}.get(self.tank_state, "Idle")
+            return f"{txt} {int(self.cargo)}/{self.tank_capacity}"
         if self.defn.can_harvest:
             cap = self.defn.cargo_capacity
             txt = {"to_rig": "Driving to oil rig", "loading": "Loading oil",
@@ -4001,6 +4106,7 @@ class Building(Entity):
         self.docked_id: Optional[int] = None
         self.free_unit_given = False
         self.free_unit_id: Optional[int] = None   # the free unit it spawned (refinery)
+        self.in_water = False       # stands (partly) in the water: dock for ships (section 45)
         self.scan_t = (eid % 12) * SIM_DT   # repair station: next look for idle units on the pad
         # -- feature update 3 (ARCHITECTURE.md section 10) ---------------------
         self.enabled = True         # DISABLE button: False = switched off (no energy, idle)
@@ -4046,7 +4152,9 @@ class Building(Entity):
                # review fixes
                "free_unit_id",
                # garrison scan timer (section 22; unsaved it broke save/load determinism)
-               "garrison_t")
+               "garrison_t",
+               # naval update (section 45)
+               "in_water")
     _TUPLE_FIELDS = ("rally", "dock")
 
     @classmethod
@@ -4182,6 +4290,8 @@ class Building(Entity):
             world.pump_rig(self, dt)
         if self.queue:
             world.advance_production(self, dt)
+        if d.ship_repair > 0:
+            world.harbor_repair(self, dt)
         if d.repair_rate > 0:
             self.scan_t -= dt
             if self.scan_t <= 0.0:

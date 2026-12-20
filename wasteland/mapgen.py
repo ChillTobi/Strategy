@@ -679,6 +679,22 @@ class GameMap:
         """The oil fields on land (every field but the offshore ones)."""
         return [f for f in self.oil_fields if not f.offshore]
 
+    @property
+    def sea_fields(self) -> List[OilField]:
+        """The offshore oil fields (the naval content's sea oil rigs stand on them)."""
+        return [f for f in self.oil_fields if f.offshore]
+
+    @property
+    def all_fields(self) -> List[OilField]:
+        """Every oil field, land and offshore (ids are indexes into this list)."""
+        return self.oil_fields
+
+    def field_by_id(self, fid: int) -> Optional[OilField]:
+        """The field (land or offshore) with id ``fid``, else None."""
+        if 0 <= fid < len(self.oil_fields):
+            return self.oil_fields[fid]
+        return None
+
     def ship_blocked(self, tx: int, ty: int) -> bool:
         """Navigation query for (later) naval units: True where a ship
         cannot be - land, off the map, and the standing deck of a LOW

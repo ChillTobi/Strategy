@@ -701,10 +701,9 @@ class TerrainRenderer:
 
     def oil_field_changed(self, field_id: int) -> None:
         """Re-render the chunks of an oil field (e.g. when it dried up)."""
-        fields = self.map.oil_fields
-        if not 0 <= field_id < len(fields):
+        f = self.map.field_by_id(field_id)
+        if f is None:
             return
-        f = fields[field_id]
         if f.reserve <= 0:
             self._depleted.add(field_id)
         else:
@@ -2624,7 +2623,7 @@ class TerrainRenderer:
         small = _rgb_surface(bytes(r), bytes(g), bytes(b), w, h)
         mm = pygame.transform.smoothscale(small, (size, size))
         sc = size / w
-        for f in self.map.oil_fields:
+        for f in self.map.all_fields:
             if f.id in self._depleted:
                 continue
             x = (sum(p[0] for p in f.tiles) / len(f.tiles) + 0.5) * sc

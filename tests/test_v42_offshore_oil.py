@@ -328,7 +328,7 @@ def _offshore(w):
 
 def test_rig_placement_on_an_offshore_field_is_refused():
     from wasteland.world import OFFSHORE_OIL_REASON
-    assert OFFSHORE_OIL_REASON == "Offshore oil - needs naval units"
+    assert OFFSHORE_OIL_REASON == "Offshore oil - needs a Sea Oil Rig"
     w = _world()
     for f in _offshore(w):
         for fx, fy in f.rig_spots + f.tiles:

@@ -56,7 +56,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
 ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "shell", "mark", "clear_mark",
                  "designate", "fire_on_sight", "mode", "td", "unload", "rearm", "land", "scanner", "repair", "sabotage",
-                 "dig", "knife", "remote", "detonate", "tanker", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
+                 "dig", "knife", "remote", "detonate", "tanker", "shipmode", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "td": pygame.K_PERIOD, "unload": pygame.K_u,
@@ -68,7 +68,7 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "stop_fire": pygame.K_w, "designate": pygame.K_d,
                 "shell": pygame.K_SLASH,
                 "fire_on_sight": pygame.K_v, "stance": pygame.K_COMMA, "dig": pygame.K_i, "knife": pygame.K_y,
-                "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g,
+                "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g, "shipmode": pygame.K_g,
                 "deliver_uranium": pygame.K_h,
                 "detect": pygame.K_c, "launch_designated": pygame.K_e}
 ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G", "td": ".",
@@ -77,7 +77,7 @@ ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
                      "clear_mark": "X", "shell": "/", "stop_fire": "W", "designate": "D", "fire_on_sight": "V", "stance": ",",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
-                     "evacuate": "Q", "detect": "C", "tanker": "G", "deliver_uranium": "H",
+                     "evacuate": "Q", "detect": "C", "tanker": "G", "shipmode": "G", "deliver_uranium": "H",
                      "launch_designated": "E"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
@@ -1487,13 +1487,13 @@ class Sidebar:
             if len(units) == 1:
                 return self._context_single(units[0])
             ents = units
-        if all(e.defn.can_build for e in ents):
+        if all(getattr(e, "builds", False) for e in ents):
             return "build", ents
         return "multi", ents
 
     def _context_single(self, e):
         pid = self.game.pid
-        if e.owner == pid and e.kind == "unit" and e.defn.can_build:
+        if e.owner == pid and e.kind == "unit" and e.builds:
             return "build", [e]
         if (e.owner == pid and e.kind == "building" and e.complete
                 and (e.defn.produces or e.defn.researches)):
@@ -1574,7 +1574,7 @@ class Sidebar:
         # (15 entries since the main building is buildable: at 720p 8 rows of
         # 32 px only fit with narrow gaps - the hotkey and cost badges stay)
         for compact, cols, need, gap in ((False, 2, BUILD_MIN_BUTTON_H, 6), (True, 2, 34, 6),
-                                         (True, 2, 32, 2)):
+                                         (True, 2, 32, 2), (True, 2, 28, 2)):
             top = self.ctx_rect.y + (HEADER_COMPACT_H if compact else HEADER_H) + 4
             # the compact header carries the bulldozer's commands itself
             bottom = self.ctx_rect.bottom - 6 - (0 if compact else self._ability_area_h(n_abilities))
@@ -1586,7 +1586,9 @@ class Sidebar:
     def _construction_menu(self) -> Tuple[str, ...]:
         """The bulldozer's build menu of the player's faction (the global
         ``CONSTRUCTION_MENU`` holds both factions' buildings)."""
-        return data.construction_menu(self.game.world.players[self.game.pid].faction)
+        builders = self.game.input.selected_dozers()
+        naval = bool(builders) and all(b.defn.naval for b in builders)
+        return data.construction_menu(self.game.world.players[self.game.pid].faction, naval)
 
     @staticmethod
     def _produce_cols(n: int, top: int, bottom: int) -> int:
@@ -1775,6 +1777,8 @@ class Sidebar:
                 out.add("dig")
             if "tanker" in d.abilities:
                 out.add("tanker")
+            if "tanker_mode" in d.abilities:
+                out.add("shipmode")
             if getattr(u, "uranium", 0) or getattr(u, "order", "") == "take_uranium":
                 out.add("deliver_uranium")      # section 46
             if d.knife is not None:
@@ -1912,6 +1916,8 @@ class Sidebar:
             return [u for u in units if u.defn.dig is not None]
         if ability == "tanker":
             return [u for u in units if "tanker" in u.defn.abilities]
+        if ability == "shipmode":
+            return [u for u in units if u.defn.crane]
         if ability == "deliver_uranium":
             return [u for u in units if getattr(u, "uranium", 0)
                     or getattr(u, "order", "") == "take_uranium"]
@@ -2348,6 +2354,18 @@ class Sidebar:
         else:
             b.status, b.status_col = "200 OIL", Theme.TEXT_DIM
 
+    def _refresh_shipmode(self, b: ActionButton, units) -> None:
+        """TRANSPORT / MIXED toggle of the oil tanker ship (section 45)."""
+        b.glyph = "transport"
+        mixed = [u for u in units if u.tank_mode == "mixed"]
+        b.active = bool(units) and len(mixed) == len(units)
+        b.name = "MIXED" if b.active else "TRANSPORT"
+        cap = sum(u.tank_capacity for u in units)
+        oil = sum(u.cargo for u in units)
+        b.status = f"{int(oil)}/{int(cap)} OIL"
+        b.status_col = Theme.AMBER if oil > 1e-6 else Theme.TEXT_DIM
+        if units and not b.active and any(u.cargo > u.defn.mixed_capacity + 1e-6 for u in units):
+            b.enabled, b.reason = False, "Unload the oil first (mixed mode holds 600)"
     def _refresh_deliver_uranium(self, b: ActionButton, units) -> None:
         """DELIVER URANIUM (section 46): carriers bring their load to the
         nearest own main building / power plant; the loading progress of a
@@ -2665,6 +2683,10 @@ class Sidebar:
         elif b.role == "fortify":
             deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
             world.cmd_fortify([u.id for u in units], not deployed)
+        elif b.role == "shipmode":
+            mixed = all(u.tank_mode == "mixed" for u in units)
+            if not world.cmd_tank_mode([u.id for u in units], "transport" if mixed else "mixed"):
+                refuse(b.reason or "Cannot change the mode now")
         elif b.role == "deliver_uranium":
             ids = [u.id for u in units if getattr(u, "uranium", 0)]
             if not b.enabled or not ids or not world.cmd_deliver_uranium(ids):
@@ -3332,6 +3354,13 @@ class Sidebar:
                               "free, slower than a repair station.", T))
             lines.append((f"{key}Also: right-click the target. {cancel}", D))
             return "Repair"
+        if b.role == "shipmode":
+            lines.append(("Oil tanker mode. TRANSPORT: carries up to 1500 oil and cannot "
+                          "build. MIXED: only 600 oil, but its crane builds naval buildings "
+                          "(the Sea Oil Rig) and the water side of harbors and refineries.", T))
+            lines.append((f"{key}Switch between the two modes (mixed needs 600 oil or less on "
+                          "board).", D))
+            return "Tanker mode"
         if b.role == "deliver_uranium":
             lines.append((f"Bring the uranium to the nearest own main building or power plant: "
                           f"+{int(data.URANIUM_ENERGY)} energy for good (it stacks). A loaded "
@@ -4060,7 +4089,7 @@ class Sidebar:
             if not e.complete:
                 lines.append((f"Construction: {int(e.build_progress * 100)}%", Theme.AMBER))
                 lines.append(("bar", e.build_progress))
-                dozers = [u for u in world.units_of(e.owner) if u.defn.can_build and
+                dozers = [u for u in world.units_of(e.owner) if u.builds and
                           (getattr(u, "build_id", None) == e.id
                            or e.id in getattr(u, "build_queue", ()))]
                 if e.owner == self.game.pid and not dozers:
@@ -4073,7 +4102,7 @@ class Sidebar:
                     lines.append((f"Energy: {pw}", Theme.GOOD if d.power > 0 else Theme.TEXT_DIM))
                 if e.role == "oil_rig" and e.field_id is not None:
                     try:
-                        f = world.map.oil_fields[e.field_id]
+                        f = world.map.field_by_id(e.field_id)
                         lines.append((f"Field reserve: {int(f.reserve)}", Theme.AMBER))
                         if getattr(f, "deep", False):
                             lines.append(("Deep field", Theme.AMBER_GLOW))

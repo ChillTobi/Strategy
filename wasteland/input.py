@@ -54,7 +54,7 @@ import pygame
 
 from . import data
 from .entities import gap
-from .mapgen import OIL
+from .mapgen import OIL, WATER
 from .settings import TILE
 from .ui_widgets import Theme, text
 
@@ -130,7 +130,7 @@ BRIDGE_HIGH_TEXT = "High bridge - ships pass under"
 BRIDGE_LOW_TEXT = "Low bridge - blocks ships"
 BRIDGE_LOW_DOWN_TEXT = "Low bridge - fallen, ships can pass"
 #: section 48: the hover plate of an offshore oil field
-OFFSHORE_FIELD_TEXT = "Offshore oil field - needs naval units (coming later)"
+OFFSHORE_FIELD_TEXT = "Offshore oil field - needs a Sea Oil Rig (Harbor + Oil Tanker)"
 
 
 # ---------------------------------------------------------------------------
@@ -766,7 +766,7 @@ class InputController:
         return None
 
     def selected_dozers(self) -> List[object]:
-        return [u for u in self.own_units() if u.defn.can_build]
+        return [u for u in self.own_units() if u.builds]
 
     def prune(self) -> None:
         """Drop dead / vanished entities from the selection and groups."""
@@ -1770,7 +1770,7 @@ class InputController:
         wx, wy = self.camera.screen_to_ground(*pos)
         tx = int(math.floor(wx / TILE - w_ / 2.0 + 0.5))
         ty = int(math.floor(wy / TILE - h_ / 2.0 + 0.5))
-        if self.placement_role == "oil_rig":
+        if self.placement_role in ("oil_rig", "sea_oil_rig"):
             snap = self._snap_to_oil_field(wx, wy, tx, ty, w_, h_)
             if snap is not None:
                 tx, ty = snap
@@ -1787,11 +1787,13 @@ class InputController:
         placement) if there is no such field or no valid spot on it.
         """
         m = self.world.map
-        field = m.field_at(int(wx // TILE), int(wy // TILE))
+        sea = self.placement_role == "sea_oil_rig"
+        at = m.offshore_at if sea else m.field_at
+        field = at(int(wx // TILE), int(wy // TILE))
         if field is None:
             for j in range(fh):
                 for i in range(fw):
-                    field = m.field_at(tx + i, ty + j)
+                    field = at(tx + i, ty + j)
                     if field is not None:
                         break
                 if field is not None:
@@ -1803,7 +1805,7 @@ class InputController:
         for (ox, oy) in tiles:
             if not all((ox + i, oy + j) in tiles for j in range(fh) for i in range(fw)):
                 continue
-            if not self.world.can_place(self.pid, "oil_rig", ox, oy):
+            if not self.world.can_place(self.pid, self.placement_role or "oil_rig", ox, oy):
                 continue
             d = ((ox + fw / 2.0) * TILE - wx) ** 2 + ((oy + fh / 2.0) * TILE - wy) ** 2
             if best_d is None or d < best_d or (d == best_d and (ox, oy) < best):
@@ -1815,6 +1817,11 @@ class InputController:
         m = w.map
         if not m.in_bounds(x, y):
             return False
+        wm = data.building_def(data.FACTION_IDS[0], role).water_mode
+        if role == "sea_oil_rig":
+            return m.tile(x, y) == WATER and m.offshore_at(x, y) is not None
+        if wm in ("shore", "partial") and m.tile(x, y) == WATER:
+            return w.npf.terrain_passable(x, y)         # harbor / refinery may stand in the water
         if role == "oil_rig":
             # oil tiles are closed to driving units (section 37), but a rig is built
             # right on them: judge the terrain, not the walking block
@@ -1864,6 +1871,9 @@ class InputController:
         if not dozers:
             self.cancel_placement()
             return False
+        sea = data.building_def(self.world.players[self.pid].faction,
+                                self.placement_role).water_mode == "sea"
+        dozers = [u for u in dozers if u.defn.naval == sea] or dozers
         tx, ty = self.placement_tile
         fw, fh = self._footprint(self.placement_role)
         cx, cy = (tx + fw / 2.0) * TILE, (ty + fh / 2.0) * TILE

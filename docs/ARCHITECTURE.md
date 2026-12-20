@@ -4242,7 +4242,7 @@ view, minimap, hover plates).
   island's start).
 - **Simulation, AI** (`world.py`, `entities.py`, `ai.py`): every system that uses oil fields
   skips offshore fields. Rig placement is refused with `world.OFFSHORE_OIL_REASON` ("Offshore oil
-  - needs naval units"); AI rig / expansion planning, harvesters, tankers and direct scooping
+  - needs a Sea Oil Rig"; a land rig only - the Sea Oil Rig of section 49 stands there); AI rig / expansion planning, harvesters, tankers and direct scooping
   iterate `land_fields()`; barrels never land on them; `World.oil_field_note` returns
   `OFFSHORE_FIELD_NOTE`; `field_info` carries `"offshore"`.
 - **Render** (`terrain.py`): `TerrainRenderer._offshore` lists them; `_draw_offshore` (chunk
@@ -4254,7 +4254,7 @@ view, minimap, hover plates).
   `OFFSHORE_OIL`, `OFFSHORE_RIM`) instead of the round dot with a light rim of a land field.
 - **Hover plate** (`input.py`): `_draw_field_label` falls back to `GameMap.offshore_at` (also
   under the oil rig placement ghost) and shows `OFFSHORE_FIELD_TEXT` "Offshore oil field - needs
-  naval units (coming later)" and the reserve.
+  a Sea Oil Rig (Harbor + Oil Tanker)" and the reserve (section 49).
 
 ### 48.3 High and low bridges
 - **Data**: `Bridge.high` (True: ships pass underneath; False: the standing deck blocks them) and
@@ -4298,9 +4298,46 @@ view, minimap, hover plates).
   `BRIDGE_HIGH_TEXT` "High bridge - ships pass under" or `BRIDGE_LOW_TEXT` "Low bridge - blocks
   ships"; a fallen low bridge says `BRIDGE_LOW_DOWN_TEXT` "Low bridge - fallen, ships can pass".
 
-## 50. Longbow range and designated damage, cheap range rings
+## 49. Harbor, ships, naval refinery, oil tanker and sea oil rig
 
-(Section 49 is the naval content of PR #59.)
+User request: a Harbor (shore, cannon, ship repair, detector, 3500), a refinery that may stand
+partly in the water (naval variant 2500, dock, one free oil tanker), the Oil Tanker (1500 oil
+transport; mixed: 600 oil and a crane), the Sea Oil Rig (1200, 50 oil/s) and ships that are
+slower than vehicles. This builds on section 48: the offshore oil fields (`OilField.offshore`),
+`GameMap.offshore_at` / `ship_blocked` and the high and low bridges. `GameMap.sea_fields`,
+`all_fields` and `field_by_id(fid)` are small helpers over `oil_fields`.
+
+**Water path finding.** `World.npf` is a second `PathFinder` whose static terrain is
+`not map.ship_blocked(x, y)` (water, and the deck of a HIGH bridge is passable; land and a low
+bridge's standing deck are not); `_set_deck` keeps it in step when a bridge falls or is rebuilt.
+Buildings standing in the water block it like they block `pf`. Units with `defn.naval` are
+routed by `_ship_path` (goal snapped to the nearest water), ignore terrain speed and are kept
+apart by `_separate_ships`; formations group by domain (ground / naval / air).
+
+**Buildings.** `BuildingDef.water_mode`: `"shore"` (harbor: water and land tiles plus a free
+water ring tile), `"partial"` (refinery: land plus an optional water part; `naval_cost` when it
+stands in the water) and `"sea"` (sea oil rig: all four tiles on one offshore field, which is the
+only way to use it; a land rig is still refused there). AI players are refused every water tile
+except for `"sea"` roles (the AI has no ships). `Building.in_water` is set by `spawn_building`
+and saved. `water_free_unit` (refinery: `oil_tanker`) is spawned on the water by
+`complete_building` when `in_water`. `ship_repair` (harbor) heals own ships within 7 tiles for
+`repair_cost` of their price while powered.
+
+**Oil tanker.** `UnitDef.naval`, `cargo_capacity` 1500, `mixed_capacity` 600, `crane`.
+`tank_mode` ("transport" / "mixed", `cmd_tank_mode`, refused while more oil is on board than
+fits) decides `tank_capacity` and `Unit.builds` (a crane tanker builds naval buildings from the
+water, `ship_build_spot`). `order == "tank"` runs `_update_tank` (`to_rig` -> `loading` ->
+`to_ref` -> `unloading`, at 3x the harvester rates, waits while the oil storage is full);
+`ship_berth` picks a water tile next to the target in the ship's own water body, and
+`cmd_tank_haul` / `cmd_tank_unload` refuse with a notice when there is none ("No sea route"). A
+refinery or harbor can split a water body: only reachable berths count. The bulldozer's build
+menu has the harbor as its 17th entry (no positional hotkey); a mixed tanker's menu holds only
+the sea oil rig (`data.construction_menu(faction, naval=True)`).
+
+**Not done on purpose:** no warships and no naval AI (the AI keeps its refineries on land and
+ignores sea fields). Tests: `tests/test_v45_naval.py`.
+
+## 50. Longbow range and designated damage, cheap range rings
 
 **Longbow Rocket Tank** (Coalition `rocket_truck`): both rockets reach 9.6 tiles (+20 %:
 `tank_rocket` mobile, `tank_rocket_aa` fortified, which with `range_mult` 1.5 now reaches 14.4
