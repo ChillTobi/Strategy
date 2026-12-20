@@ -485,3 +485,40 @@ def test_equal_cost_cannon_trucks_trade_evenly():
     # 10 x 700 = 7000 vs 11 x 630 = 6930 oil
     res = [_equal_cost_fight("cannon_truck", 10, 11, swap) for swap in (False, True)]
     assert abs(sum(res) / 2) < 0.25, res
+
+
+@pytest.mark.parametrize("blade", [False, True])
+@pytest.mark.parametrize("own", [False, True])
+def test_a_bulldozer_cannot_shove_a_heavy_tank(blade, own):
+    """Heavy armour (the Bastion Tank) stands its ground against a bulldozer, with or
+    without the blade upgrade, and a dozer ram does it no harm."""
+    w = arena()
+    if blade:
+        w.players[0].upgrades += ["heavy_armor", "dozer_blade"]
+        w._apply_all_upgrades()
+    w.players[1].faction = "coalition"          # the Bastion Tank (the Raiders' "heavy" is medium armour)
+    tank = w.spawn_unit(0 if own else 1, "heavy", T(20), T(20))
+    assert tank.armor == "heavy"
+    d = w.spawn_unit(0, "bulldozer", T(14), T(20))
+    tank.weapons, tank.cooldowns = [], []      # (an enemy tank would drive at the dozer)
+    x0, y0, hp = tank.x, tank.y, tank.hp
+    for _ in range(4):
+        w.cmd_move([d.id], T(26), T(20))
+        run(w, 2)
+    assert math.hypot(tank.x - x0, tank.y - y0) < 1.0
+    if not own:
+        assert not w.can_ram(d, tank, force=True)
+        w.cmd_attack([d.id], tank.id)
+        run(w, 4)
+    assert tank.hp == hp
+
+
+def test_a_bulldozer_still_shoves_a_light_vehicle():
+    w = arena()
+    jeep = w.spawn_unit(0, "buggy", T(20), T(20))
+    d = w.spawn_unit(0, "bulldozer", T(14), T(20))
+    x0 = jeep.x
+    for _ in range(4):
+        w.cmd_move([d.id], T(26), T(20))
+        run(w, 2)
+    assert abs(jeep.x - x0) + abs(jeep.y - T(20)) > 1.0

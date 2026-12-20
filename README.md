@@ -65,8 +65,8 @@ mountains are extruded, and everything casts shadows.
 * **Weather: sandstorms** (New Game option *Weather: Sandstorms*): after
   7-11 minutes, then every 11-17 minutes, a heavy sandstorm sweeps over the
   map for two minutes. It
-  jams every radar, blinds recon, halves the sight of all units and
-  buildings, makes cruise missile strikes and artillery marks imprecise and
+  jams every radar, blinds recon, halves the sight and the weapon range
+  of all units and buildings, makes cruise missile strikes and artillery marks imprecise and
   grounds all aircraft - only the Raiders' Sand Mutant does not care (see
   [Sandstorms](#sandstorms)).
 * **Construction with bulldozers**: you start with a main building, one

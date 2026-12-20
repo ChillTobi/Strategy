@@ -331,7 +331,7 @@ def test_towers_force_attack_in_range():
 
 def test_heavy_armor_is_a_raiders_only_science_center_upgrade():
     up = data.upgrade_def("raiders", "heavy_armor")
-    assert up.name == "Scrap Plating" and up.roles == ("bulldozer",)
+    assert up.name == "Scrap Plating" and up.roles == ("bulldozer", "heavy")
     assert up.armor_mult == pytest.approx(0.6) and up.ram_mult == pytest.approx(1.5)
     assert "ram_light" in up.unlocks
     assert data.upgrade_available("raiders", "heavy_armor")
@@ -383,3 +383,23 @@ def test_heavy_armor_plates_the_bulldozers_and_lets_them_ram_light_vehicles():
     assert plant.hp < hp1
     w2 = roundtrip(w)
     assert w2.get(new.id).plated and w2.get(new.id).upgrade_ram == pytest.approx(1.5)
+
+
+def test_scrap_plating_armours_the_scrap_crawler_too():
+    w = raiders_arena()
+    keep_alive(w)
+    crawler = w.spawn_unit(0, "heavy", T(20), T(20))
+    dozer = w.spawn_unit(0, "bulldozer", T(24), T(20))
+    assert crawler.armor == "medium"
+    for u in (crawler, dozer):
+        assert u.upgrade_armor == 1.0
+    w.complete_research(0, "heavy_armor")
+    assert dozer.upgrade_armor == pytest.approx(0.6)
+    assert crawler.upgrade_armor == pytest.approx(0.9)      # only 10 % for the tank
+    hp = crawler.hp
+    w.damage(crawler, 100.0, 1, None)
+    assert hp - crawler.hp == pytest.approx(90.0)
+    # no ram bonus / blade for the tank, and the crawler keeps its own look (its blade is a separate upgrade)
+    assert not crawler.plated
+    w.complete_research(0, "dozer_blade")
+    assert crawler.plated

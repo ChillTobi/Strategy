@@ -176,6 +176,8 @@ class Entity:
     #: no elevation maths).  Derived, never saved.
     _lv = None
     _lvw = 0
+    #: sandstorm weapon range factor box (``World._storm_box``; None: not hindered)
+    _storm = None
 
     def __init__(self, eid: int, owner: int, faction: str, role: str, defn, x: float, y: float):
         self.id = eid
@@ -243,7 +245,10 @@ class Entity:
         longest weapon reach plus ``data.SIGHT_RANGE_MARGIN`` (5%) - a fortified
         artillery or a tower with more range sees correspondingly further.
         On a plateau (section 45) x ``data.ELEV_SIGHT_MULT`` of its level."""
-        s = max(self.defn.sight, self.max_range() / TILE * data.SIGHT_RANGE_MARGIN)
+        mr = self.max_range()
+        if self._storm is not None and self._storm[0] != 1.0:
+            mr /= self._storm[0]        # the storm halves sight on its own (weather.sight_tiles_of)
+        s = max(self.defn.sight, mr / TILE * data.SIGHT_RANGE_MARGIN)
         if self._lv is not None:
             lv = self.terrain_level
             if lv > 0:
@@ -336,7 +341,10 @@ class Entity:
 
     @property
     def range_mult(self) -> float:
-        """Weapon range factor (upgrades; units: also fortified mode)."""
+        """Weapon range factor (upgrades; units: also fortified mode; x
+        ``STORM_RANGE_MULT`` in a sandstorm)."""
+        if self._storm is not None:
+            return self.upgrade_range * self._storm[0]
         return self.upgrade_range
 
     def weapon_range(self, w: data.WeaponDef) -> float:
@@ -913,7 +921,10 @@ class Unit(Entity):
     @property
     def plated(self) -> bool:
         """Armoured by an upgrade (the Raiders' heavy armor on bulldozers):
-        takes less damage and is drawn with extra plates."""
+        takes less damage and is drawn with extra plates).  The Scrap Crawler's
+        plates are its dozer blade (the Scrap Plating upgrade only cuts damage)."""
+        if self.role == "heavy":
+            return self.upgrade_front < 1.0
         return self.upgrade_armor < 1.0 or self.upgrade_front < 1.0
 
     @property
@@ -1126,6 +1137,8 @@ class Unit(Entity):
             r *= f.range_mult
         if self.shell == "long":
             r *= data.SHELL_LONG_RANGE       # long-range shells (section 35)
+        if self._storm is not None:
+            r *= self._storm[0]              # sandstorm: shorter range (section 27)
         return r
 
     @property
@@ -2092,6 +2105,11 @@ class Unit(Entity):
         self.target_id = None
         rng = world.designate_range(self, t)
         dist = gap(self, t)
+        if self.defn.outpost is not None and not self.defn.can_designate:
+            # a fortified Recon Outpost is dug in: it never drives after the target
+            if dist > rng:
+                world.end_designation(self, "lost")
+            return
         following = self.goal is not None or self.path_pending
         if dist > rng or (following and dist > rng * data.DESIGNATE_FOLLOW_STOP):
             self._chase(world, t, rng, dt)

@@ -971,3 +971,68 @@ def test_storm_overlay_hud_and_minimap_render(tmp_path, monkeypatch):
     stormfx.draw_storm(blank, blank.get_rect(), 0.0, 3.0)
     assert blank.get_at((16, 16))[:3] == (0, 0, 0)
     pygame.event.clear()
+
+
+# ---------------------------------------------------------------------------
+# weapon range: the dust limits how far anyone shoots, like how far they see
+# ---------------------------------------------------------------------------
+def _ground_reach(u):
+    return max(u.weapon_range(w) for w in u.weapons if w.targets_ground)
+
+
+def test_weapon_range_is_halved_in_the_storm_but_not_for_the_sand_mutant():
+    w = storm_arena(faction="raiders")
+    enemy_alive(w)
+    tank = w.spawn_unit(0, "heavy", T(20), T(20))
+    mutant = w.spawn_unit(0, "sand_mutant", T(20), T(60))
+    tower = w.spawn_building(0, "light_tower", 40, 20)
+    full = {e.id: (_ground_reach(e), e.max_range(), e.sight_tiles) for e in (tank, mutant, tower)}
+    start_storm(w)
+    for e in (tank, tower):
+        r, mx, sight = full[e.id]
+        assert _ground_reach(e) == pytest.approx(r * data.STORM_RANGE_MULT)
+        assert e.max_range() == pytest.approx(mx * data.STORM_RANGE_MULT)
+        # sight is halved once (by the weather), not again through the shorter range
+        assert e.sight_tiles == pytest.approx(sight)
+        assert w.sight_tiles_of(e) == pytest.approx(sight * data.STORM_SIGHT_MULT)
+    assert _ground_reach(mutant) == pytest.approx(full[mutant.id][0])
+    end_storm(w)
+    for e in (tank, mutant, tower):
+        assert _ground_reach(e) == pytest.approx(full[e.id][0])
+
+
+def test_a_target_out_of_storm_range_is_not_shot():
+    w = storm_arena()
+    tank = w.spawn_unit(0, "heavy", T(20), T(20))
+    reach = _ground_reach(tank)
+    # a foe at 75 % of the clear-weather reach: hit in clear weather, out of reach in the storm
+    d = reach * 0.75
+    foe = w.spawn_unit(1, "heavy", tank.x + d, tank.y)
+    assert tank.range_vs(foe) >= d
+    start_storm(w)
+    assert tank.range_vs(foe) < d
+    hp = foe.hp
+    tank.hold_position = True if hasattr(tank, "hold_position") else None
+    for _ in range(int(4 / SIM_DT)):
+        tank.x, tank.y = T(20), T(20)        # pin it: it may not close in
+        foe.x, foe.y = T(20) + d, T(20)
+        w.update(SIM_DT)
+    assert foe.hp == hp
+    end_storm(w)
+    for _ in range(int(6 / SIM_DT)):
+        tank.x, tank.y = T(20), T(20)
+        foe.x, foe.y = T(20) + d, T(20)
+        w.update(SIM_DT)
+    assert foe.hp < hp
+
+
+def test_storm_range_survives_save_and_load():
+    w = storm_arena()
+    tank = w.spawn_unit(0, "heavy", T(20), T(20))
+    r = _ground_reach(tank)
+    start_storm(w)
+    w2 = World.from_dict(json.loads(json.dumps(w.to_dict())))
+    t2 = w2.entities[tank.id]
+    assert w2.storm_active and _ground_reach(t2) == pytest.approx(r * data.STORM_RANGE_MULT)
+    end_storm(w2)
+    assert _ground_reach(t2) == pytest.approx(r)
