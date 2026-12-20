@@ -921,7 +921,10 @@ class Unit(Entity):
     @property
     def plated(self) -> bool:
         """Armoured by an upgrade (the Raiders' heavy armor on bulldozers):
-        takes less damage and is drawn with extra plates."""
+        takes less damage and is drawn with extra plates).  The Scrap Crawler's
+        plates are its dozer blade (the Scrap Plating upgrade only cuts damage)."""
+        if self.role == "heavy":
+            return self.upgrade_front < 1.0
         return self.upgrade_armor < 1.0 or self.upgrade_front < 1.0
 
     @property

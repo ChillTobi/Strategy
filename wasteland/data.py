@@ -1833,11 +1833,12 @@ _UPGRADE_BASE = {
                                "50 % longer."),
     # -- artillery rework (Raiders only) --------------------------------------------
     "heavy_armor": dict(cost=1000, time=40.0, researched_at="science_center",
-                        roles=("bulldozer",), armor_mult=0.6, ram_mult=1.5,
+                        roles=("bulldozer", "heavy"), armor_mult=0.6, ram_mult=1.5,
                         unlocks=("ram_light",), factions=("raiders",),
-                        description="Welded plates for every bulldozer: 40 % less damage "
-                                    "taken, +50 % ram damage vs buildings, and the blade can "
-                                    "also attack light vehicles."),
+                        description="Welded plates for every bulldozer and Scrap Crawler: "
+                                    "40 % less damage taken. Bulldozers also do +50 % ram "
+                                    "damage vs buildings, and their blade can also attack "
+                                    "light vehicles."),
     # -- tank destroyer / dozer blade ----------------------------------------------------
     "tank_destroyer": dict(cost=1200, time=45.0, researched_at="heliport",
                            roles=("light_heli",), unlocks=("td",), factions=("coalition",),
