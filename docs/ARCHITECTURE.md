@@ -4352,3 +4352,22 @@ straight onto the screen. The mark preview's rings - the artillery's outer ring 
 high-ground rings (section 45) - used to allocate and blend a layer the size of the whole ring
 every frame (25 ms for one ring 1800 px wide, about 1 ms now). Tests:
 `tests/test_v50_longbow_mark_fps.py`.
+
+## 51. Ship sounds
+
+User request: ships had no sounds of their own (the oil tanker borrowed the bulldozer's engine).
+Tests: `tests/test_v51_ship_sounds.py`.
+
+- **Sound** (`SYNTH_VERSION` 14): new burst loop `SHIP_LOOP` ("loop_ship": a slow marine diesel
+  under bow-wave wash and screw churn, swelling once per loop), heard like the vehicle engines for
+  `ROTOR_BURST` s when a ship is sent to a new position. `_loop_of(defn, role)` gives every unit
+  with `naval=True` this loop (any faction, future ships included).
+- `ship_horn` (two detuned reedy low tones a fifth apart, shore echo) answers a move order instead
+  of an engine rev; in a mixed group the ship wins (`_REV_RANK`).
+- `splash` (plop, falling spray, droplets): `World.open_water_at(x, y)` (read-only: open WATER,
+  not a bridge deck) sets `water=True` on ground-level `impact` events and bomb impacts. In water
+  bullets and shells only splash (no ricochet / blast); rockets, HE and bombs splash and keep their
+  blast (`_SPLASH_LEVEL`).
+- `ship_sink` (hull groan and tearing metal, inrushing water, rising bubbles), scheduled 0.25 s
+  after the explosion when a ship is destroyed (`_unit_naval(role)`).
+- No simulation change: the new event field is ignored by everything but the sound layer.
