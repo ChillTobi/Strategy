@@ -1052,7 +1052,7 @@ class Unit(Entity):
                 and world.is_designated(target.id, self.owner))
 
     def weapon_reach(self, world, w: data.WeaponDef, target: "Entity") -> float:
-        r = self.weapon_range(w)
+        r = Entity.weapon_reach(self, world, w, target)     # (high ground included)
         if self.td_designated(world, target):
             r *= data.TD_DESIGNATED_RANGE
         return r

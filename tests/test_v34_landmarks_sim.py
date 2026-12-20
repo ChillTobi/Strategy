@@ -262,7 +262,9 @@ def test_station_holder_drives_faster_on_rails():
     for u in (own, foe):
         u.angle = 0.0
         u.hold_fire = True
-        w.cmd_move([u.id], T(60), y)
+        # (short of the arena's oil field on the railway at x 39..42: ground units
+        # drive round oil fields since section 37)
+        w.cmd_move([u.id], T(36), y)
     run(w, 2.0)
     ratio = (own.x - x0) / (foe.x - x0 - 5 * TILE) * foe.defn.speed / own.defn.speed
     assert ratio == pytest.approx(data.RAIL_HOLDER_MULT, rel=0.03)
