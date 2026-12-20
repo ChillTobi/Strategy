@@ -3735,3 +3735,15 @@ altitude to `LANDED_ALTITUDE`, `Unit.field_down` makes it a ground target like a
   the fire it starts (`TANK_FLAME_PATCH`) burns just 1 s. Napalm (`roles` now include `flame_tank` and `light_tower`)
   raises fire damage and duration. Has its own model and engine sound; the Raiders AI builds it (`flame_tank` weight).
 * **Vulture Copter** speed = Hawk speed x1.10 (the Raiders' generic x1.12 speed bonus does not apply to it).
+
+## 40. Weapon sound rework
+
+* `_gunshot` gained `punch` (a falling mid tone: the gas blast) and `snap` (a second brighter crack just behind
+  the first); MG, Hawk chin gun and autocannon use them plus a slap-back echo (`echo_delay` ~0.09 s).
+* `_blast` gained `whoosh` (the shell tearing away), `ring_at` (breech clang after the shot) and `echo_repeats`.
+  Cannon and tank cannon got a clang and whoosh; the Coalition **Artillery** (`truck_cannon`) has its own
+  `artillery` recipe: sub boom at 36 Hz, a long rumble, a whoosh and two returning echoes (3.3 s).
+* `_rocket` gained `whump` (soft ignition thump) and `sizzle` (the smoke trail hissing away); rockets, guided
+  rockets, pods and salvo rockets use them.
+* `_flame` is layered: igniter click and "foomp", turbulent roar with two slow swirls, a hissing nozzle jet and
+  crackle pops; 0.6 s with soft ends so a stream of shots blends into one steady roar.
