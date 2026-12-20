@@ -493,6 +493,7 @@ The context panel shows:
 | R | Heavy helicopters (bomber): fly home and rearm; com station: RECON targeting |
 | L | Helicopters: land on a heliport |
 | C | Hawks (Recon Drop): drop the scanner box |
+| . | Hawks (Tank Destroyer Kit): switch chin gun / tank rockets (on a heliport pad; Coalition only) |
 | M | Snipers: artillery mark |
 | X | Snipers: clear the artillery mark |
 | D | Snipers: designate a target for the cruise missile / clear the designation |
@@ -752,7 +753,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | cannon truck (artillery, Coalition only) | Artillery | - | factory (needs com station) | 700 / - | 420 / - | medium | 70 / - | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 2.1x range (12.6 tiles), half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 27 tiles, shells scatter over the mark (25% tighter than on a plain spot); **Stop Firing** toggle; crushes infantry |
 | aa jeep (Raiders only) | - | Flak Jeep | factory (needs com station) | - / 540 | - / 221 | light | - / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
 | heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1200 / 1080 | 800 / 680 | heavy / medium (Scrap Crawler) | 50 / 56 | C: Heavy Cannon (100 dmg, 8.45 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 8.45 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
-| light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 6.5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop: one scanner box |
+| light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 6.5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop: one scanner box; **Tank Destroyer Kit** (Coalition Hawk only, researched at the heliport): on a pad it switches to 10 tank rockets (70 dmg, 7.5 tiles, ground only, no scanner drop, no fire at aircraft) - at a sniper-designated target +20 % damage and +50 % range |
 | rocket truck | Longbow Rocket Truck | Screamer Truck | factory (needs com station) | 1100 / 990 | 320 / 272 | medium | 72 / 80 | Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s; crushes infantry |
 | heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; the mode is switched on a heliport (also with bombs loaded) Raiders: with **Junk Scanner Drop** it also carries one scanner box (like the Vulture Copter). |
 | ifv (Coalition only) | IFV | - | factory | - / 950 | - / 520 | medium | - / 80 | IFV Cannon (12 dmg, 6.5 tiles, air + ground) and an anti-air rocket (60 dmg, 5.5 tiles, reloads in 4 s, air only); carries 5 infantry |
@@ -953,3 +954,14 @@ the slow AI-vs-AI match matrix, set `WASTELAND_SLOW_TESTS=1`.
 ## License
 
 GNU Affero General Public License v3.0, see [LICENSE](LICENSE).
+
+## Mountains, dozer blade and tank destroyer
+
+* **Artillery behind mountains.** Lobbed weapons (artillery, rocket truck, Barrel Slinger) can't fire over a `MOUNTAIN` tile: units don't pick
+  targets behind a ridge, and attack orders hold fire. A bombardment of a sniper **mark** is
+  the one exception. Direct fire only has the wall rule.
+* **Dozer Blade** (Raiders, Science Center, 1000 oil): a steel blade on the front of the
+  Scrap Crawler (the tank with the two rocket pods). Shots from the front arc (+-70 degrees) do 60 % less damage.
+* **Tank Destroyer Kit** (Coalition, heliport, 1200 oil): Hawks (not the Raiders' Vulture Copter) switch on a heliport
+  pad to 10 tank rockets for ground targets (no fire at aircraft, no recon drop). Against a
+  sniper-designated target the rockets do 20 % more damage and reach 50 % further.

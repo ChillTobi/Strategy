@@ -113,7 +113,7 @@ def test_availability_is_per_faction():
     for uid in ("cannon_150mm", "drill_improvement", "recon_drop", "medic_training"):
         assert data.upgrade_available("raiders", uid) and data.upgrade_available("coalition", uid)
     assert data.faction_upgrades("coalition") == tuple(
-        u for u in data.UPGRADE_IDS if u not in ("napalm", "heavy_armor"))
+        u for u in data.UPGRADE_IDS if u not in ("napalm", "heavy_armor", "dozer_blade"))
     # the lists the HUD shows only name what the faction has
     assert "sniper" not in data.building_def("raiders", "barracks").produces
     assert "sniper" in data.building_def("coalition", "barracks").produces

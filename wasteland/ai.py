@@ -4795,6 +4795,9 @@ class AIController:
             elif dozers >= 2 and self.walls_seen >= 3:
                 # enemy walls ahead: plated bulldozers will have work to do
                 scored.append((1.5, "heavy_armor"))
+        # a welded blade on the Raiders' heavy tanks (they brawl up close)
+        if roles["heavy"] >= 2 and data.upgrade_available(self.faction, "dozer_blade"):
+            scored.append((2.0 + 0.3 * min(roles["heavy"], 8), "dozer_blade"))
         scored.sort(key=lambda t: -t[0])
         return [uid for _, uid in scored]
 

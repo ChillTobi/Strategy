@@ -22,10 +22,10 @@ import random
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
-from .entities import (FIRE_HOLD, FORTIFIED_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, gap,
+from .entities import (FIRE_HOLD, FORTIFIED_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, angdiff, gap,
                        point_rect_dist)
 from .bridges import BridgeMixin
-from .mapgen import GENERATOR_VERSION, OIL, GameMap, OilField
+from .mapgen import GENERATOR_VERSION, MOUNTAIN, OIL, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
 from .settings import (DIFFICULTIES, HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
                        RESOURCE_LEVELS, SIM_DT, TILE, WATER_LEVELS, WEATHERS)
@@ -41,6 +41,7 @@ START_FIELD_TILES = 17
 #: resumed next tick, requests beyond it wait for the next tick
 PATH_BUDGET = 3000
 #: seconds between two "under_attack" events for the same player
+FRONT_ARC = math.radians(70.0)     # dozer blade: shots within this angle of the heading are blunted
 UNDER_ATTACK_THROTTLE = 8.0
 #: friends under attack call idle armed units: within this many tiles of a
 #: building / a unit, at most once per ``HELP_COOLDOWN`` s per victim
@@ -1895,6 +1896,7 @@ class World(StormMixin, BridgeMixin):
                               * self.upgrade_factor(pid, role, "heal_speed_mult"))
             e.upgrade_armor = self.upgrade_factor(pid, role, "armor_mult")
             e.upgrade_ram = self.upgrade_factor(pid, role, "ram_mult")
+            e.upgrade_front = self.upgrade_factor(pid, role, "front_mult")
 
     def _apply_all_upgrades(self) -> None:
         for e in self.entities.values():
@@ -2436,6 +2438,57 @@ class World(StormMixin, BridgeMixin):
             self.emit("heli_mode", pid=u.owner, id=u.id, mode=mode)
             n += 1
         return n
+
+    def cmd_td_mode(self, ids, on: bool) -> int:
+        """Switch Hawks / Vulture Copters between the chin gun and the tank
+        destroyer rockets (section 32).  Needs the heliport upgrade and an
+        own heliport pad (landed, or hovering next to a free pad, like the
+        heavy helicopter's mode switch); the helicopter lands there and
+        reloads.  Returns the number of helicopters switched."""
+        n = 0
+        units = self._units(ids)
+        units = [u for u in units if u.landed] + self._airworthy(
+            [u for u in units if not u.landed])
+        for u in units:
+            ok, _reason = self.can_td_mode(u.id, on)
+            if not ok or u.td == on:
+                continue
+            if not u.landed:
+                self.cmd_land([u.id], self._switch_pad(u).id)
+            u.apply_td(on)
+            u.ammo = 0                  # the racks / the belt are loaded on the pad
+            u.scanners = 0              # the scanner box stays behind
+            u.scanner_target = None
+            u.order = "land"
+            u.rearm_return = None
+            u.target_id = None
+            if u.landed:
+                u.rearm_state = "reloading"
+                u.reload = 0.0
+            self.emit("td_mode", pid=u.owner, id=u.id, on=on)
+            n += 1
+        return n
+
+    def can_td_mode(self, eid, on: bool) -> Tuple[bool, str]:
+        """May Hawk ``eid`` switch tank destroyer mode on / off now?"""
+        u = self.get(eid)
+        if u is None or u.kind != "unit" or u.role != "light_heli":
+            return False, "Not a Hawk"
+        if on and not data.upgrade_available(self.players[u.owner].faction, "tank_destroyer"):
+            return False, "Not available to the Rust Raiders"
+        if on and not self.ability_unlocked(u.owner, u.role, "td"):
+            up = data.upgrade_def(self.players[u.owner].faction, "tank_destroyer")
+            return False, f"Research {up.name} at the heliport first"
+        if u.storm_grounded and not u.landed:
+            return False, "Sandstorm - only on a heliport pad"
+        if u.td == on:
+            return True, ""
+        if u.landed and self.rearm_pad_usable(self.get(u.dock_id), u.owner):
+            return True, ""
+        if self._switch_pad(u) is not None:
+            return True, ""
+        pad = data.building_def(self.players[u.owner].faction, "heliport").name
+        return False, f"Land on a {pad} to switch mode"
 
     def can_set_heli_mode(self, eid, mode: str) -> Tuple[bool, str]:
         """May heavy helicopter ``eid`` switch to ``mode`` now? (ok, reason)."""
@@ -5854,6 +5907,7 @@ class World(StormMixin, BridgeMixin):
         owner = ent.owner
         picky = self._infantry_hunter(ent)
         ammo = ent.ammo_max > 0
+        lobber = any(w.indirect for w in ent.weapons)
         for e in self._query(ent.x, ent.y, rmax + TILE):
             if e.owner == owner or not e.alive:
                 continue
@@ -5873,8 +5927,8 @@ class World(StormMixin, BridgeMixin):
                 continue        # too close for a lobbed shot
             if not self.is_visible_to(e, owner):
                 continue
-            if self._has_walls and not self._can_shoot_over(ent, e):
-                continue        # a wall is in the way of every weapon that could hit
+            if (self._has_walls or lobber) and not self._can_shoot_over(ent, e):
+                continue        # a wall / mountain is in the way of every weapon that could hit
             score = self.target_score(ent, e, d)
             if score < bests:
                 best, bests = e, score
@@ -5907,15 +5961,41 @@ class World(StormMixin, BridgeMixin):
                     return True
         return False
 
-    def line_blocked(self, shooter: Entity, weapon: data.WeaponDef, x: float, y: float,
-                     target: Optional[Entity] = None) -> bool:
-        """Does a wall stop a shot of ``weapon`` from ``shooter`` to (x, y)?
+    def mountain_between(self, x0: float, y0: float, x1: float, y1: float) -> bool:
+        """Does the straight line (x0, y0) -> (x1, y1) cross a MOUNTAIN tile?
+        (The tiles under both end points do not count.)"""
+        m = self.map
+        W = m.width
+        tiles = m.tiles
+        sx, sy = int(x0 // TILE), int(y0 // TILE)
+        ex, ey = int(x1 // TILE), int(y1 // TILE)
+        dx, dy = x1 - x0, y1 - y0
+        steps = max(1, int(math.hypot(dx, dy) / (TILE * 0.4)))
+        for i in range(1, steps):
+            t = i / steps
+            tx = int((x0 + dx * t) // TILE)
+            ty = int((y0 + dy * t) // TILE)
+            if (tx, ty) == (sx, sy) or (tx, ty) == (ex, ey):
+                continue
+            if 0 <= tx < W and 0 <= ty < m.height and tiles[ty * W + tx] == MOUNTAIN:
+                return True
+        return False
 
-        Only direct-fire weapons on the ground are blocked; lobbed weapons
-        (``WeaponDef.indirect``), air shooters and air targets are not."""
-        if (not self._has_walls or weapon.indirect or shooter.air_layer
-                or shooter.kind == "building"       # defence buildings see over walls
+    def line_blocked(self, shooter: Entity, weapon: data.WeaponDef, x: float, y: float,
+                     target: Optional[Entity] = None, marked: bool = False) -> bool:
+        """Does a wall (or, for a lobbed weapon, a mountain) stop a shot of ``weapon`` from
+        ``shooter`` to (x, y)?
+
+        Direct-fire weapons on the ground are blocked by walls; lobbed weapons
+        (``WeaponDef.indirect``: artillery, rocket truck, catapult) fly over walls but not
+        over mountains - except when they bombard a sniper ``marked`` area.  Air shooters,
+        air targets and buildings' guns are never blocked."""
+        if (shooter.air_layer or shooter.kind == "building"       # defence buildings see over
                 or (target is not None and target.air_layer)):
+            return False
+        if weapon.indirect:
+            return (not marked) and self.mountain_between(shooter.x, shooter.y, x, y)
+        if not self._has_walls:
             return False
         ign = (shooter.id,) if target is None else (shooter.id, target.id)
         return self.wall_between(shooter.x, shooter.y, x, y, ign)
@@ -5929,7 +6009,9 @@ class World(StormMixin, BridgeMixin):
             if not w.targets_ground:
                 continue
             if w.indirect:
-                return True
+                if not self.mountain_between(ent.x, ent.y, e.x, e.y):
+                    return True
+                continue                  # a mountain is in the way of the lobbed shot
             if blocked is None:
                 blocked = self.wall_between(ent.x, ent.y, e.x, e.y, (ent.id, e.id))
             if not blocked:
@@ -6002,6 +6084,8 @@ class World(StormMixin, BridgeMixin):
         my = shooter.y + math.sin(ang) * r
         tz = target.z + (4.0 if target.kind == "unit" else 10.0)
         dmg = weapon.damage * shooter.damage_mult
+        if shooter.kind == "unit" and shooter.td_designated(self, target):
+            dmg *= data.TD_DESIGNATED_DAMAGE     # tank rockets at a designated target
         # lobbed weapons fly to where the target was (splash only, no homing)
         aim = target if weapon.homing else None
         # friendly fire on purpose (force attack on an own entity, section 13)
@@ -6138,6 +6222,12 @@ class World(StormMixin, BridgeMixin):
             return
         if target.kind == "unit":
             amount *= target.upgrade_armor      # heavy armor (Raiders' bulldozers)
+            if target.upgrade_front < 1.0 and by_id is not None:
+                att = self.get(by_id)       # dozer blade: shots from the front
+                if att is not None and att is not target:
+                    to_att = math.atan2(att.y - target.y, att.x - target.x)
+                    if abs(angdiff(target.angle, to_att)) <= FRONT_ARC:
+                        amount *= target.upgrade_front
         target.hp -= amount
         if by_id is not None:
             target.last_attacker = by_id
