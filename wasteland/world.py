@@ -836,9 +836,15 @@ class World(StormMixin, BridgeMixin):
         """Does an armed building of ``pid`` stand close enough
         (``StealthDef.defense_detect``) to see a hidden unit?  Sensors never do."""
         sd = entity.defn.stealth
-        if sd is None or sd.defense_detect <= 0.0:
+        if sd is None:
+            op = entity.defn.outpost         # a fortified Recon Outpost (section 34)
+            if op is None:
+                return False
+            r = op.reveal_px
+        elif sd.defense_detect <= 0.0:
             return False
-        r = sd.defense_detect_px
+        else:
+            r = sd.defense_detect_px
         for b in self.entities_in_radius(entity.x, entity.y, r + 3 * TILE):
             if (b.kind == "building" and b.owner == pid and b.alive and b.complete
                     and b.defn.weapons
@@ -3514,24 +3520,30 @@ class World(StormMixin, BridgeMixin):
         n = 0
         for u in self._units(ids):
             f = u.defn.fortify
-            if f is None:
+            op = u.defn.outpost
+            if f is None and op is None:
                 continue
+            total = f.deploy_time if f is not None else op.deploy_time
             st = u.fortify_state
             want = (st in ("", "undeploying")) if on is None else bool(on)
+            if f is None and want and not u.outpost_active:
+                self.emit("cannot_build", pid=u.owner,
+                          reason=self.outpost_check(u)[1] or "Not a Recon Outpost")
+                continue
             if want:
                 if st in ("deploying", "fortified"):
                     continue
-                left = (f.deploy_time - u.fortify_t) if st == "undeploying" else f.deploy_time
+                left = (total - u.fortify_t) if st == "undeploying" else total
                 u.clear_orders(self)
                 u.fortify_state = "deploying"
             else:
                 if st in ("", "undeploying"):
                     continue
-                left = (f.deploy_time - u.fortify_t) if st == "deploying" else f.deploy_time
+                left = (total - u.fortify_t) if st == "deploying" else total
                 u.fortify_state = "undeploying"
                 if u.order not in ("idle", "attack"):
                     u.clear_orders(self)
-            u.fortify_t = max(0.0, min(f.deploy_time, left))
+            u.fortify_t = max(0.0, min(total, left))
             n += 1
             self.emit("fortify", pid=u.owner, id=u.id, state=u.fortify_state, x=u.x, y=u.y)
         return n
@@ -3643,6 +3655,8 @@ class World(StormMixin, BridgeMixin):
         u = self.get(sniper_id)
         if u is None or u.kind != "unit" or u.defn.mark is None:
             return False, "No mark"
+        if u.defn.outpost is not None and not u.outpost_ready:
+            return False, "Fortify the Recon Outpost first"
         if not self.map.in_bounds(int(x // TILE), int(y // TILE)):
             return False, "Outside the map"
         if math.hypot(x - u.x, y - u.y) > self.mark_range_px(u):
@@ -4063,7 +4077,8 @@ class World(StormMixin, BridgeMixin):
         self.emit("shot", x=shooter.x, y=shooter.y, tx=x, ty=y, weapon=weapon.id,
                   owner=shooter.owner, z=shooter.z, tz=0.0, id=shooter.id, ground=True,
                   mark=mark["id"] if mark is not None else None)
-        if shooter.kind == "unit" and shooter.defn.stealth is not None:
+        if shooter.kind == "unit" and (shooter.defn.stealth is not None
+                                       or shooter.defn.outpost is not None):
             shooter.shot_fired(self)
 
     # engineer: field repair and sabotage -----------------------------------------
@@ -5183,7 +5198,7 @@ class World(StormMixin, BridgeMixin):
                 "can_bomb": (u.heli_mode == "bomber" and u.bombs > 0 and not u.has_cargo),
                 "state": u.order,
                 # section 13: troops on board, landing in the field
-                "passengers": len(u.passengers), "capacity": d.troop_capacity,
+                "passengers": len(u.passengers), "capacity": u.troop_cap,
                 "passenger_roles": [p.role for p in u.passengers],
                 "carry_state": u.carry_state, "touchdown": u.touchdown,
                 "boarding": len(u.load_ids) if u.order == "pickup" else 0,
@@ -5199,7 +5214,7 @@ class World(StormMixin, BridgeMixin):
         if d.ground_transport:
             # Patrol Jeep (section 15): troops on board, UNLOAD
             out["passengers"] = {
-                "count": len(u.passengers), "capacity": d.troop_capacity,
+                "count": len(u.passengers), "capacity": u.troop_cap,
                 "roles": [p.role for p in u.passengers],
                 "ids": [p.id for p in u.passengers],
                 "names": [p.defn.name for p in u.passengers],
@@ -5213,6 +5228,15 @@ class World(StormMixin, BridgeMixin):
             out["repair"] = {"state": u.repair_state, "station": u.repair_id}
         # part 3: infantry and armour
         f = d.fortify
+        if f is None and d.outpost is not None and u.outpost_active:
+            total = d.outpost.deploy_time
+            prog = (1.0 - u.fortify_t / total
+                    if u.fortify_state in ("deploying", "undeploying") else 1.0)
+            out["fortify"] = {"state": u.fortify_state, "progress": prog, "time": total,
+                              "fortified": u.fortified, "left": u.fortify_t,
+                              "mark_range": 0.0, "min_range": 0.0}
+        if d.outpost is not None:
+            out["outpost"] = self.outpost_state(u.id)
         if f is not None:
             total = f.deploy_time
             if u.fortify_state in ("deploying", "undeploying") and total > 0:
@@ -5284,6 +5308,131 @@ class World(StormMixin, BridgeMixin):
         return out
 
     # -- Patrol Jeep / MedVehicle (section 15) ------------------------------------
+    # -- Recon Outpost (section 34) ---------------------------------------------------
+    def outpost_check(self, u: Optional[Entity]) -> Tuple[bool, str]:
+        """Is ``u`` a Recon Outpost right now: a unit with an ``OutpostDef`` carrying
+        at least ``crew`` (2) snipers while its owner has the upgrade (Recon Drop)?
+        Reasons: "Recon Outpost: needs 2 snipers on board (n/2)" /
+        "Recon Outpost: needs <upgrade>"."""
+        if u is None or u.kind != "unit" or u.defn.outpost is None or not u.alive:
+            return False, "Not a Patrol Jeep"
+        op = u.defn.outpost
+        crew = sum(1 for p in u.passengers if p.role == op.crew_role)
+        if crew < op.crew:
+            return False, f"Recon Outpost: needs {op.crew} snipers on board ({crew}/{op.crew})"
+        if not self.has_upgrade(u.owner, op.upgrade):
+            return False, f"Recon Outpost: needs {self._upgrade_name(u.owner, op.upgrade)}"
+        return True, ""
+
+    def outpost_extras(self, u: Unit) -> List[Unit]:
+        """The passengers of an outpost that are not its sniper crew: they shoot out of it."""
+        op = u.defn.outpost
+        need = op.crew if op is not None else 0
+        out = []
+        for p in u.passengers:
+            if p.role == (op.crew_role if op is not None else "") and need > 0:
+                need -= 1
+                continue
+            out.append(p)
+        return out
+
+    def update_outpost(self, u: Unit, dt: float) -> None:
+        """(Unit.update, every tick) Recon Outpost state: ``outpost_active`` (event
+        ``outpost`` on a change; the outpost folds up again when it ends), hidden
+        while fortified, the uncovering of hidden enemies nearby and the extra
+        infantry shooting out of a fortified outpost."""
+        op = u.defn.outpost
+        active, reason = self.outpost_check(u)
+        if active != u.outpost_active:
+            u.outpost_active = active
+            self.emit("outpost", pid=u.owner, id=u.id, x=u.x, y=u.y, active=active,
+                      reason=reason)
+            if not active:
+                if u.fortify_state:
+                    u.fortify_state, u.fortify_t = "", 0.0
+                    self.emit("fortify", pid=u.owner, id=u.id, state="mobile", x=u.x, y=u.y)
+                if len(u.passengers) > u.troop_cap:
+                    self.cmd_unload([u.id], u.x, u.y)   # nobody stays on a seat that is gone
+        if u.reveal_t > 0.0:
+            u.reveal_t = max(0.0, u.reveal_t - dt)
+        if not active:
+            u.hidden = False
+            return
+        # a sensor: hidden enemies close by are uncovered (also while driving)
+        for e in self.entities_in_radius(u.x, u.y, op.detect_px):
+            if (e.kind == "unit" and e.alive and e.owner != u.owner
+                    and e.defn.stealth is not None):
+                e.reveal(0.6)
+        if u.fortify_state == "fortified":
+            if self.enemy_near(u, op.reveal_px):
+                u.reveal_t = max(u.reveal_t, op.reveal_time)    # an enemy came too close
+            u.hidden = u.reveal_t <= 0.0
+            if u.fire_on_sight and not u.hold_fire:
+                self._outpost_garrison_tick(u, dt)
+        else:
+            u.hidden = False
+
+    def _outpost_garrison_tick(self, u: Unit, dt: float) -> None:
+        """The extra infantry of a fortified outpost shoot out of it (FIRE ON SIGHT)."""
+        u.garrison_t = getattr(u, "garrison_t", 0.0) - dt
+        scan = u.garrison_t <= 0.0
+        if scan:
+            u.garrison_t += 0.3
+        for p in self.outpost_extras(u):
+            p.x, p.y = u.x, u.y
+            if not p.weapons:
+                continue
+            t = self.get(p.target_id) if p.target_id is not None else None
+            if scan:
+                if (t is None or not t.alive or t.owner == p.owner
+                        or not self.is_visible_to(t, p.owner)
+                        or gap(p, t) > p.reach_vs(self, t)):
+                    t = self.find_target(p)
+                    p.target_id = t.id if t is not None else None
+                    p.auto_target = True
+            if t is not None:
+                p.angle = math.atan2(t.y - p.y, t.x - p.x)
+            before = p.last_fire
+            p.update_weapons(self, dt, can_fire=True)
+            if p.last_fire != before:
+                u.reveal_t = max(u.reveal_t, u.defn.outpost.reveal_time)   # a shot gives it away
+                u.hidden = False
+
+    def outpost_state(self, uid) -> dict:
+        """HUD / AI view of a Patrol Jeep's outpost status ({} for other units)."""
+        u = self.get(uid)
+        if u is None or u.kind != "unit" or u.defn.outpost is None:
+            return {}
+        op = u.defn.outpost
+        active, reason = self.outpost_check(u)
+        return {"active": active, "reason": reason, "name": u.display_name,
+                "snipers": sum(1 for p in u.passengers if p.role == op.crew_role),
+                "needed": op.crew, "upgrade": self.has_upgrade(u.owner, op.upgrade),
+                "upgrade_name": self._upgrade_name(u.owner, op.upgrade),
+                "ready": u.outpost_ready, "hidden": u.hidden,
+                "mark_range": op.mark_range_px, "detect_radius": op.detect_px,
+                "blip_radius": op.blip_px, "extras": len(self.outpost_extras(u)) if active else 0}
+
+    def outposts(self, pid: Optional[int] = None, ready: Optional[bool] = None) -> List[Unit]:
+        """Working Recon Outposts (of ``pid``); ``ready`` True: only fortified ones."""
+        return [e for e in self.entities.values()
+                if e.kind == "unit" and e.alive and e.defn.outpost is not None
+                and e.outpost_active and (pid is None or e.owner == pid)
+                and (ready is None or e.outpost_ready == ready)]
+
+    def outpost_blips(self, pid: int) -> List[Tuple[float, float, int]]:
+        """Markers (x, y, id) of enemy entities that fortified outposts of ``pid`` sense
+        within their blip radius although the owner cannot see them (fog of war or
+        hidden): only a marker, nothing else is revealed."""
+        out = {}
+        for u in self.outposts(pid, ready=True):
+            for e in self.entities_in_radius(u.x, u.y, u.defn.outpost.blip_px):
+                if (e.alive and e.owner != pid and e.id not in out and e.kind in ("unit", "building")
+                        and not (e.kind == "unit" and e.defn.is_object)
+                        and not self.is_visible_to(e, pid)):
+                    out[e.id] = (e.x, e.y, e.id)
+        return list(out.values())
+
     def med_vehicle_check(self, u: Optional[Entity]) -> Tuple[bool, str]:
         """Is ``u`` a MedVehicle right now: a unit with a ``MedVehicleDef``
         carrying EXACTLY ``medics`` (2) medics while its owner has the upgrade
@@ -6101,7 +6250,8 @@ class World(StormMixin, BridgeMixin):
                                                force=force))
         self.emit("shot", x=shooter.x, y=shooter.y, tx=target.x, ty=target.y,
                   weapon=weapon.id, owner=shooter.owner, z=shooter.z, tz=tz, id=shooter.id)
-        if shooter.kind == "unit" and shooter.defn.stealth is not None:
+        if shooter.kind == "unit" and (shooter.defn.stealth is not None
+                                       or shooter.defn.outpost is not None):
             shooter.shot_fired(self)     # a quick second shot gives it away
 
     # ------------------------------------------------------------------

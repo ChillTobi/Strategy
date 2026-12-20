@@ -600,6 +600,48 @@ RESERVOIR_BLAST = BlastDef(radius=3.2, damage=420.0, min_radius=1.0, fire=BLAST_
 
 
 @dataclass(frozen=True)
+class OutpostDef:
+    """Patrol Jeep turned RECON OUTPOST (section 34): with ``crew`` snipers on
+    board and the owner's ``upgrade`` (Recon Drop) researched it
+    * uncovers every hidden enemy unit within ``detect_radius`` tiles (also
+      while driving),
+    * takes ``extra_slots`` more infantry on board,
+    * can FORTIFY (``deploy_time`` s each way, it cannot move then): a
+      fortified outpost is hidden, marks targets for the artillery up to
+      ``mark_range`` tiles away, shows unseen enemies within ``blip_radius``
+      tiles as markers (also in the fog), fires its machine gun / lets the
+      extra infantry shoot out of it (FIRE ON SIGHT) and is only found by an
+      enemy within ``reveal_range`` tiles."""
+    crew: int = 2
+    crew_role: str = "sniper"
+    upgrade: str = "recon_drop"
+    extra_slots: int = 2
+    deploy_time: float = 4.0
+    detect_radius: float = 5.0
+    blip_radius: float = 12.0
+    mark_range: float = 18.0
+    reveal_range: float = 3.0
+    reveal_time: float = 2.0
+    name: str = "Recon Outpost"
+
+    @property
+    def detect_px(self) -> float:
+        return self.detect_radius * TILE
+
+    @property
+    def blip_px(self) -> float:
+        return self.blip_radius * TILE
+
+    @property
+    def mark_range_px(self) -> float:
+        return self.mark_range * TILE
+
+    @property
+    def reveal_px(self) -> float:
+        return self.reveal_range * TILE
+
+
+@dataclass(frozen=True)
 class MedVehicleDef:
     """Patrol Jeep turned ambulance (section 15): with exactly ``medics``
     passengers of role ``medic_role`` on board and the owner's ``upgrade``
@@ -698,6 +740,7 @@ class UnitDef:
     blast: Optional[BlastDef] = None  # explodes when destroyed with cargo (harvester)
     # -- Patrol Jeep (ARCHITECTURE.md section 15) ---------------------------------
     med_vehicle: Optional[MedVehicleDef] = None  # becomes a MedVehicle with 2 medics
+    outpost: Optional[OutpostDef] = None         # becomes a Recon Outpost with 2 snipers
 
     @property
     def sight_px(self) -> float:
@@ -832,7 +875,7 @@ _UNIT_BASE = {
                   description="Fast light vehicle with a machine gun."),
     # Patrol Jeep (section 15): Coalition only; its buggy is Raiders only
     "ifv": dict(category="vehicle", armor="medium", hp=520, speed=80, turn_rate=2.8,
-                sight=9, cost=950, build_time=16, produced_at=("vehicle_factory",),
+                sight=9, cost=700, build_time=16, produced_at=("vehicle_factory",),
                 weapons=("ifv_cannon", "ifv_rocket"), radius=13, troop_capacity=5,
                 factions=("coalition",),
                 description="Infantry fighting vehicle: medium armour, a machine cannon "
@@ -842,15 +885,19 @@ _UNIT_BASE = {
     "patrol_jeep": dict(category="vehicle", armor="light", hp=220, speed=112, turn_rate=4.0,
                         sight=8, cost=450, build_time=10, produced_at=("vehicle_factory",),
                         weapons=("jeep_mg",), radius=10, troop_capacity=2,
-                        med_vehicle=MedVehicleDef(),
+                        med_vehicle=MedVehicleDef(), outpost=OutpostDef(),
+                        mark=MarkDef(), abilities=("fire_on_sight",),
                         factions=("coalition",),
                         description="Light jeep with a roof machine gun. Carries 2 infantry. "
                                     "With 2 medics on board and Advanced Medic Training it "
                                     "becomes a MedVehicle that heals up to 5 soldiers at "
-                                    "once."),
+                                    "once. With 2 snipers on board and Recon Drop it "
+                                    "becomes a Recon Outpost: it uncovers hidden units, "
+                                    "takes 2 more infantry and can fortify (hidden, marks "
+                                    "targets from far away, shows unseen enemies)."),
     # artillery rework: the cannon truck is the ARTILLERY (needs a com station)
     "cannon_truck": dict(category="vehicle", armor="medium", hp=420, speed=70, turn_rate=2.6,
-                         sight=7, cost=700, build_time=14, produced_at=("vehicle_factory",),
+                         sight=7, cost=900, build_time=14, produced_at=("vehicle_factory",),
                          prereqs=("com_station",),
                          weapons=("truck_cannon",), radius=12, crushes=True,
                          abilities=("fortify", "hold_fire"),
@@ -886,7 +933,7 @@ _UNIT_BASE = {
                                    "and air targets; rearms at a heliport. Weak armour."),
     # -- content update ------------------------------------------------------
     "rocket_truck": dict(category="vehicle", armor="medium", hp=320, speed=72, turn_rate=2.6,
-                         sight=9, cost=1100, build_time=18, produced_at=("vehicle_factory",),
+                         sight=9, cost=800, build_time=18, produced_at=("vehicle_factory",),
                          prereqs=("com_station",), weapons=("guided_rocket",), radius=12,
                          abilities=("salvo",), salvo=SalvoDef(), crushes=True,
                          description="Guided rockets vs ground and air. Salvo: 8 rockets "
@@ -1220,10 +1267,10 @@ _BUILDING_BASE = {
                         weapons=("tower_mg",),
                         description="Search-light tower: wide vision and an autocannon "
                                     "against ground units (not aircraft). Needs no energy."),
-    "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=1200, build_time=22, power=-40,
+    "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=2000, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
-                            produces=("buggy", "patrol_jeep", "cannon_truck", "aa_jeep", "rocket_truck",
-                                      "heavy", "harvester", "catapult_truck", "ifv"),
+                            produces=("buggy", "patrol_jeep", "ifv", "cannon_truck", "aa_jeep", "rocket_truck",
+                                      "heavy", "harvester", "catapult_truck"),
                             description="Builds light and heavy armoured vehicles and "
                                         "harvesters. Requires {barracks}."),
     "heliport": dict(footprint=(2, 2), hp=900, cost=1000, build_time=18, power=-30, sight=6,
@@ -1568,7 +1615,7 @@ class UpgradeDef:
 _UPGRADE_BASE = {
     "cannon_150mm": dict(cost=1500, time=60.0, researched_at="science_center",
                          roles=("cannon_tower", "heavy", "cannon_truck"),
-                         damage_mult=1.25, range_mult=1.2,
+                         damage_mult=1.25, range_mult=1.2, factions=("coalition",),
                          description="+25 % damage and +20 % range for the {cannon_tower}, "
                                      "the heavy tank and the artillery."),
     "drill_improvement": dict(cost=1000, time=45.0, researched_at="science_center",
@@ -1639,8 +1686,7 @@ _UPGRADE_NAMES = {
 
 #: per-faction upgrade texts: the Raiders have no artillery (section 14)
 _UPGRADE_DESC = {
-    ("raiders", "cannon_150mm"): "+25 % damage and +20 % range for the {cannon_tower} and "
-                                 "the heavy tank.",
+    ("raiders", "cannon_150mm"): "Not available to the Rust Raiders.",
     ("raiders", "trophy_system"): "Not available to the Rust Raiders.",
 }
 

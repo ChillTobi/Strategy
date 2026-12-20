@@ -1180,6 +1180,12 @@ class Sidebar:
             n = int(ev.get("count", 0) or 0)
             self.notify(f"Jeep destroyed - {n} soldier{'s' if n != 1 else ''} bailed out",
                         "warn")
+        elif t == "outpost":
+            if ev.get("pid") == pid:
+                if ev.get("active"):
+                    self.notify("Recon Outpost ready", "good")
+                elif ev.get("reason"):
+                    self.notify(ev["reason"], "info")
         elif t == "med_vehicle":
             if ev.get("active"):
                 self.notify("MedVehicle ready", "good")
@@ -1575,7 +1581,7 @@ class Sidebar:
                 out.add("patrol")
             if d.salvo is not None:
                 out.add("salvo")
-            if d.can_fortify:
+            if d.can_fortify or (d.outpost is not None and u.outpost_active):
                 out.add("fortify")
             if world.can_stance(u):
                 out.add("stance")
@@ -1583,9 +1589,10 @@ class Sidebar:
                 out.add("stop_fire")
             if getattr(d, "can_designate", False):
                 out.add("designate")
-            if getattr(d, "can_fire_on_sight", False):
+            if getattr(d, "can_fire_on_sight", False) and (d.outpost is None
+                                                            or u.outpost_active):
                 out.add("fire_on_sight")
-            if d.can_mark:
+            if d.can_mark and (d.outpost is None or u.outpost_ready):
                 out.add("mark")
                 if world.mark_of(u.id) is not None:
                     out.add("clear_mark")
@@ -1695,17 +1702,20 @@ class Sidebar:
         if ability == "salvo":
             return [u for u in units if u.defn.salvo is not None]
         if ability == "fortify":
-            return [u for u in units if u.defn.can_fortify]
+            return [u for u in units if u.defn.can_fortify
+                    or (u.defn.outpost is not None and u.outpost_active)]
         if ability == "stop_fire":
             return [u for u in units if getattr(u.defn, "can_hold_fire", False)]
         if ability == "designate":
             return [u for u in units if getattr(u.defn, "can_designate", False)]
         if ability == "fire_on_sight":
-            return [u for u in units if getattr(u.defn, "can_fire_on_sight", False)]
+            return [u for u in units if getattr(u.defn, "can_fire_on_sight", False)
+                    and (u.defn.outpost is None or u.outpost_active)]
         if ability == "stance":
             return [u for u in units if self.game.world.can_stance(u)]
         if ability in ("mark", "clear_mark"):
-            return [u for u in units if u.defn.can_mark]
+            return [u for u in units if u.defn.can_mark
+                    and (u.defn.outpost is None or u.outpost_ready)]
         if ability == "fire_mark":
             return [u for u in units if world.is_artillery(u)]
         if ability == "land":
@@ -1771,7 +1781,7 @@ class Sidebar:
                     elif c0.carried is not None:
                         b.status = c0.carried.defn.name
                     else:
-                        b.status = f"{len(c0.passengers)}/{c0.defn.troop_capacity} TROOPS"
+                        b.status = f"{len(c0.passengers)}/{c0.troop_cap} TROOPS"
                     b.status_col = Theme.AMBER
                     b.reason = ("Unload the vehicle first" if c0.carried is not None
                                 else "Unload the passengers first")
@@ -3502,10 +3512,12 @@ class Sidebar:
         full = cap > 0 and val >= cap
         if full:
             col = Theme.AMBER
-        blit_text(surf, f"{val:,}", (r.right - 10, r.centery - 3), 22, col, bold=True,
+        # "current / max": the capacity in a smaller type on the same line
+        mx = text(f"/ {cap:,}", 13, Theme.BAD if full else Theme.TEXT_DIM, False)
+        base = r.centery + 5
+        surf.blit(mx, mx.get_rect(midright=(r.right - 10, base - 2)))
+        blit_text(surf, f"{val:,}", (r.right - 14 - mx.get_width(), base), 22, col, bold=True,
                   anchor="midright")
-        blit_text(surf, f"max {cap:,}", (r.right - 10, r.bottom - 5), 10,
-                  Theme.BAD if full else Theme.TEXT_DIM, anchor="midright", shadow=False)
 
     def _draw_energy(self, surf: pygame.Surface) -> None:
         r = self.energy_rect
@@ -3889,6 +3901,22 @@ class Sidebar:
                                   f"within {mv.get('range', 96) / TILE:g} tiles", Theme.GOOD))
             elif int(mv.get("medics", 0) or 0) > 0 and mv.get("reason"):
                 lines.append((mv["reason"], Theme.WARN))
+        op = st.get("outpost")
+        if op:
+            if op.get("active"):
+                if op.get("ready"):
+                    lines.append(("Recon Outpost - fortified" + (", hidden" if op.get("hidden")
+                                  else ", spotted"), Theme.GOOD))
+                    lines.append((f"Marks targets up to {op.get('mark_range', 0) / TILE:g} "
+                                  f"tiles, senses enemies within "
+                                  f"{op.get('blip_radius', 0) / TILE:g} tiles", Theme.TEXT_DIM))
+                else:
+                    lines.append((f"Recon Outpost - uncovers hidden units within "
+                                  f"{op.get('detect_radius', 0) / TILE:g} tiles", Theme.GOOD))
+                    lines.append(("FORTIFY (F): hidden, long-range marks, 2 more seats "
+                                  "shoot out of it", Theme.TEXT_DIM))
+            elif int(op.get("snipers", 0) or 0) > 0 and op.get("reason"):
+                lines.append((op["reason"], Theme.WARN))
         return lines
 
     def _ability_lines(self, u) -> List[Tuple[str, object]]:
@@ -3973,7 +4001,7 @@ class Sidebar:
                     pad = self._bname(self.game.pid, "heliport", "Heliport")
                     lines.append((hs.get("switch_reason") or f"Land on a {pad} to switch mode",
                                   Theme.TEXT_DIM))
-        if getattr(u.defn, "ground_transport", False) or st.get("med_vehicle"):
+        if getattr(u.defn, "ground_transport", False) or st.get("med_vehicle") or st.get("outpost"):
             lines.extend(self._jeep_lines(u, st))
         ld = st.get("land")
         if ld:
@@ -4207,9 +4235,27 @@ class Sidebar:
             lines.append(("bar", rs.get("progress", 0.0)))
         return lines
 
+    def _draw_done_upgrade(self, surf, b: ActionButton) -> None:
+        """A researched upgrade is just a small icon with a check mark - no
+        name, no cost: only upgrades that are still to buy show text."""
+        r = b.rect
+        surf.blit(_overlay(r.size, (14, 13, 11, 235)), r.topleft)
+        side = max(14, int(min(r.w, r.h) * 0.62))
+        icon = upgrade_icon(b.role, b.faction, (side, side))
+        surf.blit(icon, icon.get_rect(center=r.center))
+        c = (r.right - 9, r.bottom - 9)
+        pts = [(c[0] - 4, c[1]), (c[0] - 1, c[1] + 3), (c[0] + 4, c[1] - 4)]
+        pygame.draw.lines(surf, (10, 20, 8), False, pts, 4)
+        pygame.draw.lines(surf, Theme.GOOD, False, pts, 2)
+        hovered = b is self.hover_button
+        pygame.draw.rect(surf, Theme.AMBER if hovered else (70, 66, 58), r, 1)
+
     def _draw_button(self, surf, b: ActionButton) -> None:
         r = b.rect
         sp = self.game.sprites
+        if b.kind == "research" and b.state == "done":
+            self._draw_done_upgrade(surf, b)
+            return
         if b.kind == "research":
             icon = upgrade_icon(b.role, b.faction, (r.w, r.h))
         else:

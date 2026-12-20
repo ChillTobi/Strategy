@@ -3619,3 +3619,31 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   `Unit.td_designated` (own sniper designation): `weapon_reach` / `reach_vs` x1.5
   (`TD_DESIGNATED_RANGE`) and `World.fire` damage x1.2 (`TD_DESIGNATED_DAMAGE`).
   `td_rocket` has `targets_air=False`. HUD: TD button (key `.`), glyph "rockets".
+
+
+## 34. Prices, upgrade icons, oil display, IFV model, Recon Outpost
+
+* **Data.** IFV 700 (listed right after the Patrol Jeep in the factory's `produces`), artillery
+  900 (needs the Com Station), rocket truck 800 (Com Station), `vehicle_factory` 2000 (the Raiders
+  pay 90%). `cannon_150mm` has `factions=("coalition",)`, the Raiders' description says so; old
+  Raiders saves drop it on load (`apply_upgrades` ignores unavailable upgrades); the AI only
+  considers it when `data.upgrade_available`.
+* **HUD.** Researched research buttons (`b.kind == "research"`, `state == "done"`) are drawn by
+  `_draw_done_upgrade` as an icon tile with a check mark (name only in the tooltip).
+  `_draw_oil` shows `current` (22 px bold) and `/ max` (13 px, dim; `Theme.BAD` when full).
+  The IFV model (`models._ifv`) has the cannon on the turret and a 2x2 launcher on its side;
+  `effects._MUZZLE["ifv_cannon"]` is its muzzle.
+* **Recon Outpost** (`data.OutpostDef`, on the Patrol Jeep only). Active when the jeep carries
+  `crew` (2) snipers and the owner has `recon_drop` (`World.outpost_check`; `Unit.outpost_active`
+  saved; event `outpost`). Then `Unit.troop_cap` = 2 + `extra_slots` (2), `display_name` is "Recon
+  Outpost", the model gets the `outpost` extra. `World.update_outpost` each tick: hidden enemy
+  stealth units within `detect_px` (5 tiles) are `reveal(0.6)`d; FORTIFY (the existing
+  `cmd_fortify`, `deploy_time` 4 s) makes it `outpost_ready`: `hidden` unless an enemy is within
+  `reveal_px` (3 tiles) or it shot (`reveal_time`, 2 s), `can_mark` / `mark_range_px` use
+  `mark_range` (18 tiles) and refuse "Fortify the Recon Outpost first"; `outpost_blips(pid)` lists
+  enemies within `blip_px` (12 tiles) that the owner cannot see (markers only, drawn by
+  `view._draw_outpost_overlays`, which also draws the selected outpost's radii).
+  The passengers beyond the first two snipers (`outpost_extras`) shoot via
+  `_outpost_garrison_tick` while it is fortified, FIRE ON SIGHT is on and it is not holding fire.
+  The HUD gates FORTIFY / MARK / CLEAR MARK / FIRE ON SIGHT for jeeps on `outpost_active` /
+  `outpost_ready` and shows the "Recon Outpost" lines; `sound.py` voices `outpost`.
