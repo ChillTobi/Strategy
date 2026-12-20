@@ -30,6 +30,8 @@ adds bridges (:class:`Bridge`, tile BRIDGE) where highways and the
 connectivity pass cross water, and with water level "high" a connected network
 of rivers (a ring channel round a central island plus spokes to the map
 edges, fair by symmetry) and linked lakes.  Generator 1 maps are unchanged.
+Generator 3 (``GENERATOR_VERSION``, new games) makes every oil field exactly the 2x2
+block an oil rig covers; generator 1 and 2 maps are unchanged.
 """
 from __future__ import annotations
 
@@ -69,7 +71,7 @@ SPEED_MULT: Dict[int, float] = {ROAD: 1.15, SAND: 0.9, RUBBLE: 0.75, BRIDGE: 1.1
 #: current map generator.  New games use it; saves without a "generator" key
 #: are generator 1 (the maps before water levels and bridges) and regenerate
 #: exactly as they were.
-GENERATOR_VERSION = 2
+GENERATOR_VERSION = 3
 #: longest bridge span (water tiles)
 BRIDGE_MAX_LEN = 8
 
@@ -1310,6 +1312,8 @@ class _Generator:
         return self.commit_field(tiles, fid)
 
     def commit_field(self, tiles: List[Tuple[int, int]], fid: int) -> OilField:
+        if self.generator >= 3:
+            tiles = list(tiles)[:4]     # a field is exactly the 2x2 an oil rig covers (section 37)
         n = self.n
         for (x, y) in tiles:
             self.t[self.idx(x, y)] = OIL

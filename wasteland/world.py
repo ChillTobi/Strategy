@@ -394,6 +394,11 @@ class World(StormMixin, BridgeMixin):
         #: fire id -> tiles it adds to the path finder's cost overlay (derived)
         self._fire_cells: Dict[int, List[Tuple[int, int]]] = {}
         self.pf = PathFinder(W, H, m.ground_passable)
+        # ground units never drive over an oil field (section 37): its tiles are blocked for
+        # path finding like a building (placement still uses the terrain layer)
+        for f in m.oil_fields:
+            for (fx, fy) in f.tiles:
+                self.pf.set_blocked(fx, fy, True)
         self.pf.fire_cost = data.FIRE_PATH_COST
         self._speed = [m.speed_mult(tx, ty) for ty in range(H) for tx in range(W)]
         self._ones = b"\x01" * W
@@ -1050,6 +1055,9 @@ class World(StormMixin, BridgeMixin):
             for e in self.entities.values():
                 if e.kind == "building" and e.defn.requires_oil_field and e.field_id == field.id:
                     return "Oil field already has a rig"
+        if role == "oil_reservoir" and not self._depot_contact(pid, tx, ty, w, h):
+            ref = data.building_def(p.faction, "refinery").name
+            return f"Must touch a {ref} or another {defn.name}"
         x0, y0 = tx * TILE, ty * TILE
         x1, y1 = (tx + w) * TILE, (ty + h) * TILE
         for e in self._query((x0 + x1) / 2, (y0 + y1) / 2, max(w, h) * TILE):
@@ -1065,6 +1073,20 @@ class World(StormMixin, BridgeMixin):
                              for rx, ry in self._ring_rect(tx, ty, w, h)):
             return "Bulldozer cannot reach this place"
         return ""
+
+    def _depot_contact(self, pid: int, tx: int, ty: int, w: int, h: int) -> bool:
+        """An oil reservoir at (tx, ty) must sit directly against an own refinery or an
+        own oil reservoir (a chain of depots; the first one touches the refinery)."""
+        for e in self.entities.values():
+            if (e.kind != "building" or not e.alive or e.owner != pid
+                    or e.role not in ("refinery", "oil_reservoir")):
+                continue
+            ew, eh = e.defn.footprint
+            horiz = (tx + w == e.tx or e.tx + ew == tx) and ty < e.ty + eh and e.ty < ty + h
+            vert = (ty + h == e.ty or e.ty + eh == ty) and tx < e.tx + ew and e.tx < tx + w
+            if horiz or vert:
+                return True
+        return False
 
     def _builder_components(self, pid: int, builder: Optional[Unit]) -> set:
         """Ground components the builder (or any bulldozer of ``pid``) can drive in."""
@@ -1897,6 +1919,7 @@ class World(StormMixin, BridgeMixin):
         pid, role = e.owner, e.role
         e.upgrade_damage = self.upgrade_factor(pid, role, "damage_mult")
         e.upgrade_range = self.upgrade_factor(pid, role, "range_mult")
+        e.upgrade_shell_speed = self.upgrade_factor(pid, role, "shell_speed_mult")
         if e.kind == "unit":
             e.upgrade_heal = (self.upgrade_factor(pid, role, "heal_mult")
                               * self.upgrade_factor(pid, role, "heal_speed_mult"))
@@ -2954,9 +2977,11 @@ class World(StormMixin, BridgeMixin):
             self.set_down(heli, spot)
             return True
         out = list(heli.passengers)
+        if self.outpost_deployed(heli):
+            out = [p for p in out if p in self.outpost_extras(heli)]    # the snipers stay inside
         n = len(out)
         if not n:
-            return True
+            return not heli.passengers
         ring = heli.radius + 0.6 * TILE
         first = None
         for i, p in enumerate(out):
@@ -3107,6 +3132,10 @@ class World(StormMixin, BridgeMixin):
             return 0
         if u.order == "pickup":
             u._take_off()
+        if self.outpost_deployed(u) and not self.outpost_extras(u):
+            self.emit("cannot_move", pid=u.owner, id=u.id, ids=[u.id],
+                      reason="Fold up the outpost first - the snipers stay inside while it is deployed")
+            return 0
         self.unload_cargo(u)
         n = before - len(u.passengers)
         if n == 0:
@@ -4173,6 +4202,8 @@ class World(StormMixin, BridgeMixin):
             proj = Projectile(px, py, z0, weapon, shooter.owner, None, x, y, 0.0, dmg,
                               shooter.id, force=True, splash=splash)
             proj.blast_mult = blast
+            if weapon.projectile == "shell":
+                proj.speed *= shooter.upgrade_shell_speed
             self.projectiles.append(proj)
         self.emit("shot", x=shooter.x, y=shooter.y, tx=x, ty=y, weapon=weapon.id,
                   owner=shooter.owner, z=shooter.z, tz=0.0, id=shooter.id, ground=True,
@@ -5438,6 +5469,12 @@ class World(StormMixin, BridgeMixin):
             out.append(p)
         return out
 
+    def outpost_deployed(self, u: Unit) -> bool:
+        """A Recon Outpost that is fortifying / fortified: only its extra riders may get out
+        (section 37); the two snipers can leave once it is folded up again."""
+        return (u.defn.outpost is not None and u.outpost_active
+                and u.fortify_state in ("deploying", "fortified"))
+
     def update_outpost(self, u: Unit, dt: float) -> None:
         """(Unit.update, every tick) Recon Outpost state: ``outpost_active`` (event
         ``outpost`` on a change; the outpost folds up again when it ends), hidden
@@ -6366,6 +6403,8 @@ class World(StormMixin, BridgeMixin):
             proj = Projectile(px, py, z0, weapon, shooter.owner, aim, tx, ty, tz, dmg,
                               shooter.id, force=force, splash=shell_splash)
             proj.blast_mult = blast
+            if weapon.projectile == "shell":
+                proj.speed *= shooter.upgrade_shell_speed
             self.projectiles.append(proj)
         self.emit("shot", x=shooter.x, y=shooter.y, tx=tx, ty=ty,
                   weapon=weapon.id, owner=shooter.owner, z=shooter.z, tz=tz, id=shooter.id)
@@ -7132,8 +7171,17 @@ class World(StormMixin, BridgeMixin):
         W = self.map.width
         best = None
         bests = 1e18
-        for (tx, ty) in f.tiles:
-            if self.building_grid[ty * W + tx] or not self.pf.passable(tx, ty):
+        own = set(f.tiles)
+        cands = set()
+        for (fx, fy) in f.tiles:        # oil fields are not driven on: scoop from the edge
+            for ddy in (-1, 0, 1):
+                for ddx in (-1, 0, 1):
+                    q = (fx + ddx, fy + ddy)
+                    if q not in own:
+                        cands.add(q)
+        for (tx, ty) in sorted(cands):
+            if (not (0 <= tx < W and 0 <= ty < self.map.height) or self.building_grid[ty * W + tx]
+                    or not self.pf.passable(tx, ty)):
                 continue
             cx, cy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
             s = math.hypot(cx - u.x, cy - u.y) + taken.get((tx, ty), 0) * 40 * TILE

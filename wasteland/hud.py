@@ -1833,6 +1833,11 @@ class Sidebar:
             b.name, b.glyph = "UNLOAD", "unload"
             b.enabled = bool(carrying)
             b.reason = "" if carrying else "Nothing on board"
+            locked = [u for u in carrying if world.outpost_deployed(u)
+                      and not world.outpost_extras(u)]
+            if carrying and len(locked) == len(carrying):
+                b.enabled = False
+                b.reason = "Fold up the outpost first - the snipers stay inside while deployed"
             troops = sum(len(u.passengers) for u in carrying)
             if any(u.order == "unload" for u in units):
                 b.status, b.status_col = "LANDING", Theme.AMBER

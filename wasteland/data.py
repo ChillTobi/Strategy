@@ -947,7 +947,7 @@ _UNIT_BASE = {
                     description="AA cannon. Deadly vs aircraft, also hits ground units. "
                                 "Requires {com_station}."),
     "heavy": dict(category="vehicle", armor="heavy", hp=800, speed=50, turn_rate=1.9,
-                  sight=7, cost=1200, build_time=22, produced_at=("vehicle_factory",),
+                  sight=7, cost=1600, build_time=22, produced_at=("vehicle_factory",),
                   prereqs=("science_center", "power_plant"), radius=14, crushes=True,
                   abilities=("fortify", "hold_fire"), fortify=FortifyDef(),
                   trophy=TrophyDef(),
@@ -1140,7 +1140,8 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             if role == "heavy":
                 kw["weapons"] = _HEAVY_WEAPONS[fid]
-                if fid == "raiders":     # the Scrap Crawler cannot fortify
+                if fid == "raiders":     # the Scrap Crawler cannot fortify (and keeps its old price)
+                    kw["cost"] = _round_cost(1200 * cost_m)
                     kw["abilities"] = tuple(a for a in kw.get("abilities", ()) if a != "fortify")
                     kw["fortify"] = None
                 kw["description"] = _HEAVY_DESC[fid]
@@ -1655,6 +1656,7 @@ class UpgradeDef:
     # -- faction update --------------------------------------------------------
     fire_damage_mult: float = 1.0  # damage of every burning field the owner starts
     fire_duration_mult: float = 1.0  # burn time of those fields and of burning rigs
+    shell_speed_mult: float = 1.0    # flight speed of the shells of ``roles`` (150mm Cannon)
     available: bool = True         # this faction can research it (``factions`` of the base)
     # -- artillery rework (ARCHITECTURE.md section 13) ----------------------------
     armor_mult: float = 1.0        # damage taken by ``roles`` (heavy armor: 0.6)
@@ -1670,9 +1672,10 @@ class UpgradeDef:
 _UPGRADE_BASE = {
     "cannon_150mm": dict(cost=1500, time=60.0, researched_at="science_center",
                          roles=("cannon_tower", "heavy", "cannon_truck"),
-                         damage_mult=1.25, range_mult=1.2, factions=("coalition",),
-                         description="+25 % damage and +20 % range for the {cannon_tower}, "
-                                     "the heavy tank and the artillery."),
+                         damage_mult=1.25, range_mult=1.2, shell_speed_mult=1.15,
+                         factions=("coalition",),
+                         description="+25 % damage, +20 % range and 15 % faster shells for the "
+                                     "{cannon_tower}, the heavy tank and the artillery."),
     "drill_improvement": dict(cost=1000, time=45.0, researched_at="science_center",
                               roles=("oil_rig",), pump_mult=1.6,
                               description="{oil_rig}s on deep oil fields pump 60 % more "

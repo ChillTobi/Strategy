@@ -1919,6 +1919,10 @@ class AIController:
             # deep behind the core (an exploding reservoir must not take the base along),
             # in a row next to the science center's corner
             n = sum(1 for b in own_b if b.role == "oil_reservoir")
+            refs = [b for b in own_b if b.role == "refinery"]
+            if refs:                # a reservoir must touch a refinery or another reservoir
+                r = refs[0]
+                return (r.x, r.y, 7)
             return (hx - fx * 9 * TILE + px * side * (2 + 2 * n) * TILE,
                     hy - fy * 9 * TILE + py * side * (2 + 2 * n) * TILE, 12)
         if role == "heliport":

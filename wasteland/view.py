@@ -2282,9 +2282,9 @@ class WorldRenderer:
                 continue
             op = u.defn.outpost
             c = (int(u.x + ox), int(u.y + oy))
-            self._ring(surf, c, op.detect_px, (120, 230, 130), 1, dashes=24, phase=t * 6.0)
+            self._ring(surf, c, op.detect_px, (120, 230, 130), 1, dashes=24, phase=t * 0.25)
             if u.outpost_ready:
-                self._ring(surf, c, op.blip_px, (230, 200, 90), 1, dashes=40, phase=-t * 4.0)
+                self._ring(surf, c, op.blip_px, (230, 200, 90), 1, dashes=40, phase=-t * 0.18)
         for (bx, by, bid) in self._query("outpost_blips", pid):
             cx, cy = int(bx + ox), int(by + oy)
             if not vr.inflate(40, 40).collidepoint(cx, cy):

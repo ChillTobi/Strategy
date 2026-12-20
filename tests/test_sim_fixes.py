@@ -149,16 +149,16 @@ def test_destroyed_factory_refunds_queue():
     p.oil = 10000
     for _ in range(5):
         assert w.cmd_train(fac.id, "heavy")
-    assert p.oil == 4000
+    assert p.oil == 2000                                 # (Bastion Tank: 1600 each)
     run(w, 2)
     prog = fac.queue[0]["progress"]
     assert 0 < prog < 1
     w.drain_events()
     w.kill(fac, 1)
-    expected = 4000 + 4 * 1200 + 1200 * (1 - prog)
+    expected = 2000 + 4 * 1600 + 1600 * (1 - prog)
     assert p.oil == pytest.approx(expected)
     ev = events(w, "production_refund")
-    assert ev and ev[0]["amount"] == pytest.approx(expected - 4000, abs=0.1)
+    assert ev and ev[0]["amount"] == pytest.approx(expected - 2000, abs=0.1)
 
 
 # ---------------------------------------------------------------------------
@@ -226,7 +226,7 @@ def test_site_on_path_keeps_move_order():
     assert w.cmd_build(d.id, "power_plant", 20, 20)
     assert t.order == "move" and t.goal == (T(40), T(20))
     assert run_until(w, lambda: t.order == "idle", 30)
-    assert math.hypot(t.x - T(40), t.y - T(20)) < TILE
+    assert math.hypot(t.x - T(40), t.y - T(20)) <= TILE + 1   # (an oil field there is not driven on)
 
 
 # ---------------------------------------------------------------------------

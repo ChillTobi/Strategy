@@ -651,6 +651,7 @@ sits the storm out.
   units within 3 tiles, or a shot, give it away for 2 s. It turns back into
   a normal jeep when a sniper leaves. Selected, its detection and sensing
   radii are drawn.
+  While it is deployed only the extra riders can get out; the snipers leave once it is folded up.
 * **MedVehicle**: put exactly two medics into a Patrol Jeep after
   researching Advanced Medic Training at the barracks and it heals the 5
   most wounded own soldiers within 3 tiles at once, each at the trained
@@ -770,7 +771,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | patrol jeep (Coalition only) | Patrol Jeep | - | factory (one at the start) | 450 / - | 220 / - | light | 112 / - | Roof Machine Gun (10 dmg, 5 tiles, ground, turret); carries **2 infantry** (any type; bail out with half their health when it is destroyed); **MedVehicle** with exactly 2 medics on board + Advanced Medic Training: heals up to 5 own infantry within 3 tiles at 22.4 hp/s each; does not crush infantry |
 | cannon truck (artillery, Coalition only) | Artillery | - | factory (needs com station) | 900 / - | 420 / - | medium | 70 / - | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 2.1x range (12.6 tiles), half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 27 tiles, shells scatter over the mark (25% tighter than on a plain spot); **Stop Firing** toggle; crushes infantry |
 | aa jeep (Raiders only) | - | Flak Jeep | factory (needs com station) | - / 540 | - / 221 | light | - / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
-| heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1200 / 1080 | 800 / 680 | heavy / medium (Scrap Crawler) | 50 / 56 | C: Heavy Cannon (100 dmg, 8.45 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 8.45 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
+| heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1600 / 1080 | 800 / 680 | heavy / medium (Scrap Crawler) | 50 / 56 | C: Heavy Cannon (100 dmg, 8.45 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 8.45 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
 | light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 6.5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop: one scanner box; **Tank Destroyer Kit** (Coalition Hawk only, researched at the heliport): on a pad it switches to 10 tank rockets (70 dmg, 7.5 tiles, ground only, no scanner drop, no fire at aircraft) - at a sniper-designated target +20 % damage and +50 % range |
 | rocket truck | **Longbow Rocket Tank** (tracked, same speed as the Bastion Tank) | Screamer Truck | factory (needs com station) | 800 / 720 | 420 / 357 (Raiders truck 320 / 272) | medium | 50 / 80 | Coalition: one **Heavy Rocket** (130 dmg, small blast, 8 tiles, ground only, reload 4.5 s, no salvo); fires at **designated** targets (+50 % range, +20 % damage) and **marks** like artillery (up to 14 tiles, FIRE AT MARK while mobile); **fortified** (3 s) it only shoots **air** (+50 % range); crushes infantry. Raiders: Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s |
 | heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; the mode is switched on a heliport (also with bombs loaded) Raiders: with **Junk Scanner Drop** it also carries one scanner box (like the Vulture Copter). |
@@ -786,7 +787,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | Role | Iron Coalition | Rust Raiders | Size | Cost (C / R) | HP (C / R) | Power | Requires | Produces / function |
 |---|---|---|---|---|---|---|---|---|
 | main building | Command Center | Stronghold | 3x3 | 4000 / 4000 (45 s; free at the start) | 3000 / 2700 | +40 | - (start building; bulldozers build more, also without one) | Dozer; Machine Cannon (22 dmg, 10.1 tiles = 75% of a sniper shot, ground+air); holds **6 infantry** that shoot out of it plus **one bulldozer** (right-click to move in, EVACUATE Q); each **engineer** inside repairs it (and the hidden bulldozer), more engineers faster; **DETECTOR (C)** uncovers every hidden unit within 10.1 tiles for 10 s (2 min 30 s reload) - green radar waves roll out of the building while it is active (orange for an enemy's); stores 2500 oil; cannot be sold; losing one of several is no defeat |
-| oil reservoir | Oil Reservoir | Fuel Tank | 2x1 | 300 / 300 | 450 / 405 | 0 | build menu **L** | Stores 1000 oil (raises the oil limit), no energy, light armour; explodes in a fireball (scaled by its fill) and takes its share of the stock when destroyed |
+| oil reservoir | Oil Reservoir | Fuel Tank | 2x1 | 300 / 300 | 450 / 405 | 0 | build menu **L** | Must touch a refinery or another reservoir. Stores 1000 oil (raises the oil limit), no energy, light armour; explodes in a fireball (scaled by its fill) and takes its share of the stock when destroyed |
 | power plant | Power Plant | Scrap Generator | 2x2 | 300 / 270 | 700 / 630 | +100 | - | Generates energy for the base. |
 | refinery | Refinery | Crude Refinery | 3x2 | 2000 / 2000 | 1100 / 990 | -30 | - | comes with a free harvester; sells for 1600 |
 | oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 30 oil/s, stores 1500, must sit on an oil field |
@@ -817,7 +818,7 @@ cancelled research is refunded in full.
 
 | Upgrade | Bought at | Cost | Time | Effect |
 |---|---|---|---|---|
-| 150mm Cannon (Coalition only) | science center | 1500 | 60 s | +25% damage and +20% range for the cannon tower, the heavy tank and the artillery |
+| 150mm Cannon (Coalition only) | science center | 1500 | 60 s | +25% damage, +20% range and 15% faster shells for the cannon tower, the heavy tank and the artillery |
 | Hollow Point Load (Raiders only) | science center | 1500 | 90 s | the Scrap Crawler's rocket pods do +40 % to heavy and +15 % to medium armour, nothing extra to light |
 | Uranium Ammunition (Raiders only) | science center | 1800 | 75 s | +10 % damage for all Raiders machine guns, autocannons and cannons (not rockets) |
 | Advanced Artillery Shells (Coalition only) | science center | 1800 | 75 s | unlocks the SHELL button (`/`) on the Artillery: **long-range shells** (+50 % range, -15 % damage, no blast, tighter on sniper marks, mark reach x3) or **blast shells** (+15 % blast damage) |
