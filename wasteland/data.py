@@ -1781,6 +1781,9 @@ FIRE_ESCAPE_TILES = 5            # idle units look this far for a spot out of th
 RIG_BURN_DPS = 40.0              # damage per second a burning oil rig takes itself
 
 # -- artillery rework tuning (ARCHITECTURE.md section 13) ---------------------
+#: tiles from an own harbor's footprint within which ships are repaired and an
+#: oil tanker may change its mode
+HARBOR_REACH = 7
 LANDED_ALTITUDE = 3              # px: a transport landed in the field (loading / unloading)
 BOARD_REACH = 0.9                # tiles from a landed transport's edge at which infantry boards
 BOARD_PATIENCE = 20.0            # s a landed transport waits for infantry that does not come

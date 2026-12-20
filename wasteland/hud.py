@@ -2366,6 +2366,9 @@ class Sidebar:
         b.status_col = Theme.AMBER if oil > 1e-6 else Theme.TEXT_DIM
         if units and not b.active and any(u.cargo > u.defn.mixed_capacity + 1e-6 for u in units):
             b.enabled, b.reason = False, "Unload the oil first (mixed mode holds 600)"
+        world = self.game.world
+        if units and not any(world.at_harbor(u) for u in units):
+            b.enabled, b.reason = False, "Change the tanker mode at a harbor"
     def _refresh_deliver_uranium(self, b: ActionButton, units) -> None:
         """DELIVER URANIUM (section 46): carriers bring their load to the
         nearest own main building / power plant; the loading progress of a

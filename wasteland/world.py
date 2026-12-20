@@ -294,6 +294,9 @@ class Player:
 # World
 # ---------------------------------------------------------------------------
 
+#: an oil tanker changes its mode only at an own harbor
+TANK_MODE_HARBOR_REASON = "Change the tanker mode at a harbor"
+
 class World(StormMixin, BridgeMixin):
     """Complete simulation state plus the command / query API (the
     sandstorm rules live in :class:`wasteland.weather.StormMixin`, the
@@ -8375,12 +8378,23 @@ class World(StormMixin, BridgeMixin):
                 best, bestd = e, d
         return best
 
+    def at_harbor(self, u: Entity) -> bool:
+        """Ship ``u`` lies within ``data.HARBOR_REACH`` tiles of an own complete
+        harbor (where it can be repaired and an oil tanker may change its mode)."""
+        rng = data.HARBOR_REACH * TILE
+        for b in self._query(u.x, u.y, rng + TILE):
+            if (b.kind == "building" and b.owner == u.owner and b.alive and b.complete
+                    and b.defn.ship_repair > 0
+                    and math.hypot(u.x - b.x, u.y - b.y) <= rng):
+                return True
+        return False
+
     def harbor_repair(self, b: Building, dt: float) -> None:
         """A working harbor repairs the own ships around it for a little oil."""
         if not b.powered:
             return
         p = self.players[b.owner]
-        rng = 7 * TILE
+        rng = data.HARBOR_REACH * TILE
         for u in self._query(b.x, b.y, rng + TILE):
             if (u.kind != "unit" or u.owner != b.owner or not u.alive or not u.defn.naval
                     or u.hp >= u.max_hp - 1e-6 or math.hypot(u.x - b.x, u.y - b.y) > rng):
@@ -8429,12 +8443,16 @@ class World(StormMixin, BridgeMixin):
 
     def cmd_tank_mode(self, ids, mode: str) -> bool:
         """Switch oil tanker ships between "transport" (1500 oil) and "mixed" (600 oil
-        and a crane that builds).  Refused while more oil is on board than fits."""
+        and a crane that builds).  Refused while more oil is on board than fits, and
+        away from an own harbor (:meth:`at_harbor`)."""
         if mode not in ("transport", "mixed"):
             return False
         done = False
         for u in self._units(ids):
             if not u.defn.crane:
+                continue
+            if u.tank_mode != mode and not self.at_harbor(u):
+                self.emit("cannot_build", pid=u.owner, reason=TANK_MODE_HARBOR_REASON)
                 continue
             if mode == "mixed" and u.cargo > u.defn.mixed_capacity + 1e-6:
                 self.emit("cannot_build", pid=u.owner,
