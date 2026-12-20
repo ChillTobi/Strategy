@@ -179,6 +179,7 @@ class GameScene(Scene):
         m = world.map
         self.camera = Camera(0, 0, pygame.Rect(0, 0, W - sw, H), m.width * TILE,
                              m.height * TILE)
+        self.camera.set_map(m)              # plateaus: ground picking (section 33)
         self.input = InputController(self)
         self.hud = Sidebar(self, pygame.Rect(W - sw, 0, sw, H))
         cam = meta.get("camera")
@@ -431,7 +432,7 @@ class GameScene(Scene):
     def draw(self, surf: pygame.Surface) -> None:
         inp = self.input
         mp = self.app.mouse_pos
-        self.renderer.mouse_world = (self.camera.screen_to_world(*mp)
+        self.renderer.mouse_world = (self.camera.screen_to_ground(*mp)
                                      if self.camera.view_rect.collidepoint(mp) else None)
         self.renderer.group_labels = inp.group_labels()
         self.renderer.draw(surf, self.camera, self.pid, inp.selection, inp.hover_id,

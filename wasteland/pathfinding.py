@@ -27,6 +27,9 @@ Features
   around a fire when a reasonable detour exists and goes through it
   otherwise (a unit is never trapped); smoothing never cuts a corner
   through a burning tile.
+* A static cost layer under it (radiation zones, see
+  :meth:`PathFinder.add_static_cost`): fires come and go on top of it
+  without erasing it; smoothing never cuts through it either.
 
 Everything is deterministic and pure Python.
 """
@@ -111,6 +114,11 @@ class PathFinder:
         self.fire_tiles = 0
         #: extra cost of one burning tile (World sets data.FIRE_PATH_COST)
         self.fire_cost = 8.0
+        #: static cost layer (radiation zones, section 34): ``extra`` is
+        #: ``base`` plus the fire cost of burning tiles; fires never erase it
+        self.base = [0.0] * self.size
+        #: tiles with a static cost (0: the layer is empty)
+        self.base_tiles = 0
 
     # ------------------------------------------------------------------
     # grid access
@@ -179,17 +187,46 @@ class PathFinder:
         self.fire[i] = new
         if old == 0:
             self.fire_tiles += 1
-            self.extra[i] = self.fire_cost
+            self.extra[i] = self.base[i] + self.fire_cost
         elif new == 0:
             self.fire_tiles -= 1
-            self.extra[i] = 0.0
+            self.extra[i] = self.base[i]
 
     def clear_fire(self) -> None:
-        """Remove the whole cost overlay."""
+        """Remove the whole fire overlay (the static cost layer stays)."""
         if self.fire_tiles:
             self.fire = bytearray(self.size)
-            self.extra = [0.0] * self.size
+            self.extra = list(self.base)
             self.fire_tiles = 0
+
+    def add_static_cost(self, tx: int, ty: int, cost: float) -> None:
+        """Add ``cost`` to the static A* cost of tile (tx, ty) (radiation,
+        section 34): the tile stays passable, fires add on top of it."""
+        if not (0 <= tx < self.width and 0 <= ty < self.height) or cost == 0.0:
+            return
+        i = (ty + 1) * self.pw + tx + 1
+        old = self.base[i]
+        new = max(0.0, old + cost)
+        self.base[i] = new
+        if old <= 0.0 < new:
+            self.base_tiles += 1
+        elif new <= 0.0 < old:
+            self.base_tiles -= 1
+        self.extra[i] = new + (self.fire_cost if self.fire[i] else 0.0)
+
+    def clear_static_cost(self) -> None:
+        """Remove the whole static cost layer (fires stay)."""
+        if self.base_tiles:
+            self.base = [0.0] * self.size
+            self.base_tiles = 0
+            fc = self.fire_cost
+            self.extra = [fc if f else 0.0 for f in self.fire]
+
+    def static_cost(self, tx: int, ty: int) -> float:
+        """Static A* cost of tile (tx, ty) (0 outside every zone)."""
+        if 0 <= tx < self.width and 0 <= ty < self.height:
+            return self.base[(ty + 1) * self.pw + tx + 1]
+        return 0.0
 
     def burning(self, tx: int, ty: int) -> bool:
         """Is tile (tx, ty) inside a burning field?"""
@@ -382,9 +419,10 @@ class PathFinder:
                    clearance: float = 10.0, avoid_fire: bool = True) -> bool:
         """True if a unit of half-width ``clearance`` (px) can drive straight
         from (x0, y0) to (x1, y1) without touching a blocked tile (nor, with
-        ``avoid_fire``, a burning one: the line's centre must stay out of
-        the cost overlay)."""
+        ``avoid_fire``, a burning one or one of the static cost layer: the
+        line's centre must stay out of the cost overlay)."""
         fire = self.fire if (avoid_fire and self.fire_tiles) else None
+        base = self.base if (avoid_fire and self.base_tiles) else None
         dx = x1 - x0
         dy = y1 - y0
         length = math.hypot(dx, dy)
@@ -409,10 +447,9 @@ class PathFinder:
                 ty = int((cy + oy) // TILE)
                 if tx < 0 or ty < 0 or tx >= w or ty >= h or not grid[(ty + 1) * pw + tx + 1]:
                     return False
-            if fire is not None:
-                tx = int(cx // TILE)
-                ty = int(cy // TILE)
-                if fire[(ty + 1) * pw + tx + 1]:
+            if fire is not None or base is not None:
+                j = (int(cy // TILE) + 1) * pw + int(cx // TILE) + 1
+                if (fire is not None and fire[j]) or (base is not None and base[j] > 0.0):
                     return False
         return True
 

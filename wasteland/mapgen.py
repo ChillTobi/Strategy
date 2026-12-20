@@ -39,8 +39,8 @@ from collections import deque
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import data
-from .settings import (MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_EXTRA_FIELDS,
-                       RESOURCE_LEVELS, RESOURCE_RESERVE_MULT, WATER_LEVELS)
+from .settings import (HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_EXTRA_FIELDS,
+                       RESOURCE_LEVELS, RESOURCE_RESERVE_MULT, TILE, WATER_LEVELS)
 
 # ---------------------------------------------------------------------------
 # Tile types
@@ -84,6 +84,10 @@ RAIL_SPEED_MULT = 1.2
 LEVEL_Z = 20.0
 MAX_LEVEL = 2
 RAMP_N, RAMP_E, RAMP_S, RAMP_W = 1, 2, 3, 4     # direction one climbs a ramp
+#: screen lift (px) per level, and the largest lift on any map
+LEVEL_LIFT = LEVEL_Z * HEIGHT_SCALE
+MAX_LIFT = LEVEL_LIFT * MAX_LEVEL
+assert MAX_LIFT <= TILE
 
 #: current map generator.  New games use it; saves without a "generator" key
 #: are generator 1 (the maps before water levels and bridges) and regenerate
@@ -445,6 +449,92 @@ class GameMap:
                 out[i] -= 1
         return out
 
+    # -- plateau heights and screen projection (generator 3+) ---------------
+    def ground_z(self, x: float, y: float) -> float:
+        """Terrain z (world px) of the ground point (x, y) (world px): level *
+        LEVEL_Z on a plateau top or cliff rim, linear along a ramp (its foot
+        edge at the lower level, its top edge at the upper one), 0 elsewhere."""
+        if not self.has_levels:
+            return 0.0
+        tx, ty = int(x // TILE), int(y // TILE)
+        if not (0 <= tx < self.width and 0 <= ty < self.height):
+            return 0.0
+        i = ty * self.width + tx
+        lv = self.levels[i]
+        if not lv:
+            return 0.0
+        r = self.ramps[i]
+        if not r:
+            return LEVEL_Z * lv
+        if r == RAMP_N:
+            f = 1.0 - (y / TILE - ty)
+        elif r == RAMP_S:
+            f = y / TILE - ty
+        elif r == RAMP_E:
+            f = x / TILE - tx
+        else:
+            f = 1.0 - (x / TILE - tx)
+        return LEVEL_Z * (lv - 1 + min(1.0, max(0.0, f)))
+
+    def lift_px(self, x: float, y: float) -> int:
+        """Screen lift (px) of the ground point (x, y): round(ground_z *
+        HEIGHT_SCALE); 0 on flat maps."""
+        if not self.has_levels:
+            return 0
+        return int(round(self.ground_z(x, y) * HEIGHT_SCALE))
+
+    def project(self, x: float, y: float) -> Tuple[float, float]:
+        """Ground point (world px) -> view point (the flat screen-plus-camera
+        space ``Camera.screen_to_world`` returns): raised by its ground z."""
+        if not self.has_levels:
+            return x, y
+        return x, y - self.ground_z(x, y) * HEIGHT_SCALE
+
+    def unproject(self, vx: float, vy: float) -> Tuple[float, float]:
+        """View point -> the front-most (largest y, drawn last) ground point
+        that :meth:`project` maps onto it.  A point on a cliff face (no ground
+        projects there) gives the foot of that face; outside the map the
+        view point itself."""
+        if not self.has_levels:
+            return vx, vy
+        T = TILE
+        tx = int(vx // T)
+        if not 0 <= tx < self.width:
+            return vx, vy
+        w, h = self.width, self.height
+        K = LEVEL_LIFT
+        levels, ramps = self.levels, self.ramps
+        row_hi = int((vy + MAX_LIFT) // T)
+        row_lo = int(vy // T)
+        fx = vx / T - tx
+        for row in range(row_hi, row_lo - 1, -1):
+            y0 = row * T
+            if 0 <= row < h:
+                i = row * w + tx
+                lv = levels[i]
+                r = ramps[i] if lv else 0
+            else:
+                lv = r = 0
+            if not r:
+                y = vy + lv * K
+            elif r == RAMP_S:
+                y = (vy + K * (lv - 1) - K * y0 / T) / (1.0 - K / T)
+            elif r == RAMP_N:
+                y = (vy + K * lv + K * y0 / T) / (1.0 + K / T)
+            else:
+                f = fx if r == RAMP_E else 1.0 - fx
+                y = vy + K * (lv - 1 + f)
+            if y0 <= y < y0 + T:
+                return vx, y
+        # a cliff face: the foot (the boundary below it where the lift drops)
+        for row in range(row_hi + 1, row_lo, -1):
+            yb = row * T
+            a = self.ground_z(vx, yb - 1e-6) * HEIGHT_SCALE
+            b = self.ground_z(vx, yb) * HEIGHT_SCALE
+            if yb - a <= vy < yb - b:
+                return vx, float(yb)
+        return vx, vy
+
     def landmark_at(self, tx: int, ty: int) -> Optional[Landmark]:
         """The landmark whose compound rect covers tile (tx, ty)."""
         if 0 <= tx < self.width and 0 <= ty < self.height:
@@ -600,10 +690,16 @@ def place_barrels(m: GameMap) -> None:
     taken: List[Tuple[int, int]] = []
     out: List[Tuple[int, int, int]] = []
 
+    # generator 3: never inside a landmark compound or a radiation zone
+    hot = [(lm.centre(), lm.radius + 1.0) for lm in m.landmarks if lm.radius > 0]
+
     def free(tx: int, ty: int) -> bool:
         if not (3 <= tx < n - 3 and 3 <= ty < n - 3) or not m.ground_passable(tx, ty):
             return False
-        if m.tiles[ty * n + tx] in (OIL, BRIDGE) or (tx, ty) in field_tiles:
+        if m.tiles[ty * n + tx] in (OIL, BRIDGE, RAMP) or (tx, ty) in field_tiles:
+            return False
+        if m._landmark_of[ty * n + tx] >= 0 or any(
+                math.hypot(tx + 0.5 - cx, ty + 0.5 - cy) < r for (cx, cy), r in hot):
             return False
         if any(math.hypot(tx - sx, ty - sy) < data.BARREL_KEEP_CLEAR for sx, sy in starts):
             return False
@@ -753,6 +849,305 @@ RIVER_BRIDGE_SHIFT = 4
 #: no highway bridge within this many tiles of another bridge
 HIGHWAY_BRIDGE_GAP = 3
 
+# generator 3: plateaus (see _Generator.place_plateaus)
+#: share of the map the plateaus aim for, per map type
+PLATEAU_SHARE = {"open": 0.07, "mixed": 0.06, "mountain": 0.05}
+#: every plateau tile keeps this far (tiles) from every start centre
+PLATEAU_START_KEEP = 17.0
+#: ... and from the map centre (room for the nuclear plant, radius ~9)
+PLATEAU_CENTRE_KEEP = 10.5
+#: plateau groups tried per map
+PLATEAU_TRIES = 120
+#: tiles in front of a ramp (foot included) kept open: protected, no oil
+PLATEAU_APRON = 3
+
+# generator 3: old-world landmarks and railways (see _Generator.place_landmarks)
+#: landmark compounds (bar the nuclear plant) keep this far from a start
+#: centre, plus half their longer side
+LANDMARK_KEEP = 12.0
+#: landmark copies per map (stations and symmetric groups; not the plant)
+LANDMARK_BUDGET = {64: 6, 96: 10, 128: 14, 160: 18, 196: 24}
+#: symmetric groups tried in turn until the budget is used
+LANDMARK_ORDER = ("military", "hospital", "airport", "military", "hospital", "airport",
+                  "military", "hospital")
+#: the airport needs a large map
+AIRPORT_MIN_SIZE = 128
+#: orientations (quarter turns) a kind's layout may take: a core model always
+#: faces south, so only layouts that keep the core's footprint and leave no
+#: scenery right in front of (south of) the core qualify
+_LM_ORIENTS: Dict[str, Tuple[int, ...]] = {
+    "military": (0,), "hospital": (0,), "airport": (0, 2), "nuclear": (0,),
+    "station": (0, 1, 2, 3)}
+#: railway tiles keep this far from every start centre
+RAIL_START_KEEP = 14.0
+#: shortest railway run laid (tiles)
+RAIL_MIN_RUN = 4
+#: plateaus (and their foot ring) keep off the box of these half-widths
+#: (tiles; along, across the track) round the spot half way out on each
+#: railway spoke: a station fits there with either side of the track
+STATION_KEEP = (5, 4)
+#: 1, 2, 4 players: a station may sit this far (tiles) to either side of
+#: its spoke's ray (exact copies keep it fair), tried in turn
+STATION_OFFSETS = (0, 3, -3, 6, -6)
+#: ring of starts: a station lies within this many tiles of the common point
+#: on its spoke's ray (see _Generator.place_stations)
+STATION_RING_TOL = 2.5
+_LM_GOOD = frozenset((SAND, DIRT, ROCK, ROAD, RUBBLE, RUIN, MOUNTAIN))
+_LM_FORCEABLE = _LM_GOOD | {WATER}
+_LM_BAD_LUT = bytes(0 if t in _LM_GOOD else 1 for t in range(256))
+_LM_MOUNTAIN_MAX = 0.35
+#: a station may cut through more mountain (like its railway)
+STATION_MOUNTAIN_MAX = 0.6
+#: jitter (tiles) a symmetric copy may move to a free spot
+_PLATEAU_JITTER = ((0, 0), (2, 0), (-2, 0), (0, 2), (0, -2), (2, 2), (-2, -2), (2, -2), (-2, 2),
+                   (3, 0), (-3, 0), (0, 3), (0, -3))
+_LM_JITTER = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1),
+              (2, 0), (-2, 0), (0, 2), (0, -2))
+
+
+class _Shape:
+    """A plateau outline: ``r(theta) = R * (1 + sum a_k cos(k theta - p_k))``."""
+
+    def __init__(self, rng: random.Random, R: float):
+        self.R = R
+        self.harm = [(k, rng.uniform(0.0, amp), rng.uniform(0.0, math.tau))
+                     for k, amp in ((1, 0.18), (2, 0.22), (3, 0.10), (5, 0.05))]
+        s = sum(h[1] for h in self.harm)
+        self.rin = R * (1.0 - s)
+        self.rout = R * (1.0 + s)
+
+    def inside(self, dx: float, dy: float, scale: float = 1.0) -> bool:
+        d2 = dx * dx + dy * dy
+        rin = self.rin * scale
+        if d2 < 0.25 or d2 <= rin * rin:
+            return True
+        rout = self.rout * scale
+        if d2 > rout * rout:
+            return False
+        th = math.atan2(dy, dx)
+        r = self.R * (1.0 + sum(a * math.cos(k * th - p) for k, a, p in self.harm))
+        return math.sqrt(d2) <= r * scale
+
+
+class _PlateauPlan:
+    """One plateau, planned in tile space (no terrain read): ``tiles`` maps
+    (x, y) -> (level, kind, ramp direction) with kind 0 = top, 1 = cliff rim,
+    2 = ramp; ``aprons`` the level-0 tiles in front of the level-1 ramps."""
+
+    __slots__ = ("tiles", "aprons", "has2")
+
+    def __init__(self, tiles, aprons, has2):
+        self.tiles: Dict[Tuple[int, int], Tuple[int, int, int]] = tiles
+        self.aprons: List[Tuple[int, int]] = aprons
+        self.has2: bool = has2
+
+
+def _cardinal(ang: float) -> Tuple[int, int]:
+    ux, uy = math.cos(ang), math.sin(ang)
+    if abs(ux) >= abs(uy):
+        return (1, 0) if ux > 0 else (-1, 0)
+    return (0, 1) if uy > 0 else (0, -1)
+
+
+#: outward direction of a cliff edge -> the direction one climbs a ramp there
+_ASCENT = {(0, -1): RAMP_S, (0, 1): RAMP_N, (1, 0): RAMP_W, (-1, 0): RAMP_E}
+
+
+def _square_up(tiles, cx: float, cy: float, angles, width: int) -> List[Tuple[int, int]]:
+    """Make a straight cardinal edge (``width`` + 2 tiles long, 3 deep) where
+    each ramp ray leaves the shape, so a ramp always fits there; keeps the
+    4-connected part holding the most tiles (ties: the first in scan order)."""
+    ts = set(tiles)
+    for ang in angles:
+        ux, uy = math.cos(ang), math.sin(ang)
+        od = _cardinal(ang)
+        perp = (od[1], od[0])
+        b_tile = None
+        for k in range(1, 80):
+            q = (int(math.floor(cx + ux * k * 0.5)), int(math.floor(cy + uy * k * 0.5)))
+            if q in ts:
+                b_tile = q
+            elif b_tile is not None:
+                break
+        if b_tile is None:
+            continue
+        bx, by = b_tile
+        a0 = -(width // 2)
+        for a in range(a0 - 1, a0 + width + 1):
+            for b in range(0, 3):
+                ts.add((bx + a * perp[0] - b * od[0], by + a * perp[1] - b * od[1]))
+            for b in range(1, 5):
+                ts.discard((bx + a * perp[0] + b * od[0], by + a * perp[1] + b * od[1]))
+    best: List[Tuple[int, int]] = []
+    seen = set()
+    for p in sorted(ts):
+        if p in seen:
+            continue
+        comp = [p]
+        seen.add(p)
+        k = 0
+        while k < len(comp):
+            x, y = comp[k]
+            k += 1
+            for dx, dy in _N4:
+                q = (x + dx, y + dy)
+                if q in ts and q not in seen:
+                    seen.add(q)
+                    comp.append(q)
+        if len(comp) > len(best):
+            best = comp
+    return sorted(best)
+
+
+def _find_ramp(lv, ring, ramps, level: int, cx: float, cy: float, ang: float,
+               width: int, ring_low):
+    """Ring tiles for a ramp ``width`` wide on the edge of the plateau in the
+    direction ``ang`` from (cx, cy): ``[(x, y, ascent, outward)]`` or None.
+
+    Each ramp tile T is a rim tile of ``level`` whose inner tile (T - out) is
+    top ground of that level; its foot (T + out) and the tiles beyond are
+    level 0 outside the plateau (level 1: a level-2 ramp lands on level-1
+    top ground, never on a rim or another ramp); the tiles just past both
+    ends of the run are rim tiles (so nobody steps onto the slope sideways)."""
+    od = _cardinal(ang)
+    asc = _ASCENT[od]
+    perp = (od[1], od[0])
+    ux, uy = math.cos(ang), math.sin(ang)
+
+    def good(x: int, y: int) -> bool:
+        p = (x, y)
+        if p not in ring or p in ramps or lv.get(p) != level:
+            return False
+        inner = (x - od[0], y - od[1])
+        if lv.get(inner) != level or inner in ring:
+            return False
+        if level == 1:
+            return all((x + od[0] * s, y + od[1] * s) not in lv for s in range(1, PLATEAU_APRON + 1))
+        for s in (1, 2):
+            f = (x + od[0] * s, y + od[1] * s)
+            if lv.get(f) != level - 1 or f in ring_low or f in ramps:
+                return False
+        return True
+
+    cands = []
+    for (x, y) in sorted(ring):
+        rx, ry = x + 0.5 - cx, y + 0.5 - cy
+        if rx * ux + ry * uy <= 0 or not good(x, y):
+            continue
+        cands.append((abs(rx * uy - ry * ux), x, y))
+    cands.sort()
+    for _off, x, y in cands[:40]:
+        for side in (1, -1):
+            run = [(x + perp[0] * side * j, y + perp[1] * side * j) for j in range(width)]
+            if not all(good(*p) for p in run):
+                continue
+            ends = (run[0][0] - perp[0] * side, run[0][1] - perp[1] * side), \
+                   (run[-1][0] + perp[0] * side, run[-1][1] + perp[1] * side)
+            if all(e in ring and e not in ramps and lv.get(e) == level for e in ends):
+                return [(px, py, asc, od) for px, py in run]
+    return None
+
+
+# -- old-world landmark layouts (orientation 0: fronts face south, +y) -------
+
+def _lm_wall_ring(W: int, H: int, gates) -> List[Tuple[int, int, int, int]]:
+    out = []
+    for x in range(W):
+        for y in (0, H - 1):
+            if (x, y) not in gates:
+                out.append((x, y, 1, 1))
+    for y in range(1, H - 1):
+        for x in (0, W - 1):
+            if (x, y) not in gates:
+                out.append((x, y, 1, 1))
+    return out
+
+
+def _lm_base_layout(kind: str, size: int) -> dict:
+    """Layout of ``kind`` at orientation 0, local tiles: ``W, H`` (rect),
+    ``core`` (the garrison site), ``block`` (impassable scenery), ``pad``
+    (concrete / runway / platform), ``spots``, and for a station ``rail``
+    (the track row through it)."""
+    if kind == "military":
+        W, H = 9, 8
+        gates = {(4, 7), (5, 7), (8, 3), (8, 4), (4, 0)}
+        return dict(W=W, H=H, core=(1, 1, 3, 3),
+                    block=[(5, 1, 3, 2)] + _lm_wall_ring(W, H, gates),
+                    pad=[(1, 4, 7, 3), (4, 1, 1, 3), (5, 3, 3, 1)],
+                    spots={"helipad": (6, 5), "cache": (2, 5)})
+    if kind == "hospital":
+        return dict(W=6, H=5, core=(1, 0, 4, 3), block=[], pad=[(0, 3, 6, 2)],
+                    spots={"bay": (2, 4)})
+    if kind == "airport":
+        L = 18 if size >= 160 else 15
+        return dict(W=L, H=7, core=(6, 0, 4, 2),
+                    block=[(0, 0, 3, 3), (11, 0, 1, 1), (L - 3, 2, 3, 2)],
+                    pad=[(0, 5, L, 2), (3, 2, L - 6, 3)],
+                    spots={"apron": (8, 3)})
+    if kind == "station":
+        # rail row 3, platform row 2, the hall north of it, wagons on a siding
+        return dict(W=8, H=5, core=(2, 0, 4, 2), block=[(0, 4, 3, 1)],
+                    pad=[(0, 2, 8, 1)], spots={"platform": (4, 2)}, rail=(0, 3, 8, 1))
+    if kind == "nuclear" and size <= 64:
+        return dict(W=7, H=6, core=(2, 1, 3, 3), block=[(0, 0, 2, 2), (5, 0, 2, 1)],
+                    pad=[(0, 4, 7, 2)], spots={"uranium": (6, 3)})
+    if kind == "nuclear" and size <= 96:
+        return dict(W=8, H=7, core=(3, 2, 3, 3), block=[(0, 0, 2, 2), (5, 0, 3, 1)],
+                    pad=[(2, 5, 4, 2), (6, 3, 2, 2)], spots={"uranium": (7, 4)})
+    if kind == "nuclear":
+        return dict(W=11, H=9, core=(4, 3, 3, 3), block=[(0, 0, 3, 3), (7, 0, 4, 2)],
+                    pad=[(3, 6, 5, 2), (8, 5, 2, 2)], spots={"uranium": (9, 6)})
+    raise KeyError(kind)
+
+
+def _station_vertical() -> dict:
+    """A station on a north-south track (orientation 1: the hall east of the
+    rail; orientation 3 is this turned half way round)."""
+    return dict(W=7, H=8, core=(3, 3, 4, 2), block=[(0, 0, 1, 3)], pad=[(2, 0, 1, 8)],
+                spots={"platform": (2, 4)}, rail=(1, 0, 1, 8))
+
+
+def _rot_rect(r: Tuple[int, int, int, int], W: int, H: int, q: int) -> Tuple[int, int, int, int]:
+    """Rect ``r`` of a W x H frame turned ``q`` quarter turns ((x, y) ->
+    (H - 1 - y, x) per turn)."""
+    x, y, w, h = r
+    for _ in range(q % 4):
+        x, y, w, h = H - y - h, x, h, w
+        W, H = H, W
+    return (x, y, w, h)
+
+
+def landmark_layout(kind: str, size: int, q: int = 0) -> dict:
+    """The layout of a landmark ``kind`` on a map of ``size`` tiles turned
+    ``q`` quarter turns (see :func:`_lm_base_layout`; a station with an odd
+    ``q`` sits on a north-south track).  The core keeps the footprint
+    ``data.LANDMARK_FOOTPRINT[kind]`` in every allowed orientation."""
+    q %= 4
+    if kind == "station" and q % 2:
+        base, turns = _station_vertical(), q - 1
+    else:
+        base, turns = _lm_base_layout(kind, size), q
+    W, H = base["W"], base["H"]
+    out = {"kind": kind, "q": q,
+           "W": H if turns % 2 else W, "H": W if turns % 2 else H,
+           "core": _rot_rect(base["core"], W, H, turns),
+           "block": [_rot_rect(r, W, H, turns) for r in base["block"]],
+           "pad": [_rot_rect(r, W, H, turns) for r in base["pad"]],
+           "spots": {k: _rot_rect((x, y, 1, 1), W, H, turns)[:2]
+                     for k, (x, y) in base["spots"].items()}}
+    if "rail" in base:
+        out["rail"] = _rot_rect(base["rail"], W, H, turns)
+    return out
+
+
+def _lm_orient(kind: str, q: int) -> int:
+    """The allowed orientation of ``kind`` nearest to ``q`` (quarter turns)."""
+    allowed = _LM_ORIENTS[kind]
+    for d in (0, -1, 1, 2):
+        if (q + d) % 4 in allowed:
+            return (q + d) % 4
+    return allowed[0]  # pragma: no cover
+
 
 class _Generator:
     def __init__(self, m: GameMap, rng: random.Random, num_players: int,
@@ -783,6 +1178,17 @@ class _Generator:
         self._home_mode = False
         #: generator 2: the carve may ford the network if nothing else works
         self._net_ford_ok = True
+        # generator 3 state (None / empty on generators 1 and 2)
+        #: plateau level / ramp direction per tile; 1 = within 3 tiles of a
+        #: plateau (other plateaus and oil keep off it)
+        self.levels: Optional[bytearray] = None
+        self.ramps: Optional[bytearray] = None
+        self.pkeep: Optional[bytearray] = None
+        self.landmarks: List[Landmark] = []
+        self.rail: Optional[bytearray] = None
+        self.rails: List[List[Tuple[int, int]]] = []
+        #: 1 = RUIN tile owned by a landmark (finalise_ruins keeps it)
+        self.lm_owned: Optional[bytearray] = None
 
     # helpers ---------------------------------------------------------------
     def idx(self, x: int, y: int) -> int:
@@ -828,7 +1234,7 @@ class _Generator:
             nxt = []
             for x, y in queue:
                 i = y * n + x
-                if t[i] in (WATER, MOUNTAIN, RUIN, OIL, BRIDGE) or self.protect[i]:
+                if t[i] in (WATER, MOUNTAIN, RUIN, OIL, BRIDGE, CLIFF, RAMP) or self.protect[i]:
                     continue
                 wet = 0
                 for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
@@ -1223,6 +1629,8 @@ class _Generator:
         n, rng = self.n, self.rng
         fields: List[OilField] = []
         self.oil_mark = bytearray(n * n)  # 1 = oil or keep-out ring
+        if self.pkeep is not None:        # generator 3: no oil on / at plateaus
+            self.oil_mark[:] = self.pkeep
 
         for p in range(self.np):
             scx, scy = self.start_centre(p)
@@ -1788,6 +2196,10 @@ class _Generator:
         for r in self.ruins:
             for (x, y) in r.tiles():
                 owned[self.idx(x, y)] = 1
+        if self.lm_owned is not None:     # generator 3: landmark scenery / cores
+            for i, o in enumerate(self.lm_owned):
+                if o:
+                    owned[i] = 1
         for i in range(self.n * self.n):
             if self.t[i] == RUIN and not owned[i]:
                 self.t[i] = RUBBLE
@@ -1866,9 +2278,9 @@ class _Generator:
                     ph2 = (x * sa - y * ca) / (wl * 1.7) * 2 * math.pi + det[i] * 6.0
                     dune = (math.sin(ph) * 0.5 + 0.5) ** 1.6 * 0.7 + (math.sin(ph2) * 0.5 + 0.5) * 0.3
                     h[i] = base + dune * 6.5 * (0.25 + det[i])
-                elif tt == ROCK:
+                elif tt == ROCK or tt == CLIFF:
                     h[i] = base + 2.0 + det[i] * 7.0
-                elif tt == DIRT:
+                elif tt == DIRT or tt == RAMP:
                     h[i] = base + det[i] * 3.0
                 elif tt == OIL:
                     h[i] = base * 0.6
@@ -1885,6 +2297,14 @@ class _Generator:
                             d = math.hypot(x - cx, y - cy) / 6.0
                             k = max(0.0, 1.0 - d) * 0.8
                             h[i] = h[i] * (1 - k) + 3.0 * k
+        # generator 3: landmark compounds (rect + ring) are level, like a site
+        for lm in self.landmarks:
+            cells = [y * n + x for y in range(lm.ty - 1, lm.ty + lm.h + 1)
+                     for x in range(lm.tx - 1, lm.tx + lm.w + 1) if self.inb(x, y)]
+            flat = sum(elev[i] for i in cells) * 8.0 * 0.5 / len(cells)
+            for i in cells:
+                if t[i] not in (MOUNTAIN, WATER, BRIDGE):
+                    h[i] = flat
 
     # ------------------------------------------------------------------------
     # generator 2: water level and bridges
@@ -1919,6 +2339,8 @@ class _Generator:
         if high:
             self.add_rivers()
             self._shores()
+        if self.generator >= 3:
+            self.place_plateaus()
         self.place_cities()
         self.clear_starts()
         self.place_oil()
@@ -1932,6 +2354,8 @@ class _Generator:
         if high:
             self._flood_cut_off()
         self.prune_bridges()
+        if self.generator >= 3:
+            self.place_landmarks()
         self.finalise_ruins()
         self.compute_heights()
         m = self.m
@@ -1941,6 +2365,8 @@ class _Generator:
                 m._field_of[y * n + x] = f.id
         m.bridges = list(self.bridges)
         m.index_bridges()
+        if self.generator >= 3:
+            self._store_gen3()
 
     # -- rivers (high water) -------------------------------------------------
     def river_width(self) -> float:
@@ -2258,7 +2684,7 @@ class _Generator:
     def _abutment_ok(self, x: int, y: int) -> bool:
         """A bridge end: land a unit can stand on (no mountain / ruin)."""
         return (1 <= x < self.n - 1 and 1 <= y < self.n - 1
-                and self.t[y * self.n + x] not in (WATER, BRIDGE, MOUNTAIN, RUIN))
+                and self.t[y * self.n + x] not in (WATER, BRIDGE, MOUNTAIN, RUIN, CLIFF, RAMP))
 
     def span_at(self, x: int, y: int, horizontal: bool):
         """The straight water run through tile (x, y) along an axis, if both
@@ -2579,7 +3005,7 @@ class _Generator:
         heap = [(0, i) for i in sources]
         heapq.heapify(heap)
         end = None
-        no_jump = (WATER, BRIDGE, MOUNTAIN, RUIN)
+        no_jump = (WATER, BRIDGE, MOUNTAIN, RUIN, RAMP, CLIFF)
         while heap:
             d, i = heapq.heappop(heap)
             if d > dist.get(i, 1 << 30):
@@ -2599,8 +3025,8 @@ class _Generator:
                     continue
                 j = yy * n + xx
                 tj = t[j]
-                if tj == BRIDGE and home:
-                    continue
+                if (tj == BRIDGE and home) or tj == CLIFF:
+                    continue        # (a carve never opens a plateau rim)
                 if tj == WATER:
                     if can_jump:
                         # k ends on the first tile past the run: k - 1
@@ -2736,6 +3162,1045 @@ class _Generator:
             self.bridges.remove(drop)
         for k, b in enumerate(self.bridges):
             b.id = k
+
+    # ------------------------------------------------------------------------
+    # generator 3: plateaus (high ground)
+    # ------------------------------------------------------------------------
+
+    def place_plateaus(self) -> None:
+        """Stamp plateaus: raised ground (``levels`` 1, sometimes a level-2
+        tier on top) ringed by a one-tile CLIFF rim, reached by RAMP tiles
+        (2 or 3 ramps, 2-3 tiles wide, on different sides; a level-2 tier
+        one ramp from level-1 ground).
+
+        Runs before the cities with its own string-seeded random stream, so
+        the noise terrain, the starts and the rivers are those of generator 2.
+        Plateaus come in symmetry groups like the mid-map oil fields (a point
+        mirror for 1-2 players, exact 90 degree turns for 4, ``np``-fold
+        rotations for a ring of starts), all-or-nothing, a level-2 tier on
+        every copy or none.  Each keeps ``PLATEAU_START_KEEP`` from every
+        start centre and ``PLATEAU_CENTRE_KEEP`` from the map centre, off the
+        river network and other plateaus; mountains / lakes under it and its
+        foot ring are cleared.  Plateau, rim, foot ring and ramp aprons are
+        then ``protect``-ed (cities, highways, bridges, landmarks and
+        railways keep off) and ``pkeep`` (3 tiles round it) keeps oil off.
+
+        Invariant (I1): two 8-adjacent passable tiles have the same level
+        unless one of them is a RAMP."""
+        n = self.n
+        self.levels = bytearray(n * n)
+        self.ramps = bytearray(n * n)
+        self.pkeep = bytearray(n * n)
+        rng = random.Random(f"wasteland-plateaus:{self.m.seed}:{n}:{self.np}")
+        k = max(2, self.np)
+        exact = k in (2, 4)
+        c = n / 2.0
+        target = PLATEAU_SHARE.get(self.map_type, 0.06) * n * n
+        placed = 0
+        self.plateau_groups = 0
+        self._reserve_stations()
+        crowded = self.plateau_crowded = not exact and self.water == "high"
+        for _try in range(PLATEAU_TRIES):
+            if placed >= target:
+                break
+            R = rng.uniform(4.0, 7.5)
+            if crowded:
+                R = 4.0 + (R - 4.0) * 0.4      # (small ones between the rivers)
+            shape = _Shape(rng, R)
+            ang = rng.uniform(0.0, math.tau)
+            rad = rng.uniform(0.1, 0.95) * (c - 6)
+            cx, cy = c + math.cos(ang) * rad, c + math.sin(ang) * rad
+            two = R >= 6.0 and rng.random() < 0.5
+            nramp = 2 if R < 5.5 else 3
+            ph = rng.uniform(0.0, math.tau)
+            angles = [ph + j * math.tau / nramp + rng.uniform(-0.3, 0.3) for j in range(nramp)]
+            ph2 = rng.uniform(0.0, math.tau)
+            width = 2 if rng.random() < 0.6 else 3
+            centres = []
+            for j in range(k):
+                a = math.tau * j / k
+                ca, sa = math.cos(a), math.sin(a)
+                centres.append((c + (cx - c) * ca - (cy - c) * sa,
+                                c + (cx - c) * sa + (cy - c) * ca, a))
+            if min(math.hypot(p[0] - q[0], p[1] - q[1])
+                   for i, p in enumerate(centres) for q in centres[i + 1:]) < 3.4 * R + 7:
+                continue
+            rmax = shape.rout
+            if any(not (6 + rmax <= x <= n - 6 - rmax and 6 + rmax <= y <= n - 6 - rmax)
+                   or self.dist_to_starts(x, y) < PLATEAU_START_KEEP + rmax
+                   or math.hypot(x - c, y - c) < PLATEAU_CENTRE_KEEP
+                   or self.pkeep[int(y) * n + int(x)] or self.protect[int(y) * n + int(x)]
+                   for x, y, _a in centres):
+                continue
+            plans = self._plateau_plans(shape, cx, cy, centres, angles, width, two, ph2, exact, k)
+            if plans is None:
+                continue
+            for p in plans:
+                self._plateau_commit(p)
+            placed += sum(len(p.tiles) for p in plans)
+            self.plateau_groups += 1
+
+    def _reserve_stations(self) -> None:
+        """Keep the ground where the stations will go (half way out on every
+        railway spoke, see :meth:`place_stations`) free of plateaus: they
+        like the same spots, far from every start."""
+        n = self.n
+        self.station_keep = bytearray(n * n)
+        self.lm_exact = _point_mirrored(self.np)
+        if self.lm_exact:
+            return      # (exact copies: a station may go anywhere on the track)
+        R = int(math.floor(0.5 * (n / 2.0 - 6) + 0.5))
+        along, across = STATION_KEEP
+        for a in self.rail_angle_sets()[0]:     # (the first choice of spokes)
+            poly, (px, py) = self._through(a, R)
+            horizontal = any(p[1] == py and q[1] == py and p[0] != q[0]
+                             for p, q in zip(poly, poly[1:]))
+            wx, wy = (along, across) if horizontal else (across, along)
+            for y in range(max(0, py - wy), min(n, py + wy + 1)):
+                for x in range(max(0, px - wx), min(n, px + wx + 1)):
+                    self.station_keep[y * n + x] = 1
+
+    def _plateau_plans(self, shape, cx, cy, centres, angles, width, two, ph2, exact, k):
+        """The plans of one symmetry group, each fitting the terrain (None
+        if a copy does not work)."""
+        if exact:
+            p0 = self._plateau_plan(shape, cx, cy, 0.0, angles, width, two, ph2)
+            if two and (p0 is None or not p0.has2):
+                p0 = self._plateau_plan(shape, cx, cy, 0.0, angles, width, False, ph2)
+            if p0 is None:
+                return None
+            step = 4 // k
+            plans = [p0] + [self._plateau_turn(p0, step * j) for j in range(1, k)]
+            return plans if all(self._plateau_site_ok(p) for p in plans) else None
+        # (a ring of starts: rotated copies, each may shift up to 3 tiles to
+        # dodge a river / lake, the rivers of the ring maps not being copies)
+        gap = 2 * shape.rout + 6
+        for lvl2 in ((True, False) if two else (False,)):
+            plans, at = [], []
+            for x, y, a in centres:
+                for dx, dy in _PLATEAU_JITTER:
+                    px, py = x + dx, y + dy
+                    if any(math.hypot(px - qx, py - qy) < gap for qx, qy in at):
+                        continue
+                    p = self._plateau_plan(shape, px, py, a, [q + a for q in angles], width,
+                                           lvl2, ph2 + a)
+                    if p is not None and (p.has2 or not lvl2) and self._plateau_site_ok(p):
+                        break
+                else:
+                    break     # (fair: a level-2 tier on every copy or none)
+                plans.append(p)
+                at.append((px, py))
+            if len(plans) == k:
+                return plans
+        return None
+
+    def _plateau_raster(self, shape: _Shape, cx: float, cy: float, a: float,
+                        scale: float) -> List[Tuple[int, int]]:
+        """Tiles whose centre lies in ``shape`` (scaled) centred at (cx, cy)
+        and turned by ``a``."""
+        R = int(math.ceil(shape.rout * scale)) + 1
+        ca, sa = math.cos(-a), math.sin(-a)
+        out = []
+        for y in range(int(cy) - R, int(cy) + R + 1):
+            for x in range(int(cx) - R, int(cx) + R + 1):
+                dx, dy = x + 0.5 - cx, y + 0.5 - cy
+                if shape.inside(dx * ca - dy * sa, dx * sa + dy * ca, scale):
+                    out.append((x, y))
+        return out
+
+    def _plateau_plan(self, shape, cx, cy, a, angles, width, two, ph2) -> Optional[_PlateauPlan]:
+        """Plan one plateau (pure geometry: levels, rim, ramps), or None."""
+        lv: Dict[Tuple[int, int], int] = {}
+        for p in _square_up(self._plateau_raster(shape, cx, cy, a, 1.0), cx, cy, angles, width):
+            lv[p] = 1
+
+        def rim(tiles, level):
+            return {p for p in tiles
+                    if any(lv.get((p[0] + dx, p[1] + dy), 0) < level for dx, dy in _N8)}
+
+        ring1 = rim(lv, 1)
+        ramps: Dict[Tuple[int, int], int] = {}
+        aprons: List[Tuple[int, int]] = []
+        for ang in angles:
+            run = _find_ramp(lv, ring1, ramps, 1, cx, cy, ang, width, None)
+            if run is None:
+                return None
+            for x, y, d, od in run:
+                ramps[(x, y)] = d
+                aprons.extend((x + od[0] * s, y + od[1] * s) for s in range(1, PLATEAU_APRON + 1))
+        ring2: set = set()
+        has2 = False
+        if two:
+            def top1(p):
+                return lv.get(p) == 1 and p not in ring1
+            inner = [p for p in self._plateau_raster(shape, cx, cy, a, 0.5)
+                     if all(top1((p[0] + dx, p[1] + dy)) for dy in range(-2, 3) for dx in range(-2, 3))]
+            if len(inner) >= 16:
+                r1 = list(ramps)
+                top = [p for p in _square_up(inner, cx, cy, [ph2], 2)
+                       if all(top1((p[0] + dx, p[1] + dy)) for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+                       and all(max(abs(p[0] - rx), abs(p[1] - ry)) >= 3 for rx, ry in r1)]
+                if len(top) >= 16:
+                    for p in top:
+                        lv[p] = 2
+                    ring2 = rim(top, 2)
+                    run = _find_ramp(lv, ring2, ramps, 2, cx, cy, ph2, 2, ring1)
+                    if run is not None and len(top) - len(ring2) >= 4:
+                        for x, y, d, _od in run:
+                            ramps[(x, y)] = d
+                        has2 = True
+                    else:
+                        for p in top:
+                            lv[p] = 1
+                        ring2 = set()
+        ring = ring1 | ring2
+        kind = {p: (2 if p in ramps else 1 if p in ring else 0) for p in lv}
+        # every top tile must be reachable from a level-1 ramp: cut-off bits
+        # (a neck closed by the 8-neighbour rim) become rim; a ramp that
+        # leads nowhere, or more than a speck cut off, rejects the plan
+        seen = {p for p, d in ramps.items() if lv[p] == 1}
+        stack = list(seen)
+        while stack:
+            x, y = stack.pop()
+            for dx, dy in _N4:
+                q = (x + dx, y + dy)
+                if q not in seen and kind.get(q, 1) != 1:
+                    seen.add(q)
+                    stack.append(q)
+        cut = [p for p in kind if kind[p] != 1 and p not in seen]
+        if len(cut) > 6 or any(kind[p] == 2 for p in cut):
+            return None
+        for p in cut:
+            kind[p] = 1
+        if sum(1 for p, kd in kind.items() if kd == 0 and lv[p] == 1) < 12:
+            return None
+        return _PlateauPlan({p: (lv[p], kind[p], ramps.get(p, 0)) for p in sorted(lv)},
+                            aprons, has2)
+
+    def _plateau_turn(self, plan: _PlateauPlan, q: int) -> _PlateauPlan:
+        """``plan`` turned ``q`` quarter turns about the map centre (exact)."""
+        n = self.n
+
+        def turn(x, y):
+            for _ in range(q):
+                x, y = n - 1 - y, x
+            return x, y
+
+        def turn_dir(d):
+            for _ in range(q):
+                d = d % 4 + 1          # N -> E -> S -> W -> N
+            return d
+
+        tiles = {}
+        for (x, y), (lvl, kd, d) in plan.tiles.items():
+            tiles[turn(x, y)] = (lvl, kd, turn_dir(d) if d else 0)
+        return _PlateauPlan(dict(sorted(tiles.items())), [turn(x, y) for x, y in plan.aprons],
+                            plan.has2)
+
+    def _plateau_site_ok(self, plan: _PlateauPlan) -> bool:
+        """``plan`` fits the terrain: on the map with a margin, away from the
+        starts and the map centre, no start area / bridge / other plateau /
+        river network within 2 tiles, no other plateau's keep-out under it
+        or its foot ring, the ramp aprons on the map and off the network."""
+        n, c = self.n, self.n / 2.0
+        prot, pk, kw, sk = self.protect, self.pkeep, self.keep_water, self.station_keep
+        crowded = self.plateau_crowded
+        tiles = plan.tiles
+        for (x, y) in tiles:
+            if not (5 <= x < n - 5 and 5 <= y < n - 5):
+                return False
+            i = y * n + x
+            if prot[i] or kw[i] or pk[i] or sk[i]:
+                return False
+            if (self.dist_to_starts(x + 0.5, y + 0.5) < PLATEAU_START_KEEP
+                    or math.hypot(x + 0.5 - c, y + 0.5 - c) < PLATEAU_CENTRE_KEEP):
+                return False
+        for (x, y), (lvl, kd, _d) in tiles.items():
+            if kd == 0 and lvl == 1 and all((x + dx, y + dy) in tiles for dx, dy in _N8):
+                continue        # (the 2-ring of the plateau is that of its rim)
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    j = (y + dy) * n + x + dx
+                    if prot[j] or ((abs(dx) <= 1 and abs(dy) <= 1 or not crowded) and kw[j]) or (
+                            abs(dx) <= 1 and abs(dy) <= 1 and (pk[j] or sk[j])):
+                        return False
+        for (x, y) in plan.aprons:
+            if not (2 <= x < n - 2 and 2 <= y < n - 2):
+                return False
+            i = y * n + x
+            if prot[i] or kw[i] or sk[i]:
+                return False
+        return True
+
+    def _plateau_commit(self, plan: _PlateauPlan) -> None:
+        n, t = self.n, self.t
+        lvb, rpb, prot, pk = self.levels, self.ramps, self.protect, self.pkeep
+        foot = set(plan.aprons)
+        for (x, y) in plan.tiles:
+            for dx, dy in _N8:
+                foot.add((x + dx, y + dy))
+            for dy in range(-3, 4):
+                for dx in range(-3, 4):
+                    pk[(y + dy) * n + x + dx] = 1
+        for (x, y) in foot | set(plan.tiles):
+            i = y * n + x
+            if t[i] == MOUNTAIN:
+                t[i] = ROCK
+            elif t[i] == WATER:
+                t[i] = DIRT
+            prot[i] = 1
+        for (x, y), (lvl, kd, d) in plan.tiles.items():
+            i = y * n + x
+            lvb[i] = lvl
+            if kd == 1:
+                t[i] = CLIFF
+            elif kd == 2:
+                t[i] = RAMP
+                rpb[i] = d
+
+    # ------------------------------------------------------------------------
+    # generator 3: old-world landmarks and railways
+    # ------------------------------------------------------------------------
+
+    def place_landmarks(self) -> None:
+        """Old-world compounds and railways, after the connectivity pass
+        (variant A of the design: the main random stream is untouched).
+
+        1. one nuclear plant at the map centre (it replaces the centre oil
+           field, if there is one);
+        2. railway spokes from the plant outwards, midway between players
+           (exact copies for 1, 2 and 4 players); gaps at water, oil,
+           plateaus, start areas and landmarks;
+        3. one station per spoke (all or none; a ring of starts: all at a
+           common radius);
+        4. symmetric groups (``LANDMARK_ORDER``) of military bases,
+           hospitals and airports within ``LANDMARK_BUDGET``.
+
+        A compound is a rect with a passable one-tile ring round it (so it
+        never cuts a path: whatever crossed the rect goes round by the
+        ring); scenery blocks and the core are RUIN tiles (not ``ruins``),
+        pads ROAD, the rest of the rect ground.  Never on a plateau, its rim
+        or ramp aprons (``protect``), oil, the river network or a start area.
+        A group that would lengthen a home-field path past its bound is
+        rolled back."""
+        n = self.n
+        self.lrng = random.Random(f"wasteland-landmarks:{self.m.seed}:{n}:{self.np}")
+        self.landmarks = []
+        self.lm_mask = bytearray(n * n)
+        self.lm_owned = bytearray(n * n)
+        self.lm_boxes: List[Tuple[int, int, int, int]] = []
+        self.rail = bytearray(n * n)
+        self.rails = []
+        self.lm_reached = bytearray(n * n)
+        sx, sy = self.m.start_positions[0]
+        self._flood_reached(self.lm_reached, [self.idx(sx + 1, sy + 1)])
+        self.lm_k = 2 if self.np in (1, 2) else self.np
+        self.lm_exact = _point_mirrored(self.np)
+        self._lm_group = 0
+        self.station_line = bytearray(n * n)
+        self.place_nuclear()
+        self.spoke_polys: List[List[Tuple[int, int]]] = []
+        self.place_stations()
+        self.place_rails()
+        self._lm_build_sat()
+        budget = LANDMARK_BUDGET.get(n, 10)
+        used = sum(1 for lm in self.landmarks if lm.kind == "station")
+        k = self.lm_k
+        for kind in LANDMARK_ORDER:
+            if used + k > budget:
+                break
+            if kind == "airport" and n < AIRPORT_MIN_SIZE:
+                continue
+            if self.place_lm_group(kind):
+                used += k
+
+    # -- checks ----------------------------------------------------------
+    def _lm_build_sat(self) -> None:
+        """Summed-area tables (n+1)^2 of tiles a compound or its ring may not
+        cover (``_lm_bad``), railway tiles, mountains and reached tiles, so a
+        candidate rect is checked in O(1).  Built once after the railways:
+        later commits only change tiles inside their own keep-out box (which
+        ``lm_boxes`` rejects) and only open tiles elsewhere."""
+        n = self.n
+        t, prot, om, kw, lv = self.t, self.protect, self.oil_mark, self.keep_water, self.levels
+        bad_lut = _LM_BAD_LUT
+        bad = [1 if (bad_lut[t[i]] or prot[i] or om[i] or kw[i] or lv[i]) else 0
+               for i in range(n * n)]
+        mnt = [1 if v == MOUNTAIN else 0 for v in t]
+        self.sat_bad = self._sat(bad)
+        self.sat_rail = self._sat(self.rail)
+        self.sat_mnt = self._sat(mnt)
+        self.sat_reach = self._sat(self.lm_reached)
+
+    def _sat(self, vals) -> List[int]:
+        n = self.n
+        w1 = n + 1
+        S = [0] * (w1 * (n + 1))
+        for y in range(n):
+            row = 0
+            prev = y * w1
+            base = prev + w1
+            for x in range(n):
+                row += vals[y * n + x]
+                S[base + x + 1] = S[prev + x + 1] + row
+        return S
+
+    def _sat_sum(self, S, x0: int, y0: int, w: int, h: int) -> int:
+        w1 = self.n + 1
+        return (S[(y0 + h) * w1 + x0 + w] - S[y0 * w1 + x0 + w]
+                - S[(y0 + h) * w1 + x0] + S[y0 * w1 + x0])
+
+    def _lm_far_enough(self, tx: int, ty: int, W: int, H: int) -> bool:
+        """Away from the starts and outside every radiation zone (+2)."""
+        cx, cy = tx + W / 2.0, ty + H / 2.0
+        if self.dist_to_starts(cx, cy) < LANDMARK_KEEP + max(W, H) / 2.0:
+            return False
+        for lm in self.landmarks:
+            if lm.radius:
+                ncx, ncy = lm.centre()
+                dx = max(tx - ncx, 0.0, ncx - (tx + W))
+                dy = max(ty - ncy, 0.0, ncy - (ty + H))
+                if math.hypot(dx, dy) < lm.radius + 2:
+                    return False
+        return True
+
+    def _lm_fast_ok(self, tx: int, ty: int, W: int, H: int, ignore_rail: bool = False) -> bool:
+        """Rect (tx, ty, W, H) plus its ring may take a compound (SAT check)."""
+        n = self.n
+        if tx < 3 or ty < 3 or tx + W > n - 3 or ty + H > n - 3:
+            return False
+        x0, y0, w, h = tx - 1, ty - 1, W + 2, H + 2
+        if self._sat_sum(self.sat_bad, x0, y0, w, h):
+            return False
+        if not ignore_rail and self._sat_sum(self.sat_rail, x0, y0, w, h):
+            return False
+        if not self._sat_sum(self.sat_reach, x0, y0, w, h):
+            return False
+        if self._sat_sum(self.sat_mnt, x0, y0, w, h) > _LM_MOUNTAIN_MAX * w * h:
+            return False
+        for bx0, by0, bx1, by1 in self.lm_boxes:
+            if x0 < bx1 and bx0 < x0 + w and y0 < by1 and by0 < y0 + h:
+                return False
+        return self._lm_far_enough(tx, ty, W, H)
+
+    def _lm_slow_ok(self, tx: int, ty: int, W: int, H: int, oil_keep: bool = True) -> bool:
+        """The forced check of the centre plant: any ground, mountain or
+        (non-network) water, but no protect / oil / plateau / landmark."""
+        n, t = self.n, self.t
+        if tx < 3 or ty < 3 or tx + W > n - 3 or ty + H > n - 3:
+            return False
+        for y in range(ty - 1, ty + H + 1):
+            for x in range(tx - 1, tx + W + 1):
+                i = y * n + x
+                if (t[i] not in _LM_FORCEABLE or self.protect[i] or self.lm_mask[i]
+                        or self.keep_water[i] or self.levels[i] or self.rail[i]
+                        or (oil_keep and self.oil_mark[i])):
+                    return False
+        return True
+
+    # -- commit ------------------------------------------------------------
+    def _lm_commit(self, kind: str, tx: int, ty: int, q: int, group: int,
+                   size: Optional[int] = None) -> Landmark:
+        """Stamp a compound: ring and rect passable, city ruins under it
+        dropped, pads ROAD (not under a rail), scenery and core RUIN."""
+        n, t = self.n, self.t
+        lay = landmark_layout(kind, size or n, q)
+        W, H = lay["W"], lay["H"]
+        cx, cy, cw, ch = lay["core"]
+        assert (cw, ch) == data.LANDMARK_FOOTPRINT[kind], (kind, q, lay["core"])
+        radius = 0.0
+        if kind == "nuclear":
+            radius = data.RAD_RADIUS.get(n) or data.RAD_RADIUS[
+                min(data.RAD_RADIUS, key=lambda s: (abs(s - n), s))]
+        lm = Landmark(len(self.landmarks), kind, tx, ty, W, H, (tx + cx, ty + cy, cw, ch),
+                      orient=q,
+                      blocks=[(tx + x, ty + y, w, h) for x, y, w, h in lay["block"]],
+                      pads=[(tx + x, ty + y, w, h) for x, y, w, h in lay["pad"]],
+                      spots={k: (tx + x, ty + y) for k, (x, y) in lay["spots"].items()},
+                      radius=radius,
+                      uranium=data.URANIUM_PER_SITE if kind == "nuclear" else 0,
+                      group=group, style=self.lrng.randrange(1 << 16))
+        for y in range(ty - 1, ty + H + 1):
+            for x in range(tx - 1, tx + W + 1):
+                i = y * n + x
+                if t[i] == MOUNTAIN:
+                    t[i] = ROCK
+                elif t[i] == RUIN:
+                    t[i] = RUBBLE
+                elif t[i] == WATER:
+                    t[i] = DIRT
+        self.drop_broken_ruins()
+        for (x0, y0, w, h) in lm.pads:
+            for y in range(y0, y0 + h):
+                for x in range(x0, x0 + w):
+                    if not self.rail[y * n + x]:
+                        t[y * n + x] = ROAD
+        for (x0, y0, w, h) in lm.blocks + [lm.site]:
+            for y in range(y0, y0 + h):
+                for x in range(x0, x0 + w):
+                    t[y * n + x] = RUIN
+                    self.lm_owned[y * n + x] = 1
+        for y in range(max(0, ty - 2), min(n, ty + H + 2)):
+            for x in range(max(0, tx - 2), min(n, tx + W + 2)):
+                self.lm_mask[y * n + x] = 1
+        self.lm_boxes.append((tx - 2, ty - 2, tx + W + 2, ty + H + 2))
+        self.landmarks.append(lm)
+        self._flood_reached(self.lm_reached, self._lm_ring(lm))
+        return lm
+
+    def _lm_ring(self, lm: Landmark) -> List[int]:
+        n = self.n
+        return [y * n + x for y in range(lm.ty - 1, lm.ty + lm.h + 1)
+                for x in range(lm.tx - 1, lm.tx + lm.w + 1)
+                if not (lm.tx <= x < lm.tx + lm.w and lm.ty <= y < lm.ty + lm.h)]
+
+    def _lm_save(self):
+        return (bytes(self.t), bytes(self.lm_mask), bytes(self.lm_owned), bytes(self.lm_reached),
+                list(self.ruins), len(self.landmarks), len(self.lm_boxes))
+
+    def _lm_restore(self, s) -> None:
+        self.t[:] = s[0]
+        self.lm_mask[:] = s[1]
+        self.lm_owned[:] = s[2]
+        self.lm_reached[:] = s[3]
+        self.ruins = s[4]
+        del self.landmarks[s[5]:]
+        del self.lm_boxes[s[6]:]
+
+    def _home_paths_ok(self) -> bool:
+        """Every start still reaches its two home fields within the bound
+        (without bridges)."""
+        self._home_mode = True
+        try:
+            for p, (sx, sy) in enumerate(self.m.start_positions):
+                src = self.idx(sx + 1, sy + 1)
+                for f in self.m.oil_fields[2 * p:2 * p + 2]:
+                    limit = self.home_path_limit(p, f)
+                    goals = [self.idx(x, y) for x, y in f.tiles]
+                    if self.ground_dist(src, goals, limit) > limit:
+                        return False
+            return True
+        finally:
+            self._home_mode = False
+
+    # -- nuclear plant -------------------------------------------------------
+    def place_nuclear(self) -> None:
+        """One nuclear plant at the map centre (variant A).  The centre oil
+        field, if any, gives way (its tiles become dirt, the field is
+        dropped, ids renumbered); the plant's rect may cover mountains,
+        ruins and lakes (not the river network).  The nearest free offset
+        within 3, then 5 tiles; then the compact layouts of the smaller maps;
+        last without the oil keep-out ring.  Its ring is carved to the
+        reached ground if need be."""
+        n = self.n
+        c = n / 2.0
+        fields = self.m.oil_fields
+        home = 2 * self.np
+        # the centre field is the first one after the home fields (placed
+        # within 3 tiles of the centre; every other mid field keeps >= 8 off)
+        if len(fields) > home:
+            f = fields[home]
+            fx = sum(x for x, _ in f.tiles) / len(f.tiles) + 0.5
+            fy = sum(y for _, y in f.tiles) / len(f.tiles) + 0.5
+            if math.hypot(fx - c, fy - c) <= 5.5:
+                for (x, y) in f.tiles:
+                    self.t[y * n + x] = DIRT
+                del fields[home]
+                for i, g in enumerate(fields):
+                    g.id = i
+        # oil keep-out (without the plateau margin generator 3 added to it)
+        om = bytearray(n * n)
+        for f in fields:
+            for (x, y) in f.tiles:
+                for yy in range(max(0, y - 2), min(n, y + 3)):
+                    for xx in range(max(0, x - 2), min(n, x + 3)):
+                        om[yy * n + xx] = 1
+        self.oil_mark = om
+        sizes = [s for s in (n, 96, 64) if s <= n]
+        sizes = sorted(set(sizes), key=lambda s: -s)
+        offsets = sorted(((dx, dy) for dy in range(-5, 6) for dx in range(-5, 6)),
+                         key=lambda d: (d[0] * d[0] + d[1] * d[1], d[1], d[0]))
+        found = None
+        for oil_keep in (True, False):
+            for size in sizes:
+                lay = landmark_layout("nuclear", size, 0)
+                W, H = lay["W"], lay["H"]
+                cx, cy, cw, ch = lay["core"]
+                bx = int(math.floor(c - (cx + cw / 2.0) + 0.5))
+                by = int(math.floor(c - (cy + ch / 2.0) + 0.5))
+                for reach in (3, 5):
+                    for dx, dy in offsets:
+                        if max(abs(dx), abs(dy)) > reach:
+                            continue
+                        if self._lm_slow_ok(bx + dx, by + dy, W, H, oil_keep):
+                            found = (bx + dx, by + dy, size)
+                            break
+                    if found:
+                        break
+                if found:
+                    break
+            if found:
+                break
+        if found is None:      # pragma: no cover - never seen in the sweeps
+            return
+        lm = self._lm_commit("nuclear", found[0], found[1], 0, self._lm_group, size=found[2])
+        self._lm_group += 1
+        ring = self._lm_ring(lm)
+        if not any(self.lm_reached[i] for i in ring):
+            self._net_ford_ok = True
+            path = self._carve_path(self.lm_reached, ring)
+            self.drop_broken_ruins()
+            self._flood_reached(self.lm_reached, path + ring)
+
+    # -- railways ------------------------------------------------------------
+    def rail_angles(self, side: int = 1) -> List[float]:
+        """Spoke angles midway between players: the anti-diagonal (1-2
+        players), the edge midpoints (4), between ring neighbours (3, 5, 6);
+        with high water turned off the river spokes (to ``side``)."""
+        n, np_ = self.n, self.np
+        c = n / 2.0
+        if np_ in (1, 2):
+            sx, sy = self.start_centre(0)
+            a = math.atan2(sy - c, sx - c)
+            return [a + math.pi / 2, a - math.pi / 2]
+        if np_ == 4:
+            off = side * math.pi / 8 if self.water == "high" else 0.0
+            return [off + j * math.pi / 2 for j in range(4)]
+        off = side * math.pi / (2 * np_) if self.water == "high" else 0.0
+        return [self.ring_rot + math.pi / np_ + off + 2 * math.pi * j / np_ for j in range(np_)]
+
+    def rail_angle_sets(self) -> List[List[float]]:
+        """The spoke angle sets tried in turn (high water with river spokes
+        where the railways go: either side of them)."""
+        if self.water == "high" and self.np not in (1, 2):
+            return [self.rail_angles(1), self.rail_angles(-1)]
+        return [self.rail_angles(1)]
+
+    def _spoke(self, a: float) -> List[List[Tuple[int, int]]]:
+        """Axis-aligned polylines (vertices) a spoke at angle ``a`` may take,
+        from just outside the plant to 4 tiles from the map edge: straight
+        if the ends line up, else a Z of three runs (bend half way, a
+        quarter or three quarters of the way) or an L (the default, a Z
+        bending half way along the longer axis, first)."""
+        x0, y0, x1, y1 = self._spoke_ends(a)[:4]
+        dx, dy = x1 - x0, y1 - y0
+        if abs(dy) <= 1:
+            return [[(x0, y0), (x1, y0)]]
+        if abs(dx) <= 1:
+            return [[(x0, y0), (x0, y1)]]
+        hz = [[(x0, y0), (x0 + dx * f // 4, y0), (x0 + dx * f // 4, y1), (x1, y1)]
+              for f in (2, 1, 3)]
+        vz = [[(x0, y0), (x0, y0 + dy * f // 4), (x1, y0 + dy * f // 4), (x1, y1)]
+              for f in (2, 1, 3)]
+        ls = [[(x0, y0), (x1, y0), (x1, y1)], [(x0, y0), (x0, y1), (x1, y1)]]
+        return (hz + vz if abs(dx) >= abs(dy) else vz + hz) + ls
+
+    def _spoke_ends(self, a: float) -> Tuple[int, int, int, int, float, float]:
+        """(x0, y0, x1, y1, r_in, r_out): the tiles where a spoke at angle
+        ``a`` starts (just outside the plant) and ends (4 tiles from the
+        edge), and their distances from the map centre."""
+        n = self.n
+        c = (n - 1) / 2.0
+        lay = landmark_layout("nuclear", n, 0)       # (whatever was placed)
+        r_in = math.hypot(lay["W"], lay["H"]) / 2.0 + 2.0
+        m = 4
+        ca, sa = math.cos(a), math.sin(a)
+        ts = []
+        if abs(ca) > 1e-6:
+            ts.append(((n - 1 - m if ca > 0 else m) - c) / ca)
+        if abs(sa) > 1e-6:
+            ts.append(((n - 1 - m if sa > 0 else m) - c) / sa)
+        r_out = min(ts)
+        return (int(math.floor(c + ca * r_in + 0.5)), int(math.floor(c + sa * r_in + 0.5)),
+                int(math.floor(c + ca * r_out + 0.5)), int(math.floor(c + sa * r_out + 0.5)),
+                r_in, r_out)
+
+    def _through(self, a: float, R: float, off: float = 0.0
+                 ) -> Tuple[List[Tuple[int, int]], Tuple[int, int]]:
+        """A spoke at angle ``a`` whose middle run passes the point at
+        distance ``R`` along its ray, ``off`` tiles to its side (a Z bending
+        there; straight if the ends line up): (vertices, that point's tile
+        on the track)."""
+        x0, y0, x1, y1 = self._spoke_ends(a)[:4]
+        c = self.n / 2.0
+        px = int(math.floor(c + math.cos(a) * R - math.sin(a) * off))
+        py = int(math.floor(c + math.sin(a) * R + math.cos(a) * off))
+        if abs(y1 - y0) <= 1 and not off:
+            return [(x0, y0), (x1, y0)], (px, y0)
+        if abs(x1 - x0) <= 1 and not off:
+            return [(x0, y0), (x0, y1)], (x0, py)
+        if abs(math.cos(a)) >= abs(math.sin(a)):
+            return [(x0, y0), (x0, py), (x1, py), (x1, y1)], (px, py)
+        return [(x0, y0), (px, y0), (px, y1), (x1, y1)], (px, py)
+
+    @staticmethod
+    def _poly_tiles(poly) -> List[Tuple[int, int]]:
+        out: List[Tuple[int, int]] = []
+        for (ax, ay), (bx, by) in zip(poly, poly[1:]):
+            if ax == bx:
+                pts = [(ax, y) for y in _span(ay, by)]
+            else:
+                pts = [(x, ay) for x in _span(ax, bx)]
+            if out and pts and out[-1] == pts[0]:
+                pts = pts[1:]
+            out.extend(pts)
+        return out
+
+    def _rail_blocked(self, tiles) -> int:
+        n = self.n
+        return sum(1 for x, y in tiles
+                   if not self._rail_tile_ok(x, y) or self.lm_mask[y * n + x])
+
+    def _spoke_options(self, angles) -> List[List[Tuple[int, List[List[Tuple[int, int]]]]]]:
+        """Track options: for 1, 2, 4 players one list of (score, [the
+        tiles of every spoke]) with exact copies of spoke 0; for a ring of
+        starts one list of (score, [tiles]) per spoke.  Sorted by score:
+        tiles a track cannot take (plateaus, water, oil, ...) plus 3 per
+        bend, ties in the order of :meth:`_spoke`."""
+        n = self.n
+        if not self.lm_exact:
+            out = []
+            for a in angles:
+                opts = []
+                for v, poly in enumerate(self._spoke(a)):
+                    tiles = self._poly_tiles(poly)
+                    opts.append((self._rail_blocked(tiles) + 3 * (len(poly) - 2), v, [tiles]))
+                opts.sort(key=lambda o: (o[0], o[1]))
+                out.append([(sc, ts) for sc, _v, ts in opts])
+            return out
+        step = 4 // len(angles)
+        opts = []
+        for v, poly in enumerate(self._spoke(angles[0])):
+            p0 = self._poly_tiles(poly)
+            polys = [p0]
+            for j in range(1, len(angles)):
+                q = p0
+                for _ in range(step * j):
+                    q = [(n - 1 - y, x) for x, y in q]
+                polys.append(q)
+            score = sum(self._rail_blocked(p) for p in polys) + 3 * (len(poly) - 2) * len(polys)
+            opts.append((score, v, polys))
+        opts.sort(key=lambda o: (o[0], o[1]))
+        return [[(sc, ps) for sc, _v, ps in opts]]
+
+    def _rail_tile_ok(self, x: int, y: int) -> bool:
+        """A track may be laid on tile (x, y) (landmark masks aside)."""
+        n = self.n
+        if not (0 <= x < n and 0 <= y < n):
+            return False
+        i = y * n + x
+        return not (self.t[i] in (WATER, BRIDGE, OIL, CLIFF, RAMP) or self.oil_mark[i]
+                    or self.protect[i] or self.levels[i]
+                    or self.dist_to_starts(x + 0.5, y + 0.5) < RAIL_START_KEEP)
+
+    def place_rails(self) -> None:
+        """Lay the railway spokes (``rail`` mask, ``rails`` runs) along the
+        planned tracks.  A track tile is never water, a bridge, oil or its
+        keep-out ring, a plateau (or its rim, foot ring and aprons), a start
+        area (``RAIL_START_KEEP``) or a landmark (bar a station's own track
+        row); runs shorter than ``RAIL_MIN_RUN`` are left out.  Mountains on
+        the line become rock (a cutting), ruins rubble: a railway only opens
+        ground."""
+        n, t = self.n, self.t
+        for tiles in self.spoke_polys:
+            runs: List[List[Tuple[int, int]]] = []
+            cur: List[Tuple[int, int]] = []
+            for (x, y) in tiles:
+                ok = self._rail_tile_ok(x, y)
+                if ok:
+                    i = y * n + x
+                    ok = self.station_line[i] or not self.lm_mask[i]
+                if ok:
+                    cur.append((x, y))
+                else:
+                    if cur:
+                        runs.append(cur)
+                    cur = []
+            if cur:
+                runs.append(cur)
+            for run in runs:
+                if len(run) < RAIL_MIN_RUN:
+                    continue
+                for (x, y) in run:
+                    i = y * n + x
+                    if t[i] == MOUNTAIN:
+                        t[i] = ROCK
+                    elif t[i] == RUIN:
+                        t[i] = RUBBLE
+                    self.rail[i] = 1
+                self.rails.append(run)
+        self.drop_broken_ruins()
+        if self.rails:          # cuttings may have opened pockets: flood afresh
+            self.lm_reached = bytearray(n * n)
+            sx, sy = self.m.start_positions[0]
+            self._flood_reached(self.lm_reached, [self.idx(sx + 1, sy + 1)])
+
+    # -- stations ------------------------------------------------------------
+    def _station_at(self, x: int, y: int, q: int):
+        """(tx, ty, layout) of a station with orientation ``q`` whose track
+        row (column) runs through tile (x, y), (x, y) in its middle."""
+        lay = landmark_layout("station", self.n, q)
+        rx, ry, rw, rh = lay["rail"]
+        if rw > 1:
+            return x - (rx + rw // 2), y - ry, lay
+        return x - rx, y - (ry + rh // 2), lay
+
+    def _lm_check(self, tx: int, ty: int, W: int, H: int,
+                  mnt_max: float = _LM_MOUNTAIN_MAX) -> bool:
+        """Rect plus ring may take a compound (tile by tile, before the SAT
+        exists): good ground, mountains <= 35%, something reached, no
+        protect / oil / network / plateau / landmark / rail, far enough."""
+        n, t = self.n, self.t
+        if tx < 3 or ty < 3 or tx + W > n - 3 or ty + H > n - 3:
+            return False
+        reach = mnt = 0
+        for y in range(ty - 1, ty + H + 1):
+            for x in range(tx - 1, tx + W + 1):
+                i = y * n + x
+                tt = t[i]
+                if (_LM_BAD_LUT[tt] or self.protect[i] or self.oil_mark[i] or self.lm_mask[i]
+                        or self.keep_water[i] or self.levels[i] or self.rail[i]):
+                    return False
+                reach += self.lm_reached[i]
+                mnt += tt == MOUNTAIN
+        if not reach or mnt > mnt_max * (W + 2) * (H + 2):
+            return False
+        return self._lm_far_enough(tx, ty, W, H)
+
+    def _station_ok(self, x: int, y: int, q: int) -> bool:
+        tx, ty, lay = self._station_at(x, y, q)
+        if not self._lm_check(tx, ty, lay["W"], lay["H"], STATION_MOUNTAIN_MAX):
+            return False
+        rx, ry, rw, rh = lay["rail"]
+        # the track row can be laid all along (and a tile beyond each end)
+        return all(self._rail_tile_ok(tx + xx, ty + yy)
+                   for yy in range(ry - (rh > 1), ry + rh + (rh > 1))
+                   for xx in range(rx - (rw > 1), rx + rw + (rw > 1)))
+
+    def _station_cands(self, tiles) -> List[Tuple[float, int, int, int]]:
+        """(radius, x, y, q) for every tile of a planned track in the middle
+        of a straight stretch of 9 tiles, both orientations for its axis."""
+        c = self.n / 2.0
+        out = []
+        for k in range(4, len(tiles) - 4):
+            x, y = tiles[k]
+            r = math.hypot(x + 0.5 - c, y + 0.5 - c)
+            if all(tiles[k + d] == (x + d, y) for d in range(-4, 5)) or \
+                    all(tiles[k - d] == (x + d, y) for d in range(-4, 5)):
+                out += [(r, x, y, 0), (r, x, y, 2)]
+            elif all(tiles[k + d] == (x, y + d) for d in range(-4, 5)) or \
+                    all(tiles[k - d] == (x, y + d) for d in range(-4, 5)):
+                out += [(r, x, y, 1), (r, x, y, 3)]
+        return out
+
+    def _commit_stations(self, picks, group: int) -> None:
+        n = self.n
+        for x, y, q in picks:
+            tx, ty, lay = self._station_at(x, y, q)
+            self._lm_commit("station", tx, ty, q, group)
+            rx, ry, rw, rh = lay["rail"]
+            for yy in range(ry - (rh > 1) * 2, ry + rh + (rh > 1) * 2):
+                for xx in range(rx - (rw > 1) * 2, rx + rw + (rw > 1) * 2):
+                    if 0 <= tx + xx < n and 0 <= ty + yy < n:
+                        self.station_line[(ty + yy) * n + tx + xx] = 1
+
+    def place_stations(self) -> None:
+        """Choose the spokes' tracks and one station per spoke, all or none
+        (the railway is laid afterwards, through the stations).
+
+        For radii R nearest half way out: every spoke gets a track whose
+        middle run passes the point at R along its ray, with a station on
+        it within ``STATION_RING_TOL`` tiles of that point (1, 2, 4
+        players: spoke 0's, and its exact copies on the other spokes; a
+        ring of starts: each spoke its own, so the stations are as fair as
+        rotated copies).  1, 2, 4 players then also try the best-scored
+        track options (:meth:`_spoke_options`) with a station anywhere on
+        them.  No station: the best-scored tracks."""
+        group = self._lm_group
+        self._lm_group += 1
+        for i, angles in enumerate(self.rail_angle_sets()):
+            options = self._spoke_options(angles)
+            if i == 0:
+                if self.lm_exact:
+                    self.spoke_polys = options[0][0][1]
+                else:
+                    self.spoke_polys = [opts[0][1][0] for opts in options]
+            if self._stations_on(angles, options, group):
+                return
+
+    def _stations_on(self, angles, options, group: int) -> bool:
+        n = self.n
+        c = n / 2.0
+        wanted = 0.5 * (c - 6)
+        exact = self.lm_exact
+        k = len(angles)
+        step = 4 // k if exact else 0
+        lo = max(self._spoke_ends(a)[4] for a in angles) + 5
+        hi = min(self._spoke_ends(a)[5] for a in angles) - 5
+        radii = sorted(range(int(math.ceil(lo)), int(hi) + 1),
+                       key=lambda r: (abs(r - wanted), r))
+
+        def turned(x, y, j):
+            for _ in range(step * j):
+                x, y = n - 1 - y, x
+            return x, y
+
+        def near(tiles, p):
+            cs = [(math.hypot(x - p[0], y - p[1]), x, y, q)
+                  for _r, x, y, q in self._station_cands(tiles)]
+            return sorted(s for s in cs if s[0] <= STATION_RING_TOL)
+
+        def try_set(spots, polys) -> bool:
+            if not all(self._station_ok(*s) for s in spots):
+                return False
+            boxes = [self._station_at(*s) for s in spots]
+            if self._lm_overlap([(tx, ty, l["W"], l["H"]) for tx, ty, l in boxes]):
+                return False
+            self.spoke_polys = polys
+            self._commit_stations(spots, group)
+            return True
+
+        for R in radii[:40]:
+            if exact:
+                seen = set()
+                for off in STATION_OFFSETS:
+                    poly, p = self._through(angles[0], R, off)
+                    if tuple(poly) in seen:
+                        continue
+                    seen.add(tuple(poly))
+                    t0 = self._poly_tiles(poly)
+                    polys = [[turned(x, y, j) for x, y in t0] for j in range(k)]
+                    for _d, x, y, q in near(t0, p):
+                        spots = [turned(x, y, j) + ((q + step * j) % 4,) for j in range(k)]
+                        if try_set(spots, polys):
+                            return True
+                continue
+            for off in STATION_OFFSETS:     # (the same R and offset on every spoke)
+                spots, polys = [], []
+                for a in angles:
+                    poly, p = self._through(a, R, off)
+                    tiles = self._poly_tiles(poly)
+                    got = next(((x, y, q) for _d, x, y, q in near(tiles, p)
+                                if self._station_ok(x, y, q)), None)
+                    if got is None:
+                        break
+                    spots.append(got)
+                    polys.append(tiles)
+                if len(spots) == k and try_set(spots, polys):
+                    return True
+        if not exact:
+            return False
+        for _score, polys in options[0][:6]:
+            cands = sorted(self._station_cands(polys[0]),
+                           key=lambda s: (abs(s[0] - wanted), s[1], s[2], s[3]))
+            for _r, x, y, q in cands[:150]:
+                spots = [turned(x, y, j) + ((q + step * j) % 4,) for j in range(k)]
+                if try_set(spots, polys):
+                    return True
+        return False
+
+    @staticmethod
+    def _lm_overlap(rects) -> bool:
+        """Two of ``rects`` (tx, ty, w, h) closer than 3 tiles."""
+        for i, (ax, ay, aw, ah) in enumerate(rects):
+            for bx, by, bw, bh in rects[i + 1:]:
+                if ax < bx + bw + 3 and bx < ax + aw + 3 and ay < by + bh + 3 and by < ay + ah + 3:
+                    return True
+        return False
+
+    # -- symmetric groups ----------------------------------------------------
+    def _lm_copies(self, kind: str, tx: int, ty: int, q0: int) -> List[Tuple[int, int, int]]:
+        """(tx, ty, q) of the ``lm_k`` symmetric copies of a compound (the
+        first is the given one): its centre turned about the map centre
+        (exact quarter / half turns for 1, 2, 4 players), the layout turned
+        with it where the kind allows."""
+        n, k = self.n, self.lm_k
+        lay0 = landmark_layout(kind, n, q0)
+        cx, cy = tx + lay0["W"] / 2.0, ty + lay0["H"] / 2.0
+        c = n / 2.0
+        out = [(tx, ty, q0)]
+        for j in range(1, k):
+            if self.lm_exact:
+                turns = j * (4 // k)
+                rx, ry = cx, cy
+                for _ in range(turns):
+                    rx, ry = n - ry, rx
+            else:
+                a = math.tau * j / k
+                ca, sa = math.cos(a), math.sin(a)
+                rx = c + (cx - c) * ca - (cy - c) * sa
+                ry = c + (cx - c) * sa + (cy - c) * ca
+                turns = int(math.floor(a / (math.pi / 2) + 0.5))
+            q = _lm_orient(kind, q0 + turns)
+            lay = landmark_layout(kind, n, q)
+            out.append((int(math.floor(rx - lay["W"] / 2.0 + 0.5)),
+                        int(math.floor(ry - lay["H"] / 2.0 + 0.5)), q))
+        return out
+
+    def place_lm_group(self, kind: str) -> bool:
+        """One symmetry group of ``kind``: random clean spots (SAT), each
+        copy at its exact spot or the nearest free one within 2 tiles; all
+        copies or none; rolled back if a home-field path got too long."""
+        n, rng = self.n, self.lrng
+        orients = _LM_ORIENTS[kind]
+        lays = {q: landmark_layout(kind, n, q) for q in orients}
+        cands = []
+        for _ in range(4000):
+            if len(cands) >= 150:
+                break
+            q0 = orients[rng.randrange(len(orients))]
+            W, H = lays[q0]["W"], lays[q0]["H"]
+            if n - 3 - W < 3 or n - 3 - H < 3:
+                continue
+            tx = rng.randint(3, n - 3 - W)
+            ty = rng.randint(3, n - 3 - H)
+            if self._lm_fast_ok(tx, ty, W, H):
+                cands.append((tx, ty, q0))
+        for tx, ty, q0 in cands:
+            placed = [(tx, ty, q0)]
+            for x, y, q in self._lm_copies(kind, tx, ty, q0)[1:]:
+                W, H = lays[q]["W"], lays[q]["H"]
+                spot = None
+                for dx, dy in _LM_JITTER:
+                    if not self._lm_fast_ok(x + dx, y + dy, W, H):
+                        continue
+                    rects = [(px, py, lays[pq]["W"], lays[pq]["H"]) for px, py, pq in placed]
+                    if self._lm_overlap(rects + [(x + dx, y + dy, W, H)]):
+                        continue
+                    spot = (x + dx, y + dy, q)
+                    break
+                if spot is None:
+                    break
+                placed.append(spot)
+            if len(placed) < self.lm_k:
+                continue
+            save = self._lm_save()
+            group = self._lm_group
+            for x, y, q in placed:
+                self._lm_commit(kind, x, y, q, group)
+            if not self._home_paths_ok():
+                self._lm_restore(save)
+                continue
+            self._lm_group += 1
+            return True
+        return False
+
+    def _store_gen3(self) -> None:
+        """Copy the generator 3 results onto the map."""
+        m, n = self.m, self.n
+        if self.levels is not None:
+            m.levels = self.levels
+            m.ramps = self.ramps
+            m.has_levels = any(self.levels)
+        m.landmarks = list(self.landmarks)
+        if self.rail is not None:
+            m.rail = self.rail
+        m.rails = [list(r) for r in self.rails]
+        m._landmark_of = [-1] * (n * n)
+        for lm in m.landmarks:
+            for y in range(lm.ty, lm.ty + lm.h):
+                for x in range(lm.tx, lm.tx + lm.w):
+                    m._landmark_of[y * n + x] = lm.id
 
 
 def _span(a: int, b: int) -> range:

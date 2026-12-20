@@ -20,7 +20,7 @@ Rules:
   missiles).  Bullets / flames do nothing (``data.BRIDGE_WARHEAD_MULT``).
 * At 0 hp the deck crumbles for ``BRIDGE_COLLAPSE_DELAY`` s and falls: its
   tiles become WATER (map + path finder), every ground unit on it dies,
-  barrels on it sink and paths across it are recomputed.
+  barrels and uranium crates on it sink and paths across it are recomputed.
 * A bulldozer (order ``"rebuild_bridge"``) rebuilds a destroyed bridge
   (paid as the work goes on, ``BRIDGE_REBUILD_COST_PER_TILE`` per deck tile)
   or repairs a damaged one; no main building is needed.
@@ -407,7 +407,8 @@ class BridgeMixin:
 
     def _collapse_bridge(self, b: dict) -> None:
         """The deck of ``b`` falls into the water: tiles to WATER, ground
-        units on it die, barrels sink, paths across it are recomputed."""
+        units on it die, barrels / uranium crates sink, paths across it are
+        recomputed."""
         bid = b["id"]
         deck = set(self._set_deck(bid, False))
         b["state"] = "destroyed"
@@ -432,6 +433,12 @@ class BridgeMixin:
         if self.barrels:
             self.barrels = [br for br in self.barrels
                             if (int(br["x"] // TILE), int(br["y"] // TILE)) not in deck]
+        drops = getattr(self, "uranium_drops", None)
+        if drops:
+            # uranium crates on the deck sink with it (section 34)
+            for c in [c for c in drops if (int(c["x"] // TILE), int(c["y"] // TILE)) in deck]:
+                drops.remove(c)
+                self.emit("uranium_lost", pid=None, id=None, x=c["x"], y=c["y"], drop=c["id"])
         self._repath_through(deck)
         if by is not None and 0 <= by < len(self.players):
             st = self.players[by].stats

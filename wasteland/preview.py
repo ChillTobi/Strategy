@@ -23,6 +23,7 @@ Typical use (the caller debounces option changes itself)::
 """
 from __future__ import annotations
 
+import math
 import threading
 from collections import OrderedDict
 from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
@@ -32,7 +33,7 @@ import pygame
 from . import data
 from .mapgen import BRIDGE, GENERATOR_VERSION, MOUNTAIN, WATER, GameMap
 from .settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_LEVELS, WATER_LEVELS
-from .terrain import MINIMAP_COLORS
+from .terrain import MINIMAP_COLORS, plateau_shade
 
 Color = Tuple[int, int, int]
 #: (seed, size, players, resources, map type[, water]): the water level is
@@ -55,6 +56,8 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
     hs = m.heights
     wdepth = getattr(m, "_water_depth", None)
     pal = [MINIMAP_COLORS.get(i, (0, 0, 0)) for i in range(256)]
+    # plateaus (section 33): brighter tops, dark south cliff faces
+    lv = m.levels if getattr(m, "has_levels", False) else None
     buf = bytearray(w * h * 3)
     j = 0
     for y in range(h):
@@ -74,6 +77,8 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
                 nb = hs[up + x - 1] if x > 0 else hs[up + x]
                 k = 1.0 + (hs[i] - nb) * 0.03
                 k = 0.8 if k < 0.8 else (1.2 if k > 1.2 else k)
+                if lv is not None and lv[i]:
+                    k = plateau_shade(k, tt, lv, i, w, h)
             r = int(c[0] * k)
             g = int(c[1] * k)
             b = int(c[2] * k)
@@ -111,6 +116,7 @@ def render_preview(game_map: GameMap, size_px: int,
         surf = pygame.transform.smoothscale(small, (size_px, size_px))
     sc = size_px / m.width
     draw_bridges(surf, m, sc)
+    draw_landmarks(surf, m, sc)
     # oil fields
     rad = max(2, int(round(sc * 1.4)))
     for f in m.oil_fields:
@@ -148,6 +154,60 @@ def draw_bridges(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
         if thick >= 2:
             pygame.draw.line(surf, BRIDGE_EDGE, a, b, thick + 2)
         pygame.draw.line(surf, BRIDGE_DECK, a, b, thick)
+
+
+#: old-world landmarks on the preview / minimap (section 34): railway (line,
+#: light edge), then per kind (compound fill, core mark)
+RAIL_LINE = (92, 58, 40)
+RAIL_EDGE = (150, 120, 90)
+LANDMARK_COLORS = {"military": ((88, 96, 60), (150, 168, 92)),
+                   "hospital": ((150, 146, 136), (236, 236, 228)),
+                   "airport": ((96, 96, 96), (190, 200, 214)),
+                   "station": ((110, 84, 64), (196, 136, 84)),
+                   "nuclear": ((120, 116, 70), (244, 214, 40))}
+RADIATION_RING = (244, 214, 40)
+
+
+def draw_landmarks(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
+                   oy: float = 0.0) -> None:
+    """The old-world landmarks of ``m`` (generator 3+) at ``sc`` px per tile:
+    railways as brown polylines, each compound as a translucent rect in its
+    kind's colour, the core as a dark-outlined square (a red cross on a
+    hospital) and a dashed yellow ring round a nuclear plant's radiation."""
+    w = max(1, int(round(sc * 0.7)))
+    for run in getattr(m, "rails", None) or ():
+        pts = [(ox + (x + 0.5) * sc, oy + (y + 0.5) * sc) for x, y in run]
+        if len(pts) >= 2:
+            if w >= 2:
+                pygame.draw.lines(surf, RAIL_EDGE, False, pts, w + 2)
+            pygame.draw.lines(surf, RAIL_LINE, False, pts, w)
+    for lm in getattr(m, "landmarks", None) or ():
+        fill, mark = LANDMARK_COLORS.get(lm.kind, ((120, 120, 120), (200, 200, 200)))
+        r = pygame.Rect(int(ox + lm.tx * sc), int(oy + lm.ty * sc),
+                        max(2, int(round(lm.w * sc))), max(2, int(round(lm.h * sc))))
+        s = pygame.Surface(r.size, pygame.SRCALPHA)
+        s.fill(fill + (150,))
+        surf.blit(s, r.topleft)
+        x, y, cw, ch = lm.site
+        c = (ox + (x + cw / 2.0) * sc, oy + (y + ch / 2.0) * sc)
+        half = max(2, int(round(sc * 1.6)))
+        pygame.draw.rect(surf, (14, 14, 12), (c[0] - half - 1, c[1] - half - 1,
+                                              2 * half + 2, 2 * half + 2))
+        pygame.draw.rect(surf, mark, (c[0] - half, c[1] - half, 2 * half, 2 * half))
+        if lm.kind == "hospital" and half >= 3:
+            k = 1 + half // 3
+            pygame.draw.line(surf, (190, 40, 30), (c[0] - half + 1, c[1]),
+                             (c[0] + half - 2, c[1]), k)
+            pygame.draw.line(surf, (190, 40, 30), (c[0], c[1] - half + 1),
+                             (c[0], c[1] + half - 2), k)
+        if lm.radius > 0:
+            R = lm.radius * sc
+            lw = max(1, int(sc * 0.5))
+            for a in range(0, 360, 30):
+                a0, a1 = math.radians(a), math.radians(a + 15)
+                pygame.draw.line(surf, RADIATION_RING,
+                                 (c[0] + math.cos(a0) * R, c[1] + math.sin(a0) * R),
+                                 (c[0] + math.cos(a1) * R, c[1] + math.sin(a1) * R), lw)
 
 
 def draw_start_marker(surf: pygame.Surface, pos: Tuple[int, int], radius: int,
@@ -367,5 +427,5 @@ def caption(size, map_type: str, num_players: int) -> str:
             f" - {int(num_players)} players")
 
 
-__all__ = ["render_preview", "draw_start_marker", "draw_bridges", "PreviewCache", "make_key",
+__all__ = ["render_preview", "draw_start_marker", "draw_bridges", "draw_landmarks", "PreviewCache", "make_key",
            "key_water", "caption", "OIL_DOT", "OIL_RIM", "BRIDGE_DECK"]

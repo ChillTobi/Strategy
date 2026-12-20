@@ -167,6 +167,12 @@ class Entity:
     """Common base of units and buildings."""
 
     kind = "entity"
+    #: plateaus (section 33): the world's per-tile combat levels
+    #: (``World.levels``) and the map width, set by ``World._attach_terrain``
+    #: on every entity of a map with levels; None = flat map (old behaviour,
+    #: no elevation maths).  Derived, never saved.
+    _lv = None
+    _lvw = 0
 
     def __init__(self, eid: int, owner: int, faction: str, role: str, defn, x: float, y: float):
         self.id = eid
@@ -227,8 +233,68 @@ class Entity:
     def sight_tiles(self) -> float:
         """Field of view (tiles): the unit's own sight, but never less than its
         longest weapon reach plus ``data.SIGHT_RANGE_MARGIN`` (5%) - a fortified
-        artillery or a tower with more range sees correspondingly further."""
-        return max(self.defn.sight, self.max_range() / TILE * data.SIGHT_RANGE_MARGIN)
+        artillery or a tower with more range sees correspondingly further.
+        On a plateau (section 33) x ``data.ELEV_SIGHT_MULT`` of its level."""
+        s = max(self.defn.sight, self.max_range() / TILE * data.SIGHT_RANGE_MARGIN)
+        if self._lv is not None:
+            lv = self.terrain_level
+            if lv > 0:
+                s *= data.ELEV_SIGHT_MULT[min(lv, data.MAX_TERRAIN_LEVEL)]
+        return s
+
+    # -- plateaus / high ground (section 33) ------------------------------
+    @property
+    def terrain_level(self) -> int:
+        """Combat level of the ground this entity stands on (0..2; a ramp
+        counts as its lower level), -1 in the air layer; 0 on flat maps.
+        Units: their tile (a garrison passenger: the building's centre, where
+        ``World._garrison_tick`` keeps it); buildings: the footprint centre."""
+        lv = self._lv
+        if lv is None:
+            return 0
+        if self.air_layer:
+            return -1
+        w = self._lvw
+        tx, ty = int(self.x // TILE), int(self.y // TILE)
+        if 0 <= tx < w and ty >= 0:
+            i = ty * w + tx
+            if i < len(lv):
+                return lv[i]
+        return 0
+
+    def point_level(self, x: float, y: float) -> int:
+        """Combat level of the ground point (x, y) px (0 on flat maps / off
+        the map) - the same as ``World.level_px``."""
+        lv = self._lv
+        if lv is None:
+            return 0
+        w = self._lvw
+        tx, ty = int(x // TILE), int(y // TILE)
+        if 0 <= tx < w and ty >= 0:
+            i = ty * w + tx
+            if i < len(lv):
+                return lv[i]
+        return 0
+
+    def elev_mult(self, target: "Entity") -> float:
+        """High-ground range factor against ``target`` (1.0 unless this
+        entity stands above a ground target; nothing to / from the air)."""
+        if self._lv is None:
+            return 1.0
+        return data.elev_range_mult(self.terrain_level, target.terrain_level)
+
+    def elev_mult_level(self, level: int) -> float:
+        """High-ground range factor against a ground point of ``level``."""
+        if self._lv is None:
+            return 1.0
+        return data.elev_range_mult(self.terrain_level, level)
+
+    def elev_top_mult(self) -> float:
+        """The widest high-ground range factor (against level 0): search
+        radii and range rings."""
+        if self._lv is None:
+            return 1.0
+        return data.elev_range_mult(self.terrain_level, 0)
 
     @property
     def sight_px(self) -> float:
@@ -289,6 +355,8 @@ class Entity:
         for w in self.weapons:
             if (w.targets_air if air else w.targets_ground) and w.range_px > best:
                 best = w.range_px
+        if self._lv is not None:
+            return best * self.range_mult * self.elev_mult(target)
         return best * self.range_mult
 
     def max_range(self) -> float:
@@ -331,7 +399,10 @@ class Entity:
                    default=0.0)
 
     def weapon_reach(self, world, w: data.WeaponDef, target: "Entity") -> float:
-        """Range (px) of weapon ``w`` against ``target`` (units: sniper marks)."""
+        """Range (px) of weapon ``w`` against ``target`` (high ground included,
+        section 33)."""
+        if self._lv is not None:
+            return self.weapon_range(w) * self.elev_mult(target)
         return self.weapon_range(w)
 
     def reach_vs(self, world, target: "Entity") -> float:
@@ -381,6 +452,11 @@ class Entity:
                 4.0, self.defn.turn_rate * 1.6)
             self.turret_angle = turn_toward(self.turret_angle, desired, rate * dt)
             aligned = abs(angdiff(self.turret_angle, desired)) < 0.2
+        elif self.kind == "building":
+            # a building gun without a turret model (the old military base's
+            # mounted gun, section 34) fires all around
+            self.turret_angle = desired
+            aligned = True
         else:
             # a flying helicopter's chin gun swivels: it also fires at targets
             # off its flight path (still only in the forward half)
@@ -389,6 +465,9 @@ class Entity:
         if not can_fire or not aligned:
             return
         magazine = self.ammo_max
+        # high ground (section 33): the reach into a ground point of a lower level
+        pmult = (self.elev_mult_level(self.point_level(tx, ty))
+                 if point is not None and self._lv is not None else 1.0)
         for i, w in enumerate(self.weapons):
             if cds[i] > 0.0:
                 continue
@@ -399,7 +478,7 @@ class Entity:
                     continue
             elif (not w.targets_ground or dist < self.weapon_min_range(w)
                   or dist > (self.mark_range(w) if point[2] is not None
-                             else self.weapon_range(w))):
+                             else self.weapon_range(w)) * pmult):
                 continue
             if magazine > 0 and self.ammo <= 0:
                 break           # out of ammunition: rearm on a heliport
@@ -644,6 +723,17 @@ class Unit(Entity):
         self.bridge_progress = 0.0
         #: attack_ground on a bridge: its id (the unit goes idle once it is down)
         self.fire_bridge: Optional[int] = None
+        # -- old-world landmarks (ARCHITECTURE.md section 34) ------------------------
+        #: bulldozer: uranium loads carried (0 | 1; slower, cannot become a tanker)
+        self.uranium = 0
+        #: order "take_uranium": the nuclear site / the dropped crate it loads from
+        self.uranium_site: Optional[int] = None
+        self.uranium_drop: Optional[int] = None
+        self.uranium_t = 0.0        # s loaded so far
+        #: order "deliver_uranium": the main building / power plant it drives to
+        self.uranium_bid: Optional[int] = None
+        #: world.time when the radiation pass last hurt it (``World.in_radiation``)
+        self.rad_t = -1e9
 
     _FIELDS = ("order", "path", "moving", "anim", "cargo", "harvest_state", "goal",
                "path_pending", "move_queue", "patrol_pts", "patrol_i", "patrol_wait",
@@ -679,7 +769,9 @@ class Unit(Entity):
                # sandstorm (section 27)
                "storm_grounded", "storm_spot",
                # bridges (section 32)
-               "bridge_id", "bridge_progress", "fire_bridge")
+               "bridge_id", "bridge_progress", "fire_bridge",
+               # old-world landmarks (section 34)
+               "uranium", "uranium_site", "uranium_drop", "uranium_t", "uranium_bid", "rad_t")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
@@ -993,6 +1085,10 @@ class Unit(Entity):
         self.designate_id = None        # a new order ends a designation (section 14)
         self.bridge_id = None           # (section 32)
         self.fire_bridge = None
+        self.uranium_site = None        # (section 34; the load itself stays)
+        self.uranium_drop = None
+        self.uranium_t = 0.0
+        self.uranium_bid = None
         self._clear_ability_orders()
         self.stop_moving()
         self.guard_pos = (self.x, self.y)
@@ -1101,7 +1197,9 @@ class Unit(Entity):
         elif self.order == "knife" and self.defn.knife is not None:
             speed *= self.defn.knife.speed_mult         # the knife rush
         if not air:
-            speed *= world.speed_mult_at(self.x, self.y)
+            speed *= world.speed_mult_at(self.x, self.y, self.owner)
+            if self.uranium:
+                speed *= data.URANIUM_SPEED_MULT        # a uranium load (section 34)
             if world.time - self.fire_t <= FIRE_HOLD:
                 speed *= data.FIRE_SLOW.get(self.defn.armor, 1.0)   # heavy armour in fire
         budget = speed * dt
@@ -1261,6 +1359,10 @@ class Unit(Entity):
             self._update_garrison(world, dt)
         elif order == "modechange":
             self._update_modechange(world, dt)
+        elif order == "take_uranium":
+            self._update_take_uranium(world, dt)
+        elif order == "deliver_uranium":
+            self._update_deliver_uranium(world, dt)
         elif order == "knife":
             self._update_knife(world, dt)
         elif order == "remote_plant":
@@ -1522,7 +1624,7 @@ class Unit(Entity):
     def acquire_radius(self) -> Optional[float]:
         """Search radius for an idle unit's auto target (``None``: its weapon range)."""
         if self.stance == "offense":
-            return self.max_range() + OFFENSE_CHASE_MARGIN_PX
+            return self.max_range() * self.elev_top_mult() + OFFENSE_CHASE_MARGIN_PX
         return None
 
     def leash_limits(self) -> Tuple[float, float]:
@@ -1704,7 +1806,11 @@ class Unit(Entity):
         px, py = pos
         dist = math.hypot(px - self.x, py - self.y)
         minr = self.ground_min_range()
-        if dist <= rng and dist >= minr:
+        # high ground (section 33): recomputed each tick, the unit's level
+        # changes as it moves; ``fire_spot`` gets the base range (per tile)
+        erng = rng * self.elev_mult_level(self.point_level(px, py)) \
+            if self._lv is not None else rng
+        if dist <= erng and dist >= minr:
             if self.goal is not None or self.path_pending:
                 self.stop_moving()
             self.tries = 0
@@ -1827,7 +1933,7 @@ class Unit(Entity):
             return
         self.designate_pos = (t.x, t.y)
         self.target_id = None
-        rng = world.designate_range(self)
+        rng = world.designate_range(self, t)
         dist = gap(self, t)
         following = self.goal is not None or self.path_pending
         if dist > rng or (following and dist > rng * data.DESIGNATE_FOLLOW_STOP):
@@ -2232,6 +2338,87 @@ class Unit(Entity):
             bx0, by0, bx1, by1 = b.rect_px()
             self.set_goal(world, (bx0 + bx1) / 2, by1 + TILE)
             self.tries += 1
+            return
+        self.step_move(world, dt)
+
+    # uranium (section 34) ---------------------------------------------------------
+    def _update_take_uranium(self, world, dt: float) -> None:
+        """Order ``take_uranium``: drive next to the nuclear plant (or the
+        dropped crate), load for URANIUM_LOAD_TIME (URANIUM_PICKUP_TIME) s,
+        then deliver it by itself."""
+        ok, reason = world.can_take_uranium(self, self.uranium_site, self.uranium_drop)
+        if not ok:
+            world.emit("cannot_move", pid=self.owner, ids=[self.id], reason=reason)
+            self.uranium_site = self.uranium_drop = None
+            self.uranium_t = 0.0
+            self.stop_moving()
+            self.become_idle()
+            return
+        if world.uranium_reach(self):
+            if self.goal is not None or self.path_pending:
+                self.stop_moving()
+            if self.uranium_t <= 0.0:
+                world.emit("uranium_loading", pid=self.owner, id=self.id,
+                           site=self.uranium_site, drop=self.uranium_drop, x=self.x, y=self.y)
+            self.uranium_t += dt
+            need = data.URANIUM_PICKUP_TIME if self.uranium_drop is not None \
+                else data.URANIUM_LOAD_TIME
+            if self.uranium_t >= need - 1e-9:
+                world.load_uranium(self)
+            return
+        if self.goal is None and not self.path_pending:
+            if self.tries >= MAX_BUILD_TRIES:
+                world.emit("cannot_move", pid=self.owner, ids=[self.id],
+                           reason="Cannot reach it")
+                self.uranium_site = self.uranium_drop = None
+                self.uranium_t = 0.0
+                self.tries = 0
+                self.become_idle()
+                return
+            spot = world.uranium_spot(self)
+            self.tries += 1
+            if spot is None:
+                self.tries = MAX_BUILD_TRIES
+                return
+            self.set_goal(world, spot[0], spot[1])
+            return
+        self.step_move(world, dt)
+
+    def _update_deliver_uranium(self, world, dt: float) -> None:
+        """Order ``deliver_uranium``: drive to the own main building / power
+        plant (another one if it is lost) and hand the load over there."""
+        b = world.get(self.uranium_bid) if self.uranium_bid is not None else None
+        if not self.uranium:
+            self.uranium_bid = None
+            self.stop_moving()
+            self.become_idle()
+            return
+        if not world.uranium_target_ok(b, self.owner):
+            b = world.uranium_target(self)
+            self.stop_moving()
+            self.tries = 0
+            if b is None:
+                self.uranium_bid = None
+                self.become_idle()
+                world.emit("cannot_move", pid=self.owner, ids=[self.id],
+                           reason="Needs a main building or power plant")
+                return
+            self.uranium_bid = b.id
+        if point_rect_dist(self.x, self.y, *b.rect_px()) <= data.URANIUM_REACH * TILE:
+            self.stop_moving()
+            self.become_idle()
+            world.deliver_uranium(self, b)
+            return
+        if self.goal is None and not self.path_pending:
+            if self.tries >= MAX_BUILD_TRIES:
+                world.emit("cannot_move", pid=self.owner, ids=[self.id], reason="Cannot reach it")
+                self.uranium_bid = None
+                self.tries = 0
+                self.become_idle()
+                return
+            spot = world.build_spot(b, self, self.tries)
+            self.tries += 1
+            self.set_goal(world, spot[0], spot[1])
             return
         self.step_move(world, dt)
 
@@ -3055,6 +3242,10 @@ class Unit(Entity):
                 if self.reload < 1.0:
                     return
                 self._reloaded(world)
+            if (not stay and not hold and world.airport_repairs(pad, self)
+                    and not world.pad_queue_waiting(pad, self)):
+                self.reload = 1.0
+                return          # a held airport repairs it: it stays until whole (section 34)
             if not stay and not hold:
                 self._leave_pad(world, pad, self.rearm_return)
                 return
@@ -3168,7 +3359,8 @@ class Unit(Entity):
             self.stop_moving()          # back on the route
         if scan and (self.ammo_max <= 0 or self.ammo > 0) and (
                 target is None or gap(self, target) > self.range_vs(target)):
-            t2 = world.find_target(self, self.max_range() + CHASE_MARGIN_PX)
+            t2 = world.find_target(self, self.max_range() * self.elev_top_mult()
+                                   + CHASE_MARGIN_PX)
             if t2 is not None and t2 is not target:
                 if target is None:
                     self.guard_pos = (self.x, self.y)   # leash anchor on the route
@@ -3218,7 +3410,8 @@ class Unit(Entity):
             self.stop_moving()          # back on the route
         if scan and (self.ammo_max <= 0 or self.ammo > 0) and (
                 target is None or gap(self, target) > self.range_vs(target)):
-            t2 = world.find_target(self, self.max_range() + CHASE_MARGIN_PX)
+            t2 = world.find_target(self, self.max_range() * self.elev_top_mult()
+                                   + CHASE_MARGIN_PX)
             if t2 is not None and t2 is not target:
                 if target is None:
                     self.guard_pos = (self.x, self.y)   # leash anchor on the route
@@ -3438,6 +3631,16 @@ class Unit(Entity):
                    "waiting": "Waiting", "to_field": "Driving to oil field",
                    "scooping": "Collecting oil (slow)"}.get(self.harvest_state, "Idle")
             return f"{txt} {int(self.cargo)}/{cap}"
+        if self.order == "take_uranium":
+            need = data.URANIUM_PICKUP_TIME if self.uranium_drop is not None \
+                else data.URANIUM_LOAD_TIME
+            if self.uranium_t > 0.0:
+                return f"Loading uranium {int(min(1.0, self.uranium_t / need) * 100)}%"
+            return "Driving to the uranium"
+        if self.order == "deliver_uranium":
+            return "Delivering uranium"
+        if self.uranium and self.order in ("idle", "guard"):
+            return "Idle - carrying uranium"
         if self.order == "repair":
             return {"to_station": "Driving to repair", "waiting": "Waiting for repair",
                     "repairing": f"Repairing {int(self.hp_ratio() * 100)}%",
@@ -3623,7 +3826,9 @@ class Building(Entity):
                # faction update
                "burn_t", "burn_by", "missile_state", "missile_progress", "missile_paid",
                # review fixes
-               "free_unit_id")
+               "free_unit_id",
+               # garrison scan timer (section 22; unsaved it broke save/load determinism)
+               "garrison_t")
     _TUPLE_FIELDS = ("rally", "dock")
 
     @classmethod

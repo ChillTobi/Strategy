@@ -65,7 +65,7 @@ CURSORS = ("arrow", "select", "move", "attack", "harvest", "build", "heal", "inv
            "rally", "pan", "repair", "pickup", "unload", "bomb", "salvo", "attack_move", "land",
            "repair_building", "field_repair", "sabotage", "mark", "recon", "scanner",
            "missile", "missile_off", "ignite", "force_attack", "attack_ground", "bombard",
-           "ram", "designate", "collect") + \
+           "ram", "designate", "collect", "take_uranium", "deliver_uranium") + \
     tuple(SCROLL_CURSORS.values())
 
 #: ``World.smart_action`` results shown with their own cursor / command marker
@@ -104,7 +104,11 @@ _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242,
                 "force_attack": (255, 196, 40), "attack_ground": (255, 90, 50),
                 "bombard": (255, 120, 50), "ram": (255, 150, 60), "designate": (255, 50, 40),
                 "collect": (242, 172, 52),
+                "take_uranium": (190, 230, 60), "deliver_uranium": (190, 230, 60),
                 "patrol": (120, 200, 255)}
+#: section 34: the uranium cursors (``World.smart_action`` aliases them to
+#: "collect" / "unload"; :meth:`InputController._uranium_kind` tells them apart)
+URANIUM_CURSORS = ("take_uranium", "deliver_uranium")
 #: colour of patrol routes
 PATROL_COLOR = (120, 200, 255)
 #: :meth:`World.attack_action` result -> ATTACK-mode cursor (section 13)
@@ -202,6 +206,33 @@ def _make_cursor(kind: str) -> Tuple[pygame.Surface, Tuple[int, int]]:
         pygame.draw.circle(s, (120, 220, 110), (bx, by), 5)
         pygame.draw.line(s, dark, (bx - 3, by), (bx + 3, by), 2)
         pygame.draw.line(s, dark, (bx, by - 3), (bx, by + 3), 2)
+        return s, (c, c)
+    if kind in ("take_uranium", "deliver_uranium"):
+        # section 34: the radiation trefoil with an arrow (up: load the
+        # uranium; with a lightning bolt: deliver it for energy)
+        col = (236, 206, 46)
+        tc = (c - 4, c - 2)
+        pygame.draw.circle(s, dark, tc, 12)
+        pygame.draw.circle(s, col, tc, 10)
+        for k in range(3):
+            a0 = math.radians(-90 + k * 120 - 30)
+            a1 = math.radians(-90 + k * 120 + 30)
+            pts = [(tc[0] + math.cos(a0) * 3, tc[1] + math.sin(a0) * 3)]
+            for j in range(5):
+                a = a0 + (a1 - a0) * j / 4
+                pts.append((tc[0] + math.cos(a) * 8.5, tc[1] + math.sin(a) * 8.5))
+            pts.append((tc[0] + math.cos(a1) * 3, tc[1] + math.sin(a1) * 3))
+            pygame.draw.polygon(s, dark, pts)
+        pygame.draw.circle(s, dark, tc, 2)
+        bx, by = c + 10, c + 9
+        green = (190, 230, 60)
+        if kind == "take_uranium":
+            pts = [(bx, by - 8), (bx - 6, by), (bx - 2, by), (bx - 2, by + 7), (bx + 2, by + 7),
+                   (bx + 2, by), (bx + 6, by)]
+        else:
+            pts = [(bx + 2, by - 9), (bx - 5, by + 1), (bx - 1, by + 1), (bx - 3, by + 9),
+                   (bx + 5, by - 2), (bx + 1, by - 2)]
+        _outlined_poly(s, pts, green, dark, 1)
         return s, (c, c)
     if kind == "build":
         col = (250, 210, 70)
@@ -600,6 +631,16 @@ def _dashed_circle(surf: pygame.Surface, col, center, radius: float, segments: i
     surf.blit(layer, box.topleft)
 
 
+def _elev_ring(surf: pygame.Surface, col, center, rng: float, e, extra: float = 0.0) -> None:
+    """High ground (section 33): a fainter, finer ring at ``e``'s range
+    ``rng`` times its high-ground factor against level-0 ground (nothing
+    when ``e`` does not stand above the lowest ground)."""
+    fn = getattr(e, "elev_top_mult", None)
+    k = fn() if fn is not None else 1.0
+    if rng > 0 and k > 1.0:
+        _dashed_circle(surf, col, center, rng * k + extra, 128)
+
+
 def _dashed_line(surf: pygame.Surface, col, a, b, dash: int = 8, width: int = 2) -> None:
     ax, ay = a
     bx, by = b
@@ -865,6 +906,11 @@ class InputController:
             elif kind == "collect":
                 b = w.barrel_at(wx, wy, self.pid)
                 self._add_marker(b["x"] if b else wx, b["y"] if b else wy, "collect")
+            elif kind in URANIUM_CURSORS:
+                c = w.uranium_at(wx, wy, self.pid) if target is None else None
+                mx, my = (target.x, target.y) if target is not None else (
+                    (c["x"], c["y"]) if c is not None else (wx, wy))
+                self._add_marker(mx, my, kind)
             else:
                 self._add_marker(wx, wy, "move")
             self._ui_sound()
@@ -1668,7 +1714,7 @@ class InputController:
         if not self.placement_role:
             return
         w_, h_ = self._footprint(self.placement_role)
-        wx, wy = self.camera.screen_to_world(*pos)
+        wx, wy = self.camera.screen_to_ground(*pos)
         tx = int(math.floor(wx / TILE - w_ / 2.0 + 0.5))
         ty = int(math.floor(wy / TILE - h_ / 2.0 + 0.5))
         if self.placement_role == "oil_rig":
@@ -1798,7 +1844,7 @@ class InputController:
                     return True
                 if self.target_mode:
                     # Shift: keep the mode (e.g. aim with the remaining trucks)
-                    self.apply_target(*self.camera.screen_to_world(*ev.pos),
+                    self.apply_target(*self.camera.screen_to_ground(*ev.pos),
                                       keep=app.shift_held())
                     return True
                 self._press = (int(ev.pos[0]), int(ev.pos[1]))
@@ -1815,7 +1861,7 @@ class InputController:
                         self.commit_patrol()        # right-click: start what is set
                     self.cancel_target_mode()
                     return True
-                wx, wy = self.camera.screen_to_world(*ev.pos)
+                wx, wy = self.camera.screen_to_ground(*ev.pos)
                 self.command_at(wx, wy, force_move=app.ctrl_held())
                 return True
             return False
@@ -1839,7 +1885,9 @@ class InputController:
                 if self.drag_rect is not None and box is not None and box[2] * box[3] > 4:
                     self.box_select_world(box, shift)
                 else:
-                    self._click_world(self._press_world, shift)
+                    # the press point is kept in (flat) view coordinates for
+                    # the drag box; a click picks the ground drawn there
+                    self._click_world(self.camera.view_to_ground(*self._press_world), shift)
                 self.cancel_drag()
                 return True
             return False
@@ -1898,7 +1946,7 @@ class InputController:
         return self._press is not None or self.wall_start is not None or self.camera.dragging
 
     def _click(self, pos, shift: bool) -> None:
-        self._click_world(self.camera.screen_to_world(*pos), shift)
+        self._click_world(self.camera.screen_to_ground(*pos), shift)
 
     def _click_world(self, world_pos, shift: bool) -> None:
         wx, wy = world_pos
@@ -1969,7 +2017,7 @@ class InputController:
         self.prune()
         pos = self.game.app.mouse_pos
         if self.camera.view_rect.collidepoint(pos):
-            wx, wy = self.camera.screen_to_world(*pos)
+            wx, wy = self.camera.screen_to_ground(*pos)
             e = self.world.entity_at(wx, wy, visible_to=self.pid)
             self.hover_id = e.id if e is not None else None
             tile = (int(wx // TILE), int(wy // TILE))
@@ -2007,9 +2055,41 @@ class InputController:
                 or target.hp >= target.max_hp - 1e-6):
             return False
         units = self.own_units()
+        if units and self._uranium_kind(units, target, target.x, target.y):
+            return False        # section 34: taking / delivering uranium wins
         return bool(units) and all(
             u.defn.can_repair_buildings and u.hp >= u.max_hp - 1e-6
             and self.world.building_repairable(target, u) for u in units)
+
+    def _uranium_kind(self, units, target, wx: float, wy: float) -> str:
+        """Section 34: ``"deliver_uranium"`` when a selected bulldozer carries
+        uranium and ``target`` is an own finished main building / power
+        plant, ``"take_uranium"`` when a selected bulldozer may load uranium
+        at the nuclear plant (free site or own-held building) or the seen
+        crate at (wx, wy), else ""."""
+        w = self.world
+        if not hasattr(w, "can_take_uranium"):
+            return ""
+        dozers = [u for u in units if u.role == "bulldozer"]
+        if not dozers:
+            return ""
+        if (target is not None and any(getattr(u, "uranium", 0) for u in dozers)
+                and w.uranium_target_ok(target, self.pid)):
+            return "deliver_uranium"
+        crate = w.uranium_at(wx, wy, self.pid)
+        if crate is not None:
+            if any(w.can_take_uranium(u, drop=crate["id"])[0] for u in dozers):
+                return "take_uranium"
+            return ""
+        st = None
+        if target is not None and target.kind == "building" and target.role == "garrison_nuclear":
+            st = w.site_of_building(target.id)
+        elif target is None:
+            st = w.site_at(wx, wy)
+        if st is not None and st.get("landmark") is not None and st["kind"] == "nuclear":
+            if any(w.can_take_uranium(u, sid=st["id"])[0] for u in dozers):
+                return "take_uranium"
+        return ""
 
     def _smart_attack_kind(self, units, target, wx: float, wy: float) -> str:
         """Right-click "attack" refined for its cursor (section 13):
@@ -2060,6 +2140,10 @@ class InputController:
                     return special
             if act == "harvest" and self.world.barrel_at(wx, wy, self.pid) is not None:
                 return "collect"            # a loose oil barrel: oil drop with a plus
+            if act in ("collect", "unload"):
+                ura = self._uranium_kind(units, target, wx, wy)
+                if ura:
+                    return ura              # section 34: the trefoil cursors
             if act in BRIDGE_WORK_CURSORS:
                 return BRIDGE_WORK_CURSORS[act]
             if act in SMART_CURSORS:
@@ -2090,10 +2174,10 @@ class InputController:
             info = self.placement_info()
             return "build" if info and info["valid"] else "invalid"
         if self.target_mode:
-            return self.target_cursor(*self.camera.screen_to_world(*pos))
+            return self.target_cursor(*self.camera.screen_to_ground(*pos))
         if self._press is not None:
             return "arrow"
-        wx, wy = self.camera.screen_to_world(*pos)
+        wx, wy = self.camera.screen_to_ground(*pos)
         target = self.world.entity_at(wx, wy, visible_to=self.pid)
         if self.own_units():
             return self._command_kind(target, wx, wy)
@@ -2131,6 +2215,7 @@ class InputController:
                 and self.hover_id is None and self._hover_still > 0.45):
             if self.placement_role or not (self._draw_barrel_label(surf)
                                            or self._draw_bridge_label(surf)
+                                           or self._draw_landmark_label(surf)
                                            or self._draw_fire_label(surf)):
                 self._draw_field_label(surf)
         if not self.markers:
@@ -2139,7 +2224,7 @@ class InputController:
         old = surf.get_clip()
         surf.set_clip(cam.view_rect)
         for wx, wy, kind, age in self.markers:
-            sx, sy = cam.world_to_screen(wx, wy)
+            sx, sy = cam.ground_to_screen(wx, wy)
             t = age / MARKER_TIME
             col = _MARK_COLORS.get(kind, (220, 220, 220))
             r = int(4 + 12 * (1.0 - t))
@@ -2190,7 +2275,7 @@ class InputController:
         dark = (14, 18, 24)
 
         def route(pts, loop: bool, numbers: bool, skip_first: bool) -> None:
-            sp = [cam.world_to_screen(x, y) for x, y in pts]
+            sp = [cam.ground_to_screen(x, y) for x, y in pts]
             seg = list(zip(sp, sp[1:] + ([sp[0]] if loop else [])))
             for a, b in seg:
                 _dashed_line(surf, dark, (a[0] + 1, a[1] + 1), (b[0] + 1, b[1] + 1), 6, 1)
@@ -2243,8 +2328,8 @@ class InputController:
             surf.set_clip(cam.view_rect)
             labelled = {}
             for u, sites in routes:
-                pts = [cam.world_to_screen(u.x, u.y)]
-                pts += [cam.world_to_screen(b.x, b.y) for b in sites]
+                pts = [cam.ground_to_screen(u.x, u.y)]
+                pts += [cam.ground_to_screen(b.x, b.y) for b in sites]
                 for a, b in zip(pts, pts[1:]):
                     _dashed_line(surf, (20, 16, 10), (a[0] + 1, a[1] + 1),
                                  (b[0] + 1, b[1] + 1), 6, 1)
@@ -2285,7 +2370,7 @@ class InputController:
             self._draw_jeep_preview(surf, units, pos)
             return
         w = self.world
-        wx, wy = cam.screen_to_world(*pos)
+        wx, wy = cam.screen_to_ground(*pos)
         target = self._target_entity(wx, wy)
         act = w.smart_action([u.id for u in units], wx, wy)
         old = surf.get_clip()
@@ -2310,7 +2395,7 @@ class InputController:
         if not units:
             return
         w = self.world
-        wx, wy = self.camera.screen_to_world(*pos)
+        wx, wy = self.camera.screen_to_ground(*pos)
         target = self._target_entity(wx, wy)
         if target is None or target.owner != self.pid or target.kind != "unit":
             return
@@ -2387,7 +2472,7 @@ class InputController:
         if not acts or not cam.view_rect.collidepoint(pos):
             return
         w = self.world
-        wx, wy = cam.screen_to_world(*pos)
+        wx, wy = cam.screen_to_ground(*pos)
         old = surf.get_clip()
         surf.set_clip(cam.view_rect)
         lines = []
@@ -2397,8 +2482,9 @@ class InputController:
             b = self.own_armed_building()
             if b is not None and not self.own_units():
                 rng = max((b.weapon_range(wp) for wp in b.weapons), default=0.0)
-                _dashed_circle(surf, (255, 110, 70, 110), cam.world_to_screen(b.x, b.y),
-                               rng + b.w * TILE / 2.0)
+                c = cam.ground_to_screen(b.x, b.y)
+                _dashed_circle(surf, (255, 110, 70, 110), c, rng + b.w * TILE / 2.0)
+                _elev_ring(surf, (255, 110, 70, 60), c, rng, b, b.w * TILE / 2.0)
             t = self._target_entity(wx, wy)
             if kind == "force_attack" and t is None and self.attack_action(wx, wy) \
                     == "attack_bridge":
@@ -2439,7 +2525,7 @@ class InputController:
             u, reason = self.mark_sniper(wx, wy)
             for s_ in acts:
                 rng_fn = getattr(w, "mark_range_px", None)     # (halved in a sandstorm)
-                _dashed_circle(surf, (255, 214, 70, 110), cam.world_to_screen(s_.x, s_.y),
+                _dashed_circle(surf, (255, 214, 70, 110), cam.ground_to_screen(s_.x, s_.y),
                                rng_fn(s_) if rng_fn is not None else s_.sight_px)
             md = acts[0].defn.mark
             rings = w.mark_rings({"pid": self.pid, "x": wx, "y": wy, "radius": md.radius_px})
@@ -2447,6 +2533,11 @@ class InputController:
                 # where the artillery must stand: between the two rings
                 c = pos
                 _dashed_circle(surf, (255, 170, 80, 120), c, rings["outer"], 96)
+                if getattr(w, "levels", None) is not None:
+                    # section 33: artillery 1 / 2 levels above reaches farther
+                    for ro in rings.get("outer_levels") or ():
+                        if ro > rings["outer"]:
+                            _dashed_circle(surf, (255, 170, 80, 55), c, ro, 128)
                 if rings.get("inner", 0.0) > 0:
                     _dashed_circle(surf, (255, 80, 60, 140), c, rings["inner"], 40)
             self._area(surf, pos, md.radius_px, (255, 214, 70), u is not None)
@@ -2463,8 +2554,9 @@ class InputController:
             t, reason, ok = self.designate_target(wx, wy)
             for s_ in acts:
                 rng = w.designate_range(s_)
-                _dashed_circle(surf, (255, 70, 55, 120), cam.world_to_screen(s_.x, s_.y),
-                               rng)
+                c = cam.ground_to_screen(s_.x, s_.y)
+                _dashed_circle(surf, (255, 70, 55, 120), c, rng)
+                _elev_ring(surf, (255, 70, 55, 60), c, rng, s_)
             lines.append(("DESIGNATE TARGET", 13, (255, 90, 70), True))
             if t is None:
                 lines.append((reason, 11, Theme.BAD, False))
@@ -2486,7 +2578,7 @@ class InputController:
                 radius, life = sd.sight_px, sd.lifetime
             except KeyError:
                 radius, life = 7 * TILE, 240.0
-            _dashed_line(surf, (120, 230, 255), cam.world_to_screen(heli.x, heli.y,
+            _dashed_line(surf, (120, 230, 255), cam.ground_to_screen(heli.x, heli.y,
                                                                    getattr(heli, "z", 0.0)), pos)
             self._area(surf, pos, radius, (120, 230, 255))
             lines.append((f"DROP SCANNER  reveals {life / 60.0:g} min", 13, (140, 230, 255),
@@ -2565,14 +2657,14 @@ class InputController:
         wx = wy = 0.0
         desig = None
         if inside:
-            wx, wy = cam.screen_to_world(*pos)
+            wx, wy = cam.screen_to_ground(*pos)
             desig = self.world.designated_at(self.pid, wx, wy)
             near_lock = lock is not None and (
                 (desig is not None and desig.id == self.missile_lock_target)
                 or (desig is None and math.hypot(wx - lock[0], wy - lock[1]) <= 1.5 * TILE))
         if lock is not None:
-            lp = cam.world_to_screen(lock[0], lock[1])
-            _dashed_line(surf, (255, 90, 60), cam.world_to_screen(b.x, b.y), lp, 10)
+            lp = cam.ground_to_screen(lock[0], lock[1])
+            _dashed_line(surf, (255, 90, 60), cam.ground_to_screen(b.x, b.y), lp, 10)
             self._missile_area(surf, lp, radius, True, locked=True)
             left = max(0.0, lock[2] - self.time)
             if not near_lock:
@@ -2623,7 +2715,7 @@ class InputController:
         pos = self.game.app.mouse_pos
         if not units or not cam.view_rect.collidepoint(pos):
             return
-        wx, wy = cam.screen_to_world(*pos)
+        wx, wy = cam.screen_to_ground(*pos)
         t = self._target_entity(wx, wy)
         target = t if t is not None and t.owner != self.pid else None
         if target is None and self.target_mode != "attack":
@@ -2632,8 +2724,9 @@ class InputController:
         surf.set_clip(cam.view_rect)
         for u in units[:8]:
             mn = u.ground_min_range()
-            c = cam.world_to_screen(u.x, u.y)
+            c = cam.ground_to_screen(u.x, u.y)
             _dashed_circle(surf, (250, 190, 60, 110), c, u.max_range())
+            _elev_ring(surf, (250, 190, 60, 55), c, u.max_range(), u)
             if mn > 0:
                 _dashed_circle(surf, (250, 70, 50, 170), c, mn, 40)
         if target is not None:
@@ -2665,7 +2758,7 @@ class InputController:
         w = self.world
         if not cam.view_rect.collidepoint(pos) or not getattr(w, "fires", None):
             return False
-        wx, wy = cam.screen_to_world(*pos)
+        wx, wy = cam.screen_to_ground(*pos)
         tx, ty = int(wx // TILE), int(wy // TILE)
         if not w.map.in_bounds(tx, ty) or not w.tile_visible(self.pid, tx, ty):
             return False
@@ -2711,7 +2804,7 @@ class InputController:
         pts = []
         tint = pygame.Surface((TILE, TILE), pygame.SRCALPHA)
         for tx, ty, prob in info["segments"]:
-            sx, sy = cam.world_to_screen(tx * TILE, ty * TILE)
+            sx, sy = cam.ground_to_screen(tx * TILE, ty * TILE)
             if not prob:
                 ok_n += 1
             col = ((90, 240, 110) if ok_n <= info["affordable"] else (250, 190, 60)) \
@@ -2754,7 +2847,7 @@ class InputController:
         pos = self.game.app.mouse_pos
         if not cam.view_rect.collidepoint(pos):
             return False
-        wx, wy = cam.screen_to_world(*pos)
+        wx, wy = cam.screen_to_ground(*pos)
         b = self.world.barrel_at(wx, wy, self.pid)
         if b is None:
             return False
@@ -2764,6 +2857,69 @@ class InputController:
                   else "A tanker (bulldozer, G) loads 100 per trip - unload at a refinery", 11,
                   Theme.GOOD if harv else Theme.TEXT_DIM, False),
                  ("Explodes when hit!", 11, Theme.WARN, False)]
+        self._plate(surf, pos, lines, below=22)
+        return True
+
+    def _draw_landmark_label(self, surf: pygame.Surface) -> bool:
+        """Hover plate over a free, explored old-world landmark (section 34)
+        or a seen uranium crate: its name and capacity, the holder's bonus,
+        the loot cache / uranium left (as last seen) and the radiation
+        warning."""
+        cam = self.camera
+        pos = self.game.app.mouse_pos
+        w = self.world
+        if not hasattr(w, "landmark_info") or not cam.view_rect.collidepoint(pos):
+            return False
+        wx, wy = cam.screen_to_ground(*pos)
+        dozers = [u for u in self.own_units() if u.role == "bulldozer"]
+        dim = Theme.TEXT_DIM
+        crate = w.uranium_at(wx, wy, self.pid)
+        if crate is not None:
+            lines = [("Uranium crate", 13, Theme.AMBER_GLOW, True),
+                     ("Right-click with a bulldozer to pick it up" if dozers else
+                      "A bulldozer can pick it up: +200 energy at the main building",
+                      11, Theme.GOOD if dozers else dim, False),
+                     ("Radiates: hurts units right next to it", 11, Theme.WARN, False)]
+            self._plate(surf, pos, lines, below=22)
+            return True
+        st = w.site_at(wx, wy)
+        if st is None or st.get("landmark") is None:
+            return False
+        m = w.map
+        p = w.players[self.pid]
+        cx, cy = st["tx"] + st["w"] // 2, st["ty"] + st["h"] // 2
+        if not p.explored[cy * m.width + cx]:
+            return False
+        info = w.landmark_info(st["id"])
+        if info is None:
+            return False
+        cap = info.get("capacity") or w.site_capacity(st)
+        lines = [(info["name"], 13, Theme.AMBER_GLOW, True),
+                 (f"Free - holds {cap} infantry (right-click with infantry)", 11, dim, False)]
+        if info["kind"] == "nuclear":
+            lines.append((f"Bulldozers fetch its uranium: +{int(data.URANIUM_ENERGY)} energy "
+                          "per load", 11, Theme.GOOD, False))
+        elif info.get("bonus"):
+            lines.append((info["bonus"], 11, Theme.GOOD, False))
+        visible = w.tile_visible(self.pid, cx, cy)
+        ren = getattr(self.game, "renderer", None)
+        seen = getattr(ren, "_lm_value", None)
+        if info["kind"] == "military":
+            loot = seen(self.pid, st, "loot") if seen is not None else info.get("loot")
+            lines.append((f"Loot cache: {int(loot)} oil for the first to take it" if loot
+                          else "Looted", 11, Theme.AMBER if loot else dim, False))
+        elif info["kind"] == "nuclear":
+            if visible:
+                left = int(info.get("uranium") or 0)
+                cap_u = int(data.URANIUM_PER_SITE)
+                lines.append((f"Uranium: {left} of {cap_u} loads left"
+                              + (" - right-click with a bulldozer" if left else ""), 11,
+                              Theme.AMBER if left else dim, False))
+            else:
+                lines.append(("Uranium: unknown", 11, dim, False))
+            lines.append(("RADIATION hurts units nearby (not aircraft or Sand Mutants)", 11,
+                          Theme.WARN, False))
+            lines.append(("Nothing can be built in the zone", 11, Theme.WARN, False))
         self._plate(surf, pos, lines, below=22)
         return True
 
@@ -2801,7 +2957,7 @@ class InputController:
         w = self.world
         if not getattr(w, "bridges", None) or not cam.view_rect.collidepoint(pos):
             return False
-        wx, wy = cam.screen_to_world(*pos)
+        wx, wy = cam.screen_to_ground(*pos)
         br = w.bridge_at(wx, wy, self.pid)
         if br is None:
             return False
@@ -2845,7 +3001,7 @@ class InputController:
             return
         w = self.world
         m = w.map
-        wx, wy = cam.screen_to_world(*pos)
+        wx, wy = cam.screen_to_ground(*pos)
         tx, ty = int(wx // TILE), int(wy // TILE)
         if not m.in_bounds(tx, ty):
             return
@@ -2890,14 +3046,14 @@ class InputController:
         if not trucks or not cam.view_rect.collidepoint(pos):
             return
         sd = trucks[0].defn.salvo
-        wx, wy = cam.screen_to_world(*pos)
+        wx, wy = cam.screen_to_ground(*pos)
         old = surf.get_clip()
         surf.set_clip(cam.view_rect)
         out = 0
         rings: List[Tuple[float, float, bool]] = []
         segs = max(24, int(math.pi * sd.range_px / 7) * 2)       # ~7 px dashes
         for u in trucks:
-            ux, uy = cam.world_to_screen(u.x, u.y)
+            ux, uy = cam.ground_to_screen(u.x, u.y)
             ok = math.hypot(u.x - wx, u.y - wy) <= sd.range_px
             out += not ok
             col = (120, 230, 110) if ok else (250, 190, 60)

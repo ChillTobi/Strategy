@@ -250,7 +250,9 @@ def _own_field_rig(w, ai, pid=1):
 
 
 def test_spent_rigs_do_not_count_and_contested_fields_are_claimed():
-    w = World(2, "medium")
+    # generator 2: the contested field of this map is its centre field, which
+    # generator 3 gives to the nuclear plant
+    w = World(2, "medium", generator=2)
     ai = AIController(w, 1, "normal")
     bx, by = ai._base_centre()
     ex, ey = ai._enemy_base()

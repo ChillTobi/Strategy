@@ -260,6 +260,16 @@ Otherwise → move. Air units ignore terrain.
 {"type":"bridge_damaged", "id", "x","y", "hp", "max_hp", "by"}    # section 30; ~1/s per bridge, global
 {"type":"bridge_destroyed", "id", "x","y", "x0","y0","x1","y1", "horizontal", "by", "killed"}
 {"type":"bridge_rebuilt", "id", "x","y", "by"} / {"type":"bridge_repaired", "id", "x","y", "by"}
+{"type":"garrison_taken", "pid", "id", "role", "x","y", "landmark": kind}   # section 34: "landmark" only for landmarks
+{"type":"loot_cache", "pid", "id", "x","y", "oil", "site"}           # section 34: military base, first taker
+{"type":"hospital_heal", "pid", "id", "targets": [ids], "x","y"}     # section 34: every HOSPITAL_PULSE s
+{"type":"radiation", "pid", "ids", "x","y"}                          # section 34: own units hurt, RAD_EVENT_GAP
+{"type":"uranium_loading", "pid", "id", "site", "drop", "x","y"}     # section 34: a dozer starts loading
+{"type":"uranium_loaded", "pid", "id", "site", "drop", "left": int|None, "x","y"}
+{"type":"uranium_delivered", "pid", "id", "bid", "role", "energy", "total", "x","y"}
+{"type":"uranium_dropped", "pid", "id", "x","y", "drop"}             # a carrier died / was sold: a crate
+{"type":"uranium_lost", "pid"|None, "id"|None, "x","y"[, "drop"]}    # over water / a crate on a falling bridge
+{"type":"repair_finished", ..., "airport": True}                     # section 34: a held airport repaired it
 ```
 
 ### Entities (`entities.py`)
@@ -3595,3 +3605,252 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   bridge sprites, CLI `--water normal|high` (quickstart, default from the settings), save meta
   `"water"` (`saveload.build_meta` setdefault; older saves "normal").
 
+## 33. Plateaus and high ground
+
+User request: raised terrain that matters in combat. Generator 3 (`mapgen.GENERATOR_VERSION` = 3,
+new games) adds plateaus with cliffs and ramps; generators 1 and 2 stay flat and byte-identical
+(maps, simulation and rendering). Tests: `tests/test_v33_plateaus_map.py` (map),
+`tests/test_v33_plateaus_sim.py` (simulation, AI), `tests/test_v33_plateaus_gfx.py` (rendering,
+camera, picking).
+
+### 33.1 Map (`mapgen.py`)
+- New tiles `CLIFF` (10, impassable, unbuildable: the raised rim and its face) and `RAMP` (11,
+  passable; `RAMP_N/E/S/W` = the direction one climbs). Every tile has a level 0..`MAX_LEVEL` (2)
+  in `GameMap.levels` (bytearray; a ramp stores its UPPER level), `ramps` (direction per tile),
+  `has_levels`. Invariant I1: neighbouring passable tiles differ by at most one level, and only
+  through a ramp.
+- `place_plateaus` (before `place_cities`; `_PlateauPlan`, `_Shape`, ramp helpers): share
+  `PLATEAU_SHARE` per map type (5-7 %), kept `PLATEAU_START_KEEP` tiles from starts and
+  `PLATEAU_CENTRE_KEEP` from the centre, `PLATEAU_APRON` free tiles round the rim, exact copies for
+  1 / 2 / 4 players, rotated copies shifted up to 3 tiles (`_PLATEAU_JITTER`) on ring maps. Each
+  plateau gets runs of ramps at least 2 wide (>= 4 level-1 ramp tiles); some get a level-2 tier.
+- Existing passes respect them: `compute_heights` shades CLIFF like rock and RAMP like dirt,
+  `_carve_v2` never opens a CLIFF or jumps over a RAMP, shore spits / bridge abutments / barrels
+  keep off them.
+- Height and projection: `LEVEL_Z` (20) x `HEIGHT_SCALE` = `LEVEL_LIFT` (15 px per level),
+  `MAX_LIFT` (30, <= TILE). `GameMap.ground_z(x, y)` (ramps interpolate), `lift_px(x, y)`,
+  `project(x, y)` (ground point -> flat view point), `unproject(vx, vy)` (the front-most ground
+  point under a view point; points hidden behind a raised rim resolve to that rim),
+  `combat_level(tx, ty)` / `combat_levels()` (a ramp counts as its LOWER level).
+- Save: nothing new (the map is regenerated from the seed; `to_dict` writes `generator`).
+
+### 33.2 Simulation (`entities.py`, `world.py`)
+- `data.ELEV_RANGE_BONUS` / `ELEV_SIGHT_BONUS` (0.15 per level), `ELEV_RANGE_MULT`,
+  `ELEV_SIGHT_MULT`, `elev_range_mult(shooter_level, target_level)`: a ground target one / two
+  levels below is hit at x1.15 / x1.30 range; no bonus against aircraft or upwards; minimum ranges
+  and melee / utility radii are not scaled. Sight x`ELEV_SIGHT_MULT[level]`.
+- `Entity.terrain_level` (-1 for aircraft, else the footprint / tile combat level),
+  `point_level(x, y)`, `elev_mult(target)`, `elev_mult_level(level)`, `elev_top_mult()`;
+  `range_vs`, `weapon_reach`, `acquire_radius`, the attack-move / patrol `find_target` radii, the
+  point branch of `update_weapons` and `_update_attack_ground` use them.
+- `World.levels` (`map.combat_levels()`, None on flat maps or when no CLIFF / RAMP tile is left -
+  a test arena painted flat plays flat), `level_at(tx, ty)`, `level_px(x, y)`,
+  `_on_level(tx, ty, lv)`, `refresh_terrain()` (re-reads the levels, re-attaches every entity),
+  `_attach_terrain(e)` (from `apply_upgrades`: spawns and loads), `_all_entities()` (includes
+  garrison passengers - they now also get upgrade refreshes).
+- Range sites: `fire_spot`, `cmd_attack_ground`, `_fixed_reach`, `find_target`,
+  `designate_range(u, t=None)`, `_mark_check` (outer ring by the level of the mark centre),
+  `mark_rings()` gains `"outer_levels": [outer*1.15, outer*1.30]`, `fire_at_point` scatter.
+- Level-aware placement: `_formation` keeps ground slots on the goal's level first;
+  `bail_spot(..., level=None)` / `drop_spot(..., level=None)` search same-level spots first (jeep
+  bail-outs, garrison evacuation and collapse via `_garrison_level(b)`, transport unloads);
+  paradrops may still land on plateaus.
+- Picking (decision 4): `entity_at` widens the query by `MAX_LIFT` and tests aircraft and units at
+  their drawn position and buildings against their lifted footprint; `units_in_rect` tests drawn
+  positions on maps with levels; `drawn_z(e)`.
+- Save: nothing new (levels follow the map; entities re-attach on load).
+
+### 33.3 AI (`ai.py`)
+- `_danger_at` uses `elev_range_mult(defence level, point level)`; `_covers` and the pass-side
+  defence test use the exact factor, `_route_costs` and the pass-side reach the worst case.
+- `_siege_spot_elevated` (level maps): each ray step also tries the 8 points 2 tiles away
+  (`_SIEGE_AROUND`) and keeps the highest level in reach and out of danger; lob sieges use the
+  per-spot elevated reach; mark targeting and `_lob_target` include the bonus.
+- High ground: towers / flak towers get `HIGH_GROUND_SPOT_BONUS` (3 tiles per level) in
+  `_find_spot` (24 candidates on level maps only, so flat maps draw the same rng);
+  `_open_spot_near` (home artillery) takes the highest valid spot, never within 2 tiles of a RAMP.
+
+### 33.4 Rendering and input
+- **Terrain** (`terrain.py`, all gated on `has_levels`): `_chunk_raised`, `_compose_ground`
+  (raised chunks compose one tile row taller), `_draw_plateaus` per level: cast shadow, cliff wall
+  extruded from the masks with a strata texture, the raised top (ground lifted 15 / 30 px, a
+  per-level tint, a NW-lit / SE-dark bevel), a dark outline. `_draw_ramp` / `_ramp_gradient`: N/S
+  ramps stretched or squashed, E/W sheared, treads, rails and an edge line. CLIFF / RAMP join the
+  rock / dirt blend groups; decals keep off CLIFF / RAMP and level edges (`_level_edges`); minimap
+  and preview `plateau_shade` (south cliffs dark, tops lighter per level); the fog lip
+  (`_fog_lips`) lifts a fog cell whose southern neighbour is higher before the blur.
+- **View** (`WorldRenderer`): `_lmap` (only on maps with levels; class default None), `_lift`,
+  `_blift`, `_ulift`, `_air_gz`, `_tile_lift`: units, buildings, ghosts, shadows, projectiles and
+  trails (`effects.projectile_lift`), fires, rally points, links, marks, designations, reveals,
+  detectors, scanners and barrels are drawn lifted; aircraft lift fades to 0 at `HELI_ALTITUDE`
+  (`effects.AIR_FADE_Z`, `point_lift`). Stealth / dead-zone rings and `outer_levels` get faint
+  extra rings at the elevated range.
+- **Camera**: `set_map`, `screen_to_ground`, `ground_to_screen`, `view_to_ground`
+  (`screen_to_world` stays flat); `app` calls `camera.set_map(m)` and takes `mouse_world` from
+  `screen_to_ground`.
+- **Input**: world commands and picking use `screen_to_ground` / `ground_to_screen`; the drag box
+  stays flat; `_elev_ring` draws a dashed ring at range x `elev_top_mult()` (attack building ring,
+  designate and min-range rings); mark mode draws the `outer_levels` rings.
+- Known limits: a unit at the north foot of a cliff overlaps the raised rim; salvo rings are not
+  elevated (the salvo range is not either).
+
+## 34. Old-world landmarks, railways, radiation and uranium
+
+User request: pre-war ruins worth fighting over. Generator 3 places neutral landmark compounds
+(military base, train station, airport, hospital, one nuclear plant) whose core is a garrison
+building infantry can take (section 22 rules), railways between stations, a radiation zone round
+the plant and uranium loads bulldozers bring home for permanent energy. Generators 1 and 2 have
+none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py`,
+`tests/test_v34_landmarks_ui.py`.
+
+### 34.1 Map (`mapgen.py`)
+- `place_landmarks` (after `prune_bridges`, before `finalise_ruins`): exactly one nuclear plant
+  at the map centre (it replaces the centre oil field; ids renumbered), stations on the rails,
+  groups of military bases / hospitals / airports (airports only on maps >= 128) as exact copies
+  per start (fair within 10 tiles), nothing on plateaus, start / home keep-outs, no start or home
+  field inside the radiation.
+- `GameMap.landmarks`: `Landmark(lid, kind, tx, ty, w, h, site, orient, blocks, pads, spots,
+  radius, uranium, group, style)`: compound rect, `site` = the core footprint
+  (`data.LANDMARK_FOOTPRINT`), `radius` = the plant's radiation radius in tiles,
+  `blocks` (impassable scenery, RUIN tiles not in `m.ruins`), `pads` (ROAD / runway / platform),
+  `spots` (named points: "uranium", "cache", ...), `centre()`, `centre_px()`; `_landmark_of`
+  (tile -> landmark). `landmark_layout(kind, size, q)` and `_LM_ORIENTS` (military, hospital,
+  nuclear 0; airport 0 / 2; station 0-3 with a vertical 7x8 layout for odd turns); the nuclear
+  plant falls back to compact layouts on 96 / 64 maps (`lm.w`/`lm.h` tell the variant).
+- Railways: `m.rail` (bytearray mask), `m.rails` (runs of 4-connected tiles, >= `RAIL_MIN_RUN`),
+  `RAIL_SPEED_MULT` 1.2 on rail tiles, `RAIL_START_KEEP`; stations are chosen first and tracks
+  planned through them (`landmark_layout(...)["rail"]` = the station's track row); ring maps try
+  `STATION_OFFSETS` at the same radius on every spoke.
+
+### 34.2 Simulation (`data.py`, `world.py`, `entities.py`, `pathfinding.py`, `bridges.py`)
+- Roles `garrison_military` (3x3, 3000 hp, 12 seats, weapon `base_mg`; a building gun without a
+  turret fires all round), `garrison_station` (4x2), `garrison_airport` (4x2, rearms aircraft),
+  `garrison_hospital` (4x3), `garrison_nuclear` (3x3); cost 0, not buildable / sellable, not
+  counted for victory; names "Old Military Base", "Train Station", "Old Airport", "Old Hospital",
+  "Nuclear Plant". Sand Mutants are immune to the "radiation" warhead.
+- Sites: `_make_landmark_sites` adds a site per landmark (`landmark`, `bid`; `uranium`
+  = `URANIUM_PER_SITE` (3) for the plant, `loot` = `MILITARY_LOOT` (1500) for military bases; no rng,
+  so ruin sites keep their random stream), `_index_landmarks`, `landmark_sites()`,
+  `landmark_info(bid | sid)` (kind, name, bonus, uranium, loot, radius_px, holder, site,
+  capacity), `LANDMARK_BONUS` (texts). `enter_site` pays the loot once and emits `garrison_taken`
+  with `landmark`.
+- Holder bonuses (`_landmark_tick`): hospital heals own infantry within `HOSPITAL_RADIUS` (4 hp/s)
+  and inside (8 hp/s); a held airport repairs own landed aircraft for free (`AIRPORT_REPAIR`,
+  `airport_repairs`); the station holder's ground units get x`RAIL_HOLDER_MULT` (1.25) on rails
+  (`speed_mult_at(x, y, pid)`, cached per tick).
+- Radiation: `radiation_at(x, y, crates=True)`, `radiation_zones()` (dicts `sid`, `x`, `y`,
+  `radius`, `core`; radius `RAD_RADIUS[map size]` tiles, full strength inside `RAD_CORE`),
+  `in_radiation(u)`, `radiation_escape`; `_update_radiation` every `FIRE_EVERY` ticks deals
+  `RAD_DPS[armour]` scaled by strength (crates: `CRATE_RAD_RADIUS`, half); immune: aircraft,
+  objects, carried units, garrison passengers, units immune to "radiation". Idle units step out.
+  Nothing can be built in the zone (`RADIATION_BUILD_REASON`); the path finder gets a static cost
+  layer (`add_static_cost` / `clear_static_cost` / `static_cost`, `RAD_PATH_COST`, x2 in the core;
+  fire cost adds on top and no longer erases it).
+- Uranium: `can_take_uranium` (reasons), `cmd_take_uranium` (the nearest dozer goes, the others
+  follow), `load_uranium` (`URANIUM_LOAD_TIME` 8 s at the plant, `URANIUM_PICKUP_TIME` 2 s for a
+  crate; then it auto-delivers), `uranium_target_ok`, `uranium_target`, `cmd_deliver_uranium`,
+  `deliver_uranium` (+`URANIUM_ENERGY` = 200 permanent energy, stacking: `Player.energy_bonus`,
+  `uranium_loads`; dropped for a defeated player), loaded dozers drive x`URANIUM_SPEED_MULT`.
+  Crates: `uranium_drops` (dicts `id`, `x`, `y`), `uranium_at(x, y, pid)`, `uranium_drop(id)`;
+  `_drop_uranium` on kill / sell / expire (over water or with no passable tile the load is lost);
+  an HQ entered with a load delivers at once; a falling bridge sinks the crates on its deck;
+  `can_set_tanker` refuses while loaded. Smart actions `take_uranium` / `deliver_uranium`
+  (aliases "collect" / "unload" from `smart_action`), `ability_state(id)["uranium"]`, building
+  state `"landmark"`.
+- Stats: `uranium_delivered`, `landmarks_taken`, `loot_oil`.
+- Save: world `"uranium_drops"`, `"next_drop_id"` (an old save without them regenerates its
+  landmark sites), `"sites"` (with the landmark fields); player `"energy_bonus"`,
+  `"uranium_loads"`; unit fields `uranium`, `uranium_site`, `uranium_drop`, `uranium_t`,
+  `uranium_bid`, `rad_t`; AI counters below. All read with defaults.
+
+### 34.3 AI (`ai.py`)
+- Profile keys `landmarks` (easy 0, normal 1, hard 2), `uranium` (off on easy), `loot`.
+- `_manage_landmarks` takes sites by value, keeps held ones manned and grabs loot;
+  `_manage_uranium` starts after 300 s with >= 2 dozers and 25 s without a threat, fetches from
+  the plant or crates (site cap max(45 tiles, 0.7 x map width)); `_escape_radiation`;
+  `_unirradiated` (from `_unburnt`) pushes `_snap` / `_move` destinations out of the zones;
+  `_power_balance` counts `energy_bonus`; `_manage_ruins` skips landmark sites. Counters
+  `landmark_garrisons`, `uranium_trips`, `uranium_loads`, `rad_escapes`, `loot_grabs`.
+
+### 34.4 Models and sprites (`models.py`)
+- `OLD_WORLD` (`_OW`): the shared pre-war palette (weathered concrete, olive, brick, terracotta,
+  cream, hazard yellow, rust, glass); helpers `_ow_slits`, `_ow_windows`, `_ow_rubble`,
+  `_ow_banner` (team flag + a cloth streamer in the holder faction's colours: the factions look
+  different, a free landmark is neutral grey).
+- Core builders (`_BUILDING_BUILDERS`): `_lm_military` (sloped command bunker, sandbagged roof,
+  radar, gun position, camouflage net), `_lm_station` (brick hall, terracotta roof, clock tower,
+  platform canopy), `_lm_airport` (terminal with a curved roof, glass front, broken jet bridge,
+  sign), `_lm_hospital` (three cream storeys, red cross, roof helipad, entrance canopy, a collapsed
+  corner), `_lm_nuclear` (containment drum under a cracked `dome` with n <= 12 - finer domes cost
+  a quarter second of warmup - hazard band, annex; `REACTOR_BREACH` = the steam vent). Neutral
+  sprites (`SpriteBank.neutral_building`) show a free landmark; `world.BUILDING_RISE` holds the
+  measured rises (complete / construction).
+- Scenery (never an entity): `landmark_scenery(kind, w, h, blocks, orient=0, style=0)` - one
+  combined model of the compound in compound-local px: blast walls (some broken) and corner
+  watchtowers, hangars, the control tower, an airliner wreck, goods wagons (two per block, turned
+  for vertical stations), the cooling tower (frustums, n = 12) and turbine hall; hospitals have
+  none. `landmark_emitters(kind, w, h, blocks, site)` -> `(x, y, z, "steam_big" | "steam")`.
+
+### 34.5 Terrain, preview and minimap
+- `TerrainRenderer._init_landmarks`: `_lms`, `_lm_mask` (compound rects), `_lm_keep` (rect + 1
+  ring: no decals, checked before any rng draw so generators 1 / 2 are unchanged), `_rail` (None
+  without rails), `_rail_lines` (`_rail_line`: 5-tile moving average turns a staircase into a
+  smooth polyline). Trees and bushes inside the radiation radius become bones.
+- `_compose_ground` step 3b `_draw_landmark_ground` (crisp concrete slabs `_lm_slab` /
+  `_slab_texture` under the site, blocks and pads; the airport's largest pad is the runway with
+  threshold bars and centre dashes `_runway_marks`; per kind `_marks_airport` (taxi line, apron
+  box), `_marks_military` (helipad H `_helipad`, yellow ticks), `_marks_hospital` (parking lines,
+  ambulance bay with a red cross), `_marks_station` (yellow platform edge), `_marks_nuclear`
+  (hazard stripes round the fuel store, broken dashed fence); then `_draw_rails`: ballast, sleepers
+  every 6.5 px, two steel rails, red / white buffer stops). Step 5b `_draw_radiation_tint`
+  (`RAD_TINT`, radial falloff, cached per radius in `_rad_tints`). Step 6 bakes the scenery
+  sprites (`_landmark_sprite`: cached by kind, size, orientation, style; its shadow mask merges
+  into the chunk's shadow layer) sorted with the ruins by their south edge. Landmarks are never on
+  plateaus, so nothing of this is lifted.
+- `preview.draw_landmarks(surf, m, sc, ox=0, oy=0)` (preview and the cached minimap base): rails as
+  brown lines, each compound a translucent rect with its core square (`LANDMARK_COLORS`; the
+  hospital with a red cross), the plant's radiation as a dashed yellow ring. A no-op for maps
+  without landmarks.
+
+### 34.6 View, effects, sound
+- **View** (`WorldRenderer`): `_draw_site_models` draws the neutral core with its shadow;
+  `_draw_landmark_items` (after the site models): the plant's uranium drums at
+  `spots["uranium"]` (as many as the player last saw), the military loot crates with a gold glint
+  while the cache is there, seen uranium crates with a pulsing glow (`_crate_glow`); `_lm_value`
+  remembers uranium / loot while the core tile is visible. `_draw_radiation` (overlay, explored
+  zones): a slowly turning dashed yellow ring at the radius, a faint core ring, a trefoil
+  (`_trefoil`) on top; a green dashed ring round each visible crate. `_draw_sites`: the label of a
+  free or own landmark adds a trefoil and the uranium count (nuclear) or "$" while the loot is
+  there; enemy-held: no label. `_draw_uranium_load`: a yellow drum on a carrier.
+  `_landmark_emitters` (world px, cached) and `_landmark_ambient`: steam over the cooling tower and
+  the reactor, green radiation motes over units in the zone and over visible crates.
+- **Effects**: `_GLOW_COLORS["rad"]`, `emit_steam` (white "steam" puffs), `rad_motes`,
+  `uranium_flash`; `handle`: `hospital_heal` -> heal pulses, `loot_cache` -> money sparkle,
+  `uranium_loaded` / `uranium_delivered` -> uranium flash (big on delivery), `uranium_dropped` ->
+  dust + motes, `uranium_lost` -> water splash.
+- **Sound** (`SYNTH_VERSION` 10): new loop `GEIGER_LOOP` ("geiger": irregular clicks over a hiss,
+  seamless; not a burst loop) whose level follows the nearest explored radiation zone or visible
+  crate to the camera centre (`_geiger_scan`, full inside the zone, fading out over half a screen
+  beyond its edge, panned), one-shots "geiger_burst" and "uranium_charge". Events:
+  `hospital_heal` -> "heal", `loot_cache` -> "cash", `radiation` -> "geiger_burst",
+  `uranium_loading` -> "winch", `uranium_loaded` -> "clunk", `uranium_delivered` ->
+  "uranium_charge", `uranium_dropped` -> "geiger_burst", `uranium_lost` -> "fizzle" (anyone's).
+
+### 34.7 Input and HUD
+- **Input**: cursors "take_uranium" (trefoil + green arrow) and "deliver_uranium" (trefoil +
+  bolt), `URANIUM_CURSORS`; `_uranium_kind(units, target, wx, wy)` turns the "collect" / "unload"
+  smart actions into them in `_command_kind` (before the dozer repair / barrel cases) and
+  `_dozers_fix` yields to it (a loaded dozer right-clicking a damaged main building delivers);
+  markers in `command_at`. Hover plate `_draw_landmark_label` (after the bridge plate; free,
+  explored landmarks and seen crates): name, "Free - holds N infantry", the bonus, loot or
+  "Looted", "Uranium: X of 3 loads left" (as last seen; "unknown" under the fog), radiation and
+  no-build warnings.
+- **HUD**: ability DELIVER URANIUM (`ABILITY_ORDER` after TANKER, key H - shared with DETONATE,
+  which no bulldozer has; glyph "uranium"): LOADED / DELIVERING / LOADING xx % with progress,
+  disabled without a delivery building. Selection info of a landmark: holder bonus, uranium left,
+  loot. Energy panel: a trefoil badge by the bolt once uranium was delivered, the tooltip line
+  "Uranium: +400 (2 loads)". Notifications (`_landmark_event`): own capture with what the bonus
+  does, "The enemy took the ..." (+ minimap ping, only when seen), loot, "Units in radiation!",
+  uranium loaded / crate picked up, "Uranium delivered: +200 energy (total +N)", dropped (+ ping),
+  lost. Minimap: landmarks, rails and the radiation ring come with the cached base
+  (`draw_landmarks`); `_draw_minimap_uranium` adds blinking seen crates and rings own carriers.

@@ -31,6 +31,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from . import data
 from .entities import point_rect_dist
 from .mapgen import OIL
+from .mapgen import RAMP as _RAMP
 from .settings import SIM_DT, TILE
 
 AI_SAVE_VERSION = 1
@@ -82,6 +83,9 @@ PROFILES: Dict[str, dict] = {
         engineers=1,            # engineers kept alive
         mutants=0,              # Sand Mutants (Raiders) kept alive: ambush, raids, knife
         ruins=0,                # neutral ruins near the base held by a rifle squad (section 22)
+        landmarks=0,            # old-world landmarks held by a rifle squad (section 34)
+        uranium=False,          # bulldozers fetch uranium from a nuclear plant (section 34)
+        loot=True,              # riflemen grab a military base's loot cache (section 34)
         specialist_gap=300.0,   # least time between two sniper / engineer orders
         wave_engineers=1,       # engineers that go with an attack wave
         raids=False,            # engineers sabotage exposed buildings on their own
@@ -130,6 +134,7 @@ PROFILES: Dict[str, dict] = {
         ferry=True,
         science_after=600.0, upgrades=4, research_pause=90.0, research_slots=1,
         snipers=2, engineers=2, mutants=1, ruins=1, specialist_gap=150.0, wave_engineers=1, raids=False, artillery=1, siege=True,
+        landmarks=1, uranium=True, loot=True,
         recon_pause=0.0, dozer_repair_hp=0.65, manage_power=True, dodge=True,
         crush_hunt=False, walls=0, sell_spent=True,
         catapults=3, burn_raids=True, launcher_after=720.0, launcher_oil=4000.0,
@@ -156,6 +161,7 @@ PROFILES: Dict[str, dict] = {
         ferry=True,
         science_after=450.0, upgrades=5, research_pause=30.0, research_slots=2,
         snipers=3, engineers=3, mutants=2, ruins=2, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
+        landmarks=2, uranium=True, loot=True,
         recon_pause=0.0, dozer_repair_hp=0.75, manage_power=True, dodge=True,
         crush_hunt=True, walls=1, sell_spent=True,
         # the launcher (Coalition only) is due at 11 min (launcher_after +
@@ -219,6 +225,23 @@ RESERVOIR_FULL = 0.10
 RUIN_AFTER = 240.0
 RUIN_SQUAD = 4
 RUIN_RADIUS_TILES = 26.0
+#: old-world landmarks (section 34): earliest time, how far from the base,
+#: squad size (the military base gets a bigger one), value per kind
+LANDMARK_AFTER = 180.0
+LANDMARK_RADIUS_TILES = 40.0
+LANDMARK_SQUAD = 4
+LANDMARK_SQUAD_MILITARY = 6
+LANDMARK_VALUE = {"military": 3.0, "hospital": 2.0, "airport": 1.5, "station": 1.0,
+                  "nuclear": 1.2}
+LANDMARK_LOOT_VALUE = 2.0           # extra value of an unlooted military base
+LOOT_GRAB_SQUAD = 2                 # riflemen sent for a loot cache (also on easy)
+LOOT_GRAB_MAX = 3                   # loot grabs per game at most
+#: uranium (section 34): earliest trip, no threat for this long, how far
+#: from the main building a plant / a crate may be
+URANIUM_AFTER = 300.0
+URANIUM_SAFE_S = 25.0
+URANIUM_SITE_TILES = 45.0          # ... at least; or 0.7 x the map width
+URANIUM_CRATE_TILES = 30.0
 MUTANT_AFTER = 600.0
 MUTANT_SPARE_OIL = 200.0
 MUTANT_PICKET_TILES = 9.0
@@ -241,6 +264,12 @@ FAR_RIG_TILES = 18
 #: and the radius (tiles from the building centre) they cover
 DEFENSE_VALUE = {"main_building": (150.0, 10.0), "light_tower": (60.0, 8.0),
                  "cannon_tower": (120.0, 9.0)}
+#: plateaus (section 33): score bonus (tiles of distance) per level of a
+#: tower / flak spot in ``_find_spot``
+HIGH_GROUND_SPOT_BONUS = 3.0
+#: plateaus (section 33): offsets (tiles) a siege truck spot also tries
+#: around each step of its ray (the ray point first)
+_SIEGE_AROUND = ((0, 0), (-2, -2), (0, -2), (2, -2), (-2, 0), (2, 0), (-2, 2), (0, 2), (2, 2))
 #: (enemy faction, role) -> weapon range (tiles) with every range upgrade (section 24)
 _ROUTE_RANGE: Dict[Tuple[str, str], float] = {}
 
@@ -747,6 +776,11 @@ class AIController:
         self.mutant_dig_t: Dict[int, float] = {}     # uid -> last dig-in attempt
         self.mutant_cmd_t: Dict[int, float] = {}     # uid -> last remote-charge order
         self.ruin_garrisons = 0                      # riflemen sent into neutral ruins
+        self.landmark_garrisons = 0                  # riflemen sent into landmarks (section 34)
+        self.loot_grabs = 0                          # loot cache grabs (military bases)
+        self.uranium_trips = 0                       # bulldozers sent for uranium
+        self.uranium_loads = 0                       # carriers sent to deliver it
+        self.rad_escapes = 0                         # units moved out of radiation
         self.mutant_raids = 0                        # sabotage raids sent
         self.mutant_knives = 0                       # knife rushes
         self.mutant_charges = 0                      # remote charges set
@@ -988,6 +1022,31 @@ class AIController:
     def _pf(self):
         return getattr(self.world, "pf", None)
 
+    # -- plateaus / high ground (section 33) ------------------------------
+    def _has_levels(self) -> bool:
+        """The map has plateaus (``World.levels``); False: every elevation
+        rule is skipped (flat maps play exactly as before)."""
+        return getattr(self.world, "levels", None) is not None
+
+    def _level(self, x: float, y: float) -> int:
+        """Combat level of the ground point (x, y) px (0 on flat maps)."""
+        w = self.world
+        return w.level_px(x, y) if getattr(w, "levels", None) is not None else 0
+
+    def _elev(self, sx: float, sy: float, tx: float, ty: float) -> float:
+        """High-ground range factor of a shooter at (sx, sy) against a ground
+        point (tx, ty) - the sim's rule (``data.elev_range_mult``)."""
+        if not self._has_levels():
+            return 1.0
+        return data.elev_range_mult(self._level(sx, sy), self._level(tx, ty))
+
+    def _elev_top(self, x: float, y: float) -> float:
+        """The widest high-ground factor of a shooter at (x, y) (against
+        level 0): the conservative reach of a known defence."""
+        if not self._has_levels():
+            return 1.0
+        return data.elev_range_mult(self._level(x, y), 0)
+
     def _component(self, tx: int, ty: int) -> int:
         pf = self._pf()
         if pf is None:
@@ -1028,7 +1087,10 @@ class AIController:
     def _unburnt(self, x: float, y: float) -> Tuple[float, float]:
         """(x, y), or - if that tile burns - the centre of the nearest
         passable tile without fire (same ground component) within
-        ``FIRE_AVOID_TILES``.  Ground units are never sent into a fire."""
+        ``FIRE_AVOID_TILES``.  Ground units are never sent into a fire -
+        nor into a radiation zone (section 34, :meth:`_unirradiated`)."""
+        if getattr(self.world, "_rad_zones", None):
+            x, y = self._unirradiated(x, y)
         pf = self._pf()
         if pf is None or not pf.fire_tiles:
             return (x, y)
@@ -1041,6 +1103,36 @@ class AIController:
             if pf.passable(nx, ny) and not pf.burning(nx, ny) and \
                     (not comp or pf.component(nx, ny) == comp):
                 return ((nx + 0.5) * TILE, (ny + 0.5) * TILE)
+        return (x, y)
+
+    def _unirradiated(self, x: float, y: float) -> Tuple[float, float]:
+        """(x, y), or - inside a nuclear plant's radiation zone - the
+        nearest passable tile without radiation just outside the zone,
+        radially out from its centre (toward the own base when (x, y) is
+        the centre).  Rally points, staging, waves and gathering never
+        park units in radiation (section 34)."""
+        w = self.world
+        for (_sid, cx, cy, r, _core) in w._rad_zones:
+            d = _dist(x, y, cx, cy)
+            if d >= r:
+                continue
+            if d < 1.0:
+                bx, by = self._base_centre()
+                d = max(1.0, _dist(bx, by, cx, cy))
+                ux, uy = (bx - cx) / d, (by - cy) / d
+            else:
+                ux, uy = (x - cx) / d, (y - cy) / d
+            out = r + TILE
+            tx, ty = int((cx + ux * out) // TILE), int((cy + uy * out) // TILE)
+            pf = self._pf()
+            for dx, dy in _offsets(8):
+                nx, ny = tx + dx, ty + dy
+                if not (pf.passable(nx, ny) if pf is not None else w.ground_passable(nx, ny)):
+                    continue
+                px, py = (nx + 0.5) * TILE, (ny + 0.5) * TILE
+                if w.radiation_at(px, py, False) <= 0.0:
+                    return (px, py)
+            return (x, y)
         return (x, y)
 
     def _exit_tile(self, b) -> Optional[Tuple[int, int]]:
@@ -1349,13 +1441,14 @@ class AIController:
         self._manage_harvesters(harvesters)
         own_b = w.buildings_of(self.pid)
         self._manage_tankers(dozers, own_b)
+        self._manage_uranium(dozers, own_b)
         self._manage_power(own_b)
         self._manage_research(own_b)
         self._sell_spent_rigs(own_b)
         self._emergency_sell(own_b, dozers)
         for d in dozers:
             # a repair is not worth a bulldozer: back off when a fight comes
-            if d.order in ("repair_building", "ram", "rebuild_bridge") and \
+            if d.order in ("repair_building", "ram", "rebuild_bridge", "take_uranium") and \
                     self._enemy_armed_near(d.x, d.y, 7 * TILE):
                 w.cmd_stop([d.id])
         hq = self._hq()
@@ -1472,8 +1565,9 @@ class AIController:
         return left < LOW_RESERVE_PER_RIG * max(1, n)
 
     def _power_balance(self, own_b) -> int:
-        """Projected power surplus counting construction sites as finished."""
-        bal = 0
+        """Projected power surplus counting construction sites as finished
+        (delivered uranium included, section 34)."""
+        bal = int(getattr(self.world.players[self.pid], "energy_bonus", 0))
         for b in own_b:
             if b.id not in self.blacklist:
                 bal += b.defn.power
@@ -1977,6 +2071,11 @@ class AIController:
             et = self._exit_tile(hq)
             if et is not None:
                 hq_comp = self._component(*et)
+        # plateaus (section 33): towers prefer high ground (they reach further
+        # down from it); a wider look at the candidates
+        high = self._has_levels() and role != "main_building" and \
+            (role in DEFENSE_VALUE or role in AIR_DEFENSE_VALUE)
+        cap = 24 if high else 12
         for sx, sy, r in ((ax, ay, radius), (hx, hy, 20)):
             best = None
             bests = 1e18
@@ -1991,10 +2090,12 @@ class AIController:
                 cx, cy = (tx + bw / 2.0) * TILE, (ty + bh / 2.0) * TILE
                 score = _dist(cx, cy, ax, ay) + 0.35 * _dist(cx, cy, hx, hy)
                 score += self.rng.uniform(0.0, 0.5 * TILE)
+                if high:
+                    score -= HIGH_GROUND_SPOT_BONUS * TILE * self._level(cx, cy)
                 if score < bests:
                     best, bests = (tx, ty), score
                 found += 1
-                if found >= 12:
+                if found >= cap:
                     break
             if best is not None:
                 return best
@@ -2563,6 +2664,7 @@ class AIController:
         home = self._manage_raid(home, threatened)
         home = self._manage_mutants(home, threatened)
         home = self._manage_ruins(home, threatened)
+        home = self._manage_landmarks(home, threatened)
         home = self._manage_burn(home, threatened)
         home = self._manage_med_vehicle(home, threatened)
         self._manage_wave(home)
@@ -2578,6 +2680,7 @@ class AIController:
         self._manage_hawks(combat)
         self._dodge_crushers()
         self._escape_fire(combat)
+        self._escape_radiation(combat)
 
     # -- commands (units busy with an ability are left alone) ----------------
     def _free_ids(self, ids) -> List[int]:
@@ -2988,8 +3091,19 @@ class AIController:
 
     def _danger_at(self, x: float, y: float, skip=None) -> float:
         """Known static defense covering world point (x, y) (building ids in
-        ``skip`` left out)."""
+        ``skip`` left out).  Plateaus (section 33): a defence above the
+        point reaches further (the sim's high-ground factor)."""
         d = 0.0
+        if self._has_levels():
+            w = self.world
+            pl = w.level_px(x, y)
+            for bid, v in self.known_buildings.items():
+                val = DEFENSE_VALUE.get(v[0])
+                if val and (skip is None or bid not in skip) and \
+                        _dist(x, y, v[1], v[2]) <= val[1] * TILE * data.elev_range_mult(
+                            w.level_px(v[1], v[2]), pl):
+                    d += val[0]
+            return d
         for bid, v in self.known_buildings.items():
             val = DEFENSE_VALUE.get(v[0])
             if val and (skip is None or bid not in skip) and \
@@ -3179,7 +3293,11 @@ class AIController:
         return t
 
     def _covers(self, v, val, tx: float, ty: float) -> bool:
-        """Does known defence ``v`` (DEFENSE_VALUE entry ``val``) cover (tx, ty)?"""
+        """Does known defence ``v`` (DEFENSE_VALUE entry ``val``) cover (tx, ty)?
+        (high ground included, section 33)"""
+        if self._has_levels():
+            return _dist(tx, ty, v[1], v[2]) <= (
+                val[1] * self._elev(v[1], v[2], tx, ty) + 1) * TILE
         return _dist(tx, ty, v[1], v[2]) <= (val[1] + 1) * TILE
 
     def _route_radius(self, role: str, val, faction: Optional[str] = None) -> float:
@@ -3246,8 +3364,12 @@ class AIController:
             c0 = min(ROUTE_TILE_MAX, val[0] * p["route_danger"])
             if self._covers(v, val, tx, ty):
                 c0 *= ROUTE_TARGET_WEIGHT     # the wave must enter the target's cover
-            disc(v[3] + v[5] / 2.0, v[4] + v[6] / 2.0,
-                 self._route_radius(v[0], val, self._kb_faction(bid, v)), c0)
+            R = self._route_radius(v[0], val, self._kb_faction(bid, v))
+            if self._has_levels():
+                # a defence on a plateau reaches further down (section 33;
+                # the worst case, against level 0)
+                R *= self._elev_top(v[1], v[2])
+            disc(v[3] + v[5] / 2.0, v[4] + v[6] / 2.0, R, c0)
         if keep_off:
             disc(tx / TILE, ty / TILE, FLANK_KEEP_OFF_TILES, ROUTE_TILE_MAX)
         if p["route_units"]:
@@ -3773,9 +3895,11 @@ class AIController:
         for e in near:
             val = DEFENSE_VALUE.get(e.role) if e.kind == "building" else None
             if val is not None and e.id not in hit_by and \
-                    _dist(tx, ty, e.x, e.y) > (val[1] + 1) * TILE:
+                    _dist(tx, ty, e.x, e.y) > (val[1] * self._elev(e.x, e.y, tx, ty) + 1) * TILE:
                 reach = (self._route_radius(e.role, val, e.faction)
                          - self.prof["route_margin"]) * TILE
+                if self._has_levels():
+                    reach *= self._elev_top(e.x, e.y)       # section 33
                 if not any(_dist(e.x, e.y, u.x, u.y) < reach for u in units):
                     continue            # off the route: pass it by
             out.append(e)
@@ -3882,7 +4006,7 @@ class AIController:
         """Best target of ``cands`` for lobber ``u``: the densest group of
         enemies / buildings within its reach (+3 tiles), beyond its minimum
         range and away from own troops (the barrel's fire burns them too)."""
-        reach = u.max_range() + 3 * TILE
+        reach = u.max_range() * u.elev_top_mult() + 3 * TILE     # (section 33)
         radius = 1.5 * TILE + 16.0
         ground = [e for e in cands if not e.is_air and e.alive]
         scored = []
@@ -5292,11 +5416,17 @@ class AIController:
         et = self._exit_tile(hq) if hq is not None else None
         comp = self._component(*et) if et is not None else 0
         tx0, ty0 = int(x // TILE), int(y // TILE)
+        # plateaus (section 33): the highest valid spot (artillery reaches
+        # further down from it), then the nearest
+        high = self._has_levels()
+        best, bestlv = None, -1
         for dx, dy in _offsets(4):
             tx, ty = tx0 + dx, ty0 + dy
             if (tx, ty) in reserved:
                 continue
             cx, cy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+            if high and self._level(cx, cy) <= bestlv:
+                continue
             # a fortified truck is an obstacle: keep it off the way to the
             # staging point, away from buildings and on open ground (traffic
             # can drive around it)
@@ -5312,8 +5442,13 @@ class AIController:
                 continue
             if self._burning_tile(tx, ty):
                 continue
-            return (cx, cy)
-        return None
+            if not high:
+                return (cx, cy)
+            if any(m.in_bounds(tx + ax, ty + ay) and m.tile(tx + ax, ty + ay) == _RAMP
+                   for ax in range(-2, 3) for ay in range(-2, 3)):
+                continue                # (never in the way up or down a ramp)
+            best, bestlv = (cx, cy), self._level(cx, cy)
+        return best
 
     def _manage_artillery(self, home, threatened: bool):
         """Keep ``artillery`` cannon trucks fortified at the front of the base
@@ -5442,7 +5577,8 @@ class AIController:
             # (a fortified artillery bombards a mark between its rings: its
             # shells stay out of its dead zone, within its mark reach - section 13)
             if not any(inner + 0.5 * TILE <= _dist(a.x, a.y, c.x, c.y)
-                       <= a.max_mark_range() for a in arty):
+                       <= a.max_mark_range() * a.elev_mult_level(self._level(c.x, c.y))
+                       for a in arty):
                 continue
             val, _pts = self._cluster(cands, c.x, c.y, radius)
             if val > bests:
@@ -5503,13 +5639,17 @@ class AIController:
         d = max(1.0, bestd)
         dx, dy = (cx - tx) / d, (cy - ty) / d
         spot = None
-        for k in SIEGE_TRUCK_TILES:
-            if k * TILE > reach - TILE:
-                break
-            px, py = self._snap(tx + dx * k * TILE, ty + dy * k * TILE)
-            if _dist(px, py, tx, ty) <= reach - 0.5 * TILE and self._danger_at(px, py) <= 0.0:
-                spot = (px, py)
-                break
+        if self._has_levels():
+            spot = self._siege_spot_elevated(tx, ty, dx, dy, reach)
+        else:
+            for k in SIEGE_TRUCK_TILES:
+                if k * TILE > reach - TILE:
+                    break
+                px, py = self._snap(tx + dx * k * TILE, ty + dy * k * TILE)
+                if _dist(px, py, tx, ty) <= reach - 0.5 * TILE and \
+                        self._danger_at(px, py) <= 0.0:
+                    spot = (px, py)
+                    break
         if spot is None:
             self.siege_failed[bid] = now
             return False
@@ -5533,6 +5673,32 @@ class AIController:
         self.wave_prog_t = now
         return True
 
+    def _siege_spot_elevated(self, tx: float, ty: float, dx: float, dy: float,
+                             reach: float) -> Optional[Tuple[float, float]]:
+        """The cannon trucks' siege spot on a map with plateaus (section 33):
+        along the ray (dx, dy) from the defence at (tx, ty), each step also
+        tries the 8 points 2 tiles around it and takes the highest level
+        that has the target within its (high-ground) mark reach ``reach`` and
+        is out of every known defence's reach."""
+        tl = self._level(tx, ty)
+        top = reach * data.ELEV_RANGE_MULT[-1]
+        for k in SIEGE_TRUCK_TILES:
+            if k * TILE > top - TILE:
+                break
+            bx_, by_ = tx + dx * k * TILE, ty + dy * k * TILE
+            best, bestkey = None, None
+            for i, (ox, oy) in enumerate(_SIEGE_AROUND):
+                px, py = self._snap(bx_ + ox * TILE, by_ + oy * TILE)
+                lv = self._level(px, py)
+                if _dist(px, py, tx, ty) > reach * data.elev_range_mult(lv, tl) - 0.5 * TILE:
+                    continue
+                key = (-lv, i)
+                if (bestkey is None or key < bestkey) and self._danger_at(px, py) <= 0.0:
+                    best, bestkey = (px, py), key
+            if best is not None:
+                return best
+        return None
+
     def _start_lob_siege(self, units, bid: int, tx: float, ty: float, bestd: float,
                          cx: float, cy: float) -> bool:
         """Catapult trucks stand beyond the reach of defence ``bid`` (at
@@ -5543,17 +5709,31 @@ class AIController:
         v = self.known_buildings[bid]
         half = max(v[5], v[6]) * TILE / 2.0
         lobbers = [u for u in units if self._is_lobber(u)]
-        reach = min(u.max_range() for u in lobbers) + half - 0.6 * TILE
+        base = min(u.max_range() for u in lobbers)
+        reach = base + half - 0.6 * TILE
         d = max(1.0, bestd)
         dx, dy = (cx - tx) / d, (cy - ty) / d
         spot = None
-        for k in SIEGE_LOB_TILES:
-            if k * TILE > reach:
-                break
-            px, py = self._snap(tx + dx * k * TILE, ty + dy * k * TILE)
-            if _dist(px, py, tx, ty) <= reach and self._danger_at(px, py) <= 0.0:
-                spot = (px, py)
-                break
+        if self._has_levels():
+            # plateaus (section 33): a spot above the defence reaches further
+            top = base * data.ELEV_RANGE_MULT[-1] + half - 0.6 * TILE
+            tl = self._level(tx, ty)
+            for k in SIEGE_LOB_TILES:
+                if k * TILE > top:
+                    break
+                px, py = self._snap(tx + dx * k * TILE, ty + dy * k * TILE)
+                rk = base * data.elev_range_mult(self._level(px, py), tl) + half - 0.6 * TILE
+                if _dist(px, py, tx, ty) <= rk and self._danger_at(px, py) <= 0.0:
+                    spot = (px, py)
+                    break
+        else:
+            for k in SIEGE_LOB_TILES:
+                if k * TILE > reach:
+                    break
+                px, py = self._snap(tx + dx * k * TILE, ty + dy * k * TILE)
+                if _dist(px, py, tx, ty) <= reach and self._danger_at(px, py) <= 0.0:
+                    spot = (px, py)
+                    break
         # the spotter: the non-lobber that sees furthest (helicopters first),
         # just inside its sight of the footprint's near edge, out of reach
         spotter, sspot = None, None
@@ -5848,7 +6028,7 @@ class AIController:
         pid = self.pid
         bx, by = self._base_centre()
         sx, sy = self.staging or self._compute_staging()
-        mine = [st for st in w.sites if st["bid"] is not None
+        mine = [st for st in w.sites if st["bid"] is not None and st.get("landmark") is None
                 and w.get(st["bid"]) is not None and w.get(st["bid"]).owner == pid]
         # the ruins we hold (top them up) first, then a free one near the staging area
         targets = list(mine)
@@ -5856,8 +6036,8 @@ class AIController:
             W = w.map.width
             free = []
             for st in w.sites:
-                if st["bid"] is not None or st["kind"] == "hq":
-                    continue
+                if st["bid"] is not None or st["kind"] == "hq" or st.get("landmark") is not None:
+                    continue                    # (landmarks: _manage_landmarks)
                 cx, cy = (st["tx"] + st["w"] / 2.0) * TILE, (st["ty"] + st["h"] / 2.0) * TILE
                 if not w.players[pid].explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
                     continue
@@ -5890,6 +6070,180 @@ class AIController:
                 self.ruin_garrisons += n
                 sent.update(go)
         return [u for u in home if u.id not in sent] if sent else home
+
+    # -- old-world landmarks and uranium (section 34) ------------------------------
+    def _landmark_value(self, st: dict) -> float:
+        """How much holding landmark site ``st`` is worth to this AI."""
+        kind = st["kind"]
+        v = LANDMARK_VALUE.get(kind, 1.0)
+        if kind == "military" and int(st.get("loot", 0)) > 0:
+            v += LANDMARK_LOOT_VALUE
+        elif kind == "airport":
+            w = self.world
+            air = any(u.is_air for u in w.units_of(self.pid)) or \
+                w.has_building(self.pid, "heliport")
+            v = v if air else 0.4
+        elif kind == "nuclear" and not self.prof.get("uranium", False):
+            v = 0.5
+        return v
+
+    def _manage_landmarks(self, home, threatened: bool):
+        """Hold the most valuable free landmarks near the base with a rifle
+        squad (up to ``prof["landmarks"]``; held ones are topped up) and grab
+        an unlooted military base's oil cache with two riflemen (every
+        difficulty, at most ``LOOT_GRAB_MAX`` times).  Returns ``home``
+        without the units sent."""
+        w = self.world
+        sites = w.landmark_sites() if hasattr(w, "landmark_sites") else []
+        if not sites or threatened or self.time < LANDMARK_AFTER:
+            return home
+        n_max = int(self.prof.get("landmarks", 0))
+        pid = self.pid
+        bx, by = self._base_centre()
+        sx, sy = self.staging or self._compute_staging()
+        W = w.map.width
+        mine = [st for st in sites if st["bid"] is not None and w.get(st["bid"]) is not None
+                and w.get(st["bid"]).owner == pid]
+        free = []
+        for st in sites:
+            if st["bid"] is not None:
+                continue
+            cx, cy = (st["tx"] + st["w"] / 2.0) * TILE, (st["ty"] + st["h"] / 2.0) * TILE
+            if not w.players[pid].explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
+                continue
+            if _dist(cx, cy, bx, by) > LANDMARK_RADIUS_TILES * TILE or \
+                    self._enemy_armed_near(cx, cy, 10 * TILE) or self._danger_at(cx, cy) > 0.0:
+                continue
+            free.append((-(self._landmark_value(st) * 40.0 * TILE - _dist(cx, cy, sx, sy)),
+                         st["id"], st))
+        free.sort(key=lambda t: (t[0], t[1]))
+        jobs = [(st, LANDMARK_SQUAD_MILITARY if st["kind"] == "military" else LANDMARK_SQUAD,
+                 False) for st in (mine if n_max > 0 else [])]
+        if len(mine) < n_max and free:
+            st = free[0][2]
+            jobs.append((st, LANDMARK_SQUAD_MILITARY if st["kind"] == "military"
+                         else LANDMARK_SQUAD, False))
+        elif self.prof.get("loot", False) and self.loot_grabs < LOOT_GRAB_MAX:
+            loot = [st for _v, _i, st in free if int(st.get("loot", 0)) > 0]
+            if loot:
+                jobs.append((loot[0], LOOT_GRAB_SQUAD, True))
+        sent = set()
+        for st, squad, grab in jobs:
+            b = w.get(st["bid"]) if st["bid"] is not None else None
+            cap = w.site_capacity(st)
+            held = sum(1 for p in b.passengers if p.is_infantry) if b is not None else 0
+            pending = sum(1 for e in w.units_of(pid) if e.garrison_site == st["id"])
+            if grab and pending:
+                continue
+            want = min(squad, cap) - held - pending
+            if want <= 0:
+                continue
+            cx, cy = (st["tx"] + st["w"] / 2.0) * TILE, (st["ty"] + st["h"] / 2.0) * TILE
+            pool = [u for u in home if u.is_infantry and u.weapons and not u.defn.is_object
+                    and not self._is_support(u) and not self._is_sniper(u)
+                    and not self._is_mutant(u) and u.id not in sent and u.order == "idle"
+                    and not u.moving and _dist(u.x, u.y, cx, cy) < 48 * TILE]
+            pool.sort(key=lambda u: (_dist(u.x, u.y, cx, cy), u.id))
+            go = [u.id for u in pool[:want]]
+            if len(go) < min(want, 2) and held + pending == 0:
+                continue              # not enough riflemen for a fresh landmark
+            n = w.cmd_garrison(go, st["id"]) if go else 0
+            if n:
+                if grab:
+                    self.loot_grabs += 1
+                else:
+                    self.landmark_garrisons += n
+                sent.update(go)
+        return [u for u in home if u.id not in sent] if sent else home
+
+    def _uranium_source(self, d) -> Optional[Tuple[Optional[int], Optional[int]]]:
+        """(site id, crate id) of the nearest uranium this AI may fetch with
+        bulldozer ``d``: a known nuclear plant (explored, loads left, free or
+        own, near the main building, safe) or a seen crate; None if none."""
+        w = self.world
+        hq = self._hq()
+        if hq is None:
+            return None
+        pid = self.pid
+        W = w.map.width
+        best, bd = None, 1e18
+        for st in w.landmark_sites():
+            if st["kind"] != "nuclear" or int(st.get("uranium", 0)) <= 0:
+                continue
+            cx, cy = (st["tx"] + st["w"] / 2.0) * TILE, (st["ty"] + st["h"] / 2.0) * TILE
+            if not w.players[pid].explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
+                continue
+            dist = _dist(cx, cy, hq.x, hq.y)
+            if dist > max(URANIUM_SITE_TILES, 0.7 * W) * TILE or \
+                    self._enemy_armed_near(cx, cy, 10 * TILE):
+                continue
+            if self._danger_at(cx, cy) > 0.0 or not w.can_take_uranium(d, st["id"])[0]:
+                continue
+            if dist < bd:
+                best, bd = (st["id"], None), dist
+        for c in w.uranium_drops:
+            dist = _dist(c["x"], c["y"], hq.x, hq.y)
+            if dist > URANIUM_CRATE_TILES * TILE or not w.barrel_seen(c, pid):
+                continue
+            if self._enemy_armed_near(c["x"], c["y"], 10 * TILE) or \
+                    not w.can_take_uranium(d, None, c["id"])[0]:
+                continue
+            if dist < bd:
+                best, bd = (None, c["id"]), dist
+        return best
+
+    def _manage_uranium(self, dozers, own_b) -> None:
+        """Normal / hard: one bulldozer at a time fetches uranium (+200
+        energy for good per load) when the base is calm and nothing
+        essential waits; a carrier left idle delivers its load."""
+        w = self.world
+        if not hasattr(w, "uranium_drops"):
+            return
+        for d in dozers:
+            if d.uranium and d.order in ("idle", "guard") and not d.moving \
+                    and d.carried_by is None and w.cmd_deliver_uranium([d.id]):
+                self.uranium_loads += 1
+        if not self.prof.get("uranium", False) or self.time < URANIUM_AFTER:
+            return
+        if not w.landmark_sites() and not w.uranium_drops:
+            return
+        if any(d.order == "take_uranium" or d.uranium for d in dozers):
+            return                          # one carrier / loader at a time
+        if len(dozers) < 2 or self.time - self.threat_t < URANIUM_SAFE_S:
+            return
+        if self.planned is not None and self.planned_essential:
+            return
+        idle = [d for d in dozers if d.order in ("idle", "guard") and not d.moving
+                and d.carried_by is None and not d.tanker]
+        if not idle:
+            return
+        hq = self._hq()
+        if hq is None:
+            return
+        idle.sort(key=lambda d: (_dist(d.x, d.y, hq.x, hq.y), d.id))
+        d = idle[0]
+        src = self._uranium_source(d)
+        if src is None:
+            return
+        if w.cmd_take_uranium([d.id], src[0], src[1]):
+            self.uranium_trips += 1
+
+    def _escape_radiation(self, combat) -> None:
+        """Own ground units hurt by radiation step out of it, also while they
+        fight (aircraft and Sand Mutants are immune; garrison walks and
+        uranium loaders are left alone)."""
+        w = self.world
+        if not getattr(w, "_rad_zones", None) and not getattr(w, "uranium_drops", None):
+            return
+        for u in combat:
+            if u.is_air or u.immobile or u.moving or u.order in ABILITY_ORDERS or \
+                    u.order in ("garrison", "take_uranium") or u.carried_by is not None or \
+                    not w.in_radiation(u):
+                continue
+            spot = w.radiation_escape(u)
+            if spot is not None:
+                w.cmd_move([u.id], spot[0], spot[1])
+                self.rad_escapes += 1
 
     # -- Sand Mutants (Raiders, section 21) ---------------------------------------
     def _mutant_picket(self) -> Tuple[float, float]:
@@ -6734,7 +7088,10 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             "avoid_waves", "flank_waves", "rear_waves", "route_detours",
             "approach_switches", "failed_approaches", "flank_degrades",
             # bridges (section 32)
-            "bridge_rebuilds")
+            "bridge_rebuilds",
+            # old-world landmarks (section 34)
+            "landmark_garrisons", "uranium_trips", "uranium_loads", "rad_escapes",
+            "loot_grabs")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:

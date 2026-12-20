@@ -48,6 +48,42 @@ from .settings import HEIGHT_SCALE, TILE
 
 K = HEIGHT_SCALE
 
+#: plateaus (section 33): a point higher than this above its ground (an
+#: aircraft, a shot at one) gets less of the ground's lift, fading out at
+#: cruising altitude like the drawn aircraft (view.WorldRenderer._air_gz)
+AIR_FADE_Z = 20.0
+
+
+def point_lift(m, x: float, y: float, z: float = 0.0) -> int:
+    """Screen lift (px) of a point ``z`` above the ground point (x, y) of map
+    ``m``: the plateau lift, faded for airborne points; 0 on flat maps."""
+    if m is None or not getattr(m, "has_levels", False):
+        return 0
+    gz = m.ground_z(x, y)
+    if not gz:
+        return 0
+    if z > AIR_FADE_Z:
+        gz *= max(0.0, 1.0 - z / data.HELI_ALTITUDE)
+    return int(round(gz * K))
+
+
+def projectile_lift(m, p) -> int:
+    """Screen lift of a flying projectile: the lift of its start point at
+    the start, of its target at the end, linear by the share of the flight
+    done (the sim's projectile z stays relative to the ground)."""
+    if m is None or not getattr(m, "has_levels", False):
+        return 0
+    sx, sy = getattr(p, "sx", p.x), getattr(p, "sy", p.y)
+    tx, ty = getattr(p, "tx", p.x), getattr(p, "ty", p.y)
+    ls = point_lift(m, sx, sy, float(getattr(p, "sz", 0.0) or 0.0))
+    lt = 0 if getattr(p, "air", False) else m.lift_px(tx, ty)
+    if ls == lt:
+        return ls
+    done = float(getattr(p, "travelled", 0.0) or 0.0)
+    left = math.hypot(tx - p.x, ty - p.y)
+    f = done / (done + left) if done + left > 0 else 1.0
+    return int(round(ls + (lt - ls) * f))
+
 # weapon id -> (muzzle distance ahead of the shooter centre, muzzle height,
 #               flash radius)
 _MUZZLE = {
@@ -109,6 +145,7 @@ _GLOW_COLORS = {
     "napalm": (255, 214, 120),
     "exhaust": (255, 200, 140),
     "medred": (255, 70, 60),
+    "rad": (180, 255, 70),
 }
 
 # draw layers
@@ -120,7 +157,7 @@ class Particle:
 
     __slots__ = ("kind", "x", "y", "z", "vx", "vy", "vz", "age", "life", "size", "grow",
                  "color", "gravity", "drag", "alpha", "delay", "layer", "ex", "ey", "ez",
-                 "trail", "tag")
+                 "trail", "tag", "lift", "elift")
 
     def __init__(self, kind, x, y, z, life, size=3.0, color="smoke", layer=L_SMOKE,
                  vx=0.0, vy=0.0, vz=0.0, grow=0.0, gravity=0.0, drag=0.0, alpha=1.0,
@@ -141,6 +178,10 @@ class Particle:
         self.ex = self.ey = self.ez = 0.0
         self.trail = 0.0
         self.tag = ""
+        #: plateaus (section 33): screen lift of the ground it was spawned on
+        #: (its z stays relative to that ground) and of its end point
+        self.lift = 0
+        self.elift = 0
 
 
 class _Fire:
@@ -192,6 +233,8 @@ class Effects:
         self.shakes: List[list] = []
         self._tongues: Dict[tuple, List[pygame.Surface]] = {}
         self._beds: Dict[tuple, pygame.Surface] = {}
+        #: lift given to the particles spawned now (a projectile's trail)
+        self._lift_override: Optional[int] = None
 
     # ------------------------------------------------------------------
     # cached images
@@ -397,7 +440,25 @@ class Effects:
     # ------------------------------------------------------------------
     # spawning helpers
     # ------------------------------------------------------------------
+    def _map_levels(self):
+        """The world's map when it has plateaus, else None."""
+        w = self.world
+        m = getattr(w, "map", None) if w is not None else None
+        return m if getattr(m, "has_levels", False) else None
+
+    def _lift_at(self, x: float, y: float, z: float = 0.0) -> int:
+        """Screen lift of the point (x, y, z) (0 on flat maps)."""
+        return point_lift(self._map_levels(), x, y, z)
+
     def _add(self, p: Particle) -> None:
+        m = self._map_levels()
+        if m is not None:
+            lo = self._lift_override
+            p.lift = lo if lo is not None else point_lift(m, p.x, p.y, p.z)
+            if p.kind in ("trail", "bolt"):
+                p.elift = point_lift(m, p.ex, p.ey, p.ez)
+            else:
+                p.elift = p.lift
         if len(self.particles) >= self.MAX_PARTICLES:
             # drop the oldest smoke first to stay bounded
             for i, q in enumerate(self.particles):
@@ -418,6 +479,16 @@ class Effects:
                            vx=rng.uniform(3, 9), vy=rng.uniform(-3, 2),
                            vz=rng.uniform(10, 18), grow=size * 0.9, drag=0.6,
                            alpha=0.75))
+
+    def emit_steam(self, x: float, y: float, z: float = 0.0, size: float = 6.0,
+                   life: float = 3.4) -> None:
+        """A white steam puff billowing up (a cooling tower, section 34)."""
+        rng = self.rng
+        self._add(Particle("puff", x + rng.uniform(-1, 1), y + rng.uniform(-1, 1), z,
+                           life * rng.uniform(0.8, 1.2), size, "steam", L_SMOKE,
+                           vx=rng.uniform(4, 10), vy=rng.uniform(-3, 1),
+                           vz=rng.uniform(12, 20), grow=size * 1.1, drag=0.5,
+                           alpha=0.6))
 
     def emit_dust(self, x: float, y: float, size: float = 3.0) -> None:
         """Low dust cloud kicked up by a moving vehicle."""
@@ -487,6 +558,9 @@ class Effects:
         self._add_decal([x, y, surf, -d // 2, -d // 2, None, False])
 
     def _add_decal(self, dec: list) -> None:
+        lift = self._lift_at(dec[0], dec[1])
+        if lift:
+            dec[4] -= lift          # on a plateau: drawn on the raised top
         if len(self.decals) >= self.MAX_DECALS:
             # remove the oldest scorch (keep wrecks if possible)
             del self.decals[0]
@@ -530,6 +604,8 @@ class Effects:
         p.vx, p.vy, p.vz = (tx - x) / d * speed, (ty - y) / d * speed, (tz - z) / d * speed
         p.ex, p.ey, p.ez = x, y, z
         self._add(p)
+        if p.lift or self._map_levels() is not None:
+            p.elift = self._lift_at(tx, ty, tz)
 
     def sparks(self, x, y, z, n=4, speed=60.0, life=0.3) -> None:
         rng = self.rng
@@ -710,8 +786,8 @@ class Effects:
             try:
                 ckw = {"color": tuple(color)} if color is not None else {}
                 surf, (ax, ay) = self.sprites.building(faction, role, "complete", **ckw)
-                self.sinkers.append([surf.copy(), x0 + ax, y0 + ay, self.time,
-                                     self.SINK_TIME, w * TILE])
+                self.sinkers.append([surf.copy(), x0 + ax, y0 + ay - self._lift_at(x, y),
+                                     self.time, self.SINK_TIME, w * TILE])
                 if len(self.sinkers) > 12:
                     self.sinkers.pop(0)
             except (KeyError, AttributeError, TypeError):
@@ -814,6 +890,25 @@ class Effects:
         p = Particle("cross", x + rng.uniform(-3, 3), y, 12.0, 0.9, 3.0, "heal", L_GLOW,
                      vz=16.0, drag=0.8)
         self._add(p)
+
+    def rad_motes(self, x: float, y: float, n: int = 1, spread: float = 8.0) -> None:
+        """Radiation (section 34): small yellow-green motes drifting up from
+        a unit in a zone, a crate or the reactor."""
+        rng = self.rng
+        for _ in range(n):
+            self._add(Particle("glow", x + rng.uniform(-spread, spread),
+                               y + rng.uniform(-spread, spread) * 0.6, rng.uniform(2.0, 8.0),
+                               rng.uniform(0.5, 0.9), rng.choice((3, 4)), "rad", L_GLOW,
+                               vx=rng.uniform(-3, 3), vy=rng.uniform(-2, 2),
+                               vz=rng.uniform(8, 16), drag=0.5))
+
+    def uranium_flash(self, x: float, y: float, z: float = 6.0, big: bool = False) -> None:
+        """A uranium load taken / delivered: a green glow, a ring, motes."""
+        self._add(Particle("glow", x, y, z, 0.7 if big else 0.5, 26 if big else 14, "rad",
+                           L_GLOW))
+        self._add(Particle("ring", x, y, 0.5, 0.7 if big else 0.5, 4.0, "white", L_GROUND,
+                           grow=110.0 if big else 50.0))
+        self.rad_motes(x, y, 6 if big else 3, 14.0 if big else 6.0)
 
     def med_ready(self, x: float, y: float) -> None:
         """A Patrol Jeep becomes a MedVehicle: a green flash and ring."""
@@ -1137,6 +1232,24 @@ class Effects:
                                    float(event.get("z", 6.0)))
             elif t == "repair_finished":
                 self.repair_done(float(event["x"]), float(event["y"]))
+            elif t == "hospital_heal":
+                # an old hospital heals its holder's infantry (section 34)
+                for tid in event.get("targets", ()) or ():
+                    e = self._entity(tid)
+                    if e is not None:
+                        self.heal_pulse(e.x, e.y)
+            elif t == "loot_cache":
+                self.money_sparkle(float(event["x"]), float(event["y"]), 14.0, 16)
+            elif t in ("uranium_loaded", "uranium_delivered"):
+                self.uranium_flash(float(event["x"]), float(event["y"]),
+                                   big=t == "uranium_delivered")
+            elif t == "uranium_dropped":
+                x, y = float(event["x"]), float(event["y"])
+                self._add(Particle("puff", x, y, 1.0, 0.7, 3.0, "dust", L_LOW, vz=4,
+                                   grow=6, drag=2, alpha=0.5))
+                self.rad_motes(x, y, 4, 6.0)
+            elif t == "uranium_lost":
+                self.water_splash(float(event["x"]), float(event["y"]), 0.6)
             elif t == "reloaded" and event.get("ability") in ("bomb", "ammo", "scanner"):
                 self.sparks(float(event["x"]), float(event["y"]), float(data.PAD_ALTITUDE),
                             5, 40, 0.4)
@@ -1467,9 +1580,12 @@ class Effects:
         """
         seen = set()
         tracked = self._tracked
+        m = self._map_levels()
         for p in projectiles:
             if not getattr(p, "alive", True):
                 continue
+            # trail puffs share the projectile's drawn (interpolated) lift
+            self._lift_override = projectile_lift(m, p) if m is not None else None
             pid = id(p)
             seen.add(pid)
             kind = getattr(p, "kind", "bullet")
@@ -1541,6 +1657,7 @@ class Effects:
                     rec[1], rec[2] = p.x, p.y
             else:
                 rec[1], rec[2] = p.x, p.y
+        self._lift_override = None
         for pid in [k for k in tracked if k not in seen]:
             rec = tracked.pop(pid)
             proj = rec[0]
@@ -1709,7 +1826,7 @@ class Effects:
             if p.age < p.delay:
                 continue
             sx = p.x + ox
-            sy = p.y - p.z * K + oy
+            sy = p.y - p.z * K + oy - p.lift
             if sx < x0 or sx > x1 or sy < y0 or sy > y1:
                 continue
             buckets[p.layer].append(p)
@@ -1719,7 +1836,10 @@ class Effects:
             for p in layer:
                 t = (p.age - p.delay) / p.life if p.life > 0 else 1.0
                 sx = p.x + ox
-                sy = p.y - p.z * K + oy
+                lift = p.lift
+                if p.elift != lift and p.kind == "tracer":
+                    lift += int((p.elift - lift) * min(1.0, t))
+                sy = p.y - p.z * K + oy - lift
                 kind = p.kind
                 if kind == "puff":
                     r = max(1, min(40, int(p.size)))
@@ -1751,7 +1871,7 @@ class Effects:
                     # never draw behind the muzzle
                     if (bx - p.ex) * p.vx + (by - p.ey) * p.vy < 0:
                         bx, by, bz = p.ex, p.ey, p.ez
-                    tx, ty = bx + ox, by - bz * K + oy
+                    tx, ty = bx + ox, by - bz * K + oy - lift
                     pygame.draw.line(surf, (150, 110, 40), (tx, ty), (sx, sy), 3)
                     pygame.draw.line(surf, (255, 240, 170), (tx, ty), (sx, sy), 1)
                 elif kind == "spark":
@@ -1760,7 +1880,7 @@ class Effects:
                 elif kind == "trail":
                     # fading straight trail of a high-velocity round (sniper)
                     if t < 0.9:
-                        ex, ey = p.ex + ox, p.ey - p.ez * K + oy
+                        ex, ey = p.ex + ox, p.ey - p.ez * K + oy - p.elift
                         if t < 0.3:
                             pygame.draw.line(surf, (205, 200, 170), (ex, ey), (sx, sy), 3)
                             pygame.draw.line(surf, (255, 255, 240), (ex, ey), (sx, sy), 1)
@@ -1770,7 +1890,7 @@ class Effects:
                                                     int(205 - 95 * k)), (ex, ey), (sx, sy), 1)
                 elif kind == "bolt":
                     # jagged electric discharge from (x, y, z) to (ex, ey, ez)
-                    ex, ey = p.ex + ox, p.ey - p.ez * K + oy
+                    ex, ey = p.ex + ox, p.ey - p.ez * K + oy - p.elift
                     mx_ = (sx + ex) / 2 + self.rng.uniform(-3, 3)
                     my_ = (sy + ey) / 2 + self.rng.uniform(-3, 3)
                     pygame.draw.lines(surf, (120, 170, 255), False,

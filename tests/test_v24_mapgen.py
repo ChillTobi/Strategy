@@ -8,8 +8,9 @@ from collections import deque
 import pytest
 
 from wasteland import data
-from wasteland.mapgen import (_HOME_PATH_FACTOR, _HOME_PATH_SLACK, DIRT, MOUNTAIN, OIL,
-                              PASSABLE_TILES, SAND, WATER, GameMap, OilField, _Generator)
+from wasteland.mapgen import (_HOME_PATH_FACTOR, _HOME_PATH_SLACK, DIRT, GENERATOR_VERSION,
+                              MOUNTAIN, OIL, PASSABLE_TILES, SAND, WATER, GameMap, OilField,
+                              _Generator)
 from wasteland.preview import (OIL_DOT, PreviewCache, caption, make_key,
                                render_preview)
 from wasteland.settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, max_players
@@ -488,7 +489,8 @@ def test_preview_cache_delivers_maps():
     assert key == make_key(21, 96, 3, "mid", "mountain")
     m = cache.wait(key, 20)
     assert m is not None and not cache.pending(key) and cache.error(key) is None
-    ref = GameMap.generate(21, "medium", 3, map_type="mountain")
+    # (the preview shows a new game's map: the current generator)
+    ref = GameMap.generate(21, "medium", 3, map_type="mountain", generator=GENERATOR_VERSION)
     assert m.tiles == ref.tiles and m.start_positions == ref.start_positions
     assert cache.get(key) is m
     # cached: a new request reuses it, no second generation

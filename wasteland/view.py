@@ -49,6 +49,7 @@ from typing import Dict, Optional, Tuple
 import pygame
 
 from . import data, models, stormfx
+from .effects import projectile_lift
 from .sprites import bridge_origin
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
@@ -131,6 +132,10 @@ class WorldRenderer:
     it can spawn wreck hulks and aim tracers at aircraft.
     """
 
+    #: section 33: the map with levels (None: flat; also for renderers built
+    #: without ``__init__`` in tests)
+    _lmap = None
+
     CULL_MARGIN = 96          # px around the view for sprites that stick out
     TALL_MARGIN = 140         # buildings below the view can rise into it
 
@@ -178,10 +183,21 @@ class WorldRenderer:
     def set_world(self, world) -> None:
         """Switch to another world (e.g. after loading a save)."""
         self.world = world
+        #: section 33: the map when it has plateaus (everything standing on
+        #: one is drawn lifted), None on flat maps (no lift work at all)
+        m = getattr(world, "map", None)
+        self._lmap = m if getattr(m, "has_levels", False) else None
         self._memory = {}
         self._memory_t = {}
         self._bridge_mem = {}
         self._bridge_mem_t = {}
+        #: section 34: uranium / loot of landmark sites as the viewer last
+        #: saw them ((pid, site, key) -> n), landmark emitters and their
+        #: emission accumulators
+        self._lm_seen: Dict[tuple, int] = {}
+        self._lm_emit: Optional[list] = None
+        self._lm_acc: Dict[int, float] = {}
+        self._view_world: Optional[Tuple[float, float, float, float]] = None
         fx = self.effects
         if fx is not None:
             if getattr(fx, "sprites", None) is None:
@@ -201,6 +217,57 @@ class WorldRenderer:
                 self._pcolors[p.id] = tuple(col)
         if fx is not None:
             fx.pid_colors = dict(self._pcolors)
+
+    # ------------------------------------------------------------------
+    # plateaus (section 33): screen lift of things standing on high ground
+    # ------------------------------------------------------------------
+    def _lift(self, x: float, y: float) -> int:
+        """Screen lift (px) of the ground point (x, y): 0 on flat maps."""
+        m = self._lmap
+        return m.lift_px(x, y) if m is not None else 0
+
+    def _blift(self, b) -> int:
+        """Screen lift of a building (a footprint is always on one level)."""
+        m = self._lmap
+        if m is None:
+            return 0
+        return m.lift_px((b.tx + b.w * 0.5) * TILE, (b.ty + b.h * 0.5) * TILE)
+
+    def _air_gz(self, u, z: float) -> float:
+        """Ground z added to an aircraft at height ``z`` above its local
+        ground: all of it on the ground / a pad, fading out towards cruising
+        altitude, so nothing jumps when an aircraft crosses a cliff."""
+        m = self._lmap
+        if m is None:
+            return 0.0
+        gz = m.ground_z(u.x, u.y)
+        return gz * max(0.0, 1.0 - z / data.HELI_ALTITUDE) if gz else 0.0
+
+    def _ulift(self, u) -> int:
+        """Screen lift of a unit: its ground lift, or for an aircraft the
+        fading ground lift of :meth:`_air_gz`."""
+        m = self._lmap
+        if m is None:
+            return 0
+        if getattr(u.defn, "flying", False):
+            return int(round(self._air_gz(u, getattr(u, "z", 0.0)) * K))
+        return m.lift_px(u.x, u.y)
+
+    def _tile_lift(self, tx: int, ty: int) -> int:
+        """Screen lift of the centre of tile (tx, ty)."""
+        m = self._lmap
+        return m.lift_px((tx + 0.5) * TILE, (ty + 0.5) * TILE) if m is not None else 0
+
+    def _elev_top(self, u) -> float:
+        """High-ground range factor of ``u`` against level-0 ground (1.0 on
+        flat maps / for duck-typed entities)."""
+        if self._lmap is None:
+            return 1.0
+        fn = getattr(u, "elev_top_mult", None)
+        try:
+            return float(fn()) if fn is not None else 1.0
+        except (AttributeError, TypeError):
+            return 1.0
 
     def _ckw(self, e) -> dict:
         """``color=`` keyword for the sprite calls of ``e``'s owner (empty for
@@ -519,6 +586,8 @@ class WorldRenderer:
         if hasattr(self.terrain, "draw_ruins"):
             self.terrain.draw_ruins(surf, cam_x, cam_y, vr)
         self._draw_site_models(surf, viewer_pid, ox, oy, vr)
+        self._draw_landmark_items(surf, viewer_pid, ox, oy, vr)
+        self._view_world = (cam_x, cam_y, cam_x + vr.w, cam_y + vr.h)
 
         # ---- gather visible entities ----------------------------------
         m = self.CULL_MARGIN
@@ -559,16 +628,17 @@ class WorldRenderer:
                 s, (ax, ay) = sp.wall_shadow(b.faction, self._wall_mask(b), self._bstate(b))
             else:
                 s, (ax, ay) = sp.building_shadow(b.faction, b.role, self._bstate(b))
-            surf.blit(s, (b.tx * TILE + ox + ax, b.ty * TILE + oy + ay))
+            boy = oy - self._blift(b)
+            surf.blit(s, (b.tx * TILE + ox + ax, b.ty * TILE + boy + ay))
             ov = self._overlay_stage(b)
             if ov and hasattr(sp, "building_overlay_shadow"):
                 osh = sp.building_overlay_shadow(b.faction, b.role, ov)
                 if osh is not None:
                     s, (ax, ay) = osh
-                    surf.blit(s, (b.tx * TILE + ox + ax, b.ty * TILE + oy + ay))
+                    surf.blit(s, (b.tx * TILE + ox + ax, b.ty * TILE + boy + ay))
         for u in ground:
             s, (ax, ay) = sp.unit_shadow(u.faction, u.role, u.angle)
-            surf.blit(s, (u.x + ox + ax, u.y + oy + ay))
+            surf.blit(s, (u.x + ox + ax, u.y + oy + ay - self._ulift(u)))
 
         # ---- buildings + ground units, y-sorted ------------------------
         items = [(self._sort_y(b), 0, b) for b in buildings + ghosts]
@@ -601,13 +671,20 @@ class WorldRenderer:
         for u in air:
             z = getattr(u, "z", 0.0)
             s, (ax, ay) = sp.unit_shadow(u.faction, u.role, u.angle)
-            gx, gy = self.air_shadow_offset(z)
-            surf.blit(s, (u.x + gx + ox + ax, u.y + gy + oy + ay))
+            # on a plateau the shadow lies on the raised ground, offset by the
+            # drawn height above it
+            glift = self._lift(u.x, u.y)
+            zs = z
+            if glift:
+                zs = max(0.0, z + self._air_gz(u, z) - glift / K)
+            gx, gy = self.air_shadow_offset(zs)
+            aoy = oy - glift
+            surf.blit(s, (u.x + gx + ox + ax, u.y + gy + aoy + ay))
             cargo = getattr(u, "carried", None)
             if cargo is not None:
                 s, (ax, ay) = sp.unit_shadow(cargo.faction, cargo.role, u.angle)
-                gx, gy = self.air_shadow_offset(max(0.0, z - data.CARRY_HANG_Z))
-                surf.blit(s, (u.x + gx + ox + ax, u.y + gy + oy + ay))
+                gx, gy = self.air_shadow_offset(max(0.0, zs - data.CARRY_HANG_Z))
+                surf.blit(s, (u.x + gx + ox + ax, u.y + gy + aoy + ay))
         for u in air:
             drawn[u.id] = self._draw_unit(surf, u, ox, oy)
 
@@ -645,13 +722,15 @@ class WorldRenderer:
         self._draw_stealth_ranges(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_missile_marks(surf, viewer_pid, ox, oy, vr)
         self._draw_mutant_overlays(surf, selection, viewer_pid, ox, oy, vr)
+        self._draw_radiation(surf, viewer_pid, ox, oy, vr)
         self._draw_sites(surf, viewer_pid, ox, oy, vr)
         self._draw_bridge_bars(surf, viewer_pid, ox, oy, vr)
         self._draw_scanner_rings(surf, ground, viewer_pid, ox, oy)
         for e in buildings:
             r = drawn.get(e.id)
             if r is not None:
-                self._building_overlay(surf, e, r, ox, oy, viewer_pid, selection, hover_id)
+                self._building_overlay(surf, e, r, ox, oy - self._blift(e), viewer_pid,
+                                       selection, hover_id)
         for e in ground + air:
             r = drawn.get(e.id)
             if r is not None:
@@ -730,6 +809,7 @@ class WorldRenderer:
 
     def _draw_building(self, surf, b, ox, oy) -> pygame.Rect:
         sp = self.sprites
+        oy -= self._blift(b)            # on a plateau: drawn on the raised top
         bx = b.tx * TILE + ox
         by = b.ty * TILE + oy
         state = self._bstate(b)
@@ -876,7 +956,7 @@ class WorldRenderer:
         if falling > 0.0:
             z += falling * self.SCANNER_DROP_Z
         sx = u.x + ox
-        sy = u.y - z * K + oy
+        sy = u.y - z * K + oy - self._ulift(u)
         cargo = getattr(u, "carried", None)
         if cargo is not None:
             self._draw_cargo(surf, u, cargo, sx, sy, z)
@@ -921,6 +1001,8 @@ class WorldRenderer:
             self._trophy_light(surf, u, sx, sy)
         if getattr(u, "med_active", False):
             self._med_light(surf, u, sx, sy)
+        if getattr(u, "uranium", 0):
+            self._draw_uranium_load(surf, u, sx, sy)
         return rect
 
     #: MedVehicle light bar ends (body space x, y, z): red left, white right
@@ -950,12 +1032,12 @@ class WorldRenderer:
         for u in ground:
             if not getattr(u, "med_active", False) or u.id not in drawn:
                 continue
-            ux, uy = u.x + ox, u.y + oy - 6
+            ux, uy = u.x + ox, u.y + oy - 6 - self._ulift(u)
             for tid in getattr(u, "med_targets", ()) or ():
                 t = ents.get(tid)
                 if t is None or tid not in drawn:
                     continue
-                tx, ty = t.x + ox, t.y + oy
+                tx, ty = t.x + ox, t.y + oy - self._ulift(t)
                 self._dashed(surf, (ux, uy), (tx, ty - 4), (90, 200, 120), 4.0)
                 rw = 9 + int(2 * pulse)
                 pygame.draw.ellipse(surf, (40, 120, 60),
@@ -1093,8 +1175,14 @@ class WorldRenderer:
         pygame.draw.line(surf, (120, 116, 104), (p0[0] - 1, p0[1]), (p1[0] - 1, p1[1]), 1)
         pygame.draw.rect(surf, (40, 38, 34), (int(p1[0]) - 2, int(p1[1]) - 1, 4, 3))
 
+    def _proj_lift(self, p) -> int:
+        """Screen lift of a projectile: the shooter's lift at its start, the
+        target's at its end, linear by the share of the flight done."""
+        return projectile_lift(self._lmap, p)
+
     def _draw_projectiles(self, surf, projs, ox, oy, vr) -> None:
         fx = self.effects
+        oy0 = oy
         for p in projs:
             if not getattr(p, "alive", True):
                 continue
@@ -1102,6 +1190,9 @@ class WorldRenderer:
             if kind == "bullet":
                 continue        # bullets are shown as tracers by Effects
             z = getattr(p, "z", 0.0)
+            # section 33: the lift is interpolated from the shooter's to the
+            # target's (no sim change: the projectile's z is relative)
+            oy = oy0 - self._proj_lift(p) if self._lmap is not None else oy0
             sx = p.x + ox
             sy = p.y - z * K + oy
             if not vr.collidepoint(sx, sy):
@@ -1164,6 +1255,8 @@ class WorldRenderer:
         if rec is None or rec[2] is not p:
             rec = self._trails[id(p)] = [now, [], p]
         z = float(getattr(p, "z", 0.0))
+        if self._lmap is not None:
+            z += self._proj_lift(p) / K     # drawn height incl. the plateau lift
         pts = rec[1]
         if not pts or (pts[-1][0] - p.x) ** 2 + (pts[-1][1] - p.y) ** 2 + (pts[-1][2] - z) ** 2 > 9.0:
             pts.append((p.x, p.y, z))
@@ -1173,6 +1266,11 @@ class WorldRenderer:
             for k in [k for k, r in self._trails.items() if now - r[0] > 0.5]:
                 del self._trails[k]
         return pts
+
+    def _trail_lift(self, p) -> int:
+        """The lift already in ``oy`` while ``p`` is drawn (trail points carry
+        their own, see :meth:`_trail`)."""
+        return self._proj_lift(p) if self._lmap is not None else 0
 
     def _draw_trail(self, surf, pts, ox, oy, col, width, fade_to_fire=False) -> None:
         """Fading smoke puffs along recorded positions (oldest = faintest)."""
@@ -1195,8 +1293,8 @@ class WorldRenderer:
         scale = 1.0 + min(0.6, z / 160.0)          # nearer the camera at the apex
         r = max(3, 6 - int(z / 40))
         pygame.draw.ellipse(surf, (34, 30, 26), (p.x + ox - r, p.y + oy - 2, 2 * r, 4))
-        self._draw_trail(surf, self._trail(p, "barrel"), ox, oy, (70, 62, 56), 3.0 * scale,
-                         fade_to_fire=True)
+        self._draw_trail(surf, self._trail(p, "barrel"), ox, oy + self._trail_lift(p),
+                         (70, 62, 56), 3.0 * scale, fade_to_fire=True)
         spin = self.anim_time * 11.0 + id(p) % 7
         c, s_ = math.cos(spin), math.sin(spin)
         hl, hw = 6.5 * scale, 4.5 * scale          # half length / half width on screen
@@ -1223,7 +1321,8 @@ class WorldRenderer:
         gx, gy = p.x + z * _SHADOW_DX * 0.5 + ox, p.y + z * _SHADOW_DY * 0.5 + oy
         pygame.draw.line(surf, (40, 36, 30), (gx - ca * 16, gy - sa * 16), (gx + ca * 16, gy + sa * 16),
                          4)
-        self._draw_trail(surf, self._trail(p, "missile"), ox, oy, (196, 194, 188), 3.5)
+        self._draw_trail(surf, self._trail(p, "missile"), ox, oy + self._trail_lift(p),
+                         (196, 194, 188), 3.5)
         # climb rate on its arc (Projectile.update): z ~ sin(frac * pi) * apex
         total = max(1.0, float(getattr(p, "total", 1.0)))
         frac = min(1.0, float(getattr(p, "travelled", 0.0)) / total)
@@ -1295,6 +1394,7 @@ class WorldRenderer:
             if u is None:
                 continue
             uz = getattr(u, "z", 0.0) + (6.0 if getattr(u, "z", 0.0) > 4 else 5.0)
+            boy = oy - self._blift(b)
             x0, y0 = b.tx * TILE, b.ty * TILE
             for i, (px, py, pz) in enumerate(sp.building_tool_points(b.faction, b.role)):
                 # each rig burns in short bursts
@@ -1302,8 +1402,8 @@ class WorldRenderer:
                     continue
                 ex = u.x + rng.uniform(-4.0, 4.0) + (px - b.defn.pad_offset[0]) * 0.18
                 ey = u.y + rng.uniform(-3.0, 3.0)
-                a = (x0 + px + ox, y0 + py - pz * K + oy)
-                e = (ex + ox, ey - uz * K + oy)
+                a = (x0 + px + ox, y0 + py - pz * K + boy)
+                e = (ex + ox, ey - uz * K + boy)
                 self._arc(surf, a, e)
                 if fx is not None:
                     if hasattr(fx, "_glow"):
@@ -1334,8 +1434,10 @@ class WorldRenderer:
         fx = self.effects
         rng = self._rng
         glow = getattr(fx, "_glow", None) if fx is not None else None
+        oy0 = oy
         for u in ground:
             order = getattr(u, "order", "")
+            oy = oy0 - self._ulift(u)
             if order == "repair_building" and getattr(u, "fix_state", "") == "repairing":
                 if now - getattr(u, "last_fire", -99.0) > self.WORK_FLASH:
                     continue
@@ -1511,7 +1613,7 @@ class WorldRenderer:
             grow = min(1.0, max(0.0, now - f.get("start", now)) / self.FIRE_GROW)
             hot = self._fire_hot(f)
             self._fires_vis.append((f, st, grow, hot))
-            sx, sy = x + ox, y + oy
+            sx, sy = x + ox, y + oy - self._lift(x, y)
             rc = r * (0.55 + 0.45 * grow)
             char = fx.char_bed(int(rc))
             cw = char.get_width() // 2
@@ -1569,7 +1671,8 @@ class WorldRenderer:
                 if h < 4:
                     continue
                 img = fx.flame_tongue(h, int(anim + ph * 6.0), hot)
-                blit(img, (sx0 + dx - img.get_width() // 2, sy0 + dy - h + 2))
+                lift = self._lift(f["x"] + dx, f["y"] + dy) if self._lmap is not None else 0
+                blit(img, (sx0 + dx - img.get_width() // 2, sy0 + dy - h + 2 - lift))
             if dt > 0:
                 key = ("f", f.get("id", 0))
                 acc = self._fire_acc.get(key, 0.0) + dt * (0.5 + r / 40.0) * st
@@ -1592,8 +1695,9 @@ class WorldRenderer:
                 pts = [(b.w * TILE / 2.0, b.h * TILE / 2.0, 8.0)]
             x0, y0 = b.tx * TILE, b.ty * TILE
             glow = fx._glow(14, "fire", 7) if hasattr(fx, "_glow") else None
+            boy = oy - self._blift(b)
             for i, (px, py, pz) in enumerate(pts):
-                gx, gy = x0 + px + ox, y0 + py - pz * K + oy
+                gx, gy = x0 + px + ox, y0 + py - pz * K + boy
                 if glow is not None:
                     blit(glow, (gx - 14, gy - 18), special_flags=pygame.BLEND_RGB_ADD)
                 for j, (ddx, scale) in enumerate(((-3, 0.8), (3, 0.9), (0, 1.0))):
@@ -1689,6 +1793,7 @@ class WorldRenderer:
                 a = rng.uniform(0, 2 * math.pi)
                 r = u.defn.radius * rng.uniform(0.6, 1.2)
                 fx.emit_dust(u.x + math.cos(a) * r, u.y + math.sin(a) * r, 3.0)
+        self._landmark_ambient(ground, dt)
         if len(self._dust_acc) > 512:
             self._dust_acc.clear()
         if len(self._amb_acc) > 512:
@@ -1979,8 +2084,8 @@ class WorldRenderer:
             h = ents.get(hid)
             if h is None:
                 continue
-            hx, hy = h.x + ox, h.y - getattr(h, "z", 0.0) * K + oy
-            self._dashed(surf, (px + ox, py + oy), (hx, hy), (255, 190, 80))
+            hx, hy = h.x + ox, h.y - getattr(h, "z", 0.0) * K + oy - self._ulift(h)
+            self._dashed(surf, (px + ox, py + oy - self._blift(b)), (hx, hy), (255, 190, 80))
             self._digit(surf, int(hx) + 9, int(hy) - 12, n + 1)
 
     def _dashed(self, surf, a, b, col, dash: float = 5.0) -> None:
@@ -2020,8 +2125,8 @@ class WorldRenderer:
         if not rally or not getattr(b.defn, "produces", ()):
             return
         sx = (b.tx + b.w / 2.0) * TILE + ox
-        sy = (b.ty + b.h / 2.0) * TILE + oy
-        rx, ry = rally[0] + ox, rally[1] + oy
+        sy = (b.ty + b.h / 2.0) * TILE + oy - self._blift(b)
+        rx, ry = rally[0] + ox, rally[1] + oy - self._lift(rally[0], rally[1])
         d = math.hypot(rx - sx, ry - sy)
         if d < 2:
             return
@@ -2081,7 +2186,7 @@ class WorldRenderer:
                                     float(rv["until"]))
             except (KeyError, TypeError, ValueError):
                 continue
-            c = (x + ox, y + oy)
+            c = (x + ox, y + oy - self._lift(x, y))
             if not vr.inflate(2 * rad, 2 * rad).collidepoint(c):
                 continue
             if rv.get("kind") == "flash":
@@ -2132,7 +2237,7 @@ class WorldRenderer:
             if b.owner != pid and vis is not None and not vis(b, pid):
                 continue
             rad = float(dd.radius_px)
-            c = (b.x + ox, b.y + oy)
+            c = (b.x + ox, b.y + oy - self._blift(b))
             if not vr.inflate(2 * rad, 2 * rad).collidepoint(c):
                 continue
             left = b.detect_t
@@ -2216,7 +2321,7 @@ class WorldRenderer:
             rings = self._query("mark_rings", mk) or {}
             inner = float(rings.get("inner", 0.0) or 0.0)
             outer = float(rings.get("outer", 0.0) or 0.0)
-            c = (x + ox, y + oy)
+            c = (x + ox, y + oy - self._lift(x, y))
             reach = max(rad + 20, outer + 4)
             if not vr.inflate(2 * reach, 2 * reach).collidepoint(c):
                 continue
@@ -2228,6 +2333,12 @@ class WorldRenderer:
                 if bright:
                     self._ring(surf, c, outer, (30, 20, 10), 3, 72, self.anim_time * 0.05)
                 self._ring(surf, c, outer, oc, 1, 72, self.anim_time * 0.05)
+                if self._lmap is not None and bright:
+                    # section 33: how far artillery 1 / 2 levels above reaches
+                    for k, ro in enumerate(rings.get("outer_levels") or ()):
+                        if ro and ro > outer:
+                            self._ring(surf, c, ro, (120, 92, 60) if k else (150, 112, 70),
+                                       1, 96, -self.anim_time * 0.04)
                 if inner > 0:
                     dashes = max(32, int(inner / 4))        # ~25 px dashes
                     if bright:
@@ -2287,7 +2398,7 @@ class WorldRenderer:
             if r is not None:
                 cx, cy = r.centerx, r.centery
             else:
-                cx, cy = tgt.x + ox, tgt.y + oy - z * K
+                cx, cy = tgt.x + ox, tgt.y + oy - z * K - self._ulift(tgt)
             if not vr.inflate(80, 80).collidepoint(cx, cy):
                 if not (sn is not None and d.get("pid") == pid and sn.id in (selection or ())):
                     continue
@@ -2297,7 +2408,7 @@ class WorldRenderer:
             dot = (int(cx + jx), int(cy + jy))
             own = d.get("pid") == pid
             if own and sn is not None and sn.id in (selection or ()):
-                sx, sy = sn.x + ox, sn.y + oy - 6
+                sx, sy = sn.x + ox, sn.y + oy - 6 - self._ulift(sn)
                 pygame.draw.line(surf, (120, 10, 8), (sx, sy), dot, 3)
                 pygame.draw.line(surf, (255, 60, 45), (sx, sy), dot, 1)
             pulse = 0.5 + 0.5 * math.sin(t * 9.0 + tgt.id)
@@ -2333,7 +2444,7 @@ class WorldRenderer:
                 x, y, rad = float(m["x"]), float(m["y"]), max(6.0, float(m["radius"]))
             except (KeyError, TypeError, ValueError):
                 continue
-            c = (x + ox, y + oy)
+            c = (x + ox, y + oy - self._lift(x, y))
             if not vr.inflate(2 * rad + 8, 2 * rad + 8).collidepoint(c):
                 continue
             left = m.get("left")
@@ -2384,6 +2495,10 @@ class WorldRenderer:
                 s, (ax, ay) = sp.neutral_building(faction, "garrison_" + st["kind"])
             except Exception:                      # (sprite banks without the model)
                 continue
+            if st.get("landmark") is not None and hasattr(sp, "building_shadow"):
+                # an old-world landmark (section 34) casts its shadow like a building
+                sh, (sx, sy) = sp.building_shadow(faction, "garrison_" + st["kind"])
+                surf.blit(sh, (bx + sx, by + sy))
             surf.blit(s, (bx + ax, by + ay))
 
     def _draw_sites(self, surf, pid, ox, oy, vr) -> None:
@@ -2405,25 +2520,303 @@ class WorldRenderer:
             if not vr.inflate(60, 60).collidepoint((cx, cy)):
                 continue
             b = world.entities.get(st["bid"]) if st["bid"] is not None else None
+            if not explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
+                continue
+            x, y = int(cx), int(cy + st["h"] * TILE / 2.0 + 4)
             if b is None:
-                if not explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2]:
-                    continue
                 label = str(world.site_capacity(st))
-                x, y = int(cx), int(cy + st["h"] * TILE / 2.0 + 4)
             elif b.owner == pid:
                 label = f"{len(b.passengers)}/{b.defn.garrison}"
                 x, y = int(cx), int(cy + b.h * TILE / 2.0 + 4)
             else:
+                label = ""
+            # old-world landmarks (section 34): uranium loads left / the loot
+            # cache, as the viewer last saw them
+            extra = None
+            if st.get("landmark") is not None:
+                if st["kind"] == "nuclear":
+                    extra = ("rad", self._lm_value(pid, st, "uranium") or 0)
+                elif st["kind"] == "military" and self._lm_value(pid, st, "loot"):
+                    extra = ("loot", 0)
+            if not pygame.font.get_init() or (not label and extra is None):
                 continue
-            if pygame.font.get_init():
-                if self._group_font is None:
-                    self._group_font = pygame.font.Font(None, 15)
-                img = self._group_font.render(
-                    label, True, (255, 255, 255) if b is not None else (206, 204, 196))
-                shade = self._group_font.render(label, True, (10, 10, 8))
-                pos = (x - img.get_width() // 2, y)
-                surf.blit(shade, (pos[0] + 1, pos[1] + 1))
-                surf.blit(img, pos)
+            if self._group_font is None:
+                self._group_font = pygame.font.Font(None, 15)
+            parts = []
+            if label:
+                parts.append((self._group_font.render(
+                    label, True, (255, 255, 255) if b is not None else (206, 204, 196)),
+                    self._group_font.render(label, True, (10, 10, 8))))
+            if extra is not None and extra[0] == "rad":
+                txt = str(extra[1])
+                parts.append(("rad", None))
+                parts.append((self._group_font.render(txt, True, (250, 226, 90)),
+                               self._group_font.render(txt, True, (10, 10, 8))))
+            elif extra is not None:
+                parts.append((self._group_font.render("$", True, (255, 206, 80)),
+                              self._group_font.render("$", True, (10, 10, 8))))
+            gap = 4
+            tw = sum((12 if p[0] == "rad" else p[0].get_width()) for p in parts) + gap * (len(parts) - 1)
+            px = x - tw // 2
+            for img, shade in parts:
+                if img == "rad":
+                    self._trefoil(surf, px + 5, y + 5, 5)
+                    px += 12 + gap
+                    continue
+                surf.blit(shade, (px + 1, y + 1))
+                surf.blit(img, (px, y))
+                px += img.get_width() + gap
+
+    # ------------------------------------------------------------------
+    # old-world landmarks (section 34): uranium, loot, crates, radiation
+    # ------------------------------------------------------------------
+    #: radiation ring / trefoil yellow, the glow of uranium
+    RAD_COL = (236, 206, 46)
+    RAD_GLOW = (170, 255, 70)
+
+    def _lm_value(self, pid: int, st: dict, key: str) -> Optional[int]:
+        """``st[key]`` (uranium loads / loot) as the viewer last saw it: read
+        while the site's core is visible, remembered under the fog; the
+        initial stock until it was ever seen."""
+        world = self.world
+        tx, ty = st["tx"] + st["w"] // 2, st["ty"] + st["h"] // 2
+        mem = self._lm_seen
+        k = (pid, st["id"], key)
+        try:
+            vis = world.tile_visible(pid, tx, ty)
+        except (AttributeError, IndexError, TypeError):
+            vis = True
+        if vis:
+            mem[k] = int(st.get(key, 0) or 0)
+        if k in mem:
+            return mem[k]
+        if key == "uranium":
+            return int(data.URANIUM_PER_SITE)
+        if key == "loot":
+            return int(data.MILITARY_LOOT)
+        return None
+
+    def _site_explored(self, pid: int, st: dict) -> bool:
+        try:
+            explored = self.world.players[pid].explored
+            W = self.world.map.width
+        except (AttributeError, IndexError):
+            return False
+        return bool(explored[(st["ty"] + st["h"] // 2) * W + st["tx"] + st["w"] // 2])
+
+    def _landmark_of_site(self, st: dict):
+        lid = st.get("landmark")
+        lms = getattr(self.world.map, "landmarks", None) or ()
+        if isinstance(lid, int) and 0 <= lid < len(lms):
+            return lms[lid]
+        return None
+
+    @staticmethod
+    def _drum(surf, x: int, y: int, w: int = 7, h: int = 9, glow: float = 0.0) -> None:
+        """A small yellow uranium drum standing at (x, y) (its foot)."""
+        rect = pygame.Rect(x - w // 2, y - h, w, h)
+        pygame.draw.rect(surf, (214, 176, 40), rect, border_radius=2)
+        pygame.draw.rect(surf, (150, 118, 22), (rect.x, rect.y, 2, h), border_radius=2)
+        pygame.draw.line(surf, (30, 28, 24), (rect.x, rect.y + h // 2), (rect.right - 1, rect.y + h // 2), 2)
+        pygame.draw.ellipse(surf, (240, 214, 96), (rect.x, rect.y - 1, w, 3))
+        if glow > 0.0:
+            g = int(60 + 120 * glow)
+            pygame.draw.circle(surf, (g // 2, g, 20), (x, y - h // 2), 2)
+
+    def _trefoil(self, surf, cx: int, cy: int, r: int) -> None:
+        """The radiation sign: three black blades on a yellow disc."""
+        pygame.draw.circle(surf, (14, 12, 10), (cx, cy), r + 1)
+        pygame.draw.circle(surf, self.RAD_COL, (cx, cy), r)
+        for k in range(3):
+            a0 = math.radians(-90 + k * 120 - 30)
+            a1 = math.radians(-90 + k * 120 + 30)
+            pts = [(cx + math.cos(a0) * r * 0.3, cy + math.sin(a0) * r * 0.3)]
+            for j in range(5):
+                a = a0 + (a1 - a0) * j / 4
+                pts.append((cx + math.cos(a) * r * 0.85, cy + math.sin(a) * r * 0.85))
+            pts.append((cx + math.cos(a1) * r * 0.3, cy + math.sin(a1) * r * 0.3))
+            pygame.draw.polygon(surf, (14, 12, 10), pts)
+        pygame.draw.circle(surf, (14, 12, 10), (cx, cy), max(1, int(r * 0.2)))
+
+    def _draw_landmark_items(self, surf, pid, ox, oy, vr) -> None:
+        """Ground props of the landmarks the viewer has explored: the nuclear
+        plant's uranium drums (one per load left, as last seen) at its fuel
+        store, a military base's loot cache while it is there, and the
+        uranium crates dropped by lost carriers (seen ones, glowing)."""
+        world = self.world
+        sites = getattr(world, "sites", None) or ()
+        pulse = 0.5 + 0.5 * math.sin(self.anim_time * 4.0)
+        area = vr.inflate(96, 96)
+        for st in sites:
+            if st.get("landmark") is None or st["kind"] not in ("nuclear", "military"):
+                continue
+            lm = self._landmark_of_site(st)
+            if lm is None:
+                continue
+            spot = lm.spots.get("uranium" if st["kind"] == "nuclear" else "cache")
+            if spot is None:
+                continue
+            sx, sy = int(spot[0] * TILE + 16 + ox), int(spot[1] * TILE + 16 + oy)
+            if not area.collidepoint(sx, sy) or not self._site_explored(pid, st):
+                continue
+            if st["kind"] == "nuclear":
+                n = self._lm_value(pid, st, "uranium") or 0
+                for k, (dx, dy) in enumerate(((-6, -3), (5, -4), (0, 5))[:max(0, min(3, n))]):
+                    self._drum(surf, sx + dx, sy + dy + 4, glow=pulse)
+            else:
+                if not self._lm_value(pid, st, "loot"):
+                    continue
+                for dx, dy, c in ((-7, 2, (96, 104, 64)), (5, 3, (84, 92, 58)), (-1, -5, (106, 112, 70))):
+                    r = pygame.Rect(sx + dx - 6, sy + dy - 7, 12, 9)
+                    pygame.draw.rect(surf, (24, 22, 18), r.move(1, 1))
+                    pygame.draw.rect(surf, c, r)
+                    pygame.draw.line(surf, (60, 64, 40), (r.x, r.centery), (r.right - 1, r.centery))
+                pygame.draw.circle(surf, (255, 206, 80), (sx + 9, sy - 9), 2 + int(pulse * 1.5))
+        drops = getattr(world, "uranium_drops", None) or ()
+        for c in drops:
+            tx, ty = int(c["x"] // TILE), int(c["y"] // TILE)
+            try:
+                if not world.tile_visible(pid, tx, ty):
+                    continue
+            except (AttributeError, IndexError, TypeError):
+                pass
+            sx = int(c["x"] + ox)
+            sy = int(c["y"] + oy - self._lift(c["x"], c["y"]))
+            if not area.collidepoint(sx, sy):
+                continue
+            glow = self._crate_glow(int(10 + 4 * pulse))
+            surf.blit(glow, (sx - glow.get_width() // 2, sy - 5 - glow.get_height() // 2),
+                      special_flags=pygame.BLEND_RGB_ADD)
+            pygame.draw.ellipse(surf, (60, 50, 36), (sx - 8, sy - 2, 16, 5))
+            self._drum(surf, sx - 3, sy + 1, 8, 10, pulse)
+            self._drum(surf, sx + 4, sy + 2, 7, 9, pulse)
+
+    def _crate_glow(self, r: int) -> pygame.Surface:
+        key = ("rad", r)
+        s = self._rect_fill.get(key)
+        if s is None:
+            s = pygame.Surface((2 * r + 1, 2 * r + 1))
+            s.fill((0, 0, 0))
+            for i in range(r, 0, -1):
+                f = 0.55 * (1.0 - i / r) ** 1.5
+                pygame.draw.circle(s, (int(170 * f), int(255 * f), int(70 * f)), (r, r), i)
+            self._rect_fill[key] = s
+        return s
+
+    def _draw_radiation(self, surf, pid, ox, oy, vr) -> None:
+        """A slowly turning dashed yellow ring round every radiation zone the
+        viewer has explored (a faint one at the deadly core), and a small
+        green ring round each seen uranium crate."""
+        world = self.world
+        zones = self._query("radiation_zones")
+        sites = {st["id"]: st for st in getattr(world, "sites", None) or ()}
+        phase = self.anim_time * 0.12
+        for z in zones:
+            c = (z["x"] + ox, z["y"] + oy)
+            R = float(z["radius"])
+            if (c[0] + R < vr.left or c[0] - R > vr.right or c[1] + R < vr.top
+                    or c[1] - R > vr.bottom):
+                continue
+            st = sites.get(z.get("sid"))
+            if st is not None and not self._site_explored(pid, st):
+                continue
+            self._ring(surf, (c[0] + 1, c[1] + 1), R, (40, 34, 10), 2, dashes=36, phase=phase)
+            self._ring(surf, c, R, self.RAD_COL, 2, dashes=36, phase=phase)
+            self._ring(surf, c, float(z["core"]), (196, 172, 50), 1, dashes=24, phase=-phase)
+            self._trefoil(surf, int(c[0]), int(c[1] - R), 7)
+        cr = data.CRATE_RAD_RADIUS * TILE
+        for cd in getattr(world, "uranium_drops", None) or ():
+            try:
+                if not world.tile_visible(pid, int(cd["x"] // TILE), int(cd["y"] // TILE)):
+                    continue
+            except (AttributeError, IndexError, TypeError):
+                pass
+            c = (cd["x"] + ox, cd["y"] + oy - self._lift(cd["x"], cd["y"]))
+            if vr.inflate(2 * cr, 2 * cr).collidepoint(c):
+                self._ring(surf, c, cr, self.RAD_GLOW, 1, dashes=16, phase=phase * 2)
+
+    def _draw_uranium_load(self, surf, u, sx: float, sy: float) -> None:
+        """A bulldozer carrying uranium: a yellow drum strapped on its back,
+        glowing faintly."""
+        ca, sa = math.cos(u.angle), math.sin(u.angle)
+        x = int(sx - ca * 4.5)
+        y = int(sy - sa * 4.5 - 9 * K)
+        g = self._crate_glow(9)
+        surf.blit(g, (x - 9, y - 13), special_flags=pygame.BLEND_RGB_ADD)
+        self._drum(surf, x, y, 7, 9, 0.5 + 0.5 * math.sin(self.anim_time * 4.0))
+
+    def _landmark_emitters(self) -> list:
+        """World-space ambient emitters of the map's landmarks (steam over
+        the cooling tower and from the reactor): ``(x, y, z, kind, site)``."""
+        em = self._lm_emit
+        if em is None:
+            em = []
+            try:
+                from .models import landmark_emitters
+            except ImportError:                     # pragma: no cover
+                landmark_emitters = None
+            m = getattr(self.world, "map", None)
+            for lm in (getattr(m, "landmarks", None) or ()) if landmark_emitters else ():
+                blocks = [(x - lm.tx, y - lm.ty, w, h) for (x, y, w, h) in lm.blocks]
+                site = (lm.site[0] - lm.tx, lm.site[1] - lm.ty)
+                for (x, y, z, kind) in landmark_emitters(lm.kind, lm.w, lm.h, blocks, site):
+                    em.append((lm.tx * TILE + x, lm.ty * TILE + y, z, kind,
+                               (int(lm.centre()[0]), int(lm.centre()[1]))))
+            self._lm_emit = em
+        return em
+
+    def _landmark_ambient(self, ground, dt: float) -> None:
+        """Steam from the explored nuclear plants in view, radiation motes
+        on units hurt by it and over seen uranium crates."""
+        fx = self.effects
+        world = self.world
+        pid = self._viewer
+        rng = self._rng
+        view = self._view_world
+        try:
+            explored = world.players[pid].explored
+            W = world.map.width
+        except (AttributeError, IndexError):
+            return
+        if view is not None:
+            vx0, vy0, vx1, vy1 = view
+            for i, (x, y, z, kind, (ctx, cty)) in enumerate(self._landmark_emitters()):
+                if not (vx0 - 64 < x < vx1 + 64 and vy0 - 64 < y < vy1 + 160):
+                    continue
+                if not explored[cty * W + ctx]:
+                    continue
+                big = kind == "steam_big"
+                acc = self._lm_acc.get(i, rng.random() * 0.3) + dt
+                if acc >= (0.16 if big else 0.45):
+                    acc = 0.0
+                    steam = getattr(fx, "emit_steam", None)
+                    for _ in range(2 if big else 1):
+                        r = 10.0 if big else 3.0
+                        px, py = x + rng.uniform(-r, r), y + rng.uniform(-r, r) * 0.6
+                        if steam is not None:
+                            steam(px, py, z, 7.0 if big else 3.5, 3.6 if big else 2.4)
+                        else:
+                            fx.emit_smoke(px, py, z, 7.0 if big else 3.5, dark=False)
+                self._lm_acc[i] = acc
+        if not hasattr(fx, "rad_motes"):
+            return
+        inrad = getattr(world, "in_radiation", None)
+        if inrad is not None:
+            for u in ground:
+                try:
+                    hot = inrad(u)
+                except (AttributeError, TypeError):
+                    hot = False
+                if hot and rng.random() < dt * 5.0:
+                    fx.rad_motes(u.x, u.y, 1, u.defn.radius * 0.6)
+        for c in getattr(world, "uranium_drops", None) or ():
+            if rng.random() < dt * 2.0:
+                try:
+                    if not world.tile_visible(pid, int(c["x"] // TILE), int(c["y"] // TILE)):
+                        continue
+                except (AttributeError, IndexError, TypeError):
+                    pass
+                fx.rad_motes(c["x"], c["y"], 1, 6.0)
 
     def _draw_mutant_overlays(self, surf, selection, pid, ox, oy, vr) -> None:
         """Sand Mutant (section 21), the viewer's own: a blinking charge with a
@@ -2433,7 +2826,8 @@ class WorldRenderer:
         pulse = 0.5 + 0.5 * math.sin(self.anim_time * 10.0)
         for c in self._query("charges_of", pid):
             try:
-                p = (float(c["x"]) + ox, float(c["y"]) + oy)
+                p = (float(c["x"]) + ox, float(c["y"]) + oy - self._lift(float(c["x"]),
+                                                                           float(c["y"])))
                 left = float(c["left"])
             except (KeyError, TypeError, ValueError):
                 continue
@@ -2455,7 +2849,8 @@ class WorldRenderer:
         sel = set(selection or ())
         for r in self._query("remote_charges_of", pid):
             try:
-                p = (float(r["x"]) + ox, float(r["y"]) + oy)
+                p = (float(r["x"]) + ox, float(r["y"]) + oy - self._lift(float(r["x"]),
+                                                                           float(r["y"])))
                 rad = float(r["range"])
             except (KeyError, TypeError, ValueError):
                 continue
@@ -2473,7 +2868,7 @@ class WorldRenderer:
             if (e.kind != "unit" or e.owner != pid or not e.alive
                     or getattr(e, "dig_state", "") not in ("digging", "dug", "undigging")):
                 continue
-            p = (int(e.x + ox), int(e.y + oy))
+            p = (int(e.x + ox), int(e.y + oy - self._ulift(e)))
             if not vr.inflate(40, 40).collidepoint(p):
                 continue
             k = 1.0 if e.dig_state == "dug" else 0.5
@@ -2491,11 +2886,15 @@ class WorldRenderer:
                     or getattr(u.defn, "stealth", None) is None):
                 continue
             rng = u.ground_range() if hasattr(u, "ground_range") else 0.0
-            c = (u.x + ox, u.y + oy)
-            if rng <= 0 or not vr.inflate(2 * rng + 8, 2 * rng + 8).collidepoint(c):
+            c = (u.x + ox, u.y + oy - self._ulift(u))
+            hi = rng * self._elev_top(u)
+            if rng <= 0 or not vr.inflate(2 * hi + 8, 2 * hi + 8).collidepoint(c):
                 continue
             self._ring(surf, c, rng, (20, 30, 40), 3, 64, self.anim_time * 0.05)
             self._ring(surf, c, rng, (130, 210, 255), 1, 64, self.anim_time * 0.05)
+            if hi > rng + 1:
+                # high ground (section 33): the reach against lower ground
+                self._ring(surf, c, hi, (80, 130, 160), 1, 96, -self.anim_time * 0.04)
 
     def _draw_dead_zones(self, surf, selection, pid, ox, oy, vr) -> None:
         """Selected own fortified artillery: its minimum-range dead zone (a
@@ -2509,12 +2908,16 @@ class WorldRenderer:
             mn = float(getattr(fd, "min_range_px", 0.0) or 0.0)
             if mn <= 0:
                 continue
-            c = (u.x + ox, u.y + oy)
+            c = (u.x + ox, u.y + oy - self._ulift(u))
             rng = u.ground_range() if hasattr(u, "ground_range") else 0.0
-            if not vr.inflate(2 * rng + 8, 2 * rng + 8).collidepoint(c):
+            hi = rng * self._elev_top(u)
+            if not vr.inflate(2 * hi + 8, 2 * hi + 8).collidepoint(c):
                 continue
             if rng > mn:
                 self._ring(surf, c, rng, (210, 170, 90), 1, 56, self.anim_time * 0.08)
+            if hi > rng + 1:
+                # high ground (section 33): the reach against lower ground
+                self._ring(surf, c, hi, (140, 112, 66), 1, 96, -self.anim_time * 0.04)
             r = int(mn)
             key = ("dead", r)
             disc = self._mark_fill.get(key)
@@ -2554,7 +2957,7 @@ class WorldRenderer:
             rad = getattr(u.defn, "sight", 7) * TILE
             k = ((self.anim_time + u.id * 0.31) % self.SCAN_PERIOD) / self.SCAN_PERIOD
             lvl = int(200 * (1.0 - k))
-            c = (u.x + ox, u.y + oy)
+            c = (u.x + ox, u.y + oy - self._ulift(u))
             if lvl > 15:
                 self._ring(surf, c, 6 + (rad - 6) * k, (lvl // 3, lvl, lvl), 1)
             self._ring(surf, c, rad, (44, 110, 126), 1, 30, self.anim_time * 0.25)
@@ -2622,7 +3025,7 @@ class WorldRenderer:
                 continue
             if seen is not None and not seen(b, pid):
                 continue
-            sx, sy = int(b["x"] + ox), int(b["y"] + oy)
+            sx, sy = int(b["x"] + ox), int(b["y"] + oy - self._lift(b["x"], b["y"]))
             big = b["oil"] >= 600
             w, h = (11, 14) if big else (9, 12)
             lit = "fuse" in b and int(self.anim_time * 14) % 2 == 0
@@ -2690,11 +3093,14 @@ class WorldRenderer:
         for j in range(h):
             for i in range(w):
                 ok = per_tile.get((tx + i, ty + j), valid)
-                surf.blit(self._tile_tint(ok), ((tx + i) * TILE + ox, (ty + j) * TILE + oy))
+                tl = self._tile_lift(tx + i, ty + j)
+                surf.blit(self._tile_tint(ok), ((tx + i) * TILE + ox, (ty + j) * TILE + oy - tl))
         if hasattr(self.sprites, "ghost"):
             gs, (gx, gy) = self.sprites.ghost(faction, role)
         else:
             gs, (gx, gy) = self.sprites.building(faction, role, "complete")
+        # on a plateau the ghost stands on the raised top (section 33)
+        oy -= self._lift((tx + w * 0.5) * TILE, (ty + h * 0.5) * TILE)
         surf.blit(gs, (tx * TILE + ox + gx, ty * TILE + oy + gy))
         col = (90, 240, 110) if valid else (250, 70, 50)
         pygame.draw.rect(surf, col, (tx * TILE + ox, ty * TILE + oy, w * TILE, h * TILE), 2)
@@ -2717,7 +3123,7 @@ class WorldRenderer:
         cells = {(x, y) for x, y, ok in segs if ok}
         sp = self.sprites
         for x, y, ok in segs:
-            surf.blit(self._tile_tint(ok), (x * TILE + ox, y * TILE + oy))
+            surf.blit(self._tile_tint(ok), (x * TILE + ox, y * TILE + oy - self._tile_lift(x, y)))
         for x, y, ok in sorted(segs, key=lambda c: (c[1], c[0])):
             if not ok:
                 continue
@@ -2727,7 +3133,7 @@ class WorldRenderer:
                 gs, (gx, gy) = sp.wall_ghost(faction, mask)
             else:
                 gs, (gx, gy) = sp.ghost(faction, pl.get("role", "concrete_wall"))
-            surf.blit(gs, (x * TILE + ox + gx, y * TILE + oy + gy))
+            surf.blit(gs, (x * TILE + ox + gx, y * TILE + oy + gy - self._tile_lift(x, y)))
         cost = pl.get("cost")
         if cost is not None and pygame.font.get_init():
             if self._font is None:
@@ -2735,7 +3141,7 @@ class WorldRenderer:
             x, y, _ = segs[-1]
             n = len(cells)
             txt = self._font.render(f"{n} x  {int(cost)}", True, (250, 236, 180))
-            bx, by = x * TILE + ox + TILE + 4, y * TILE + oy - 4
+            bx, by = x * TILE + ox + TILE + 4, y * TILE + oy - 4 - self._tile_lift(x, y)
             back = pygame.Rect(bx - 3, by - 2, txt.get_width() + 6, txt.get_height() + 3)
             pygame.draw.rect(surf, (16, 16, 14), back)
             pygame.draw.rect(surf, (90, 240, 110) if n else (250, 70, 50), back, 1)

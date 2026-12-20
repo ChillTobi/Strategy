@@ -16,7 +16,7 @@ Scrolling (see :meth:`Camera.update`):
 from __future__ import annotations
 
 import math
-from typing import Iterable, Optional, Tuple
+from typing import Callable, Iterable, Optional, Tuple
 
 import pygame
 
@@ -45,7 +45,19 @@ class Camera:
         self.y = float(y)
         self._drag_anchor: Optional[Tuple[int, int]] = None
         self._drag_cam: Tuple[float, float] = (0.0, 0.0)
+        #: plateaus (section 33): ``GameMap.project`` / ``unproject`` of the
+        #: map shown (set by the game scene; None = a flat map, identity)
+        self.project: Optional[Callable[[float, float], Tuple[float, float]]] = None
+        self.unproject: Optional[Callable[[float, float], Tuple[float, float]]] = None
         self.clamp()
+
+    def set_map(self, game_map) -> None:
+        """Use ``game_map``'s plateau projection (section 33) for the ground
+        conversions; a flat map (or None) keeps them the identity."""
+        if game_map is not None and getattr(game_map, "has_levels", False):
+            self.project, self.unproject = game_map.project, game_map.unproject
+        else:
+            self.project = self.unproject = None
 
     # ------------------------------------------------------------------
     # geometry
@@ -88,7 +100,30 @@ class Camera:
                 int(wy - z * HEIGHT_SCALE - self.y + self.view_rect.y))
 
     def screen_to_world(self, sx: float, sy: float) -> Tuple[float, float]:
+        """Screen px -> *view* coordinates: the flat world point drawn there
+        when nothing were raised (drag boxes, ``World.units_in_rect``)."""
         return (sx - self.view_rect.x + self.x, sy - self.view_rect.y + self.y)
+
+    def view_to_ground(self, vx: float, vy: float) -> Tuple[float, float]:
+        """View coordinates -> the ground point drawn there (a plateau top
+        is drawn raised; a cliff face gives its foot)."""
+        f = self.unproject
+        return f(vx, vy) if f is not None else (vx, vy)
+
+    def screen_to_ground(self, sx: float, sy: float) -> Tuple[float, float]:
+        """Screen px -> the ground point (world px) under it: what clicks,
+        hovering, placement and every world command use."""
+        vx, vy = self.screen_to_world(sx, sy)
+        f = self.unproject
+        return f(vx, vy) if f is not None else (vx, vy)
+
+    def ground_to_screen(self, wx: float, wy: float, z: float = 0.0) -> Tuple[int, int]:
+        """Screen px of the ground point (wx, wy) (``z`` above it), raised
+        with its plateau - :meth:`world_to_screen` for things on the ground."""
+        f = self.project
+        if f is not None:
+            wx, wy = f(wx, wy)
+        return self.world_to_screen(wx, wy, z)
 
     def world_rect(self) -> pygame.Rect:
         """The visible area in world pixels."""
