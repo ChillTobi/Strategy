@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 13
+SYNTH_VERSION = 14
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -77,7 +77,8 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocan
             "missile_ready": 1.0, "lock": 0.15, "death": 0.12, "medic": 1.6, "wrench": 1.3,
             "construct": 2.2, "heli_land": 0.8, "heli_takeoff": 0.8, "rev_light": 0.3,
             "rev_truck": 0.3, "rev_heavy": 0.3, "rev_dozer": 0.3, "storm_gust": 3.0,
-            "geiger_burst": 2.0, "uranium_charge": 1.0}
+            "geiger_burst": 2.0, "uranium_charge": 1.0, "ship_horn": 1.0, "splash": 0.06,
+            "ship_sink": 0.5}
 #: maximum simultaneous instances of one sound
 _MAX_VOICES = {"mg": 4, "rifle": 4, "pistol": 2, "heli_mg": 3, "autocannon": 3, "hq_cannon": 2,
                "flak": 3, "sniper": 2, "cannon": 3, "tank_cannon": 3, "tower_cannon": 2,
@@ -85,7 +86,7 @@ _MAX_VOICES = {"mg": 4, "rifle": 4, "pistol": 2, "heli_mg": 3, "autocannon": 3, 
                "rocket_hit": 3, "flak_burst": 3, "ricochet": 2, "explosion_small": 3,
                "explosion_medium": 3, "explosion_large": 3, "impact": 3, "bomb": 4,
                "bomb_whistle": 3, "crush": 3, "zap": 3, "barrel_impact": 3, "death": 3,
-               "shell_whistle": 2, "crumble": 2}
+               "shell_whistle": 2, "crumble": 2, "splash": 4}
 _DEFAULT_GAP = 0.08
 _DEFAULT_VOICES = 2
 #: per-sound base loudness (multiplies the channel volume)
@@ -107,7 +108,8 @@ _GAIN = {"mg": 0.42, "rifle": 0.38, "pistol": 0.3, "heli_mg": 0.4, "autocannon":
          "missile_ready": 0.6, "lock": 0.45, "death": 0.5, "medic": 0.4, "wrench": 0.4,
          "construct": 0.42, "heli_land": 0.55, "heli_takeoff": 0.55, "rev_light": 0.45,
          "rev_truck": 0.5, "rev_heavy": 0.55, "rev_dozer": 0.5, "storm_gust": 0.6,
-         "geiger_burst": 0.45, "uranium_charge": 0.6}
+         "geiger_burst": 0.45, "uranium_charge": 0.6, "ship_horn": 0.6, "splash": 0.5,
+         "ship_sink": 0.85}
 _VOICE_GAIN = 0.55          # radio acknowledgements (all "voice_*" sounds)
 
 #: mixing categories: priority (higher wins a channel) and simultaneous voices
@@ -119,7 +121,8 @@ _CATEGORY: Dict[str, str] = {}
 for _cat, _names in (
         ("alarm", ("alert", "alarm", "missile_alarm", "power_down")),
         ("boom", ("explosion_small", "explosion_medium", "explosion_large", "bomb",
-                  "missile_blast", "barrel_impact", "ignite", "collapse", "missile_launch")),
+                  "missile_blast", "barrel_impact", "ignite", "collapse", "missile_launch",
+                  "ship_sink")),
         ("cannon", ("cannon", "tank_cannon", "tower_cannon", "impact", "shell_whistle",
                     "sniper", "crumble")),
         ("rocket", ("rocket", "guided_rocket", "rocket_pods", "salvo_rocket", "salvo",
@@ -129,8 +132,8 @@ for _cat, _names in (
         ("voice", ("death",)),
         ("fx", ("crackle", "crush", "zap", "fizzle", "medic", "wrench", "construct", "winch",
                 "clunk", "repair", "hydraulic", "heli_land", "heli_takeoff", "dry_fire",
-                "beacon", "tick")),
-        ("engine", ("rev_light", "rev_truck", "rev_heavy", "rev_dozer"))):
+                "beacon", "tick", "splash")),
+        ("engine", ("rev_light", "rev_truck", "rev_heavy", "rev_dozer", "ship_horn"))):
     for _n_ in _names:
         _CATEGORY[_n_] = _cat
 #: at most this many one-shot voices at once (engine loops come on top)
@@ -184,7 +187,7 @@ _WHISTLE_LEAD = 0.85
 _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": "loop_light",
                  "cannon_truck": "loop_truck", "rocket_truck": "loop_truck", "ifv": "loop_heavy",
                  "catapult_truck": "loop_truck", "flame_tank": "loop_truck", "heavy": "loop_heavy",
-                 "bulldozer": "loop_dozer", "harvester": "loop_harvester", "oil_tanker": "loop_dozer", "corvette": "loop_dozer", "u_boat": "loop_dozer",
+                 "bulldozer": "loop_dozer", "harvester": "loop_harvester", "oil_tanker": "loop_ship", "corvette": "loop_ship", "u_boat": "loop_ship",
                  "light_heli": "rotor_light", "heavy_heli": "rotor_heavy"}
 #: the sandstorm's wind bed (section 27): a loop like the engines, but its
 #: level follows ``World.storm_level()`` instead of the units
@@ -192,10 +195,12 @@ STORM_LOOP = "storm_wind"
 #: the radiation zones' Geiger counter (section 46): a loop whose level
 #: follows the nearest zone (or uranium crate) the player sees near the camera
 GEIGER_LOOP = "geiger"
+#: ships (section 45 of main's naval update): a slow diesel under hull wash
+SHIP_LOOP = "loop_ship"
 LOOP_NAMES = ("loop_light", "loop_truck", "loop_heavy", "loop_dozer", "loop_harvester",
-              "rotor_light", "rotor_heavy", STORM_LOOP, GEIGER_LOOP)
+              SHIP_LOOP, "rotor_light", "rotor_heavy", STORM_LOOP, GEIGER_LOOP)
 _LOOP_GAIN = {"loop_light": 0.2, "loop_truck": 0.22, "loop_heavy": 0.28, "loop_dozer": 0.22,
-              "loop_harvester": 0.16, "rotor_light": 0.26, "rotor_heavy": 0.32,
+              "loop_harvester": 0.16, SHIP_LOOP: 0.3, "rotor_light": 0.26, "rotor_heavy": 0.32,
               STORM_LOOP: 0.42, GEIGER_LOOP: 0.3}
 _LOOP_FADE = 1.6            # volume change per second (fade in / out)
 #: section 14 (R6): rotors are no continuous bed any more - a helicopter given
@@ -218,7 +223,23 @@ _AMBIENT_EVERY = 0.15       # s between two scans of the units near the camera
 #: engine "rev" played when vehicles of this loop class are ordered to move
 _REV_OF_LOOP = {"loop_light": "rev_light", "loop_truck": "rev_truck",
                 "loop_heavy": "rev_heavy", "loop_dozer": "rev_dozer",
-                "loop_harvester": "rev_heavy"}
+                "loop_harvester": "rev_heavy", SHIP_LOOP: "ship_horn"}
+#: order of preference when a group of vehicles is ordered (the last one wins)
+_REV_RANK = ("loop_light", "loop_truck", "loop_dozer", "loop_harvester", "loop_heavy",
+             SHIP_LOOP)
+#: impacts in open water: splash level by warhead (bullets only plink)
+_SPLASH_LEVEL = {"mg": 0.35, "autocannon": 0.45, "sniper": 0.3, "cannon": 0.8, "rocket": 0.75,
+                 "he": 0.9, "bomb": 1.0, "missile": 1.0, "flak": 0.4}
+
+
+def _loop_of(defn, role: str) -> Optional[str]:
+    """Engine / rotor loop class of a unit (None: silent)."""
+    if getattr(defn, "naval", False):
+        return SHIP_LOOP
+    cls = _LOOP_OF_ROLE.get(role)
+    if cls is None:
+        cls = {"vehicle": "loop_truck", "air": "rotor_light"}.get(defn.category)
+    return cls
 
 # -- order acknowledgements ------------------------------------------------------
 #: unit fields compared before / after an input event: a change is an order
@@ -932,6 +953,93 @@ def _storm_gust(rng: random.Random) -> List[float]:
         env = math.sin(math.pi * i / n) ** 2            # swells up and dies away
         out[i] = (body[i] + hiss[i] * 0.25 * env) * env
     return _norm(_mul(_sat(_norm(out, 1.0), 1.4), _fade(n, 0.01, 0.2)), PEAK)
+
+
+# -- ships (main's naval update) ------------------------------------------------------
+def _ship_loop(rng: random.Random, length: float = 2.0) -> List[float]:
+    """Seamless ship bed: a slow, deep marine diesel thudding under the wash
+    of the bow wave and the churn of the screw (whole cycles per loop)."""
+    L = _n(length)
+    diesel = _engine_loop(rng, length=length, fire_hz=13.0, tau=0.03, fc=380.0, jitter=0.15,
+                          res_hz=55.0, res=0.8, rumble_fc=90.0, rumble=0.5, hiss=0.0,
+                          drive=1.5)
+    wash = _norm(_cyclic(_lp, _cyclic(_hp, _noise(rng, L), 180.0), 1400.0), 1.0)
+    churn = _norm(_cyclic(_lp, _cyclic(_lp, _noise(rng, L), 300.0), 300.0), 1.0)
+    out = [0.0] * L
+    p1, p2 = rng.uniform(0, TAU), rng.uniform(0, TAU)
+    for i in range(L):
+        a = TAU * i / L
+        swell = 0.7 + 0.3 * math.sin(a + p1)              # one slow swell per loop
+        slosh = 0.75 + 0.25 * math.sin(5 * a + p2)        # waves slapping the hull
+        out[i] = diesel[i] * 0.7 + wash[i] * 0.45 * swell * slosh + churn[i] * 0.4 * swell
+    return _norm(_sat(_norm(out, 1.0), 1.3), PEAK)
+
+
+def _ship_horn(rng: random.Random, f0: float = 98.0) -> List[float]:
+    """A ship's horn: two slightly detuned, reedy low tones (a fifth apart)
+    swelling in, held, dying away, with a distant echo off the shore."""
+    dur = 1.35
+    n = _n(dur)
+    out = [0.0] * n
+    det = 1.0 + 0.004 * (rng.random() * 2.0 - 1.0)
+    for f, g in ((f0, 1.0), (f0 * 1.5 * det, 0.6)):
+        ph = rng.uniform(0, TAU)
+        for i in range(n):
+            t = i / RATE
+            v = math.sin(TAU * f * t + ph + 0.02 * math.sin(TAU * 4.5 * t))
+            # odd and even harmonics: a brassy reed, not a pure sine
+            v += 0.55 * math.sin(2 * (TAU * f * t + ph)) + 0.35 * math.sin(3 * (TAU * f * t + ph))
+            v += 0.2 * math.sin(4 * (TAU * f * t + ph))
+            out[i] += v * g
+    out = _lp(_sat(_norm(out, 1.0), 1.8), 1600.0)
+    _mix(out, _norm(_bandpass(_noise(rng, n), f0 * 3.0, 2.0), 0.08), 0)   # breath of the air
+    out = _mul(out, _fade(n, 0.12, 0.35))
+    out = _echo(out, 0.42, 0.28, fc=700.0)
+    return _finish(out)
+
+
+def _splash(rng: random.Random) -> List[float]:
+    """Something hits open water: a dull plop, a spray of white noise
+    falling in pitch and the droplets raining back down."""
+    n = _n(0.9)
+    out = [0.0] * n
+    m = _n(0.12)
+    _mix(out, _mul(_sweep(160.0, 60.0, m), _decay(m, 0.04, 0.002)), 0, 0.8)    # the plop
+    spray = _mul(_lp_sweep(_noise(rng, n), 5000.0, 700.0), _decay(n, 0.18, 0.004))
+    _mix(out, _norm(spray, 1.0), 0, 0.9)
+    for _ in range(14):                                     # droplets: tiny rising chirps
+        at = _n(0.12 + 0.6 * rng.random() ** 1.4)
+        k = _n(0.012 + 0.012 * rng.random())
+        if at + k >= n:
+            continue
+        f = 700.0 + 1400.0 * rng.random()
+        _mix(out, _mul(_sweep(f, f * 1.6, k), _decay(k, 0.004, 0.0005)), at,
+             0.12 + 0.12 * rng.random())
+    return _finish(_sat(_norm(out, 1.0), 1.3))
+
+
+def _ship_sink(rng: random.Random) -> List[float]:
+    """A ship going down: the hull groans and tears, water rushes in with a
+    deep roar, then big bubbles gurgle up and fade."""
+    dur = 3.2
+    n = _n(dur)
+    out = [0.0] * n
+    rush = _mul(_lp_sweep(_noise(rng, n), 1400.0, 180.0), _fade(n, 0.08, 1.4))
+    _mix(out, _norm(rush, 1.0), 0, 0.7)
+    _mix(out, _mul(_sweep(55.0, 38.0, n), _fade(n, 0.2, 1.2)), 0, 0.45)       # the deep hull
+    groan = _creak(rng, 1.6, 30.0, 12.0, 380.0)
+    _mix(out, _norm(groan, 1.0), _n(0.1), 0.45)
+    _mix(out, _norm(_metal((92.0, 131.0, 207.0), _n(1.4), 0.5, rng), 1.0), _n(0.05), 0.35)
+    for _ in range(26):                                     # bubbles: rising glugs
+        at = _n(0.6 + 2.3 * rng.random() ** 0.8)
+        k = _n(0.03 + 0.05 * rng.random())
+        if at + k >= n:
+            continue
+        f = 140.0 + 360.0 * rng.random()
+        _mix(out, _mul(_sweep(f, f * 2.2, k), _decay(k, 0.018, 0.002)), at,
+             0.25 + 0.3 * rng.random())
+    out = _mul(out, _fade(n, 0.01, 0.5))
+    return _finish(_sat(_norm(out, 1.0), 1.4))
 
 
 def _geiger_click(rng: random.Random) -> List[float]:
@@ -1807,6 +1915,11 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     add(GEIGER_LOOP, _geiger)
     add("geiger_burst", _geiger_burst)
     add("uranium_charge", _uranium_charge)
+    # -- ships (main's naval update) -------------------------------------------------------
+    add(SHIP_LOOP, _ship_loop)
+    add("ship_horn", _ship_horn, 2, _P2)
+    add("splash", _splash, 3, _P3)
+    add("ship_sink", _ship_sink, 2)
     # -- people --------------------------------------------------------------------------
     for fac in data.FACTION_IDS:
         for kind in ACK_KINDS:
@@ -2517,6 +2630,11 @@ class SoundManager:
             elif t == "impact":
                 w = event.get("warhead")
                 snd = _IMPACT_SOUND.get(w)
+                if event.get("water") and w in _SPLASH_LEVEL:
+                    # a hit in open water throws up a splash (section 45: ships)
+                    self.play("splash", _SPLASH_LEVEL[w], x, y)
+                    if w in ("mg", "autocannon", "sniper", "flak", "cannon"):
+                        return                          # no ricochet / blast off water
                 if w == "ram" or event.get("ram"):
                     self.play("crumble", 0.7, x, y)     # the blade grinds into the target
                 elif snd is not None:
@@ -2740,7 +2858,10 @@ class SoundManager:
         x, y = event.get("x"), event.get("y")
         role = event.get("role")
         if event.get("kind") == "unit":
-            if _unit_category(role) == "infantry":
+            if _unit_naval(role):
+                # a ship goes down: the blast, then the hull groans and gurgles under
+                self.schedule(0.25, "ship_sink", 1.0, x, y)
+            elif _unit_category(role) == "infantry":
                 # a soldier dies: a cry instead of the generic small explosion
                 self._pending = [p for p in self._pending
                                  if not (p[5] is not None and p[5] == (x, y))]
@@ -2837,9 +2958,7 @@ class SoundManager:
                     continue
                 if e.owner != pid and not world.is_visible_to(e, pid):
                     continue
-                cls = _LOOP_OF_ROLE.get(e.role)
-                if cls is None:
-                    cls = {"vehicle": "loop_truck", "air": "rotor_light"}.get(d.category)
+                cls = _loop_of(d, e.role)
                 if d.category == "air":
                     landed = bool(e.landed) or e.z < 2.0
                     rotor = cls if cls in ROTOR_LOOPS else "rotor_light"
@@ -3038,11 +3157,9 @@ class SoundManager:
             next((u for u in units if u.defn.category == "air"), None) or units[0]
         name = None
         if speaker.defn.category == "vehicle" and kind == "move":
-            cls = max((_LOOP_OF_ROLE.get(u.role, "loop_truck") for u in units
+            cls = max(((_loop_of(u.defn, u.role) or "loop_truck") for u in units
                        if u.defn.category == "vehicle"),
-                      key=lambda c: ("loop_light", "loop_truck", "loop_dozer",
-                                     "loop_harvester", "loop_heavy").index(c)
-                      if c in _REV_OF_LOOP else 0)
+                      key=lambda c: _REV_RANK.index(c) if c in _REV_RANK else 0)
             name = _REV_OF_LOOP.get(cls, "rev_truck")
         else:
             fac = speaker.faction if speaker.faction in data.FACTION_IDS else \
@@ -3080,6 +3197,11 @@ class SoundManager:
                     pass
             lp.ch = None
             lp.vol = lp.target = 0.0
+
+
+def _unit_naval(role: str) -> bool:
+    """True if ``role`` is a ship (any faction)."""
+    return any(r == role and getattr(d, "naval", False) for (fac, r), d in data.UNITS.items())
 
 
 def _unit_category(role: str) -> str:

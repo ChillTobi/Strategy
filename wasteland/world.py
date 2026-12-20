@@ -689,6 +689,15 @@ class World(StormMixin, BridgeMixin):
     # ------------------------------------------------------------------
     # events
     # ------------------------------------------------------------------
+    def open_water_at(self, x: float, y: float) -> bool:
+        """True if the point (px) lies on open WATER (not a bridge deck): the
+        sound layer splashes impacts there.  Read-only, no simulation effect."""
+        m = self.map
+        tx, ty = int(x // TILE), int(y // TILE)
+        if not (0 <= tx < m.width and 0 <= ty < m.height):
+            return False
+        return m.tiles[ty * m.width + tx] == WATER
+
     def emit(self, etype: str, **kw) -> None:
         """Queue an event dict for the app (see ARCHITECTURE.md)."""
         kw["type"] = etype
@@ -5877,7 +5886,8 @@ class World(StormMixin, BridgeMixin):
             self._flush_bailouts()
         if self.bridges:
             self.damage_bridges(x, y, r, 0.5 * rc.damage, "bomb", u.owner)
-        self.emit("impact", x=x, y=y, z=0.0, warhead="bomb", splash=r)
+        self.emit("impact", x=x, y=y, z=0.0, warhead="bomb", splash=r,
+                  water=self.open_water_at(x, y))
         self.emit("bomb_explode", pid=u.owner, x=x, y=y, radius=r)
         self.emit("remote_detonated", pid=u.owner, id=u.id, target=t.id, x=x, y=y)
 
@@ -7842,7 +7852,8 @@ class World(StormMixin, BridgeMixin):
             # section 32: splash always, the direct hit only for point fire
             self.damage_bridges(p.x, p.y, splash, p.damage, w.warhead, p.owner,
                                 direct=p.target_id is None, falloff=w.splash_falloff)
-        self.emit("impact", x=p.x, y=p.y, z=p.z, warhead=w.warhead, splash=splash)
+        self.emit("impact", x=p.x, y=p.y, z=p.z, warhead=w.warhead, splash=splash,
+                  water=p.z < 4.0 and self.open_water_at(p.x, p.y))
         if p.kind == "bomb":
             self.emit("bomb_explode", pid=p.owner, x=p.x, y=p.y, radius=w.splash)
         if w.fire is not None or w.ignites:
