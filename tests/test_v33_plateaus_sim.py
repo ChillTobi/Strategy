@@ -1,4 +1,4 @@
-"""Plateaus in the simulation and the AI (ARCHITECTURE.md section 33).
+"""Plateaus in the simulation and the AI (ARCHITECTURE.md section 39).
 
 The plateau map generator lands separately, so these tests paint hand-made
 level maps: a flat DIRT arena with one or two raised rectangles, each with a
@@ -119,7 +119,7 @@ def test_flat_and_old_maps_have_no_levels():
         w1 = World(5, "small", "coalition", generator=gen)
         assert w1.levels is None
         assert all(e._lv is None for e in w1.entities.values())
-    # a plateau map painted flat again (test arenas over generator 3 maps) is flat
+    # a plateau map painted flat again (test arenas over generator 4 maps) is flat
     w2 = arena()
     assert w2.levels is not None
     v = w2.spawn_unit(0, "heavy", T(22), T(22))

@@ -1,4 +1,4 @@
-"""Section 35: water layouts, "lakes" and "islands" (map generator 3).
+"""Section 41: water layouts, "lakes" and "islands" (map generator 4).
 
 Generator 3 picks a water layout per seed (``GameMap.water_layout``, from
 its own "wasteland-water3" stream): High water is "ring" (generator 2's
@@ -27,7 +27,7 @@ from test_v30_water_map import _check_bridges, _without_bridges
 
 
 @functools.lru_cache(maxsize=None)
-def _gen(seed, size, np_=2, map_type="mixed", water="normal", generator=3):
+def _gen(seed, size, np_=2, map_type="mixed", water="normal", generator=4):
     return GameMap.generate(seed, size, np_, map_type=map_type, water=water,
                             generator=generator)
 
@@ -371,11 +371,11 @@ def test_water_levels_and_names():
     assert set(WATER_SUMMARY) == {"high", "lakes", "islands"}
     assert set(WATER_LAYOUTS) == {"high", "lakes", "islands"}
     assert NO_PLANT_LAYOUTS < {lay for v in WATER_LAYOUTS.values() for lay in v}
-    assert GENERATOR_VERSION >= 3
+    assert GENERATOR_VERSION >= 4
 
 
 @pytest.mark.parametrize("water", ["lakes", "islands"])
-@pytest.mark.parametrize("generator", [1, 2])
+@pytest.mark.parametrize("generator", [1, 2, 3])
 def test_older_generators_play_lakes_and_islands_as_normal(water, generator):
     m = GameMap.generate(4, "small", 2, water=water, generator=generator)
     ref = GameMap.generate(4, "small", 2, water="normal", generator=generator)
@@ -412,7 +412,7 @@ def test_map_dict_round_trip_regenerates_the_layout(args):
 # high water layouts
 # ---------------------------------------------------------------------------
 
-#: today's generator 3 "high" maps whose layout pick is "ring" (recorded
+#: today's generator 4 "high" maps whose layout pick is "ring" (recorded
 #: before the layouts were added: the ring layout is that map, byte for byte)
 RING = [
     (10, "medium", 2, "open", "958fe7e297c965d8f2f37af77a3300ff", "7b84866d8eb348ff",
@@ -437,7 +437,7 @@ def _options(size, np_, water):
     import random
     n = MAP_SIZES[size]
     return _Generator(GameMap(n, n, 0), random.Random(0), np_, water=water,
-                      generator=3).layout_options()
+                      generator=4).layout_options()
 
 
 def test_layout_options():
@@ -548,5 +548,5 @@ def test_lakes_and_islands_share_the_starts():
                                   (2323, 5, "open", "islands"), (2281, 2, "open", "islands")])
 def test_giant_water_layout_generation_time(args):
     t = time.perf_counter()
-    GameMap.generate(args[0], "giant", args[1], map_type=args[2], water=args[3], generator=3)
+    GameMap.generate(args[0], "giant", args[1], map_type=args[2], water=args[3], generator=4)
     assert time.perf_counter() - t < 2.0, args

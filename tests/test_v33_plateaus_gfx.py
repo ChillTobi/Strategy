@@ -1,4 +1,4 @@
-"""Plateaus (high ground), graphics and picking (ARCHITECTURE.md section 33).
+"""Plateaus (high ground), graphics and picking (ARCHITECTURE.md section 39).
 
 Terrain chunks bake the plateaus (raised tops, walls, ramps, cast shadows),
 the minimap / preview shade them, the fog reaches over a raised rim, the view

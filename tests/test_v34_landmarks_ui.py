@@ -1,5 +1,5 @@
 """Old-world landmarks, railways, radiation and uranium: graphics and UI
-(ARCHITECTURE.md section 34).
+(ARCHITECTURE.md section 40).
 
 Models (core buildings and the baked compound scenery), the terrain (baked
 scenery, pads and markings, railways, radiation tint), the preview and the
@@ -36,7 +36,7 @@ def bank():
 @pytest.fixture(scope="module")
 def map3():
     """A generator-3 map with every landmark kind (seed 3, large)."""
-    m = GameMap.generate(3, "large", 2, generator=3)
+    m = GameMap.generate(3, "large", 2, generator=4)
     assert {lm.kind for lm in m.landmarks} == set(KINDS)
     return m
 
@@ -45,7 +45,7 @@ def map3():
 def world3():
     w = World(3, "medium", fog_of_war=False,
               players=[{"faction": "coalition"}, {"faction": "raiders"}])
-    assert w.map.generator == 3 and w.map.landmarks
+    assert w.map.generator == 4 and w.map.landmarks
     return w
 
 

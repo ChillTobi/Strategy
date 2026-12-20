@@ -3249,7 +3249,7 @@ def _garrison(floors: int, size: Optional[Tuple[int, int]] = None):
     """A fortified ruin that infantry can occupy (neutral sites, section 22):
     concrete shell with firing slits, sandbags, a parapet and a team banner.
     ``size``: footprint (default by ``floors``; placeholder looks of the
-    old-world landmarks, section 34, until they get their own models)."""
+    old-world landmarks, section 40, until they get their own models)."""
     def build(f, P):
         w, h = size or {1: (2, 2), 2: (3, 2), 3: (3, 3)}[floors]
         W, H = 32.0 * w, 32.0 * h
@@ -3296,7 +3296,7 @@ def _garrison(floors: int, size: Optional[Tuple[int, int]] = None):
 
 
 # ---------------------------------------------------------------------------
-# old-world landmarks (ARCHITECTURE.md section 34): the garrison cores and the
+# old-world landmarks (ARCHITECTURE.md section 40): the garrison cores and the
 # baked scenery of each compound
 # ---------------------------------------------------------------------------
 
@@ -3355,7 +3355,7 @@ def _ow_banner(m: Model, x: float, y: float, z: float, P=None) -> None:
 
 def _lm_military(f, P):
     """3x3 command bunker: sloped blast walls, sandbagged roof, radar, a
-    camouflage net and the gun position of the base (section 34)."""
+    camouflage net and the gun position of the base (section 40)."""
     W = H = 3 * T
     m = Model()
     m.add(box_at(1, 1, 0, W - 1, H - 1, 1.2, _OW.concrete3))
@@ -3713,7 +3713,7 @@ _BUILDING_BUILDERS = {
     "garrison_low": _garrison(1),
     "garrison_mid": _garrison(2),
     "garrison_high": _garrison(3),
-    # old-world landmarks (section 34): pre-war palette, the same for both factions
+    # old-world landmarks (section 40): pre-war palette, the same for both factions
     "garrison_military": _lm_military,
     "garrison_station": _lm_station,
     "garrison_airport": _lm_airport,

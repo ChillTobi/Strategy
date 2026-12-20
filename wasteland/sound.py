@@ -187,7 +187,7 @@ _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": 
 #: the sandstorm's wind bed (section 27): a loop like the engines, but its
 #: level follows ``World.storm_level()`` instead of the units
 STORM_LOOP = "storm_wind"
-#: the radiation zones' Geiger counter (section 34): a loop whose level
+#: the radiation zones' Geiger counter (section 40): a loop whose level
 #: follows the nearest zone (or uranium crate) the player sees near the camera
 GEIGER_LOOP = "geiger"
 LOOP_NAMES = ("loop_light", "loop_truck", "loop_heavy", "loop_dozer", "loop_harvester",
@@ -914,7 +914,7 @@ def _geiger_click(rng: random.Random) -> List[float]:
 
 
 def _geiger(rng: random.Random, length: float = 2.4) -> List[float]:
-    """Seamless Geiger counter bed (section 34): irregular clicks whose rate
+    """Seamless Geiger counter bed (section 40): irregular clicks whose rate
     swells and settles once per loop over a faint electronic hiss."""
     L = _n(length)
     bed = _norm(_cyclic(_hp, _cyclic(_lp, _noise(rng, L), 6000.0), 1500.0), 1.0)
@@ -1618,7 +1618,7 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     # -- weather (section 27) -------------------------------------------------------------
     add(STORM_LOOP, _storm_wind)
     add("storm_gust", _storm_gust)
-    # -- old-world landmarks (section 34) ------------------------------------------------
+    # -- old-world landmarks (section 40) ------------------------------------------------
     add(GEIGER_LOOP, _geiger)
     add("geiger_burst", _geiger_burst)
     add("uranium_charge", _uranium_charge)
@@ -2426,7 +2426,7 @@ class SoundManager:
             elif t in ("bridge_rebuilt", "bridge_repaired"):
                 self.play("repaired", 1.0, x, y)
             elif t == "uranium_lost":
-                # section 34: a uranium load sinks (anyone's, heard where it happens)
+                # section 40: a uranium load sinks (anyone's, heard where it happens)
                 self.play("fizzle", 0.8, x, y)
             elif event.get("pid") != self.human_pid:
                 return
@@ -2592,7 +2592,7 @@ class SoundManager:
         """(level 0..1, pan) of the Geiger loop: the nearest radiation zone
         (``World.radiation_zones()``) or uranium crate the player has explored /
         sees, by its distance from the camera centre - full inside the zone,
-        fading out over one screen beyond its edge (section 34)."""
+        fading out over one screen beyond its edge (section 40)."""
         lr = self.listener
         zones = getattr(world, "radiation_zones", None)
         if lr is None or zones is None:

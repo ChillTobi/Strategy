@@ -51,10 +51,10 @@ SAND, DIRT, ROCK, ROAD, RUBBLE, WATER, MOUNTAIN, RUIN, OIL = range(9)
 #: tiles are plain WATER again; the :class:`Bridge` object stays.  Everything
 #: that draws or floats on water treats BRIDGE as water (``WATER_SURFACE``).
 BRIDGE = 9
-#: plateau rim (generator 3+): impassable, unbuildable, drawn as the raised
+#: plateau rim (generator 4+): impassable, unbuildable, drawn as the raised
 #: edge and its wall.  ``GameMap.levels`` holds the plateau's level.
 CLIFF = 10
-#: slope from level L-1 up to level L (generator 3+): passable, unbuildable.
+#: slope from level L-1 up to level L (generator 4+): passable, unbuildable.
 #: ``GameMap.levels`` holds L (the upper level); ``GameMap.ramps`` the
 #: direction one climbs (RAMP_N / RAMP_E / RAMP_S / RAMP_W).
 RAMP = 11
@@ -74,11 +74,11 @@ WATER_SURFACE = frozenset((WATER, BRIDGE))
 #: ground speed multiplier per tile type
 SPEED_MULT: Dict[int, float] = {ROAD: 1.15, SAND: 0.9, RUBBLE: 0.75, BRIDGE: 1.1,
                                 RAMP: 0.85}
-#: ground speed on a railway tile (``GameMap.rail``, generator 3+), whatever
+#: ground speed on a railway tile (``GameMap.rail``, generator 4+), whatever
 #: the tile below; the holder of a train station gets data.RAIL_HOLDER_MULT more
 RAIL_SPEED_MULT = 1.2
 
-#: plateaus (generator 3+): world z per level; a level-L top is drawn
+#: plateaus (generator 4+): world z per level; a level-L top is drawn
 #: LEVEL_Z * L * HEIGHT_SCALE px higher on screen.  Keep LEVEL_Z * MAX_LEVEL *
 #: HEIGHT_SCALE <= one tile (the chunk renderer and picking rely on it).
 LEVEL_Z = 20.0
@@ -91,9 +91,10 @@ assert MAX_LIFT <= TILE
 
 #: current map generator.  New games use it; saves without a "generator" key
 #: are generator 1 (the maps before water levels and bridges) and regenerate
-#: exactly as they were.  2: water levels and bridges; 3: plateaus (levels,
-#: cliffs, ramps), old-world landmarks and railways.
-GENERATOR_VERSION = 3
+#: exactly as they were.  2: water levels and bridges; 3: 2x2 oil fields;
+#: 4: plateaus (levels, cliffs, ramps), old-world landmarks, railways and the
+#: water layouts, "lakes" and "islands".
+GENERATOR_VERSION = 4
 #: longest bridge span (water tiles)
 BRIDGE_MAX_LEN = 8
 
@@ -154,7 +155,7 @@ class OilField:
 
 
 class Landmark:
-    """An old-world compound (generator 3+): military base, train station,
+    """An old-world compound (generator 4+): military base, train station,
     airport, hospital or nuclear plant.
 
     ``tx, ty, w, h``: the compound rect (tiles; a passable 1-tile ring lies
@@ -241,7 +242,7 @@ class Bridge:
 
 
 class Island:
-    """One island of an "islands" map (generator 3, derived, never saved).
+    """One island of an "islands" map (generator 4, derived, never saved).
 
     ``id`` is its index in ``GameMap.islands`` (and its value in
     ``GameMap.island_of``); ``area`` its tiles (any terrain but open water);
@@ -407,13 +408,13 @@ class GameMap:
         self.generator = 1              # see GENERATOR_VERSION
         self.bridges: List[Bridge] = []
         self._bridge_of = [-1] * (width * height)
-        #: plateaus (generator 3+): level per tile (0..MAX_LEVEL; CLIFF: the
+        #: plateaus (generator 4+): level per tile (0..MAX_LEVEL; CLIFF: the
         #: plateau it rims; RAMP: the upper level), climb direction per ramp
         #: tile (0 = no ramp); ``has_levels`` False = flat map (fast paths)
         self.levels = bytearray(width * height)
         self.ramps = bytearray(width * height)
         self.has_levels = False
-        #: old-world landmarks and railways (generator 3+)
+        #: old-world landmarks and railways (generator 4+)
         self.landmarks: List[Landmark] = []
         self.rail = bytearray(width * height)          # 1 = railway track
         self.rails: List[List[Tuple[int, int]]] = []   # track runs (drawing)
@@ -422,7 +423,7 @@ class GameMap:
         #: the layout id (``WATER_LAYOUTS``; "" for water "normal" and on
         #: generator 1), deep water (1 = open sea / great lake water: never
         #: bridged, forded or dried; on "high" the river network's water
-        #: between its bridges; generator 3 only)
+        #: between its bridges; generator 4 only)
         self.water_layout = ""
         self.deep = bytearray(width * height)
         #: "islands" only: island id per tile (-1 = water) and the islands
@@ -482,7 +483,7 @@ class GameMap:
                 out[i] -= 1
         return out
 
-    # -- plateau heights and screen projection (generator 3+) ---------------
+    # -- plateau heights and screen projection (generator 4+) ---------------
     def ground_z(self, x: float, y: float) -> float:
         """Terrain z (world px) of the ground point (x, y) (world px): level *
         LEVEL_Z on a plateau top or cliff rim, linear along a ramp (its foot
@@ -706,7 +707,7 @@ class GameMap:
         generator = max(1, min(GENERATOR_VERSION, int(generator)))
         if generator == 1 or water not in WATER_LEVELS:
             water = "normal"
-        if generator < 3 and water in WATER_GEN3:
+        if generator < 4 and water in WATER_GEN3:
             water = "normal"
         m.generator = generator
         m.water = water
@@ -735,7 +736,7 @@ def place_barrels(m: GameMap) -> None:
     taken: List[Tuple[int, int]] = []
     out: List[Tuple[int, int, int]] = []
 
-    # generator 3: never inside a landmark compound or a radiation zone
+    # generator 4: never inside a landmark compound or a radiation zone
     hot = [(lm.centre(), lm.radius + 1.0) for lm in m.landmarks if lm.radius > 0]
     # "islands": only on the ground of an island's main area
     reach = _island_reach(m) if m.island_of is not None else None
@@ -745,7 +746,7 @@ def place_barrels(m: GameMap) -> None:
             return False
         if m.tiles[ty * n + tx] in (OIL, BRIDGE, RAMP) or (tx, ty) in field_tiles:
             return False
-        if m.has_levels and m.levels[ty * n + tx]:      # generator 3: level 0 only
+        if m.has_levels and m.levels[ty * n + tx]:      # generator 4: level 0 only
             return False
         if reach is not None and not reach[ty * n + tx]:
             return False
@@ -935,7 +936,7 @@ RIVER_BRIDGE_SHIFT = 4
 #: no highway bridge within this many tiles of another bridge
 HIGHWAY_BRIDGE_GAP = 3
 
-# generator 3: water layouts, "lakes" and "islands" (see _Generator._run_v2)
+# generator 4: water layouts, "lakes" and "islands" (see _Generator._run_v2)
 #: the layouts of each water level (``GameMap.water_layout``), picked per
 #: seed from the "wasteland-water3" stream (see :meth:`_Generator.layout_options`)
 WATER_LAYOUTS = {"high": ("ring", "radial", "lake", "bands"),
@@ -959,7 +960,7 @@ ISLAND_MIN_AREA = 150
 #: start centre -> great-lake water at least (home fields and their shore)
 SEA_START_CLEAR = HOME_DRY + 3.0
 
-# generator 3: plateaus (see _Generator.place_plateaus)
+# generator 4: plateaus (see _Generator.place_plateaus)
 #: share of the map the plateaus aim for, per map type
 PLATEAU_SHARE = {"open": 0.07, "mixed": 0.06, "mountain": 0.05}
 #: every plateau tile keeps this far (tiles) from every start centre
@@ -976,7 +977,7 @@ PLATEAU_SPARSE_TRIES = 4
 #: tiles in front of a ramp (foot included) kept open: protected, no oil
 PLATEAU_APRON = 3
 
-# generator 3: old-world landmarks and railways (see _Generator.place_landmarks)
+# generator 4: old-world landmarks and railways (see _Generator.place_landmarks)
 #: landmark compounds (bar the nuclear plant) keep this far from a start
 #: centre, plus half their longer side
 LANDMARK_KEEP = 12.0
@@ -1293,7 +1294,7 @@ class _Generator:
         self._home_mode = False
         #: generator 2: the carve may ford the network if nothing else works
         self._net_ford_ok = True
-        # generator 3 state (None / empty on generators 1 and 2)
+        # generator 4 state (None / empty on generators 1 to 3)
         #: plateau level / ramp direction per tile; 1 = within 3 tiles of a
         #: plateau (other plateaus and oil keep off it)
         self.levels: Optional[bytearray] = None
@@ -1306,9 +1307,9 @@ class _Generator:
         self.lm_owned: Optional[bytearray] = None
         #: water layout (``WATER_LAYOUTS``; "" for "normal" / generator 1)
         self.layout = ""
-        #: generator 3 "lakes" / "islands": the deep water (``keep_water``)
+        #: generator 4 "lakes" / "islands": the deep water (``keep_water``)
         #: is a hard wall for every carve (no ford, no link bridge over it)
-        self._deep_wall = generator >= 3 and water in WATER_GEN3
+        self._deep_wall = generator >= 4 and water in WATER_GEN3
         #: the layout has dry ground at the map centre for the nuclear plant
         self.has_plant_spot = True
         #: "islands"/"lakes": land area id per tile (-1 = deep water), see
@@ -1764,7 +1765,7 @@ class _Generator:
         n, rng = self.n, self.rng
         fields: List[OilField] = []
         self.oil_mark = bytearray(n * n)  # 1 = oil or keep-out ring
-        if self.pkeep is not None:        # generator 3: no oil on / at plateaus
+        if self.pkeep is not None:        # generator 4: no oil on / at plateaus
             self.oil_mark[:] = self.pkeep
 
         for p in range(self.np):
@@ -2359,7 +2360,7 @@ class _Generator:
         for r in self.ruins:
             for (x, y) in r.tiles():
                 owned[self.idx(x, y)] = 1
-        if self.lm_owned is not None:     # generator 3: landmark scenery / cores
+        if self.lm_owned is not None:     # generator 4: landmark scenery / cores
             for i, o in enumerate(self.lm_owned):
                 if o:
                     owned[i] = 1
@@ -2460,7 +2461,7 @@ class _Generator:
                             d = math.hypot(x - cx, y - cy) / 6.0
                             k = max(0.0, 1.0 - d) * 0.8
                             h[i] = h[i] * (1 - k) + 3.0 * k
-        # generator 3: landmark compounds (rect + ring) are level, like a site
+        # generator 4: landmark compounds (rect + ring) are level, like a site
         for lm in self.landmarks:
             cells = [y * n + x for y in range(lm.ty - 1, lm.ty + lm.h + 1)
                      for x in range(lm.tx - 1, lm.tx + lm.w + 1) if self.inb(x, y)]
@@ -2481,7 +2482,7 @@ class _Generator:
         1. noise terrain (high: larger lakes, shores after the rivers)
         2. starts
         3. high: ring channel + spokes + linked lakes (:meth:`add_rivers`;
-           generator 3 picks a layout, :meth:`add_rivers_v3`); generator 3
+           generator 4 picks a layout, :meth:`add_rivers_v3`); generator 4
            "lakes" (:meth:`add_lakes`) / "islands" (:meth:`add_islands`);
            then the damp shores
         4. cities (highways remember the water runs they cross)
@@ -2497,16 +2498,16 @@ class _Generator:
         """
         n = self.n
         high = self.water == "high"
-        wet = high or self.water in WATER_GEN3     # (generator 3 only)
+        wet = high or self.water in WATER_GEN3     # (generator 4 only)
         self.keep_water = bytearray(n * n)
         self.rrng = random.Random(f"wasteland-rivers:{self.m.seed}:{n}:{self.np}")
-        #: the layout pick (generator 3): its own stream, the main and the
+        #: the layout pick (generator 4): its own stream, the main and the
         #: river streams stay as they were
         self.lrand = random.Random(f"wasteland-water3:{self.m.seed}:{n}:{self.np}")
         self.base_terrain(shores=not wet, water_mult=HIGH_LAKE_MULT if high else 1.0)
         self.place_starts()
         if high:
-            if self.generator >= 3:
+            if self.generator >= 4:
                 self.add_rivers_v3()
             else:
                 self.layout = "ring"
@@ -2517,7 +2518,7 @@ class _Generator:
             self.add_islands()
         if wet:
             self._shores()
-        if self.generator >= 3:
+        if self.generator >= 4:
             self.place_plateaus()
         self.place_cities()
         self.clear_starts()
@@ -2532,7 +2533,7 @@ class _Generator:
         if high:
             self._flood_cut_off()
         self.prune_bridges()
-        if self.generator >= 3:
+        if self.generator >= 4:
             self.place_landmarks()
         self.finalise_ruins()
         self.compute_heights()
@@ -2543,7 +2544,7 @@ class _Generator:
                 m._field_of[y * n + x] = f.id
         m.bridges = list(self.bridges)
         m.index_bridges()
-        if self.generator >= 3:
+        if self.generator >= 4:
             self._store_gen3()
         self._store_water()
 
@@ -2677,7 +2678,7 @@ class _Generator:
                     if 0 <= xx < n and 0 <= yy < n and t[yy * n + xx] == MOUNTAIN:
                         t[yy * n + xx] = ROCK
 
-    # -- water layouts (generator 3) -----------------------------------------
+    # -- water layouts (generator 4) -----------------------------------------
     def layout_options(self) -> List[str]:
         """The layouts the "wasteland-water3" stream picks from for this
         water level, player count and map size (``WATER_LAYOUTS``)."""
@@ -2833,7 +2834,7 @@ class _Generator:
                         self.keep_water[i] = 1
 
     def add_rivers_v3(self) -> None:
-        """High water, generator 3: the layout of the river network is
+        """High water, generator 4: the layout of the river network is
         picked per seed (:meth:`layout_options`).  "ring" is
         :meth:`add_rivers` (generator 2's network, byte for byte); "radial":
         spokes from the map edges to a dry central hub (no ring: the hub,
@@ -2909,7 +2910,7 @@ class _Generator:
                                 rr=random.Random(f"wasteland-bands:{self.m.seed}:{n}:{self.np}"))
         return out
 
-    # -- "lakes" (generator 3) -----------------------------------------------
+    # -- "lakes" (generator 4) -----------------------------------------------
     def _inland_ring_radius(self) -> float:
         return max(max(8.0, 0.08 * self.n) + SEA_HALF,
                    (7.0 + SEA_HALF + 8.0) / math.sin(math.pi / max(2, self.np)))
@@ -3069,7 +3070,7 @@ class _Generator:
                     if not kw[i]:
                         t[i] = DIRT
 
-    # -- "islands" (generator 3) ---------------------------------------------
+    # -- "islands" (generator 4) ---------------------------------------------
     def add_islands(self) -> None:
         """Water "islands": one island per player, separated by channels of
         deep water ``2 SEA_HALF`` wide (union of discs along symmetric
@@ -3220,7 +3221,7 @@ class _Generator:
         m.deep = bytearray(n * n)
         m.island_of = None
         m.islands = []
-        if self.generator < 3 or self.water == "normal":
+        if self.generator < 4 or self.water == "normal":
             return
         kw = self.keep_water
         for i in range(n * n):
@@ -3685,7 +3686,7 @@ class _Generator:
                 along = (0.0, 1.0) if horizontal else (1.0, 0.0)
                 ring.append((c + ca * r_ring, c + sa * r_ring, horizontal, along))
             ring_tries.append(ring)
-        if self.layout == "ring":         # (generator 3 layouts without a ring)
+        if self.layout == "ring":         # (generator 4 layouts without a ring)
             groups.append(ring_tries)
         # along the spokes
         spokes = self.river_spokes
@@ -3939,7 +3940,7 @@ class _Generator:
             b.id = k
 
     # ------------------------------------------------------------------------
-    # generator 3: plateaus (high ground)
+    # generator 4: plateaus (high ground)
     # ------------------------------------------------------------------------
 
     def place_plateaus(self) -> None:
@@ -4359,7 +4360,7 @@ class _Generator:
                 rpb[i] = d
 
     # ------------------------------------------------------------------------
-    # generator 3: old-world landmarks and railways
+    # generator 4: old-world landmarks and railways
     # ------------------------------------------------------------------------
 
     def place_landmarks(self) -> None:
@@ -4636,7 +4637,7 @@ class _Generator:
                 del fields[home]
                 for i, g in enumerate(fields):
                     g.id = i
-        # oil keep-out (without the plateau margin generator 3 added to it)
+        # oil keep-out (without the plateau margin generator 4 added to it)
         om = bytearray(n * n)
         for f in fields:
             for (x, y) in f.tiles:
@@ -5114,7 +5115,7 @@ class _Generator:
         return False
 
     def _store_gen3(self) -> None:
-        """Copy the generator 3 results onto the map."""
+        """Copy the generator 4 results onto the map."""
         m, n = self.m, self.n
         if self.levels is not None:
             m.levels = self.levels

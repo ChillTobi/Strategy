@@ -27,7 +27,7 @@ class ContentDuel:
     """Two AIControllers fighting each other; counts the content events."""
 
     def __init__(self, seed, size, d0, d1):
-        # generator 2: these duels pin the maps they were tuned on (generator 3
+        # generator 2: these duels pin the maps they were tuned on (generator 4
         # adds plateaus and landmarks, which changes how the seeded games play out)
         self.world = w = World(seed, size, difficulty=d1, fog_of_war=True, generator=2)
         w.players[0].is_ai = True

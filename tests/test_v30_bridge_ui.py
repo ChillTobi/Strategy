@@ -30,7 +30,7 @@ def high_world():
     """A real generator-2 high-water game (seed 5, small: 12 bridges)."""
     w = World(5, "small", fog_of_war=True, water="high")
     assert w.water == "high" and w.map.generator == GENERATOR_VERSION
-    # (generator 3 picks a water layout per seed: seed 5 small 2p is the
+    # (generator 4 picks a water layout per seed: seed 5 small 2p is the
     # ring network the bridge tests index, see test_v35_water_layouts_map)
     assert w.map.water_layout == "ring"
     assert len(w.map.bridges) >= 4
@@ -736,7 +736,7 @@ def test_new_game_water_option(bank, tmp_path, monkeypatch, res):
     from wasteland.ui_widgets import Dropdown, font
     a, ng = _ng_app(bank, res, tmp_path, monkeypatch)
     dd = ng.water_dd
-    # section 35: four levels in a Dropdown (a four-cell segment does not fit)
+    # section 41: four levels in a Dropdown (a four-cell segment does not fit)
     assert isinstance(dd, Dropdown)
     assert dd.value == "normal"
     assert [v for v, _ in dd.options] == ["normal", "high", "lakes", "islands"]
@@ -796,7 +796,7 @@ def test_preview_keys_generation_and_bridges():
     cache = PreviewCache()
     k = cache.request(5, "small", 2, "mid", "mixed", "high")
     assert k == hk and cache.wait(k, 20) is not None
-    # section 35: lakes / islands keys, the layout the seed picked
+    # section 41: lakes / islands keys, the layout the seed picked
     from wasteland.mapgen import WATER_LAYOUTS
     for level in ("lakes", "islands"):
         lk = make_key(5, "small", 2, water=level)

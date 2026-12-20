@@ -17,7 +17,7 @@ Mouse:
       transport helicopter that should just fly somewhere).
       Alt + right click with only carrying transport helicopters selected:
       UNLOAD AT - fly there and set down ("unload" cursor; open water known
-      to the player shows "invalid" and orders nothing; section 35)
+      to the player shows "invalid" and orders nothing; section 41)
     * middle drag - pan (handled together with the camera)
     * target modes (after an ability button / hotkey of the sidebar): left
       click picks the target, Shift + left click keeps the mode, right click /
@@ -109,7 +109,7 @@ _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242,
                 "collect": (242, 172, 52),
                 "take_uranium": (190, 230, 60), "deliver_uranium": (190, 230, 60),
                 "patrol": (120, 200, 255)}
-#: section 34: the uranium cursors (``World.smart_action`` aliases them to
+#: section 40: the uranium cursors (``World.smart_action`` aliases them to
 #: "collect" / "unload"; :meth:`InputController._uranium_kind` tells them apart)
 URANIUM_CURSORS = ("take_uranium", "deliver_uranium")
 #: colour of patrol routes
@@ -211,7 +211,7 @@ def _make_cursor(kind: str) -> Tuple[pygame.Surface, Tuple[int, int]]:
         pygame.draw.line(s, dark, (bx, by - 3), (bx, by + 3), 2)
         return s, (c, c)
     if kind in ("take_uranium", "deliver_uranium"):
-        # section 34: the radiation trefoil with an arrow (up: load the
+        # section 40: the radiation trefoil with an arrow (up: load the
         # uranium; with a lightning bolt: deliver it for energy)
         col = (236, 206, 46)
         tc = (c - 4, c - 2)
@@ -635,7 +635,7 @@ def _dashed_circle(surf: pygame.Surface, col, center, radius: float, segments: i
 
 
 def _elev_ring(surf: pygame.Surface, col, center, rng: float, e, extra: float = 0.0) -> None:
-    """High ground (section 33): a fainter, finer ring at ``e``'s range
+    """High ground (section 39): a fainter, finer ring at ``e``'s range
     ``rng`` times its high-ground factor against level-0 ground (nothing
     when ``e`` does not stand above the lowest ground)."""
     fn = getattr(e, "elev_top_mult", None)
@@ -2067,13 +2067,13 @@ class InputController:
             return False
         units = self.own_units()
         if units and self._uranium_kind(units, target, target.x, target.y):
-            return False        # section 34: taking / delivering uranium wins
+            return False        # section 40: taking / delivering uranium wins
         return bool(units) and all(
             u.defn.can_repair_buildings and u.hp >= u.max_hp - 1e-6
             and self.world.building_repairable(target, u) for u in units)
 
     def _uranium_kind(self, units, target, wx: float, wy: float) -> str:
-        """Section 34: ``"deliver_uranium"`` when a selected bulldozer carries
+        """Section 40: ``"deliver_uranium"`` when a selected bulldozer carries
         uranium and ``target`` is an own finished main building / power
         plant, ``"take_uranium"`` when a selected bulldozer may load uranium
         at the nuclear plant (free site or own-held building) or the seen
@@ -2154,7 +2154,7 @@ class InputController:
             if act in ("collect", "unload"):
                 ura = self._uranium_kind(units, target, wx, wy)
                 if ura:
-                    return ura              # section 34: the trefoil cursors
+                    return ura              # section 40: the trefoil cursors
             if act in BRIDGE_WORK_CURSORS:
                 return BRIDGE_WORK_CURSORS[act]
             if act in SMART_CURSORS:
@@ -2174,7 +2174,7 @@ class InputController:
 
     def unload_at_units(self) -> List[object]:
         """The selection when it is only flying transports with cargo (the
-        Alt + right-click UNLOAD AT order, section 35), else []."""
+        Alt + right-click UNLOAD AT order, section 41), else []."""
         units = self.own_units()
         if units and all(u.defn.flying and u.defn.can_transport and u.has_cargo
                          for u in units):
@@ -2575,7 +2575,7 @@ class InputController:
                 c = pos
                 _dashed_circle(surf, (255, 170, 80, 120), c, rings["outer"], 96)
                 if getattr(w, "levels", None) is not None:
-                    # section 33: artillery 1 / 2 levels above reaches farther
+                    # section 39: artillery 1 / 2 levels above reaches farther
                     for ro in rings.get("outer_levels") or ():
                         if ro > rings["outer"]:
                             _dashed_circle(surf, (255, 170, 80, 55), c, ro, 128)
@@ -2902,7 +2902,7 @@ class InputController:
         return True
 
     def _draw_landmark_label(self, surf: pygame.Surface) -> bool:
-        """Hover plate over a free, explored old-world landmark (section 34)
+        """Hover plate over a free, explored old-world landmark (section 40)
         or a seen uranium crate: its name and capacity, the holder's bonus,
         the loot cache / uranium left (as last seen) and the radiation
         warning."""

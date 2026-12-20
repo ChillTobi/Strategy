@@ -1,4 +1,4 @@
-"""Water layouts, Lakes and Islands: the UI side (ARCHITECTURE.md section 35).
+"""Water layouts, Lakes and Islands: the UI side (ARCHITECTURE.md section 41).
 
 New Game screen (Water Dropdown, the second preview caption line with the
 layout the seed picked, the status summary), the preview texts, the CLI /
@@ -489,8 +489,8 @@ def test_water_docs_section():
     root = os.path.dirname(here)
     with open(os.path.join(root, "docs", "ARCHITECTURE.md"), encoding="utf-8") as f:
         doc = f.read()
-    assert "## 35. Water layouts, Lakes and Islands" in doc
-    sec = doc[doc.index("## 35."):]
+    assert "## 41. Water layouts, Lakes and Islands" in doc
+    sec = doc[doc.index("## 41."):]
     for level in WATER_LEVELS:
         assert level in sec
     for layouts in WATER_LAYOUTS.values():

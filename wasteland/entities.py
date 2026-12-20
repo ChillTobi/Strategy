@@ -100,7 +100,7 @@ STEALTH_SETTLE = 1.0
 #: reason of the ``cannot_move`` event of fortified / deploying units
 FORTIFIED_REASON = "Fortified - undeploy first"
 #: reason of the ``cannot_move`` event of a ground move order to other land
-#: (section 35: an Islands map - the units drive to the nearest shore)
+#: (section 41: an Islands map - the units drive to the nearest shore)
 NO_LAND_ROUTE_REASON = "No land route - use a transport helicopter"
 #: a ground unit counts as standing in a fire this long after the last burn
 #: pass found it there (the World burns every FIRE_EVERY ticks, < this)
@@ -170,7 +170,7 @@ class Entity:
     """Common base of units and buildings."""
 
     kind = "entity"
-    #: plateaus (section 33): the world's per-tile combat levels
+    #: plateaus (section 39): the world's per-tile combat levels
     #: (``World.levels``) and the map width, set by ``World._attach_terrain``
     #: on every entity of a map with levels; None = flat map (old behaviour,
     #: no elevation maths).  Derived, never saved.
@@ -237,7 +237,7 @@ class Entity:
         """Field of view (tiles): the unit's own sight, but never less than its
         longest weapon reach plus ``data.SIGHT_RANGE_MARGIN`` (5%) - a fortified
         artillery or a tower with more range sees correspondingly further.
-        On a plateau (section 33) x ``data.ELEV_SIGHT_MULT`` of its level."""
+        On a plateau (section 39) x ``data.ELEV_SIGHT_MULT`` of its level."""
         s = max(self.defn.sight, self.max_range() / TILE * data.SIGHT_RANGE_MARGIN)
         if self._lv is not None:
             lv = self.terrain_level
@@ -245,7 +245,7 @@ class Entity:
                 s *= data.ELEV_SIGHT_MULT[min(lv, data.MAX_TERRAIN_LEVEL)]
         return s
 
-    # -- plateaus / high ground (section 33) ------------------------------
+    # -- plateaus / high ground (section 39) ------------------------------
     @property
     def terrain_level(self) -> int:
         """Combat level of the ground this entity stands on (0..2; a ramp
@@ -403,7 +403,7 @@ class Entity:
 
     def weapon_reach(self, world, w: data.WeaponDef, target: "Entity") -> float:
         """Range (px) of weapon ``w`` against ``target`` (high ground included,
-        section 33)."""
+        section 39)."""
         if self._lv is not None:
             return self.weapon_range(w) * self.elev_mult(target)
         return self.weapon_range(w)
@@ -457,7 +457,7 @@ class Entity:
             aligned = abs(angdiff(self.turret_angle, desired)) < 0.2
         elif self.kind == "building":
             # a building gun without a turret model (the old military base's
-            # mounted gun, section 34) fires all around
+            # mounted gun, section 40) fires all around
             self.turret_angle = desired
             aligned = True
         else:
@@ -468,7 +468,7 @@ class Entity:
         if not can_fire or not aligned:
             return
         magazine = self.ammo_max
-        # high ground (section 33): the reach into a ground point of a lower level
+        # high ground (section 39): the reach into a ground point of a lower level
         pmult = (self.elev_mult_level(self.point_level(tx, ty))
                  if point is not None and self._lv is not None else 1.0)
         for i, w in enumerate(self.weapons):
@@ -726,7 +726,7 @@ class Unit(Entity):
         self.bridge_progress = 0.0
         #: attack_ground on a bridge: its id (the unit goes idle once it is down)
         self.fire_bridge: Optional[int] = None
-        # -- old-world landmarks (ARCHITECTURE.md section 34) ------------------------
+        # -- old-world landmarks (ARCHITECTURE.md section 40) ------------------------
         #: bulldozer: uranium loads carried (0 | 1; slower, cannot become a tanker)
         self.uranium = 0
         #: order "take_uranium": the nuclear site / the dropped crate it loads from
@@ -773,7 +773,7 @@ class Unit(Entity):
                "storm_grounded", "storm_spot",
                # bridges (section 32)
                "bridge_id", "bridge_progress", "fire_bridge",
-               # old-world landmarks (section 34)
+               # old-world landmarks (section 40)
                "uranium", "uranium_site", "uranium_drop", "uranium_t", "uranium_bid", "rad_t")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
@@ -1088,7 +1088,7 @@ class Unit(Entity):
         self.designate_id = None        # a new order ends a designation (section 14)
         self.bridge_id = None           # (section 32)
         self.fire_bridge = None
-        self.uranium_site = None        # (section 34; the load itself stays)
+        self.uranium_site = None        # (section 40; the load itself stays)
         self.uranium_drop = None
         self.uranium_t = 0.0
         self.uranium_bid = None
@@ -1202,7 +1202,7 @@ class Unit(Entity):
         if not air:
             speed *= world.speed_mult_at(self.x, self.y, self.owner)
             if self.uranium:
-                speed *= data.URANIUM_SPEED_MULT        # a uranium load (section 34)
+                speed *= data.URANIUM_SPEED_MULT        # a uranium load (section 40)
             if world.time - self.fire_t <= FIRE_HOLD:
                 speed *= data.FIRE_SLOW.get(self.defn.armor, 1.0)   # heavy armour in fire
         budget = speed * dt
@@ -1809,7 +1809,7 @@ class Unit(Entity):
         px, py = pos
         dist = math.hypot(px - self.x, py - self.y)
         minr = self.ground_min_range()
-        # high ground (section 33): recomputed each tick, the unit's level
+        # high ground (section 39): recomputed each tick, the unit's level
         # changes as it moves; ``fire_spot`` gets the base range (per tile)
         erng = rng * self.elev_mult_level(self.point_level(px, py)) \
             if self._lv is not None else rng
@@ -2344,7 +2344,7 @@ class Unit(Entity):
             return
         self.step_move(world, dt)
 
-    # uranium (section 34) ---------------------------------------------------------
+    # uranium (section 40) ---------------------------------------------------------
     def _update_take_uranium(self, world, dt: float) -> None:
         """Order ``take_uranium``: drive next to the nuclear plant (or the
         dropped crate), load for URANIUM_LOAD_TIME (URANIUM_PICKUP_TIME) s,
@@ -3248,7 +3248,7 @@ class Unit(Entity):
             if (not stay and not hold and world.airport_repairs(pad, self)
                     and not world.pad_queue_waiting(pad, self)):
                 self.reload = 1.0
-                return          # a held airport repairs it: it stays until whole (section 34)
+                return          # a held airport repairs it: it stays until whole (section 40)
             if not stay and not hold:
                 self._leave_pad(world, pad, self.rearm_return)
                 return

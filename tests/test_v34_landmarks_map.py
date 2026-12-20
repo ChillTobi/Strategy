@@ -1,7 +1,7 @@
-"""Section 34: old-world landmarks and railways in the map generator
-(generator 3).
+"""Section 40: old-world landmarks and railways in the map generator
+(generator 4).
 
-Every generator 3 map has one nuclear plant at the centre (variant A: it
+Every generator 4 map has one nuclear plant at the centre (variant A: it
 replaces the centre oil field; none where the water layout puts water at the
 centre, ``NO_PLANT_LAYOUTS``), symmetric groups of military bases,
 hospitals and airports (airports on maps of 128+ tiles) within a per-size
@@ -30,7 +30,7 @@ SIZES = (64, 96, 128, 160, 196)
 
 
 @functools.lru_cache(maxsize=None)
-def _gen(seed, size, np_=2, map_type="mixed", water="normal", generator=3):
+def _gen(seed, size, np_=2, map_type="mixed", water="normal", generator=4):
     return GameMap.generate(seed, size, np_, map_type=map_type, water=water,
                             generator=generator)
 
@@ -126,7 +126,7 @@ def test_station_and_airport_turns_are_mirror_free():
 # generators 1 and 2: none
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("generator", [1, 2])
+@pytest.mark.parametrize("generator", [1, 2, 3])
 def test_old_generators_have_no_landmarks(generator):
     m = _gen(4, "large", 4, "mixed", "high", generator)
     assert m.landmarks == [] and not any(m.rail) and m.rails == []
@@ -135,7 +135,7 @@ def test_old_generators_have_no_landmarks(generator):
 
 
 # ---------------------------------------------------------------------------
-# generator 3 maps
+# generator 4 maps
 # ---------------------------------------------------------------------------
 
 def _check_landmarks(m):
@@ -263,15 +263,15 @@ def test_landmarks_are_common():
 
 
 def test_generation_is_deterministic():
-    a = GameMap.generate(31, "huge", 5, map_type="mixed", water="high", generator=3)
-    b = GameMap.generate(31, "huge", 5, map_type="mixed", water="high", generator=3)
+    a = GameMap.generate(31, "huge", 5, map_type="mixed", water="high", generator=4)
+    b = GameMap.generate(31, "huge", 5, map_type="mixed", water="high", generator=4)
     key = lambda m: [(lm.kind, lm.tx, lm.ty, lm.w, lm.h, lm.orient, lm.group, lm.style)
                      for lm in m.landmarks]
     assert key(a) == key(b) and a.rail == b.rail and a.rails == b.rails and a.tiles == b.tiles
 
 
-#: generator 3 landmark layouts recorded when it was introduced (the two
-#: "high" maps re-pinned when generator 3 got its water layouts: "radial",
+#: generator 4 landmark layouts recorded when it was introduced (the two
+#: "high" maps re-pinned when generator 4 got its water layouts: "radial",
 #: and "lake" without a plant)
 GEN3 = [
     (1, "medium", 2, "mixed", "normal",
@@ -414,7 +414,7 @@ def test_an_enclosed_nuclear_plant_is_carved_a_way_out(monkeypatch):
 
     monkeypatch.setattr(mapgen._Generator, "prune_bridges", prune_then_wall)
     monkeypatch.setattr(mapgen._Generator, "place_nuclear", place_nuclear)
-    m = GameMap.generate(3, "medium", 2, map_type="mixed", water="normal", generator=3)
+    m = GameMap.generate(3, "medium", 2, map_type="mixed", water="normal", generator=4)
     assert after == {"flag": True, "real": True}
     n = m.width
     nuc = next(lm for lm in m.landmarks if lm.kind == "nuclear")

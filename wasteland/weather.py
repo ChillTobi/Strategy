@@ -345,7 +345,7 @@ class StormMixin:
                           max_tiles: int = STORM_LAND_SEARCH_TILES
                           ) -> Optional[Tuple[float, float]]:
         """Centre (px) of the nearest tile within ``max_tiles`` of (x, y)
-        where an aircraft can come down / set a vehicle down (section 35):
+        where an aircraft can come down / set a vehicle down (section 41):
         ground as in :meth:`_storm_ground_ok` (land, no deck, no building,
         no fire).  Units standing there are not checked (:meth:`cmd_unload`
         finds a free spot around it).  None: open water all around - the AI

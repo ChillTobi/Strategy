@@ -133,7 +133,7 @@ def _mmss(t: float) -> str:
     return f"{t // 60}:{t % 60:02d}"
 
 
-#: train tooltip line of a transport helicopter on an Islands map (section 35)
+#: train tooltip line of a transport helicopter on an Islands map (section 41)
 ISLANDS_TRANSPORT_LINE = ("Islands map: the only way to move ground units to another island "
                           "- comes out in transport mode")
 
@@ -410,7 +410,7 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
         pygame.draw.circle(surf, dark, (cx, cy), 1)
         return
     if kind == "uranium":
-        # section 34: the radiation trefoil and a lightning bolt (energy)
+        # section 40: the radiation trefoil and a lightning bolt (energy)
         tx, ty = cx - 3, cy
         pygame.draw.circle(surf, dark, (tx, ty), 9)
         pygame.draw.circle(surf, (236, 206, 46), (tx, ty), 8)
@@ -1000,7 +1000,7 @@ class Sidebar:
             self.notify(f"Sandstorm in {eta} s - land your aircraft", "bad")
             n = self.aircraft_over_water()
             if n:
-                # section 35: far out over a lake or the sea there is no land
+                # section 41: far out over a lake or the sea there is no land
                 # within reach when the storm forces them down
                 self.notify(f"Sandstorm coming - {n} aircraft over open water: land them",
                             "bad")
@@ -1012,7 +1012,7 @@ class Sidebar:
 
     def water_train_line(self, defn) -> str:
         """Extra train tooltip line for a transport helicopter on an Islands
-        map (section 35), else ""."""
+        map (section 41), else ""."""
         if getattr(self.game.world, "water", "normal") == "islands" \
                 and getattr(defn, "can_transport", False):
             return ISLANDS_TRANSPORT_LINE
@@ -1020,7 +1020,7 @@ class Sidebar:
 
     def aircraft_over_water(self) -> int:
         """The human player's aircraft in the air above WATER tiles (the
-        storm warning names them, section 35)."""
+        storm warning names them, section 41)."""
         from .mapgen import WATER
         world = self.game.world
         pid = self.game.pid
@@ -1039,7 +1039,7 @@ class Sidebar:
                 n += 1
         return n
 
-    #: section 34: world events of the old-world landmarks and uranium
+    #: section 40: world events of the old-world landmarks and uranium
     LANDMARK_EVENTS = ("garrison_taken", "loot_cache", "radiation", "uranium_loaded",
                        "uranium_delivered", "uranium_dropped", "uranium_lost")
     #: what an own captured landmark does (ticker text)
@@ -1051,7 +1051,7 @@ class Sidebar:
 
     def _landmark_event(self, ev: dict) -> None:
         """Ticker lines (and minimap pings) for the landmark / uranium events
-        (section 34): own captures with their bonus, an enemy capture the
+        (section 40): own captures with their bonus, an enemy capture the
         player sees, loot, radiation, uranium loaded / delivered / dropped /
         lost."""
         game = self.game
@@ -1728,7 +1728,7 @@ class Sidebar:
             if "tanker" in d.abilities:
                 out.add("tanker")
             if getattr(u, "uranium", 0) or getattr(u, "order", "") == "take_uranium":
-                out.add("deliver_uranium")      # section 34
+                out.add("deliver_uranium")      # section 40
             if d.knife is not None:
                 out.add("knife")
             if d.remote_charge is not None:
@@ -2247,7 +2247,7 @@ class Sidebar:
             b.status, b.status_col = "200 OIL", Theme.TEXT_DIM
 
     def _refresh_deliver_uranium(self, b: ActionButton, units) -> None:
-        """DELIVER URANIUM (section 34): carriers bring their load to the
+        """DELIVER URANIUM (section 40): carriers bring their load to the
         nearest own main building / power plant; the loading progress of a
         bulldozer at the plant / a crate shows as a bar."""
         world = self.game.world
@@ -3004,7 +3004,7 @@ class Sidebar:
             lines = [(f"Produced: {pr}", Theme.GOOD), (f"Consumed: {co}", Theme.WARN)]
             bonus = int(getattr(player, "energy_bonus", 0) or 0)
             if bonus > 0:
-                # section 34: delivered uranium (permanent, part of "Produced")
+                # section 40: delivered uranium (permanent, part of "Produced")
                 n = int(getattr(player, "uranium_loads", 0) or 0)
                 lines.insert(1, (f"Uranium: +{bonus} ({n} load{'s' if n != 1 else ''})",
                                  Theme.GOOD))
@@ -3569,7 +3569,7 @@ class Sidebar:
             pygame.draw.line(surf, self.MM_BRIDGE, a, b, thick)
 
     def _draw_minimap_uranium(self, surf, ox: float, oy: float, k: float) -> None:
-        """Section 34: seen uranium crates as blinking yellow-green dots and
+        """Section 40: seen uranium crates as blinking yellow-green dots and
         the player's own uranium carriers ringed (the landmarks, railways and
         radiation zones are part of the cached minimap base; held ones show
         through the owner's building dot)."""
@@ -3674,7 +3674,7 @@ class Sidebar:
         flash = low and int(self.time * 3) % 2 == 0
         surf.blit(self._bolt, (r.x + 10, r.y + 5))
         if int(getattr(p, "energy_bonus", 0) or 0) > 0:
-            # section 34: a small trefoil next to the bolt - delivered uranium
+            # section 40: a small trefoil next to the bolt - delivered uranium
             _draw_glyph(surf, "uranium_badge", (r.x + 30, r.y + 29), Theme.GOOD)
         txt_col = Theme.BAD if low else Theme.TEXT
         num = blit_text(surf, f"{co} / {pr}", (r.right - 10, r.y + 3), 13, txt_col, bold=True,
@@ -4290,7 +4290,7 @@ class Sidebar:
             info = (world.landmark_info(b.id) if hasattr(world, "landmark_info")
                     and b.role.startswith("garrison_") else None)
             if info is not None:
-                # an old-world landmark (section 34): its holder bonus and stock
+                # an old-world landmark (section 40): its holder bonus and stock
                 if info.get("bonus"):
                     lines.append((("Bonus: " if own else "Holder bonus: ") + info["bonus"],
                                   Theme.GOOD if own else Theme.TEXT_DIM))

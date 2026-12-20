@@ -84,9 +84,9 @@ PROFILES: Dict[str, dict] = {
         engineers=1,            # engineers kept alive
         mutants=0,              # Sand Mutants (Raiders) kept alive: ambush, raids, knife
         ruins=0,                # neutral ruins near the base held by a rifle squad (section 22)
-        landmarks=0,            # old-world landmarks held by a rifle squad (section 34)
-        uranium=False,          # bulldozers fetch uranium from a nuclear plant (section 34)
-        loot=True,              # riflemen grab a military base's loot cache (section 34)
+        landmarks=0,            # old-world landmarks held by a rifle squad (section 40)
+        uranium=False,          # bulldozers fetch uranium from a nuclear plant (section 40)
+        loot=True,              # riflemen grab a military base's loot cache (section 40)
         specialist_gap=300.0,   # least time between two sniper / engineer orders
         wave_engineers=1,       # engineers that go with an attack wave
         raids=False,            # engineers sabotage exposed buildings on their own
@@ -119,7 +119,7 @@ PROFILES: Dict[str, dict] = {
         flank_regroup=False,    # the wave regroups at the flank point before the push
         approach_memory=0.0,    # s a failed approach side is avoided (0 = off)
         sneak_conduct=False,    # flank waves slip past side fights and sieges en route
-        # -- section 35 (Islands): airlifts by transport helicopter; only read
+        # -- section 41 (Islands): airlifts by transport helicopter; only read
         # while some enemy lives on other land (``_island_mode``)
         transports=1,           # transport-mode heavy helicopters kept (lifters)
         airlift_after=600.0,    # earliest first airlift
@@ -245,7 +245,7 @@ RESERVOIR_FULL = 0.10
 RUIN_AFTER = 240.0
 RUIN_SQUAD = 4
 RUIN_RADIUS_TILES = 26.0
-#: old-world landmarks (section 34): earliest time, how far from the base,
+#: old-world landmarks (section 40): earliest time, how far from the base,
 #: squad size (the military base gets a bigger one), value per kind
 LANDMARK_AFTER = 180.0
 LANDMARK_RADIUS_TILES = 40.0
@@ -256,7 +256,7 @@ LANDMARK_VALUE = {"military": 3.0, "hospital": 2.0, "airport": 1.5, "station": 1
 LANDMARK_LOOT_VALUE = 2.0           # extra value of an unlooted military base
 LOOT_GRAB_SQUAD = 2                 # riflemen sent for a loot cache (also on easy)
 LOOT_GRAB_MAX = 3                   # loot grabs per game at most
-#: uranium (section 34): earliest trip, no threat for this long, how far
+#: uranium (section 40): earliest trip, no threat for this long, how far
 #: from the main building a plant / a crate may be
 URANIUM_AFTER = 300.0
 URANIUM_SAFE_S = 25.0
@@ -285,10 +285,10 @@ FAR_RIG_TILES = 18
 #: and the radius (tiles from the building centre) they cover
 DEFENSE_VALUE = {"main_building": (150.0, 10.0), "light_tower": (60.0, 8.0),
                  "cannon_tower": (120.0, 9.0)}
-#: plateaus (section 33): score bonus (tiles of distance) per level of a
+#: plateaus (section 39): score bonus (tiles of distance) per level of a
 #: tower / flak spot in ``_find_spot``
 HIGH_GROUND_SPOT_BONUS = 3.0
-#: plateaus (section 33): offsets (tiles) a siege truck spot also tries
+#: plateaus (section 39): offsets (tiles) a siege truck spot also tries
 #: around each step of its ray (the ray point first)
 _SIEGE_AROUND = ((0, 0), (-2, -2), (0, -2), (2, -2), (-2, 0), (2, 0), (-2, 2), (0, 2), (2, 2))
 #: (enemy faction, role) -> weapon range (tiles) with every range upgrade (section 24)
@@ -369,7 +369,7 @@ FERRY_MIN_TILES = 24
 #: a ferry flight is abandoned after this long (seconds)
 FERRY_TIMEOUT = 120.0
 
-# -- section 35: Lakes / Islands - airlifts (only in ``_island_mode``) ------
+# -- section 41: Lakes / Islands - airlifts (only in ``_island_mode``) ------
 #: vehicles lifted first (anti-air early protects the beachhead)
 LIFT_ORDER = ("heavy", "aa_jeep", "rocket_truck", "ifv", "cannon_truck", "catapult_truck",
               "patrol_jeep", "buggy")
@@ -839,7 +839,7 @@ class AIController:
         self.mutant_dig_t: Dict[int, float] = {}     # uid -> last dig-in attempt
         self.mutant_cmd_t: Dict[int, float] = {}     # uid -> last remote-charge order
         self.ruin_garrisons = 0                      # riflemen sent into neutral ruins
-        self.landmark_garrisons = 0                  # riflemen sent into landmarks (section 34)
+        self.landmark_garrisons = 0                  # riflemen sent into landmarks (section 40)
         self.loot_grabs = 0                          # loot cache grabs (military bases)
         self.uranium_trips = 0                       # bulldozers sent for uranium
         self.uranium_loads = 0                       # carriers sent to deliver it
@@ -920,7 +920,7 @@ class AIController:
         self.emergency_harv = (None, 0.0)            # harvester driving to be sold, since
         self.norig_t: Optional[float] = None         # since when no oil rig stands
         self._desig_t: Dict[int, float] = {}         # sniper -> start of its designation
-        # --- section 35: Lakes / Islands (airlifts; used only in _island_mode) ---
+        # --- section 41: Lakes / Islands (airlifts; used only in _island_mode) ---
         #: heavy helicopters kept in transport mode for airlifts (not bombers)
         self.lifters: set = set()
         #: the airlift of the current wave: {"tid", "lz": [x, y], "pz": [x, y],
@@ -1118,7 +1118,7 @@ class AIController:
         return ((ex - bx) / d, (ey - by) / d)
 
     def _front_dir_lakes(self) -> Optional[Tuple[float, float]]:
-        """Lakes (section 35): the direction of the first 20 tiles of the
+        """Lakes (section 41): the direction of the first 20 tiles of the
         ground way to the enemy (towers, walls and staging face the land
         approach, not the water)."""
         roads = self._road_fields()
@@ -1153,7 +1153,7 @@ class AIController:
     def _pf(self):
         return getattr(self.world, "pf", None)
 
-    # -- plateaus / high ground (section 33) ------------------------------
+    # -- plateaus / high ground (section 39) ------------------------------
     def _has_levels(self) -> bool:
         """The map has plateaus (``World.levels``); False: every elevation
         rule is skipped (flat maps play exactly as before)."""
@@ -1189,7 +1189,7 @@ class AIController:
 
         ``comp`` (a :meth:`_component` label) restricts the search to that
         ground component (radius 24, then 48) and never falls back to other
-        land; island mode (section 35) does the same with the component of
+        land; island mode (section 41) does the same with the component of
         the landed wave (``_snap_comp``) or the main building's."""
         m = self.world.map
         tx = min(max(int(x // TILE), 0), m.width - 1)
@@ -1235,7 +1235,7 @@ class AIController:
         """(x, y), or - if that tile burns - the centre of the nearest
         passable tile without fire (same ground component) within
         ``FIRE_AVOID_TILES``.  Ground units are never sent into a fire -
-        nor into a radiation zone (section 34, :meth:`_unirradiated`)."""
+        nor into a radiation zone (section 40, :meth:`_unirradiated`)."""
         if getattr(self.world, "_rad_zones", None):
             x, y = self._unirradiated(x, y)
         pf = self._pf()
@@ -1257,7 +1257,7 @@ class AIController:
         nearest passable tile without radiation just outside the zone,
         radially out from its centre (toward the own base when (x, y) is
         the centre).  Rally points, staging, waves and gathering never
-        park units in radiation (section 34)."""
+        park units in radiation (section 40)."""
         w = self.world
         for (_sid, cx, cy, r, _core) in w._rad_zones:
             d = _dist(x, y, cx, cy)
@@ -1519,7 +1519,7 @@ class AIController:
 
     def _far_shore(self, e, home_comp: int, own_b) -> bool:
         """Island mode: is enemy ground unit ``e`` on other land than the base
-        and unable to hit any own building from there (no threat, section 35)?"""
+        and unable to hit any own building from there (no threat, section 41)?"""
         if e.kind != "unit" or e.is_air:
             return False
         c = self._ground_comp(e.x, e.y)
@@ -1580,7 +1580,7 @@ class AIController:
                 if e.kind == "building" and not e.weapons:
                     continue
                 if home_comp and self._far_shore(e, home_comp, own_b):
-                    continue        # (section 35: across the water, out of reach)
+                    continue        # (section 41: across the water, out of reach)
                 if radius > 0 and _dist(e.x, e.y, cx, cy) <= radius:
                     threats[e.id] = e
                     continue
@@ -1733,7 +1733,7 @@ class AIController:
 
     def _power_balance(self, own_b) -> int:
         """Projected power surplus counting construction sites as finished
-        (delivered uranium included, section 34)."""
+        (delivered uranium included, section 40)."""
         bal = int(getattr(self.world.players[self.pid], "energy_bonus", 0))
         for b in own_b:
             if b.id not in self.blacklist:
@@ -1781,7 +1781,7 @@ class AIController:
         island = self._island_mode()
         heli_after = p["heliport_after"]
         if island:
-            # section 35: transports are the only way over the water
+            # section 41: transports are the only way over the water
             heli_after = min(heli_after, p["airlift_after"] - 120.0)
         if c["heliport"] == 0 and t >= heli_after:
             # optional at first, then saved for (helicopters scout and raid)
@@ -1799,7 +1799,7 @@ class AIController:
         flyers = sum(1 for v in self.seen_units.values() if v[0] in FLYING_ROLES)
         flak_target = min(p["flak_towers"], 1 + flyers // 3) if air_threat else 0
         if island and air_threat:
-            flak_target += 1            # (section 35: the enemy comes by air)
+            flak_target += 1            # (section 41: the enemy comes by air)
         if c["com_station"] and c["flak_tower"] < flak_target:
             raid = under_fire and t - self.air_seen_t < 10.0
             want.append(("flak_tower", raid or c["flak_tower"] == 0))
@@ -1897,7 +1897,7 @@ class AIController:
                 continue
             fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
             if not self._reach_ok(u.x, u.y, fx, fy):
-                continue                    # (section 35: across the water)
+                continue                    # (section 41: across the water)
             back = min(_dist(fx, fy, r.dock[0], r.dock[1]) for r in refs)
             if back > TANKER_RANGE_TILES * TILE or self._enemy_armed_near(fx, fy, 9 * TILE):
                 continue
@@ -2081,7 +2081,7 @@ class AIController:
                 continue
             fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
             if island and not self._reach_ok(bx, by, fx, fy):
-                continue        # (section 35: unreachable fields before the top-4 cut)
+                continue        # (section 41: unreachable fields before the top-4 cut)
             d_own = _dist(fx, fy, bx, by)
             d_enemy = _dist(fx, fy, ex, ey)
             if roads is not None:
@@ -2259,7 +2259,7 @@ class AIController:
             et = self._exit_tile(hq)
             if et is not None:
                 hq_comp = self._component(*et)
-        # plateaus (section 33): towers prefer high ground (they reach further
+        # plateaus (section 39): towers prefer high ground (they reach further
         # down from it); a wider look at the candidates
         high = self._has_levels() and role != "main_building" and \
             (role in DEFENSE_VALUE or role in AIR_DEFENSE_VALUE)
@@ -2506,7 +2506,7 @@ class AIController:
             return
         self._ground_full = False
         if self._island_mode():
-            # section 35: about two lift rounds of ground units; the oil
+            # section 41: about two lift rounds of ground units; the oil
             # beyond goes to aircraft (light helicopters, bombers), flak, missiles
             lifts = max(len(self.lifters), int(self.prof.get("transports", 1)))
             gcap = min(cap, ISLAND_ARMY_PER_LIFTER * lifts + ISLAND_ARMY_BASE)
@@ -2606,7 +2606,7 @@ class AIController:
         return True
 
     def _train_island_helis(self, reserve, defending, queued, free_producer) -> bool:
-        """Island mode (section 35): ``transports`` lifters come first (from
+        """Island mode (section 41): ``transports`` lifters come first (from
         ``airlift_after`` - 60 s, before the army is ready; a lost one is
         replaced after ``heavy_gap``), then 1 bomber (hard: 2)."""
         w = self.world
@@ -2797,7 +2797,7 @@ class AIController:
                 1 + mix["infantry"] + (0.6 if defences else 0.0)) \
                 if lobbers < self.prof["catapults"] else 0.0
         if self._island_mode():
-            # section 35: the enemy comes by air; heavy units are worth most
+            # section 41: the enemy comes by air; heavy units are worth most
             # per lift slot, light scouts least (IFVs carry riders along)
             weights["light_heli"] = weights.get("light_heli", 0.0) * 2.0
             for r in ("aa_jeep", "rocket_soldier", "rocket_truck"):
@@ -2852,7 +2852,7 @@ class AIController:
             combat = [u for u in combat if not getattr(u, "storm_grounded", False)]
         alive = {u.id for u in combat}
         if self.lifters or self.airlift is not None or self.beachhead or self._island_mode():
-            # section 35: wave units flown by an own transport (they are off
+            # section 41: wave units flown by an own transport (they are off
             # the battlefield meanwhile) stay in the wave
             self._sync_lifters()
             alive |= self._airborne_ids()
@@ -2898,7 +2898,7 @@ class AIController:
         home = [u for u in combat if u.id not in busy and u.order not in ABILITY_ORDERS
                 and not u.immobile]
         if self._island_mode():
-            # section 35: own units on enemy land (set down there) cannot walk
+            # section 41: own units on enemy land (set down there) cannot walk
             # home - they hold a beachhead and join the next wave
             bx, by = self._base_centre()
             strays = [u for u in home if not u.is_air and self._needs_air(u.x, u.y, bx, by)]
@@ -3069,7 +3069,7 @@ class AIController:
                 bu = [w.get(i) for i in back]
                 self._wave_failed(sum(u.x for u in bu) / len(bu), sum(u.y for u in bu) / len(bu))
             if self._island_mode():
-                # section 35: units on enemy land cannot walk home - they
+                # section 41: units on enemy land cannot walk home - they
                 # join the beachhead instead
                 gone = {u.id for u in self._send_home([w.get(i) for i in back]) or []}
                 for uid in back:
@@ -3135,7 +3135,7 @@ class AIController:
                 continue
             cands = visible
             if island and not u.is_air:
-                # section 35: ground defenders only take what they can reach
+                # section 41: ground defenders only take what they can reach
                 # or already hit; the rest is left to towers and aircraft
                 cands = [t for t in visible if self._reach_ok(u.x, u.y, t.x, t.y)
                          or _dist(u.x, u.y, t.x, t.y) <= u.range_vs(t)]
@@ -3336,7 +3336,7 @@ class AIController:
         if self.defending or self.time < self.next_attack_t:
             return
         fighters = [u for u in home if self._is_fighter(u)]
-        # section 35: units holding a beachhead on enemy land join the wave
+        # section 41: units holding a beachhead on enemy land join the wave
         beach = self._beach_units() if self.beachhead and not self.beach_evac else []
         nf = len(fighters) + len(beach)
         need = self._wave_size()
@@ -3406,7 +3406,7 @@ class AIController:
 
     def _danger_at(self, x: float, y: float, skip=None) -> float:
         """Known static defense covering world point (x, y) (building ids in
-        ``skip`` left out).  Plateaus (section 33): a defence above the
+        ``skip`` left out).  Plateaus (section 39): a defence above the
         point reaches further (the sim's high-ground factor)."""
         d = 0.0
         if self._has_levels():
@@ -3454,7 +3454,7 @@ class AIController:
             ground = [u for u in units if not u.is_air]
             wcomp = self._ground_comp(sum(u.x for u in ground) / len(ground),
                                       sum(u.y for u in ground) / len(ground))
-        # section 35: a wave that must be airlifted picks by flight distance
+        # section 41: a wave that must be airlifted picks by flight distance
         # from the pickup zone (economy before the defended core, on every
         # difficulty); the land a beachhead holds comes first
         lift = False
@@ -3659,7 +3659,7 @@ class AIController:
 
     def _covers(self, v, val, tx: float, ty: float) -> bool:
         """Does known defence ``v`` (DEFENSE_VALUE entry ``val``) cover (tx, ty)?
-        (high ground included, section 33)"""
+        (high ground included, section 39)"""
         if self._has_levels():
             return _dist(tx, ty, v[1], v[2]) <= (
                 val[1] * self._elev(v[1], v[2], tx, ty) + 1) * TILE
@@ -3731,7 +3731,7 @@ class AIController:
                 c0 *= ROUTE_TARGET_WEIGHT     # the wave must enter the target's cover
             R = self._route_radius(v[0], val, self._kb_faction(bid, v))
             if self._has_levels():
-                # a defence on a plateau reaches further down (section 33;
+                # a defence on a plateau reaches further down (section 39;
                 # the worst case, against level 0)
                 R *= self._elev_top(v[1], v[2])
             disc(v[3] + v[5] / 2.0, v[4] + v[6] / 2.0, R, c0)
@@ -4039,7 +4039,7 @@ class AIController:
         return foe > OUTMATCHED_RATIO * sum(field_power(u) for u in units)
 
     def _drive_wave(self) -> None:
-        """Lead the attack wave (an airlift first, section 35)."""
+        """Lead the attack wave (an airlift first, section 41)."""
         if self.airlift is not None and self._drive_airlift():
             return
         self._drive_wave_body()
@@ -4060,7 +4060,7 @@ class AIController:
                 n < self.wave_size0 * self.prof["wave_retreat"] or self._outmatched(units, cx, cy)):
             sx, sy = self.staging
             if self._island_mode():
-                back = self._send_home(units)      # (section 35: not across the water)
+                back = self._send_home(units)      # (section 41: not across the water)
             else:
                 back = units
                 self._move([u.id for u in units], sx, sy)
@@ -4132,7 +4132,7 @@ class AIController:
             return
         tx, ty = self.wave_target[0], self.wave_target[1]
         if self._island_mode() and not self._ground_reachable(units, tx, ty):
-            # section 35: never walk to the shore - fly, or call it off
+            # section 41: never walk to the shore - fly, or call it off
             if self.airlift is None and self._start_airlift(units):
                 return
             self._end_wave(units, self.prof["attack_interval"] * 0.5)
@@ -4283,7 +4283,7 @@ class AIController:
                 reach = (self._route_radius(e.role, val, e.faction)
                          - self.prof["route_margin"]) * TILE
                 if self._has_levels():
-                    reach *= self._elev_top(e.x, e.y)       # section 33
+                    reach *= self._elev_top(e.x, e.y)       # section 39
                 if not any(_dist(e.x, e.y, u.x, u.y) < reach for u in units):
                     continue            # off the route: pass it by
             out.append(e)
@@ -4390,7 +4390,7 @@ class AIController:
         """Best target of ``cands`` for lobber ``u``: the densest group of
         enemies / buildings within its reach (+3 tiles), beyond its minimum
         range and away from own troops (the barrel's fire burns them too)."""
-        reach = u.max_range() * u.elev_top_mult() + 3 * TILE     # (section 33)
+        reach = u.max_range() * u.elev_top_mult() + 3 * TILE     # (section 39)
         radius = 1.5 * TILE + 16.0
         ground = [e for e in cands if not e.is_air and e.alive]
         scored = []
@@ -4506,10 +4506,10 @@ class AIController:
                     u.order == "rearm" and u.rearm_state != "no_pad"):
                 continue        # on its way to a pad already
             if u.id in self.lifters and u.has_cargo:
-                continue        # (section 35: the airlift's storm rule)
+                continue        # (section 41: the airlift's storm rule)
             if u.carried is not None:
                 if u.order != "unload":
-                    # never over open water (section 35): the nearest land
+                    # never over open water (section 41): the nearest land
                     spot = (u.x, u.y) if w.landing_spot(u.x, u.y, u) is not None \
                         else self._safe_drop(u)
                     if spot is not None:
@@ -4539,7 +4539,7 @@ class AIController:
             if not cands and self.time > (200.0 if self.difficulty == "easy" else 120.0):
                 cands = [u for u in home if u.weapons and u.is_infantry]
             if island:
-                # section 35: the enemy is across the water - an aircraft
+                # section 41: the enemy is across the water - an aircraft
                 # scouts (a light helicopter, else an idle empty lifter);
                 # ground scouts only go where they can drive
                 gx, gy = self.enemy_guess
@@ -4805,7 +4805,7 @@ class AIController:
         best = None
         bests = 0.0
         kb = self.known_buildings
-        # section 35 (SEAD): anti-air covering an airlift's corridor first
+        # section 41 (SEAD): anti-air covering an airlift's corridor first
         a = self.airlift if self.prof.get("lift_sead", False) else None
         if a is not None and a["state"] not in ("assemble", "lift"):
             a = None
@@ -5042,7 +5042,7 @@ class AIController:
                 elif w.nearest_rearm_pad(self.pid, h.x, h.y, h) is not None:
                     w.cmd_land([h.id])
 
-    # -- airlifts (section 35: Islands) -------------------------------------
+    # -- airlifts (section 41: Islands) -------------------------------------
     def _airborne_ids(self) -> set:
         """Ids of own units off the battlefield inside a transport or a
         carrier (a vehicle on a sling, passengers, riders of a lifted IFV)."""
@@ -5158,7 +5158,7 @@ class AIController:
         """Land (px) where transport ``h`` can set its cargo down: ``prefer``
         if that is land, else the nearest land around the helicopter
         (``World.nearest_land_drop`` up to ``LIFT_SAFE_DROP_TILES``).  Never
-        a point over open water (section 35; ``unload_failed`` there)."""
+        a point over open water (section 41; ``unload_failed`` there)."""
         w = self.world
         f = getattr(w, "nearest_land_drop", None)
         if prefer is not None:
@@ -5373,7 +5373,7 @@ class AIController:
         return (x, y)
 
     def _drive_airlift(self) -> bool:
-        """Run the airlift of the current wave (section 35).  States:
+        """Run the airlift of the current wave (section 41).  States:
         ``assemble`` (units gather at the pickup zone, IFVs take infantry on
         board), ``lift`` (transports fly loads to the landing zone),
         ``hold`` (landed units hold it while more come) and ``assault`` (the
@@ -5776,7 +5776,7 @@ class AIController:
 
     def _dozer_cut_off(self, dozer, x: float, y: float) -> bool:
         """Is (x, y) across the water from ``dozer`` (a fallen bridge between
-        them, section 32; open water on Lakes / Islands maps, section 35)?
+        them, section 32; open water on Lakes / Islands maps, section 41)?
         False when the land is not split or unknown."""
         if not self._land_split():
             return False
@@ -5784,7 +5784,7 @@ class AIController:
         b = self._ground_comp(x, y)
         return bool(a and b and a != b)
 
-    # -- land masses (section 35: Lakes / Islands) -------------------------
+    # -- land masses (section 41: Lakes / Islands) -------------------------
     def _land_split(self) -> bool:
         """Can water cut ground units off: bridges exist (one may fall) or
         players live on different land (Islands)?  On connected maps
@@ -5823,7 +5823,7 @@ class AIController:
         self._island_val = val
         return val
 
-    # -- ground distances round big water (section 35: Lakes / Islands) ------
+    # -- ground distances round big water (section 41: Lakes / Islands) ------
     def _dist_field(self, x: float, y: float):
         """Tile distances by ground (terrain only, 8 neighbours) from the tile
         at (x, y), as an ``array('H')`` over the path finder's padded grid
@@ -5919,7 +5919,7 @@ class AIController:
 
     def _water_rules(self) -> bool:
         """Lakes / Islands features (route backoff, ground distances) apply:
-        the map's water level is one of the section 35 ones, or island mode."""
+        the map's water level is one of the section 41 ones, or island mode."""
         return getattr(self.world, "water", "normal") in ("lakes", "islands") or \
             self._island_mode()
 
@@ -6652,7 +6652,7 @@ class AIController:
         et = self._exit_tile(hq) if hq is not None else None
         comp = self._component(*et) if et is not None else 0
         tx0, ty0 = int(x // TILE), int(y // TILE)
-        # plateaus (section 33): the highest valid spot (artillery reaches
+        # plateaus (section 39): the highest valid spot (artillery reaches
         # further down from it), then the nearest
         high = self._has_levels()
         best, bestlv = None, -1
@@ -6911,7 +6911,7 @@ class AIController:
 
     def _siege_spot_elevated(self, tx: float, ty: float, dx: float, dy: float,
                              reach: float) -> Optional[Tuple[float, float]]:
-        """The cannon trucks' siege spot on a map with plateaus (section 33):
+        """The cannon trucks' siege spot on a map with plateaus (section 39):
         along the ray (dx, dy) from the defence at (tx, ty), each step also
         tries the 8 points 2 tiles around it and takes the highest level
         that has the target within its (high-ground) mark reach ``reach`` and
@@ -6962,7 +6962,7 @@ class AIController:
         dx, dy = (cx - tx) / d, (cy - ty) / d
         spot = None
         if self._has_levels():
-            # plateaus (section 33): a spot above the defence reaches further
+            # plateaus (section 39): a spot above the defence reaches further
             top = base * data.ELEV_RANGE_MULT[-1] + half - 0.6 * TILE
             tl = self._level(tx, ty)
             for k in SIEGE_LOB_TILES:
@@ -7320,7 +7320,7 @@ class AIController:
                 sent.update(go)
         return [u for u in home if u.id not in sent] if sent else home
 
-    # -- old-world landmarks and uranium (section 34) ------------------------------
+    # -- old-world landmarks and uranium (section 40) ------------------------------
     def _landmark_value(self, st: dict) -> float:
         """How much holding landmark site ``st`` is worth to this AI."""
         kind = st["kind"]
@@ -7364,7 +7364,7 @@ class AIController:
                     self._enemy_armed_near(cx, cy, 10 * TILE) or self._danger_at(cx, cy) > 0.0:
                 continue
             if not self._reach_ok(sx, sy, cx, cy):
-                continue                    # (section 35: across the water)
+                continue                    # (section 41: across the water)
             free.append((-(self._landmark_value(st) * 40.0 * TILE - _dist(cx, cy, sx, sy)),
                          st["id"], st))
         free.sort(key=lambda t: (t[0], t[1]))
@@ -8186,10 +8186,10 @@ class AIController:
             "counter": _copy_job(self.counter),
             # bulldozer tanker-mode flip-flop guard (older saves have none)
             "tanker_t": [[int(k), float(v)] for k, v in self.tanker_t.items()],
-            # uranium trips (section 34; older saves have none)
+            # uranium trips (section 40; older saves have none)
             "uranium_job": None if self.uranium_job is None else list(self.uranium_job),
             "uranium_failed": [[k, float(v)] for k, v in self.uranium_failed.items()],
-            # Lakes / Islands airlifts (section 35; older saves have none)
+            # Lakes / Islands airlifts (section 41; older saves have none)
             "lifters": sorted(int(i) for i in self.lifters),
             "airlift": _copy_airlift(self.airlift),
             "beachhead": [int(i) for i in self.beachhead],
@@ -8399,7 +8399,7 @@ def _load_airlift(a) -> Optional[dict]:
 
 
 def _load_islands(ai: "AIController", d: dict) -> None:
-    """Airlift state (section 35) from save data; older or broken saves load
+    """Airlift state (section 41) from save data; older or broken saves load
     the defaults (no lifters, no airlift, no beachhead)."""
     ai.lifters = set(_ids(d.get("lifters")))
     ai.airlift = _load_airlift(d.get("airlift"))
@@ -8475,10 +8475,10 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             "approach_switches", "failed_approaches", "flank_degrades",
             # bridges (section 32)
             "bridge_rebuilds",
-            # old-world landmarks (section 34)
+            # old-world landmarks (section 40)
             "landmark_garrisons", "uranium_trips", "uranium_loads", "rad_escapes",
             "loot_grabs",
-            # Lakes / Islands airlifts (section 35)
+            # Lakes / Islands airlifts (section 41)
             "lift_trips", "lift_losses", "lift_stalls", "airlifts", "lift_recons",
             "lift_evacs", "lift_commandos")
 

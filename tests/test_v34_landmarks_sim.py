@@ -1,4 +1,4 @@
-"""Old-world landmarks in the simulation (ARCHITECTURE.md section 34): garrison
+"""Old-world landmarks in the simulation (ARCHITECTURE.md section 40): garrison
 sites with holder bonuses, radiation, uranium loads and crates, the rail
 boost, save / load and the AI (landmarks, uranium, radiation avoidance)."""
 import json
@@ -27,7 +27,7 @@ def T(n):
 
 def lm_arena(fog=False):
     """A flat 64 x 64 dirt map with one landmark of every kind (the map's
-    Landmark objects, sites made by the world like on a generator 3 map) and
+    Landmark objects, sites made by the world like on a generator 4 map) and
     a railway along row ``RAIL_ROW``."""
     w = World(11, "small", fog_of_war=fog, _empty=True, generator=1)
     m = w.map
@@ -125,7 +125,7 @@ def test_landmark_roles_and_names():
 
 
 def test_generator_3_worlds_get_one_site_per_landmark():
-    w = World(5, "medium", generator=3)
+    w = World(5, "medium", generator=4)
     lms = w.map.landmarks
     assert lms
     sites = w.landmark_sites()
@@ -142,9 +142,9 @@ def test_generator_3_worlds_get_one_site_per_landmark():
 
 
 def test_ruin_sites_keep_their_random_stream(monkeypatch):
-    with_lm = World(5, "medium", generator=3)
+    with_lm = World(5, "medium", generator=4)
     monkeypatch.setattr(World, "_make_landmark_sites", lambda self: None)
-    without = World(5, "medium", generator=3)
+    without = World(5, "medium", generator=4)
     ruins = [s for s in with_lm.sites if s.get("landmark") is None]
     assert ruins == without.sites
     assert with_lm.sites[:len(ruins)] == ruins           # appended after the ruins
@@ -679,7 +679,7 @@ def test_delivery_retargets_and_gives_up_without_a_building():
 # save / load
 # ---------------------------------------------------------------------------
 def gen3_world():
-    w = World(5, "medium", fog_of_war=False, generator=3)
+    w = World(5, "medium", fog_of_war=False, generator=4)
     return w
 
 
@@ -873,11 +873,11 @@ def test_ai_rests_a_uranium_source_after_a_failed_trip():
 
 
 class LmDuel:
-    """Two AIs on a generator 3 map; every AI ground move into a radiation
+    """Two AIs on a generator 4 map; every AI ground move into a radiation
     core is recorded."""
 
     def __init__(self, seed, size, d0, d1):
-        self.world = w = World(seed, size, difficulty=d1, generator=3)
+        self.world = w = World(seed, size, difficulty=d1, generator=4)
         w.players[0].is_ai = True
         self.ais = [AIController(w, 0, d0), AIController(w, 1, d1)]
         self.events = []
@@ -930,7 +930,7 @@ def test_ai_never_parks_ground_units_in_a_radiation_core(lm_duel):
 def test_garrison_scan_timer_survives_a_save():
     """A garrison's target-scan timer is saved: without it a reloaded game
     fired its landmark garrison a tick late and drifted from the original."""
-    w = World(5, "medium", generator=3)
+    w = World(5, "medium", generator=4)
     b = w.buildings_of(0)[0]
     b.garrison_t = 0.2
     w2 = World.from_dict(json.loads(json.dumps(w.to_dict())))

@@ -1,4 +1,4 @@
-"""Water layouts, Lakes and Islands: the simulation side (ARCHITECTURE.md section 35).
+"""Water layouts, Lakes and Islands: the simulation side (ARCHITECTURE.md section 41).
 
 The arenas are generator 1 maps painted by hand (flat DIRT plus water), so
 they do not depend on the generated Lakes / Islands layouts:

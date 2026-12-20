@@ -329,7 +329,7 @@ class BridgeMixin:
         return 0
 
     # ------------------------------------------------------------------
-    # land masses (section 35: Lakes / Islands)
+    # land masses (section 41: Lakes / Islands)
     # ------------------------------------------------------------------
     def _hq_spots(self) -> dict:
         """pid -> (x, y) px of the player's main building (the lowest id of
@@ -530,7 +530,7 @@ class BridgeMixin:
                             if (int(br["x"] // TILE), int(br["y"] // TILE)) not in deck]
         drops = getattr(self, "uranium_drops", None)
         if drops:
-            # uranium crates on the deck sink with it (section 34)
+            # uranium crates on the deck sink with it (section 40)
             for c in [c for c in drops if (int(c["x"] // TILE), int(c["y"] // TILE)) in deck]:
                 drops.remove(c)
                 self.emit("uranium_lost", pid=None, id=None, x=c["x"], y=c["y"], drop=c["id"])

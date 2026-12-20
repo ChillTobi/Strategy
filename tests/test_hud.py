@@ -154,8 +154,8 @@ def test_minimap_moves_camera_and_commands(game):
     # right-click: command the selection
     dozer = own(w, "bulldozer")[0]
     game.input.select_ids([dozer.id])
-    # (a plain spot: generator 3 maps have the nuclear plant at the centre,
-    # where a bulldozer's right-click takes uranium - section 34)
+    # (a plain spot: generator 4 maps have the nuclear plant at the centre,
+    # where a bulldozer's right-click takes uranium - section 40)
     pos = next(p for p in ((h.minimap_rect.centerx + dx, h.minimap_rect.centery + dy)
                            for dx, dy in ((0, 0), (-8, 0), (8, 0), (0, -8), (0, 8),
                                           (-12, -12), (12, 12)))

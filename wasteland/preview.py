@@ -56,7 +56,7 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
     hs = m.heights
     wdepth = getattr(m, "_water_depth", None)
     pal = [MINIMAP_COLORS.get(i, (0, 0, 0)) for i in range(256)]
-    # plateaus (section 33): brighter tops, dark south cliff faces
+    # plateaus (section 39): brighter tops, dark south cliff faces
     lv = m.levels if getattr(m, "has_levels", False) else None
     buf = bytearray(w * h * 3)
     j = 0
@@ -156,7 +156,7 @@ def draw_bridges(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
         pygame.draw.line(surf, BRIDGE_DECK, a, b, thick)
 
 
-#: old-world landmarks on the preview / minimap (section 34): railway (line,
+#: old-world landmarks on the preview / minimap (section 40): railway (line,
 #: light edge), then per kind (compound fill, core mark)
 RAIL_LINE = (92, 58, 40)
 RAIL_EDGE = (150, 120, 90)
@@ -170,7 +170,7 @@ RADIATION_RING = (244, 214, 40)
 
 def draw_landmarks(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
                    oy: float = 0.0) -> None:
-    """The old-world landmarks of ``m`` (generator 3+) at ``sc`` px per tile:
+    """The old-world landmarks of ``m`` (generator 4+) at ``sc`` px per tile:
     railways as brown polylines, each compound as a translucent rect in its
     kind's colour, the core as a dark-outlined square (a red cross on a
     hospital) and a dashed yellow ring round a nuclear plant's radiation."""

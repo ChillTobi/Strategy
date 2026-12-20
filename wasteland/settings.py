@@ -54,12 +54,12 @@ WEATHER_NAMES = {"clear": "Clear", "sandstorm": "Sandstorms"}
 
 #: water level (New Game screen, map generator 2+): "high" adds a connected
 #: network of rivers and lakes (room for boats) crossed by bridges; "lakes"
-#: (generator 3+) great lakes or inland seas no bridge spans and no gun
+#: (generator 4+) great lakes or inland seas no bridge spans and no gun
 #: reaches across, every player still joined by land; "islands" (generator
 #: 3+) one island per player, ground units cross only by transport helicopter
 WATER_LEVELS = ("normal", "high", "lakes", "islands")
 WATER_NAMES = {"normal": "Normal", "high": "High", "lakes": "Lakes", "islands": "Islands"}
-#: water levels that need map generator 3 (older generators play them as "normal")
+#: water levels that need map generator 4 (older generators play them as "normal")
 WATER_GEN3 = frozenset(("lakes", "islands"))
 #: one-line summary per water level (New Game status line; none for "normal")
 WATER_SUMMARY = {"high": "rivers and bridges", "lakes": "great lakes, no bridges",

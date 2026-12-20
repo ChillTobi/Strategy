@@ -1,4 +1,4 @@
-"""Section 33: plateaus (high ground) in the map generator (generator 3).
+"""Section 39: plateaus (high ground) in the map generator (generator 4).
 
 A plateau is raised ground (``GameMap.levels`` 1, sometimes a level-2 tier on
 top) ringed by a one-tile CLIFF rim and reached by RAMP tiles.  Guarantees
@@ -31,7 +31,7 @@ _CLIMB = {RAMP_N: (0, -1), RAMP_E: (1, 0), RAMP_S: (0, 1), RAMP_W: (-1, 0)}
 
 
 @functools.lru_cache(maxsize=None)
-def _gen(seed, size, np_=2, map_type="mixed", water="normal", generator=3):
+def _gen(seed, size, np_=2, map_type="mixed", water="normal", generator=4):
     return GameMap.generate(seed, size, np_, map_type=map_type, water=water,
                             generator=generator)
 
@@ -155,7 +155,7 @@ def _check_plateau_rules(m):
 # generators 1 and 2 stay flat
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("generator", [1, 2])
+@pytest.mark.parametrize("generator", [1, 2, 3])
 def test_old_generators_have_no_plateaus(generator):
     for seed, size, np_, mt, water in ((1, "small", 2, "mixed", "normal"),
                                        (2, "large", 3, "mountain", "high"),
@@ -170,29 +170,29 @@ def test_old_generators_have_no_plateaus(generator):
 
 
 def test_new_games_use_generator_3():
-    assert GENERATOR_VERSION == 3
+    assert GENERATOR_VERSION == 4
     m = _gen(3, "medium", 2)
-    assert m.generator == 3 and m.to_dict()["generator"] == 3
+    assert m.generator == 4 and m.to_dict()["generator"] == 4
 
 
 # ---------------------------------------------------------------------------
-# generator 3: determinism and pins
+# generator 4: determinism and pins
 # ---------------------------------------------------------------------------
 
 def test_generator_3_is_deterministic():
-    a = GameMap.generate(21, "large", 3, map_type="mixed", water="high", generator=3)
-    b = GameMap.generate(21, "large", 3, map_type="mixed", water="high", generator=3)
+    a = GameMap.generate(21, "large", 3, map_type="mixed", water="high", generator=4)
+    b = GameMap.generate(21, "large", 3, map_type="mixed", water="high", generator=4)
     assert _digest(a) == _digest(b)
     assert a.levels == b.levels and a.ramps == b.ramps and a.has_levels
-    c = GameMap.generate(22, "large", 3, map_type="mixed", water="high", generator=3)
+    c = GameMap.generate(22, "large", 3, map_type="mixed", water="high", generator=4)
     assert c.levels != a.levels
 
 
-#: generator 3 maps recorded when it was introduced: (seed, size, players,
+#: generator 4 maps recorded when it was introduced: (seed, size, players,
 #: map type, water, tile md5, rest md5, levels+ramps md5).  A change here
-#: changes the maps of saved generator 3 games (they regenerate from the seed).
+#: changes the maps of saved generator 4 games (they regenerate from the seed).
 #: (Re-pinned once before release: barrels moved off plateau tops; the two
-#: "high" maps again when generator 3 got its water layouts: they are now
+#: "high" maps again when generator 4 got its water layouts: they are now
 #: "radial" and "lake", see test_v35_water_layouts_map for the "ring" pins.)
 GEN3 = [
     (1, "medium", 2, "mixed", "normal", "6432e9310a8c69a0ac8f4df0b8eeccf9",
@@ -228,14 +228,14 @@ def test_generator_3_keeps_the_starts_of_generator_2():
 def test_map_dict_round_trip_regenerates_the_plateaus():
     m = _gen(17, "large", 5, "open", "high")
     d = m.to_dict()
-    assert d["generator"] == 3
+    assert d["generator"] == 4
     r = GameMap.from_dict(d)
-    assert r.generator == 3 and r.tiles == m.tiles and r.levels == m.levels
+    assert r.generator == 4 and r.tiles == m.tiles and r.levels == m.levels
     assert r.ramps == m.ramps and r.heights == m.heights
 
 
 # ---------------------------------------------------------------------------
-# generator 3: invariants over many maps
+# generator 4: invariants over many maps
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("seed,size,np_,map_type,water", CASES)
@@ -253,7 +253,7 @@ def test_plateau_invariants(seed, size, np_, map_type, water):
 @pytest.mark.parametrize("seed,size,np_", [(2136, 128, 4), (4935, 96, 3)])
 def test_barrels_stay_off_plateau_tops(seed, size, np_):
     """Barrels lie on level 0 only (these maps once put several on top)."""
-    m = GameMap.generate(seed, size, np_, generator=3)
+    m = GameMap.generate(seed, size, np_, generator=4)
     n = m.width
     assert m.has_levels and m.barrels
     assert [(x, y) for x, y, _o in m.barrels if m.levels[y * n + x]] == []
@@ -354,7 +354,7 @@ def test_a_carve_never_opens_a_cliff():
     mountains if need be), never through it."""
     m = GameMap(24, 24, 1)
     m.tiles[:] = bytes([MOUNTAIN]) * (24 * 24)
-    g = _Generator(m, random.Random(1), 2, generator=3)
+    g = _Generator(m, random.Random(1), 2, generator=4)
     g.keep_water = bytearray(24 * 24)
     n = 24
     # a plateau top (dirt) at x 10..13, y 4..19 inside a cliff rim, the goal
@@ -374,7 +374,7 @@ def test_a_carve_never_opens_a_cliff():
                                   (7, 3, "open", "high"), (2, 4, "mixed", "normal")])
 def test_giant_generator_3_generation_time(args):
     t = time.perf_counter()
-    GameMap.generate(args[0], "giant", args[1], map_type=args[2], water=args[3], generator=3)
+    GameMap.generate(args[0], "giant", args[1], map_type=args[2], water=args[3], generator=4)
     assert time.perf_counter() - t < 2.0, args
 
 
