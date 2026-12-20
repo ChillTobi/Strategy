@@ -9017,6 +9017,9 @@ class World(StormMixin, BridgeMixin):
             "projectiles": [p.to_dict() for p in self.projectiles],
             "path_queue": self._pending_path_ids(),
             "under_attack_t": list(self.under_attack_t),
+            # calls for help still cooling down (the rest no longer matter)
+            "help_t": [[int(i), t] for i, t in sorted(self._help_t.items())
+                       if t > self.time - HELP_COOLDOWN],
             "depleted_fields": list(self.depleted_fields),
             "reveals": [dict(r) for r in self.reveals],
             "marks": [dict(m) for m in self.marks],
@@ -9078,6 +9081,7 @@ class World(StormMixin, BridgeMixin):
         w.path_queue = [int(i) for i in d.get("path_queue", [])]
         w.under_attack_t = [float(t) for t in d.get("under_attack_t", [])][:len(w.players)]
         w.under_attack_t += [-1e9] * (len(w.players) - len(w.under_attack_t))
+        w._help_t = {int(i): float(t) for i, t in d.get("help_t", [])}   # (old saves: none)
         w.depleted_fields = [int(i) for i in d.get("depleted_fields", [])]
         w.reveals = [dict(r) for r in d.get("reveals", [])]
         w.marks = [dict(m) for m in d.get("marks", [])]

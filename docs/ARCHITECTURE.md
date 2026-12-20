@@ -3917,14 +3917,24 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
 
 ### 40.3 AI (`ai.py`)
 - Profile keys `landmarks` (easy 0, normal 1, hard 2), `uranium` (off on easy), `loot`.
-- `_manage_landmarks` takes sites by value, keeps held ones manned and grabs loot;
+- `_manage_landmarks` takes sites by value, keeps held ones manned and grabs loot - never at
+  the cost of the next wave: no fresh landmark job while the first wave is due within
+  `LANDMARK_WAVE_MARGIN` s (or overdue), squads only out of the home fighters above
+  `_wave_size()`, and all landmark garrisons (inside + walking there) at most
+  max(`LANDMARK_SQUAD_MILITARY`, `LANDMARK_ARMY_SHARE` x fighters);
   `_manage_uranium` starts after 300 s with >= 2 dozers and 25 s without a threat, fetches from
   the plant or crates (site cap max(45 tiles, 0.7 x map width)) the dozer can reach by ground
-  (`_site_reachable`, pf component); a trip that ends idle without a load rests that source for
-  `URANIUM_RETRY_S` (`uranium_job`, `uranium_failed`, saved); `_escape_radiation`;
+  (`_site_reachable`, pf component); a trip that ends without a load (idle, or stepping out of
+  the radiation) rests that source for `URANIUM_RETRY_S` and sends the dozer home
+  (`_uranium_call_off`; `uranium_job`, `uranium_failed`, saved); `_uranium_claims` counts the
+  visible enemy bulldozers at a source that load before the own one (loading longer, or there
+  first): a source whose known stock (`site_known`) they take is not chosen, and a trip under
+  way is called off before the world refuses it ("No uranium left", counter `uranium_aborts`);
+  `_escape_radiation` (never into a fire: `_unburnt`);
   `_unirradiated` (from `_unburnt`) pushes `_snap` / `_move` destinations out of the zones;
   `_power_balance` counts `energy_bonus`; `_manage_ruins` skips landmark sites. Counters
-  `landmark_garrisons`, `uranium_trips`, `uranium_loads`, `rad_escapes`, `loot_grabs`.
+  `landmark_garrisons`, `uranium_trips`, `uranium_loads`, `rad_escapes`, `loot_grabs`,
+  `uranium_aborts`.
 
 ### 40.4 Models and sprites (`models.py`)
 - `OLD_WORLD` (`_OW`): the shared pre-war palette (weathered concrete, olive, brick, terracotta,

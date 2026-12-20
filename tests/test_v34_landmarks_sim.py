@@ -775,8 +775,11 @@ def test_easy_ai_grabs_a_loot_cache_and_hard_holds_landmarks():
         for p in w.players:
             p.explored[:] = b"\x01" * len(p.explored)
         ai = AIController(w, 1, dif)
-        sol = [w.spawn_unit(1, "soldier", T(16 + i % 4), T(16 + i // 4)) for i in range(10)]
+        # (12 riflemen, the first wave not due yet: a landmark squad only
+        # comes out of the fighters above the next wave's size, section 40)
+        sol = [w.spawn_unit(1, "soldier", T(16 + i % 4), T(16 + i // 4)) for i in range(12)]
         w.time = 400.0
+        ai.next_attack_t = w.time + 300.0
         home = ai._manage_landmarks(list(sol), False)
         mil = site(w, "military")
         sent = [u for u in sol if u.garrison_site is not None]

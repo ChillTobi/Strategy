@@ -256,6 +256,13 @@ LANDMARK_VALUE = {"military": 3.0, "hospital": 2.0, "airport": 1.5, "station": 1
 LANDMARK_LOOT_VALUE = 2.0           # extra value of an unlooted military base
 LOOT_GRAB_SQUAD = 2                 # riflemen sent for a loot cache (also on easy)
 LOOT_GRAB_MAX = 3                   # loot grabs per game at most
+#: a landmark squad never strips the army: no fresh landmark job while the
+#: first wave is due within LANDMARK_WAVE_MARGIN s (or overdue), squads come
+#: only out of the home fighters above the next wave's size, and the landmark
+#: garrisons hold at most LANDMARK_ARMY_SHARE of the fighters (at least one
+#: military squad)
+LANDMARK_WAVE_MARGIN = 60.0
+LANDMARK_ARMY_SHARE = 0.35
 #: uranium (section 40): earliest trip, no threat for this long, how far
 #: from the main building a plant / a crate may be
 URANIUM_AFTER = 300.0
@@ -842,6 +849,7 @@ class AIController:
         self.landmark_garrisons = 0                  # riflemen sent into landmarks (section 40)
         self.loot_grabs = 0                          # loot cache grabs (military bases)
         self.uranium_trips = 0                       # bulldozers sent for uranium
+        self.uranium_aborts = 0                      # trips called off (an enemy got there first)
         self.uranium_loads = 0                       # carriers sent to deliver it
         self.uranium_job: Optional[Tuple[int, Optional[int], Optional[int]]] = None
         #   (dozer id, site id, crate id) of the uranium trip under way
@@ -7396,6 +7404,24 @@ class AIController:
             free.append((-(self._landmark_value(st) * 40.0 * TILE - _dist(cx, cy, sx, sy)),
                          st["id"], st))
         free.sort(key=lambda t: (t[0], t[1]))
+        # never at the cost of the next wave: a squad comes only out of the
+        # home fighters above the wave size (none while the first wave is
+        # due), and all landmark garrisons together stay a minor share
+        first_due = self.wave_no == 0 and not self.wave and \
+            self.time >= self.next_attack_t - LANDMARK_WAVE_MARGIN
+        spare = sum(1 for u in home if self._is_fighter(u)) - self._wave_size()
+        held_all = 0
+        for st in sites:
+            b = w.get(st["bid"]) if st["bid"] is not None else None
+            if b is not None and b.owner == pid:
+                held_all += sum(1 for p in b.passengers if p.is_infantry)
+        lm_ids = {st["id"] for st in sites}
+        held_all += sum(1 for e in w.units_of(pid) if e.garrison_site in lm_ids)
+        army = sum(1 for u in home if self._is_fighter(u)) + len(self._wave_units()) + held_all
+        budget = min(spare, max(LANDMARK_SQUAD_MILITARY,
+                                int(army * LANDMARK_ARMY_SHARE)) - held_all)
+        if budget <= 0:
+            return home
         jobs = [(st, LANDMARK_SQUAD_MILITARY if st["kind"] == "military" else LANDMARK_SQUAD,
                  False) for st in (mine if n_max > 0 else [])]
         if len(mine) < n_max and free:
@@ -7414,7 +7440,10 @@ class AIController:
             pending = sum(1 for e in w.units_of(pid) if e.garrison_site == st["id"])
             if grab and pending:
                 continue
-            want = min(squad, cap) - held - pending
+            fresh = held + pending == 0
+            if fresh and first_due:
+                continue              # (the first wave is due: no new squad)
+            want = min(min(squad, cap) - held - pending, budget)
             if want <= 0:
                 continue
             cx, cy = (st["tx"] + st["w"] / 2.0) * TILE, (st["ty"] + st["h"] / 2.0) * TILE
@@ -7424,10 +7453,11 @@ class AIController:
                     and not u.moving and _dist(u.x, u.y, cx, cy) < 48 * TILE]
             pool.sort(key=lambda u: (_dist(u.x, u.y, cx, cy), u.id))
             go = [u.id for u in pool[:want]]
-            if len(go) < min(want, 2) and held + pending == 0:
+            if fresh and len(go) < min(min(squad, cap), 2):
                 continue              # not enough riflemen for a fresh landmark
             n = w.cmd_garrison(go, st["id"]) if go else 0
             if n:
+                budget -= n
                 if grab:
                     self.loot_grabs += 1
                 else:
@@ -7463,6 +7493,8 @@ class AIController:
                 continue
             if self._danger_at(cx, cy) > 0.0 or not w.can_take_uranium(d, st["id"])[0]:
                 continue
+            if w.site_known(st, pid)["uranium"] <= self._uranium_claims(d, st["id"], None):
+                continue                    # (the enemy is taking what is left)
             if dist < bd and self._site_reachable(st, comp):
                 best, bd = (st["id"], None), dist
         for c in w.uranium_drops:
@@ -7472,12 +7504,75 @@ class AIController:
             if now - failed.get("c%d" % c["id"], -1e9) < URANIUM_RETRY_S:
                 continue
             if self._enemy_armed_near(c["x"], c["y"], 10 * TILE) or \
-                    not w.can_take_uranium(d, None, c["id"])[0]:
+                    not w.can_take_uranium(d, None, c["id"])[0] or \
+                    self._uranium_claims(d, None, c["id"]) > 0:
                 continue
             if dist < bd and (not comp or self._component(int(c["x"] // TILE),
                                                           int(c["y"] // TILE)) == comp):
                 best, bd = (None, c["id"]), dist
         return best
+
+    def _uranium_claims(self, d, sid: Optional[int], drop: Optional[int]) -> int:
+        """How many visible enemy bulldozers will take a load of nuclear site
+        ``sid`` (or crate ``drop``) before own bulldozer ``d`` can: an empty
+        enemy dozer at the source that loads longer than ``d`` has (``d`` not
+        loading yet: any one loading, or standing there closer than ``d``).
+        Only what this AI sees counts (fog)."""
+        w = self.world
+        if drop is not None:
+            c = w.uranium_drop(drop)
+            if c is None:
+                return 0
+            px, py = c["x"], c["y"]
+            reach = data.BARREL_PICKUP + 2.0 * TILE
+
+            def gap(x, y):
+                return _dist(x, y, px, py)
+        else:
+            st = w.site(sid) if sid is not None else None
+            if st is None:
+                return 0
+            rect = w.site_rect_px(st)
+            px, py = (rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0
+            reach = (data.URANIUM_REACH + 1.5) * TILE
+
+            def gap(x, y):
+                return point_rect_dist(x, y, *rect)
+        mine_t = d.uranium_t if d.order == "take_uranium" else 0.0
+        mine_gap = gap(d.x, d.y)
+        n = 0
+        for e in w.visible_enemies(self.pid, px, py, reach + 8.0 * TILE):
+            if e.kind != "unit" or e.role != "bulldozer" or e.uranium or e.tanker or \
+                    e.carried_by is not None or gap(e.x, e.y) > reach:
+                continue
+            et = e.uranium_t if e.order == "take_uranium" and \
+                (e.uranium_site, e.uranium_drop) == (sid if drop is None else None, drop) \
+                else 0.0
+            if mine_t > 0.0:
+                if et > mine_t or (et == mine_t and e.id < d.id):
+                    n += 1                  # (loading longer: done first; started
+                    #   the same tick: the world updates the lower id first -
+                    #   never both AIs give up the last load)
+            elif et > 0.0 or gap(e.x, e.y) < mine_gap:
+                n += 1
+        return n
+
+    def _uranium_call_off(self, d, key: str) -> None:
+        """Bulldozer ``d`` gives up a uranium trip (lost the race / nothing
+        left): the source rests URANIUM_RETRY_S, ``d`` drives home to work."""
+        w = self.world
+        self.uranium_failed[key] = self.time
+        self.uranium_job = None
+        hq = self._hq()
+        if hq is None or d is None or not d.alive:
+            return
+        if d.order == "take_uranium":
+            w.cmd_stop([d.id])
+        if _dist(d.x, d.y, hq.x, hq.y) > 10 * TILE or w.in_radiation(d):
+            spot = self._exit_tile(hq)
+            x, y = ((spot[0] + 0.5) * TILE, (spot[1] + 0.5) * TILE) if spot is not None \
+                else self._snap(hq.x, hq.y)
+            self._move([d.id], x, y)
 
     def _site_reachable(self, st: dict, comp: int) -> bool:
         """Is a free passable tile next to site ``st`` in ground component
@@ -7507,17 +7602,31 @@ class AIController:
         job = self.uranium_job
         if job is not None:
             # the trip under way: a dozer back to idle without a load gave
-            # up (cannot reach it, the enemy holds it, ...) - that source
-            # rests for URANIUM_RETRY_S
+            # up (cannot reach it, the enemy holds it, nothing left, ...) -
+            # that source rests for URANIUM_RETRY_S, the dozer drives home
             d = w.get(job[0])
+            key = "s%d" % job[1] if job[1] is not None else "c%d" % job[2]
             if d is None or not d.alive or d.uranium:
                 self.uranium_job = None
             elif d.order != "take_uranium" or (d.uranium_site, d.uranium_drop) != \
                     (job[1], job[2]):
-                if d.order in ("idle", "guard"):
-                    key = "s%d" % job[1] if job[1] is not None else "c%d" % job[2]
-                    self.uranium_failed[key] = self.time
+                if d.order in ("idle", "guard", "move"):
+                    # (refused: idle - or already stepping out of the
+                    # plant's radiation, a world move)
+                    self._uranium_call_off(d, key)
                 self.uranium_job = None
+            else:
+                # called off before the world refuses it ("No uranium left"):
+                # what is left as this AI knows it is visibly being taken
+                # by enemy bulldozers that get there / finish loading first
+                if job[1] is not None:
+                    st = w.site(job[1])
+                    left = w.site_known(st, self.pid)["uranium"] if st is not None else 0
+                else:
+                    left = 1 if w.uranium_drop(job[2]) is not None else 0
+                if left <= self._uranium_claims(d, job[1], job[2]):
+                    self.uranium_aborts += 1
+                    self._uranium_call_off(d, key)
         for d in dozers:
             if d.uranium and d.order in ("idle", "guard") and not d.moving \
                     and d.carried_by is None and w.cmd_deliver_uranium([d.id]):
@@ -7562,6 +7671,23 @@ class AIController:
                 continue
             spot = w.radiation_escape(u)
             if spot is not None:
+                pf = w.pf
+                if pf.fire_tiles and pf.burning(int(spot[0] // TILE), int(spot[1] // TILE)):
+                    # (never out of the radiation into a fire - nor onto a
+                    # tile back inside it: the unit would stand there)
+                    stx, sty = int(spot[0] // TILE), int(spot[1] // TILE)
+                    comp = pf.component(*u.tile())
+                    spot = None
+                    for dx, dy in _offsets(FIRE_AVOID_TILES):
+                        nx, ny = stx + dx, sty + dy
+                        px, py = (nx + 0.5) * TILE, (ny + 0.5) * TILE
+                        if pf.passable(nx, ny) and not pf.burning(nx, ny) and \
+                                (not comp or pf.component(nx, ny) == comp) and \
+                                w.radiation_at(px, py) <= 0.0:
+                            spot = (px, py)
+                            break
+                    if spot is None:
+                        continue
                 w.cmd_move([u.id], spot[0], spot[1])
                 self.rad_escapes += 1
 
@@ -8505,7 +8631,7 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             "bridge_rebuilds",
             # old-world landmarks (section 40)
             "landmark_garrisons", "uranium_trips", "uranium_loads", "rad_escapes",
-            "loot_grabs",
+            "loot_grabs", "uranium_aborts",
             # Lakes / Islands airlifts (section 41)
             "lift_trips", "lift_losses", "lift_stalls", "airlifts", "lift_recons",
             "lift_evacs", "lift_commandos")
