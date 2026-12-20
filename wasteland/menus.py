@@ -485,13 +485,15 @@ WEATHER_TIP = weather_tip()
 MAP_TYPE_TIP = ("Open land: very few mountains, wide open desert. Mountain: about a quarter "
                 "of the map is ridges, crossed by passes. Mixed: the classic map.")
 WATER_TIP = ("Normal: lakes as usual, a few bridges. High: rivers and bridges cut the map "
-             "(the river layout changes with the seed). Lakes: great lakes without bridges, "
-             "too wide to shoot across; every base is still reachable by land. Islands: "
+             "(the river layout changes with the seed). Lakes: great lakes too wide to "
+             "shoot across, and rivers with bridges; every base is still reachable by "
+             "land, even with every bridge down. Islands: "
              "everybody on an own island - ground units only cross in transport "
              "helicopters.")
 #: one notification at the start of a new game on these water levels
 WATER_HINTS = {
-    "lakes": "Lakes: too wide to shoot across - armies march round the shores",
+    "lakes": "Lakes: too wide to shoot across - armies march round the shores and "
+             "over the river bridges",
     "islands": "Islands: no land route to the enemy - airlift ground units in transport "
                "helicopters (Heliport)",
 }

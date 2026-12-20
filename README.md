@@ -31,10 +31,17 @@ mountains are extruded, and everything casts shadows.
   **High** (rivers and bridges cut the map; the river layout changes with
   the seed - a ring round a central island, rivers across the map, a big
   central lake or diagonal bands), **Lakes** (great lakes or inland seas
-  without bridges, too wide to shoot across; every base is still reachable
-  by land) and **Islands** (everybody on an own island; ground units cross
+  too wide to shoot across and never bridged, plus narrow rivers with
+  bridges; every base is still reachable by land, even with every bridge
+  down) and **Islands** (everybody on an own island; ground units cross
   only in transport helicopters). Bridges can be blown up and rebuilt by
-  bulldozers. The preview names the layout the seed picked.
+  bulldozers. Some bridges are high (a tall steel arch on pillars: ships
+  will pass under them), others low (a flat deck just above the water: it
+  blocks ships until it is blown up). The preview names the layout the seed
+  picked.
+* **Offshore oil** (High water, Lakes and Islands): some oil fields lie out
+  in open water, shown as a dark slick with a rusty buoy. They are for the
+  naval units that come later; rigs and harvesters cannot use them yet.
 * **Start positions**: two players start in opposite corners and four in the
   four corners; three, five or six players start evenly spaced on a ring
   around the map centre, and the mid-map oil fields and oil barrels are then

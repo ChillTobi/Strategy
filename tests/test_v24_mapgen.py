@@ -158,6 +158,9 @@ def _check_start_guarantees(m):
         assert all(m.tile(x, y) != OIL for y in range(sy, sy + 3) for x in range(sx, sx + 3))
     for f in m.oil_fields:
         assert f.rig_spots
+        if f.offshore:      # (section 42: in open water, for later naval units)
+            assert all(m.tiles[y * n + x] == WATER for x, y in f.tiles)
+            continue
         assert all(y * n + x in main for x, y in f.tiles), f"field {f.id} unreachable"
     for i, f in enumerate(m.oil_fields):
         assert f.id == i

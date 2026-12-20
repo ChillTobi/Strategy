@@ -202,7 +202,8 @@ def _check_landmarks(m):
             <= LANDMARK_BUDGET[n])
     for f in m.oil_fields:
         for x, y in f.tiles:
-            assert m._landmark_of[y * n + x] == -1 and t[y * n + x] == OIL
+            assert m._landmark_of[y * n + x] == -1
+            assert t[y * n + x] == (WATER if f.offshore else OIL)    # (offshore: section 42)
     for bx, by, _o in m.barrels:
         assert m._landmark_of[by * n + bx] == -1
 
@@ -272,7 +273,9 @@ def test_generation_is_deterministic():
 
 #: generator 4 landmark layouts recorded when it was introduced (the two
 #: "high" maps re-pinned when generator 4 got its water layouts: "radial",
-#: and "lake" without a plant; all of them again for the 2x2 oil fields)
+#: and "lake" without a plant; all of them again for the 2x2 oil fields; the
+#: two "high" maps again for section 42's offshore basins, dug on every river
+#: course of a high-water map)
 GEN3 = [
     (1, "medium", 2, "mixed", "normal",
      [('nuclear', 44, 45, 0), ('station', 65, 33, 1), ('station', 24, 54, 3),
@@ -280,11 +283,11 @@ GEN3 = [
      ('hospital', 63, 67, 0), ('military', 75, 59, 0), ('military', 12, 29, 0),
      ('hospital', 55, 36, 0), ('hospital', 35, 55, 0), 139]),
     (2, "large", 3, "open", "high",
-     [('nuclear', 59, 59, 0), ('station', 52, 32, 1), ('station', 88, 65, 0),
+     [('nuclear', 59, 60, 0), ('station', 52, 32, 1), ('station', 88, 65, 0),
      ('station', 44, 82, 1), ('military', 27, 63, 0), ('military', 73, 30, 0),
-     ('military', 78, 87, 0), ('hospital', 85, 74, 0), ('hospital', 38, 74, 0),
-     ('hospital', 62, 34, 0), ('hospital', 91, 84, 0), ('hospital', 29, 76, 0),
-     ('hospital', 64, 24, 0), 167]),
+     ('military', 78, 87, 0), ('hospital', 97, 77, 0), ('hospital', 32, 85, 0),
+     ('hospital', 56, 23, 0), ('hospital', 63, 34, 0), ('hospital', 84, 77, 0),
+     ('hospital', 36, 74, 0), 164]),
     (3, "huge", 4, "mountain", "normal",
      [('nuclear', 75, 76, 0), ('station', 103, 79, 2), ('station', 74, 103, 3),
      ('station', 48, 76, 0), ('station', 79, 48, 1), ('military', 96, 51, 0),
@@ -295,12 +298,12 @@ GEN3 = [
     (4, "giant", 6, "mixed", "high",
      [('station', 138, 108, 0), ('station', 107, 138, 1), ('station', 60, 126, 0),
      ('station', 49, 83, 2), ('station', 82, 49, 3), ('station', 127, 63, 0),
-     ('hospital', 124, 155, 0), ('hospital', 58, 150, 0), ('hospital', 29, 91, 0),
-     ('hospital', 66, 36, 0), ('hospital', 132, 41, 0), ('hospital', 161, 100, 0),
-     ('hospital', 155, 28, 0), ('hospital', 184, 114, 0), ('hospital', 123, 181, 0),
-     ('hospital', 33, 163, 0), ('hospital', 7, 77, 0), ('hospital', 67, 10, 0),
-     ('hospital', 96, 27, 0), ('hospital', 155, 60, 0), ('hospital', 155, 131, 0),
-     ('hospital', 94, 164, 0), ('hospital', 35, 131, 0), ('hospital', 37, 61, 0), 399]),
+     ('hospital', 36, 61, 0), ('hospital', 95, 27, 0), ('hospital', 154, 60, 0),
+     ('hospital', 154, 130, 0), ('hospital', 95, 164, 0), ('hospital', 36, 131, 0),
+     ('hospital', 72, 9, 0), ('hospital', 158, 32, 0), ('hospital', 183, 119, 0),
+     ('hospital', 118, 182, 0), ('hospital', 32, 159, 0), ('hospital', 9, 72, 0),
+     ('hospital', 103, 38, 0), ('hospital', 149, 74, 0), ('hospital', 142, 131, 0),
+     ('hospital', 88, 153, 0), ('hospital', 40, 118, 0), ('hospital', 49, 61, 0), 397]),
 ]
 
 
@@ -370,7 +373,8 @@ def test_the_nuclear_plant_replaces_the_centre_oil_field():
         centre2 = [f for f in m2.oil_fields
                    if math.hypot(sum(x for x, _ in f.tiles) / len(f.tiles) + 0.5 - n / 2,
                                  sum(y for _, y in f.tiles) / len(f.tiles) + 0.5 - n / 2) <= 5.5]
-        assert len(m3.oil_fields) == len(m2.oil_fields) - len(centre2)
+        # (land fields: generator 4 adds offshore ones, section 42)
+        assert len(m3.land_fields()) == len(m2.oil_fields) - len(centre2)
         nuc = next(lm for lm in m3.landmarks if lm.kind == "nuclear")
         for f in m3.oil_fields:
             assert all(m3._landmark_of[y * n + x] != nuc.id for x, y in f.tiles)

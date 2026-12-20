@@ -3653,6 +3653,8 @@ class Sidebar:
     #: minimap colours of a standing bridge (deck, outline) and of the stubs
     #: of a fallen one (section 32)
     MM_BRIDGE = (196, 186, 160)
+    #: a high bridge (ships pass under, section 42) a little brighter
+    MM_BRIDGE_HIGH = (226, 218, 194)
     MM_BRIDGE_EDGE = (34, 30, 26)
     MM_BRIDGE_DOWN = (150, 64, 48)
 
@@ -3692,7 +3694,8 @@ class Sidebar:
                     pygame.draw.line(surf, self.MM_BRIDGE_DOWN, p, e, thick)
                 continue
             pygame.draw.line(surf, self.MM_BRIDGE_EDGE, a, b, thick + 2)
-            pygame.draw.line(surf, self.MM_BRIDGE, a, b, thick)
+            pygame.draw.line(surf, self.MM_BRIDGE_HIGH if getattr(bd, "high", False)
+                             else self.MM_BRIDGE, a, b, thick)
 
     def _draw_minimap_uranium(self, surf, ox: float, oy: float, k: float) -> None:
         """Section 40: seen uranium crates as blinking yellow-green dots and

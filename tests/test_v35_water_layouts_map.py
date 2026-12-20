@@ -309,7 +309,7 @@ def _check_islands(m):
         i = y * n + x
         return isl[i] >= 0 and comp_of[i] == anchor[isl[i]]
 
-    for f in m.oil_fields:
+    for f in m.land_fields():          # (offshore fields lie in open water, section 42)
         assert all(reached(x, y) for x, y in f.tiles), f
     for lm in m.landmarks:
         ring = [(x, y) for y in range(lm.ty - 1, lm.ty + lm.h + 1)
@@ -319,11 +319,11 @@ def _check_islands(m):
     for bx, by, _o in m.barrels:
         assert reached(bx, by)
     # the same oil on every player island (home fields included), >= 3
-    per = Counter(isl[f.tiles[0][1] * n + f.tiles[0][0]] for f in m.oil_fields)
+    per = Counter(isl[f.tiles[0][1] * n + f.tiles[0][0]] for f in m.land_fields())
     counts = [per[j] for j in home]
     assert len(set(counts)) == 1 and counts[0] >= 3, counts
     for il in m.islands:
-        assert sorted(il.fields) == sorted(f.id for f in m.oil_fields
+        assert sorted(il.fields) == sorted(f.id for f in m.land_fields()
                                            if isl[f.tiles[0][1] * n + f.tiles[0][0]] == il.id)
     # no railways; the plant only on a central island
     assert not any(m.rail) and not m.rails
@@ -357,7 +357,8 @@ def _check_high(m):
     assert river % _river_group(m) == 0, (m.water_layout, river)
     plants = sum(1 for lm in m.landmarks if lm.kind == "nuclear")
     assert plants == (0 if m.water_layout == "lake" else 1)
-    assert 0.06 <= _water_share(m) <= 0.22
+    # (up to 0.24: the offshore basins of section 42 add a little water)
+    assert 0.06 <= _water_share(m) <= 0.24
 
 
 # ---------------------------------------------------------------------------
@@ -414,14 +415,19 @@ def test_map_dict_round_trip_regenerates_the_layout(args):
 
 #: today's generator 4 "high" maps whose layout pick is "ring" (recorded
 #: before the layouts were added: the ring layout is that map, byte for byte;
-#: re-recorded with the 2x2 oil fields of generator 3+)
+#: re-recorded with the 2x2 oil fields of generator 3+; the huge one again for
+#: section 42: its group of mid-map fields moved, a generator 4 land field
+#: never takes a 2x2 of water or an islet; all three again for section 42's
+#: offshore basins: generator 4 digs an open basin on every river course of
+#: a high-water map, the ring layout included, so that offshore oil fields
+#: are placed by design - the ring network is otherwise generator 3's)
 RING = [
-    (10, "medium", 2, "open", "357e883b1812bb111e0d0953ecfcd933", "f62cf29d4f065892",
+    (10, "medium", 2, "open", "adc019e9fac8cac2425494f2ac41ff58", "c07dbc2877e0ff1c",
      "58c8e5f68bfa3e73"),
-    (6, "large", 4, "open", "ae2dd655b2a4cbbf07f216d94219ba9f", "8c83afbf70274998",
+    (6, "large", 4, "open", "b25ac1bc9ff8892c65621933dd6ef23c", "39da971a875fdf68",
      "b4abee87d8a2ad5e"),
-    (7, "huge", 5, "mixed", "cdf5d6332946b079fe1236f579e3075d", "6d89183eef46a3bb",
-     "81083819bcdd1f4d"),
+    (7, "huge", 5, "mixed", "619211ddbd064b507bf8460d6b1dfc45", "cf2ec42ea6882964",
+     "7be2b9d79d906d07"),
 ]
 
 
@@ -489,9 +495,11 @@ def test_lakes(seed, size, np_, mt, layout):
 
 
 def test_lakes_have_no_bridge_over_deep_water_and_rails_dodge_them():
+    # (section 42: Lakes maps have bridged rivers too; no deck touches the
+    # deep water, see _check_deep in _check_lakes)
     for case in LAKES:
         m = _gen(*case[:4], "lakes")
-        assert all(b.kind != "river" for b in m.bridges)
+        assert any(b.kind == "river" for b in m.bridges)
         assert not any(m.rail[i] and m.deep[i] for i in range(len(m.deep)))
 
 

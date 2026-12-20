@@ -53,6 +53,11 @@ from .effects import projectile_lift, shooter_air
 from .sprites import bridge_origin
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
+#: coarse cull margin (px) round a bridge's sprite box: more than the
+#: farthest its sprites reach past the box (a high deck's shadow, cast on the
+#: water far below, about 75 px); the exact cull uses the sprites' rects
+BRIDGE_CULL_PAD = TILE + 96
+
 K = HEIGHT_SCALE
 # ground offset of a shadow cast from height z (light from the north-west)
 _SHADOW_DX = -LIGHT_DIR[0] / LIGHT_DIR[2]
@@ -454,7 +459,10 @@ class WorldRenderer:
         if not looks:
             return
         defs = world.map.bridges
-        cull = vr.inflate(2 * TILE + 40, 2 * TILE + 40)
+        # coarse: the sprite box plus BRIDGE_CULL_PAD all round (a high deck's
+        # shadow falls on the far water, up to ~75 px past the box); then the
+        # sprites' own rects, so no shadow pops in or out at the view's edge
+        cull = vr.inflate(2 * BRIDGE_CULL_PAD, 2 * BRIDGE_CULL_PAD)
         for bid, look in looks.items():
             bd = defs[bid]
             x0, y0 = self.bridge_anchor(bd)
@@ -467,10 +475,16 @@ class WorldRenderer:
             if look[3] == "collapsing":            # the crumbling deck shudders
                 jx = int(round(math.sin(self.anim_time * 61.0 + bid) * 1.5))
                 jy = int(round(math.cos(self.anim_time * 47.0 + bid)))
-            s, (ax, ay) = sp.bridge_shadow(bd.span, bd.width, state, bid, bd.horizontal)
-            surf.blit(s, (x0 + ox + ax, y0 + oy + ay))
-            s, (ax, ay) = sp.bridge(bd.span, bd.width, state, bid, bd.horizontal)
-            surf.blit(s, (x0 + ox + ax + jx, y0 + oy + ay + jy))
+            hi = bool(getattr(bd, "high", False))   # section 42: ships pass under
+            sh, (sx, sy) = sp.bridge_shadow(bd.span, bd.width, state, bid, bd.horizontal, hi)
+            s, (ax, ay) = sp.bridge(bd.span, bd.width, state, bid, bd.horizontal, hi)
+            sh_at = (x0 + ox + sx, y0 + oy + sy)
+            at = (x0 + ox + ax + jx, y0 + oy + ay + jy)
+            if not (vr.colliderect(pygame.Rect(sh_at, sh.get_size()))
+                    or vr.colliderect(pygame.Rect(at, s.get_size()))):
+                continue
+            surf.blit(sh, sh_at)
+            surf.blit(s, at)
 
     def hovered_bridge(self, pid: int) -> Optional[dict]:
         """The explored bridge under :attr:`mouse_world` (or None)."""

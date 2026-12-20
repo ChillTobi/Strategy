@@ -2817,27 +2817,55 @@ _BR_HAZARD = (196, 160, 52)
 #: drawn on the ground stand on it
 _BR_WL = -7.0
 BRIDGE_WATER_Z = _BR_WL
-_bridge_cache: Dict[Tuple[int, int, str, int, bool], Model] = {}
+#: section 42: the water line under a standing HIGH bridge (ships pass
+#: under it): far below the deck, so the deck stands on tall pillars and
+#: arches and casts its shadow well off to the side
+_BR_WL_HIGH = -34.0
+BRIDGE_WATER_Z_HIGH = _BR_WL_HIGH
+_BR_PONTOON = (88, 74, 60)
+_BR_ARCH = (150, 62, 40)
+_BR_PONTOON_TOP = (124, 104, 80)
+_bridge_cache: Dict[Tuple[int, int, str, int, bool, bool], Model] = {}
+
+
+def bridge_high_look(high: bool, state: str) -> bool:
+    """Does a bridge of height ``high`` in ``state`` use the high look?  Only a
+    standing deck (intact / damaged): a fallen deck and the rebuild stages
+    look the same for both heights (section 42)."""
+    return bool(high) and state in ("intact", "damaged")
+
+
+def bridge_water_z(high: bool = False, state: str = "intact") -> float:
+    """z of the water line under the deck of a bridge model (deck top z = 0)."""
+    return _BR_WL_HIGH if bridge_high_look(high, state) else _BR_WL
 
 
 def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed: int = 0,
-                 horizontal: bool = True) -> Model:
+                 horizontal: bool = True, high: bool = False) -> Model:
     """3D model of a bridge across ``n_water`` water tiles, ``width_tiles``
     (1 or 2) lanes wide, in ``state`` (:data:`BRIDGE_STATES`; damaged:
     sagging charred middle and railing gaps, destroyed: stubs on both banks,
     pier stumps and rubble, ``rebuildK``: the stubs grown back K/4 of the
     way over scaffolding).
 
+    ``high`` (section 42, ships pass under): the standing deck rides high
+    over the water (z = :data:`BRIDGE_WATER_Z_HIGH`) on tall paired pillars
+    with steel arches between them; a low bridge sits just above the water
+    (z = :data:`BRIDGE_WATER_Z`) on squat pontoon piers.  The fallen and
+    rebuild looks are the same for both.
+
     Footprint coordinates: one abutment tile per bank is included, the
     origin is the top-left corner of the box ``(n_water + 2) x width_tiles``
     tiles (E-W, ``horizontal``) or ``width_tiles x (n_water + 2)`` (N-S).
     The deck top is z = 0, everything under it is below ground (water at
-    z = -7).  Cached."""
+    z = :data:`BRIDGE_WATER_Z` = -7, or :data:`BRIDGE_WATER_Z_HIGH` = -34
+    under a high deck).  Cached."""
     n = max(1, int(n_water))
     wt = 2 if int(width_tiles) >= 2 else 1
     if state not in BRIDGE_STATES:
         state = "intact"
-    key = (n, wt, state, int(seed) & 7, bool(horizontal))
+    high = bridge_high_look(high, state)
+    key = (n, wt, state, int(seed) & 7, bool(horizontal), high)
     m = _bridge_cache.get(key)
     if m is not None:
         return m
@@ -2845,7 +2873,7 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
     L = (n + 2) * T
     ws, we = T, L - T                       # the water span
     D = wt * T / 2.0 - 3.0                  # half deck width
-    WL = _BR_WL
+    WL = _BR_WL_HIGH if high else _BR_WL
     parts: List[Part] = []
 
     def deck(x0, x1, sag=0.0, broken=False):
@@ -2882,7 +2910,77 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
                 parts.append(box_at(a, y - 0.6, 3.8, b, y + 0.6, 4.6, _BR_RUST))
 
     def girders(x0, x1):
+        if high:                            # a deep steel box girder
+            parts.append(box_at(x0, -D + 2, -9.0, x1, D - 2, -3.0, _BR_STEEL, layer=-1))
+            return
         parts.append(box_at(x0, -D + 3, -6.0, x1, D - 3, -3.0, _BR_STEEL))
+
+    foam = (190, 196, 176)
+
+    def tall_pier(x):
+        """High bridge (section 42): a cap beam under the deck sticking out
+        past both edges on two tall columns standing in the water."""
+        parts.append(box_at(x - 3, -D - 5, -12.0, x + 3, D + 5, -8.0, _BR_CONC2, layer=-1))
+        for y in (-D - 2.5, D + 2.5):
+            parts.append(box_at(x - 2.5, y - 2.5, WL - 2, x + 2.5, y + 2.5, -11.5, _BR_CONC,
+                                layer=-1))
+            parts.append(box_at(x - 3.5, y - 3.5, WL - 2, x + 3.5, y + 3.5, WL + 2.5,
+                                mix(_BR_CONC2, (60, 80, 70), 0.5), layer=-1))
+            parts.append(box_at(x - 5, y - 5, WL - 0.2, x + 5, y + 5, WL + 0.1, foam,
+                                layer=-2))
+
+    def arches(supports):
+        """High bridge: a steel arch under each side of the deck between
+        neighbouring supports (the water shows through under it)."""
+        top = -9.0
+        for a, b in zip(supports, supports[1:]):
+            foot = WL + 3.0
+            segs = 6
+            for y in (-D + 3.0, D - 3.0):
+                pts = [(a + (b - a) * i / segs, y,
+                        foot + (top - foot) * math.sin(math.pi * i / segs))
+                       for i in range(segs + 1)]
+                for p0, p1 in zip(pts, pts[1:]):
+                    parts.append(beam(p0, p1, 2.4, 2.4, _BR_RUST, layer=-1))
+                for i in (1, segs - 1):         # spandrel posts up to the girder
+                    x, _y, z = pts[i]
+                    parts.append(box_at(x - 0.7, y - 0.7, z, x + 0.7, y + 0.7, -9.0,
+                                        _BR_STEEL, layer=-1))
+
+    def through_arch(x0, x1, gap=None):
+        """High bridge: a rust-red steel arch over each side of the deck from
+        shore to shore, hangers down to the curbs (``gap``: a broken stretch
+        of a damaged deck, its arch pieces fallen)."""
+        peak = 13.0 + min(9.0, (x1 - x0) / T * 2.0)
+        segs = max(6, int((x1 - x0) / 9))
+        crown = [(x0 + (x1 - x0) * i / segs, 1.0 + (peak - 1.0) * math.sin(math.pi * i / segs))
+                 for i in range(1, segs)]
+        for i, (x, z) in enumerate(crown):
+            # wind bracing across the deck near the crown (reads from any side)
+            if z > 0.72 * peak and i % 2 == (len(crown) // 2) % 2 \
+                    and not (gap is not None and gap[0] < x < gap[1]):
+                parts.append(beam((x, -D + 1.0, z), (x, D - 1.0, z), 1.8, 1.8, _BR_ARCH,
+                                  layer=1))
+        for y in (-D + 1.0, D - 1.0):
+            pts = [(x0 + (x1 - x0) * i / segs, y,
+                    1.0 + (peak - 1.0) * math.sin(math.pi * i / segs)) for i in range(segs + 1)]
+            for p0, p1 in zip(pts, pts[1:]):
+                if gap is not None and gap[0] < (p0[0] + p1[0]) / 2 < gap[1]:
+                    continue
+                parts.append(beam(p0, p1, 2.6, 2.6, _BR_ARCH, layer=1))
+            for x, _y, z in pts[1:-1]:
+                if gap is not None and gap[0] < x < gap[1]:
+                    continue
+                parts.append(box_at(x - 0.5, y - 0.5, 1.6, x + 0.5, y + 0.5, z, _BR_STEEL,
+                                    layer=1))
+
+    def pontoon(x):
+        """Low bridge (section 42): a squat float just under the deck."""
+        parts.append(box_at(x - 6, -D - 2, WL - 1.5, x + 6, D + 2, WL + 2.0, _BR_PONTOON))
+        parts.append(box_at(x - 5, -D - 1, WL + 2.0, x + 5, D + 1, WL + 2.6,
+                            _BR_PONTOON_TOP))
+        parts.append(box_at(x - 7.5, -D - 3.5, WL - 0.2, x + 7.5, D + 3.5, WL + 0.1, foam,
+                            layer=-1))
 
     def pier(x, broken=False):
         if broken:      # two shattered column stumps just out of the water
@@ -2921,14 +3019,34 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
 
     piers = [ws + T * k for k in range(1, n)]
     # abutments on both banks (also hide the road curb / wet band)
-    parts.append(box_at(0, -D - 2, WL, ws + 4, D + 2, -2.5, _BR_CONC))
-    parts.append(box_at(we - 4, -D - 2, WL, L, D + 2, -2.5, _BR_CONC))
+    if high:
+        # the banks stay low; a tall wall drops to the water at each shore
+        # (no wider than the deck, so a N-S deck hides the far one)
+        parts.append(box_at(0, -D - 2, _BR_WL, ws - 2, D + 2, -2.5, _BR_CONC))
+        parts.append(box_at(we + 2, -D - 2, _BR_WL, L, D + 2, -2.5, _BR_CONC))
+        parts.append(box_at(ws - 2, -D, WL, ws + 4, D, -2.5, _BR_CONC, layer=-1))
+        parts.append(box_at(we - 4, -D, WL, we + 2, D, -2.5, _BR_CONC, layer=-1))
+    else:
+        parts.append(box_at(0, -D - 2, WL, ws + 4, D + 2, -2.5, _BR_CONC))
+        parts.append(box_at(we - 4, -D - 2, WL, L, D + 2, -2.5, _BR_CONC))
+
+    gap = None
+
+    def standing_supports():
+        if high:
+            arches([ws + 2] + piers + [we - 2])
+            through_arch(ws - 4, we + 4, gap)
+            for p in piers:
+                tall_pier(p)
+        else:
+            for p in piers:
+                pontoon(p)
+
     if state == "intact":
         deck(0, L)
         girders(ws - 2, we + 2)
         rail(0, L)
-        for p in piers:
-            pier(p)
+        standing_supports()
     elif state == "damaged":
         mid = (ws + we) / 2 + rng.uniform(-0.25, 0.25) * max(0, n - 2) * T
         hw = min(9.0, (we - ws) / 2 - 2)
@@ -2938,8 +3056,8 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
         girders(ws - 2, we + 2)
         g2 = ws + rng.uniform(0.15, 0.7) * (we - ws)
         rail(0, L, gaps=((mid - hw - 5, mid + hw + 1), (g2, g2 + 7)))
-        for p in piers:
-            pier(p)
+        gap = (mid - hw - 3, mid + hw + 3)
+        standing_supports()
         for _ in range(3 + n):              # scorched, broken asphalt
             x = rng.uniform(ws + 4, we - 4)
             y = rng.uniform(-D + 4, D - 4)

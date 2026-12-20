@@ -136,7 +136,7 @@ def test_water_caption_names_the_layout(bank, home, monkeypatch):
             assert font(14).size(txt)[0] <= 264, txt
     assert water_caption("high", "radial") == "High water: rivers across the map"
     assert water_caption("high", "ring") == "High water: river ring, central island"
-    assert water_caption("lakes", "great") == "Lakes: one great lake, no bridges"
+    assert water_caption("lakes", "great") == "Lakes: one great lake and rivers"   # (section 42)
     assert {water_caption("islands", lay) for lay in WATER_LAYOUTS["islands"]} == \
         {"Islands: one island per player"}
     assert water_caption("high", "") == "High water"
@@ -197,7 +197,7 @@ def test_status_summary_per_water_level(bank, home, monkeypatch):
             assert not any(s in status[0] for s in WATER_SUMMARY.values())
         else:
             assert WATER_SUMMARY[level] in status[0]
-    assert WATER_SUMMARY["lakes"] == "great lakes, no bridges"
+    assert WATER_SUMMARY["lakes"] == "great lakes and rivers"        # (section 42)
     assert WATER_SUMMARY["islands"] == "islands - airlift only"
 
 

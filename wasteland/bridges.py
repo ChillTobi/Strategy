@@ -36,6 +36,10 @@ from .entities import BUILD_REACH_PX, point_rect_dist
 from .mapgen import WATER_SURFACE, Bridge
 from .settings import TILE
 
+#: bridge height lines (section 42: ``Bridge.high``)
+HIGH_BRIDGE_NOTE = "High bridge - ships pass under"
+LOW_BRIDGE_NOTE = "Low bridge - blocks ships"
+
 
 class BridgeMixin:
     """Live bridge state and rules of the :class:`World` (see the module doc)."""
@@ -188,6 +192,21 @@ class BridgeMixin:
     def bridge_centre(self, bid) -> Tuple[float, float]:
         """Centre (px) of the deck of bridge ``bid``."""
         return self.map.bridges[int(bid)].centre_px()
+
+    def bridge_high(self, bid) -> bool:
+        """Do ships pass under bridge ``bid`` (section 42, ``Bridge.high``)?"""
+        return bool(getattr(self.map.bridges[int(bid)], "high", False))
+
+    def bridge_height_note(self, bid) -> str:
+        """Tooltip / selection line of bridge ``bid``'s height (section 42)."""
+        return HIGH_BRIDGE_NOTE if self.bridge_high(bid) else LOW_BRIDGE_NOTE
+
+    def ship_blocked(self, tx: int, ty: int) -> bool:
+        """Navigation query for the naval units that come later (section 42):
+        :meth:`wasteland.mapgen.GameMap.ship_blocked` on the live map - the
+        decks follow :meth:`_set_deck` (collapse / rebuild / load), so a
+        fallen low bridge opens the waterway and a rebuilt one closes it."""
+        return self.map.ship_blocked(tx, ty)
 
     def bridge_seen(self, b: dict, pid: int, tx: Optional[int] = None,
                     ty: Optional[int] = None) -> bool:

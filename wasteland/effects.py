@@ -52,6 +52,9 @@ K = HEIGHT_SCALE
 #: aircraft, a shot at one) gets less of the ground's lift, fading out at
 #: cruising altitude like the drawn aircraft (view.WorldRenderer._air_gz)
 AIR_FADE_Z = 20.0
+#: a N-S bridge's sinking piece runs this far (px) past its last water tile:
+#: the deck's front edge (high or low alike); the south abutment stays put
+BRIDGE_SINK_DROP = 6
 
 
 def point_lift(m, x: float, y: float, z: float = 0.0, air: Optional[bool] = None) -> int:
@@ -2024,7 +2027,8 @@ class Effects:
         sp = self.sprites
         if bd is not None and sp is not None and hasattr(sp, "bridge"):
             try:
-                surf, (ax, ay) = sp.bridge(bd.span, bd.width, "damaged", bd.id, bd.horizontal)
+                surf, (ax, ay) = sp.bridge(bd.span, bd.width, "damaged", bd.id, bd.horizontal,
+                                           bool(getattr(bd, "high", False)))
                 bx, by = bridge_origin(bd)
                 # only the part over the water falls (the abutments stay)
                 sw, sh = surf.get_size()
@@ -2034,7 +2038,10 @@ class Effects:
                     part = pygame.Rect(c0, 0, c1 - c0, sh)
                 else:
                     c0 = max(0, min(sh, TILE - ay))
-                    c1 = max(c0, min(sh, (bd.span + 1) * TILE - ay + 6))
+                    # (the deck's front edge, a few px past the water; a high
+                    # deck's sprite ends there too - below it lie the south
+                    # abutment and its shore wall, which stay put)
+                    c1 = max(c0, min(sh, (bd.span + 1) * TILE - ay + BRIDGE_SINK_DROP))
                     part = pygame.Rect(0, c0, sw, c1 - c0)
                 if part.w > 0 and part.h > 0:
                     self.sinkers.append([surf.subsurface(part).copy(), bx + ax + part.x,

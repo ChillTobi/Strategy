@@ -2831,7 +2831,10 @@ class Unit(Entity):
         """Start (or redirect) the harvest cycle scooping the shallow oil
         field ``field`` directly (section 14).  ``auto``: picked by
         ``World.harvester_seek_work`` (no rig available) - the harvester
-        moves on to a rig once there is one."""
+        moves on to a rig once there is one.  Offshore fields (section 42:
+        naval units later) are ignored."""
+        if getattr(field, "offshore", False):
+            return
         self.release_dock(world)
         self.target_id = None
         self.build_id = None

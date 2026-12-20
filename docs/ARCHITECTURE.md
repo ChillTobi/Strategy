@@ -4079,7 +4079,8 @@ layout. Tests: `tests/test_v35_water_layouts_map.py` (map), `tests/test_v35_wate
 - **Preview caption line 2** (`L["water_cap"]`): `preview.water_caption(water, layout)` with
   `WATER_LAYOUT_TEXT` - e.g. "High water: river ring, central island", "High water: rivers across
   the map", "High water: big central lake", "High water: diagonal river bands", "Lakes: one great
-  lake, no bridges", "Lakes: inland seas, no bridges", "Lakes: ring of lakes, no bridges",
+  lake and rivers", "Lakes: inland seas and rivers", "Lakes: ring of lakes and rivers" (section
+  42; before: "..., no bridges"),
   "Islands: one island per player" (every text <= 264 px at 14 px). Drawn in water blue
   (`WATER_CAPTION`) from the ready map's `water_layout`; while pending / failed the level alone
   ("High water", "Lakes", "Islands") in `TEXT_DIM`; nothing for normal water.
@@ -4102,3 +4103,124 @@ layout. Tests: `tests/test_v35_water_layouts_map.py` (map), `tests/test_v35_wate
   is newer than `GENERATOR_VERSION` or whose water level is not in `WATER_LEVELS` ("This save
   needs a newer version of the game"); `read_meta` / `list_saves` mark it incompatible, so a
   future build's map is never loaded onto a different one.
+
+## 42. Rivers on Lakes, offshore oil, high and low bridges
+
+User requests: "With lakes there shall be still rivers"; "Rivers on lakes should also have bridges
+that can be destroyed and the oil fields are in the water, there is no island. This is for naval
+units later"; asked whether to keep oil fields in the water as offshore fields, "Keep offshore
+fields"; "Some bridge are high enough that ships can swim underneath them others block".
+Naval units do not exist yet: this section prepares the map and the data for them and makes it
+visible; ground play stays as it was. Only map generator 4 (the branch generator) changes;
+generators 1-3 stay byte-identical (888 fingerprints checked). Tests:
+`tests/test_v42_lakes_rivers_map.py` (map), `tests/test_v42_offshore_oil.py` (map, simulation,
+AI, terrain, minimap) and `tests/test_v42_bridge_height.py` (map, simulation, models, sprites,
+view, minimap, hover plates).
+
+### 42.1 Rivers on Lakes (`mapgen.py`)
+- The great lakes stay as in section 41: deep, never bridged, too wide to shoot across. `deepw`
+  is a copy of them; `keep_water` also holds the rivers.
+- `add_lake_rivers` (end of `add_lakes`, own stream `wasteland-lake-rivers:`) adds narrow rivers
+  like High water's: "great" and "inland_ring" get symmetric rivers from the lake to the map edge,
+  midway between neighbouring players (1-2 players: towards the empty corners); "seas" gets High
+  water's `_bands` (a river across the land in front of each start, through the seas), retried
+  straight when no reach is long enough for a bridge.
+- `_lake_river_gaps` cuts a dry gap of about 5-6 tiles (`LAKE_GAP_LEN`, at `LAKE_GAP_FRACS`) into
+  every copy at the same point until the starts are joined by land: a river on Lakes never
+  completes a land cut between starts. `_connect_regions` checks this with all bridges down.
+- `place_lake_river_bridges` builds "river" bridge groups (normal destroyable, rebuildable
+  bridges) on reaches at least `LAKE_BRIDGE_DEEP_KEEP` (2) tiles from deep water; no deck touches
+  a great lake. Neutral areas may sit behind bridges.
+- Texts: `settings.WATER_SUMMARY["lakes"]` "great lakes and rivers"; captions "Lakes: one great
+  lake and rivers", "Lakes: inland seas and rivers", "Lakes: ring of lakes and rivers";
+  `menus.WATER_TIP`, `menus.WATER_HINTS["lakes"]` (armies march "round the shores and over the
+  river bridges"), the `--water` help and the README say so.
+
+### 42.2 Offshore oil fields
+- **Data**: `OilField.offshore` (bool). `to_dict` writes `"offshore": true` only when true,
+  `from_dict` defaults to False (old saves unchanged). The tiles stay WATER in `GameMap.tiles`
+  (ground pathing, building and passability unchanged; impassable for ground units).
+  `GameMap.offshore_at(tx, ty)`, `GameMap.land_fields()`; `index_fields` fills `_field_of` (land
+  only: `field_at` never returns an offshore field) and `_offshore_of`. Offshore fields come
+  after every land field in `oil_fields` (the first `2 * players` are still the home fields).
+- **Placement** (`place_offshore`, own stream `wasteland-offshore:`, on the final terrain):
+  every tile within `OFFSHORE_SHORE` (3) of the 2x2 is WATER (no islet, no shore, no deck); in
+  groups (pairs for 1-2 players, quarter turns for 4, rotations for 3/5/6), `OFFSHORE_KEEP` (10)
+  tiles from each other and from land fields. High, Lakes and Islands maps get a few; Normal maps
+  practically none. They never count toward per-player fairness (Islands keep >= 3 equal LAND
+  fields per player; `Island.fields` lists land fields only).
+- **Offshore basins** (High water, generator 4 only; `_offshore_basins`, no draws): rivers are
+  3-3.8 tiles wide, too narrow for the 8x8 of open water, so `add_rivers_v3` digs an open basin
+  (`OFFSHORE_BASIN_R` = 5.5, a disc on a whole tile corner plus two small lobes along the course)
+  on every river course of every layout (the ring one too: its network is otherwise generator
+  3's), at the same profile point of every copy, its centre turned exactly as `place_offshore`
+  turns a field. The point is the first from the course head whose basin keeps clear of the
+  starts (no nearer than the river banks), of the ring island / the plant's hub, of the map edge
+  and `OFFSHORE_BASIN_BRIDGE_KEEP` (+ its radius) of the crossings planned along the courses; a
+  crossing over the ring channel moves round the ring by itself. No deck (`span_at`) or link
+  bridge (`_carve_v2`) is laid over a basin's 8x8 box (`_basin_core`). `place_offshore` tries the
+  basin centres (`offshore_basins`) first, keeping only `OFFSHORE_BASIN_LAND_KEEP` (7) from land
+  fields there, then its random spots as before. Medium and larger High maps of every layout get
+  offshore fields; small maps with 3, 5 or 6 players are too crowded for a basin and may have
+  none.
+- **Land fields never on islets** (generator 4): `try_field` / `force_field` reject a 2x2 with
+  water, on a dry area under `OIL_ISLET_AREA` (100) tiles or with fewer than `OIL_RING_LAND` (2)
+  dry tiles around it. Every land field is reachable by land from a start (Islands: from that
+  island's start).
+- **Simulation, AI** (`world.py`, `entities.py`, `ai.py`): every system that uses oil fields
+  skips offshore fields. Rig placement is refused with `world.OFFSHORE_OIL_REASON` ("Offshore oil
+  - needs naval units"); AI rig / expansion planning, harvesters, tankers and direct scooping
+  iterate `land_fields()`; barrels never land on them; `World.oil_field_note` returns
+  `OFFSHORE_FIELD_NOTE`; `field_info` carries `"offshore"`.
+- **Render** (`terrain.py`): `TerrainRenderer._offshore` lists them; `_draw_offshore` (chunk
+  step 5a, after the water) paints a wide, ragged rainbow sheen (`tex["irid"]`), the dark crude
+  slick over the 2x2 (`tex["crude"]`, the land pools' textures) with a sheen rim, and a rusty
+  marker buoy (`offshore_buoy(f)`: off the slick's north-east corner; `BUOY_RUST`, `BUOY_BAND`,
+  `BUOY_LAMP`) with a ripple ring. Baked into the cached chunks (the field never changes).
+- **Minimap and preview**: a dark oil square with a rusty rim (`preview.draw_offshore_field`,
+  `OFFSHORE_OIL`, `OFFSHORE_RIM`) instead of the round dot with a light rim of a land field.
+- **Hover plate** (`input.py`): `_draw_field_label` falls back to `GameMap.offshore_at` (also
+  under the oil rig placement ghost) and shows `OFFSHORE_FIELD_TEXT` "Offshore oil field - needs
+  naval units (coming later)" and the reserve.
+
+### 42.3 High and low bridges
+- **Data**: `Bridge.high` (True: ships pass underneath; False: the standing deck blocks them) and
+  `Bridge.group` (symmetry group, -1 none). Derived, never saved (bridges regenerate from the
+  seed; the map dict has no new keys); `Bridge.to_dict` / `from_dict` carry them for tools, a
+  missing `high` derives from kind and span.
+- **Rule** (`mapgen.bridge_default_high(kind, span)`, every generator, never random): highway
+  bridges high, link bridges low, river spans of `HIGH_BRIDGE_SPAN` (4) or more high, shorter
+  low. `_Generator._bridge_heights` (draws nothing from the map streams): a symmetry group takes
+  the height of its shortest copy; generator 4 only, river groups of span 3 are high half the time
+  (stream `wasteland-bridge-height:`). Generator 2/3 maps use the plain rule.
+- **Navigation API** for the naval units: `GameMap.ship_blocked(tx, ty)` / `World.ship_blocked`:
+  True for land, off the map and a standing LOW deck; False for water, a HIGH deck and a destroyed
+  deck (its tiles are WATER again). Destroying a low bridge opens the waterway, rebuilding closes
+  it (also across save / load: the deck follows `_set_deck`). No naval movement code yet.
+  `World.bridge_high(bid)`, `World.bridge_height_note(bid)` (`bridges.HIGH_BRIDGE_NOTE`,
+  `LOW_BRIDGE_NOTE`).
+- **Model** (`models.bridge_model(n, width, state, seed, horizontal, high=False)`): a standing
+  HIGH deck (intact / damaged, `bridge_high_look`) rides over a far water line
+  (`BRIDGE_WATER_Z_HIGH` = -34 against the low -7): a deep steel box girder, paired tall concrete
+  columns on cap beams that stick out past both deck edges (seen beside N-S decks too), steel
+  arches between the supports under each side (water shows through: the clearance), and a
+  rust-red through-arch over each curb with hangers and wind bracing across the deck near the
+  crown (reads in both orientations; a damaged deck loses the arch pieces over its broken
+  stretch). Under-deck parts are layer -1 (foam -2), the over-deck arch layer 1, so the painter
+  never sorts them through the deck. The shore walls drop to the far water only on the water
+  side and no wider than the deck. A LOW deck sits just above the water on squat rusty pontoon
+  floats (no tall piers). The fallen and rebuild looks are the same for both heights
+  (`bridge_water_z(high, state)` is the low line there), so the destroyed look is unchanged.
+- **Sprites** (`sprites.SpriteBank.bridge` / `bridge_shadow` / `warm_bridges`, `high` last
+  argument, in the cache key): the shadow is cast onto the water line of the look, so a high
+  deck's shadow falls about 20 px further to the south-east on the water. `view._draw_bridges`
+  and the collapse sinker (`effects`) pass `Bridge.high`. `_draw_bridges` culls coarsely with
+  `view.BRIDGE_CULL_PAD` round the box (a high shadow reaches ~75 px past it), then by the
+  sprites' own rects. The sinking piece of a N-S deck ends `effects.BRIDGE_SINK_DROP` (6) px past
+  the last water tile for both heights (the high sprite only differs over the water): the south
+  abutment and its shore wall stay put.
+- **Minimap**: a high deck is drawn a little brighter (`Sidebar.MM_BRIDGE_HIGH` =
+  `preview.BRIDGE_DECK_HIGH`), as on the preview.
+- **Hover plate** (`input._draw_bridge_label`, `_bridge_height_text`): a line under the head,
+  `BRIDGE_HIGH_TEXT` "High bridge - ships pass under" or `BRIDGE_LOW_TEXT` "Low bridge - blocks
+  ships"; a fallen low bridge says `BRIDGE_LOW_DOWN_TEXT` "Low bridge - fallen, ships can pass".

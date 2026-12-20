@@ -498,6 +498,8 @@ class TerrainRenderer:
         self._lip_rows: Optional[Dict[int, List[int]]] = None
         self._ruin_cache: Dict[int, Tuple[pygame.Surface, Tuple[int, int]]] = {}
         self._depleted = {f.id for f in game_map.oil_fields if f.reserve <= 0}
+        #: section 42: offshore oil fields (generator 4): a slick on the water
+        self._offshore = [f for f in game_map.oil_fields if getattr(f, "offshore", False)]
         rng = random.Random((game_map.seed * 7919 + 17) & 0xFFFFFFFF)
         self._rng_seed = rng.randrange(1 << 30)
         self._tile_rand = rng.randbytes(self.w * self.h)
@@ -1563,6 +1565,9 @@ class TerrainRenderer:
         self._draw_decals(surf, X0, Y0, cw, chh)
         # 5. lakes
         self._draw_water(surf, gx, gy, gw, gh, X0, Y0)
+        # 5a. offshore oil fields (section 42): an oil slick and a buoy
+        if self._offshore:
+            self._draw_offshore(surf, gx, gy, gw, gh, X0, Y0)
         # 5b. the dead, yellow-green ground of a radiation zone (baked into the
         # ground, so a raised plateau top inside a zone carries its tint up)
         if self._lms:
@@ -1807,6 +1812,60 @@ class TerrainRenderer:
             film.fill((255, 255, 255, 110), special_flags=pygame.BLEND_RGBA_MULT)
             self._paint(surf, self.tex["crude"], pool, px, py, X0, Y0)
             self._paint(surf, self.tex["irid"], film, px, py, X0, Y0)
+
+    #: offshore oil field (section 42): the marker buoy's rusty hull, its
+    #: dark band and its lamp
+    BUOY_RUST = (168, 78, 36)
+    BUOY_BAND = (40, 34, 30)
+    BUOY_LAMP = (250, 214, 90)
+
+    def offshore_buoy(self, f) -> Tuple[float, float]:
+        """World px of the marker buoy of offshore field ``f``: off the
+        slick's north-east corner (deterministic per field)."""
+        xs = [x for x, _ in f.tiles]
+        ys = [y for _, y in f.tiles]
+        return (max(xs) + 1.25) * TILE, (min(ys) - 0.1) * TILE
+
+    def _draw_offshore(self, surf, gx, gy, gw, gh, X0, Y0) -> None:
+        """Offshore oil fields: a dark crude slick over the 2x2 on the water,
+        a rainbow sheen spreading around it and a rusty marker buoy."""
+        W = self.w
+        near = [f for f in self._offshore
+                if any(gx - 2 <= x < gx + gw + 2 and gy - 2 <= y < gy + gh + 2
+                       for x, y in f.tiles)]
+        if not near:
+            return
+        core = {}
+        for f in near:
+            for x, y in f.tiles:
+                core[y * W + x] = 255
+        vals, on = self._window_vals(gx, gy, gw, gh, lambda x, y, i: core.get(i, 0))
+        if on:
+            # the sheen: a wide, ragged rainbow film on the water
+            film, px, py = self._mask(vals, gx, gy, gw, gh, 40, 120, 2)
+            if film is not None:
+                film.fill((255, 255, 255, 80), special_flags=pygame.BLEND_RGBA_MULT)
+                self._paint(surf, self.tex["irid"], film, px, py, X0, Y0)
+            pool, px, py = self._mask(vals, gx, gy, gw, gh, 120, 110, 3)
+            if pool is not None:
+                pool.fill((255, 255, 255, 225), special_flags=pygame.BLEND_RGBA_MULT)
+                self._paint(surf, self.tex["crude"], pool, px, py, X0, Y0)
+                band = _edge_band(pool, 2)
+                band.fill((255, 255, 255, 150), special_flags=pygame.BLEND_RGBA_MULT)
+                self._paint(surf, self.tex["irid"], band, px, py, X0, Y0)
+        for f in near:
+            bx, by = self.offshore_buoy(f)
+            x, y = int(bx - X0), int(by - Y0)
+            if not (-12 <= x < surf.get_width() + 12 and -12 <= y < surf.get_height() + 12):
+                continue
+            # ripple ring and shadow on the water, then the hull and lamp
+            pygame.draw.ellipse(surf, (150, 160, 150), (x - 8, y - 2, 16, 9), 1)
+            pygame.draw.ellipse(surf, (22, 30, 30), (x - 3, y + 1, 12, 6))
+            pygame.draw.ellipse(surf, (34, 22, 16), (x - 6, y - 4, 12, 9))
+            pygame.draw.ellipse(surf, self.BUOY_RUST, (x - 5, y - 4, 10, 7))
+            pygame.draw.rect(surf, self.BUOY_BAND, (x - 3, y - 7, 6, 3))
+            pygame.draw.rect(surf, self.BUOY_RUST, (x - 2, y - 11, 4, 5))
+            pygame.draw.rect(surf, self.BUOY_LAMP, (x - 1, y - 13, 2, 2))
 
     # -- water -----------------------------------------------------------
     def _draw_water(self, surf, gx, gy, gw, gh, X0, Y0) -> None:
@@ -2571,6 +2630,11 @@ class TerrainRenderer:
             x = (sum(p[0] for p in f.tiles) / len(f.tiles) + 0.5) * sc
             y = (sum(p[1] for p in f.tiles) / len(f.tiles) + 0.5) * sc
             rad = max(2, int(round(sc * 1.6)))
+            if getattr(f, "offshore", False):
+                # section 42: a dark oil square with a rusty rim on the water
+                from .preview import draw_offshore_field
+                draw_offshore_field(mm, (x, y), rad)
+                continue
             pygame.draw.circle(mm, (210, 180, 90), (x, y), rad + 1)
             pygame.draw.circle(mm, (10, 10, 10), (x, y), rad)
         if self._lms or self._rail_lines:

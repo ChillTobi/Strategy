@@ -194,16 +194,20 @@ def test_generator_3_is_deterministic():
 #: (Re-pinned once before release: barrels moved off plateau tops; the two
 #: "high" maps again when generator 4 got its water layouts: they are now
 #: "radial" and "lake", see test_v35_water_layouts_map for the "ring" pins;
-#: all of them once more when main's 2x2 oil fields (generator 3) came in.)
+#: all of them once more when main's 2x2 oil fields (generator 3) came in;
+#: the giant "lake" map's fields once more for section 42: it got 6 offshore
+#: oil fields, its tiles are unchanged; both "high" maps again for section
+#: 42's offshore basins: every river course of a high-water map gets an open
+#: basin so that offshore fields are placed by design.)
 GEN3 = [
     (1, "medium", 2, "mixed", "normal", "739a1fa62f4fe4df67b38e5ad043dcf4",
      "baf4283f230cdad6", "5116c0979f37f8bc"),
-    (2, "large", 3, "open", "high", "58e87be3d7527357c9b611491f93c333",
-     "20a40634ec839841", "b3375a935003653c"),
+    (2, "large", 3, "open", "high", "85693daba23ada37e9c83251c1f8d663",
+     "a19475e18622b375", "b3375a935003653c"),
     (3, "huge", 4, "mountain", "normal", "f9b7c01f75a2252b4b15a7ea3c3be087",
      "dfa27588d55dda2e", "55db52683155d0a6"),
-    (4, "giant", 6, "mixed", "high", "c2a82b3f000561369d8218e91a7afdbc",
-     "ded6810e3f6d5aec", "58b27ded8388d6be"),
+    (4, "giant", 6, "mixed", "high", "ec2e1428e5207b682a2bae0f4e24b233",
+     "b4c9a93260fdfb2a", "58b27ded8388d6be"),
 ]
 
 

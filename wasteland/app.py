@@ -971,7 +971,7 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
                    help="weather for --quickstart (default: from settings)")
     p.add_argument("--water", choices=WATER_LEVELS, default=None,
                    help="water level for --quickstart: high: rivers and bridges; lakes: "
-                        "great lakes, no bridges; islands: one island per player, airlift "
+                        "great lakes and rivers; islands: one island per player, airlift "
                         "only (default: from settings)")
     p.add_argument("--no-sound", dest="no_sound", action="store_true", help="disable audio")
     return p.parse_args(argv)

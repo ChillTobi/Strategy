@@ -1494,7 +1494,7 @@ class AIController:
                 return
         best = None
         bestd = 1e18
-        for f in w.map.oil_fields:
+        for f in w.map.land_fields():         # (offshore fields: section 42)
             if f.id in self.search_done:
                 continue
             fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
@@ -1890,7 +1890,7 @@ class AIController:
         left, near an own refinery, nobody armed close; nearest to the unit first."""
         w = self.world
         best, best_d = None, 1e18
-        for f in w.map.oil_fields:
+        for f in w.map.land_fields():         # (offshore fields: section 42)
             if f.reserve <= 0 or w.tanker_field_left(f) < TANKER_MIN_LEFT:
                 continue
             if w.field_rig(f.id) is not None:
@@ -2076,7 +2076,7 @@ class AIController:
             ratio = EXPANSION_RATIO_LOW_OIL
         island = self._island_mode()
         roads = self._road_fields()
-        for f in w.map.oil_fields:
+        for f in w.map.land_fields():         # (offshore fields: naval units later)
             if f.reserve <= 0 or f.id in rigged:
                 continue
             fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
@@ -5994,7 +5994,7 @@ class AIController:
         if self.known_buildings:
             want.add(self._ground_comp(*self._enemy_base()))
         hx, hy = hq.x, hq.y
-        for f in w.map.oil_fields:
+        for f in w.map.land_fields():         # (offshore fields: section 42)
             if f.reserve > 0 and w.field_rig(f.id) is None and \
                     _dist((f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE, hx, hy) < 40 * TILE:
                 want.add(self._ground_comp((f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE))

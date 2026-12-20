@@ -773,8 +773,8 @@ def test_new_game_water_option(bank, tmp_path, monkeypatch, res):
 
 
 def test_preview_keys_generation_and_bridges():
-    from wasteland.preview import (BRIDGE_DECK, PreviewCache, _generate, key_water, make_key,
-                                   render_preview)
+    from wasteland.preview import (BRIDGE_DECK, BRIDGE_DECK_HIGH, PreviewCache, _generate,
+                                   key_water, make_key, render_preview)
     assert make_key(5, "small", 2) == (5, 64, 2, "mid", "mixed")
     assert make_key(5, "small", 2, water="normal") == (5, 64, 2, "mid", "mixed")
     assert make_key(5, "small", 2, "mid", "mixed", "high") == (5, 64, 2, "mid", "mixed", "high")
@@ -792,7 +792,8 @@ def test_preview_keys_generation_and_bridges():
     bd = m.bridges[0]
     cx, cy = bd.centre_px()
     c = s.get_at((int(cx / TILE * 4), int(cy / TILE * 4)))[:3]
-    assert c == BRIDGE_DECK
+    # (section 42: a high bridge is drawn a little brighter)
+    assert c == (BRIDGE_DECK_HIGH if bd.high else BRIDGE_DECK)
     cache = PreviewCache()
     k = cache.request(5, "small", 2, "mid", "mixed", "high")
     assert k == hk and cache.wait(k, 20) is not None

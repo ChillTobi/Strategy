@@ -124,6 +124,13 @@ BRIDGE_ATTACK_CURSOR = "force_attack"
 #: section 32: bridge work actions (``World.smart_action`` / the REPAIR mode)
 #: -> the cursor they show and the command marker they leave
 BRIDGE_WORK_CURSORS = {"rebuild_bridge": "build", "repair_bridge": "repair_building"}
+#: section 42: the hover plate line telling a bridge's height (naval units
+#: will pass under a high bridge; a standing low one blocks them)
+BRIDGE_HIGH_TEXT = "High bridge - ships pass under"
+BRIDGE_LOW_TEXT = "Low bridge - blocks ships"
+BRIDGE_LOW_DOWN_TEXT = "Low bridge - fallen, ships can pass"
+#: section 42: the hover plate of an offshore oil field
+OFFSHORE_FIELD_TEXT = "Offshore oil field - needs naval units (coming later)"
 
 
 # ---------------------------------------------------------------------------
@@ -3045,6 +3052,7 @@ class InputController:
             if live == "collapsing":
                 head, col = "Bridge collapsing!", Theme.BAD
             lines = [(head, 13, col, True)]
+        lines.append((self._bridge_height_text(br, live), 11, Theme.TEXT, False))
         # ``br`` is the bridge as this player knows it (World.bridge_known:
         # last seen under the fog), so nothing here reads the live deck
         if w.bridge_needs_work(br):
@@ -3059,6 +3067,27 @@ class InputController:
             lines.append(("Explosives can destroy it (A + click)", 11, Theme.WARN, False))
         self._plate(surf, pos, lines, below=22)
         return True
+
+    def _bridge_height_text(self, br: dict, live: str) -> str:
+        """Section 42: "High bridge - ships pass under" / "Low bridge -
+        blocks ships" (a fallen low deck: the waterway is open)."""
+        try:
+            high = bool(self.world.map.bridges[int(br["id"])].high)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            high = False
+        if high:
+            return BRIDGE_HIGH_TEXT
+        return BRIDGE_LOW_DOWN_TEXT if live == "destroyed" else BRIDGE_LOW_TEXT
+
+    def _draw_offshore_label(self, surf: pygame.Surface, field, pos) -> None:
+        """Section 42: the plate of an offshore oil field (no rig, no
+        harvester can use it until naval units come)."""
+        lines = [(OFFSHORE_FIELD_TEXT, 13, Theme.AMBER, True),
+                 (f"Reserve {int(field.reserve):,}", 11, Theme.TEXT_DIM, False)]
+        old = surf.get_clip()
+        surf.set_clip(self.camera.view_rect)
+        self._plate(surf, pos, lines, below=26)
+        surf.set_clip(old)
 
     def _draw_field_label(self, surf: pygame.Surface) -> None:
         """"Deep field" / "Oil field" label for the explored oil field under the
@@ -3077,6 +3106,14 @@ class InputController:
         if field is None and self.placement_role == "oil_rig" and self.placement_tile:
             px, py = self.placement_tile
             field = m.field_at(px, py) or m.field_at(px + 1, py + 1)
+        if field is None and hasattr(m, "offshore_at"):
+            off = m.offshore_at(tx, ty)
+            if off is None and self.placement_role == "oil_rig" and self.placement_tile:
+                px, py = self.placement_tile
+                off = m.offshore_at(px, py) or m.offshore_at(px + 1, py + 1)
+            if off is not None and w.players[self.pid].explored[ty * m.width + tx]:
+                self._draw_offshore_label(surf, off, pos)
+            return
         if field is None or not w.players[self.pid].explored[ty * m.width + tx]:
             return
         deep = bool(getattr(field, "deep", False))

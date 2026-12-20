@@ -4,8 +4,9 @@ Two parts, both independent of the simulation (no ``world`` / ``entities``):
 
 * :func:`render_preview` draws a small top-down picture of a
   :class:`~wasteland.mapgen.GameMap`: the minimap tile colours with light hill
-  shading, oil fields as dark dots and a numbered marker in the player's
-  colour on every start.  Costs a few milliseconds, so it runs on the UI
+  shading, oil fields as dark dots (offshore fields as dark squares with a
+  rusty rim on the water) and a numbered marker in the player's colour on
+  every start.  Costs a few milliseconds, so it runs on the UI
   thread.
 * :class:`PreviewCache` generates the maps themselves in a background thread
   (``GameMap.generate`` takes 0.03 s on a small map and up to ~0.4 s on a
@@ -40,12 +41,18 @@ Color = Tuple[int, int, int]
 #: only appended when it is not "normal" (keys of normal maps keep 5 fields)
 Key = Tuple
 
-#: colours of a bridge over the water (deck, dark edge), section 32
+#: colours of a bridge over the water (deck, dark edge), section 32; a high
+#: bridge (ships pass under, section 42) a little brighter
 BRIDGE_DECK = (196, 186, 160)
+BRIDGE_DECK_HIGH = (226, 218, 194)
 BRIDGE_EDGE = (30, 27, 24)
 #: colour of an oil field dot (with a light rim so it shows on dark ground)
 OIL_DOT = (12, 10, 10)
 OIL_RIM = (210, 180, 90)
+#: an offshore oil field (section 42): a dark oil slick on the water with a
+#: rusty rim (no light rim: it is not a land field)
+OFFSHORE_OIL = (34, 26, 20)
+OFFSHORE_RIM = (150, 84, 44)
 
 
 def _shaded_tiles(m: GameMap) -> pygame.Surface:
@@ -117,11 +124,14 @@ def render_preview(game_map: GameMap, size_px: int,
     sc = size_px / m.width
     draw_bridges(surf, m, sc)
     draw_landmarks(surf, m, sc)
-    # oil fields
+    # oil fields (offshore ones: a dark slick square on the water)
     rad = max(2, int(round(sc * 1.4)))
     for f in m.oil_fields:
         x = (sum(p[0] for p in f.tiles) / len(f.tiles) + 0.5) * sc
         y = (sum(p[1] for p in f.tiles) / len(f.tiles) + 0.5) * sc
+        if getattr(f, "offshore", False):
+            draw_offshore_field(surf, (x, y), rad)
+            continue
         pygame.draw.circle(surf, OIL_RIM, (int(x), int(y)), rad + 1)
         pygame.draw.circle(surf, OIL_DOT, (int(x), int(y)), rad)
     # start markers
@@ -136,10 +146,18 @@ def render_preview(game_map: GameMap, size_px: int,
     return surf
 
 
+def draw_offshore_field(surf: pygame.Surface, pos: Tuple[float, float], rad: int) -> None:
+    """An offshore oil field marker: a dark oil square with a rusty rim
+    (a land field is a round dot with a light rim)."""
+    x, y = int(pos[0]), int(pos[1])
+    pygame.draw.rect(surf, OFFSHORE_RIM, (x - rad - 1, y - rad - 1, 2 * rad + 2, 2 * rad + 2))
+    pygame.draw.rect(surf, OFFSHORE_OIL, (x - rad, y - rad, 2 * rad, 2 * rad))
+
+
 def draw_bridges(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
                  oy: float = 0.0) -> None:
     """The bridges of ``m`` (generator 2+; standing decks) as short light
-    lines across the water at ``sc`` px per tile."""
+    lines across the water at ``sc`` px per tile (high bridges brighter)."""
     for bd in getattr(m, "bridges", ()) or ():
         if not m.bridge_intact(bd.id):
             continue
@@ -153,7 +171,8 @@ def draw_bridges(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
         thick = max(1, int(round(sc * bd.width * 0.8)))
         if thick >= 2:
             pygame.draw.line(surf, BRIDGE_EDGE, a, b, thick + 2)
-        pygame.draw.line(surf, BRIDGE_DECK, a, b, thick)
+        pygame.draw.line(surf, BRIDGE_DECK_HIGH if getattr(bd, "high", False) else BRIDGE_DECK,
+                         a, b, thick)
 
 
 #: old-world landmarks on the preview / minimap (section 40): railway (line,
@@ -433,9 +452,9 @@ WATER_LAYOUT_TEXT = {
     ("high", "radial"): "High water: rivers across the map",
     ("high", "lake"): "High water: big central lake",
     ("high", "bands"): "High water: diagonal river bands",
-    ("lakes", "great"): "Lakes: one great lake, no bridges",
-    ("lakes", "seas"): "Lakes: inland seas, no bridges",
-    ("lakes", "inland_ring"): "Lakes: ring of lakes, no bridges",
+    ("lakes", "great"): "Lakes: one great lake and rivers",
+    ("lakes", "seas"): "Lakes: inland seas and rivers",
+    ("lakes", "inland_ring"): "Lakes: ring of lakes and rivers",
 }
 #: every Islands layout reads the same (the picture shows the rest)
 ISLANDS_TEXT = "Islands: one island per player"
@@ -458,4 +477,5 @@ def water_caption(water: str, layout: str = "") -> str:
 
 __all__ = ["render_preview", "draw_start_marker", "draw_bridges", "draw_landmarks", "PreviewCache", "make_key",
            "key_water", "caption", "water_caption", "WATER_LAYOUT_TEXT", "WATER_CAPTION",
-           "OIL_DOT", "OIL_RIM", "BRIDGE_DECK"]
+           "OIL_DOT", "OIL_RIM", "BRIDGE_DECK", "BRIDGE_DECK_HIGH", "OFFSHORE_OIL", "OFFSHORE_RIM",
+           "draw_offshore_field"]

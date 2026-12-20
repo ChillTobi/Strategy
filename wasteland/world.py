@@ -89,6 +89,10 @@ TARGET_EFF_WEIGHT = 4 * TILE
 SHALLOW_FIELD_NOTE = "Shallow field - harvesters can collect directly (slow)"
 DEEP_FIELD_NOTE = "Deep field - needs an oil rig"
 SURFACE_DEPLETED_NOTE = "Surface oil depleted - build an oil rig"
+#: offshore oil fields (section 42, map generator 4): for the naval units that
+#: come later - no rig, harvester, tanker or AI plan uses them yet
+OFFSHORE_OIL_REASON = "Offshore oil - needs naval units"
+OFFSHORE_FIELD_NOTE = "Offshore oil field - needs naval units (coming later)"
 #: sniper designation refusals (section 14)
 DESIGNATE_RANGE_REASON = "Out of range"
 DESIGNATE_TARGET_REASON = "Designate an enemy vehicle or soldier"
@@ -430,8 +434,9 @@ class World(StormMixin, BridgeMixin):
         self._fire_cells: Dict[int, List[Tuple[int, int]]] = {}
         self.pf = PathFinder(W, H, m.ground_passable)
         # ground units never drive over an oil field (section 37): its tiles are blocked for
-        # path finding like a building (placement still uses the terrain layer)
-        for f in m.oil_fields:
+        # path finding like a building (placement still uses the terrain layer);
+        # offshore fields (section 42) are open water already
+        for f in m.land_fields():
             for (fx, fy) in f.tiles:
                 self.pf.set_blocked(fx, fy, True)
         self.pf.fire_cost = data.FIRE_PATH_COST
@@ -539,7 +544,7 @@ class World(StormMixin, BridgeMixin):
                 for x in range(max(0, int(cx - r)), min(W, int(cx + r) + 1)):
                     if (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r:
                         exp[y * W + x] = 1
-            for f in m.oil_fields:
+            for f in m.land_fields():
                 if math.hypot(f.cx + 0.5 - cx, f.cy + 0.5 - cy) > START_FIELD_TILES:
                     continue
                 for (fx, fy) in f.tiles:
@@ -1193,6 +1198,8 @@ class World(StormMixin, BridgeMixin):
                     return "Out of bounds"
                 if explored is not None and not explored[y * W + x]:
                     return "Unexplored area"
+                if defn.requires_oil_field and m.offshore_at(x, y) is not None:
+                    return OFFSHORE_OIL_REASON          # (section 42)
                 bid = self.building_grid[y * W + x]
                 if bid:
                     other = self.entities.get(bid)
@@ -8267,6 +8274,8 @@ class World(StormMixin, BridgeMixin):
         f = self.oil_field(field_id)
         if f is None:
             return "No oil field"
+        if getattr(f, "offshore", False):
+            return OFFSHORE_OIL_REASON          # (section 42: naval units later)
         if f.reserve <= 0:
             return "Oil field is depleted"
         if u is not None and u.tanker:
@@ -8296,10 +8305,12 @@ class World(StormMixin, BridgeMixin):
         return self.field_problem(field_id, u) == ""
 
     def oil_field_note(self, field_id) -> str:
-        """Tooltip line of an oil field (section 14)."""
+        """Tooltip line of an oil field (section 14; offshore: section 42)."""
         f = self.oil_field(field_id)
         if f is None:
             return ""
+        if getattr(f, "offshore", False):
+            return OFFSHORE_FIELD_NOTE
         if f.reserve <= 0:
             return "Oil field is depleted"
         if f.deep:
@@ -8314,7 +8325,8 @@ class World(StormMixin, BridgeMixin):
         if f is None:
             return {}
         rig = self.field_rig(f.id)
-        return {"id": f.id, "deep": f.deep, "reserve": f.reserve, "capacity": f.capacity,
+        return {"id": f.id, "deep": f.deep, "offshore": bool(getattr(f, "offshore", False)),
+                "reserve": f.reserve, "capacity": f.capacity,
                 "surface_left": f.surface_oil, "scoopable": self.field_scoopable(f.id),
                 "rig": rig.id if rig is not None else None, "note": self.oil_field_note(f.id),
                 "harvesters": sum(1 for e in self.entities.values()
@@ -8325,12 +8337,16 @@ class World(StormMixin, BridgeMixin):
         """The oil field under world point (x, y) (or None)."""
         return self.map.field_at(int(x // TILE), int(y // TILE))
 
+    def offshore_at_px(self, x: float, y: float):
+        """The offshore oil field (section 42) under world point (x, y) (or None)."""
+        return self.map.offshore_at(int(x // TILE), int(y // TILE))
+
     def field_for(self, u: Unit, exclude: Optional[int] = None):
         """Nearest shallow field harvester ``u`` can scoop (fields already
         worked by other harvesters count as a little further away)."""
         best = None
         bests = 1e18
-        for f in self.map.oil_fields:
+        for f in self.map.land_fields():      # (offshore fields: section 42)
             if f.id == exclude or not self.field_scoopable(f.id):
                 continue
             n = sum(1 for e in self.entities.values()

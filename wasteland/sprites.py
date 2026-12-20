@@ -534,19 +534,21 @@ class SpriteBank:
     # -- bridges (section 32) --------------------------------------------------
     @staticmethod
     def _bridge_key(n_water: int, width: int, state: str, variant: int,
-                    horizontal: bool) -> tuple:
+                    horizontal: bool, high: bool = False) -> tuple:
         if state not in models.BRIDGE_STATES:
             state = "intact"
-        # intact / rebuild looks do not depend on the variant (fewer renders)
+        # intact / rebuild looks do not depend on the variant (fewer renders);
+        # only a standing deck has a high look (section 42)
         v = int(variant) & 1 if state in ("damaged", "destroyed") else 0
-        return (max(1, int(n_water)), 2 if int(width) >= 2 else 1, state, v, bool(horizontal))
+        return (max(1, int(n_water)), 2 if int(width) >= 2 else 1, state, v, bool(horizontal),
+                models.bridge_high_look(high, state))
 
     def bridge(self, n_water: int, width: int = 1, state: str = "intact", variant: int = 0,
-               horizontal: bool = True) -> Sprite:
+               horizontal: bool = True, high: bool = False) -> Sprite:
         """Bridge deck sprite (:func:`models.bridge_model`); anchor relative
         to the top-left corner of the box including one abutment tile per
-        bank."""
-        key = ("br",) + self._bridge_key(n_water, width, state, variant, horizontal)
+        bank.  ``high``: the tall look of a bridge ships pass under."""
+        key = ("br",) + self._bridge_key(n_water, width, state, variant, horizontal, high)
         spr = self._wall_sprites.get(key)
         if spr is None:
             spr = _fin(render(models.bridge_model(*key[1:]), 0.0))
@@ -554,13 +556,14 @@ class SpriteBank:
         return spr
 
     def bridge_shadow(self, n_water: int, width: int = 1, state: str = "intact",
-                      variant: int = 0, horizontal: bool = True) -> Sprite:
-        key = ("brs",) + self._bridge_key(n_water, width, state, variant, horizontal)
+                      variant: int = 0, horizontal: bool = True, high: bool = False) -> Sprite:
+        key = ("brs",) + self._bridge_key(n_water, width, state, variant, horizontal, high)
         spr = self._wall_sprites.get(key)
         if spr is None:
-            # cast onto the water surface (z = models.BRIDGE_WATER_Z), not
-            # onto the deck's own ground plane
-            wl = models.BRIDGE_WATER_Z
+            # cast onto the water surface (z = models.bridge_water_z), not
+            # onto the deck's own ground plane: a high deck's shadow falls
+            # far off to the side
+            wl = models.bridge_water_z(key[6], key[3])
             mdl = models.bridge_model(*key[1:]).move(0, 0, -wl)
             surf, (ax, ay) = render_shadow(mdl, 0.0, alpha=110)
             spr = _fin((surf, (ax, ay + int(round(-wl * HEIGHT_SCALE)))))
@@ -572,13 +575,14 @@ class SpriteBank:
         in ``states``; returns the number of distinct looks."""
         seen = set()
         for bd in bridges:
+            hi = bool(getattr(bd, "high", False))
             for st in states:
-                k = self._bridge_key(bd.span, bd.width, st, bd.id, bd.horizontal)
+                k = self._bridge_key(bd.span, bd.width, st, bd.id, bd.horizontal, hi)
                 if k in seen:
                     continue
                 seen.add(k)
-                self.bridge(bd.span, bd.width, st, bd.id, bd.horizontal)
-                self.bridge_shadow(bd.span, bd.width, st, bd.id, bd.horizontal)
+                self.bridge(bd.span, bd.width, st, bd.id, bd.horizontal, hi)
+                self.bridge_shadow(bd.span, bd.width, st, bd.id, bd.horizontal, hi)
         return len(seen)
 
     def wall_ghost(self, faction: str, mask: int) -> Sprite:
