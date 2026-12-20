@@ -52,6 +52,11 @@ MAP_TYPE_NAMES = {"open": "Open land", "mountain": "Mountain", "mixed": "Mixed"}
 WEATHERS = ("clear", "sandstorm")
 WEATHER_NAMES = {"clear": "Clear", "sandstorm": "Sandstorms"}
 
+#: water level (New Game screen, map generator 2+): "high" adds a connected
+#: network of rivers and lakes (room for boats) crossed by bridges
+WATER_LEVELS = ("normal", "high")
+WATER_NAMES = {"normal": "Normal", "high": "High"}
+
 DIFFICULTIES = ("easy", "normal", "hard")
 
 #: map resources (New Game screen): how much oil the map holds.  "mid" is the
@@ -120,6 +125,7 @@ class UserSettings:
     fog_of_war: bool = True
     map_type: str = "mixed"
     weather: str = "clear"
+    water: str = "normal"
     #: players in the last New Game setup (human included)
     num_players: int = 2
     #: the computer players of the last setup: [{"faction", "difficulty"}, ...]
@@ -178,6 +184,8 @@ class UserSettings:
             return v if isinstance(v, str) and v in MAP_TYPES else None
         if name == "weather":
             return v if isinstance(v, str) and v in WEATHERS else None
+        if name == "water":
+            return v if isinstance(v, str) and v in WATER_LEVELS else None
         if name == "ai_slots":
             if not isinstance(v, list):
                 return None

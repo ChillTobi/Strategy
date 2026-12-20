@@ -26,7 +26,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import pygame
 
-from .mapgen import (DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
+from .mapgen import (BRIDGE, DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
                      GameMap, Ruin)
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
@@ -51,6 +51,7 @@ MINIMAP_COLORS = {
     SAND: (186, 156, 106), DIRT: (128, 104, 76), ROCK: (122, 114, 102),
     ROAD: (64, 63, 62), RUBBLE: (112, 105, 96), WATER: (52, 92, 104),
     MOUNTAIN: (98, 86, 74), RUIN: (78, 74, 72), OIL: (22, 20, 20),
+    BRIDGE: (52, 92, 104),  # the deck is drawn as a sprite over the water
 }
 
 Color = Tuple[int, int, int]

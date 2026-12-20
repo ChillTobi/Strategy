@@ -34,25 +34,38 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import data
 from .settings import (MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_EXTRA_FIELDS,
-                       RESOURCE_LEVELS, RESOURCE_RESERVE_MULT)
+                       RESOURCE_LEVELS, RESOURCE_RESERVE_MULT, WATER_LEVELS)
 
 # ---------------------------------------------------------------------------
 # Tile types
 # ---------------------------------------------------------------------------
 
 SAND, DIRT, ROCK, ROAD, RUBBLE, WATER, MOUNTAIN, RUIN, OIL = range(9)
+#: deck of an intact bridge over water (generator 2+).  A destroyed bridge's
+#: tiles are plain WATER again; the :class:`Bridge` object stays.  Everything
+#: that draws or floats on water treats BRIDGE as water (``WATER_SURFACE``).
+BRIDGE = 9
 
 TILE_NAMES: Dict[int, str] = {
     SAND: "sand", DIRT: "dirt", ROCK: "rock", ROAD: "road", RUBBLE: "rubble",
-    WATER: "water", MOUNTAIN: "mountain", RUIN: "ruin", OIL: "oil",
+    WATER: "water", MOUNTAIN: "mountain", RUIN: "ruin", OIL: "oil", BRIDGE: "bridge",
 }
 
 #: tiles a ground unit can drive / walk on
-PASSABLE_TILES = frozenset((SAND, DIRT, ROCK, ROAD, RUBBLE, OIL))
+PASSABLE_TILES = frozenset((SAND, DIRT, ROCK, ROAD, RUBBLE, OIL, BRIDGE))
 #: tiles a (non oil rig) building may be placed on
 BUILDABLE_TILES = frozenset((SAND, DIRT, ROCK, ROAD, RUBBLE))
+#: water surface: drawn as water, navigable for (future) boats
+WATER_SURFACE = frozenset((WATER, BRIDGE))
 #: ground speed multiplier per tile type
-SPEED_MULT: Dict[int, float] = {ROAD: 1.15, SAND: 0.9, RUBBLE: 0.75}
+SPEED_MULT: Dict[int, float] = {ROAD: 1.15, SAND: 0.9, RUBBLE: 0.75, BRIDGE: 1.1}
+
+#: current map generator.  New games use it; saves without a "generator" key
+#: are generator 1 (the maps before water levels and bridges) and regenerate
+#: exactly as they were.
+GENERATOR_VERSION = 2
+#: longest bridge span (water tiles)
+BRIDGE_MAX_LEN = 8
 
 _PASSABLE_LUT = bytes(1 if t in PASSABLE_TILES else 0 for t in range(256))
 _BUILDABLE_LUT = bytes(1 if t in BUILDABLE_TILES else 0 for t in range(256))
@@ -105,6 +118,45 @@ class OilField:
 
     def __repr__(self) -> str:
         return f"OilField(id={self.id}, c=({self.cx},{self.cy}), n={len(self.tiles)}, reserve={self.reserve:.0f})"
+
+
+class Bridge:
+    """A straight, axis-aligned bridge over water (generator 2+).
+
+    ``tiles`` are the deck tiles (water underneath), sorted; ``horizontal``
+    is True when the span runs along x; ``width`` is 1 or 2 tiles across;
+    ``ends`` are the two land tiles the span rests on (centre line);
+    ``kind`` is "river", "highway" or "link".  Live state (hp, rebuild) is
+    kept by the world; the map only knows whether the deck stands
+    (:meth:`GameMap.set_bridge_intact`)."""
+
+    def __init__(self, bid: int, tiles: List[Tuple[int, int]], horizontal: bool,
+                 width: int, ends: Tuple[Tuple[int, int], Tuple[int, int]],
+                 kind: str = "river"):
+        self.id = bid
+        self.tiles = sorted(tiles)
+        self.horizontal = horizontal
+        self.width = width
+        self.ends = ends
+        self.kind = kind
+
+    @property
+    def span(self) -> int:
+        """Water tiles along the span."""
+        return len(self.tiles) // max(1, self.width)
+
+    def rect_tiles(self) -> Tuple[int, int, int, int]:
+        """(tx, ty, w, h) bounding box of the deck tiles."""
+        xs = [x for x, _ in self.tiles]
+        ys = [y for _, y in self.tiles]
+        return min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+    def centre_px(self) -> Tuple[float, float]:
+        tx, ty, w, h = self.rect_tiles()
+        return (tx + w / 2.0) * data.TILE, (ty + h / 2.0) * data.TILE
+
+    def __repr__(self) -> str:
+        return f"Bridge(id={self.id}, {self.kind}, n={len(self.tiles)}, ends={self.ends})"
 
 
 class Ruin:
@@ -247,6 +299,10 @@ class GameMap:
         self.ruins: List[Ruin] = []
         self.start_positions: List[Tuple[int, int]] = []
         self._field_of = [-1] * (width * height)
+        self.water = "normal"           # settings.WATER_LEVELS (generator 2+)
+        self.generator = 1              # see GENERATOR_VERSION
+        self.bridges: List[Bridge] = []
+        self._bridge_of = [-1] * (width * height)
 
     # -- queries -----------------------------------------------------------
     def in_bounds(self, tx: int, ty: int) -> bool:
@@ -281,6 +337,38 @@ class GameMap:
                 return self.oil_fields[fid]
         return None
 
+    def bridge_at(self, tx: int, ty: int) -> Optional[Bridge]:
+        """The bridge whose deck covers tile (tx, ty) (standing or not)."""
+        if 0 <= tx < self.width and 0 <= ty < self.height:
+            bid = self._bridge_of[ty * self.width + tx]
+            if bid >= 0:
+                return self.bridges[bid]
+        return None
+
+    def bridge_intact(self, bid: int) -> bool:
+        x, y = self.bridges[bid].tiles[0]
+        return self.tiles[y * self.width + x] == BRIDGE
+
+    def set_bridge_intact(self, bid: int, ok: bool) -> List[Tuple[int, int]]:
+        """Stand (BRIDGE) or drop (WATER) the deck of bridge ``bid``; returns
+        the tiles that changed.  Heights need no update (deck = water level)."""
+        t = BRIDGE if ok else WATER
+        out = []
+        for x, y in self.bridges[bid].tiles:
+            i = y * self.width + x
+            if self.tiles[i] != t:
+                self.tiles[i] = t
+                out.append((x, y))
+        return out
+
+    def index_bridges(self) -> None:
+        """Rebuild ``_bridge_of`` from ``bridges`` (ids = list positions)."""
+        self._bridge_of = [-1] * (self.width * self.height)
+        for i, b in enumerate(self.bridges):
+            b.id = i
+            for x, y in b.tiles:
+                self._bridge_of[y * self.width + x] = i
+
     def height_at(self, tx: int, ty: int) -> float:
         """Terrain elevation (px) of a tile, 0 outside the map."""
         if 0 <= tx < self.width and 0 <= ty < self.height:
@@ -296,16 +384,22 @@ class GameMap:
     # -- persistence -------------------------------------------------------
     def to_dict(self) -> dict:
         """JSON-safe description; the terrain is regenerated from the seed."""
-        return {"seed": self.seed, "size": self.width, "num_players": self.num_players,
-                "resources": self.resources, "map_type": self.map_type,
-                "reserves": [f.reserve for f in self.oil_fields],
-                "capacities": [f.capacity for f in self.oil_fields]}
+        d = {"seed": self.seed, "size": self.width, "num_players": self.num_players,
+             "resources": self.resources, "map_type": self.map_type,
+             "reserves": [f.reserve for f in self.oil_fields],
+             "capacities": [f.capacity for f in self.oil_fields]}
+        if self.generator != 1:
+            d["generator"] = self.generator
+            d["water"] = self.water
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "GameMap":
         m = cls.generate(int(d["seed"]), int(d["size"]), int(d.get("num_players", 2)),
                          resources=d.get("resources", "mid"),
-                         map_type=d.get("map_type", "mixed"))
+                         map_type=d.get("map_type", "mixed"),
+                         water=d.get("water", "normal"),
+                         generator=int(d.get("generator", 1)))
         for f, r in zip(m.oil_fields, d.get("reserves", [])):
             f.reserve = float(r)
         for f, c in zip(m.oil_fields, d.get("capacities", [])):
@@ -315,7 +409,8 @@ class GameMap:
     # -- generation --------------------------------------------------------
     @classmethod
     def generate(cls, seed: int, size, num_players: int = 2,
-                 resources: str = "mid", map_type: str = "mixed") -> "GameMap":
+                 resources: str = "mid", map_type: str = "mixed",
+                 water: str = "normal", generator: int = 1) -> "GameMap":
         """Generate the map for ``seed`` and ``size`` (tiles, or a MAP_SIZES key).
 
         ``num_players`` (1 .. ``settings.MAX_PLAYERS``): one start per player.
@@ -331,7 +426,13 @@ class GameMap:
         "open" has few mountains and less water, "mountain" large ridges with
         carved passes.  All types use the same random stream, so one seed gives
         related layouts.  ``(seed, size, num_players, resources, map_type)``
-        fully determines the map."""
+        fully determines the map.
+
+        ``generator`` (default 1, the classic generator; new games pass
+        ``GENERATOR_VERSION``) and ``water`` (``settings.WATER_LEVELS``,
+        generator 2+ only; forced to "normal" for generator 1): generator 2
+        adds bridges (``GameMap.bridges``) and with water "high" a connected
+        network of rivers and lakes."""
         if isinstance(size, str):
             size = MAP_SIZES[size]
         size = int(size)
@@ -344,7 +445,13 @@ class GameMap:
         m.map_type = map_type
         if resources not in RESOURCE_LEVELS:
             resources = "mid"
-        _Generator(m, random.Random(seed), num_players, resources, map_type).run()
+        generator = max(1, min(GENERATOR_VERSION, int(generator)))
+        if generator == 1 or water not in WATER_LEVELS:
+            water = "normal"
+        m.generator = generator
+        m.water = water
+        _Generator(m, random.Random(seed), num_players, resources, map_type,
+                   water=water, generator=generator).run()
         mark_deep_fields(m)
         place_barrels(m)
         return m
@@ -508,7 +615,10 @@ _HOME_CARVE_COSTS = ({WATER: 9, MOUNTAIN: 7, RUIN: 5},
 
 class _Generator:
     def __init__(self, m: GameMap, rng: random.Random, num_players: int,
-                 resources: str = "mid", map_type: str = "mixed"):
+                 resources: str = "mid", map_type: str = "mixed",
+                 water: str = "normal", generator: int = 1):
+        self.water = water
+        self.generator = generator
         self.resources = resources
         self.map_type = map_type if map_type in MAP_TYPE_TERRAIN else "mixed"
         self.m = m
