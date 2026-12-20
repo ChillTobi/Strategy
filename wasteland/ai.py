@@ -158,11 +158,12 @@ PROFILES: Dict[str, dict] = {
         snipers=3, engineers=3, mutants=2, ruins=2, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
         recon_pause=0.0, dozer_repair_hp=0.75, manage_power=True, dodge=True,
         crush_hunt=True, walls=1, sell_spent=True,
-        # Coalition AI balance pass: the launcher (Coalition only) comes from
-        # spare oil, or is saved for only late (launcher_after + launcher_wait
-        # = 14 min instead of 12 min) - not an early oil sink that starves the army
+        # the launcher (Coalition only) is due at 11 min (launcher_after +
+        # launcher_wait) and its first missile is saved for at once
+        # (``missile_first``), so it fires before most hard games are decided
         catapults=4, burn_raids=True, launcher_after=540.0, launcher_oil=4000.0,
-        launcher_wait=300.0, missile_save=True, missile_reserve=1000.0, missile_min=1000.0,
+        launcher_wait=120.0, missile_save=True, missile_reserve=500.0, missile_min=1000.0,
+        missile_first=True,
         army_spill=True,
         counter_hunters=4,
         route_danger=0.04, route_margin=3, route_units=True, flank_chance=0.55,
@@ -302,8 +303,9 @@ RAIDER_LOBBER_SHARE = 0.1
 #: air defence of recently seen enemy units near a bomb target
 AIR_DEFENSE_UNITS = {"aa_jeep": 45.0, "rocket_soldier": 14.0, "rocket_truck": 25.0,
                      "light_heli": 15.0,     # feature update 3: Hawks shoot aircraft
-                     # balance pass: the IFV's cannon and rockets, the jeeps' MGs
-                     "ifv": 45.0, "patrol_jeep": 10.0, "buggy": 8.0}
+                     # balance pass: the IFV's cannon and rockets
+                     # (Buggy and Patrol Jeep MGs hit ground only)
+                     "ifv": 45.0}
 #: worth of enemy buildings as bomb-run targets (high-value economy first)
 BOMB_TARGET_VALUE = {"refinery": 10.0, "power_plant": 9.0, "vehicle_factory": 9.0,
                      "heliport": 7.0, "com_station": 7.0, "oil_rig": 6.0, "barracks": 6.0,
@@ -5809,6 +5811,10 @@ class AIController:
                 b = w.get(job["target"])
                 if u.order == "sabotage":
                     continue
+                if b is None or not b.alive:
+                    # the target is gone (destroyed, sold) - drop the raid
+                    self.mutant_jobs.pop(u.id, None)
+                    continue
                 if w.is_visible_to(b, self.pid):
                     w.cmd_sabotage([u.id], b.id)
                 elif u.order == "idle" or not u.moving:
@@ -6032,8 +6038,9 @@ class AIController:
                 ready.append(b)
             elif st == "" and not threatened and self._army_ready():
                 need = b.defn.missile.cost + self.prof["missile_reserve"]
+                first = self.prof.get("missile_first", False) and self.missiles_bought == 0
                 if self.prof["missile_save"] and (
-                        overdue or self._army_share() >= MISSILE_ARMY_SHARE):
+                        first or overdue or self._army_share() >= MISSILE_ARMY_SHARE):
                     self.missile_save = float(need)     # production keeps the oil
                 if self.planned is not None and self.planned_essential:
                     need += data.building_def(self.faction, self.planned).cost

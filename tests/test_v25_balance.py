@@ -119,13 +119,13 @@ def test_enemy_mix_counts_ground_anti_air():
     w = arena()
     w.spawn_building(0, "main_building", 4, 4)
     ai = coalition_ai(w)
-    # Raider units seen lately: two flak jeeps (anti-air), two buggies (MG hits
-    # air too), four riflemen (no anti-air)
+    # Raider units seen lately: two flak jeeps (anti-air), two buggies and
+    # four riflemen (no anti-air: the buggy MG hits ground only)
     for i, role in enumerate(["aa_jeep", "aa_jeep", "buggy", "buggy",
                               "soldier", "soldier", "soldier", "soldier"]):
         ai.seen_units[1000 + i] = (role, T(30), T(30), 0.0)
     mix = ai._enemy_mix()
-    assert abs(mix["aa"] - 0.5) < 1e-9
+    assert abs(mix["aa"] - 0.25) < 1e-9
 
 
 def test_ifv_fires_its_own_cannon_and_the_main_building_keeps_its_range():
@@ -153,12 +153,13 @@ def test_ifv_fires_its_own_cannon_and_the_main_building_keeps_its_range():
     assert "ifv_cannon" in shots and "hq_machine_cannon" not in shots
 
 
-def test_hard_profile_saves_for_the_launcher_only_late():
-    """Section 25: hard no longer saves for the launcher from 12 min, but it
-    still fields one (never less likely than easy, which waits for 6000 oil)."""
+def test_hard_profile_fields_the_launcher_and_saves_for_its_first_missile():
+    """Hard: the launcher is due at 11 min and the first missile is saved for at
+    once (``missile_first``), so it can fire before most hard games are decided."""
     prof = ai_mod.PROFILES
     hard = prof["hard"]
-    assert hard["launcher_after"] + hard["launcher_wait"] > 720.0
+    assert hard["launcher_after"] + hard["launcher_wait"] <= 660.0
+    assert hard["missile_first"] and not prof["easy"].get("missile_first", False)
     assert hard["launcher_after"] + hard["launcher_wait"] < \
         prof["easy"]["launcher_after"] + prof["easy"]["launcher_wait"]
     assert hard["launcher_oil"] <= prof["easy"]["launcher_oil"]
