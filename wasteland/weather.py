@@ -181,6 +181,9 @@ class StormMixin:
         sight, ``STORM_MARK_RANGE_MULT`` of it in the storm (defined on the
         UNHALVED sight, so the storm makes it 50 %, not 25 %)."""
         r = u.sight_px
+        op = getattr(u.defn, "outpost", None)
+        if op is not None:
+            r = op.mark_range_px             # a fortified Recon Outpost marks from far away
         if self.storm_hinders(u):
             r *= data.STORM_MARK_RANGE_MULT
         return r

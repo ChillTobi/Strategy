@@ -4773,7 +4773,7 @@ class AIController:
         scored = []
         if deep:
             scored.append((5.0 + deep, "drill_improvement"))
-        if cannons >= 2:
+        if cannons >= 2 and data.upgrade_available(self.faction, "cannon_150mm"):
             scored.append((3.0 + 0.4 * cannons, "cannon_150mm"))
         if trophies >= 2 and (rockets or self.artillery or self.siege is not None) and \
                 data.upgrade_available(self.faction, "trophy_system"):

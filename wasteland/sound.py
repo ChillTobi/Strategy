@@ -2412,6 +2412,10 @@ class SoundManager:
                 # section 15: a Patrol Jeep with two trained medics is a MedVehicle
                 if event.get("active"):
                     self.play("repaired")
+            elif t == "outpost":
+                # section 34: a Patrol Jeep with two snipers is a Recon Outpost
+                if event.get("active"):
+                    self.play("repaired")
             elif t == "med_heal":
                 self.play("heal", 0.5, x, y)            # soft chime (throttled)
             elif t == "wall_placed":

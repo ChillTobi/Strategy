@@ -296,19 +296,19 @@ def test_sell_refunds_80_percent_and_removes_the_building():
     p = w.players[0]
     p.oil = 1000
     price = data.building_def("coalition", "vehicle_factory").cost
-    assert w.sell_value(fac.id) == int(round(price * data.SELL_RATIO)) == 960
+    assert w.sell_value(fac.id) == int(round(price * data.SELL_RATIO)) == 1600
     assert w.can_sell(fac.id) == (True, "")
-    assert w.ability_state(fac.id)["sell"] == {"can": True, "value": 960, "reason": "",
+    assert w.ability_state(fac.id)["sell"] == {"can": True, "value": 1600, "reason": "",
                                               "refund": 0}
     tiles = fac.tiles()
-    assert w.cmd_sell(fac.id) == 960
-    assert p.oil == 1960 and w.get(fac.id) is None
+    assert w.cmd_sell(fac.id) == 1600
+    assert p.oil == 2600 and w.get(fac.id) is None
     assert all(w.ground_passable(x, y) for x, y in tiles)
     assert all(w.building_grid[y * w.map.width + x] == 0 for x, y in tiles)
     evs = w.drain_events()
     sold = of(evs, "sold")
     assert sold == [{"type": "sold", "pid": 0, "id": fac.id, "kind": "building",
-                     "role": "vehicle_factory", "x": fac.x, "y": fac.y, "amount": 960,
+                     "role": "vehicle_factory", "x": fac.x, "y": fac.y, "amount": 1600,
                      "refund": 0}]
     assert not of(evs, "destroyed")
     assert p.stats["buildings_lost"] == 0
@@ -334,7 +334,7 @@ def test_sell_refunds_the_queue_and_a_construction_site():
     queued = sum(q["cost"] for q in fac.queue)
     oil = p.oil
     w.cmd_sell(fac.id)
-    assert p.oil == pytest.approx(oil + 960 + queued)
+    assert p.oil == pytest.approx(oil + 1600 + queued)
     assert of(w.drain_events(), "production_refund")
     # a site was prepaid: 80 % of its price back, whatever the progress
     dz = w.spawn_unit(0, "bulldozer", T(20), T(20))
@@ -386,8 +386,8 @@ def test_full_health_unit_parks_on_the_repair_pad_and_is_sold():
     value = int(round(data.unit_def("coalition", "cannon_truck").cost * data.UNIT_SELL_RATIO))
     assert st_ab == {"can": True, "value": value, "reason": ""}
     w.drain_events()
-    assert w.cmd_sell_unit(truck.id) == value == 560
-    assert p.oil == 560 and w.get(truck.id) is None and st.docked_id is None
+    assert w.cmd_sell_unit(truck.id) == value == 720
+    assert p.oil == 720 and w.get(truck.id) is None and st.docked_id is None
     ev = of(w.drain_events(), "sold")
     assert ev and ev[0]["kind"] == "unit" and ev[0]["role"] == "cannon_truck"
     assert p.stats["units_lost"] == 0

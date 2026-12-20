@@ -331,9 +331,9 @@ def test_the_raiders_have_no_artillery_and_no_trophy_system():
     # is dropped
     truck = w.spawn_unit(0, "cannon_truck", T(30), T(30))
     d = json.loads(json.dumps(w.to_dict()))
-    d["players"][0]["upgrades"] = ["trophy_system", "cannon_150mm"]
+    d["players"][0]["upgrades"] = ["trophy_system", "cannon_150mm", "dozer_blade"]
     w2 = World.from_dict(d)
-    assert w2.players[0].upgrades == ["cannon_150mm"]
+    assert w2.players[0].upgrades == ["dozer_blade"]
     t2 = w2.get(truck.id)
     assert w2.cmd_fortify([t2.id], True) == 1
     run(w2, 3.5)

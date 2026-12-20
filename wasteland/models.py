@@ -756,6 +756,19 @@ def _jeep_medic(P) -> Model:
     return m
 
 
+def _jeep_outpost(P) -> Model:
+    """Recon Outpost add-ons (section 34): a tall radio mast with a dish and a
+    sensor box on the rear tub, plus camouflage netting over the bench."""
+    m = Model()
+    m.add(box_at(-10.2, -4.9, 6.0, -3.6, 4.9, 7.0, (150, 134, 92)))        # camo netting
+    m.add(box_at(-8.4, -1.4, 6.5, -5.6, 1.4, 9.2, P.dark))                 # sensor box
+    m.add(cyl_between((-7.0, 3.2, 6.5), (-7.0, 3.2, 19.0), 0.45, 6, P.metal2))  # mast
+    m.add(cyl_between((-7.0, 3.2, 16.6), (-7.0, 3.2, 19.6), 2.6, 10, (205, 205, 196)))  # dish
+    m.add(cyl_between((-7.0, -3.2, 6.5), (-7.0, -3.2, 15.0), 0.3, 6, P.metal2))  # whip
+    m.add(box_at(-8.0, -0.6, 9.2, -6.0, 0.6, 9.9, (214, 34, 30)))          # red beacon
+    return m
+
+
 def _patrol_jeep(f, P) -> UnitModel:
     """Patrol Jeep: an open, boxy military jeep (flat bonnet, flat fenders,
     fold-up windscreen, roll bar) with a pintle machine gun behind the
@@ -842,7 +855,8 @@ def _patrol_jeep(f, P) -> UnitModel:
                      extras={"riders1": _jeep_rider(P, coal, -7.0, -1.9),
                              "riders2": Model([_jeep_rider(P, coal, -7.0, -1.9),
                                                _jeep_rider(P, coal, -7.0, 1.9)]),
-                             "medic": _jeep_medic(P)})
+                             "medic": _jeep_medic(P),
+                             "outpost": _jeep_outpost(P)})
 
 
 def _cannon_truck(f, P) -> UnitModel:
@@ -1011,13 +1025,22 @@ def _ifv(f, P) -> UnitModel:
                 (4.0, -2.8, 12.6), (4.0, 2.8, 12.6), (-3.0, -3.6, 12.6), (-3.0, 3.6, 12.6)],
                P.main))
     t.add(box_at(-3.0, -4.6, 9.4, 0.2, 4.6, 10.6, P.main2))              # sensor pack
-    t.add(box_at(-2.0, 1.8, 12.6, 3.0, 4.6, 15.2, P.gun))                 # twin rocket pod
-    t.add(box_at(-2.0, -4.6, 12.6, 3.0, -1.8, 15.2, P.gun))
-    for y in (2.9, 4.0, -2.9, -4.0):
-        t.add(cyl_between((3.0, y, 13.9), (9.5, y, 13.9), 0.45, 6, P.gun))
-    t.add(cyl_between((5.0, 0, 11.2), (13.0, 0, 11.2), 0.7, 8, P.gun))  # machine cannon
-    t.add(cylinder(0.9, 1.6, 8, P.gun, x=5.0, y=0, z=11.2))
-    return UnitModel(body=m, turret=t, turret_mount=(-0.5, 0.0), muzzle=(13.0, 11.2))
+    # side-mounted rocket launcher: a boxed 2x2 pod on a bracket on the left of the turret,
+    # tubes pointing forward and a little up, rear blast plate
+    t.add(box_at(-2.4, -5.0, 10.2, -0.6, -4.5, 13.6, P.dark))              # bracket
+    t.add(box_at(-2.0, -8.8, 10.6, 5.4, -4.9, 14.8, P.gun))                 # launcher box
+    t.add(box_at(-2.0, -8.8, 14.8, 5.4, -4.9, 15.3, P.metal2))              # top rail
+    for yy, zz in ((-7.9, 11.8), (-5.9, 11.8), (-7.9, 13.8), (-5.9, 13.8)):
+        t.add(cyl_between((5.2, yy, zz), (9.6, yy, zz + 0.5), 0.75, 8, P.black))   # tube mouths
+        t.add(cylinder(0.55, 0.5, 8, (210, 80, 50), x=9.5, y=yy, z=zz + 0.5))      # warheads
+    t.add(box_at(-2.4, -8.8, 10.6, -2.0, -4.9, 14.8, P.hazard))             # blast plate
+    # the cannon: a heavy autocannon with a shroud, a muzzle brake and a belt box
+    t.add(box_at(2.6, -1.8, 9.9, 6.2, 1.8, 12.4, P.main2))                  # gun mantlet
+    t.add(cyl_between((6.0, 0, 11.2), (12.6, 0, 11.2), 1.2, 8, P.metal))    # shroud
+    t.add(cyl_between((12.2, 0, 11.2), (17.0, 0, 11.2), 0.75, 8, P.gun))    # barrel
+    t.add(cylinder(1.35, 1.4, 8, P.dark, x=16.0, y=0, z=11.2))              # muzzle brake
+    t.add(box_at(1.0, 1.8, 9.9, 5.2, 4.2, 12.0, P.dark))                    # ammo belt box
+    return UnitModel(body=m, turret=t, turret_mount=(-0.5, 0.0), muzzle=(17.0, 11.2))
 
 
 def _heavy(f, P) -> UnitModel:

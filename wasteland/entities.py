@@ -629,6 +629,9 @@ class Unit(Entity):
         #: a Patrol Jeep with exactly 2 medics on board and the owner's Advanced
         #: Medic Training: shown as "MedVehicle", heals up to 5 own infantry
         self.med_active = False
+        #: a Patrol Jeep with 2 snipers on board and the owner's Recon Drop (section 34):
+        #: a Recon Outpost (detects hidden units, 2 extra seats, can fortify)
+        self.outpost_active = False
         #: MedVehicle: ids of the infantry it heals right now (GFX heal effect)
         self.med_targets: List[int] = []
         self.med_t = 0.0            # s until the next target choice
@@ -683,7 +686,9 @@ class Unit(Entity):
                # bridges (section 32)
                "bridge_id", "bridge_progress", "fire_bridge",
                # tank destroyer mode (section 33)
-               "td")
+               "td",
+               # Recon Outpost (section 34)
+               "outpost_active")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
@@ -784,10 +789,23 @@ class Unit(Entity):
     def cargo_room(self) -> int:
         """Infantry this transport can still take on board (0 while it carries
         a vehicle or is not a troop transport)."""
-        cap = self.defn.troop_capacity
+        cap = self.troop_cap
         if cap <= 0 or self.carried is not None:
             return 0
         return max(0, cap - len(self.passengers))
+
+    @property
+    def troop_cap(self) -> int:
+        """Infantry seats: ``UnitDef.troop_capacity`` plus the Recon Outpost's extra
+        slots while it works as one (section 34)."""
+        op = self.defn.outpost
+        extra = op.extra_slots if op is not None and self.outpost_active else 0
+        return self.defn.troop_capacity + extra
+
+    @property
+    def outpost_ready(self) -> bool:
+        """A fortified, working Recon Outpost (hidden, marks, shoots from inside)."""
+        return self.outpost_active and self.fortify_state == "fortified"
 
     @property
     def has_cargo(self) -> bool:
@@ -810,6 +828,9 @@ class Unit(Entity):
         mv = self.defn.med_vehicle
         if mv is not None and self.med_active:
             return mv.name
+        op = self.defn.outpost
+        if op is not None and self.outpost_active:
+            return op.name
         return self.defn.name
 
     def point_target(self, world):
@@ -1243,6 +1264,8 @@ class Unit(Entity):
             v.tick_carried(world, dt)
         if d.med_vehicle is not None:
             world.update_med_vehicle(self, dt)
+        if d.outpost is not None:
+            world.update_outpost(self, dt)
         if self.storm_grounded and self._storm_hold(world, dt):
             self.anim += dt
             self.last_pos = (self.x, self.y)
@@ -1411,9 +1434,14 @@ class Unit(Entity):
 
     def shot_fired(self, world) -> None:
         """A stealth unit fired: it is only uncovered when the previous shot
-        was less than ``StealthDef.shot_gap`` s ago (0: every shot)."""
+        was less than ``StealthDef.shot_gap`` s ago (0: every shot).  A fortified
+        Recon Outpost is uncovered for ``OutpostDef.reveal_time`` s by every shot."""
         sd = self.defn.stealth
         if sd is None:
+            op = self.defn.outpost
+            if op is not None and self.outpost_active:
+                self.reveal_t = max(self.reveal_t, op.reveal_time)
+                self.hidden = False
             return
         quick = world.time - self.last_shot_t < sd.shot_gap or sd.shot_gap <= 0.0
         self.last_shot_t = world.time
@@ -1422,7 +1450,8 @@ class Unit(Entity):
 
     def reveal(self, seconds: float) -> None:
         """Uncover a stealth unit for ``seconds`` (a shot)."""
-        if self.defn.stealth is not None:
+        if self.defn.stealth is not None or (self.defn.outpost is not None
+                                             and self.outpost_active):
             self.reveal_t = max(self.reveal_t, seconds)
             self.hidden = False
 
@@ -3495,7 +3524,9 @@ class Unit(Entity):
                 return "Holding fire"
         if self.fortify_state:
             f = self.defn.fortify
-            total = f.deploy_time if f is not None and f.deploy_time > 0 else 1.0
+            op = self.defn.outpost
+            total = (f.deploy_time if f is not None and f.deploy_time > 0
+                     else op.deploy_time if op is not None else 1.0)
             pct = int(round((1.0 - self.fortify_t / total) * 100))
             return {"deploying": f"Fortifying {pct}%", "undeploying": f"Undeploying {pct}%",
                     }.get(self.fortify_state, "Fortified")
@@ -3540,11 +3571,11 @@ class Unit(Entity):
             return f"Scanning {int(math.ceil(max(0.0, self.life_t)))} s" \
                 if self.defn.lifetime > 0 else "Scanning"
         if self.order == "pickup" and not self.defn.flying:
-            return f"Waiting for passengers {len(self.passengers)}/{self.defn.troop_capacity}"
+            return f"Waiting for passengers {len(self.passengers)}/{self.troop_cap}"
         if self.order == "pickup":
             return {"landing": "Landing", "loading": (
                 "Lifting vehicle" if self.carry_target_id is not None
-                else f"Boarding {len(self.passengers)}/{self.defn.troop_capacity}")
+                else f"Boarding {len(self.passengers)}/{self.troop_cap}")
             }.get(self.carry_state, "Flying to pick up")
         if self.order == "unload":
             return {"landing": "Landing", "unloading": "Unloading"}.get(
@@ -3572,7 +3603,11 @@ class Unit(Entity):
         if self.has_cargo and not self.defn.flying:
             if self.med_active:
                 return "MedVehicle - ready"
-            return f"Idle - {len(self.passengers)}/{self.defn.troop_capacity} on board"
+            if self.outpost_active:
+                return ("Recon Outpost - hidden" if self.hidden else
+                        "Recon Outpost - ready" if self.fortify_state == "fortified"
+                        else "Recon Outpost")
+            return f"Idle - {len(self.passengers)}/{self.troop_cap} on board"
         if self.has_cargo:
             return "Hovering with cargo"
         if self.defn.stealth is not None:
