@@ -2004,6 +2004,12 @@ class AIController:
                 return best
         return None
 
+    def _is_depot(self, bid) -> bool:
+        """Is building id ``bid`` an own refinery / oil reservoir?"""
+        b = self.world.get(bid)
+        return (b is not None and b.kind == "building" and b.owner == self.pid
+                and b.role in ("refinery", "oil_reservoir"))
+
     def _spot_ok(self, role: str, tx: int, ty: int, bw: int, bh: int,
                  reserved: set, hq_comp: int) -> bool:
         """Base-layout rules for a footprint that ``World.can_place`` accepts.
@@ -2026,6 +2032,9 @@ class AIController:
             for x in range(tx - 1, tx + bw + 1):
                 if tx <= x < tx + bw and ty <= y < ty + bh:
                     continue
+                if (role == "oil_reservoir" and m.in_bounds(x, y) and grid[y * W + x]
+                        and self._is_depot(grid[y * W + x])):
+                    continue        # a reservoir must touch a refinery / reservoir (section 37)
                 if not m.in_bounds(x, y) or grid[y * W + x] or \
                         not m.ground_passable(x, y) or m.tile(x, y) == OIL:
                     return False

@@ -5511,6 +5511,34 @@ class World(StormMixin, BridgeMixin):
         else:
             u.hidden = False
 
+    def update_crew_seat(self, u: Unit, dt: float) -> None:
+        """(Unit.update) The rider of a Bastion Tank (section 38): an engineer repairs the tank
+        (``field_repair_rate`` hp/s, free), a medic does nothing, any other infantry shoots out
+        of it with its own weapons (unless the tank holds fire)."""
+        u.garrison_t = getattr(u, "garrison_t", 0.0) - dt
+        scan = u.garrison_t <= 0.0
+        if scan:
+            u.garrison_t += 0.3
+        for p in u.passengers:
+            p.x, p.y = u.x, u.y
+            if p.defn.can_field_repair:
+                if u.hp < u.max_hp:
+                    u.hp = min(u.max_hp, u.hp + p.defn.field_repair_rate * dt)
+                continue
+            if p.role == "medic" or not p.weapons or u.hold_fire:
+                continue
+            t = self.get(p.target_id) if p.target_id is not None else None
+            if scan:
+                if (t is None or not t.alive or t.owner == p.owner
+                        or not self.is_visible_to(t, p.owner)
+                        or gap(p, t) > p.reach_vs(self, t)):
+                    t = self.find_target(p)
+                    p.target_id = t.id if t is not None else None
+                    p.auto_target = True
+            if t is not None:
+                p.angle = math.atan2(t.y - p.y, t.x - p.x)
+            p.update_weapons(self, dt, can_fire=True)
+
     def _outpost_garrison_tick(self, u: Unit, dt: float) -> None:
         """The extra infantry of a fortified outpost shoot out of it (FIRE ON SIGHT)."""
         u.garrison_t = getattr(u, "garrison_t", 0.0) - dt
@@ -5942,8 +5970,10 @@ class World(StormMixin, BridgeMixin):
               and (target.defn.can_transport or target.defn.ground_transport)
               and any(u.is_infantry and self.can_load(target, u) for u in rest)):
             # infantry right-clicking an own transport / Patrol Jeep: board it
-            # (engineers repair a damaged jeep first: section 15)
-            eng = [u for u in rest if self.field_repairable(target, u)]
+            # (engineers repair a damaged jeep first: section 15; a tank seat is boarded
+            # instead - the engineer inside repairs it, section 38)
+            eng = [u for u in rest if self.field_repairable(target, u)
+                   and not (target.defn.crew_seat and self.can_load(target, u))]
             if eng:
                 plan["field_repair"] = eng
                 rest = [u for u in rest if u not in eng]

@@ -617,8 +617,9 @@ def test_a_mixed_group_splits_sabotage_and_attack_on_right_click():
     w.cmd_smart([eng.id, sol.id, tank.id], target.x, target.y)
     assert eng.order == "sabotage" and sol.order == "attack" and tank.order == "attack"
     # engineers in a group on an own damaged vehicle repair it, the rest moves
-    tank.hp = 300
-    w.cmd_smart([eng.id, sol.id], tank.x, tank.y)
+    truck = w.spawn_unit(0, "harvester", T(10), T(15))
+    truck.hp = 300
+    w.cmd_smart([eng.id, sol.id], truck.x, truck.y)
     assert eng.order == "field_repair" and sol.order == "move"
 
 

@@ -765,6 +765,7 @@ class UnitDef:
     ram: Optional[RamDef] = None   # bulldozer blade (ordered attacks only)
     blast: Optional[BlastDef] = None  # explodes when destroyed with cargo (harvester)
     # -- Patrol Jeep (ARCHITECTURE.md section 15) ---------------------------------
+    crew_seat: bool = False        # its infantry seat is a gunner / repair seat (Bastion Tank, section 38)
     med_vehicle: Optional[MedVehicleDef] = None  # becomes a MedVehicle with 2 medics
     outpost: Optional[OutpostDef] = None         # becomes a Recon Outpost with 2 snipers
     #: rockets fly 1.5x as far / hit 20 % harder at a sniper-designated target (Rocket Tank)
@@ -1073,8 +1074,9 @@ _FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir")
 # faction-unique heavy weapons
 _HEAVY_WEAPONS = {"coalition": ("heavy_cannon",), "raiders": ("rocket_pods",)}
 _HEAVY_DESC = {
-    "coalition": "Heavy tank with a long-barrel cannon. Slow but very tough. "
-                 "Requires {science_center}.",
+    "coalition": "Heavy tank with a long-barrel cannon. Slow but very tough. Has one infantry "
+                 "seat: a rider shoots out of it, an engineer repairs the tank, a medic gives "
+                 "no benefit. Requires {science_center}.",
     "raiders": "Tracked scrap fortress with twin rocket pods. Requires {science_center}.",
 }
 
@@ -1144,6 +1146,9 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                     kw["cost"] = _round_cost(1200 * cost_m)
                     kw["abilities"] = tuple(a for a in kw.get("abilities", ()) if a != "fortify")
                     kw["fortify"] = None
+                if fid == "coalition":   # section 38: one seat - a gunner, or an engineer who repairs it
+                    kw["troop_capacity"] = 1
+                    kw["crew_seat"] = True
                 kw["description"] = _HEAVY_DESC[fid]
             elif role == "cannon_truck" and fid in _ARTILLERY_DESC:
                 kw["description"] = _ARTILLERY_DESC[fid]

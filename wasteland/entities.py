@@ -1338,6 +1338,8 @@ class Unit(Entity):
             # position and its reload timers running from here
             v.x, v.y = self.x, self.y
             v.tick_carried(world, dt)
+        if d.crew_seat and self.passengers:
+            world.update_crew_seat(self, dt)
         if d.med_vehicle is not None:
             world.update_med_vehicle(self, dt)
         if d.outpost is not None:

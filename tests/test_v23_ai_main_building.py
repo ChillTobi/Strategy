@@ -110,9 +110,11 @@ def test_ai_reservoir_limit_and_spot():
     w = arena()
     ai = _eco(w)
     w.time = 400.0
+    hq0 = [b for b in w.buildings_of(1) if b.alive and b.role == "main_building"][0]
+    ref = w.spawn_building(1, "refinery", hq0.tx + 6, hq0.ty - 3)       # reservoirs touch the refinery
     own = [b for b in w.buildings_of(1) if b.alive]
     spot = ai._find_spot("oil_reservoir", own)
-    assert spot is not None
+    assert spot is not None and w.placement_problem(1, "oil_reservoir", *spot) == ""
     hq = [b for b in own if b.role == "main_building"][0]
     assert ((spot[0] * 64 - hq.x) ** 2 + (spot[1] * 64 - hq.y) ** 2) ** .5 < 25 * 64
     for i in range(3):
