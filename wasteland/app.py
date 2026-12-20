@@ -2,7 +2,7 @@
 
 ``python main.py [--windowed|--fullscreen] [--seed N] [--quickstart FACTION]
 [--difficulty D] [--map-size S] [--players N] [--map-type T] [--weather W]
-[--water normal|high] [--no-sound]``
+[--water normal|high|lakes|islands] [--no-sound]``
 
 Structure
 ---------
@@ -561,6 +561,10 @@ class LoadingScene(Scene):
             game.notify("Game loaded", "good")
         else:
             game.notify("Construct a power plant, a refinery and an oil rig", "info")
+            from .menus import WATER_HINTS
+            hint = WATER_HINTS.get(getattr(world, "water", "normal"))
+            if hint:
+                game.notify(hint, "info")
 
     def update(self, dt: float) -> None:
         self.app.backdrop.update(dt, self.app.screen.get_size())
@@ -704,6 +708,10 @@ class App:
     def ctrl_held(self) -> bool:
         return bool(self.keys_down & {pygame.K_LCTRL, pygame.K_RCTRL}) or \
             bool(pygame.key.get_mods() & pygame.KMOD_CTRL)
+
+    def alt_held(self) -> bool:
+        return bool(self.keys_down & {pygame.K_LALT, pygame.K_RALT}) or \
+            bool(pygame.key.get_mods() & pygame.KMOD_ALT)
 
     def mouse_focused(self) -> bool:
         """Does the window have mouse focus (edge scrolling)?"""
@@ -962,8 +970,9 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--weather", choices=WEATHERS, default=None,
                    help="weather for --quickstart (default: from settings)")
     p.add_argument("--water", choices=WATER_LEVELS, default=None,
-                   help="water level for --quickstart: high adds rivers and bridges "
-                        "(default: from settings)")
+                   help="water level for --quickstart: high: rivers and bridges; lakes: "
+                        "great lakes, no bridges; islands: one island per player, airlift "
+                        "only (default: from settings)")
     p.add_argument("--no-sound", dest="no_sound", action="store_true", help="disable audio")
     return p.parse_args(argv)
 

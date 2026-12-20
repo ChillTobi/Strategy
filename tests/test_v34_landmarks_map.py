@@ -2,7 +2,8 @@
 (generator 3).
 
 Every generator 3 map has one nuclear plant at the centre (variant A: it
-replaces the centre oil field), symmetric groups of military bases,
+replaces the centre oil field; none where the water layout puts water at the
+centre, ``NO_PLANT_LAYOUTS``), symmetric groups of military bases,
 hospitals and airports (airports on maps of 128+ tiles) within a per-size
 budget, and railway spokes between the players with one station per spoke
 (all spokes or none; a ring of starts: every station at one common distance
@@ -19,7 +20,8 @@ import pytest
 from wasteland import data
 from wasteland.mapgen import (AIRPORT_MIN_SIZE, BRIDGE, CLIFF, LANDMARK_BUDGET, LANDMARK_KEEP,
                               OIL, PASSABLE_TILES, RAIL_MIN_RUN, RAIL_SPEED_MULT, RAIL_START_KEEP,
-                              RAMP, ROAD, RUIN, WATER, GameMap, _LM_ORIENTS, landmark_layout)
+                              NO_PLANT_LAYOUTS, RAMP, ROAD, RUIN, WATER, GameMap, _LM_ORIENTS,
+                              landmark_layout)
 from test_v24_mapgen import (_check_home_paths, _check_start_guarantees, _components, _main)
 from test_v30_water_map import _without_bridges
 
@@ -141,7 +143,7 @@ def _check_landmarks(m):
     main = set(_main(m, _components(m)))
     lms = m.landmarks
     kinds = Counter(lm.kind for lm in lms)
-    assert kinds["nuclear"] == 1
+    assert kinds["nuclear"] == (0 if m.water_layout in NO_PLANT_LAYOUTS else 1)
     k = 2 if m.num_players in (1, 2) else m.num_players
     ruin_cells = {(x, y) for r in m.ruins for y in range(r.ty, r.ty + r.h)
                   for x in range(r.tx, r.tx + r.w)}
@@ -254,7 +256,7 @@ def test_landmarks_are_common():
         kinds.update(lm.kind for lm in m.landmarks)
         stations += any(lm.kind == "station" for lm in m.landmarks)
         rails += bool(m.rails)
-    assert kinds["nuclear"] == len(CASES)
+    assert kinds["nuclear"] == sum(_gen(*c).water_layout not in NO_PLANT_LAYOUTS for c in CASES)
     assert kinds["military"] >= len(CASES) and kinds["hospital"] >= len(CASES)
     assert kinds["airport"] >= 6
     assert stations >= len(CASES) - 2 and rails == len(CASES)
@@ -268,7 +270,9 @@ def test_generation_is_deterministic():
     assert key(a) == key(b) and a.rail == b.rail and a.rails == b.rails and a.tiles == b.tiles
 
 
-#: generator 3 landmark layouts recorded when it was introduced
+#: generator 3 landmark layouts recorded when it was introduced (the two
+#: "high" maps re-pinned when generator 3 got its water layouts: "radial",
+#: and "lake" without a plant)
 GEN3 = [
     (1, "medium", 2, "mixed", "normal",
      [("nuclear", 44, 45, 0), ("station", 65, 33, 1), ("station", 24, 54, 3), ("military", 71,
@@ -276,10 +280,10 @@ GEN3 = [
      ("military", 4, 80, 0), ("military", 83, 8, 0), ("hospital", 82, 68, 0), ("hospital", 8, 23,
      0), 139]),
     (2, "large", 3, "open", "high",
-     [("nuclear", 59, 60, 0), ("station", 55, 31, 1), ("station", 88, 68, 0), ("station", 42, 80,
+     [("nuclear", 60, 61, 0), ("station", 52, 32, 1), ("station", 88, 65, 0), ("station", 44, 82,
      1), ("military", 27, 63, 0), ("military", 73, 30, 0), ("military", 78, 87, 0), ("hospital",
-     46, 40, 0), ("hospital", 87, 59, 0), ("hospital", 52, 85, 0), ("hospital", 31, 82, 0),
-     ("hospital", 58, 23, 0), ("hospital", 94, 77, 0), 149]),
+     85, 74, 0), ("hospital", 38, 74, 0), ("hospital", 62, 34, 0), ("hospital", 67, 85, 0),
+     ("hospital", 37, 54, 0), ("hospital", 80, 45, 0), 162]),
     (3, "huge", 4, "mountain", "normal",
      [("nuclear", 75, 76, 0), ("station", 103, 79, 2), ("station", 74, 103, 3), ("station", 48,
      76, 0), ("station", 79, 48, 1), ("military", 96, 51, 0), ("military", 101, 97, 0),
@@ -287,14 +291,12 @@ GEN3 = [
      119, 33, 0), ("hospital", 122, 119, 0), ("hospital", 36, 122, 0), ("military", 55, 85, 0),
      ("military", 67, 56, 0), ("military", 96, 67, 0), ("military", 85, 97, 0), 244]),
     (4, "giant", 6, "mixed", "high",
-     [("nuclear", 93, 94, 0), ("station", 135, 118, 2), ("station", 94, 140, 3), ("station", 54,
-     119, 0), ("station", 52, 73, 0), ("station", 95, 47, 1), ("station", 133, 70, 0),
-     ("hospital", 58, 149, 0), ("hospital", 30, 90, 0), ("hospital", 67, 37, 0), ("hospital",
-     132, 42, 0), ("hospital", 160, 101, 0), ("hospital", 123, 154, 0), ("hospital", 87, 14, 0),
-     ("hospital", 162, 48, 0), ("hospital", 170, 128, 0), ("hospital", 103, 177, 0), ("hospital",
-     29, 144, 0), ("hospital", 20, 62, 0), ("hospital", 112, 141, 0), ("hospital", 65, 134, 0),
-     ("hospital", 47, 87, 0), ("hospital", 78, 50, 0), ("hospital", 126, 57, 0), ("hospital",
-     143, 104, 0), 527]),
+     [("station", 138, 108, 0), ("station", 107, 138, 1), ("station", 60, 126, 0), ("station",
+     49, 83, 2), ("station", 82, 49, 3), ("station", 127, 63, 0), ("hospital", 124, 155, 0),
+     ("hospital", 58, 150, 0), ("hospital", 29, 91, 0), ("hospital", 66, 36, 0), ("hospital",
+     132, 41, 0), ("hospital", 161, 100, 0), ("hospital", 155, 28, 0), ("hospital", 184, 114, 0),
+     ("hospital", 123, 181, 0), ("hospital", 33, 163, 0), ("hospital", 7, 77, 0), ("hospital",
+     67, 10, 0), 399]),
 ]
 
 
@@ -357,6 +359,8 @@ def test_the_nuclear_plant_replaces_the_centre_oil_field():
     for case in CASES[:8]:
         m2 = _gen(*case[:5], generator=2)
         m3 = _gen(*case)
+        if m3.water_layout not in ("", "ring"):
+            continue        # (another river network than generator 2's)
         n = m3.width
         assert [f.id for f in m3.oil_fields] == list(range(len(m3.oil_fields)))
         centre2 = [f for f in m2.oil_fields

@@ -3305,12 +3305,14 @@ parked with order `land` are released (`cmd_stop`).
   the state into the widgets (`_sync_rows`).
 * **Layout** from the actual content rect (`window_size` 1240x680, clamped to the screen; at the
   minimum 1024x600 the window is 984x560): right column a square preview (`min(38 % of the
-  width, height - 138)`: 282 px at the minimum, 402 px at 1280x720), its caption and a faction
-  info box (name in the faction colour, blurb, "ONLY HERE" from `faction_specials`, cut to what
+  width, height - 156)`: 264 px at the minimum, 384 px at 1280x720), a two-line caption
+  (`L["caption"]`: size, type and players, at 14 px or 13 px when that does not fit;
+  `L["water_cap"]`: the water layout, section 35 - always reserved so the preview never jumps)
+  and a faction info box (name in the faction colour, blurb, "ONLY HERE" from `faction_specials`, cut to what
   fits); left column the players header (`Segmented` "Players" with 2..max cells and a hint),
   one 30-40 px row per slot (numbered marker via `preview.draw_start_marker` in the slot colour, name, faction `Dropdown`,
-  difficulty `Segmented` for AIs), a separator, then four option rows (Map size, Map type,
-  Resources + Weather, Fog of war + Seed + RANDOMISE); spare height goes into the separator gap
+  difficulty `Segmented` for AIs), a separator, then four option rows (Map size, Map type +
+  Water (`Dropdown`, section 35), Resources + Weather, Fog of war + Seed + RANDOMISE); spare height goes into the separator gap
   so the options end level with the info box. BACK / START and a one-line summary at the bottom.
   No click handler runs before the widgets (open drop-down lists get every click first); hover
   tooltips (players, map type, weather - the storm summary; `weather_tip()` builds the schedule
@@ -3327,7 +3329,7 @@ parked with order `land` are released (`cmd_stop`).
   `RANDOM_SLOT_COLOR` (grey); the fixed slots stay exact. Without any seed `slot_colors` leaves
   random slots out (grey, best guess).
 * **Preview**: one `preview.PreviewCache` shared on the app (`app.preview_cache`, created on
-  first use). The map for `make_key(seed, size, num_players, resources, map_type)` is requested
+  first use). The map for `make_key(seed, size, num_players, resources, map_type, water)` is requested
   at once when the screen opens and `DEBOUNCE` (0.25 s) after the last change of one of those;
   `preview_state()` -> "none" (empty seed) / "pending" / "error" / "ready". While pending the last
   picture stays, dimmed, under an animated "Generating..."; a failed generation shows its error
@@ -3593,18 +3595,19 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   (`_bridge_event`) when the player caused it or sees the deck: "Bridge destroyed - 2 units went
   down with it" (good) / "A bridge was destroyed" (warn + minimap ping), "Bridge rebuilt" /
   "A bridge was rebuilt", "Bridge repaired".
-- **New Game** (`menus.py`): "Water" shares the "Map type" row (`water_seg`, 212 px, label 64;
-  the map type keeps the rest with label 90 - a fifth option row does not fit at 1024 x 600),
-  tooltip `WATER_TIP`; part of `map_key`, `_sync_rows`, `options()`, `start()` (saved in the
-  settings) and the status line ("rivers and bridges"). Changing it regenerates the preview.
+- **New Game** (`menus.py`): "Water" shares the "Map type" row (`water_dd`, a `Dropdown` since
+  section 35 - four levels do not fit a `Segmented` there; 212 px, label 64; the map type keeps
+  the rest with label 90 - a fifth option row does not fit at 1024 x 600), tooltip `WATER_TIP`;
+  part of `map_key`, `_sync_rows`, `options()`, `start()` (saved in the settings) and the status
+  line (`settings.WATER_SUMMARY`, e.g. "rivers and bridges"). Changing it regenerates the preview.
 - **Preview** (`preview.py`): `make_key` / `PreviewCache.request` take `water="normal"` as the
   last optional parameter; the key gets a sixth field only when the water is not "normal" (keys of
   normal maps keep their five fields), `key_water(key)`. `_generate` uses
   `generator=GENERATOR_VERSION` (what a new game plays on); `draw_bridges` draws the decks as
-  light lines; the caption is unchanged.
+  light lines; caption line 2 names the water layout (`preview.water_caption`, section 35).
 - **App**: `new_game_options` validates `water`, `LoadingScene` passes it to `World` and warms the
-  bridge sprites, CLI `--water normal|high` (quickstart, default from the settings), save meta
-  `"water"` (`saveload.build_meta` setdefault; older saves "normal").
+  bridge sprites, CLI `--water normal|high|lakes|islands` (quickstart, default from the
+  settings), save meta `"water"` (`saveload.build_meta` setdefault; older saves "normal").
 
 ## 33. Plateaus and high ground
 
@@ -3879,3 +3882,97 @@ none. Tests: `tests/test_v34_landmarks_map.py`, `tests/test_v34_landmarks_sim.py
   uranium loaded / crate picked up, "Uranium delivered: +200 energy (total +N)", dropped (+ ping),
   lost. Minimap: landmarks, rails and the radiation ring come with the cached base
   (`draw_landmarks`); `_draw_minimap_uranium` adds blinking seen crates and rings own carriers.
+
+## 35. Water layouts, Lakes and Islands
+
+User request: "The map generator always creates a center island, that shall not be always the
+case, also add maps with greater lakes or oceans, where no bridge is or unit can shoot over it."
+Decisions: two new water levels, **Lakes** (always land-connected) and **Islands** (one island
+per player, ground armies cross only in transport helicopters, the AI airlifts); High water picks
+a random layout per seed (the ring with the central island is one of four); the preview names the
+layout. Tests: `tests/test_v35_water_layouts_map.py` (map), `tests/test_v35_water_sim.py`
+(simulation), `tests/test_v35_water_ai.py` (AI), `tests/test_v35_water_ui.py` (UI, save, docs).
+
+### 35.1 Map (`settings.py`, `mapgen.py`)
+- `settings.WATER_LEVELS = ("normal", "high", "lakes", "islands")` (least to most water and
+  isolation; "normal" stays first, preview keys depend on it), `WATER_NAMES`, `WATER_GEN3 =
+  {"lakes", "islands"}`, `WATER_SUMMARY` (New Game status line). Generator gate in
+  `GameMap.generate`: `generator < 3` and water in `WATER_GEN3` -> "normal", so generators 1 and 2
+  stay byte-identical by construction.
+- Derived fields, never saved (`generate` / `from_dict` rebuild them from the seed):
+  `GameMap.water_layout` - "" for normal water and generator 1, "ring" for generator-2 High, else
+  one of `mapgen.WATER_LAYOUTS`: high `ring` | `radial` | `lake` | `bands`; lakes `seas` | `great` |
+  `inland_ring`; islands `split` | `quad` | `cross` | `sectors` | `star`. `deep` (bytearray, 1 =
+  deep water never bridged, forded or dried), and on Islands `island_of` (per tile, -1 on water)
+  plus `islands` (`Island`: `id`, `area`, `centre`, `starts`, `neutral`, `fields`);
+  `island_at(tx, ty)` (-1: water / no islands map).
+- Layout pick: its own stream `random.Random(f"wasteland-water3:{seed}:{n}:{np}")`, so the main
+  and river streams are untouched and the ring layout equals the earlier generator-3 High map.
+  High "bands" only for 3-4 players or 1-2 players on 96+ maps; Islands: 1-2 players `split`
+  (+ `quad` on 96+), 4 players `quad` | `cross`, 3/5/6 players `sectors` | `star` (`star` only
+  when cramped).
+- Lakes: fat unions of discs (every deep tile inside a deep disc of radius >= `SEA_HALF` =
+  `ISLAND_GAP / 2 + 0.3`, `ISLAND_GAP` = 20: too wide to shoot across), no bridge and no ford
+  over deep water, every start joined to every other by land with every bridge down.
+- Islands: channels of radius `SEA_HALF` (a gap of at least `ISLAND_GAP` tiles between any two
+  islands, foreign land >= 25 tiles from every start), a neutral central island with the nuclear
+  plant only for `quad` / `sectors`, neutral areas below `ISLAND_MIN_AREA` (150) drown, no rails
+  or stations, oil in k-fold rotated groups so every player island has the same number of fields
+  (at least 3). The nuclear plant is skipped for `mapgen.NO_PLANT_LAYOUTS` (`lake`, `great`,
+  `split`, `cross`, `star`). Plateaus keep `PLATEAU_SEA_KEEP` (4) tiles from deep water.
+
+### 35.2 Simulation (`pathfinding.py`, `bridges.py`, `world.py`, `entities.py`, `weather.py`)
+- `PathFinder.tcomp_version` (terrain components may have changed), an unreachable-goal cache for
+  `nearest_passable` and a bounded far-goal fallback (`far_goal_tile`): a click across an ocean
+  drives the units to their nearest shore instead of doing nothing.
+- `World.land_comp_of(pid)`, `land_split()` (living players on different land), `potential_comp_at(x,
+  y)` (every bridge deck, standing or fallen, counts as land). `_formation` spreads the slots on
+  the units' own land when the goal is on other land.
+- A ground move / smart order onto other land emits ONE `cannot_move` with `reason =
+  entities.NO_LAND_ROUTE_REASON` ("No land route - use a transport helicopter"); not for a fallen
+  bridge, open water or aircraft. `unload_failed` carries `reason` "no_land" (no land within
+  reach) or "no_room".
+- On Islands a newly produced heavy helicopter comes out in `heli_mode = "transport"`.
+  `World.nearest_land_drop(x, y, max_tiles)`: where an aircraft can come down (storm rules are
+  unchanged: an aircraft with no land within `STORM_LAND_SEARCH_TILES` crashes).
+
+### 35.3 AI (`ai.py`)
+- `_land_split()` replaces the bridge-only gates; on Islands (`_island_mode()`) the AI trains
+  lifters (transport helicopters kept out of the ordinary heavy pool), picks a safe landing zone on
+  the target island and runs an airlift (assemble -> lift -> hold -> assault, with stall and
+  timeout watchdogs), never orders units to unreachable staging points and never unloads over
+  water (also in a storm). Lakes use a ground-distance field from the HQ for rigs, harvesters and
+  the front. Nothing changes (no new rng draws) on Normal / High maps where all starts are
+  land-connected. Airlift state is saved; old saves get the defaults.
+
+### 35.4 UI (`menus.py`, `preview.py`, `hud.py`, `input.py`, `app.py`)
+- **New Game**: Water is a `Dropdown` (`water_dd`, 212 px slot, label 64; its list opens over
+  Weather and Seed and gets every click first), compact `WATER_TIP` (one sentence per level), the
+  status line appends `WATER_SUMMARY[water]`. Lakes and Islands are offered for every map size
+  and player count (the generator falls back, the UI never clamps).
+- **Preview caption line 2** (`L["water_cap"]`): `preview.water_caption(water, layout)` with
+  `WATER_LAYOUT_TEXT` - e.g. "High water: river ring, central island", "High water: rivers across
+  the map", "High water: big central lake", "High water: diagonal river bands", "Lakes: one great
+  lake, no bridges", "Lakes: inland seas, no bridges", "Lakes: ring of lakes, no bridges",
+  "Islands: one island per player" (every text <= 264 px at 14 px). Drawn in water blue
+  (`WATER_CAPTION`) from the ready map's `water_layout`; while pending / failed the level alone
+  ("High water", "Lakes", "Islands") in `TEXT_DIM`; nothing for normal water.
+- **In game**: a new-game hint after the usual one (`menus.WATER_HINTS`, Lakes and Islands; not on
+  load); the train tooltip of a transport helicopter on Islands adds `hud.ISLANDS_TRANSPORT_LINE`
+  ("Islands map: the only way to move ground units to another island - comes out in transport
+  mode"); the `cannot_move` reason is shown as a warning; `unload_failed` "no_land" reads "No land
+  within reach - fly closer to the shore" ("no_room": "No room to set down"); with the storm
+  warning, "Sandstorm coming - N aircraft over open water: land them" (`Hud.aircraft_over_water`:
+  own aircraft in the air over WATER tiles, once per warning).
+- **UNLOAD AT**: with only carrying transport helicopters selected, Alt + right-click
+  (`App.alt_held`) on land orders `cmd_unload(ids, x, y)` (fly there and set down; cursor
+  "unload", `InputController.unload_at_kind`); open water the player has explored shows "invalid"
+  and orders nothing. Documented in the UNLOAD ability tooltip.
+- **CLI**: `--water {normal,high,lakes,islands}`.
+
+### 35.5 Save and load
+- No new keys: `water` and `generator` are in the map dict as before; the layout, `deep` and the
+  islands are derived from the seed. `saveload._check_version` refuses a save whose map generator
+  is newer than `GENERATOR_VERSION` or whose water level is not in `WATER_LEVELS` ("This save
+  needs a newer version of the game"); `read_meta` / `list_saves` mark it incompatible, so a
+  future build's map is never loaded onto a different one.

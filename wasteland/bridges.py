@@ -328,6 +328,101 @@ class BridgeMixin:
                 return best
         return 0
 
+    # ------------------------------------------------------------------
+    # land masses (section 35: Lakes / Islands)
+    # ------------------------------------------------------------------
+    def _hq_spots(self) -> dict:
+        """pid -> (x, y) px of the player's main building (the lowest id of
+        the living ones, finished or not); cached per tick."""
+        c = getattr(self, "_hq_spot_cache", None)
+        if c is not None and c[0] == self.tick:
+            return c[1]
+        spots: dict = {}
+        for e in self.entities.values():
+            if e.kind == "building" and e.role == "main_building" and e.alive:
+                old = spots.get(e.owner)
+                if old is None or e.id < old[0]:
+                    spots[e.owner] = (e.id, e.x, e.y)
+        out = {pid: (x, y) for pid, (_i, x, y) in spots.items()}
+        self._hq_spot_cache = (self.tick, out)
+        return out
+
+    def land_comp_of(self, pid: int) -> int:
+        """Terrain component (:meth:`terrain_comp_at`) of player ``pid``'s
+        home: under its main building (terrain labels ignore buildings),
+        else at its start position.  0: unknown."""
+        spot = self._hq_spots().get(pid)
+        if spot is None:
+            starts = self.map.start_positions
+            if not 0 <= pid < len(starts):
+                return 0
+            sx, sy = starts[pid]
+            spot = ((sx + 1.5) * TILE, (sy + 1.5) * TILE)
+        return self.terrain_comp_at(spot[0], spot[1])
+
+    def land_split(self) -> bool:
+        """Are two players still in the game on different land (water or a
+        fallen bridge between their homes)?  Cached on the terrain
+        components, the defeated flags and the main building spots."""
+        alive = tuple(p.id for p in self.players if not p.defeated)
+        spots = self._hq_spots()
+        key = (self.pf.tcomp_version, alive, tuple(spots.get(pid) for pid in alive))
+        c = getattr(self, "_land_split_cache", None)
+        if c is not None and c[0] == key and c[1] is self.pf:
+            return c[2]
+        comps = {self.land_comp_of(pid) for pid in alive}
+        comps.discard(0)
+        split = len(comps) > 1
+        self._land_split_cache = (key, self.pf, split)
+        return split
+
+    def _potential_labels(self) -> List[int]:
+        """Component labels of the terrain with every bridge deck (standing
+        or fallen) counted as land; derived from the static terrain, rebuilt
+        only when the whole terrain is re-read (``pf.static_version``)."""
+        pf = self.pf
+        c = getattr(self, "_potential_cache", None)
+        if c is not None and c[0] is pf and c[1] == pf.static_version:
+            return c[2]
+        grid = bytearray(pf.static)
+        for bd in getattr(self.map, "bridges", None) or ():
+            for tx, ty in bd.tiles:
+                if 0 <= tx < pf.width and 0 <= ty < pf.height:
+                    grid[pf.index(tx, ty)] = 1
+        labels = pf._label(grid)
+        self._potential_cache = (pf, pf.static_version, labels)
+        return labels
+
+    def potential_comp_at(self, x: float, y: float) -> int:
+        """Like :meth:`terrain_comp_at` but on the land a rebuilt bridge
+        could join: every deck, standing or fallen, counts as land.  Two
+        points with different labels are cut apart by real water (an
+        Islands map: only a transport helicopter gets across); equal labels
+        with different :meth:`terrain_comp_at` mean a fallen bridge."""
+        labels = self._potential_labels()
+        pf = self.pf
+        W, H = pf.width, pf.height
+        tx, ty = int(x // TILE), int(y // TILE)
+        if 0 <= tx < W and 0 <= ty < H:
+            c = labels[pf.index(tx, ty)]
+            if c:
+                return c
+        for r in range(1, 4):
+            best, bd = 0, 1e18
+            for oy in range(-r, r + 1):
+                for ox in range(-r, r + 1):
+                    if max(abs(ox), abs(oy)) != r:
+                        continue
+                    nx, ny = tx + ox, ty + oy
+                    if not (0 <= nx < W and 0 <= ny < H):
+                        continue
+                    c = labels[pf.index(nx, ny)]
+                    if c and ox * ox + oy * oy < bd:
+                        best, bd = c, ox * ox + oy * oy
+            if best:
+                return best
+        return 0
+
     def bridge_on_tile(self, tx: int, ty: int) -> bool:
         """Is tile (tx, ty) a bridge deck (standing or not)?  Aircraft never
         land / set vehicles down there."""

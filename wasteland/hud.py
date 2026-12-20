@@ -133,6 +133,10 @@ def _mmss(t: float) -> str:
     return f"{t // 60}:{t % 60:02d}"
 
 
+#: train tooltip line of a transport helicopter on an Islands map (section 35)
+ISLANDS_TRANSPORT_LINE = ("Islands map: the only way to move ground units to another island "
+                          "- comes out in transport mode")
+
 #: sandstorm colours (section 27)
 STORM_COL = (232, 182, 104)
 STORM_BG = (34, 24, 10, 185)
@@ -994,11 +998,46 @@ class Sidebar:
         if t == "storm_warning":
             eta = int(round(float(ev.get("eta", 30.0) or 0.0)))
             self.notify(f"Sandstorm in {eta} s - land your aircraft", "bad")
+            n = self.aircraft_over_water()
+            if n:
+                # section 35: far out over a lake or the sea there is no land
+                # within reach when the storm forces them down
+                self.notify(f"Sandstorm coming - {n} aircraft over open water: land them",
+                            "bad")
         elif t == "storm_start":
             self.notify("Sandstorm! Radar and recon down, sight halved, aircraft grounded",
                         "bad")
         elif t == "storm_end":
             self.notify("The sandstorm is over - radar and aircraft back", "good")
+
+    def water_train_line(self, defn) -> str:
+        """Extra train tooltip line for a transport helicopter on an Islands
+        map (section 35), else ""."""
+        if getattr(self.game.world, "water", "normal") == "islands" \
+                and getattr(defn, "can_transport", False):
+            return ISLANDS_TRANSPORT_LINE
+        return ""
+
+    def aircraft_over_water(self) -> int:
+        """The human player's aircraft in the air above WATER tiles (the
+        storm warning names them, section 35)."""
+        from .mapgen import WATER
+        world = self.game.world
+        pid = self.game.pid
+        m = world.map
+        on_ground = getattr(world, "_aircraft_on_ground", None)
+        n = 0
+        for e in world.entities.values():
+            if (e.kind != "unit" or not e.alive or e.owner != pid or not e.is_air
+                    or e.carried_by is not None or e.defn.is_object
+                    or getattr(e.defn, "storm_immune", False)):
+                continue
+            if on_ground is not None and on_ground(e):
+                continue
+            tx, ty = int(e.x // TILE), int(e.y // TILE)
+            if m.in_bounds(tx, ty) and m.tile(tx, ty) == WATER:
+                n += 1
+        return n
 
     #: section 34: world events of the old-world landmarks and uranium
     LANDMARK_EVENTS = ("garrison_taken", "loot_cache", "radiation", "uranium_loaded",
@@ -1262,7 +1301,8 @@ class Sidebar:
         elif t == "no_rearm_pad":
             self.notify("No heliport to rearm", "warn")
         elif t == "unload_failed":
-            self.notify("No room to set down", "warn")
+            self.notify("No land within reach - fly closer to the shore"
+                        if ev.get("reason") == "no_land" else "No room to set down", "warn")
         elif t == "unload" and ev.get("bailout"):
             n = int(ev.get("count", 0) or 0)
             self.notify(f"Jeep destroyed - {n} soldier{'s' if n != 1 else ''} bailed out",
@@ -2915,6 +2955,9 @@ class Sidebar:
                 lines.append((f"Weapon: {weapon_text(d)}", Theme.TEXT_DIM))
                 lines.append((f"Armour: {d.armor}", Theme.TEXT_DIM))
                 lines.append((d.description, Theme.TEXT))
+                water_line = self.water_train_line(d)
+                if water_line:
+                    lines.append((water_line, Theme.AMBER))
                 if not b.enabled:
                     lines.append((b.reason, Theme.BAD))
                 else:
@@ -3064,6 +3107,8 @@ class Sidebar:
                 lines.append(("Land right here and set the vehicle down / let the passengers "
                               "out. A right-click on the ground just flies there with the "
                               "cargo on board.", T))
+                lines.append(("Alt+right-click the ground: UNLOAD AT - fly there and set "
+                              "down.", D))
             lines.append((key.strip(), D))
             return "Unload"
         if b.role == "land":

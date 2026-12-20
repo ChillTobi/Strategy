@@ -427,5 +427,35 @@ def caption(size, map_type: str, num_players: int) -> str:
             f" - {int(num_players)} players")
 
 
+#: second caption line: the water layout the seed picked (``GameMap.water_layout``)
+WATER_LAYOUT_TEXT = {
+    ("high", "ring"): "High water: river ring, central island",
+    ("high", "radial"): "High water: rivers across the map",
+    ("high", "lake"): "High water: big central lake",
+    ("high", "bands"): "High water: diagonal river bands",
+    ("lakes", "great"): "Lakes: one great lake, no bridges",
+    ("lakes", "seas"): "Lakes: inland seas, no bridges",
+    ("lakes", "inland_ring"): "Lakes: ring of lakes, no bridges",
+}
+#: every Islands layout reads the same (the picture shows the rest)
+ISLANDS_TEXT = "Islands: one island per player"
+#: the level alone (pending preview, unknown layout id); nothing for "normal"
+WATER_LEVEL_TEXT = {"high": "High water", "lakes": "Lakes", "islands": "Islands"}
+#: caption line 2 colour once the map is ready (pending: Theme.TEXT_DIM)
+WATER_CAPTION = (120, 180, 214)
+
+
+def water_caption(water: str, layout: str = "") -> str:
+    """Preview caption line 2, e.g. ``"High water: rivers across the map"``;
+    ``""`` for normal water.  A missing (pending preview) or unknown layout
+    id gives the level alone ("High water", "Lakes", "Islands")."""
+    if water not in WATER_LEVEL_TEXT:
+        return ""
+    if water == "islands" and layout:
+        return ISLANDS_TEXT
+    return WATER_LAYOUT_TEXT.get((water, layout or ""), WATER_LEVEL_TEXT[water])
+
+
 __all__ = ["render_preview", "draw_start_marker", "draw_bridges", "draw_landmarks", "PreviewCache", "make_key",
-           "key_water", "caption", "OIL_DOT", "OIL_RIM", "BRIDGE_DECK"]
+           "key_water", "caption", "water_caption", "WATER_LAYOUT_TEXT", "WATER_CAPTION",
+           "OIL_DOT", "OIL_RIM", "BRIDGE_DECK"]

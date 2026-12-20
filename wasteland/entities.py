@@ -99,6 +99,9 @@ PATROL_MAX_POINTS = 9
 STEALTH_SETTLE = 1.0
 #: reason of the ``cannot_move`` event of fortified / deploying units
 FORTIFIED_REASON = "Fortified - undeploy first"
+#: reason of the ``cannot_move`` event of a ground move order to other land
+#: (section 35: an Islands map - the units drive to the nearest shore)
+NO_LAND_ROUTE_REASON = "No land route - use a transport helicopter"
 #: a ground unit counts as standing in a fire this long after the last burn
 #: pass found it there (the World burns every FIRE_EVERY ticks, < this)
 FIRE_HOLD = 0.3
@@ -3605,7 +3608,8 @@ class Unit(Entity):
             if world.storm_set_down(self):
                 self._take_off()
             elif self.cargo_t > data.CARGO_DWELL + UNLOAD_PATIENCE:
-                world.emit("unload_failed", pid=self.owner, id=self.id, x=self.x, y=self.y)
+                world.emit("unload_failed", pid=self.owner, id=self.id, x=self.x, y=self.y,
+                           reason=world.unload_fail_reason(self.x, self.y))
                 self._take_off()
             return
         if world.unload_cargo(self):
@@ -3613,7 +3617,8 @@ class Unit(Entity):
             return
         if self.cargo_t > data.CARGO_DWELL + UNLOAD_PATIENCE:
             # nowhere to put it down: keep the cargo and take off again
-            world.emit("unload_failed", pid=self.owner, id=self.id, x=self.x, y=self.y)
+            world.emit("unload_failed", pid=self.owner, id=self.id, x=self.x, y=self.y,
+                       reason=world.unload_fail_reason(self.x, self.y))
             self._take_off()
 
     def status_text(self) -> str:

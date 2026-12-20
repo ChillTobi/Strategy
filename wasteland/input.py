@@ -14,7 +14,10 @@ Mouse:
     * right click - ``cmd_smart`` for selected own units, rally point for a
       selected own producing building; cancels placement mode.
       Ctrl + right click: plain move (e.g. a loaded bomber or a carrying
-      transport helicopter that should just fly somewhere)
+      transport helicopter that should just fly somewhere).
+      Alt + right click with only carrying transport helicopters selected:
+      UNLOAD AT - fly there and set down ("unload" cursor; open water known
+      to the player shows "invalid" and orders nothing; section 35)
     * middle drag - pan (handled together with the camera)
     * target modes (after an ability button / hotkey of the sidebar): left
       click picks the target, Shift + left click keeps the mode, right click /
@@ -879,6 +882,14 @@ class InputController:
         """
         w = self.world
         ids = self.own_unit_ids()
+        if ids and not minimap:
+            ua = self.unload_at_kind(wx, wy)
+            if ua:
+                if ua == "unload":
+                    w.cmd_unload(ids, wx, wy)
+                    self._add_marker(wx, wy, "unload")
+                    self._ui_sound()
+                return True
         if ids:
             if minimap and not force_move:
                 force_move = w.smart_action(ids, wx, wy) == "bomb"
@@ -2161,6 +2172,33 @@ class InputController:
             return "move"
         return "select"
 
+    def unload_at_units(self) -> List[object]:
+        """The selection when it is only flying transports with cargo (the
+        Alt + right-click UNLOAD AT order, section 35), else []."""
+        units = self.own_units()
+        if units and all(u.defn.flying and u.defn.can_transport and u.has_cargo
+                         for u in units):
+            return units
+        return []
+
+    def unload_at_kind(self, wx: float, wy: float) -> str:
+        """Alt + right-click UNLOAD AT at (wx, wy): "unload" (land, or ground
+        the player has not explored), "invalid" (water / cliff / a bridge
+        deck as the player knows it) or "" (Alt not held, or the selection
+        is not only carrying transport helicopters)."""
+        alt = getattr(self.game.app, "alt_held", None)
+        if alt is None or not alt() or not self.unload_at_units():
+            return ""
+        m = self.world.map
+        tx, ty = int(wx // TILE), int(wy // TILE)
+        if not m.in_bounds(tx, ty):
+            return "invalid"
+        if not self.world.players[self.pid].explored[ty * m.width + tx]:
+            return "unload"
+        if not m.ground_passable(tx, ty) or m.bridge_at(tx, ty) is not None:
+            return "invalid"
+        return "unload"
+
     def cursor_kind(self, pos) -> str:
         """Context cursor for the mouse at screen ``pos`` in the map view."""
         if self.camera.dragging:
@@ -2178,6 +2216,9 @@ class InputController:
         if self._press is not None:
             return "arrow"
         wx, wy = self.camera.screen_to_ground(*pos)
+        ua = self.unload_at_kind(wx, wy)
+        if ua:
+            return ua
         target = self.world.entity_at(wx, wy, visible_to=self.pid)
         if self.own_units():
             return self._command_kind(target, wx, wy)

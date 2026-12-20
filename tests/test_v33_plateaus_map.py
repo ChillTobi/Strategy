@@ -191,16 +191,18 @@ def test_generator_3_is_deterministic():
 #: generator 3 maps recorded when it was introduced: (seed, size, players,
 #: map type, water, tile md5, rest md5, levels+ramps md5).  A change here
 #: changes the maps of saved generator 3 games (they regenerate from the seed).
-#: (Re-pinned once before release: barrels moved off plateau tops.)
+#: (Re-pinned once before release: barrels moved off plateau tops; the two
+#: "high" maps again when generator 3 got its water layouts: they are now
+#: "radial" and "lake", see test_v35_water_layouts_map for the "ring" pins.)
 GEN3 = [
     (1, "medium", 2, "mixed", "normal", "6432e9310a8c69a0ac8f4df0b8eeccf9",
      "beed2091b245668c", "5116c0979f37f8bc"),
-    (2, "large", 3, "open", "high", "2c900153e9d93a01ffaac7fc28445b40",
-     "a4572abe2219cf12", "fdd902b2b0c19880"),
+    (2, "large", 3, "open", "high", "1173ef268a4eaab0e93169bec2da8401",
+     "7b6d822f384b7b0e", "b3375a935003653c"),
     (3, "huge", 4, "mountain", "normal", "b4f8d01f24fb646576d506c3172ab6f4",
      "bd90067a852034ec", "55db52683155d0a6"),
-    (4, "giant", 6, "mixed", "high", "5589b3ebd588a2a79c78d2ce7d07c24d",
-     "006f3d9c4be78079", "94d5106724892648"),
+    (4, "giant", 6, "mixed", "high", "3f1bdb879830349230b115468cab6da2",
+     "f14d43a27ee92e9f", "58b27ded8388d6be"),
 ]
 
 

@@ -23,7 +23,7 @@ import random
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
-from .entities import (FIRE_HOLD, FORTIFIED_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, gap,
+from .entities import (FIRE_HOLD, FORTIFIED_REASON, NO_LAND_ROUTE_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, gap,
                        point_rect_dist)
 from .bridges import BridgeMixin
 from .mapgen import GENERATOR_VERSION, OIL, GameMap, OilField
@@ -290,6 +290,10 @@ class World(StormMixin, BridgeMixin):
     """Complete simulation state plus the command / query API (the
     sandstorm rules live in :class:`wasteland.weather.StormMixin`, the
     bridges in :class:`wasteland.bridges.BridgeMixin`)."""
+
+    #: (transient) set while :meth:`cmd_smart` dispatches: it gave the
+    #: "no land route" notice itself (section 35), :meth:`cmd_move` stays quiet
+    _route_notice_off = False
 
     def __init__(self, seed: int, map_size="medium", human_faction: str = "coalition",
                  difficulty: str = "normal", fog_of_war: bool = True, _empty: bool = False,
@@ -1313,6 +1317,8 @@ class World(StormMixin, BridgeMixin):
         units = self._mobile(self._units(ids))
         if not units:
             return
+        if not self._route_notice_off:
+            self._no_land_route_notice(units, x, y)
         slots = self._formation(units, x, y, avoid)
         for u in units:
             sx, sy = slots[u.id]
@@ -1322,6 +1328,55 @@ class World(StormMixin, BridgeMixin):
             u.clear_orders(self)
             u.order = "move"
             u.set_goal(self, sx, sy)
+
+    def _own_land_goal(self, group: Sequence[Unit], near: Tuple[int, int]
+                       ) -> Optional[Tuple[int, int]]:
+        """Formation helper (section 35): when the goal tile ``near`` lies
+        on other terrain (water / a fallen bridge between) than every unit
+        of the ground ``group``, the tile of the units' own component
+        (the one most of them share, lowest label on a tie) nearest to the
+        goal - their shore; else None."""
+        pf = self.pf
+        goal_t = pf.terrain_component(*near)
+        if not goal_t:
+            return None
+        counts: Dict[int, int] = {}
+        for u in group:
+            utx, uty = int(u.x // TILE), int(u.y // TILE)
+            if pf.terrain_component(utx, uty) == goal_t:
+                return None
+            c = pf.component(utx, uty)
+            if c:
+                counts[c] = counts.get(c, 0) + 1
+        if not counts:
+            return None
+        comp = min(counts, key=lambda c: (-counts[c], c))
+        return (pf.nearest_passable(near[0], near[1], comp)
+                or pf.far_goal_tile(near[0], near[1], comp))
+
+    def _no_land_route_notice(self, units: Sequence[Unit], x: float, y: float) -> bool:
+        """Section 35: one ``cannot_move`` notice (``NO_LAND_ROUTE_REASON``)
+        when the ground units of ``units`` are ordered to other land - no
+        ground unit stands on the land (:meth:`potential_comp_at`: a fallen
+        bridge does not count, it can be rebuilt) of the goal (x, y).  They
+        still drive to the nearest shore.  True if the notice was given."""
+        ground = [u for u in units if not u.is_air and u.carried_by is None]
+        if not ground:
+            return False
+        goal = self.potential_comp_at(x, y)
+        if not goal:
+            return False
+        comps = set()
+        for u in ground:
+            comps.add(self.potential_comp_at(u.x, u.y))
+            if goal in comps:
+                return False
+        comps.discard(0)
+        if not comps:
+            return False
+        self.emit("cannot_move", pid=ground[0].owner, id=ground[0].id,
+                  ids=[u.id for u in ground], reason=NO_LAND_ROUTE_REASON, x=x, y=y)
+        return True
 
     def _formation(self, units: Sequence[Unit], x: float, y: float,
                    avoid: Optional[set] = None) -> Dict[int, Tuple[float, float]]:
@@ -1345,10 +1400,18 @@ class World(StormMixin, BridgeMixin):
                 spacing = max(16.0, min(36.0, max(u.radius for u in group) * 2 + 6))
             comp = 0
             goal_lv = None
+            gx, gy = x, y
             if not air:
                 tx, ty = int(x // TILE), int(y // TILE)
                 near = self.pf.nearest_passable(tx, ty)
                 if near is not None:
+                    shore = self._own_land_goal(group, near)
+                    if shore is not None:
+                        # the goal is on other land (section 35): the slots
+                        # spread on the units' own land, around its nearest
+                        # point to the goal (they drive to the shore)
+                        near = shore
+                        gx, gy = (near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE
                     comp = self.pf.component(*near)
                     if self.levels is not None:
                         # plateaus (section 33): slots on the goal's level
@@ -1362,17 +1425,17 @@ class World(StormMixin, BridgeMixin):
                 k = 0
                 while len(slots) < n and k < kmax:
                     if k == 0:
-                        ring = [(x, y)]
+                        ring = [(gx, gy)]
                     else:
                         ring = []
                         for i in range(-k, k + 1):
-                            ring.append((x + i * spacing, y - k * spacing))
-                            ring.append((x + i * spacing, y + k * spacing))
+                            ring.append((gx + i * spacing, gy - k * spacing))
+                            ring.append((gx + i * spacing, gy + k * spacing))
                         for j in range(-k + 1, k):
-                            ring.append((x - k * spacing, y + j * spacing))
-                            ring.append((x + k * spacing, y + j * spacing))
-                        ring.sort(key=lambda p: ((p[0] - x) ** 2 + (p[1] - y) ** 2,
-                                                 math.atan2(p[1] - y, p[0] - x)))
+                            ring.append((gx - k * spacing, gy + j * spacing))
+                            ring.append((gx + k * spacing, gy + j * spacing))
+                        ring.sort(key=lambda p: ((p[0] - gx) ** 2 + (p[1] - gy) ** 2,
+                                                 math.atan2(p[1] - gy, p[0] - gx)))
                     for px, py in ring:
                         if len(slots) >= n:
                             break
@@ -1396,7 +1459,7 @@ class World(StormMixin, BridgeMixin):
                         slots.append((px, py))
                     k += 1
             while len(slots) < n:
-                slots.append((x, y))
+                slots.append((gx, gy))
             remaining = list(group)
             for sx, sy in slots:
                 best = min(remaining, key=lambda u: (u.x - sx) ** 2 + (u.y - sy) ** 2)
@@ -1786,6 +1849,24 @@ class World(StormMixin, BridgeMixin):
         units = [u for u in units if u.owner == pid]
         target = self._smart_target(units, self.entity_at(x, y, visible_to=pid), x, y)
         plan = self._smart_plan(units, target, x, y)
+        # section 35: one "no land route" notice for the ground units that
+        # drive there (attackers already in range need no route)
+        drivers = list(plan.get("move", ())) + list(plan.get("ram", ()))
+        if target is not None:
+            drivers += [u for u in plan.get("attack", ())
+                        if gap(u, target) > u.range_vs(target)]
+        if drivers:
+            px, py = (target.x, target.y) if target is not None else (x, y)
+            self._no_land_route_notice(drivers, px, py)
+        self._route_notice_off = True
+        try:
+            self._smart_dispatch(units, target, plan, pid, x, y)
+        finally:
+            self._route_notice_off = False
+
+    def _smart_dispatch(self, units: List[Unit], target: Optional[Entity], plan: dict,
+                        pid: int, x: float, y: float) -> None:
+        """The orders of :meth:`cmd_smart`'s plan."""
 
         def ids_of(key: str) -> List[int]:
             return [u.id for u in plan.get(key, ())]
@@ -3152,7 +3233,8 @@ class World(StormMixin, BridgeMixin):
                     before = len(u.passengers)
                     self.unload_cargo(u)
                     if len(u.passengers) == before:
-                        self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y)
+                        self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y,
+                                  reason=self.unload_fail_reason(u.x, u.y))
             units = self._airworthy([u for u in units if u not in down])
         for u in units:
             if not u.has_cargo:
@@ -3163,7 +3245,8 @@ class World(StormMixin, BridgeMixin):
                 continue
             spot = self.landing_spot(x, y, u)
             if spot is None:
-                self.emit("unload_failed", pid=u.owner, id=u.id, x=x, y=y)
+                self.emit("unload_failed", pid=u.owner, id=u.id, x=x, y=y,
+                          reason=self.unload_fail_reason(x, y))
                 continue
             u.clear_orders(self)
             u.order = "unload"
@@ -3183,7 +3266,8 @@ class World(StormMixin, BridgeMixin):
         self.unload_cargo(u)
         n = before - len(u.passengers)
         if n == 0:
-            self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y)
+            self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y,
+                      reason=self.unload_fail_reason(u.x, u.y, avoid_decks=False))
         return n
 
     def cmd_unload_here(self, ids) -> int:
@@ -3482,6 +3566,25 @@ class World(StormMixin, BridgeMixin):
                             and self._spot_free(cx, cy, u)):
                         return (cx, cy)
         return None
+
+    def unload_fail_reason(self, x: float, y: float,
+                           max_radius: int = UNLOAD_SEARCH_TILES,
+                           avoid_decks: bool = True) -> str:
+        """Reason of an ``unload_failed`` at (x, y) (section 35): ``"no_land"``
+        when no land tile at all (terrain passable, buildings ignored; no
+        bridge deck with ``avoid_decks``) lies within ``max_radius`` tiles -
+        out over open water - else ``"no_room"`` (land, but taken)."""
+        x, y = self.clamp_point(x, y)
+        tx, ty = int(x // TILE), int(y // TILE)
+        pf = self.pf
+        decks = bool(self.bridges) and avoid_decks
+        m = self.map
+        for oy in range(-max_radius, max_radius + 1):
+            for ox in range(-max_radius, max_radius + 1):
+                rx, ry = tx + ox, ty + oy
+                if pf.terrain_passable(rx, ry) and not (decks and m.bridge_at(rx, ry) is not None):
+                    return "no_room"
+        return "no_land"
 
     def carrier_of(self, unit_id: int) -> Optional[Unit]:
         """The transport currently carrying unit ``unit_id`` (a helicopter's
@@ -7493,6 +7596,11 @@ class World(StormMixin, BridgeMixin):
         b.queue.pop(0)
         u = self.spawn_unit(b.owner, item["role"], pos[0], pos[1])
         u.paid = float(item.get("cost", udef.cost))
+        if self.water == "islands" and udef.can_transport and udef.can_bomb:
+            # Islands (section 35): the only way across - it comes out as a
+            # transport (switch to bomber on a heliport pad as usual)
+            u.heli_mode = "transport"
+            u.bombs = 0
         p.stats["units_built"] += 1
         self.emit("unit_ready", pid=b.owner, id=u.id, role=u.role)
         if b.rally is not None:

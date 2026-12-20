@@ -40,7 +40,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import data
 from .settings import (HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_EXTRA_FIELDS,
-                       RESOURCE_LEVELS, RESOURCE_RESERVE_MULT, TILE, WATER_LEVELS)
+                       RESOURCE_LEVELS, RESOURCE_RESERVE_MULT, TILE, WATER_GEN3, WATER_LEVELS)
 
 # ---------------------------------------------------------------------------
 # Tile types
@@ -240,6 +240,29 @@ class Bridge:
         return f"Bridge(id={self.id}, {self.kind}, n={len(self.tiles)}, ends={self.ends})"
 
 
+class Island:
+    """One island of an "islands" map (generator 3, derived, never saved).
+
+    ``id`` is its index in ``GameMap.islands`` (and its value in
+    ``GameMap.island_of``); ``area`` its tiles (any terrain but open water);
+    ``centre`` the mean tile position (tile units, floats); ``starts`` the
+    players (start indices) on it; ``neutral`` True if nobody starts there;
+    ``fields`` the ids of its oil fields."""
+
+    def __init__(self, iid: int, area: int, centre: Tuple[float, float],
+                 starts: List[int], fields: List[int]):
+        self.id = iid
+        self.area = area
+        self.centre = centre
+        self.starts = starts
+        self.fields = fields
+        self.neutral = not starts
+
+    def __repr__(self) -> str:
+        return (f"Island(id={self.id}, area={self.area}, starts={self.starts}, "
+                f"fields={len(self.fields)})")
+
+
 class Ruin:
     """A destroyed city building occupying a rectangle of RUIN tiles."""
 
@@ -395,6 +418,16 @@ class GameMap:
         self.rail = bytearray(width * height)          # 1 = railway track
         self.rails: List[List[Tuple[int, int]]] = []   # track runs (drawing)
         self._landmark_of = [-1] * (width * height)    # compound rect -> id
+        #: water layouts (generator 2+, derived from the seed, never saved):
+        #: the layout id (``WATER_LAYOUTS``; "" for water "normal" and on
+        #: generator 1), deep water (1 = open sea / great lake water: never
+        #: bridged, forded or dried; on "high" the river network's water
+        #: between its bridges; generator 3 only)
+        self.water_layout = ""
+        self.deep = bytearray(width * height)
+        #: "islands" only: island id per tile (-1 = water) and the islands
+        self.island_of: Optional[List[int]] = None
+        self.islands: List[Island] = []
 
     # -- queries -----------------------------------------------------------
     def in_bounds(self, tx: int, ty: int) -> bool:
@@ -589,6 +622,13 @@ class GameMap:
             return self.heights[ty * self.width + tx]
         return 0.0
 
+    def island_at(self, tx: int, ty: int) -> int:
+        """Id of the island tile (tx, ty) belongs to; -1 for water, off the
+        map, or on a map without islands."""
+        if self.island_of is None or not (0 <= tx < self.width and 0 <= ty < self.height):
+            return -1
+        return self.island_of[ty * self.width + tx]
+
     def ruin_at(self, tx: int, ty: int) -> Optional[Ruin]:
         for r in self.ruins:
             if r.tx <= tx < r.tx + r.w and r.ty <= ty < r.ty + r.h:
@@ -647,7 +687,10 @@ class GameMap:
         generator 2+ only; forced to "normal" for generator 1): generator 2
         adds bridges (``GameMap.bridges``; "normal" is otherwise the
         generator 1 map) and with water "high" a connected network of rivers
-        and lakes (about 10-15% water; see :meth:`_Generator._run_v2`)."""
+        and lakes (about 10-15% water; see :meth:`_Generator._run_v2`).
+        Generator 3 picks a layout per seed (``GameMap.water_layout``) and
+        adds the water levels "lakes" and "islands" (``WATER_GEN3``, played
+        as "normal" by older generators)."""
         if isinstance(size, str):
             size = MAP_SIZES[size]
         size = int(size)
@@ -662,6 +705,8 @@ class GameMap:
             resources = "mid"
         generator = max(1, min(GENERATOR_VERSION, int(generator)))
         if generator == 1 or water not in WATER_LEVELS:
+            water = "normal"
+        if generator < 3 and water in WATER_GEN3:
             water = "normal"
         m.generator = generator
         m.water = water
@@ -692,6 +737,8 @@ def place_barrels(m: GameMap) -> None:
 
     # generator 3: never inside a landmark compound or a radiation zone
     hot = [(lm.centre(), lm.radius + 1.0) for lm in m.landmarks if lm.radius > 0]
+    # "islands": only on the ground of an island's main area
+    reach = _island_reach(m) if m.island_of is not None else None
 
     def free(tx: int, ty: int) -> bool:
         if not (3 <= tx < n - 3 and 3 <= ty < n - 3) or not m.ground_passable(tx, ty):
@@ -699,6 +746,8 @@ def place_barrels(m: GameMap) -> None:
         if m.tiles[ty * n + tx] in (OIL, BRIDGE, RAMP) or (tx, ty) in field_tiles:
             return False
         if m.has_levels and m.levels[ty * n + tx]:      # generator 3: level 0 only
+            return False
+        if reach is not None and not reach[ty * n + tx]:
             return False
         if m._landmark_of[ty * n + tx] >= 0 or any(
                 math.hypot(tx + 0.5 - cx, ty + 0.5 - cy) < r for (cx, cy), r in hot):
@@ -746,6 +795,41 @@ def place_barrels(m: GameMap) -> None:
         out.append((mx, my, oil))
         taken.append((mx, my))
     m.barrels = out
+
+
+def _island_reach(m: GameMap) -> bytearray:
+    """On "islands": 1 = ground of an island's main area (4-connected passable
+    tiles with a start on them; a neutral island: its largest such area)."""
+    n, t = m.width, m.tiles
+    nn = n * n
+    comp = [-1] * nn
+    sizes: List[int] = []
+    for s0 in range(nn):
+        if comp[s0] >= 0 or not _PASSABLE_LUT[t[s0]]:
+            continue
+        ci = len(sizes)
+        comp[s0] = ci
+        st = [s0]
+        k = 0
+        while st:
+            i = st.pop()
+            k += 1
+            x = i % n
+            for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, i >= n), (i + n, i < nn - n)):
+                if ok and comp[j] < 0 and _PASSABLE_LUT[t[j]]:
+                    comp[j] = ci
+                    st.append(j)
+        sizes.append(k)
+    keep = {comp[(sy + 1) * n + sx + 1] for sx, sy in m.start_positions}
+    best: Dict[int, int] = {}
+    for i in range(nn):
+        j, ci = m.island_of[i], comp[i]
+        if j >= 0 and ci >= 0 and m.islands[j].neutral:
+            b = best.get(j)
+            if b is None or (sizes[ci], -ci) > (sizes[b], -b):
+                best[j] = ci
+    keep.update(best.values())
+    return bytearray(1 if c in keep and c >= 0 else 0 for c in comp)
 
 
 def _point_mirrored(num_players: int) -> bool:
@@ -850,6 +934,30 @@ RIVER_BRIDGE_FRACS = (0.35, 0.7)
 RIVER_BRIDGE_SHIFT = 4
 #: no highway bridge within this many tiles of another bridge
 HIGHWAY_BRIDGE_GAP = 3
+
+# generator 3: water layouts, "lakes" and "islands" (see _Generator._run_v2)
+#: the layouts of each water level (``GameMap.water_layout``), picked per
+#: seed from the "wasteland-water3" stream (see :meth:`_Generator.layout_options`)
+WATER_LAYOUTS = {"high": ("ring", "radial", "lake", "bands"),
+                 "lakes": ("seas", "great", "inland_ring"),
+                 "islands": ("split", "quad", "cross", "sectors", "star")}
+#: layouts whose map centre is water: no nuclear plant
+NO_PLANT_LAYOUTS = frozenset(("lake", "great", "split", "cross", "star"))
+#: min distance (tile centre to tile centre) between passable tiles of two
+#: islands, and min "diameter" of a great lake: the longest direct reach is
+#: 15.2 tiles at level 0 (fortified heavy tank with 150 mm), a unit can stand
+#: at its tile's edge (-1.41) and the target radius counts half (-0.22)
+ISLAND_GAP = 20
+#: half-width of a channel / radius of a lake disc (stamped every SEA_STEP
+#: tiles: every land tile is >= 10.27 from the curve, islands >= 20.5 apart)
+SEA_HALF = ISLAND_GAP / 2.0 + 0.3
+SEA_STEP = 1.5
+#: plateaus keep this far (tiles) from deep water (no level-2 bonus across)
+PLATEAU_SEA_KEEP = 4
+#: a neutral island / an enclosed land area smaller than this (tiles) drowns
+ISLAND_MIN_AREA = 150
+#: start centre -> great-lake water at least (home fields and their shore)
+SEA_START_CLEAR = HOME_DRY + 3.0
 
 # generator 3: plateaus (see _Generator.place_plateaus)
 #: share of the map the plateaus aim for, per map type
@@ -1196,6 +1304,24 @@ class _Generator:
         self.rails: List[List[Tuple[int, int]]] = []
         #: 1 = RUIN tile owned by a landmark (finalise_ruins keeps it)
         self.lm_owned: Optional[bytearray] = None
+        #: water layout (``WATER_LAYOUTS``; "" for "normal" / generator 1)
+        self.layout = ""
+        #: generator 3 "lakes" / "islands": the deep water (``keep_water``)
+        #: is a hard wall for every carve (no ford, no link bridge over it)
+        self._deep_wall = generator >= 3 and water in WATER_GEN3
+        #: the layout has dry ground at the map centre for the nuclear plant
+        self.has_plant_spot = True
+        #: "islands"/"lakes": land area id per tile (-1 = deep water), see
+        #: :meth:`label_regions`; the connectivity anchors of every island
+        self.region: Optional[List[int]] = None
+        self.anchors: List[int] = []
+        #: lakes / islands: (BFS) distance to deep water, capped (plateaus)
+        self._sea_dist: Optional[List[int]] = None
+        self._sea_near: Optional[bytearray] = None
+        #: "islands": the region of the central island (-1: none)
+        self.centre_region = -1
+        #: start centres (cache of :meth:`dist_to_starts`)
+        self._centres: Optional[List[Tuple[float, float]]] = None
 
     # helpers ---------------------------------------------------------------
     def idx(self, x: int, y: int) -> int:
@@ -1397,8 +1523,10 @@ class _Generator:
         return sx + 1.5, sy + 1.5
 
     def dist_to_starts(self, x: float, y: float) -> float:
-        return min(math.hypot(x - cx, y - cy)
-                   for cx, cy in (self.start_centre(p) for p in range(self.np)))
+        cs = self._centres
+        if cs is None or len(cs) != len(self.m.start_positions):
+            cs = self._centres = [self.start_centre(p) for p in range(len(self.m.start_positions))]
+        return min(math.hypot(x - cx, y - cy) for cx, cy in cs[:self.np])
 
     # 3. cities --------------------------------------------------------------
     def place_cities(self) -> None:
@@ -1670,8 +1798,10 @@ class _Generator:
         extra = {64: 2, 96: rng.choice((2, 3)), 128: rng.choice((3, 4)), 160: 5,
                  196: 7}.get(n, 3)
         extra = max(0, extra + RESOURCE_EXTRA_FIELDS[self.resources])
-        if not _point_mirrored(self.np):
-            fields.extend(self.place_rotated_fields(extra, len(fields)))
+        if not _point_mirrored(self.np) or self.water == "islands":
+            # (islands: k-fold groups for the corner layouts too, so every
+            # player island gets the same fields; exact turns for 2 and 4)
+            fields.extend(self.place_rotated_fields(extra, len(fields), k=self.np))
             self.m.oil_fields = fields
             self.drop_broken_ruins()
             return
@@ -1708,16 +1838,23 @@ class _Generator:
         self.m.oil_fields = fields
         self.drop_broken_ruins()
 
-    def place_rotated_fields(self, extra: int, fid: int) -> List[OilField]:
-        """Mid-map fields for a ring of 3, 5 or 6 starts.
+    def place_rotated_fields(self, extra: int, fid: int, k: Optional[int] = None
+                             ) -> List[OilField]:
+        """Mid-map fields for a ring of 3, 5 or 6 starts (and on "islands"
+        for every player count).
 
-        One field at the centre if ``extra`` is odd, then groups of ``np``
-        fields, each group one random spot and its rotations by ``2*pi/np``
-        about the centre (every player gets the same share).  A group is
-        placed completely or not at all (a failed copy rolls the group back).
-        ``extra - 1`` (or ``extra``) is rounded to whole groups; "low" never
-        gets more fields than "mid", "high" never fewer."""
-        n, rng, k = self.n, self.rng, self.np
+        One field at the centre if ``extra`` is odd, then groups of ``k``
+        (default ``np``) fields, each group one random spot and its rotations
+        by ``2*pi/k`` about the centre (every player gets the same share).  A
+        group is placed completely or not at all (a failed copy rolls the
+        group back).  ``extra - 1`` (or ``extra``) is rounded to whole
+        groups; "low" never gets more fields than "mid", "high" never fewer.
+
+        "islands": at least one group, every group on the player islands
+        (one copy per island) or on neutral islands (mirrored copies, at most
+        half as many groups as the players get), never the central island."""
+        n, rng = self.n, self.rng
+        k = k or self.np
         out: List[OilField] = []
         if extra % 2 == 1:
             for j in range(60):
@@ -1729,15 +1866,19 @@ class _Generator:
                     break
             extra -= 1
         groups = (extra + k // 2) // k
-        if extra > 0:
+        isl = self.water == "islands" and self.region is not None
+        if extra > 0 or isl:
             groups = max(1, groups)
+        reg = self.region if isl else None
+        home = set(self._start_regions(reg)) if reg is not None else set()
+        neutral, neutral_max = 0, (groups + 1) // 2
         # the ring of starts is ~c - 9.5 from the centre: mid-map fields stay
         # inside it (their rotations must stay on the map)
         c = n / 2.0
         r_max = c - 7.0
         placed = 0
         tries = 0
-        while placed < groups and tries < 400:
+        while placed < groups and tries < (1200 if isl else 400):
             tries += 1
             fx = rng.randint(6, n - 8)
             fy = rng.randint(6, n - 8)
@@ -1758,6 +1899,14 @@ class _Generator:
                 continue
             if any(self.dist_to_starts(x + 1, y + 1) < self.MID_FIELD_KEEP - 2 for x, y in spots):
                 continue
+            on_home = True
+            if reg is not None:
+                regs = [reg[(y + 1) * n + x + 1] for x, y in spots]
+                on_home = regs[0] in home
+                if (len(set(regs)) < k or any(r < 0 or r == self.centre_region for r in regs)
+                        or any((r in home) != on_home for r in regs)
+                        or (not on_home and neutral >= neutral_max)):
+                    continue
             t_save = bytes(self.t)
             mark_save = bytes(self.oil_mark)
             group: List[OilField] = []
@@ -1772,7 +1921,10 @@ class _Generator:
                 self.oil_mark[:] = mark_save
                 continue
             out.extend(group)
-            placed += 1
+            if on_home:
+                placed += 1
+            else:
+                neutral += 1
         return out
 
     #: mid-map fields keep this far (tiles) from every start
@@ -1932,7 +2084,11 @@ class _Generator:
 
         Generator 2 keeps the classic loop where generator 1 has it (water
         "normal": the same map, crossings bridged), after the bridge-free
-        home-field paths; high water always uses :meth:`_connect_all`."""
+        home-field paths; high water always uses :meth:`_connect_all`,
+        "lakes" / "islands" :meth:`_connect_regions`."""
+        if self._deep_wall:
+            self._connect_regions()
+            return
         if (self.map_type == "mixed" and _point_mirrored(self.np)
                 and self.n <= _LEGACY_MAX_SIZE and self.water != "high"):
             if self.generator >= 2:
@@ -2324,7 +2480,9 @@ class _Generator:
 
         1. noise terrain (high: larger lakes, shores after the rivers)
         2. starts
-        3. high: ring channel + spokes + linked lakes (:meth:`add_rivers`),
+        3. high: ring channel + spokes + linked lakes (:meth:`add_rivers`;
+           generator 3 picks a layout, :meth:`add_rivers_v3`); generator 3
+           "lakes" (:meth:`add_lakes`) / "islands" (:meth:`add_islands`);
            then the damp shores
         4. cities (highways remember the water runs they cross)
         5. start areas, oil (high: never on or next to the network),
@@ -2339,12 +2497,25 @@ class _Generator:
         """
         n = self.n
         high = self.water == "high"
+        wet = high or self.water in WATER_GEN3     # (generator 3 only)
         self.keep_water = bytearray(n * n)
         self.rrng = random.Random(f"wasteland-rivers:{self.m.seed}:{n}:{self.np}")
-        self.base_terrain(shores=not high, water_mult=HIGH_LAKE_MULT if high else 1.0)
+        #: the layout pick (generator 3): its own stream, the main and the
+        #: river streams stay as they were
+        self.lrand = random.Random(f"wasteland-water3:{self.m.seed}:{n}:{self.np}")
+        self.base_terrain(shores=not wet, water_mult=HIGH_LAKE_MULT if high else 1.0)
         self.place_starts()
         if high:
-            self.add_rivers()
+            if self.generator >= 3:
+                self.add_rivers_v3()
+            else:
+                self.layout = "ring"
+                self.add_rivers()
+        elif self.water == "lakes":
+            self.add_lakes()
+        elif self.water == "islands":
+            self.add_islands()
+        if wet:
             self._shores()
         if self.generator >= 3:
             self.place_plateaus()
@@ -2374,6 +2545,7 @@ class _Generator:
         m.index_bridges()
         if self.generator >= 3:
             self._store_gen3()
+        self._store_water()
 
     # -- rivers (high water) -------------------------------------------------
     def river_width(self) -> float:
@@ -2504,6 +2676,594 @@ class _Generator:
                     xx, yy = x + dx, y + dy
                     if 0 <= xx < n and 0 <= yy < n and t[yy * n + xx] == MOUNTAIN:
                         t[yy * n + xx] = ROCK
+
+    # -- water layouts (generator 3) -----------------------------------------
+    def layout_options(self) -> List[str]:
+        """The layouts the "wasteland-water3" stream picks from for this
+        water level, player count and map size (``WATER_LAYOUTS``)."""
+        n, np_ = self.n, self.np
+        if self.water == "high":
+            out = ["ring", "radial", "lake"]
+            if np_ in (3, 4) or (np_ in (1, 2) and n >= 96):
+                out.append("bands")
+            return out
+        if self.water == "lakes":
+            out = ["seas", "great"]
+            c = n / 2.0
+            dmin = min(math.hypot(self.start_centre(p)[0] - c, self.start_centre(p)[1] - c)
+                       for p in range(np_))
+            if self._inland_ring_radius() + SEA_HALF + SEA_START_CLEAR <= dmin:
+                out.append("inland_ring")
+            return out
+        # islands: cramped maps (5-6 players on large or smaller, 3 on
+        # medium or smaller) only get the central sea (more land per island)
+        if (np_ >= 5 and n <= 128) or (np_ == 3 and n <= 96):
+            return ["star"]
+        if np_ in (1, 2):
+            return ["split", "quad"] if n >= 96 else ["split"]
+        if np_ == 4:
+            return ["quad", "cross"]
+        return ["sectors", "star"]
+
+    def pick_layout(self) -> str:
+        opts = self.layout_options()
+        self.layout = opts[self.lrand.randrange(len(opts))]
+        return self.layout
+
+    def _sym(self) -> Tuple[int, bool, float]:
+        """(k, exact, a0): copies of a water feature, exact quarter turns?,
+        the direction of copy 0 (midway between two players, as
+        :meth:`spoke_angles`)."""
+        if _point_mirrored(self.np):
+            return 4, True, -math.pi / 2
+        return self.np, False, self.ring_rot + math.pi / self.np
+
+    @staticmethod
+    def _rot(dx: float, dy: float, j: int, k: int, exact: bool) -> Tuple[float, float]:
+        """(dx, dy) turned by ``j`` k-th turns (exact integer quarter turns
+        for the corner layouts)."""
+        if exact:
+            for _ in range((4 // k) * j):
+                dx, dy = -dy, dx
+            return dx, dy
+        a = 2 * math.pi * j / k
+        ca, sa = math.cos(a), math.sin(a)
+        return dx * ca - dy * sa, dx * sa + dy * ca
+
+    def _frames(self, ox: float, oy: float, ux: float, uy: float, k: int,
+                exact: bool) -> List[Tuple[float, float, float, float]]:
+        """The ``k`` rotated copies (about the map centre) of the frame with
+        origin (ox, oy) and unit direction (ux, uy)."""
+        c = self.n / 2.0
+        out = []
+        for j in range(k):
+            dx, dy = self._rot(ox - c, oy - c, j, k, exact)
+            vx, vy = self._rot(ux, uy, j, k, exact)
+            out.append((c + dx, c + dy, vx, vy))
+        return out
+
+    def _dry_homes(self) -> None:
+        """All water within ``HOME_DRY`` of a start centre dries up (as in
+        :meth:`add_rivers`)."""
+        n = self.n
+        for p in range(self.np):
+            scx, scy = self.start_centre(p)
+            for y in range(max(0, int(scy - HOME_DRY) - 1), min(n, int(scy + HOME_DRY) + 2)):
+                for x in range(max(0, int(scx - HOME_DRY) - 1), min(n, int(scx + HOME_DRY) + 2)):
+                    i = y * n + x
+                    if self.t[i] == WATER and math.hypot(x + 0.5 - scx, y + 0.5 - scy) <= HOME_DRY:
+                        self.t[i] = DIRT
+
+    def _course(self, frames, s0: float, s1: float, half: float, need: float, amp: float,
+                step: float = 0.5, odd: bool = False, rr: Optional[random.Random] = None,
+                force: bool = False) -> List[List[Tuple[float, float]]]:
+        """A water course along every frame ``(o, u)``: ``o + u s + perp
+        off(s)`` for s in [s0, s1], one meander profile for all copies (as
+        the spokes of :meth:`add_rivers`); the meander shrinks where a copy
+        comes within ``need`` of a start (if even the straight line is too
+        close, that point is left out unless ``force``).  ``odd``: a profile
+        that is its own point mirror about s = 0.  Stamps discs of radius
+        ``half`` every ``step``; returns the points per frame."""
+        n = self.n
+        rr = rr or self.rrng
+        ph = [rr.uniform(0, 2 * math.pi) for _ in range(3)]
+        wl = [rr.uniform(0.6, 0.9) * n * 0.5, rr.uniform(0.25, 0.4) * n * 0.5,
+              rr.uniform(0.1, 0.18) * n * 0.5]
+        if odd:
+            ph = [0.0, 0.0, 0.0]
+        prof: List[Tuple[float, Optional[float]]] = []
+        s = s0
+        while s <= s1:
+            ramp = min(1.0, abs(s - (0 if odd else s0)) / (n * 0.12))
+            off = amp * ramp * (0.6 * math.sin(s / wl[0] * 2 * math.pi + ph[0])
+                                + 0.3 * math.sin(s / wl[1] * 2 * math.pi + ph[1])
+                                + 0.1 * math.sin(s / wl[2] * 2 * math.pi + ph[2]))
+            got: Optional[float] = None
+            for _ in range(40):
+                if all(self._start_clear(ox + ux * s - uy * off, oy + uy * s + ux * off, need)
+                       for ox, oy, ux, uy in frames):
+                    got = off
+                    break
+                if off == 0.0:
+                    break
+                off *= 0.8
+                if abs(off) < 0.3:
+                    off = 0.0
+            prof.append((s, got))
+            s += step
+        out = []
+        for ox, oy, ux, uy in frames:
+            pts: List[Tuple[float, float]] = []
+            for s, off in prof:
+                o = 0.0 if off is None else off
+                x, y = ox + ux * s - uy * o, oy + uy * s + ux * o
+                if not (-half - 2 <= x < n + half + 2 and -half - 2 <= y < n + half + 2):
+                    if s > 0:
+                        break
+                    continue
+                if off is not None or force:
+                    self._stamp(x, y, half)
+                pts.append((x, y))
+            out.append(pts)
+        return out
+
+    def _no_mountain_banks(self) -> None:
+        """No mountain right on the bank of the network (as add_rivers)."""
+        n, t, kw = self.n, self.t, self.keep_water
+        for i in range(n * n):
+            if kw[i]:
+                x, y = i % n, i // n
+                for dx, dy in _N8:
+                    xx, yy = x + dx, y + dy
+                    if 0 <= xx < n and 0 <= yy < n and t[yy * n + xx] == MOUNTAIN:
+                        t[yy * n + xx] = ROCK
+
+    def _disc_water(self, R: float, wob: float, k: int, ph: float) -> None:
+        """A central lake: every tile within ``R (1 + wob sin(k a + ph))`` of
+        the map centre becomes network water (start areas excepted)."""
+        n, c = self.n, self.n / 2.0
+        rb = R * (1 + abs(wob)) + 1
+        for y in range(max(0, int(c - rb)), min(n, int(c + rb) + 1)):
+            for x in range(max(0, int(c - rb)), min(n, int(c + rb) + 1)):
+                dx, dy = x + 0.5 - c, y + 0.5 - c
+                if math.hypot(dx, dy) <= R * (1 + wob * math.sin(k * math.atan2(dy, dx) + ph)):
+                    i = y * n + x
+                    if not self.protect[i]:
+                        self.t[i] = WATER
+                        self.keep_water[i] = 1
+
+    def add_rivers_v3(self) -> None:
+        """High water, generator 3: the layout of the river network is
+        picked per seed (:meth:`layout_options`).  "ring" is
+        :meth:`add_rivers` (generator 2's network, byte for byte); "radial":
+        spokes from the map edges to a dry central hub (no ring: the hub,
+        with the plant, joins every sector by ground); "lake": a central
+        lake (no plant) drained to the edges by the spokes; "bands": rivers
+        across the map in front of the starts (1-2 players: two parallel
+        rivers across the players' axis; 4: one across every corner; 3: one
+        chord in front of every start), the plant in the heartland."""
+        lay = self.pick_layout()
+        if lay == "ring":
+            self.add_rivers()
+            return
+        n, c = self.n, self.n / 2.0
+        half = self.river_width() / 2.0
+        self._dry_homes()
+        k, exact, a0 = self._sym()
+        need = RIVER_START_CLEAR + half
+        amp = min(n * 0.07, 10.0)
+        r_isl = -10.0
+        if lay == "radial":
+            r0 = max(14.0, 0.15 * n)
+            fr = self._frames(c, c, math.cos(a0), math.sin(a0), k, exact)
+            self.river_spokes = self._course(fr, r0, n * 0.75, half, need, amp)
+            for pts in self.river_spokes:
+                if pts:              # a pond at the head of every spoke
+                    self._stamp(pts[0][0], pts[0][1], half + 1.5)
+            r_isl = r0 - 3.0
+        elif lay == "lake":
+            R = max(8.0, 0.11 * n)
+            self._disc_water(R, 0.12, k, self.rrng.uniform(0, 2 * math.pi))
+            fr = self._frames(c, c, math.cos(a0), math.sin(a0), k, exact)
+            self.river_spokes = self._course(fr, R * 0.85, n * 0.75, half, need, amp)
+            self.has_plant_spot = False
+        else:                        # bands
+            self.river_spokes = self._bands(half, need, amp * 0.6)
+            r_isl = 6.0
+        if lay in ("radial", "bands"):
+            # the plant's ground at the centre stays dry, no channel cuts it
+            r_dry = max(9.0, 0.07 * n)
+            for y in range(int(c - r_dry) - 1, int(c + r_dry) + 2):
+                for x in range(int(c - r_dry) - 1, int(c + r_dry) + 2):
+                    i = y * n + x
+                    if (math.hypot(x + 0.5 - c, y + 0.5 - c) <= r_dry and self.t[i] == WATER
+                            and not self.keep_water[i]):
+                        self.t[i] = DIRT
+            r_isl = max(r_isl, r_dry)
+        self._link_lakes(r_isl)
+        self._no_mountain_banks()
+
+    def _bands(self, half: float, need: float, amp: float) -> List[List[Tuple[float, float]]]:
+        """The "bands" rivers, as half-courses from each river's middle
+        outwards (bridge planning works along them like spokes)."""
+        n, c = self.n, self.n / 2.0
+        sx, sy = self.start_centre(0)
+        ux, uy = c - sx, c - sy
+        L = math.hypot(ux, uy)
+        ux, uy = ux / L, uy / L
+        if self.np in (1, 2):
+            # two parallel rivers across the players' axis (point mirrors)
+            d = max(12.0, self.lrand.uniform(0.6, 1.0) * (L - need - amp))
+            k, exact = 2, True
+            ox, oy = sx + ux * (L - d), sy + uy * (L - d)
+        else:
+            # one river across every corner / in front of every start
+            d = L - need - amp - 1.0
+            k, exact = (4, True) if self.np == 4 else (self.np, False)
+            ox, oy = c - ux * d, c - uy * d
+        vx, vy = -uy, ux
+        out: List[List[Tuple[float, float]]] = []
+        for sgn in (1, -1):
+            fr = self._frames(ox, oy, vx * sgn, vy * sgn, k, exact)
+            out += self._course(fr, 0.0, n * 1.0, half, need, amp,
+                                rr=random.Random(f"wasteland-bands:{self.m.seed}:{n}:{self.np}"))
+        return out
+
+    # -- "lakes" (generator 3) -----------------------------------------------
+    def _inland_ring_radius(self) -> float:
+        return max(max(8.0, 0.08 * self.n) + SEA_HALF,
+                   (7.0 + SEA_HALF + 8.0) / math.sin(math.pi / max(2, self.np)))
+
+    def _fat_spine(self, pts, rmax: float, rmin: float = SEA_HALF) -> None:
+        """Great-lake water as a union of discs along ``pts``: each disc as
+        large as allowed (<= ``rmax``, ``SEA_START_CLEAR`` from every start);
+        discs smaller than ``rmin`` are left out, so every tile of the lake
+        lies in a disc of radius >= ``rmin`` (nothing shoots across)."""
+        for x, y in pts:
+            r = min(rmax, self.dist_to_starts(x, y) - SEA_START_CLEAR)
+            if r >= rmin:
+                self._stamp(x, y, r)
+
+    def add_lakes(self) -> None:
+        """Water "lakes": great lakes (``keep_water``, deep: no bridge, no
+        ford, too wide to shoot across) and every player joined by land.
+        "seas": a fat lake midway between every two neighbours, inland or as
+        a bay of the map edge (then the way round is through the centre);
+        "great": one great lake at the centre (no plant); "inland_ring": an
+        annulus of water round the centre with one isthmus per player."""
+        lay = self.pick_layout()
+        n, c = self.n, self.n / 2.0
+        rr = self.rrng
+        self._dry_homes()
+        k, exact, a0 = self._sym()
+        if lay == "seas":
+            if self.np in (1, 2):
+                sx, sy = self.start_centre(0)
+                k, a0 = 2, math.atan2(sy - c, sx - c) + math.pi / 2
+            bay = rr.random() < 0.5
+            rmax = SEA_HALF + rr.uniform(0.0, 3.0)
+            wob = rr.uniform(0, 2 * math.pi)
+            # inner tips: >= 8 tiles of land between neighbouring tips and a
+            # hub for the plant
+            ra = (2 * (rmax + 2.0) + 8.0) / (2 * math.sin(math.pi / max(k, 2)))
+            ra = max(ra, rmax + 2.0 + 9.0)
+            if n / 2.0 - rmax - 6.0 < ra + 6.0:
+                bay = True
+            rb = n * 0.75 if bay else n / 2.0 - rmax - 6.0
+            snap = (bytes(self.t), bytes(self.keep_water))
+            whole = False
+            for _retry in range(6):
+                for ox, oy, ux, uy in self._frames(c, c, math.cos(a0), math.sin(a0), k, exact):
+                    s = ra
+                    pts = []
+                    while s <= rb:
+                        off = 2.0 * math.sin(s / (0.2 * n) * 2 * math.pi + wob)
+                        pts.append((ox + ux * s - uy * off, oy + uy * s + ux * off))
+                        s += SEA_STEP
+                    self._fat_spine(pts, rmax)
+                if self._land_whole():
+                    whole = True
+                    break
+                self.t[:] = snap[0]
+                self.keep_water[:] = snap[1]
+                ra += 4.0
+            if not whole:          # (never seen in the sweeps)
+                lay = self.layout = "great"
+        if lay == "great":
+            dmin = min(math.hypot(self.start_centre(p)[0] - c, self.start_centre(p)[1] - c)
+                       for p in range(self.np))
+            R = max(SEA_HALF, min(0.2 * n, dmin - SEA_START_CLEAR - 2))
+            ph = rr.uniform(0, 2 * math.pi)
+            # a disc and k lobes (a k-fold wobble), every one a fat disc
+            r2 = max(SEA_HALF, 0.55 * R)
+            lobes = [(c + math.cos(a) * (1.1 * R - r2), c + math.sin(a) * (1.1 * R - r2))
+                     for a in ((math.pi / 2 - ph + 2 * math.pi * j) / k for j in range(k))]
+            self._fat_spine([(c, c)], R)
+            self._fat_spine(lobes, r2)
+            self.has_plant_spot = False
+            self._land_whole()
+        elif lay == "inland_ring":
+            r_ring = self._inland_ring_radius()
+            gap = rr.uniform(4.0, 7.0)           # isthmus half-width
+            starts = [math.atan2(self.start_centre(p)[1] - c, self.start_centre(p)[0] - c)
+                      for p in range(self.np)]
+            steps = int(2 * math.pi * r_ring / SEA_STEP) + 1
+            for s in range(steps):
+                a = 2 * math.pi * s / steps
+                if any(abs(r_ring * math.sin(_angdiff(a, b))) < gap + SEA_HALF
+                       and abs(_angdiff(a, b)) < math.pi / 2 for b in starts):
+                    continue
+                self._fat_spine([(c + math.cos(a) * r_ring, c + math.sin(a) * r_ring)], SEA_HALF)
+            self._land_whole()
+        self._fill_shoals()
+        self._no_mountain_banks()
+
+    def label_regions(self, drown: bool = False) -> List[int]:
+        """Label the land areas (every tile but the deep water, 4-connected)
+        into ``region`` (-1 = deep water); ``drown``: areas without a start
+        smaller than ``ISLAND_MIN_AREA`` become deep water.  Returns the
+        size of every area."""
+        n, kw, t = self.n, self.keep_water, self.t
+        reg = [-1] * (n * n)
+        sizes: List[int] = []
+        for s0 in range(n * n):
+            if kw[s0] or reg[s0] >= 0:
+                continue
+            ci = len(sizes)
+            reg[s0] = ci
+            st = [s0]
+            cnt = 0
+            while st:
+                i = st.pop()
+                cnt += 1
+                x, y = i % n, i // n
+                for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, y > 0),
+                              (i + n, y < n - 1)):
+                    if ok and not kw[j] and reg[j] < 0:
+                        reg[j] = ci
+                        st.append(j)
+            sizes.append(cnt)
+        if drown:
+            home = set(self._start_regions(reg))
+            for i in range(n * n):
+                ci = reg[i]
+                if ci >= 0 and ci not in home and sizes[ci] < ISLAND_MIN_AREA:
+                    t[i] = WATER
+                    kw[i] = 1
+                    reg[i] = -1
+        self.region = reg
+        return sizes
+
+    def _start_regions(self, reg: List[int]) -> List[int]:
+        return [reg[self.idx(int(sx), int(sy))]
+                for sx, sy in (self.start_centre(p) for p in range(self.np))]
+
+    def _land_whole(self) -> bool:
+        """Lakes: every start in one land area and no other area of
+        ``ISLAND_MIN_AREA`` tiles or more (the smaller ones drown); False
+        (nothing changed) if not."""
+        sizes = self.label_regions()
+        reg = self.region
+        st = set(self._start_regions(reg))
+        if len(st) != 1 or -1 in st:
+            return False
+        main = next(iter(st))
+        if any(ci != main and v >= ISLAND_MIN_AREA for ci, v in enumerate(sizes)):
+            return False
+        n = self.n
+        for i in range(n * n):
+            if reg[i] >= 0 and reg[i] != main:
+                self.t[i] = WATER
+                self.keep_water[i] = 1
+                reg[i] = -1
+        return True
+
+    def _fill_shoals(self) -> None:
+        """Shallow (noise) water touching the deep water becomes land: clean
+        fat shores, no narrow inlet to shoot across.  Never makes land within
+        ``SEA_HALF`` of a separating curve (all deep water there)."""
+        t, kw = self.t, self.keep_water
+        for comp in self.components(lambda tt: tt == WATER):
+            if any(kw[i] for i in comp) and not all(kw[i] for i in comp):
+                for i in comp:
+                    if not kw[i]:
+                        t[i] = DIRT
+
+    # -- "islands" (generator 3) ---------------------------------------------
+    def add_islands(self) -> None:
+        """Water "islands": one island per player, separated by channels of
+        deep water ``2 SEA_HALF`` wide (union of discs along symmetric
+        curves, so any two islands are >= ``ISLAND_GAP`` apart).  "split"
+        (1-2 players): one channel across the players' axis; "quad": 4
+        channels to the edge midpoints round a central island; "cross": the
+        same into a central sea; "sectors" (ring of starts): a channel
+        between every two neighbours round a central island; "star": the
+        same into a central sea.  The central island holds the plant.  A
+        ring of starts gets a round world (the corners are ocean), a corner
+        layout sometimes an ocean along the map edges; neutral areas smaller
+        than ``ISLAND_MIN_AREA`` drown."""
+        lay = self.pick_layout()
+        n, c = self.n, self.n / 2.0
+        rr = self.rrng
+        self._dry_homes()
+        k, exact, a0 = self._sym()
+        need = HOME_DRY + 0.5 + SEA_HALF
+        amp = n * 0.035
+        centre_isl = lay in ("quad", "sectors")
+        if lay == "split":
+            sx, sy = self.start_centre(0)
+            ux, uy = c - sx, c - sy
+            L = math.hypot(ux, uy)
+            fr = self._frames(c, c, -uy / L, ux / L, 2, True)[:1]
+            self._course(fr, -n * 0.75, n * 0.75, SEA_HALF, need, amp, step=SEA_STEP, odd=True,
+                         force=True)
+        else:
+            if centre_isl:
+                # room for the plant and a landing outside its radiation
+                rad = data.RAD_RADIUS.get(n) or data.RAD_RADIUS[
+                    min(data.RAD_RADIUS, key=lambda s: (abs(s - n), s))]
+                r_isl = max(rad + 5.0, 0.065 * n)
+                r_ring = r_isl + SEA_HALF + 0.5
+                steps = int(2 * math.pi * r_ring / SEA_STEP) + 1
+                for s in range(steps):
+                    a = 2 * math.pi * s / steps
+                    self._stamp(c + math.cos(a) * r_ring, c + math.sin(a) * r_ring, SEA_HALF)
+                s0 = r_ring
+            else:
+                s0 = 0.0
+                self._stamp(c, c, SEA_HALF + 2.0)
+            fr = self._frames(c, c, math.cos(a0), math.sin(a0), k, exact)
+            self._course(fr, s0, n * 0.75, SEA_HALF, need, amp, step=SEA_STEP, force=True)
+            if centre_isl:
+                for y in range(int(c - r_isl) - 1, int(c + r_isl) + 2):
+                    for x in range(int(c - r_isl) - 1, int(c + r_isl) + 2):
+                        if math.hypot(x + 0.5 - c, y + 0.5 - c) <= r_isl:
+                            i = y * n + x
+                            self.keep_water[i] = 0
+                            if self.t[i] == WATER:
+                                self.t[i] = DIRT
+                            elif self.t[i] == MOUNTAIN:
+                                self.t[i] = ROCK
+        self.has_plant_spot = centre_isl
+        if not exact:
+            # a ring of starts on a square map: the corners go to the ocean,
+            # every island has the same shape (round world)
+            R_w = c - 2.0
+            for y in range(n):
+                dy = y + 0.5 - c
+                for x in range(n):
+                    if (x + 0.5 - c) ** 2 + dy * dy > R_w * R_w:
+                        i = y * n + x
+                        if not self.protect[i]:
+                            self.t[i] = WATER
+                            self.keep_water[i] = 1
+        # sometimes an ocean along the map edges (corner layouts; k-fold wobble)
+        if rr.random() < 0.5 and exact:
+            ph = rr.uniform(0, 2 * math.pi)
+            w0 = rr.uniform(3.0, 6.0)
+            band = int(math.ceil(w0 * 1.5)) + 1
+            for y in range(n):
+                xs = range(n) if (y < band or y >= n - band) else \
+                    list(range(band)) + list(range(n - band, n))
+                for x in xs:
+                    e = min(x + 0.5, y + 0.5, n - x - 0.5, n - y - 0.5)
+                    w = w0 * (1 + 0.5 * math.sin(4 * k * math.atan2(y + 0.5 - c, x + 0.5 - c)
+                                                 + ph))
+                    if e >= w:
+                        continue
+                    ds = self.dist_to_starts(x + 0.5, y + 0.5)
+                    w *= max(0.0, min(1.0, (ds - SEA_START_CLEAR) / 8.0))
+                    if e < w:
+                        i = y * n + x
+                        if not self.protect[i]:
+                            self.t[i] = WATER
+                            self.keep_water[i] = 1
+        self.label_regions(drown=True)
+        self.centre_region = self.region[self.idx(int(c), int(c))] if centre_isl else -1
+        self._fill_shoals()
+        self._no_mountain_banks()
+
+    def region_anchors(self) -> List[int]:
+        """Connectivity seeds: every start, and on "islands" the biggest
+        passable patch of every island without a start (lakes: start 0
+        only, the other starts are joined to it by ground)."""
+        n = self.n
+        seeds = [self.idx(sx + 1, sy + 1) for sx, sy in self.m.start_positions]
+        if self.water != "islands":
+            return seeds[:1]
+        reg = self.region
+        have = {reg[i] for i in seeds}
+        comp_of, sizes = self._label(_PASSABLE_LUT)
+        best: Dict[int, int] = {}
+        for i in range(n * n):
+            ci, ri = comp_of[i], reg[i]
+            if ci < 0 or ri < 0 or ri in have:
+                continue
+            if ri not in best or sizes[comp_of[best[ri]]] < sizes[ci]:
+                best[ri] = i
+        return seeds + [best[r] for r in sorted(best)]
+
+    def _connect_regions(self) -> None:
+        """:meth:`_connect_all` for "lakes" / "islands": the deep water is a
+        wall (``_deep_wall``); every island is seeded from its anchors
+        (:meth:`region_anchors`), so a target is joined on its own island;
+        on "lakes" every start is joined by ground (no bridge on the way)."""
+        self._net_ford_ok = False
+        self._connect_home_fields()
+        n = self.n
+        comps = self.components(lambda tt: tt in PASSABLE_TILES)
+        reached = bytearray(n * n)
+        self.anchors = self.region_anchors()
+        self._flood_reached(reached, self.anchors)
+        todo: List[List[int]] = [[i] for i in self._targets()]
+        order = sorted(range(len(comps)), key=lambda ci: (-len(comps[ci]), ci))
+        todo += [comps[ci] for ci in order if len(comps[ci]) >= _POCKET_MIN]
+        nst = len(self.m.start_positions) - 1
+        self.unreached = 0
+        for kk, sources in enumerate(todo):
+            if reached[sources[0]]:
+                continue
+            self._home_mode = self.water == "lakes" and kk < nst
+            path = self._carve_path(reached, sources)
+            self._home_mode = False
+            if not path:
+                self.unreached += 1
+            self.drop_broken_ruins()
+            self._flood_reached(reached, path)
+
+    def _store_water(self) -> None:
+        """Copy the water layout results onto the map (derived data:
+        ``water_layout``, ``deep``, and on "islands" ``island_of`` and
+        ``islands``)."""
+        m, n, t = self.m, self.n, self.t
+        m.water_layout = self.layout
+        m.deep = bytearray(n * n)
+        m.island_of = None
+        m.islands = []
+        if self.generator < 3 or self.water == "normal":
+            return
+        kw = self.keep_water
+        for i in range(n * n):
+            if kw[i] and t[i] == WATER:
+                m.deep[i] = 1
+        if self.water != "islands":
+            return
+        self.label_regions()
+        reg = self.region
+        ids: Dict[int, int] = {}
+        area: List[int] = []
+        sx: List[float] = []
+        sy: List[float] = []
+        isl = [-1] * (n * n)
+        for i in range(n * n):
+            r = reg[i]
+            if r < 0:
+                continue
+            j = ids.get(r)
+            if j is None:
+                j = ids[r] = len(area)
+                area.append(0)
+                sx.append(0.0)
+                sy.append(0.0)
+            area[j] += 1
+            sx[j] += i % n + 0.5
+            sy[j] += i // n + 0.5
+            if t[i] != WATER:
+                isl[i] = j
+        starts: List[List[int]] = [[] for _ in area]
+        for p, (px, py) in enumerate(m.start_positions):
+            j = isl[self.idx(px + 1, py + 1)]
+            if j >= 0:
+                starts[j].append(p)
+        fields: List[List[int]] = [[] for _ in area]
+        for f in m.oil_fields:
+            x, y = f.tiles[0]
+            j = isl[y * n + x]
+            if j >= 0:
+                fields[j].append(f.id)
+        m.island_of = isl
+        m.islands = [Island(j, area[j], (sx[j] / area[j], sy[j] / area[j]), starts[j], fields[j])
+                     for j in range(len(area))]
 
     def _link_lakes(self, r_isl: float) -> None:
         """Join every lake of at least ``LAKE_LINK_MIN`` tiles to the network
@@ -2837,10 +3597,14 @@ class _Generator:
 
     def place_highway_bridges(self) -> None:
         """Bridge every highway gap over water that is still a valid span
-        (2 wide where the parallel run fits too)."""
+        (2 wide where the parallel run fits too); never over deep water
+        ("lakes" / "islands")."""
+        kw, n = self.keep_water, self.n
         for (x, y), horizontal in self.highway_spans:
             sp = self.span_at(x, y, horizontal)
             if sp is None or not self._leads_somewhere(sp):
+                continue
+            if self._deep_wall and any(kw[v * n + u] for u, v in sp[0]):
                 continue
             tiles, e0, e1 = sp
             if any(abs(x - u) <= HIGHWAY_BRIDGE_GAP and abs(y - v) <= HIGHWAY_BRIDGE_GAP
@@ -2921,7 +3685,8 @@ class _Generator:
                 along = (0.0, 1.0) if horizontal else (1.0, 0.0)
                 ring.append((c + ca * r_ring, c + sa * r_ring, horizontal, along))
             ring_tries.append(ring)
-        groups.append(ring_tries)
+        if self.layout == "ring":         # (generator 3 layouts without a ring)
+            groups.append(ring_tries)
         # along the spokes
         spokes = self.river_spokes
         short = min(len(p) for p in spokes) if spokes else 0
@@ -3045,7 +3810,10 @@ class _Generator:
                                and t[(y + dy * k) * n + x + dx * k] == WATER):
                             k += 1
                         ex, ey = x + dx * k, y + dy * k
-                        if self._abutment_ok(ex, ey):
+                        if self._deep_wall and any(kw[(y + dy * q) * n + x + dx * q]
+                                                   for q in range(1, k)):
+                            pass            # (never a bridge over deep water)
+                        elif self._abutment_ok(ex, ey):
                             e = ey * n + ex
                             nd = d + 6 + 3 * (k - 2) + cost_of.get(t[e], 1)
                             if nd < dist.get(e, 1 << 30):
@@ -3064,7 +3832,7 @@ class _Generator:
                     jump.pop(j, None)
                     heapq.heappush(heap, (nd, j))
         if end is None:
-            if not net_fords and self._net_ford_ok and any(kw):
+            if not net_fords and self._net_ford_ok and not self._deep_wall and any(kw):
                 return self._carve_v2(is_goal, target, cost_of, net_fords=True)
             return []
         i = end
@@ -3200,6 +3968,11 @@ class _Generator:
         self.pkeep = bytearray(n * n)
         rng = random.Random(f"wasteland-plateaus:{self.m.seed}:{n}:{self.np}")
         target = PLATEAU_SHARE.get(self.map_type, 0.06) * n * n
+        if self._deep_wall:
+            # lakes / islands: the share is of the land; plateaus keep
+            # PLATEAU_SEA_KEEP from the deep water (no level-2 shot across)
+            target *= (n * n - sum(self.keep_water)) / float(n * n)
+            self._sea_distances()
         self.plateau_groups = 0
         self._reserve_stations()
         exact = max(2, self.np) in (2, 4)
@@ -3273,8 +4046,9 @@ class _Generator:
         n = self.n
         self.station_keep = bytearray(n * n)
         self.lm_exact = _point_mirrored(self.np)
-        if self.lm_exact:
-            return      # (exact copies: a station may go anywhere on the track)
+        if self.lm_exact or self.water == "islands":
+            return      # (exact copies: a station may go anywhere on the track;
+            #            no railways on islands)
         R = int(math.floor(0.5 * (n / 2.0 - 6) + 0.5))
         along, across = STATION_KEEP
         for a in self.rail_angle_sets()[0]:     # (the first choice of spokes)
@@ -3286,9 +4060,56 @@ class _Generator:
                 for x in range(max(0, px - wx), min(n, px + wx + 1)):
                     self.station_keep[y * n + x] = 1
 
+    def _sea_distances(self) -> None:
+        """Lakes / islands: ``_sea_dist`` (4-connected steps to the deep
+        water, capped at 20: plateau centres too close are dropped before
+        any planning) and ``_sea_near`` (1 = within ``PLATEAU_SEA_KEEP + 1``
+        tiles, 8-connected, of the deep water: no plateau tile there)."""
+        n, kw = self.n, self.keep_water
+        cap = 20
+        d = [0 if kw[i] else cap for i in range(n * n)]
+        front = [i for i in range(n * n) if kw[i]]
+        deep = front
+        step = 0
+        while front and step < cap:
+            step += 1
+            nxt = []
+            for i in front:
+                x = i % n
+                for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, i >= n),
+                              (i + n, i < n * n - n)):
+                    if ok and d[j] > step:
+                        d[j] = step
+                        nxt.append(j)
+            front = nxt
+        self._sea_dist = d
+        K = PLATEAU_SEA_KEEP + 1
+        near = bytearray(n * n)
+        for i in deep:
+            near[i] = 1
+        front = deep
+        for _step in range(K):
+            nxt = []
+            for i in front:
+                x, y = i % n, i // n
+                for dx, dy in _N8:
+                    xx, yy = x + dx, y + dy
+                    if 0 <= xx < n and 0 <= yy < n and not near[yy * n + xx]:
+                        near[yy * n + xx] = 1
+                        nxt.append(yy * n + xx)
+            front = nxt
+        self._sea_near = near
+
     def _plateau_plans(self, shape, cx, cy, centres, angles, width, two, ph2, exact, k):
         """The plans of one symmetry group, each fitting the terrain (None
         if a copy does not work)."""
+        sd = self._sea_dist
+        if sd is not None:
+            n = self.n
+            for x, y, _a in centres:
+                xi, yi = min(n - 1, max(0, int(x))), min(n - 1, max(0, int(y)))
+                if sd[yi * n + xi] < shape.rout + PLATEAU_SEA_KEEP + 2:
+                    return None
         if exact:
             p0 = self._plateau_plan(shape, cx, cy, 0.0, angles, width, two, ph2)
             if two and (p0 is None or not p0.has2):
@@ -3320,6 +4141,37 @@ class _Generator:
                 return plans
         return None
 
+    @staticmethod
+    def _plateau_core(cx: float, cy: float, r: float) -> List[Tuple[int, int]]:
+        """Tiles every plan centred at (cx, cy) holds (``r`` = rin - 2.7: the
+        raster holds every tile centre within rin, and the straight ramp
+        edges of :func:`_square_up` only cut tiles further out)."""
+        out: List[Tuple[int, int]] = []
+        if r <= 0.0:
+            return out
+        ri = int(r) + 1
+        r2 = r * r
+        for y in range(int(cy) - ri, int(cy) + ri + 1):
+            dy2 = (y + 0.5 - cy) ** 2
+            for x in range(int(cx) - ri, int(cx) + ri + 1):
+                if (x + 0.5 - cx) ** 2 + dy2 <= r2:
+                    out.append((x, y))
+        return out
+
+    def _plateau_tiles_ok(self, tiles) -> bool:
+        """The cheap part of :meth:`_plateau_site_ok` (a plan's tiles are
+        fixed before its ramps are planned): on the map with a margin, not
+        protected, not on the river network, not kept for oil / stations."""
+        n = self.n
+        prot, pk, kw, sk = self.protect, self.pkeep, self.keep_water, self.station_keep
+        for (x, y) in tiles:
+            if not (5 <= x < n - 5 and 5 <= y < n - 5):
+                return False
+            i = y * n + x
+            if prot[i] or kw[i] or pk[i] or sk[i]:
+                return False
+        return True
+
     def _plateau_raster(self, shape: _Shape, cx: float, cy: float, a: float,
                         scale: float) -> List[Tuple[int, int]]:
         """Tiles whose centre lies in ``shape`` (scaled) centred at (cx, cy)
@@ -3327,18 +4179,37 @@ class _Generator:
         R = int(math.ceil(shape.rout * scale)) + 1
         ca, sa = math.cos(-a), math.sin(-a)
         out = []
+        # (:meth:`_Shape.inside` inlined, the same arithmetic)
+        rin, rout = shape.rin * scale, shape.rout * scale
+        rin2, rout2 = rin * rin, rout * rout
+        harm, R0 = shape.harm, shape.R
+        atan2, cos, sqrt = math.atan2, math.cos, math.sqrt
         for y in range(int(cy) - R, int(cy) + R + 1):
+            dy = y + 0.5 - cy
             for x in range(int(cx) - R, int(cx) + R + 1):
-                dx, dy = x + 0.5 - cx, y + 0.5 - cy
-                if shape.inside(dx * ca - dy * sa, dx * sa + dy * ca, scale):
+                dx = x + 0.5 - cx
+                ux, uy = dx * ca - dy * sa, dx * sa + dy * ca
+                d2 = ux * ux + uy * uy
+                if d2 < 0.25 or d2 <= rin2:
                     out.append((x, y))
+                elif d2 <= rout2:
+                    th = atan2(uy, ux)
+                    r = R0 * (1.0 + sum(h * cos(k * th - p) for k, h, p in harm))
+                    if sqrt(d2) <= r * scale:
+                        out.append((x, y))
         return out
 
     def _plateau_plan(self, shape, cx, cy, a, angles, width, two, ph2) -> Optional[_PlateauPlan]:
-        """Plan one plateau (pure geometry: levels, rim, ramps), or None."""
+        """Plan one plateau (pure geometry: levels, rim, ramps), or None.
+        None too if its tiles fail :meth:`_plateau_tiles_ok` (the site check
+        would reject it: saves the ramp planning)."""
+        if not self._plateau_tiles_ok(self._plateau_core(cx, cy, shape.rin - 2.7)):
+            return None
         lv: Dict[Tuple[int, int], int] = {}
         for p in _square_up(self._plateau_raster(shape, cx, cy, a, 1.0), cx, cy, angles, width):
             lv[p] = 1
+        if not self._plateau_tiles_ok(lv):
+            return None
 
         def rim(tiles, level):
             return {p for p in tiles
@@ -3456,6 +4327,9 @@ class _Generator:
             i = y * n + x
             if prot[i] or kw[i] or sk[i]:
                 return False
+        near = self._sea_near
+        if near is not None and any(near[y * n + x] for (x, y) in tiles):
+            return False
         return True
 
     def _plateau_commit(self, plan: _PlateauPlan) -> None:
@@ -3518,15 +4392,16 @@ class _Generator:
         self.rail = bytearray(n * n)
         self.rails = []
         self.lm_reached = bytearray(n * n)
-        sx, sy = self.m.start_positions[0]
-        self._flood_reached(self.lm_reached, [self.idx(sx + 1, sy + 1)])
+        self._flood_reached(self.lm_reached, self._reach_seeds())
         self.lm_k = 2 if self.np in (1, 2) else self.np
         self.lm_exact = _point_mirrored(self.np)
         self._lm_group = 0
         self.station_line = bytearray(n * n)
-        self.place_nuclear()
+        if self.has_plant_spot:         # (no plant where the centre is water)
+            self.place_nuclear()
         self.spoke_polys: List[List[Tuple[int, int]]] = []
-        self.place_stations()
+        if self.water != "islands":     # (no railways on islands)
+            self.place_stations()
         self.place_rails()
         self._lm_build_sat()
         budget = LANDMARK_BUDGET.get(n, 10)
@@ -3539,6 +4414,15 @@ class _Generator:
                 continue
             if self.place_lm_group(kind):
                 used += k
+
+    def _reach_seeds(self) -> List[int]:
+        """Seeds of the ground the landmarks must reach: start 0 (on
+        "islands" every island's anchor, :meth:`region_anchors`)."""
+        sx, sy = self.m.start_positions[0]
+        seeds = [self.idx(sx + 1, sy + 1)]
+        if self.water == "islands":
+            seeds += [i for i in self.anchors if _PASSABLE_LUT[self.t[i]]]
+        return seeds
 
     # -- checks ----------------------------------------------------------
     def _lm_build_sat(self) -> None:
@@ -3791,7 +4675,7 @@ class _Generator:
         self._lm_group += 1
         ring = self._lm_ring(lm)
         if not any(self.lm_reached[i] for i in ring):
-            self._net_ford_ok = True
+            self._net_ford_ok = not self._deep_wall
             path = self._carve_path(self.lm_reached, ring)
             self.drop_broken_ruins()
             self._flood_reached(self.lm_reached, path + ring)
@@ -3800,23 +4684,24 @@ class _Generator:
     def rail_angles(self, side: int = 1) -> List[float]:
         """Spoke angles midway between players: the anti-diagonal (1-2
         players), the edge midpoints (4), between ring neighbours (3, 5, 6);
-        with high water turned off the river spokes (to ``side``)."""
+        with high water or lakes turned off the water spokes (to ``side``)."""
         n, np_ = self.n, self.np
         c = n / 2.0
         if np_ in (1, 2):
             sx, sy = self.start_centre(0)
             a = math.atan2(sy - c, sx - c)
             return [a + math.pi / 2, a - math.pi / 2]
+        offset = self.water in ("high", "lakes")    # (lakes lie on the spokes too)
         if np_ == 4:
-            off = side * math.pi / 8 if self.water == "high" else 0.0
+            off = side * math.pi / 8 if offset else 0.0
             return [off + j * math.pi / 2 for j in range(4)]
-        off = side * math.pi / (2 * np_) if self.water == "high" else 0.0
+        off = side * math.pi / (2 * np_) if offset else 0.0
         return [self.ring_rot + math.pi / np_ + off + 2 * math.pi * j / np_ for j in range(np_)]
 
     def rail_angle_sets(self) -> List[List[float]]:
         """The spoke angle sets tried in turn (high water with river spokes
         where the railways go: either side of them)."""
-        if self.water == "high" and self.np not in (1, 2):
+        if self.water in ("high", "lakes") and self.np not in (1, 2):
             return [self.rail_angles(1), self.rail_angles(-1)]
         return [self.rail_angles(1)]
 
@@ -3976,8 +4861,7 @@ class _Generator:
         self.drop_broken_ruins()
         if self.rails:          # cuttings may have opened pockets: flood afresh
             self.lm_reached = bytearray(n * n)
-            sx, sy = self.m.start_positions[0]
-            self._flood_reached(self.lm_reached, [self.idx(sx + 1, sy + 1)])
+            self._flood_reached(self.lm_reached, self._reach_seeds())
 
     # -- stations ------------------------------------------------------------
     def _station_at(self, x: int, y: int, q: int):
