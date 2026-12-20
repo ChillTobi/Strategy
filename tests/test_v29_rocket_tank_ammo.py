@@ -266,3 +266,71 @@ def test_harvesters_scoop_a_field_while_its_rig_is_under_construction():
     site.complete = True
     assert w.field_problem(shallow.id, hv) == "Oil field has a rig"
     assert w.cmd_harvest_field([hv.id], deep.id) == 0
+
+
+# ----------------------------------------------------------- RELOAD button
+def test_cmd_rearm_flies_to_the_heliport_and_back_to_the_post():
+    w = arena("coalition")
+    pad = w.spawn_building(0, "heliport", 10, 10)
+    hawk = w.spawn_unit(0, "light_heli", T(30), T(30))
+    hawk.ammo = 3
+    assert hawk.needs_rearm(w)
+    post = (hawk.x, hawk.y)
+    w.cmd_rearm([hawk.id], back=True)
+    assert hawk.order == "rearm" and hawk.rearm_return == post
+    for _ in range(int(120 / SIM_DT)):
+        w.update(SIM_DT)
+        if hawk.ammo == hawk.ammo_max and hawk.order != "rearm":
+            break
+    assert hawk.ammo == hawk.ammo_max            # reloaded on the pad
+    for _ in range(int(40 / SIM_DT)):
+        w.update(SIM_DT)
+    assert abs(hawk.x - post[0]) < 2 * TILE and abs(hawk.y - post[1]) < 2 * TILE   # back at its post
+    # a full helicopter ignores the order
+    w.cmd_rearm([hawk.id], back=True)
+    assert hawk.order != "rearm"
+
+
+# ------------------------------------------------- LAND on open ground
+def test_land_sets_a_helicopter_down_on_the_ground_and_a_new_order_lifts_off():
+    w = arena("coalition")
+    hawk = w.spawn_unit(0, "light_heli", T(20), T(20))
+    assert w.cmd_land_at([hawk.id], T(26), T(20)) == 1
+    assert hawk.order == "land" and hawk.rearm_state == "field"
+    assert abs(hawk.land_pos[0] - T(26)) < TILE and abs(hawk.land_pos[1] - T(20)) < TILE
+    run(w, 15)
+    assert hawk.field_landed and hawk.field_down
+    assert hawk.z <= data.LANDED_ALTITUDE + 0.6 and not hawk.air_layer      # a ground target
+    assert abs(hawk.x - hawk.land_pos[0]) < 1 and abs(hawk.y - hawk.land_pos[1]) < 1
+    assert w.ability_state(hawk.id)["land"]["field_down"]
+    # saved
+    w2 = World.from_dict(json.loads(json.dumps(w.to_dict())))
+    h2 = w2.get(hawk.id)
+    assert h2.field_landed and h2.order == "land" and h2.rearm_state == "field"
+    # a new order lifts off again
+    w.cmd_move([hawk.id], T(10), T(10))
+    run(w, 6)
+    assert not hawk.field_landed and hawk.z > data.LANDED_ALTITUDE + 5 and hawk.air_layer
+
+
+def test_two_helicopters_land_side_by_side_not_on_top_of_each_other():
+    w = arena("coalition")
+    a = w.spawn_unit(0, "light_heli", T(20), T(20))
+    b = w.spawn_unit(0, "light_heli", T(21), T(20))
+    assert w.cmd_land_at([a.id, b.id], T(26), T(20)) == 2
+    assert ((a.land_pos[0] - b.land_pos[0]) ** 2 + (a.land_pos[1] - b.land_pos[1]) ** 2) ** .5 \
+        >= TILE
+
+
+def test_helicopters_already_down_are_left_alone_when_a_sandstorm_hits():
+    w = arena("coalition")
+    w.storm_on = False
+    hawk = w.spawn_unit(0, "light_heli", T(20), T(20))
+    other = w.spawn_unit(0, "light_heli", T(30), T(30))
+    w.cmd_land_at([hawk.id], T(24), T(20))
+    run(w, 15)
+    assert hawk.field_down
+    w._storm_begin()
+    assert hawk.storm_grounded and hawk.storm_spot is None       # no forced-landing roll
+    assert other.storm_grounded and other.storm_spot is not None  # the airborne one must come down
+    assert hawk.order == "land" and hawk.rearm_state == "field"

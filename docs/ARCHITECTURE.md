@@ -3673,6 +3673,22 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   replaces "any rig" in `field_problem`; harvesters keep scooping the free field tiles and switch to the rig when
   it is done.  Deep fields still need a rig.
 
+## 36. RELOAD button
+
+The old REARM button (bombers only) is now **RELOAD** for every helicopter that can run out of something
+(ammunition, bombs in bomber mode, the scanner box); transport-mode Atlases keep UNLOAD.  `World.cmd_rearm(ids,
+back=True)` sends each helicopter that needs a reload to the best heliport (`start_rearm`) and has it fly back to
+where it was when ordered (`rearm_return`), like the automatic rearm of an empty helicopter.  The LAND button
+keeps its meaning: land on a pad and stay there.
+
+LAND is a target mode (`input.TARGET_MODES["land"]`, HUD `TARGET_ABILITIES`): a click on an own heliport still goes
+to `World.cmd_land(ids, pad_id)` (pad, queue, reload); any other point goes to `World.cmd_land_at(ids, x, y)`.
+The helicopters take the nearest free ground spot (`weather._storm_landing_spot(u, taken, at=(x, y))`), fly there
+(`order "land"`, `rearm_state "field"`, `land_pos`) and set down: `Unit.field_landed` (saved) lowers the target
+altitude to `LANDED_ALTITUDE`, `Unit.field_down` makes it a ground target like a touched-down transport
+(`touchdown`).  A new order calls `clear_orders` and it lifts off.  A helicopter down at storm start counts as
+`_aircraft_on_ground`: no forced landing, no crash roll (section 27).  Nothing is reloaded in the field.
+
 ## 37. Outpost exit rule, Bastion price, shell speed, 2x2 oil fields, reservoir contact
 
 * **Recon Outpost rings** (`view._draw_outpost_overlays`) animate slowly: phases `t * 0.25` (detection ring) and

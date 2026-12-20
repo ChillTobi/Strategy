@@ -2637,15 +2637,19 @@ class World(StormMixin, BridgeMixin):
             n += 1
         return n
 
-    def cmd_rearm(self, ids) -> None:
+    def cmd_rearm(self, ids, back: bool = False) -> None:
         """Send helicopters with something to reload (bombs, ammunition, the
-        scanner box) to the best own heliport; they lift off when done."""
+        scanner box) to the best own heliport; they lift off when done.
+
+        ``back`` (the RELOAD button): they fly back to where they were when
+        ordered; without it they leave the pad and stay beside it."""
         for u in self._airworthy([u for u in self._units(ids) if not u.landed]):
-            if u.landed or u.order == "rearm" or not u.needs_rearm(self):
+            if u.landed or u.order == "rearm" or u.has_cargo or not u.needs_rearm(self):
                 continue
-            u.clear_orders(self)
-            if not self.start_rearm(u):
+            here = (u.x, u.y) if back else None
+            if not self.start_rearm(u, here):
                 self.hold_no_pad(u, None, notify=True)
+                u.rearm_return = here
 
     def auto_rearm(self, u: Unit) -> None:
         """A helicopter ran out of ammunition: rearm, then fly back here."""
@@ -2689,6 +2693,43 @@ class World(StormMixin, BridgeMixin):
                 continue
             u.rearm_id = target.id
             u.rearm_state = "to_pad"
+        return n
+
+    def cmd_land_at(self, ids, x: float, y: float) -> int:
+        """LAND on open ground (section 36): helicopters fly to the free ground
+        spot nearest (x, y), set down there and stay (a ground target) until
+        ordered away.  They do not reload there (that needs a heliport pad),
+        but a helicopter already down when a sandstorm hits is left alone: no
+        forced-landing roll.  A transport carrying cargo unloads instead.
+        Returns the number ordered; ``cannot_move`` explains a refusal."""
+        fliers = [u for u in self._units(ids) if u.defn.flying and "land" in u.defn.abilities
+                  and u.carried_by is None and not u.has_cargo]
+        units = self._airworthy(fliers)             # (section 27)
+        if not units:
+            return 0
+        taken = [e.land_pos for e in self.entities.values()
+                 if e.kind == "unit" and e.alive and e.order == "land"
+                 and e.rearm_state == "field" and e.land_pos is not None
+                 and e.id not in {u.id for u in units}]
+        taken += [(px, py) for px, py, _r in self._grounded_aircraft(None)]
+        n = 0
+        no_room = []
+        for u in sorted(units, key=lambda e: e.id):
+            spot = self._storm_landing_spot(u, taken, at=(x, y))
+            if spot is None:
+                no_room.append(u)
+                continue
+            u.clear_orders(self)
+            u.order = "land"
+            u.rearm_state = "field"
+            u.land_pos = (float(spot[0]), float(spot[1]))
+            u.field_landed = False
+            u.stop_moving()
+            taken.append(u.land_pos)
+            n += 1
+        if no_room:
+            self.emit("cannot_move", pid=no_room[0].owner, id=no_room[0].id,
+                      ids=[u.id for u in no_room], reason="No room to land there")
         return n
 
     def hold_no_pad(self, u: Unit, home: Optional[Tuple[float, float]] = None,
@@ -5252,7 +5293,9 @@ class World(StormMixin, BridgeMixin):
             if pad is not None and pad.kind == "building" and u.id in pad.pad_queue:
                 qpos = pad.pad_queue.index(u.id)
             out["land"] = {"state": u.rearm_state if u.order in ("rearm", "land") else "",
-                           "pad": u.rearm_id, "queue_pos": qpos, "landed": u.landed}
+                           "pad": u.rearm_id, "queue_pos": qpos, "landed": u.landed,
+                           "field": u.order == "land" and u.rearm_state == "field",
+                           "field_down": u.field_down}
         if d.scanner is not None:
             out["scanner"] = {"count": u.scanners, "max": d.scanner.count,
                               "unlocked": self.ability_unlocked(u.owner, u.role, "scanner")}
