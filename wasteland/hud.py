@@ -80,7 +80,7 @@ ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F",
                      "launch_designated": "E"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
-                    "recon", "launch", "designate", "remote")
+                    "recon", "launch", "designate", "remote", "land")
 #: building commands that act on the single selected own building
 BUILDING_ABILITIES = ("buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                       "sell", "evacuate")
@@ -2070,8 +2070,11 @@ class Sidebar:
         b.name, b.glyph = "LAND", "land"
         st = [world.ability_state(u.id).get("land", {}) for u in units]
         states = [s.get("state", "") for s in st]
-        if st and all(s.get("landed") for s in st) and "reloading" not in states:
+        if st and all(s.get("landed") or s.get("field_down") for s in st) \
+                and "reloading" not in states:
             b.status, b.status_col = "LANDED", Theme.GOOD
+        elif any(s.get("field") and not s.get("field_down") for s in st):
+            b.status, b.status_col = "LANDING", Theme.AMBER
         elif "reloading" in states:
             prog = max(u.reload for u in units if u.rearm_state == "reloading")
             b.status, b.status_col = f"RELOAD {int(prog * 100)}%", Theme.AMBER
@@ -2085,13 +2088,7 @@ class Sidebar:
         elif "no_pad" in states:
             b.status, b.status_col = "NO PAD", Theme.BAD
         else:
-            b.status = "RETURN"
-        pads = [x for x in world.buildings_of(self.game.pid)
-                if getattr(x.defn, "rearms_aircraft", False) and x.complete]
-        if not pads:
-            b.status, b.status_col = "NO PAD", Theme.BAD
-            b.enabled = False
-            b.reason = f"Build a {self._bname(self.game.pid, 'heliport', 'Heliport')}"
+            b.status = "SET DOWN"
 
     def _refresh_shell(self, b: ActionButton, units) -> None:
         """SHELL: switches the Artillery between blast and long-range shells (section 35)."""
@@ -2479,10 +2476,6 @@ class Sidebar:
                 refuse(b.reason or "Not available")
                 return
             world.cmd_rearm([u.id for u in units], back=True)
-        elif b.role == "land":
-            if not b.enabled or not world.cmd_land([u.id for u in units]):
-                refuse(b.reason or "Cannot land")
-                return
         elif b.role == "fortify":
             deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
             world.cmd_fortify([u.id for u in units], not deployed)
@@ -3039,10 +3032,12 @@ class Sidebar:
             lines.append((key.strip(), D))
             return "Unload"
         if b.role == "land":
-            lines.append(("Fly to the best own heliport, land on its pad and stay there "
-                          "(it reloads while down; RELOAD flies back out afterwards). One "
-                          "helicopter at a time lands per heliport; others wait in a queue.", T))
-            lines.append((f"{key}Right-click a heliport to land on that one.", D))
+            lines.append(("Land on the ground at the spot you click and stay there, for "
+                          "example to sit out a sandstorm: a helicopter that is already down "
+                          "is not forced to land by the storm. Clicking an own heliport lands "
+                          "on its pad instead (reloads there; one helicopter per pad, the "
+                          "others queue). Any new order lifts off again.", T))
+            lines.append((f"{key}then left-click the map. {cancel}", D))
             if b.reason:
                 lines.append((b.reason, Theme.WARN))
             return "Land"

@@ -651,6 +651,8 @@ class Unit(Entity):
         #: an aircraft the storm holds on the ground (until it ends): it does
         #: not take off, move or shoot; off a pad it is a ground target
         self.storm_grounded = False
+        #: LAND on open ground (section 36): True once it reached ``land_pos`` and sinks / sits there
+        self.field_landed = False
         #: forced landing in progress: the spot it comes down on (None: down)
         self.storm_spot: Optional[Tuple[float, float]] = None
         # -- bridges (ARCHITECTURE.md section 32) ----------------------------------
@@ -693,7 +695,7 @@ class Unit(Entity):
                # Patrol Jeep / MedVehicle (section 15)
                "med_active", "med_targets", "med_t", "med_pulse_t",
                # sandstorm (section 27)
-               "storm_grounded", "storm_spot",
+               "storm_grounded", "storm_spot", "field_landed",
                # bridges (section 32)
                "bridge_id", "bridge_progress", "fire_bridge",
                # tank destroyer mode (section 33)
@@ -758,8 +760,18 @@ class Unit(Entity):
     def touchdown(self) -> bool:
         """A transport landed in the field to load / unload (section 13): it
         sits on the ground and is a ground target meanwhile."""
-        return (self.defn.flying and self.dock_id is None
+        if (self.defn.flying and self.dock_id is None
                 and self.carry_state in ("loading", "unloading")
+                and self.z <= self.target_altitude() + 0.5):
+            return True
+        return self.field_down
+
+    @property
+    def field_down(self) -> bool:
+        """A helicopter that took the LAND order for open ground and sits on it
+        (section 36): a ground target, safe from a sandstorm's forced landing."""
+        return (self.defn.flying and self.order == "land" and self.rearm_state == "field"
+                and self.field_landed and self.dock_id is None
                 and self.z <= self.target_altitude() + 0.5)
 
     @property
@@ -1050,6 +1062,8 @@ class Unit(Entity):
                 return float(data.CARRY_HANG_Z + 2)
             return float(data.PAD_ALTITUDE if self.dock_id is not None
                          else data.LANDED_ALTITUDE)
+        if self.order == "land" and self.rearm_state == "field" and self.field_landed:
+            return float(data.LANDED_ALTITUDE)         # LAND on open ground (section 36)
         if self.dock_id is not None and (self.rearm_state in ("reloading", "landed")
                                          or self.repair_state in ("repairing", "no_oil",
                                                                   "parked")):
@@ -1127,6 +1141,7 @@ class Unit(Entity):
         self.carry_state = ""
         self.load_ids = []
         self.land_pos = None
+        self.field_landed = False
         self.cargo_t = 0.0
         self.bomb_target = None
         self.bomb_target_id = None
@@ -3110,6 +3125,9 @@ class Unit(Entity):
         bombs and the scanner box.  ``"rearm"`` lifts off when done (back to
         ``rearm_return`` or just beside the pad); ``"land"`` stays landed
         until ordered away or another helicopter waits for the pad."""
+        if self.order == "land" and self.rearm_state == "field":
+            self._update_field_land(world, dt, scan)
+            return
         stay = self.order == "land"
         #: sandstorm (section 27): it reloads on the pad but never leaves it
         hold = self.storm_grounded
@@ -3192,6 +3210,33 @@ class Unit(Entity):
             # parked on the pad, but another helicopter wants to land: make room
             # (not with a sandstorm coming: it stays to sit the storm out)
             self._leave_pad(world, pad, None)
+
+    def _update_field_land(self, world, dt: float, scan: bool) -> None:
+        """Order ``"land"`` on open ground (section 36): fly to ``land_pos``, set
+        down there and stay (a ground target, safe from a sandstorm's forced
+        landing) until ordered away.  Nothing is reloaded: that needs a pad."""
+        if self.land_pos is None:
+            self.become_idle()
+            return
+        lx, ly = self.land_pos
+        if not self.field_landed:
+            if self.storm_grounded:
+                if self.goal is not None or self.path_pending:
+                    self.stop_moving()
+                return
+            if math.hypot(lx - self.x, ly - self.y) > 4.0:
+                if self.goal is None or math.hypot(self.goal[0] - lx, self.goal[1] - ly) > 1.0:
+                    self.set_goal(world, lx, ly)
+                self.step_move(world, dt)
+                self._fire_at_will(world, scan, dt)
+                return
+            self.stop_moving()
+            self.x, self.y = lx, ly
+            self.field_landed = True
+            world.emit("landed", pid=self.owner, id=self.id, x=self.x, y=self.y, pad=None,
+                       field=True, loading=False)
+            return
+        self._fire_at_will(world, scan, dt)
 
     def _reloaded(self, world) -> None:
         """Reload finished on the pad: full ammunition and bombs (events)."""
@@ -3615,6 +3660,8 @@ class Unit(Entity):
                     "waiting": "Waiting for the pad",
                     "reloading": f"Reloading {what} {int(self.reload * 100)}%",
                     "landed": "Landed",
+                    "field": "Landed" if self.field_landed and self.z <= self.target_altitude() + 0.5
+                    else "Landing",
                     "no_pad": "No heliport to land on" if land else "No heliport to rearm",
                     }.get(self.rearm_state, "Landing" if land else "Rearming")
         if self.order == "patrol":

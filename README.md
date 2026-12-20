@@ -444,12 +444,15 @@ The context panel shows:
     the loaded bombs.
   * **RELOAD** (R, every helicopter with ammunition, bombs or a scanner box): fly back to the
     nearest heliport now, reload, then return to where you left off. **LAND** (L) instead sets
-    the helicopter down on a heliport pad and keeps it there.
+    the helicopter down where you click and keeps it there.
   * **UNLOAD** (U, transports and Patrol Jeeps): land and set the vehicle
     down / let the passengers out next to the helicopter; a Patrol Jeep
     lets its passengers out around itself where it is.
-  * **LAND** (L, helicopters): land on the nearest free heliport (or queue
-    up for it) to rearm and reload; shows the landing queue position.
+  * **LAND** (L, helicopters): then click the map: the helicopters set down on the free ground
+    next to the click and stay there (a ground target) until ordered away. A helicopter that is
+    already down when a sandstorm hits is left alone (no forced landing, no crash roll), so LAND
+    before the storm arrives. Clicking an own heliport lands on its pad instead (reloads there,
+    shows the landing queue position).
   * **SCANNER** (C, Hawks after Recon Drop): drop the scanner box on a spot.
     Enemies never see the box, so they cannot shoot at it (blasts and
     fires can still destroy it).

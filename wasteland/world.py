@@ -2672,6 +2672,43 @@ class World(StormMixin, BridgeMixin):
             u.rearm_state = "to_pad"
         return n
 
+    def cmd_land_at(self, ids, x: float, y: float) -> int:
+        """LAND on open ground (section 36): helicopters fly to the free ground
+        spot nearest (x, y), set down there and stay (a ground target) until
+        ordered away.  They do not reload there (that needs a heliport pad),
+        but a helicopter already down when a sandstorm hits is left alone: no
+        forced-landing roll.  A transport carrying cargo unloads instead.
+        Returns the number ordered; ``cannot_move`` explains a refusal."""
+        fliers = [u for u in self._units(ids) if u.defn.flying and "land" in u.defn.abilities
+                  and u.carried_by is None and not u.has_cargo]
+        units = self._airworthy(fliers)             # (section 27)
+        if not units:
+            return 0
+        taken = [e.land_pos for e in self.entities.values()
+                 if e.kind == "unit" and e.alive and e.order == "land"
+                 and e.rearm_state == "field" and e.land_pos is not None
+                 and e.id not in {u.id for u in units}]
+        taken += [(px, py) for px, py, _r in self._grounded_aircraft(None)]
+        n = 0
+        no_room = []
+        for u in sorted(units, key=lambda e: e.id):
+            spot = self._storm_landing_spot(u, taken, at=(x, y))
+            if spot is None:
+                no_room.append(u)
+                continue
+            u.clear_orders(self)
+            u.order = "land"
+            u.rearm_state = "field"
+            u.land_pos = (float(spot[0]), float(spot[1]))
+            u.field_landed = False
+            u.stop_moving()
+            taken.append(u.land_pos)
+            n += 1
+        if no_room:
+            self.emit("cannot_move", pid=no_room[0].owner, id=no_room[0].id,
+                      ids=[u.id for u in no_room], reason="No room to land there")
+        return n
+
     def hold_no_pad(self, u: Unit, home: Optional[Tuple[float, float]] = None,
                     notify: bool = False) -> None:
         """A bomber with no heliport to reload at: order ``rearm`` in the
@@ -5225,7 +5262,9 @@ class World(StormMixin, BridgeMixin):
             if pad is not None and pad.kind == "building" and u.id in pad.pad_queue:
                 qpos = pad.pad_queue.index(u.id)
             out["land"] = {"state": u.rearm_state if u.order in ("rearm", "land") else "",
-                           "pad": u.rearm_id, "queue_pos": qpos, "landed": u.landed}
+                           "pad": u.rearm_id, "queue_pos": qpos, "landed": u.landed,
+                           "field": u.order == "land" and u.rearm_state == "field",
+                           "field_down": u.field_down}
         if d.scanner is not None:
             out["scanner"] = {"count": u.scanners, "max": d.scanner.count,
                               "unlocked": self.ability_unlocked(u.owner, u.role, "scanner")}
