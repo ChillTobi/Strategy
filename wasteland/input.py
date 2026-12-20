@@ -1799,10 +1799,14 @@ class InputController:
     def _tile_ok(self, role: str, x: int, y: int) -> bool:
         w = self.world
         m = w.map
-        if not m.in_bounds(x, y) or not w.ground_passable(x, y):
+        if not m.in_bounds(x, y):
             return False
         if role == "oil_rig":
-            return m.tile(x, y) == OIL
+            # oil tiles are closed to driving units (section 37), but a rig is built
+            # right on them: judge the terrain, not the walking block
+            return m.tile(x, y) == OIL and w.pf.terrain_passable(x, y)
+        if not w.ground_passable(x, y):
+            return False
         return m.buildable(x, y)
 
     def placement_info(self) -> Optional[dict]:
