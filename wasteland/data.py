@@ -54,6 +54,40 @@ FACTIONS: Dict[str, Faction] = {
 }
 FACTION_IDS = tuple(FACTIONS)
 
+#: player colours (free-for-all with up to 6 players and only two factions):
+#: unit trim, minimap, labels.  The first two are the faction colours.
+PLAYER_COLORS: Tuple[Tuple[int, int, int], ...] = (
+    (70, 130, 215),     # blue   (Iron Coalition)
+    (215, 75, 45),      # red    (Rust Raiders)
+    (70, 170, 80),      # green
+    (225, 185, 45),     # gold
+    (150, 90, 205),     # purple
+    (50, 180, 190),     # cyan
+)
+
+
+def assign_player_colors(factions) -> List[Tuple[int, int, int]]:
+    """Colour of each player (in pid order): the first player of each faction
+    gets the faction colour, every further one the first palette colour no
+    one has - the non-faction colours (green, gold, ...) first, so blue keeps
+    meaning Coalition and red Raiders as long as possible, and a lone
+    Coalition AI stays blue even when two Raiders come before it.  Player 0
+    (the human) therefore always keeps its faction colour, and a 1v1 looks
+    as before."""
+    factions = list(factions)
+    out: List[Optional[Tuple[int, int, int]]] = [None] * len(factions)
+    for i, fid in enumerate(factions):
+        col = tuple(FACTIONS[fid].color) if fid in FACTIONS else PLAYER_COLORS[0]
+        if col not in out:
+            out[i] = col
+    fac_cols = {tuple(f.color) for f in FACTIONS.values()}
+    order = [c for c in PLAYER_COLORS if c not in fac_cols] + \
+        [c for c in PLAYER_COLORS if c in fac_cols]
+    for i in range(len(out)):
+        if out[i] is None:
+            out[i] = next((c for c in order if c not in out), order[i % len(order)])
+    return out
+
 
 def other_faction(fid: str) -> str:
     return "raiders" if fid == "coalition" else "coalition"
@@ -616,6 +650,8 @@ class UnitDef:
     heal_range: float = 0.0      # tiles
     cargo_capacity: int = 0      # harvester oil capacity
     flying: bool = False
+    #: not hindered by a sandstorm (full sight): the Sand Mutant
+    storm_immune: bool = False
     damage_mult: float = 1.0     # faction weapon quality (multiplies weapon damage)
     description: str = ""
     # -- content update -------------------------------------------------
@@ -881,7 +917,7 @@ _UNIT_BASE = {
                                            shot_reveal=3.0, shot_gap=5.0, defense_detect=2.0),
                         sabotage=SabotageDef(plant_time=1.0, fuse=3.0),
                         dig=DigDef(), knife=KnifeDef(), remote_charge=RemoteChargeDef(),
-                        factions=("raiders",),
+                        factions=("raiders",), storm_immune=True,
                         description="Hidden infantry that digs into the sand. Plants a charge "
                                     "on a building (3 s fuse, then it is destroyed; the main "
                                     "building is badly damaged) or a remote charge on a "
@@ -1342,7 +1378,7 @@ BARREL_PER_TILE = 1.0 / 1100.0
 BARREL_KEEP_CLEAR = 13.0         # tiles around every start: no barrels
 #: neutral fortified ruins (section 22): how many (low, mid, high) per map width
 #: and how far (tiles) they stay from every start
-SITE_QUOTA = {64: (2, 1, 1), 96: (3, 2, 1), 128: (4, 3, 2), 160: (6, 4, 3)}
+SITE_QUOTA = {64: (2, 1, 1), 96: (3, 2, 1), 128: (4, 3, 2), 160: (6, 4, 3), 196: (8, 6, 4)}
 SITE_KEEP_CLEAR = 14.0
 BARREL_FIRE_FUSE = 1.5           # s a barrel may stand in a burning field
 BARREL_BLAST_RADIUS = 2.6        # tiles for a full barrel (1000 oil)
@@ -1367,6 +1403,20 @@ BOMB_LEAD_PX = 14.0              # bombs are released this far before their drop
 
 # AI economy bonus per difficulty (multiplies oil delivered to AI refineries)
 AI_INCOME_MULT = {"easy": 0.75, "normal": 1.0, "hard": 1.3}
+
+# --- weather: sandstorm (option "sandstorm", ARCHITECTURE.md section 27) ------
+STORM_DURATION = 120.0            # s a sandstorm rages
+STORM_WARNING = 30.0              # s of warning before it hits (land the aircraft!)
+STORM_FIRST = (420.0, 660.0)      # s game time of the first storm (uniform)
+STORM_INTERVAL = (540.0, 900.0)   # s from the end of a storm to the next one
+STORM_RAMP = 6.0                  # s the visuals fade in / out
+STORM_SIGHT_MULT = 0.5            # sight of units and buildings (not storm_immune)
+STORM_MARK_RANGE_MULT = 0.5       # sniper designation / mark range
+STORM_MISSILE_SCATTER = 1.5       # x missile splash: max miss distance of a cruise missile
+STORM_MARK_SPREAD_MULT = 2.0      # artillery shells into a sniper mark spread this much more
+STORM_CRASH_CHANCE = 0.15         # an aircraft caught in the air crashes ...
+STORM_DAMAGE_CHANCE = 0.45        # ... or lands hard (heavy damage) ...
+STORM_DAMAGE_FRAC = (0.35, 0.65)  # ... losing this share of its max hp (else lands safely)
 
 # -- feature update 3 tuning (ARCHITECTURE.md section 10) -------------------
 #: every player's units next to the main building, per faction (section 15:
