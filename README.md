@@ -203,7 +203,7 @@ mountains are extruded, and everything casts shadows.
   and helicopter crashes.
 * **Sound and music** synthesised in code: punchy weapon, vehicle, aircraft
   and soldier sounds plus an original dark-ambient / industrial soundtrack
-  that follows the battle (no audio files at all, see [Audio](#audio)).
+  that follows the battle, and spoken radio replies (see [Audio](#audio)).
 * **Menus**: new game, save and load (10 slots plus a quicksave), settings,
   and exit, both from the main menu and from the in-game pause menu, plus a
   victory/defeat screen with statistics (load or start a new game from there).
@@ -865,9 +865,13 @@ hard (each computer player by its own difficulty). Otherwise it plays by the sam
 
 ## Audio
 
-All audio is **original and procedurally synthesised** by the game itself, in
-pure Python (standard library + the pygame-ce mixer, no numpy). There are no
-recorded samples, downloaded tracks or other third-party audio files, so the
+All audio is **original**. The effects and music are procedurally synthesised
+by the game itself, in pure Python (standard library + the pygame-ce mixer, no
+numpy). The only audio files are the short spoken radio lines in
+`wasteland/assets/voices/`: they were recorded for this project with the open
+source speech synthesiser [eSpeak NG](https://github.com/espeak-ng/espeak-ng)
+(`tools/make_voices.py`; the audio eSpeak NG produces is not covered by its
+GPL licence). There are no downloaded tracks or third-party samples, so the
 sound and the music are part of this project and covered by its licence
 (AGPL-3.0) - there is nothing else to license.
 
@@ -876,7 +880,12 @@ autocannons, cannons, artillery, rockets, missiles, bombs, flamethrowers,
 burning barrels), vehicle engines and helicopter rotors near the camera (a
 short ~2 s burst when a vehicle or helicopter is sent to a new position,
 plus take-off and landing - no continuous engine or rotor drone), a laser beep for sniper designations,
-soldiers' radio acknowledgements and cries, UI sounds. Every sound has
+spoken radio acknowledgements (four lines each for selecting, moving and
+attacking per faction - the Coalition crisp with a roger beep, the Raiders
+gruff and crunchy; a new order cuts an old answer short), soldiers' cries,
+construction sounds (rivet guns, arc welders, steel plates and chains while a
+builder works, a foundation thud when a building is placed, bolts, hydraulics
+and a power-up hum when it is finished), UI sounds. Every sound has
 several variants with small pitch / volume changes, is panned by its position
 on screen, attenuated by distance and mixed with voice limits and a limiter
 so big battles never clip.

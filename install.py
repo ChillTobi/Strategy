@@ -297,7 +297,10 @@ def pyinstaller_command(python, build_dir, dist_dir, onefile=True, icon=None,
            "--workpath", os.path.join(build_dir, "work"),
            "--specpath", build_dir,
            "--paths", ROOT,
-           "--collect-submodules", "wasteland"]
+           "--collect-submodules", "wasteland",
+           # recorded radio voice lines (wasteland/sound.py reads them at start-up)
+           "--add-data", os.path.join(ROOT, "wasteland", "assets", "voices") + os.pathsep
+           + os.path.join("wasteland", "assets", "voices")]
     if windows:
         cmd.append("--windowed")             # no console window behind the game
         if icon:
