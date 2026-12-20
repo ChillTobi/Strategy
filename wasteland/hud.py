@@ -189,15 +189,24 @@ class Notifications:
             self._plates[key] = bg
         return bg
 
+    def rects(self, x: int, y: int) -> List[pygame.Rect]:
+        """Screen rect of every message plate stacked downwards from (x, y)
+        (before the short slide-in of a new message)."""
+        out = []
+        for msg, kind, _age, count in self.items:
+            r = self._plate(msg, kind, count).get_rect(topleft=(x, y))
+            out.append(r)
+            y = r.bottom + 3
+        return out
+
     def draw(self, surf: pygame.Surface, x: int, y: int) -> None:
         """Draw the messages stacked downwards from (x, y)."""
-        for msg, kind, age, count in self.items:
+        for (msg, kind, age, count), r in zip(self.items, self.rects(x, y)):
             bg = self._plate(msg, kind, count)
             alpha = 255 if age < MSG_LIFETIME - 1.0 else int(255 * (MSG_LIFETIME - age))
             slide = int(max(0.0, 0.15 - age) / 0.15 * 30)
             bg.set_alpha(max(0, min(255, alpha)))
-            surf.blit(bg, (x - slide, y))
-            y += bg.get_height() + 3
+            surf.blit(bg, (r.x - slide, r.y))
 
 
 # ---------------------------------------------------------------------------
@@ -2612,9 +2621,22 @@ class Sidebar:
         self._draw_context(surf)
         self._draw_bottom(surf)
 
+    def notifications_pos(self, view_rect: pygame.Rect, banner=False) -> Tuple[int, int]:
+        """Top-left corner of the message stack: just below the storm banner
+        while a storm warning or storm is on (the banner and long messages
+        such as the storm-start one would overlap otherwise), else the
+        top-left corner of the view.  ``banner``: :meth:`storm_banner`'s
+        result when the caller has it."""
+        if banner is False:
+            banner = self.storm_banner(view_rect)
+        y = view_rect.y + 10 if banner is None else banner[0].bottom + 6
+        return view_rect.x + 12, y
+
     def draw_notifications(self, surf: pygame.Surface, view_rect: pygame.Rect) -> None:
-        self.notifications.draw(surf, view_rect.x + 12, view_rect.y + 10)
-        self._draw_storm_banner(surf, view_rect)
+        banner = self.storm_banner(view_rect)
+        self.notifications.draw(surf, *self.notifications_pos(view_rect, banner))
+        if banner is not None:
+            self._draw_storm_banner(surf, banner)
         if self.time < self.missile_alert_until and int(self.time * 3) % 3 != 2:
             # an enemy cruise missile is in the air: a flashing banner, top centre
             img = text("MISSILE LAUNCH DETECTED", 22, Theme.BAD, bold=True, shadow=True)
@@ -2624,24 +2646,33 @@ class Sidebar:
             pygame.draw.rect(surf, Theme.BAD, band, 2)
             surf.blit(img, img.get_rect(center=band.center))
 
-    def _draw_storm_banner(self, surf: pygame.Surface, view_rect: pygame.Rect) -> None:
-        """Top centre: "SANDSTORM 1:43" while it rages, a flashing "SANDSTORM
-        IN 0:25" countdown during the warning (section 26)."""
+    def storm_banner(self, view_rect: pygame.Rect):
+        """``(band, label, size, colour)`` of the storm banner, top centre:
+        "SANDSTORM 1:43" while it rages, "SANDSTORM IN 0:25" during the
+        warning (section 26); None in clear weather.  The band is returned
+        during the warning's off-flash too (the message stack below it must
+        not jump), the drawing skips it."""
         info = self.storm_info()
         state = info["state"]
         if state == "storm":
             label = f"SANDSTORM  {_mmss(info['remaining'])}"
             size, col = 20, STORM_COL
         elif state == "warning" and info.get("eta") is not None:
-            if int(self.time * 2) % 2:
-                return
             label = f"SANDSTORM IN {_mmss(info['eta'])}"
             size, col = 16, STORM_COL
         else:
-            return
+            return None
         img = text(label, size, col, bold=True, shadow=True)
         band = pygame.Rect(0, 0, img.get_width() + 30, img.get_height() + 8)
         band.midtop = (view_rect.centerx, view_rect.y + 8)
+        return band, label, size, col
+
+    def _draw_storm_banner(self, surf: pygame.Surface, banner) -> None:
+        """Draw :meth:`storm_banner`'s band (the warning flashes)."""
+        band, label, size, col = banner
+        if label.startswith("SANDSTORM IN") and int(self.time * 2) % 2:
+            return
+        img = text(label, size, col, bold=True, shadow=True)
         surf.blit(_overlay(band.size, STORM_BG), band.topleft)
         pygame.draw.rect(surf, col, band, 1)
         surf.blit(img, img.get_rect(center=band.center))

@@ -47,8 +47,9 @@ mountains are extruded, and everything casts shadows.
   towers stop firing. The main building,
   the barracks and light towers need no energy. Every other energy consumer
   can be **switched off** (DISABLE) to save power.
-* **Weather: sandstorms** (New Game option *Weather: Sandstorms*): every
-  10-15 minutes a heavy sandstorm sweeps over the map for two minutes. It
+* **Weather: sandstorms** (New Game option *Weather: Sandstorms*): after
+  7-11 minutes, then every 11-17 minutes, a heavy sandstorm sweeps over the
+  map for two minutes. It
   jams every radar, blinds recon, halves the sight of all units and
   buildings, makes cruise missile strikes and artillery marks imprecise and
   grounds all aircraft - only the Raiders' Sand Mutant does not care (see
@@ -282,8 +283,10 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
   and Giant 6; a smaller map size lowers the count): one row per player with
   its colour and number (the same numbered marker as on the map preview), the
   name (*You*, *AI 2* ...), the faction drop-down (Iron Coalition / Rust
-  Raiders / Random - a random slot shows a grey marker with a "?" until the
-  game draws its faction) and for the computer players the difficulty
+  Raiders / Random - a random slot shows a "?" on its marker; its faction is
+  drawn from the seed, so every marker already has the colour that player
+  gets in the game, only with an empty seed a random slot's marker is grey)
+  and for the computer players the difficulty
   (Easy / Normal / Hard). Until you pick AI 2's faction yourself it takes the
   faction opposite to yours (the classic duel).
 * **Map size** (Small 64 ... Giant 196 tiles), **Map type** (Open land /
@@ -533,8 +536,8 @@ map for **two minutes**, the first one after 7-11 minutes, then again 9-15
 minutes after the last one ended. A warning comes **30 seconds** before it
 hits ("Sandstorm in 30 s - land your aircraft", a flashing countdown at the
 top of the screen); while it rages a banner shows the time left
-("SANDSTORM 1:43"), the view turns into a haze of blowing sand and the wind
-howls.
+("SANDSTORM 1:43"; the messages in the top-left corner move below it), the
+view turns into a haze of blowing sand and the wind howls.
 
 * **Radar disturbed**: the minimap shows nothing but sandy static.
 * **Recon does not work**: the com station's RECON is unavailable (a scan

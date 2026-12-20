@@ -2841,8 +2841,10 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   7 mid-map oil fields (one in the centre plus three mirrored pairs; low 5, high 9),
   `data.SITE_QUOTA[196] = (8, 6, 4)`, barrels scale by area (34). The extra-field dict
   literal in `place_oil` evaluates every `rng.choice`, so new sizes only get constants there
-  (the random stream of the older sizes is untouched). Generation takes about 0.3 s
-  (giant, any type, 6 players; the slowest measured case is under 0.4 s).
+  (the random stream of the older sizes is untouched). Generation of a giant map takes
+  about 0.3-0.4 s on average single-threaded (any type, 2-6 players; 12-15 seeds per case),
+  the slowest measured case about 0.5 s; with 8 processes on 4 cores about 0.6 s on
+  average and up to 1 s.
 * **Map types** (`settings.MAP_TYPES`, `mapgen.MAP_TYPE_TERRAIN`): each type scales the share
   the random stream picks for mountains / water and sets the rock / dirt percentiles, so all
   types draw the same noise fields and one seed gives related layouts.
@@ -2857,7 +2859,11 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   every 3x3 `RING_MARGIN` (8) tiles from the edges, each pulled 0-2 tiles inward. Every start
   has the same distance to the centre and to both neighbours (6 players on giant: ~86 tiles
   apart, on large ~52). All section 3 guarantees hold for every start (clear_starts, two
-  fields 6-14 tiles away with a rig spot, ground reachability).
+  fields 6-14 tiles away with a rig spot, ground reachability). On every map that uses
+  `_connect_all` (below) each start also reaches its own two fields (`oil_fields[2p]`,
+  `[2p + 1]`) by a short ground path: at most `_HOME_PATH_FACTOR` (2) x the straight-line
+  distance (start centre to field centre) + `_HOME_PATH_SLACK` (4) tiles, so never more
+  than about 31 tiles.
 * **Fairness of the shared resources.** With 1, 2 or 4 players the mid-map fields and barrels
   stay point-mirrored through the centre (`_point_mirrored`). With 3, 5 or 6 players:
   `place_rotated_fields` puts a centre field when the extra count is odd and then
@@ -2866,8 +2872,20 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   about the centre; a group is placed completely or rolled back (tiles and keep-out marks
   restored). `place_barrels` does the same with `round(2*pairs / np)` groups (same oil per
   group, `_rotations`).
-* **Connectivity.** "mixed" with corner starts keeps the classic loop (`_connect_classic`:
-  60 rounds, components recomputed per round). Every other map uses `_connect_all`: the
+* **Connectivity.** "mixed" with corner starts up to huge (`_LEGACY_MAX_SIZE` = 160, the
+  sizes old saves can hold) keeps the classic loop (`_connect_classic`: 60 rounds,
+  components recomputed per round). Every other map, giant "mixed" with corner starts
+  included (giant is newer than any save, and the capped loop left 900-1450 tile valleys,
+  some with oil barrels, and took up to 2 s on some seeds), uses `_connect_all`. It first
+  runs `_connect_home_fields`: for each start and each of its two fields a bounded BFS
+  (`ground_dist`) measures the ground path; if it is longer than `home_path_limit`, a pass
+  is carved from the field to the start's centre tile (`_carve` with the costs of
+  `_HOME_CARVE_COSTS`: the usual water 9 / mountain 7 / ruin 5, then 3 / 2 / 2, then all
+  1, re-measuring after each). The last one is a shortest 4-connected line, so the bound
+  always holds; in a fuzz of 780 maps the usual costs sufficed for all but one field.
+  Without this a field 11-12 tiles away could count as connected through a route of up to
+  570 tiles round a ridge. Carving only opens tiles and `fill_shore_spits` only floods dead
+  ends, so later steps keep the bound. Then the
   passable components are computed once; starts, oil fields and then every open area of at
   least `_POCKET_MIN` (20) tiles, biggest first, are carved to the reached area (multi-source
   Dijkstra from the whole pocket, so pockets in a map corner work too), and the carved path
@@ -2887,7 +2905,9 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   `pending(key)`, `error(key)`, `busy()`, `wait(key, timeout)` (tests), `surface(key, size_px,
   colors, num_players)` (cached `render_preview`, UI thread only), `clear()`. A daemon thread
   generates one map at a time; a request made meanwhile waits and a newer one replaces it
-  (superseded requests are dropped); finished maps live in an LRU of `max_maps`. Nothing
+  (superseded requests are dropped, also when the newer request is for a cached map or the
+  one being generated, e.g. the user goes back to the previous option); finished maps live
+  in an LRU of `max_maps`. Nothing
   raises into the UI: a failed generation is stored as an error string and a new request
   retries. Debouncing option changes is the caller's job. The cached maps are shared and must
   not be changed (a game generates its own map).
@@ -2900,8 +2920,10 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
 * **Slots.** `World(seed, size, ..., players=[{"faction": fid | "random", "ai": bool,
   "difficulty": str}, ...])`: slot `i` becomes player `i`, slot 0 must be the human (else
   `ValueError`), 1..`MAX_PLAYERS` (6) slots. `World.player_slots(players, human_faction,
-  difficulty, seed)` validates: unknown / `"random"` factions are drawn from
-  `random.Random(f"faction:{seed}:{i}")` (never `world.rng`), a bad AI difficulty becomes
+  difficulty, seed)` validates: unknown / `"random"` factions are resolved by
+  `world.resolve_faction(faction, seed, i)` = `random.Random(f"faction:{seed}:{i}")` (never
+  `world.rng`; the ONE resolver also used by `App.new_game_options` and the New Game screen's
+  slot colours, section 27), a bad AI difficulty becomes
   "normal", the human's is None. `players=None` is the classic duel (`human_faction` against an
   AI of the other faction at `difficulty`), so every old caller and test is unchanged. The map is
   generated with `num_players=len(players)` and the world's `map_type`; a given `_map` needs
@@ -2937,11 +2959,14 @@ Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy h
   Performance (headless, 5 AIs + an idle human on giant, 1500 s): about 2.4 ms per tick
   (simulation + all AIs; 3 ms per tick at the busiest minutes, 250 entities), worst single
   tick ~60 ms (path searches).
-* **App.** `App.new_game_options(options, rng=None)` (used by `start_new_game`) validates the
-  New Game dict: sizes / resources / `map_type` (`MAP_TYPES`) / `weather` (`WEATHERS`), and
-  `players` via `sanitize_players(raw, map_size, faction, difficulty, rng)`: 2 ..
+* **App.** `App.new_game_options(options)` (used by `start_new_game`) validates the
+  New Game dict: `seed` (an int; drawn at random once if missing or bad), sizes / resources /
+  `map_type` (`MAP_TYPES`) / `weather` (`WEATHERS`), and `players` via
+  `sanitize_players(raw, map_size, faction, difficulty, seed)`: 2 ..
   `max_players(map_size)` slots (extra slots are dropped, a lone slot gets an opponent), slot 0
-  human, concrete factions (`"random"` drawn with `rng`), valid AI difficulties. A legacy dict
+  human, concrete factions (`"random"` resolved by `world.resolve_faction(f, seed, i)`, so the
+  result is deterministic per seed and equals what the New Game screen shows), valid AI
+  difficulties. A legacy dict
   (faction / difficulty only) becomes the duel. `faction` is then slot 0's and `difficulty` the
   hardest AI's. `LoadingScene` passes `players`, `map_type` and `weather` to `World`, creates
   one AI per AI player with its own difficulty and pre-renders the extra colours
@@ -3018,20 +3043,28 @@ The Sand Mutant (`UnitDef.storm_immune`) is exempt from every unit-level effect 
    and building; `_update_fog` uses it (and runs at once at storm start and end), as do the medic /
    engineer target searches and the AI's sight-based siege maths. With the fog off sight changes nothing.
 5. **Aircraft.** At storm start every aircraft in the air (not sitting on a pad - also one already
-   over the pad it holds - and not a transport touched down in the field) drops its order and comes
-   down on `_storm_landing_spot` (nearest passable tile without building / fire / ground unit, apart
-   from the other aircraft coming down, within `STORM_LAND_SEARCH_TILES` = 12; none: it crashes at
-   once). New saved `Unit` fields: `storm_grounded` (held on the ground until the storm ends) and
-   `storm_spot` (the forced landing in progress). `Unit._storm_hold` flies it there and lets it sink;
+   over the pad it holds - not a transport touched down in the field, and not one still at ground
+   height: `_at_ground_height`, z at most `STORM_GROUND_EPS` = 1 px above `LANDED_ALTITUDE` /
+   `PAD_ALTITUDE`, with a sling vehicle within 1 px of `CARRY_HANG_Z + 2` - lifting off after unloading
+   or a reload, or about to touch down; these are grounded where they are without a roll, one at ground
+   height away from a pad it holds gives that pad up, one setting down to unload / board infantry
+   finishes that) drops its order and comes down on `_storm_landing_spot` (nearest passable tile
+   without building / fire / ground unit, apart from the other aircraft coming down, within
+   `STORM_LAND_SEARCH_TILES` = 12; with a sling vehicle also room for the vehicle beside it,
+   `_beside_spot`; none: it crashes at once). New saved `Unit` fields: `storm_grounded` (held on the
+   ground until the storm ends) and `storm_spot` (the forced landing in progress). `Unit._storm_hold` flies it there and lets it sink;
    at touchdown `World.storm_touchdown` rolls `storm_landing_outcome(u)` (deterministic:
-   `random.Random(f"stormfall:{seed}:{k}:{uid}")`): `STORM_CRASH_CHANCE` crash (a sling vehicle is set
-   down first, losing `STORM_DAMAGE_FRAC` of its max hp; infantry on board bail out hurt like from a
-   ground carrier; the aircraft is destroyed), `STORM_DAMAGE_CHANCE` heavy damage (`STORM_DAMAGE_FRAC`
+   `random.Random(f"stormfall:{seed}:{k}:{uid}")`): a sling vehicle is set down first BESIDE the
+   aircraft (`storm_set_down`: nearest free tile centre at least the two radii away, behind it first,
+   within `STORM_SLING_SEARCH_TILES` = 3, clear of the other grounded aircraft; the ground filled up
+   since the spot was chosen: it flies on to the next spot with room - no roll yet - or, with none,
+   keeps the vehicle on the sling); `STORM_CRASH_CHANCE` crash (the vehicle losing `STORM_DAMAGE_FRAC`
+   of its max hp; infantry on board bail out hurt like from a ground carrier; the aircraft is destroyed), `STORM_DAMAGE_CHANCE` heavy damage (`STORM_DAMAGE_FRAC`
    of max hp, never below 1 hp), else safe. While grounded: `target_altitude` is `PAD_ALTITUDE` on a
    pad / `LANDED_ALTITUDE` elsewhere (a stop or a lost pad never lifts it), `storm_down` (off any pad)
    makes it a ground target (`air_layer` False), it neither moves nor shoots; on a pad it reloads /
    is repaired but never leaves (`_update_rearm`, `_update_repair`); a touched-down transport finishes
-   unloading / boarding infantry (no vehicle lift). Orders are refused with ONE `cannot_move` per
+   unloading (a vehicle via `storm_set_down`, beside it) / boarding infantry (no vehicle lift). Orders are refused with ONE `cannot_move` per
    command, reason `weather.STORM_GROUNDED_REASON` ("Sandstorm - aircraft grounded"): `_mobile`
    (move, patrol, attack-move, repair), `cmd_attack`, `cmd_attack_ground`, `cmd_attack_at`, `cmd_smart`,
    `cmd_bomb`, `cmd_rearm`, `cmd_land` / `cmd_set_heli_mode` (allowed for helicopters on a pad),
@@ -3051,7 +3084,9 @@ The Sand Mutant (`UnitDef.storm_immune`) is exempt from every unit-level effect 
   aircraft sit still (no hover bob).
 - **HUD**: warning "Sandstorm in 30 s - land your aircraft", start / end notifications (the storm
   `radar` events are not repeated), a flashing "SANDSTORM IN 0:25" countdown during the warning and a
-  "SANDSTORM 1:43" banner (top centre of the view) while it rages, storm texts in the minimap tooltip,
+  "SANDSTORM 1:43" banner (top centre of the view, `Sidebar.storm_banner`) while it rages
+  (during the warning and the storm the message stack starts below the band,
+  `Sidebar.notifications_pos`, so the two never overlap), storm texts in the minimap tooltip,
   the com station info and the unit info ("Grounded - sandstorm 1:12").
 - **Sound** (`SYNTH_VERSION` 9): `storm_wind`, a seamless wind bed in `LOOP_NAMES` (not a burst loop)
   whose level follows `storm_level()` in `update_world`; `storm_gust` at the start; `alarm` for the
@@ -3064,8 +3099,13 @@ sets it down where it is; without heliport a `cmd_stop`). Around a storm (warnin
 no air orders: bombers, ferries (a running ferry sets its vehicle down / ends; its timeout pauses),
 Hawk rearming and scanner drops pause, an air scout waits; grounded aircraft are filtered out of the
 army (`_think_military`, `_free_ids`, repairs). Recon and designations go through `can_recon` /
-`can_designate`, so they stop / shrink by themselves. After the storm Hawks parked with order `land`
-are released (`cmd_stop`).
+`can_designate`, so they stop / shrink by themselves. Mark sieges: the sniper spot
+(`_siege_sniper_spot`) is `SIEGE_SNIPER_TILES` from the footprint, nearer when the storm cuts the mark
+reach - such a nearer spot only out of every known defence's reach. A siege is not started in the storm
+without one; a running siege whose sniper cannot mark any more walks the sniper in on its line
+(`_siege_sniper_closer`, no refused `cmd_mark`), else it ends (`_end_siege`) and the wave is called off
+home (`_end_wave`) instead of idling or walking half blind into the defences. After the storm Hawks
+parked with order `land` are released (`cmd_stop`).
 
 ## 27. New Game screen
 
@@ -3090,10 +3130,19 @@ are released (`cmd_stop`).
   Resources + Weather, Fog of war + Seed + RANDOMISE); spare height goes into the separator gap
   so the options end level with the info box. BACK / START and a one-line summary at the bottom.
   No click handler runs before the widgets (open drop-down lists get every click first); hover
-  tooltips (players, map type, weather - the storm summary) are drawn with `draw_tooltip`.
-* **Colours**: `slot_colors(factions)` = `data.assign_player_colors` of the concrete factions in
-  slot order; a "random" slot shows `RANDOM_SLOT_COLOR` (grey, with a "?"), as its colour is only
-  known once `sanitize_players` draws the faction.
+  tooltips (players, map type, weather - the storm summary; `weather_tip()` builds the schedule
+  from `data.STORM_FIRST`, `STORM_INTERVAL + STORM_DURATION` start to start, `STORM_DURATION`
+  and `STORM_WARNING`) are drawn with `draw_tooltip`.
+* **Colours**: every swatch and preview marker is the `Player.color` the slot gets in the game.
+  `slot_colors(factions, seed, reveal=True)` resolves the "random" slots with
+  `slot_factions(factions, seed)` (= `world.resolve_faction`, the same seed-keyed draw as
+  `new_game_options` / `World.player_slots`, section 25) and runs `data.assign_player_colors`
+  over ALL slots, so a random slot also takes its colour and a later fixed slot gets the colour it
+  really plays with. A random slot still reads "Random" with a "?" badge (the drawn faction is not
+  named). While the seed field is empty the screen assigns with `blank_seed` (drawn when the
+  screen opens and used by `options()` for that case) and `reveal=False` draws the random slots in
+  `RANDOM_SLOT_COLOR` (grey); the fixed slots stay exact. Without any seed `slot_colors` leaves
+  random slots out (grey, best guess).
 * **Preview**: one `preview.PreviewCache` shared on the app (`app.preview_cache`, created on
   first use). The map for `make_key(seed, size, num_players, resources, map_type)` is requested
   at once when the screen opens and `DEBOUNCE` (0.25 s) after the last change of one of those;
@@ -3102,7 +3151,7 @@ are released (`cmd_stop`).
   text. Faction changes only re-render the cached picture (`cache.surface` keyed by the colours),
   never regenerate. The UI thread never waits for a generation.
 * **Start** (Enter or START): `options()` = `faction` (slot 0), `difficulty` (summary),
-  `map_size`, `map_type`, `resources`, `weather`, `seed` (random if empty), `fog_of_war` and
+  `map_size`, `map_type`, `resources`, `weather`, `seed` (`blank_seed` if empty), `fog_of_war` and
   `players` (`[{"faction", "ai", "difficulty"}]` for the active slots) -> `App.start_new_game`
   (validated by `new_game_options`, section 25). `start()` persists difficulty, map size,
   resources, fog, map type, weather, `num_players` and `ai_slots` (all five AI slots) in

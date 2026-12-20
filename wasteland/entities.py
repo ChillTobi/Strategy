@@ -1263,7 +1263,8 @@ class Unit(Entity):
         (no movement, no shots; the order is kept for after the storm).
         On a pad, reloading / repairing go on (False: the order runs, it
         just never leaves the pad); a transport that touched down in the
-        field finishes loading / unloading."""
+        field (or was setting down at ground height) finishes loading /
+        unloading."""
         self.target_id = None
         spot = self.storm_spot
         if spot is not None:
@@ -1282,11 +1283,17 @@ class Unit(Entity):
             return True
         if self.dock_id is not None and self.order in ("rearm", "land", "repair"):
             return False
+        st = self.carry_state
+        if st == "landing" and self.land_pos is None:
+            st = ""
         if self.dock_id is None and (
-                (self.order == "unload" and self.carry_state == "unloading")
-                or (self.order == "pickup" and self.carry_state == "loading"
+                (self.order == "unload" and st in ("landing", "unloading"))
+                or (self.order == "pickup" and st in ("landing", "loading")
                     and self.carry_target_id is None)):
-            return False        # (infantry only: a vehicle is not lifted in the storm)
+            # (infantry only: a vehicle is not lifted in the storm; "landing":
+            # it was already at ground height when the storm hit and only
+            # finishes touching down where it is)
+            return False
         if self.goal is not None or self.path_pending:
             self.stop_moving()
         return True
@@ -3246,6 +3253,15 @@ class Unit(Entity):
             return
         self.cargo_t += dt
         if self.cargo_t < data.CARGO_DWELL:
+            return
+        if self.storm_grounded and self.carried is not None:
+            # sandstorm (section 26): it stays on the ground afterwards, so
+            # the vehicle is set down beside it, not below it
+            if world.storm_set_down(self):
+                self._take_off()
+            elif self.cargo_t > data.CARGO_DWELL + UNLOAD_PATIENCE:
+                world.emit("unload_failed", pid=self.owner, id=self.id, x=self.x, y=self.y)
+                self._take_off()
             return
         if world.unload_cargo(self):
             self._take_off()

@@ -37,6 +37,12 @@ STORM_RECON_REASON = "Sandstorm"
 STORM_HOLD_TEXT = "Waiting for the storm"
 #: how far (tiles) an aircraft caught in the air looks for a landing spot
 STORM_LAND_SEARCH_TILES = 12
+#: an aircraft this close (px) above its ground level (a landed transport /
+#: the pad, with a vehicle on the sling: the vehicle touching the ground) is
+#: physically down - taking off or setting down - and counts as landed
+STORM_GROUND_EPS = 1.0
+#: how far (tiles) a vehicle on the sling may be set down from its aircraft
+STORM_SLING_SEARCH_TILES = 3
 
 
 def storm_start_after(seed: int, k: int, prev_end: float) -> float:
@@ -222,6 +228,10 @@ class StormMixin:
                     or e.defn.is_object or getattr(e.defn, "storm_immune", False)):
                 continue
             if self._aircraft_on_ground(e):
+                if e.dock_id is not None and not self._over_own_pad(e):
+                    # at ground height away from the pad it holds (it had just
+                    # set off for it): it gives the pad up and sits here
+                    e.clear_orders(self)
                 e.storm_grounded = True
                 e.storm_spot = None
                 if e.dock_id is None:
@@ -261,42 +271,59 @@ class StormMixin:
     # aircraft
     # ------------------------------------------------------------------
     def _aircraft_on_ground(self, u) -> bool:
-        """Already down when the storm hits (left alone): on a heliport /
-        repair pad (also sinking onto the pad it holds), or a transport
-        touched down in the field."""
+        """Already down when the storm hits (left alone, no landing roll): on
+        a heliport / repair pad (also sinking onto the pad it holds), a
+        transport touched down in the field, or any aircraft still at its
+        ground height (:meth:`_at_ground_height`: just lifting off a pad or
+        the field, or about to touch down)."""
         if u.touchdown:
             return True
-        if u.dock_id is not None and u.order in ("rearm", "land", "repair"):
-            pad = self.get(u.dock_id)
-            if pad is not None and pad.alive and pad.kind == "building":
-                px, py = pad.pad_point()
-                return math.hypot(px - u.x, py - u.y) <= 2.0
-        return False
+        if u.dock_id is not None and u.order in ("rearm", "land", "repair") \
+                and self._over_own_pad(u):
+            return True
+        return self._at_ground_height(u)
+
+    def _over_own_pad(self, u) -> bool:
+        """Aircraft ``u`` is over the pad it holds (``dock_id``)."""
+        pad = self.get(u.dock_id) if u.dock_id is not None else None
+        if pad is None or not pad.alive or pad.kind != "building":
+            return False
+        px, py = pad.pad_point()
+        return math.hypot(px - u.x, py - u.y) <= 2.0
+
+    @staticmethod
+    def _at_ground_height(u) -> bool:
+        """Aircraft ``u`` is physically on the ground: at most
+        ``STORM_GROUND_EPS`` above ``LANDED_ALTITUDE`` / ``PAD_ALTITUDE``;
+        with a vehicle on the sling within ``STORM_GROUND_EPS`` of the
+        set-down height ``CARRY_HANG_Z + 2`` (the vehicle on the ground - not
+        an Atlas hovering low over a vehicle it is hooking or lifting)."""
+        if u.carried is not None:
+            return abs(u.z - (data.CARRY_HANG_Z + 2)) <= STORM_GROUND_EPS
+        return u.z <= max(data.LANDED_ALTITUDE, data.PAD_ALTITUDE) + STORM_GROUND_EPS
 
     def _storm_landing_spot(self, u, taken: Sequence[Tuple[float, float]]
                             ) -> Optional[Tuple[float, float]]:
         """Nearest free spot for aircraft ``u`` to come down on: passable
         ground (no water / cliff), no building, not burning, no ground unit
-        (with a vehicle on the sling: room for the vehicle) and away from
-        the other aircraft coming down (``taken``).  None within
-        ``STORM_LAND_SEARCH_TILES``."""
+        and away from the other aircraft coming down (``taken``); with a
+        vehicle on the sling also room to set the vehicle down beside it
+        (:meth:`_beside_spot`).  None within ``STORM_LAND_SEARCH_TILES``."""
         x, y = self.clamp_point(u.x, u.y)
-        m = self.map
-        W = m.width
-        pf = self.pf
-        probe = u.carried if u.carried is not None else u
         sep = max(1.2 * TILE, 2.3 * u.radius)
         tx, ty = int(x // TILE), int(y // TILE)
+        v = u.carried
+        avoid = [(sx, sy, u.radius) for sx, sy in taken]
 
         def ok(rx: int, ry: int, cx: float, cy: float) -> bool:
-            if not m.in_bounds(rx, ry) or not pf.passable(rx, ry):
-                return False
-            if self.building_grid[ry * W + rx] or pf.burning(rx, ry):
+            if not self._storm_ground_ok(rx, ry):
                 return False
             for sx, sy in taken:
                 if math.hypot(sx - cx, sy - cy) < sep:
                     return False
-            return self._spot_free(cx, cy, probe)
+            if not self._spot_free(cx, cy, u):
+                return False
+            return v is None or self._beside_spot(cx, cy, u, v, avoid) is not None
 
         if ok(tx, ty, x, y):
             return (x, y)
@@ -313,6 +340,79 @@ class StormMixin:
                 if ok(rx, ry, cx, cy):
                     return (cx, cy)
         return None
+
+    def _storm_ground_ok(self, rx: int, ry: int) -> bool:
+        """Tile (rx, ry) can take an aircraft / a vehicle coming down in the
+        storm: on the map, passable (no water / cliff), no building, no fire."""
+        if not self.map.in_bounds(rx, ry) or not self.pf.passable(rx, ry):
+            return False
+        return not self.building_grid[ry * self.map.width + rx] and not self.pf.burning(rx, ry)
+
+    def _beside_spot(self, x: float, y: float, u, v,
+                     avoid: Sequence[Tuple[float, float, float]] = ()
+                     ) -> Optional[Tuple[float, float]]:
+        """Nearest free tile centre for unit ``v`` to stand on BESIDE unit
+        ``u`` at (x, y): the two do not overlap (at least ``u.radius +
+        v.radius`` apart), behind ``u`` first; ground as in
+        :meth:`_storm_ground_ok`, no ground unit, clear of the other aircraft
+        on / coming down to the ground (``avoid``: (x, y, radius)).  None
+        within ``STORM_SLING_SEARCH_TILES``.  Used for a sling vehicle set
+        down by an aircraft forced down in the storm (and, the other way
+        round, for the aircraft when the vehicle took the spot)."""
+        need = u.radius + v.radius
+        tx, ty = int(x // TILE), int(y // TILE)
+        back = u.angle + math.pi
+        for r in range(1, STORM_SLING_SEARCH_TILES + 1):
+            ring = []
+            for oy in range(-r, r + 1):
+                for ox in range(-r, r + 1):
+                    if max(abs(ox), abs(oy)) != r:
+                        continue
+                    cx, cy = (tx + ox + 0.5) * TILE, (ty + oy + 0.5) * TILE
+                    d = math.hypot(cx - x, cy - y)
+                    if d < need:
+                        continue
+                    turn = abs((math.atan2(cy - y, cx - x) - back + math.pi)
+                               % (2.0 * math.pi) - math.pi)
+                    ring.append((round(d, 3), round(turn, 6), tx + ox, ty + oy, cx, cy))
+            ring.sort()
+            for _d, _t, rx, ry, cx, cy in ring:
+                if not self._storm_ground_ok(rx, ry):
+                    continue
+                if any(math.hypot(ax - cx, ay - cy) < ar + v.radius for ax, ay, ar in avoid):
+                    continue
+                if self._spot_free(cx, cy, v):
+                    return (cx, cy)
+        return None
+
+    def _grounded_aircraft(self, skip) -> List[Tuple[float, float, float]]:
+        """(x, y, radius) of every aircraft held on the ground off a pad by
+        the storm (at its landing spot when still coming down), except
+        ``skip``."""
+        out = []
+        for e in self.entities.values():
+            if (e is skip or e.kind != "unit" or not e.alive or not e.is_air
+                    or e.carried_by is not None or e.dock_id is not None
+                    or not getattr(e, "storm_grounded", False)):
+                continue
+            px, py = e.storm_spot if e.storm_spot is not None else (e.x, e.y)
+            out.append((px, py, e.radius))
+        return out
+
+    def storm_set_down(self, u) -> bool:
+        """Aircraft ``u`` held on the ground by the storm (a forced landing
+        touching down, a transport unloading in the field) sets vehicle
+        ``u.carried`` down BESIDE itself (:meth:`_beside_spot`): the two
+        never share a spot.  False (the vehicle stays on the sling) when the
+        ground around it has no room for the vehicle."""
+        v = u.carried
+        if v is None:
+            return False
+        spot = self._beside_spot(u.x, u.y, u, v, self._grounded_aircraft(u))
+        if spot is None:
+            return False
+        self.set_down(u, spot)
+        return True
 
     def _force_landing(self, u, taken: List[Tuple[float, float]]) -> None:
         """Storm start: aircraft ``u`` is in the air - it drops its order and
@@ -345,16 +445,31 @@ class StormMixin:
 
     def storm_touchdown(self, u) -> None:
         """(Unit update) a forced landing touches down: roll crash / heavy
-        damage / safe.  A vehicle on the sling is set down first (damaged in
-        a crash); infantry on board bail out of a crash, hurt."""
-        u.storm_spot = None
+        damage / safe.  A vehicle on the sling is set down first, beside the
+        aircraft (:meth:`storm_set_down`; damaged in a crash) - with no room
+        left there the aircraft flies on to the next spot with room (no roll
+        yet), or, with none, keeps the vehicle on the sling; infantry on
+        board bail out of a crash, hurt."""
         outcome, frac = self.storm_landing_outcome(u)
         v = u.carried
-        if v is not None:
-            spot = self.drop_spot(u.x, u.y, v, max_radius=3) or (u.x, u.y)
-            self.set_down(u, spot)
+        if v is not None and not self.storm_set_down(u):
             if outcome == "crash":
-                v.hp = max(1.0, v.hp - v.max_hp * frac)
+                # (the wreck does not stay: the vehicle may stand where it was)
+                self.set_down(u, self.drop_spot(u.x, u.y, v, max_radius=STORM_SLING_SEARCH_TILES)
+                              or (u.x, u.y))
+            else:
+                # the ground filled up since the spot was chosen: on to the
+                # next one with room for both (not touched down yet: no roll)
+                taken = [(x, y) for x, y, _r in self._grounded_aircraft(u)]
+                spot = self._storm_landing_spot(u, taken)
+                if spot is not None and math.hypot(spot[0] - u.x, spot[1] - u.y) > 1.0:
+                    u.storm_spot = (float(spot[0]), float(spot[1]))
+                    u.guard_pos = u.storm_spot
+                    return
+                # nowhere: it sits down with the vehicle still on the sling
+        u.storm_spot = None
+        if v is not None and outcome == "crash":
+            v.hp = max(1.0, v.hp - v.max_hp * frac)
         if outcome == "crash":
             self.emit("storm_crash", pid=u.owner, id=u.id, role=u.role, x=u.x, y=u.y,
                       landed=True)
@@ -429,4 +544,5 @@ class StormMixin:
 
 
 __all__ = ["StormMixin", "storm_times", "storm_start_after", "STORM_GROUNDED_REASON",
-           "STORM_RECON_REASON", "STORM_HOLD_TEXT", "STORM_LAND_SEARCH_TILES"]
+           "STORM_RECON_REASON", "STORM_HOLD_TEXT", "STORM_LAND_SEARCH_TILES",
+           "STORM_GROUND_EPS", "STORM_SLING_SEARCH_TILES"]

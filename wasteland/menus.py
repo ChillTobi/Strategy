@@ -452,28 +452,69 @@ def faction_specials(fid: str) -> List[Tuple[str, str]]:
     return out
 
 
-#: swatch / preview marker colour of a "Random" faction slot (its real colour is
-#: only known once the game draws the faction)
+#: swatch / preview marker colour of a "Random" faction slot while the seed
+#: is random (empty seed field): the faction is drawn from the seed
 RANDOM_SLOT_COLOR = (150, 144, 132)
 
 #: faction choices of a player slot (New Game screen)
 FACTION_CHOICES: List[Tuple[str, str]] = \
     [(fid, data.FACTIONS[fid].name) for fid in data.FACTION_IDS] + [("random", "Random")]
 
-WEATHER_TIP = ("Sandstorms: every 10-15 minutes a two-minute storm jams all radar, blinds "
-               "recon, halves the sight of units and buildings, makes cruise missile and "
-               "artillery marks imprecise and grounds every aircraft. The Raiders' Sand "
-               "Mutant does not care.")
+def _minutes(seconds: float) -> str:
+    """``seconds`` as a short minute count ("7", "7.5")."""
+    return f"{round(seconds / 60.0, 1):g}"
+
+
+def weather_tip() -> str:
+    """Tooltip of the Weather option, with the storm schedule of
+    ``data.STORM_*`` (the first storm after ``STORM_FIRST``; each next one
+    ``STORM_INTERVAL`` after the previous storm ends, so start to start it is
+    ``STORM_INTERVAL + STORM_DURATION``)."""
+    f0, f1 = data.STORM_FIRST
+    i0, i1 = (v + data.STORM_DURATION for v in data.STORM_INTERVAL)
+    return (f"Sandstorms: the first storm hits after {_minutes(f0)}-{_minutes(f1)} minutes, "
+            f"then a new one every {_minutes(i0)}-{_minutes(i1)} minutes. Each lasts "
+            f"{_minutes(data.STORM_DURATION)} minutes, announced {data.STORM_WARNING:g} s "
+            "ahead: it jams all radar, blinds recon, halves the sight of units and "
+            "buildings, makes cruise missile and artillery marks imprecise and grounds "
+            "every aircraft. The Raiders' Sand Mutant does not care.")
+
+
+WEATHER_TIP = weather_tip()
 MAP_TYPE_TIP = ("Open land: very few mountains, wide open desert. Mountain: about a quarter "
                 "of the map is ridges, crossed by passes. Mixed: the classic map.")
 PLAYERS_TIP = ("Free-for-all: you and up to five computer players, everybody against "
                "everybody. Small maps are duels, medium maps take 4 players.")
 
 
-def slot_colors(factions: Sequence[str]) -> List[Tuple[int, int, int]]:
-    """Colour of each New Game slot (pid order), as the game will assign it
-    (``data.assign_player_colors``) for the concrete factions; a "random" slot
-    gets :data:`RANDOM_SLOT_COLOR` and is left out of the assignment."""
+def slot_factions(factions: Sequence[str], seed: int) -> List[str]:
+    """The concrete faction every slot gets in a game with ``seed``: "random"
+    slots are resolved exactly as the game resolves them
+    (``world.resolve_faction``, keyed by the seed and the slot)."""
+    from .world import resolve_faction
+    return [resolve_faction(f, seed, i) for i, f in enumerate(factions)]
+
+
+def slot_colors(factions: Sequence[str], seed: Optional[int] = None,
+                reveal: bool = True) -> List[Tuple[int, int, int]]:
+    """Colour of each New Game slot (pid order) - the ``Player.color`` the
+    game will give it.
+
+    With a ``seed`` the "random" slots are resolved like the game does
+    (:func:`slot_factions`) and ``data.assign_player_colors`` runs over every
+    slot, so each colour is the in-game one (a "random" slot takes a colour
+    in the assignment, which can move the colour of a later slot).
+    ``reveal=False`` still draws the "random" slots in
+    :data:`RANDOM_SLOT_COLOR` (used while the seed field is empty: the screen
+    assigns with a hidden pre-drawn seed, so the concrete slots stay exact).
+    Without a seed the "random" slots are grey and left out of the
+    assignment (a best guess for the concrete slots)."""
+    if seed is not None:
+        cols = [tuple(c) for c in data.assign_player_colors(slot_factions(factions, seed))]
+        if not reveal:
+            cols = [RANDOM_SLOT_COLOR if f not in data.FACTIONS else c
+                    for f, c in zip(factions, cols)]
+        return cols
     conc = [(i, f) for i, f in enumerate(factions) if f in data.FACTIONS]
     cols = data.assign_player_colors([f for _, f in conc])
     out: List[Tuple[int, int, int]] = [RANDOM_SLOT_COLOR] * len(factions)
@@ -507,6 +548,9 @@ class NewGameScene(OverlayMenu):
         self.weather = s.weather if s.weather in WEATHERS else "clear"
         self.fog = bool(s.fog_of_war)
         self.seed_text = str(random.randrange(1, 999999))
+        #: the seed of a game started with an empty seed field, drawn up
+        #: front so the slot colours shown are the ones the game assigns
+        self.blank_seed = random.randrange(1, 999999)
         default_dif = s.difficulty if s.difficulty in DIFFICULTIES else "normal"
         human = getattr(app, "last_faction", "coalition")
         if human not in data.FACTIONS and human != "random":
@@ -580,8 +624,14 @@ class NewGameScene(OverlayMenu):
         return [s["faction"] for s in self.slots[:self.num_players]]
 
     def colors(self) -> List[Tuple[int, int, int]]:
-        """Colour of every active slot (swatches, preview markers)."""
-        return slot_colors(self.factions())
+        """Colour of every active slot (swatches, preview markers): the
+        ``Player.color`` each slot gets in the game started with
+        :meth:`options` ("random" slots are resolved from the seed; they stay
+        grey while the seed field is empty)."""
+        seed = self.seed()
+        if seed is None:
+            return slot_colors(self.factions(), self.blank_seed, reveal=False)
+        return slot_colors(self.factions(), seed)
 
     def seed(self) -> Optional[int]:
         try:
@@ -852,7 +902,7 @@ class NewGameScene(OverlayMenu):
     def options(self) -> dict:
         seed = self.seed()
         if seed is None:
-            seed = random.randrange(1, 999999)
+            seed = self.blank_seed
         return {"faction": self.faction, "difficulty": self.difficulty,
                 "map_size": self.map_size, "map_type": self.map_type,
                 "resources": self.resources, "weather": self.weather, "seed": seed,

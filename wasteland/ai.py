@@ -4556,8 +4556,12 @@ class AIController:
         # sight (out of the defence's range); it marks a point in between
         v = self.known_buildings[bid]
         half = max(v[5], v[6]) * TILE / 2.0
-        sd = min(SIEGE_SNIPER_TILES * TILE, self._mark_reach(snipers[0]) - TILE * 0.5)
-        ssx, ssy = self._snap(tx + dx * (half + sd), ty + dy * (half + sd))
+        sspot = self._siege_sniper_spot(tx, ty, dx, dy, half, snipers[0])
+        if sspot is None:
+            # (sandstorm: the sniper would have to stand inside a defence's
+            # reach to mark it) - not now; tried again when it is over
+            return False
+        ssx, ssy = sspot
         self.siege = {"target": bid, "x": tx, "y": ty, "spot": [spot[0], spot[1]],
                       "sspot": [ssx, ssy], "trucks": [u.id for u in trucks],
                       "snipers": [u.id for u in snipers[:1]], "t": now, "kind": "mark"}
@@ -4659,6 +4663,40 @@ class AIController:
         f = getattr(self.world, "mark_range_px", None)
         return f(sniper) if f is not None else sniper.sight_px
 
+    def _siege_sniper_spot(self, tx: float, ty: float, dx: float, dy: float, half: float,
+                           sniper) -> Optional[Tuple[float, float]]:
+        """Where the spotting sniper of a mark siege of the defence at (tx,
+        ty) (footprint half size ``half`` px) stands, on the ray (dx, dy)
+        from it: ``SIEGE_SNIPER_TILES`` from the footprint edge, nearer when
+        its mark reach is shorter (a sandstorm halves it) - such a nearer
+        spot only out of every known defence's reach; None if it is not."""
+        sd = min(SIEGE_SNIPER_TILES * TILE, self._mark_reach(sniper) - TILE * 0.5)
+        ssx, ssy = self._snap(tx + dx * (half + sd), ty + dy * (half + sd))
+        if sd < SIEGE_SNIPER_TILES * TILE and self._danger_at(ssx, ssy) > 0.0:
+            return None
+        return ssx, ssy
+
+    def _siege_sniper_closer(self, sg: dict, tgt, sniper) -> bool:
+        """The siege sniper stands at its spot but cannot mark ``tgt`` (a
+        sandstorm shrank its mark reach): it steps onto the spot itself, or
+        the spot moves in on the same line to where the shorter reach
+        covers the target (``sg["sspot"]``; the sniper walks there next).
+        False when that spot is inside a known defence's reach (or no
+        nearer): the siege cannot go on."""
+        ssx, ssy = sg["sspot"]
+        if _dist(sniper.x, sniper.y, ssx, ssy) > 0.5 * TILE:
+            if not sniper.moving and sniper.order not in ABILITY_ORDERS:
+                self.world.cmd_move([sniper.id], *self._unburnt(ssx, ssy))
+            return True
+        tx, ty = sg["x"], sg["y"]
+        d = max(1.0, _dist(ssx, ssy, tx, ty))
+        half = max(tgt.w, tgt.h) * TILE / 2.0
+        spot = self._siege_sniper_spot(tx, ty, (ssx - tx) / d, (ssy - ty) / d, half, sniper)
+        if spot is None or _dist(spot[0], spot[1], tx, ty) > d - 0.25 * TILE:
+            return False
+        sg["sspot"] = [spot[0], spot[1]]
+        return True
+
     def _siege_mark_point(self, tgt, sniper) -> Tuple[float, float]:
         """Mark centre for shelling ``tgt``: its centre when the sniper sees
         that far (the bombardment scatters over the whole mark, so a centred
@@ -4685,7 +4723,8 @@ class AIController:
             w.cmd_fortify(trucks, False)
 
     def _drive_siege(self, units) -> bool:
-        """One step of the siege; False once it is over (the wave moves on)."""
+        """One step of the siege; False once it is over (the wave moves on;
+        True also when it ended with the wave called off)."""
         sg = self.siege
         w = self.world
         tgt = w.get(sg["target"])
@@ -4727,9 +4766,18 @@ class AIController:
                 m = w.mark_of(s.id)
                 if m is None or not w.in_mark(self.pid, tgt):
                     mx, my = self._siege_mark_point(tgt, s)
-                    if w.can_mark(s.id, mx, my)[0] and w.cmd_mark(s.id, mx, my):
-                        self.marks += 1
-                        m = w.mark_of(s.id)
+                    if w.can_mark(s.id, mx, my)[0]:
+                        if w.cmd_mark(s.id, mx, my):
+                            self.marks += 1
+                            m = w.mark_of(s.id)
+                    elif not self._siege_sniper_closer(sg, tgt, s):
+                        # a sandstorm cut its mark reach and nowhere nearer
+                        # is safe: the siege is over (the trucks pack up) and
+                        # the wave, half blind, regroups at home instead of
+                        # walking into the defences
+                        self._end_siege()
+                        self._end_wave(units, self.prof["attack_interval"] * 0.5)
+                        return True
                 if m is not None:
                     self._bombard_marks(trucks, m["id"])
         self._guard_siege(sg, units, sx, sy)

@@ -15,7 +15,7 @@ from wasteland.app import (App, GameScene, LoadingScene, extra_colors, parse_arg
 from wasteland.mapgen import GameMap
 from wasteland.menus import GameOverScene
 from wasteland.settings import MAP_SIZES, SIM_DT, TILE, UserSettings, max_players
-from wasteland.world import World
+from wasteland.world import World, resolve_faction
 
 AIController.strict = True
 
@@ -383,6 +383,90 @@ def test_new_game_options_validation():
     assert len(sanitize_players([{"faction": "coalition"}], "medium")) == 2
     for size in MAP_SIZES:
         assert len(sanitize_players(slots(6), size)) == max_players(size)
+
+
+def test_random_factions_have_one_seed_keyed_resolver():
+    """"random" is resolved the same way by the New Game options, by
+    World.player_slots and by the New Game screen (menus.slot_factions):
+    keyed by the seed and the slot, independent of the other slots."""
+    from wasteland.menus import slot_colors, slot_factions
+    raw = [{"faction": "random", "ai": False},
+           {"faction": "random", "ai": True, "difficulty": "hard"},
+           {"faction": "raiders", "ai": True},
+           {"faction": "random", "ai": True}]
+    seen = set()
+    for seed in range(1, 40):
+        o = App.new_game_options({"map_size": "large", "seed": seed, "players": raw})
+        got = [p["faction"] for p in o["players"]]
+        assert got == [p["faction"] for p in World.player_slots(raw, seed=seed)]
+        assert got == slot_factions([p["faction"] for p in raw], seed)
+        assert got == [resolve_faction(p["faction"], seed, i) for i, p in enumerate(raw)]
+        assert got[2] == "raiders" and o["faction"] == got[0]
+        assert App.new_game_options({"map_size": "large", "seed": seed, "players": raw}) == o
+        seen.add(tuple(got))
+    assert len(seen) > 4                         # it really is random per seed
+    # a legacy duel with a random human: slot 0 resolved by the same draw
+    for seed in (3, 4, 5, 6):
+        o = App.new_game_options({"faction": "random", "seed": seed})
+        assert o["faction"] == resolve_faction("random", seed, 0)
+        assert o["players"][1]["faction"] == data.other_faction(o["faction"])
+    # a missing / bad seed is drawn once, so the options stay self-consistent
+    o = App.new_game_options({"faction": "random", "seed": "x"})
+    assert isinstance(o["seed"], int) and o["faction"] == resolve_faction("random", o["seed"], 0)
+    # the slot colours the New Game screen shows are the in-game Player.color
+    # (a random slot before a fixed one used to shift the fixed one's colour)
+    m = GameMap.generate(4, 96, num_players=4)
+    for facs in (["coalition", "random", "raiders", "raiders"],
+                 ["coalition", "raiders", "random", "raiders"],
+                 ["random", "coalition", "coalition", "random"]):
+        players = [{"faction": f, "ai": i > 0, "difficulty": "normal"}
+                   for i, f in enumerate(facs)]
+        for seed in (1, 2, 3, 8, 13):
+            o = App.new_game_options({"map_size": "medium", "seed": seed, "players": players})
+            w = World(o["seed"], "medium", players=o["players"], _map=m, _empty=True)
+            assert slot_colors(facs, seed) == [p.color for p in w.players]
+            w2 = World(seed, "medium", players=players, _map=m, _empty=True)
+            assert [p.color for p in w2.players] == [p.color for p in w.players]
+
+
+def test_storm_banner_never_covers_the_messages(bank, monkeypatch):
+    """The storm banner (top centre) and the message stack (top left) do not
+    overlap at any supported window size, in the warning and in the storm,
+    with the longest storm message on the first row."""
+    from wasteland.hud import Sidebar
+    for res in ((1024, 600), (1280, 720), (1920, 1080)):
+        pygame.event.clear()
+        a = App(["--windowed", "--no-sound"], settings=UserSettings(resolution=res),
+                sprites=bank)
+        a.force_mouse_focus = False
+        a.step(1 / 60)
+        assert a.screen.get_size() == res
+        a.start_new_game({"map_size": "small", "seed": 3, "weather": "sandstorm"})
+        g = run_until(a, GameScene)
+        hud = g.hud
+        vr = g.camera.view_rect
+        assert hud.storm_banner(vr) is None             # clear sky: the old corner
+        assert hud.notifications_pos(vr) == (vr.x + 12, vr.y + 10)
+        for state in ({"state": "warning", "eta": 29.0, "remaining": 0.0},
+                      {"state": "storm", "eta": None, "remaining": 118.0}):
+            monkeypatch.setattr(Sidebar, "storm_info", lambda self, st=state: dict(st))
+            hud.notifications.items.clear()
+            hud._storm_event({"type": "storm_warning", "eta": 30})
+            hud._storm_event({"type": "storm_start"})
+            for k in range(4):
+                hud.notify(f"Unit lost {k}", "bad")
+            band = hud.storm_banner(vr)[0]
+            plates = hud.notifications.rects(*hud.notifications_pos(vr))
+            assert len(plates) == 6
+            for r in plates:
+                assert not r.colliderect(band), (res, state["state"], r, band)
+                assert vr.contains(r)
+            for t in (0.0, 0.5):                        # both phases of the warning flash
+                hud.time = t
+                assert hud.notifications_pos(vr)[1] == band.bottom + 6
+                a.draw()
+        monkeypatch.undo()
+        pygame.event.clear()
 
 
 def test_command_line_options():

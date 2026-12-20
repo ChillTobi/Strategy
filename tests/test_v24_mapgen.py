@@ -8,8 +8,8 @@ from collections import deque
 import pytest
 
 from wasteland import data
-from wasteland.mapgen import (MOUNTAIN, OIL, PASSABLE_TILES, SAND, WATER, GameMap,
-                              _Generator)
+from wasteland.mapgen import (_HOME_PATH_FACTOR, _HOME_PATH_SLACK, DIRT, MOUNTAIN, OIL,
+                              PASSABLE_TILES, SAND, WATER, GameMap, OilField, _Generator)
 from wasteland.preview import (OIL_DOT, PreviewCache, caption, make_key,
                                render_preview)
 from wasteland.settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, max_players
@@ -256,6 +256,103 @@ def test_size_caps():
     assert max_players("giant") == 6 and max_players(196) == 6
 
 
+def _ground_dist(m, sx, sy):
+    """BFS ground distance (4-connected) from a start's centre tile."""
+    n = m.width
+    d = [-1] * (n * n)
+    src = (sy + 1) * n + sx + 1
+    d[src] = 0
+    q = deque([src])
+    while q:
+        i = q.popleft()
+        x, y = i % n, i // n
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            xx, yy = x + dx, y + dy
+            if 0 <= xx < n and 0 <= yy < n and d[yy * n + xx] < 0 and m.ground_passable(xx, yy):
+                d[yy * n + xx] = d[i] + 1
+                q.append(yy * n + xx)
+    return d
+
+
+def _check_home_paths(m):
+    """Every start reaches its own two fields by a short ground path."""
+    n = m.width
+    for p, (sx, sy) in enumerate(m.start_positions):
+        d = _ground_dist(m, sx, sy)
+        for f in m.oil_fields[2 * p:2 * p + 2]:
+            e = math.hypot(_field_centre(f)[0] - sx - 1.5, _field_centre(f)[1] - sy - 1.5)
+            path = min((d[y * n + x] for x, y in f.tiles if d[y * n + x] >= 0), default=10 ** 6)
+            assert path <= _HOME_PATH_FACTOR * e + _HOME_PATH_SLACK, (p, f.id, round(e, 1), path)
+            assert path <= 32
+
+
+#: seeds where an own field 11-12 tiles away was 100-570 tiles away by ground
+#: (a ridge "reached" the long way round before the field got its own pass)
+@pytest.mark.parametrize("seed,size,np_,map_type", [
+    (0, "giant", 3, "mountain"), (0, "giant", 6, "mountain"), (3, "large", 2, "mountain"),
+    (3, "large", 4, "mountain"), (9, "medium", 4, "mountain"), (1, "medium", 5, "mountain"),
+    (0, "medium", 6, "mixed"), (0, "huge", 5, "mountain"), (3, "huge", 5, "open"),
+    (0, "giant", 2, "mixed"), (0, "giant", 4, "mixed"), (0, "giant", 3, "mixed"),
+])
+def test_every_start_reaches_its_home_fields_by_a_short_ground_path(seed, size, np_, map_type):
+    m = GameMap.generate(seed, size, np_, map_type=map_type)
+    _check_home_paths(m)
+    _check_start_guarantees(m)
+
+
+def test_home_field_pass_is_carved_even_when_a_long_detour_exists():
+    """A thick ridge with a gap further north: the usual carve costs prefer the
+    detour (longer than the bound), so a cheaper pass straight through is cut."""
+    import random
+    n = 64
+    m = GameMap(n, n, 0)
+    m.tiles[:] = bytes([DIRT]) * (n * n)
+    g = _Generator(m, random.Random(0), 1, map_type="mountain")
+    m.start_positions = [(10, 30)]
+    for y in range(18, n - 1):          # gap at y < 18
+        for x in range(16, 22):
+            m.tiles[y * n + x] = MOUNTAIN
+    m.oil_fields = [OilField(0, 26, 30, [(26, 30), (27, 30), (26, 31), (27, 31)]),
+                    OilField(1, 25, 37, [(25, 37), (26, 37), (25, 38), (26, 38)])]
+    for f in m.oil_fields:
+        for x, y in f.tiles:
+            m.tiles[y * n + x] = OIL
+    before = _ground_dist(m, 10, 30)
+    far = [min(before[y * n + x] for x, y in f.tiles) for f in m.oil_fields]
+    limits = [g.home_path_limit(0, f) for f in m.oil_fields]
+    assert all(d > lim for d, lim in zip(far, limits)) and max(far) < 6 * 7 + 20
+    g._connect_home_fields()
+    _check_home_paths(m)
+    # cut through the ridge, not just round it
+    assert any(m.tiles[y * n + x] != MOUNTAIN for y in range(18, n - 1) for x in range(16, 22))
+
+
+@pytest.mark.parametrize("seed", [13, 23, 85])
+def test_giant_mixed_corner_maps_use_the_uncapped_connectivity_pass(seed):
+    """Giant (196) is newer than the classic loop: no save pins its maps, so
+    "mixed" giant maps with corner starts get ``_connect_all`` too (these seeds
+    used to keep 900-1450 tile valleys, some with oil barrels in them)."""
+    m = GameMap.generate(seed, "giant", 2)
+    n = m.width
+    comps = _components(m)
+    main = set(_main(m, comps))
+    assert not [len(c) for c in comps if len(c) >= 20 and c[0] not in main]
+    assert all(ty * n + tx in main for tx, ty, _ in m.barrels)
+    _check_start_guarantees(m)
+    _check_home_paths(m)
+
+
+def test_only_the_classic_sizes_keep_the_classic_loop(monkeypatch):
+    import random
+    used = []
+    monkeypatch.setattr(_Generator, "_connect_classic", lambda self: used.append(("c", self.n)))
+    monkeypatch.setattr(_Generator, "_connect_all", lambda self: used.append(("a", self.n)))
+    for n in (64, 96, 128, 160, 196):
+        g = _Generator(GameMap(n, n, 1), random.Random(1), 2)
+        g.ensure_connectivity()
+    assert used == [("c", 64), ("c", 96), ("c", 128), ("c", 160), ("a", 196)]
+
+
 # ---------------------------------------------------------------------------
 # giant size
 # ---------------------------------------------------------------------------
@@ -274,7 +371,8 @@ def test_giant_map_has_more_of_everything_than_huge():
 
 
 def test_giant_generation_time():
-    for args in ((5, "giant", 6, "mid", "mountain"), (5, "giant", 2, "high", "mixed")):
+    for args in ((5, "giant", 6, "mid", "mountain"), (5, "giant", 2, "high", "mixed"),
+                 (13, "giant", 2, "mid", "mixed")):
         t = time.perf_counter()
         GameMap.generate(args[0], args[1], args[2], resources=args[3], map_type=args[4])
         assert time.perf_counter() - t < 1.5, args
@@ -432,6 +530,35 @@ def test_preview_cache_runs_one_at_a_time_and_drops_superseded_requests():
     k4 = cache.request(4, "small", 2)
     assert cache.wait(k4, 20) is not None
     assert cache.get(k3) is None and cache.get(k1) is not None
+
+
+def test_preview_cache_going_back_to_the_running_or_a_cached_map_drops_the_queue():
+    gate = threading.Event()
+    started = []
+
+    def slow(key):
+        started.append(key)
+        gate.wait(10)
+        return GameMap.generate(key[0], key[1], key[2])
+
+    cache = PreviewCache(generate=slow)
+    a = cache.request(1, "small", 2)
+    b = cache.request(2, "small", 2)             # queued behind a
+    assert cache.pending(b)
+    assert cache.request(1, "small", 2) == a     # back to a, which is running
+    assert not cache.pending(b) and cache.pending(a)
+    gate.set()
+    assert cache.wait(a, 20) is not None
+    assert not cache.busy() and started == [a] and cache.get(b) is None
+    # the same for a map that is already cached
+    gate.clear()
+    c = cache.request(3, "small", 2)
+    d = cache.request(4, "small", 2)             # queued behind c
+    assert cache.request(1, "small", 2) == a     # cached: shown at once
+    assert not cache.pending(d) and cache.pending(c)
+    gate.set()
+    assert cache.wait(c, 20) is not None
+    assert not cache.busy() and started == [a, c] and cache.get(d) is None
 
 
 def test_preview_cache_never_raises_into_the_ui():

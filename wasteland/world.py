@@ -133,6 +133,18 @@ BUILDING_RISE: Dict[Tuple[str, str], Tuple[float, float]] = {
 }
 _MAX_RISE = max(max(v) for v in BUILDING_RISE.values())
 
+
+def resolve_faction(faction, seed, slot: int) -> str:
+    """The concrete faction of player slot ``slot`` (section 25): ``faction``
+    itself when it is a faction id, else ("random" or an unknown id) a draw
+    keyed by the map seed and the slot only, so the New Game screen
+    (menus.slot_colors), ``App.new_game_options`` and
+    :meth:`World.player_slots` all get the same faction for the same seed."""
+    if faction in data.FACTIONS:
+        return faction
+    return random.Random(f"faction:{int(seed)}:{int(slot)}").choice(data.FACTION_IDS)
+
+
 def _rgb(v) -> Optional[Tuple[int, int, int]]:
     """``v`` as an (r, g, b) tuple of ints 0..255, or None if it is not one."""
     if not isinstance(v, (list, tuple)) or len(v) != 3:
@@ -406,9 +418,7 @@ class World(StormMixin):
             ai = bool(sl.get("ai", i > 0))
             if i == 0 and ai:
                 raise ValueError("player 0 must be the human")
-            fac = sl.get("faction")
-            if fac not in data.FACTIONS:
-                fac = random.Random(f"faction:{int(seed)}:{i}").choice(data.FACTION_IDS)
+            fac = resolve_faction(sl.get("faction"), seed, i)
             dif = sl.get("difficulty")
             out.append({"faction": fac, "ai": ai,
                         "difficulty": (dif if dif in DIFFICULTIES else "normal") if ai else None})

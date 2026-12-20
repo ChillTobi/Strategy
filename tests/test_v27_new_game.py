@@ -7,7 +7,8 @@ import pytest
 
 from wasteland import data
 from wasteland.app import App, GameScene, LoadingScene
-from wasteland.menus import (RANDOM_SLOT_COLOR, MainMenuScene, NewGameScene, slot_colors)
+from wasteland.menus import (RANDOM_SLOT_COLOR, WEATHER_TIP, MainMenuScene, NewGameScene,
+                             slot_colors)
 from wasteland.preview import PreviewCache
 from wasteland.settings import UserSettings
 from wasteland.ui_widgets import Dropdown, Segmented
@@ -190,24 +191,102 @@ def test_opponent_follows_the_human_faction_until_chosen(bank, home):
 def test_random_factions_colours_and_resolution(bank, home):
     assert slot_colors(["coalition", "raiders"]) == \
         [tuple(c) for c in data.assign_player_colors(["coalition", "raiders"])]
+    # without a seed a random slot is grey and the others a best guess
     cols = slot_colors(["raiders", "random", "coalition", "raiders"])
     assert cols[1] == RANDOM_SLOT_COLOR
     assert cols[0] == tuple(data.FACTIONS["raiders"].color)
     assert cols[2] == tuple(data.FACTIONS["coalition"].color)
     assert cols[3] not in (cols[0], cols[2], RANDOM_SLOT_COLOR)
+    # with a seed every slot gets the colour of its resolved faction's slot
+    for seed in range(1, 30):
+        facs = ["coalition", "random", "raiders", "raiders"]
+        o = App.new_game_options({"seed": seed, "map_size": "large", "players": [
+            {"faction": f, "ai": i > 0} for i, f in enumerate(facs)]})
+        real = [tuple(c) for c in data.assign_player_colors(
+            [p["faction"] for p in o["players"]])]
+        assert slot_colors(facs, seed) == real
+        hidden = slot_colors(facs, seed, reveal=False)
+        assert hidden[1] == RANDOM_SLOT_COLOR and hidden[2:] == real[2:]
+        assert real[3] == data.PLAYER_COLORS[3]    # always gold (it used to show green)
     app = make_app(bank)
     ng = open_ng(app)
     ng._set_size("large")
     ng._set_players(3)
     ng._set_faction(0, "random")
     ng._set_faction(2, "random")
+    # a fixed seed: the real colours; an empty seed field: grey "?" slots
+    assert RANDOM_SLOT_COLOR not in ng.colors()
+    ng._set_seed("")
     assert ng.colors()[0] == RANDOM_SLOT_COLOR and ng.colors()[2] == RANDOM_SLOT_COLOR
     o = ng.options()
+    assert o["seed"] == ng.blank_seed == ng.options()["seed"]
+    assert ng.colors()[1] == slot_colors(ng.factions(), o["seed"])[1]
     assert o["faction"] == "random" and o["players"][0]["faction"] == "random"
     v = App.new_game_options(o)
     assert all(p["faction"] in data.FACTIONS for p in v["players"])
     assert v["faction"] == v["players"][0]["faction"]
     app.draw()                                     # the "?" swatches and the info box
+
+
+def test_slot_swatches_and_markers_are_the_in_game_colours(bank, home, monkeypatch):
+    """Every swatch and preview start marker of the New Game screen shows the
+    Player.color the slot really gets, also for fixed slots after a "Random"
+    one (it used to leave the random slot out of the colour assignment)."""
+    from wasteland import preview
+    marks = {}
+    real_marker = preview.draw_start_marker
+    monkeypatch.setattr(preview, "draw_start_marker", lambda surf, pos, r, col, n: (
+        marks.__setitem__(n, tuple(col)), real_marker(surf, pos, r, col, n)))
+    shown = []
+    real_surface = preview.PreviewCache.surface
+    monkeypatch.setattr(preview.PreviewCache, "surface",
+                        lambda self, key, size, colors=None, n=None: (
+                            shown.append([tuple(c) for c in colors]),
+                            real_surface(self, key, size, colors, n))[1])
+    facs = ["coalition", "random", "raiders", "raiders"]
+    # a seed where Random draws Raiders (the worst case: two colours move)
+    seed = next(s for s in range(1, 99)
+                if App.new_game_options({"seed": s, "players": [
+                    {"faction": f, "ai": i > 0} for i, f in enumerate(facs)]}
+                )["players"][1]["faction"] == "raiders")
+    app = make_app(bank, (1024, 600))
+    ng = open_ng(app)
+    ng._set_size("medium")
+    ng._set_players(4)
+    for i, f in enumerate(facs):
+        ng._set_faction(i, f)
+    ng.seed_input.value = ng.seed_text = str(seed)
+    ng._map_changed()
+    ng._request_now()
+    assert ng.cache.wait(ng._key, 20) is not None
+    marks.clear()
+    shown.clear()
+    app.draw()
+    assert ng.preview_state()[0] == "ready" and shown
+    swatches = [marks[n] for n in range(1, 5)]
+    key(app, pygame.K_RETURN)
+    for _ in range(600):
+        if isinstance(app.top, GameScene):
+            break
+        app.step(1 / 30)
+    w = app.top.world
+    game = [p.color for p in w.players]
+    assert [p.faction for p in w.players] == ["coalition", "raiders", "raiders", "raiders"]
+    assert swatches == game and shown[-1] == game
+    assert game[2] != tuple(data.FACTIONS["raiders"].color)
+
+
+def test_weather_tip_states_the_real_storm_schedule():
+    def mins(sec):
+        return f"{round(sec / 60, 1):g}"
+    f0, f1 = data.STORM_FIRST
+    i0, i1 = (v + data.STORM_DURATION for v in data.STORM_INTERVAL)
+    assert f"first storm hits after {mins(f0)}-{mins(f1)} minutes" in WEATHER_TIP
+    assert f"every {mins(i0)}-{mins(i1)} minutes" in WEATHER_TIP
+    assert f"lasts {mins(data.STORM_DURATION)} minutes" in WEATHER_TIP
+    # today's numbers, as the player reads them
+    assert "after 7-11 minutes" in WEATHER_TIP and "every 11-17 minutes" in WEATHER_TIP
+    assert "10-15" not in WEATHER_TIP
 
 
 def test_preview_is_debounced_generated_and_drawn(bank, home):

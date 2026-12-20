@@ -20,7 +20,9 @@ Generation pipeline (all pure Python, deterministic via ``random.Random``):
    OIL so an oil rig fits) plus a few mirrored (or, for a ring of starts,
    rotated) fields mid-map.
 6. Ground connectivity: every start, every oil field and every larger open
-   area is made reachable by carving mountain passes / fords / rubble lanes.
+   area is made reachable by carving mountain passes / fords / rubble lanes
+   (and, except on the classic maps, every start gets a short ground path to
+   its own two oil fields).
 7. Elevation (``heights``) for hill shading and mountain extrusion.
 """
 from __future__ import annotations
@@ -486,8 +488,22 @@ MAP_TYPE_TERRAIN: Dict[str, Tuple[float, float, float, float]] = {
 #: rounds of the classic ``ensure_connectivity`` loop (kept for "mixed" maps
 #: with the classic corner starts so they stay exactly as they were)
 _LEGACY_CONNECT_ROUNDS = 60
+#: the classic loop is only kept up to this size (the sizes that existed
+#: before section 24; "giant" (196) is newer, so no save depends on it)
+_LEGACY_MAX_SIZE = 160
 #: an unreachable open area at least this big is connected to the rest
 _POCKET_MIN = 20
+#: on every map that uses ``_connect_all`` a start reaches each of its two
+#: home fields by ground within ``_HOME_PATH_FACTOR`` times the straight-line
+#: distance (start centre to field centre) plus ``_HOME_PATH_SLACK`` tiles
+_HOME_PATH_FACTOR = 2.0
+_HOME_PATH_SLACK = 4
+#: carve costs tried in turn for a home field that is too far by ground: the
+#: usual ones (passes / fords only where cheap), cheaper ones, and finally
+#: uniform ones (a shortest 4-connected line, which always meets the bound)
+_HOME_CARVE_COSTS = ({WATER: 9, MOUNTAIN: 7, RUIN: 5},
+                     {WATER: 3, MOUNTAIN: 2, RUIN: 2},
+                     {WATER: 1, MOUNTAIN: 1, RUIN: 1})
 
 
 class _Generator:
@@ -1214,7 +1230,8 @@ class _Generator:
 
     def ensure_connectivity(self) -> None:
         """Carve passages until all starts, oil fields and big open areas connect."""
-        if self.map_type == "mixed" and _point_mirrored(self.np):
+        if (self.map_type == "mixed" and _point_mirrored(self.np)
+                and self.n <= _LEGACY_MAX_SIZE):
             self._connect_classic()
         else:
             self._connect_all()
@@ -1231,7 +1248,8 @@ class _Generator:
         """The original algorithm (byte-identical maps for old saves): one
         carve per round, components recomputed every round, at most
         ``_LEGACY_CONNECT_ROUNDS`` rounds (which can leave big valleys of a
-        mountainous map unreachable; see :meth:`_connect_all`)."""
+        mountainous map unreachable; see :meth:`_connect_all`).  Only for
+        "mixed" maps with corner starts up to ``_LEGACY_MAX_SIZE``."""
         n = self.n
         passable = PASSABLE_TILES
         for _round in range(_LEGACY_CONNECT_ROUNDS):
@@ -1259,7 +1277,12 @@ class _Generator:
         The components are computed once; after each carve the carved path and
         everything it opened up is flooded into the reached set, so the whole
         pass costs one component scan plus one Dijkstra per pocket (a
-        "mountain" map can have dozens of enclosed valleys)."""
+        "mountain" map can have dozens of enclosed valleys).
+
+        First every start gets a short ground path to its own two oil fields
+        (:meth:`_connect_home_fields`): "reached" alone does not say how far
+        round a field's valley the route goes."""
+        self._connect_home_fields()
         n, t = self.n, self.t
         passable = PASSABLE_TILES
         comps = self.components(lambda tt: tt in passable)
@@ -1277,6 +1300,61 @@ class _Generator:
             path = self._carve_path(reached, sources)
             self.drop_broken_ruins()
             self._flood_reached(reached, path)
+
+    def home_path_limit(self, p: int, f: OilField) -> float:
+        """Longest allowed ground path (tiles) from start ``p`` to its home
+        field ``f`` (see ``_HOME_PATH_FACTOR``)."""
+        scx, scy = self.start_centre(p)
+        fx = sum(x for x, _ in f.tiles) / len(f.tiles) + 0.5
+        fy = sum(y for _, y in f.tiles) / len(f.tiles) + 0.5
+        return _HOME_PATH_FACTOR * math.hypot(fx - scx, fy - scy) + _HOME_PATH_SLACK
+
+    def _connect_home_fields(self) -> None:
+        """Give every start a ground path to each of its two home fields
+        (``oil_fields[2p]`` and ``[2p + 1]``) no longer than
+        :meth:`home_path_limit`.  A field that is further by ground (a ridge
+        between it and the start, only passable the long way round) gets a
+        direct pass carved to the start's centre tile, with ever cheaper carve
+        costs (``_HOME_CARVE_COSTS``) until the bound holds.  Carving only
+        opens tiles, so later carves and passes keep the bound (and
+        ``fill_shore_spits`` only floods dead ends, never a shortest path)."""
+        fields = self.m.oil_fields
+        for p, (sx, sy) in enumerate(self.m.start_positions):
+            src = self.idx(sx + 1, sy + 1)
+            for f in fields[2 * p:2 * p + 2]:
+                limit = self.home_path_limit(p, f)
+                goals = [self.idx(x, y) for x, y in f.tiles]
+                for costs in _HOME_CARVE_COSTS:
+                    if self.ground_dist(src, goals, limit) <= limit:
+                        break
+                    self._carve(lambda i, src=src: i == src, goals, costs)
+                    self.drop_broken_ruins()
+
+    def ground_dist(self, src: int, goals: List[int], limit: float) -> float:
+        """4-connected ground distance from tile ``src`` to the nearest of
+        ``goals`` (breadth-first, gives up past ``limit``: returns inf)."""
+        n, t = self.n, self.t
+        passable = _PASSABLE_LUT
+        goal = set(goals)
+        if not passable[t[src]]:
+            return math.inf
+        dist = {src: 0}
+        frontier = [src]
+        d = 0
+        while frontier and d <= limit:
+            nxt = []
+            for i in frontier:
+                if i in goal:
+                    return d
+                x, y = i % n, i // n
+                for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1),
+                              (i - n, y > 0), (i + n, y < n - 1)):
+                    if ok and j not in dist and passable[t[j]]:
+                        dist[j] = d + 1
+                        nxt.append(j)
+            frontier = nxt
+            d += 1
+        return math.inf
 
     def _flood_reached(self, reached: bytearray, seeds: List[int]) -> None:
         """Mark every passable tile 4-connected to ``seeds`` as reached."""
@@ -1320,13 +1398,16 @@ class _Generator:
                 out.append(i + n)
         return out
 
-    def _carve(self, is_goal, target) -> List[int]:
+    def _carve(self, is_goal, target, cost_of: Optional[Dict[int, int]] = None) -> List[int]:
         """Cheapest path from ``target`` (a tile index, or a list of source
         tiles) to a tile where ``is_goal``; turns its blocked tiles into
-        passable ones (mountain pass, ford, rubble) and returns it."""
+        passable ones (mountain pass, ford, rubble) and returns it.
+        ``cost_of``: step cost per blocked tile type (default water 9,
+        mountain 7, ruin 5; every other tile costs 1)."""
         import heapq
         n, t = self.n, self.t
-        cost_of = {WATER: 9, MOUNTAIN: 7, RUIN: 5}
+        if cost_of is None:
+            cost_of = {WATER: 9, MOUNTAIN: 7, RUIN: 5}
         sources = [target] if isinstance(target, int) else list(target)
         dist = {i: 0 for i in sources}
         prev: Dict[int, int] = {}

@@ -107,16 +107,18 @@ def extra_colors(world) -> List[Tuple[str, Tuple[int, int, int]]]:
 
 
 def sanitize_players(raw, map_size: str, faction: str = "coalition",
-                     difficulty: str = "normal", rng=None) -> List[dict]:
+                     difficulty: str = "normal", seed: int = 0) -> List[dict]:
     """Validated player slots of a new game (section 25).
 
     ``raw`` is the New Game screen's list (``{"faction", "ai", "difficulty"}``
     per slot) or None for the classic duel (``faction`` against one AI of the
     other faction at ``difficulty``).  The result has 2..max_players(map_size)
-    slots, slot 0 is the human, every faction is concrete ("random" and
-    unknown ids are drawn with ``rng``) and every AI has a valid difficulty.
+    slots, slot 0 is the human, every faction is concrete and every AI has a
+    valid difficulty.  "random" and unknown factions are resolved with
+    :func:`world.resolve_faction` from ``seed`` and the slot index - the same
+    draw the New Game screen uses for its slot colours.
     """
-    rng = rng or random
+    from .world import resolve_faction
     if not isinstance(raw, (list, tuple)) or not raw:
         raw = [{"faction": faction, "ai": False},
                {"faction": data.other_faction(faction) if faction in data.FACTIONS
@@ -127,9 +129,7 @@ def sanitize_players(raw, map_size: str, faction: str = "coalition",
         slots.append({"faction": "random", "ai": True, "difficulty": difficulty})
     out = []
     for i, s in enumerate(slots):
-        fac = s.get("faction")
-        if fac not in data.FACTIONS:
-            fac = rng.choice(data.FACTION_IDS)
+        fac = resolve_faction(s.get("faction"), seed, i)
         if i == 0:
             out.append({"faction": fac, "ai": False, "difficulty": None})
             continue
@@ -761,12 +761,19 @@ class App:
         self.set_root(LoadingScene(self, new_game=self.new_game_options(options)))
 
     @staticmethod
-    def new_game_options(options: dict, rng=None) -> dict:
+    def new_game_options(options: dict) -> dict:
         """Validated copy of the New Game options (also legacy dicts with only
-        faction / difficulty): sizes, map type, weather and the ``players``
-        slot list (see :func:`sanitize_players`).  ``faction`` becomes slot
-        0's faction and ``difficulty`` the hardest AI's (save meta)."""
+        faction / difficulty): seed, sizes, map type, weather and the
+        ``players`` slot list (see :func:`sanitize_players`; "random"
+        factions are resolved from the seed, so the result is deterministic
+        and matches the New Game screen's slot colours).  ``faction`` becomes
+        slot 0's faction and ``difficulty`` the hardest AI's (save meta)."""
+        from .world import resolve_faction
         o = dict(options)
+        try:
+            o["seed"] = int(o["seed"])
+        except (KeyError, TypeError, ValueError):
+            o["seed"] = random.randrange(1, 999999)
         if o.get("difficulty") not in DIFFICULTIES:
             o["difficulty"] = "normal"
         if o.get("map_size") not in MAP_SIZES:
@@ -778,10 +785,10 @@ class App:
         if o.get("weather") not in WEATHERS:
             o["weather"] = "clear"
         if o.get("faction") not in data.FACTIONS:
-            o["faction"] = (random if rng is None else rng).choice(data.FACTION_IDS) \
+            o["faction"] = resolve_faction("random", o["seed"], 0) \
                 if o.get("faction") == "random" else "coalition"
         players = sanitize_players(o.get("players"), o["map_size"], o["faction"],
-                                   o["difficulty"], rng)
+                                   o["difficulty"], o["seed"])
         o["players"] = players
         o["faction"] = players[0]["faction"]
         o["difficulty"] = max((p["difficulty"] for p in players[1:]),

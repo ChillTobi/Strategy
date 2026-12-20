@@ -166,7 +166,8 @@ class PreviewCache:
     * :meth:`request` returns the key at once.  A map already in the cache is
       reused; otherwise it is generated in a daemon thread.  At most one
       generation runs at a time: a request made meanwhile waits, and a newer
-      request replaces (drops) an older waiting one.
+      request replaces (drops) an older waiting one, also when the newer one
+      is already cached or is the one being generated.
     * :meth:`get` / :meth:`pending` / :meth:`error` poll the result.
     * Thread-safe; nothing ever raises into the caller: a failed generation is
       stored as an error string (:meth:`error`), and a new request for the
@@ -200,10 +201,15 @@ class PreviewCache:
         """Ask for a map; returns its key (generation runs in the background)."""
         k = make_key(seed, size, num_players, resources, map_type)
         with self._lock:
+            # the latest request wins: an older waiting one is dropped even
+            # when this one needs no new generation (already cached, or the
+            # one running right now, e.g. the user went back to it)
             if k in self._maps:
                 self._maps.move_to_end(k)
+                self._queued = None
                 return k
             if k == self._running:
+                self._queued = None
                 return k
             self._errors.pop(k, None)
             if self._running is None:

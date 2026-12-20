@@ -602,6 +602,151 @@ def test_grounded_transport_unloads_on_the_spot(monkeypatch):
     assert not atlas.passengers and r.id in w.entities
 
 
+def _storm_events(evs):
+    return [e["type"] for e in evs if e["type"] in ("storm_landing", "storm_crash",
+                                                    "storm_damage")]
+
+
+def test_aircraft_at_ground_height_counts_as_landed(monkeypatch):
+    """Review fix: an aircraft still (or already) at ground / pad height -
+    just lifting off after unloading or after its reload, or about to touch
+    down - is grounded where it is without a landing roll."""
+    force_rolls(monkeypatch, "crash")
+    # an Atlas the very tick after it took off from unloading its infantry
+    w = storm_arena()
+    enemy_alive(w)
+    atlas = _airborne(w, "heavy_heli")
+    atlas.heli_mode = "transport"
+    atlas.bombs = 0
+    r = w.spawn_unit(0, "soldier", T(30), T(30))
+    w.board(atlas, r)
+    w.cmd_unload([atlas.id], T(24), T(20))
+    assert run_until(w, lambda: atlas.carry_state == "unloading", 30.0)
+    assert run_until(w, lambda: atlas.carry_state != "unloading", 30.0)
+    assert atlas.z <= data.LANDED_ALTITUDE + 0.5 and not atlas.touchdown
+    evs = start_storm(w) + collect(w, 4.0)
+    assert atlas.alive and atlas.storm_grounded and atlas.storm_down
+    assert not _storm_events(evs)
+    assert atlas.z == pytest.approx(data.LANDED_ALTITUDE)
+    # a Hawk that just left the pad after reloading (dock released, z = pad)
+    w = storm_arena()
+    enemy_alive(w)
+    air_base(w)
+    hawk = _airborne(w, x=8, y=8)
+    hawk.ammo = 0
+    assert w.start_rearm(hawk, back=(T(30), T(30)))
+    assert run_until(w, lambda: hawk.landed, 30.0)
+    assert run_until(w, lambda: not hawk.landed, 30.0)
+    assert hawk.dock_id is None and hawk.z <= data.PAD_ALTITUDE + 0.5
+    evs = start_storm(w) + collect(w, 4.0)
+    assert hawk.alive and hawk.storm_grounded and hawk.storm_spot is None
+    assert not _storm_events(evs)
+    end_storm(w)
+    run(w, 3.0)
+    assert not hawk.storm_grounded and hawk.z > data.PAD_ALTITUDE + 5    # lifts off after it
+    # an Atlas sinking onto its unloading spot, 1 px above the ground: it
+    # finishes touching down and lets its passengers out where it is
+    w = storm_arena()
+    enemy_alive(w)
+    atlas = _airborne(w, "heavy_heli")
+    atlas.heli_mode = "transport"
+    atlas.bombs = 0
+    r = w.spawn_unit(0, "soldier", T(30), T(30))
+    w.board(atlas, r)
+    w.cmd_unload([atlas.id], T(24), T(20))
+    assert run_until(w, lambda: atlas.carry_state == "landing"
+                     and atlas.z <= data.LANDED_ALTITUDE + 1.0, 30.0)
+    pos = (atlas.x, atlas.y)
+    evs = start_storm(w) + collect(w, 5.0)
+    assert atlas.alive and atlas.storm_grounded and not _storm_events(evs)
+    assert (atlas.x, atlas.y) == pos and not atlas.passengers and r.id in w.entities
+    # still in the air (a few px higher): forced down with a roll as before
+    w = storm_arena()
+    enemy_alive(w)
+    heli = _airborne(w)
+    heli.z = data.LANDED_ALTITUDE + 4.0
+    evs = start_storm(w) + collect(w, 4.0)
+    assert not heli.alive and "storm_crash" in _storm_events(evs)
+
+
+@pytest.mark.parametrize("outcome", ["safe", "damage"])
+def test_sling_vehicle_is_set_down_beside_the_grounded_atlas(monkeypatch, outcome):
+    """Review fix: after a forced landing the vehicle stands next to the
+    grounded Atlas, not under it."""
+    force_rolls(monkeypatch, outcome, 0.5)
+    w = storm_arena()
+    enemy_alive(w)
+    atlas = _airborne(w, "heavy_heli")
+    atlas.heli_mode = "transport"
+    atlas.bombs = 0
+    tank = w.spawn_unit(0, "heavy", T(30), T(30))
+    w.lift(atlas, tank)
+    atlas.z = data.CARRY_ALTITUDE
+    evs = start_storm(w) + collect(w, 8.0)
+    assert atlas.alive and atlas.storm_down and atlas.carried is None
+    assert tank.alive and tank.id in w.entities and tank.carried_by is None
+    assert math.hypot(tank.x - atlas.x, tank.y - atlas.y) >= atlas.radius + tank.radius
+    assert math.hypot(tank.x - atlas.x, tank.y - atlas.y) <= 2 * TILE
+    assert w.pf.passable(int(tank.x // TILE), int(tank.y // TILE))
+    assert of(evs, "unload") and of(evs, "landed")
+
+
+def test_sling_vehicle_unloaded_by_a_grounded_atlas_stands_beside_it(monkeypatch):
+    """A transport touched down with a vehicle when the storm hits finishes
+    unloading - and, staying on the ground, sets the vehicle down beside it."""
+    force_rolls(monkeypatch, "crash")
+    w = storm_arena()
+    enemy_alive(w)
+    atlas = _airborne(w, "heavy_heli")
+    atlas.heli_mode = "transport"
+    atlas.bombs = 0
+    tank = w.spawn_unit(0, "heavy", T(30), T(30))
+    w.lift(atlas, tank)
+    w.cmd_unload([atlas.id], T(24), T(20))
+    assert run_until(w, lambda: atlas.carry_state == "unloading", 30.0)
+    evs = start_storm(w) + collect(w, 6.0)
+    assert atlas.alive and not _storm_events(evs)
+    assert atlas.carried is None and tank.id in w.entities and atlas.storm_down
+    assert math.hypot(tank.x - atlas.x, tank.y - atlas.y) >= atlas.radius + tank.radius
+    # no room beside it (crowded ground): the vehicle stays on the sling
+    w = storm_arena()
+    enemy_alive(w)
+    atlas = _airborne(w, "heavy_heli")
+    tank = w.spawn_unit(0, "heavy", T(30), T(30))
+    w.lift(atlas, tank)
+    _crowd(w, 20, 20)
+    assert not w.storm_set_down(atlas)
+    assert atlas.carried is tank and tank.id not in w.entities
+
+
+def _crowd(w, cx, cy, r=3):
+    """Own tanks on every tile around (cx, cy) up to ``r`` tiles out."""
+    for ox in range(-r, r + 1):
+        for oy in range(-r, r + 1):
+            if (ox, oy) != (0, 0):
+                w.spawn_unit(0, "heavy", T(cx + ox), T(cy + oy))
+
+
+def test_forced_landing_with_a_vehicle_moves_on_when_its_spot_fills_up(monkeypatch):
+    """The ground around the chosen spot fills up before touchdown: the Atlas
+    flies on to a spot with room for both (one roll), the vehicle beside it."""
+    force_rolls(monkeypatch, "safe")
+    w = storm_arena()
+    enemy_alive(w)
+    atlas = _airborne(w, "heavy_heli")
+    tank = w.spawn_unit(0, "heavy", T(30), T(30))
+    w.lift(atlas, tank)
+    atlas.z = data.CARRY_ALTITUDE
+    evs = start_storm(w)
+    sx, sy = atlas.storm_spot
+    _crowd(w, int(sx // TILE), int(sy // TILE))
+    evs += collect(w, 12.0)
+    assert atlas.alive and atlas.storm_down and atlas.carried is None
+    assert math.hypot(atlas.x - sx, atlas.y - sy) > 3 * TILE
+    assert math.hypot(tank.x - atlas.x, tank.y - atlas.y) >= atlas.radius + tank.radius
+    assert len(of(evs, "landed")) == 1 and len(of(evs, "storm_landing")) == 1
+
+
 # ---------------------------------------------------------------------------
 # save / load
 # ---------------------------------------------------------------------------
@@ -697,6 +842,88 @@ def test_ai_lands_its_aircraft_before_the_storm_and_does_not_spam_refusals():
             w.update(SIM_DT)
     assert not any(h.storm_grounded for h in helis if h.alive)
     assert not any(h.alive and h.order == "land" and h.landed for h in helis)
+
+
+def _storm_siege(monkeypatch=None):
+    """A hard AI wave (2 cannon trucks + a sniper + escort) besieging a
+    cannon tower, like test_v3_ai._siege_arena, in a sandstorm game whose
+    storm is moved away until the siege has started."""
+    from wasteland.ai import AIController
+    w = storm_arena()
+    w.storm_start = w.storm_end = 1e9
+    ai = AIController(w, 1, "hard")
+    w.spawn_building(1, "main_building", 8, 29)
+    w.spawn_building(0, "main_building", 54, 29)
+    ct = w.spawn_building(0, "cannon_tower", 47, 30)
+    for y in (26, 34):
+        w.spawn_building(0, "light_tower", 47, y)
+    units = [w.spawn_unit(1, "cannon_truck", T(28), T(29 + i)) for i in range(2)]
+    units.append(w.spawn_unit(1, "sniper", T(27), T(31)))
+    units += [w.spawn_unit(1, "soldier", T(26), T(28 + i)) for i in range(4)]
+    ai._think_intel()
+    ai.wave = [u.id for u in units]
+    ai.wave_size0 = len(units)
+    ai.wave_no = ai.attacks_launched = 1
+    ai._reset_wave_nav()
+    ai.next_attack_t = 1e9
+    ai.wave_target = [ct.x, ct.y, ct.id]
+    events = []
+
+    def step(seconds, until):
+        for _ in range(int(round(seconds / SIM_DT))):
+            w.update(SIM_DT)
+            ai.update(SIM_DT)
+            events.extend(w.drain_events())
+            if until():
+                return True
+        return False
+    # planned in clear weather (sniper spot from its full mark reach)
+    assert step(30.0, lambda: ai.siege is not None)
+    assert ai.marks == 0
+    start_storm(w)
+    return w, ai, units, ct, events, step
+
+
+def _refusals(events, pid=1):
+    return [e for e in events if e["type"] in ("cannot_build", "cannot_move")
+            and e.get("pid") == pid]
+
+
+def test_ai_siege_ends_cleanly_when_the_storm_cuts_the_mark_reach():
+    """Review fix: the sniper's clear-weather spot is too far to mark in the
+    storm and every nearer spot is inside the towers' reach: the siege is
+    given up (trucks pack up) instead of idling through the storm, the wave
+    regroups at home (not into the towers), and no mark is ever refused."""
+    w, ai, units, ct, events, step = _storm_siege()
+    target = ai.siege["target"]
+    assert step(40.0, lambda: ai.siege is None)
+    assert target in ai.siege_failed and ai.marks == 0
+    assert all(t.fortify_state in ("", "undeploying") for t in units[:2])
+    assert not ai.wave
+    assert not _refusals(events)
+    # no new siege while the storm rages; nobody walked into the towers
+    step(15.0, lambda: False)
+    assert ai.siege is None and not _refusals(events)
+    assert all(u.alive for u in units)
+    assert all(math.hypot(u.x - ct.x, u.y - ct.y) > 10 * TILE for u in units)
+
+
+def test_ai_siege_sniper_moves_in_when_the_storm_cuts_its_mark_reach(monkeypatch):
+    """Review fix: with a nearer spot out of every defence's reach the
+    sniper walks in on its line and marks from there."""
+    w, ai, units, ct, events, step = _storm_siege()
+    monkeypatch.setattr(ai, "_danger_at", lambda x, y: 0.0)
+    sspot0 = list(ai.siege["sspot"])
+    sniper = units[2]
+    assert step(40.0, lambda: ai.marks >= 1)
+    assert ai.siege is not None
+    d0 = math.hypot(sspot0[0] - ct.x, sspot0[1] - ct.y)
+    d1 = math.hypot(ai.siege["sspot"][0] - ct.x, ai.siege["sspot"][1] - ct.y)
+    assert d1 < d0 - TILE
+    m = w.mark_of(sniper.id)
+    assert m is not None and math.hypot(m["x"] - sniper.x, m["y"] - sniper.y) \
+        <= w.mark_range_px(sniper)
+    assert not _refusals(events)
 
 
 # ---------------------------------------------------------------------------
