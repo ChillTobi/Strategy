@@ -323,17 +323,27 @@ def validate_world(world) -> None:
             if e.defn is None:
                 raise bad("entity type")
             if e.kind == "unit":
-                # passengers of an Atlas / a Patrol Jeep (sections 13, 15) are
-                # saved inside their carrier: infantry of a known role
-                for pas in getattr(e, "passengers", ()) or ():
-                    if (pas.role not in data.ALL_UNIT_ROLES or pas.defn is None
-                            or not pas.is_infantry
-                            or not all(_finite(v) for v in (pas.hp, pas.max_hp))):
-                        raise bad("passengers")
+                _check_passengers(e, bad)
     except SaveError:
         raise
     except Exception as exc:
         raise bad(exc.__class__.__name__) from exc
+
+
+def _check_passengers(e, bad) -> None:
+    """Passengers of an Atlas / a Patrol Jeep (sections 13, 15) are saved inside
+    their carrier: infantry of a known role.  A transport boat (section 52)
+    also carries ground vehicles, which keep their own (infantry) riders."""
+    boat = bool(getattr(e.defn, "boat_transport", False))
+    for pas in getattr(e, "passengers", ()) or ():
+        if (pas.role not in data.ALL_UNIT_ROLES or pas.defn is None
+                or not all(_finite(v) for v in (pas.hp, pas.max_hp))):
+            raise bad("passengers")
+        if pas.is_infantry:
+            continue
+        if not boat or pas.defn.naval or pas.defn.flying or not pas.defn.carryable:
+            raise bad("passengers")
+        _check_passengers(pas, bad)
 
 
 def list_saves(include_quicksave: bool = True) -> List[dict]:

@@ -1726,6 +1726,63 @@ def _oil_tanker(f, P) -> UnitModel:
     return UnitModel(body=m, muzzle=(20.0, 6.0))
 
 
+def _landing_craft(f, P) -> UnitModel:
+    """Transport boat (section 52): a flat, open well deck between high side walls,
+    a bow ramp, a small stern wheelhouse and a twin flak gun on a ring behind it.
+    Extras ``load1`` .. ``load3``: crates / vehicles' outlines and troops on deck."""
+    coal = f == "coalition"
+    m = Model()
+    hullc = P.metal if coal else P.rust2
+    side = P.main if coal else P.rust
+    deck = P.dark if coal else P.rust3
+    pts = []
+    for s_ in (-1, 1):
+        pts += [(-19.0, 8.0 * s_, 0.6), (15.0, 8.0 * s_, 0.6),
+                (-19.5, 8.8 * s_, 4.4), (16.0, 8.8 * s_, 4.4)]
+    m.add(hull(pts, hullc))
+    m.add(box_at(-18.5, -8.4, 2.4, 15.5, 8.4, 2.9, (0, 0, 0), team=True))      # team band
+    m.add(box_at(-19.0, -7.0, 4.4, 15.0, 7.0, 4.8, deck))                       # well deck
+    for s_ in (-1, 1):                                                           # side walls
+        ya, yb = sorted((s_ * 7.0, s_ * 8.8))
+        m.add(box_at(-19.5, ya, 4.4, 16.0, yb, 8.2, side))
+        m.add(box_at(-19.5, ya, 8.2, 16.0, yb, 8.7, P.hazard if coal else P.metal2))
+        for x in (-12.0, -4.0, 4.0, 12.0):                                       # ribs
+            m.add(box_at(x - 0.4, s_ * 6.6 - 0.4, 4.8, x + 0.4, s_ * 6.6 + 0.4, 7.6, P.metal2))
+    # bow ramp (raised), hinged at the front of the deck
+    m.add(box_at(15.0, -7.4, 4.4, 16.8, 7.4, 10.6, P.metal2 if coal else P.plate))
+    m.add(box_at(16.8, -6.6, 5.0, 17.4, 6.6, 9.8, P.hazard))
+    for y in (-5.0, 0.0, 5.0):
+        m.add(beam((15.6, y, 10.6), (12.0, y * 1.1, 8.7), 0.6, 0.6, P.gun))      # ramp chains
+    # stern wheelhouse
+    m.add(box_at(-19.0, -6.6, 4.8, -13.0, 6.6, 12.0, P.concrete if coal else P.rust3))
+    m.add(box_at(-19.4, -7.0, 12.0, -12.6, 7.0, 12.8, P.dark))
+    m.add(box_at(-13.05, -5.6, 8.8, -12.9, 5.6, 11.2, P.glass, shine=0.9))
+    m.add(box_at(-18.0, -2.0, 12.8, -16.0, 2.0, 13.6, (0, 0, 0), team=True))
+    m.add(cyl_between((-17.0, 4.0, 12.8), (-17.0, 4.0, 18.0), 0.2, 4, P.metal2, fragile=True))
+    # gun ring on the wheelhouse roof
+    m.add(cylinder(3.2, 0.8, 10, P.metal2 if coal else P.rust2, x=-15.6, y=0.0, z=12.8))
+    # deck cargo (extras)
+    crate = P.olive if coal else P.rust
+    load1 = Model([box_at(4.0, -5.6, 4.8, 13.0, -0.6, 8.6, crate),
+                   box_at(4.6, -5.0, 8.6, 12.4, -1.2, 9.2, P.dark)])
+    load2 = Model([load1, box_at(4.0, 0.6, 4.8, 13.0, 5.6, 8.6, crate),
+                   box_at(-6.0, -5.6, 4.8, 2.6, -0.6, 8.2, P.khaki if coal else P.plate)])
+    load3 = Model([load2, box_at(-6.0, 0.6, 4.8, 2.6, 5.6, 8.2, crate),
+                   box_at(-11.6, -4.0, 4.8, -7.4, 4.0, 7.6, P.metal2)])
+    # twin flak gun (turret)
+    t = Model()
+    tc = P.main2 if coal else P.rust3
+    t.add(cylinder(2.8, 0.9, 10, P.gun, z=13.6))
+    t.add(box_at(-2.2, -2.0, 14.5, 1.8, 2.0, 17.0, tc))
+    for s_ in (-1, 1):
+        t.add(cylinder(1.1, 2.0, 8, P.dark, x=-0.6, y=s_ * 3.0, z=14.8))         # ammo drums
+        t.add(cyl_between((1.8, s_ * 1.0, 16.0), (9.0, s_ * 1.0, 19.0), 0.45, 6, P.gun))
+        t.add(cyl_between((9.0, s_ * 1.0, 19.0), (9.8, s_ * 1.0, 19.4), 0.65, 6, P.gun))
+    t.add(box_at(-2.0, -2.1, 17.0, 0.6, 2.1, 17.6, (0, 0, 0), team=True))
+    return UnitModel(body=m, turret=t, turret_mount=(-15.6, 0.0), muzzle=(9.8, 19.4),
+                     extras={"load1": load1, "load2": load2, "load3": load3})
+
+
 def _harbor(f, P):
     """Harbor (3 x 3 tiles): a concrete quay across the footprint (the part over water
     is the pier), a warehouse, a gantry crane, bollards and a cannon turret."""
@@ -1826,6 +1883,7 @@ def _sea_oil_rig(f, P):
 
 _UNIT_BUILDERS = {
     "oil_tanker": _oil_tanker,
+    "landing_craft": _landing_craft,
     "flame_tank": _flame_tank,
     "bulldozer": _bulldozer,
     "harvester": _harvester,

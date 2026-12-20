@@ -923,7 +923,12 @@ class WorldRenderer:
             extras.append("scanner")
         if getattr(u, "plated", False):
             extras.append("plates")         # the Raiders' heavy armor (section 13)
-        if getattr(u.defn, "ground_transport", False):
+        if getattr(u.defn, "boat_transport", False):
+            # transport boat (section 52): cargo on deck by the slots taken
+            slots = int(getattr(u, "cargo_slots", 0) or 0)
+            if slots:
+                extras.append("load1" if slots <= 7 else "load2" if slots <= 14 else "load3")
+        elif getattr(u.defn, "ground_transport", False):
             # Patrol Jeep (section 15): soldiers on the rear bench, MedVehicle look
             n = len(getattr(u, "passengers", ()) or ())
             if n:

@@ -4371,3 +4371,75 @@ Tests: `tests/test_v51_ship_sounds.py`.
 - `ship_sink` (hull groan and tearing metal, inrushing water, rising bubbles), scheduled 0.25 s
   after the explosion when a ship is destroyed (`_unit_naval(role)`).
 - No simulation change: the new event field is ignored by everything but the sound layer.
+
+## 52. Transport boat
+
+User request: a transport boat for both sides that carries 5 vehicles or 20 troopers, has an AA
+gun and costs 1200. Builds on section 49 (harbor, ships, `World.npf`, `_ship_path`) and on the
+troop transports of sections 13 and 15 (`passengers`, `load_ids`, `carry_state`, `cmd_load` /
+`cmd_board` / `board`, `_update_board`). Tests: `tests/test_v52_landing_craft.py`.
+
+**Data.** Role `landing_craft` ("Landing Craft" / "Scrap Ferry"), built at the harbor
+(`harbor.produces` = `("oil_tanker", "landing_craft")`), cost 1200 for both factions
+(`_FLAT_COST_UNITS`), medium armour, hp 1000 (Raiders 850), speed 42 (slower than harvester and
+bulldozer), radius 18, `naval=True`, `troop_capacity=20`, new `UnitDef.vehicle_capacity=5`.
+`UnitDef.boat_transport` = naval and `troop_capacity > 0`; such a boat is also
+`ground_transport` (it does not fly), so the jeep paths (HUD passengers block, UNLOAD button,
+passengers riding along, right-click LOAD / BOARD, `_loader`) apply; the differences are
+branched on `boat_transport`. Weapon `boat_flak` ("Deck Flak", 20 dmg, 8 tiles, flak,
+`targets_ground=False`): air targets only; sound "flak".
+
+**Slots.** `data.BOAT_VEHICLE_SLOTS = 4`: a vehicle takes 4 of the 20 slots, an infantry unit 1,
+at most `vehicle_capacity` vehicles - so 5 vehicles OR 20 troopers OR a mix (3 vehicles + 8
+troopers). `Unit.slot_of(e)`, `cargo_slots`, `cargo_vehicles`, `vehicle_room`; `cargo_room` is
+now "free slots" (unchanged for every other carrier: all their passengers take 1).
+Eligible (`World.boat_can_load`): own ground units only - infantry, and vehicles with
+`defn.carryable` (category "vehicle": tanks, artillery, harvesters, bulldozers, jeeps, IFVs)
+that are not ships, not flying, not fortified / switching modes (`immobile`) and not carrying
+a slung vehicle. Vehicles keep their own passengers (an IFV with riders stays loaded; the
+riders do not take boat slots). Everything on board is in `boat.passengers` (vehicles too);
+`World._all_entities` / `_inner_entities` walk nested cargo, `carrier_of` finds a rider of a
+vehicle on a boat (its vehicle), and the passengers follow the boat (riders of a carried
+vehicle too). Saves nest as before (`Unit.to_dict`); `saveload._check_passengers` accepts
+vehicles only inside a boat, recursively.
+
+**Loading at a shore.** `World.boat_berth(boat, x, y, max_tiles, ground_from=None)` ->
+`(berth, shore)`: the passable land tile (no building, not a bridge deck; in the ground
+component of the first of `ground_from` when given) nearest (x, y) within `max_tiles` that has
+an open-water neighbour (8 neighbours, not a bridge) in the boat's own water body; the berth is
+that water tile (diagonal +0.2 tiles, a berth another ship sits on +4 tiles). `cmd_board(ids,
+boat)` (right-click on the own boat with ground units; `_smart_plan` gives them `"board"`,
+smart action "pickup") and `cmd_load([boat], ids)` (boat selected + right-click / LOAD on own
+units) go through `_boat_take` (nearest first, slot rule, a pickup in progress counts its
+pending units) and `_order_load`, which looks for a berth near the units' centre
+(`BOAT_PICKUP_SEARCH` = 30 tiles); none -> `cannot_move` "No shore the boat can reach".
+The boat gets order `"pickup"`, `land_pos` = berth, new `Unit.shore_pos` = the land point
+(saved), `carry_state` `"to_unit"` (sailing, `_sail_to_berth`, at most `MAX_BERTH_TRIES` path
+attempts) -> `"loading"` (waiting, shooting, `BOARD_PATIENCE` as for the jeep). Infantry and
+vehicles get order `"board"` (`_update_board_boat`): they go to `shore_pos`, wait there until
+the boat has arrived and get in within `BOAT_BOARD_REACH` (1.5) tiles of its edge
+(`World.board`, event `pickup` with `boat`, `vehicle`, `infantry`).
+
+**Unloading.** UNLOAD button / U (`cmd_unload_here`; the HUD button calls it for boats): only
+where the boat touches a shore (`World.boat_shore`: a land tile centre within
+`BOAT_SHORE_REACH` = 1.8 tiles), else `unload_failed` "Move the boat to a shore". Alt +
+right-click on land (`InputController.unload_at_units` now includes loaded boats) /
+`cmd_unload(ids, x, y)`: berth nearest (x, y) within `BOAT_UNLOAD_SEARCH` = 8 tiles (none:
+`unload_failed` "No shore the boat can reach there"), order `"unload"` (`"to_drop"` ->
+`"unloading"`), then `World.boat_unload(boat, shore)` puts vehicles first, then infantry on
+free land spots around the shore point (`drop_spot`, 4 tiles, no decks; vehicles need room of
+their own). Who does not fit stays on board (`unload_failed` "no_room" after
+`UNLOAD_PATIENCE`). Event `unload` with `boat`, `count`, `vehicles`. The HUD shows reasons
+other than "no_land" / "no_room" verbatim.
+
+**Destruction.** A sinking boat kills everyone on board (no bail-out; vehicles and their riders
+too, `kill(..., blast=False)`: no harvester blast), each counted as a lost / killed unit.
+
+**Front end.** Model `models._landing_craft` (flat well deck, raised bow ramp, stern wheelhouse,
+twin flak turret on its roof, team bands; extras `load1`..`load3`, picked by the view from the
+slots taken). HUD: "CARGO n veh + m inf / s/20 slots" with a bar, loading / not-at-a-shore
+lines, UNLOAD tooltip; right-click preview "BOARD" / "LOAD". Sound: the ship loop and horn of
+section 51; boarding / unloading over the ramp is a clunk (heavier for vehicles).
+
+**AI.** None: the AI never builds harbors in the water and `landing_craft` is not in
+`ARMY_ROLES`; its jeep ferrying (`_pack_carriers`, `_hold_lz`) skips naval carriers.

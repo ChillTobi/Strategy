@@ -5583,7 +5583,7 @@ class AIController:
         the IFVs / Patrol Jeeps of the wave, so one lift carries both."""
         w = self.world
         carriers = [u for u in here if u.defn.ground_transport and u.cargo_room > 0
-                    and _dist(u.x, u.y, pz[0], pz[1]) < LIFT_PZ_TILES * TILE]
+                    and not u.defn.naval and _dist(u.x, u.y, pz[0], pz[1]) < LIFT_PZ_TILES * TILE]
         if not carriers:
             return
         inf = [u for u in here if u.is_infantry and u.order == "idle" and not u.moving
@@ -5602,7 +5602,8 @@ class AIController:
         """Landed units hold the landing zone: riders get out, they fight
         what comes close and idle ones stay within ``LIFT_HOLD_TILES``."""
         w = self.world
-        riders = [u.id for u in there if u.defn.ground_transport and u.passengers]
+        riders = [u.id for u in there if u.defn.ground_transport and u.passengers
+                  and not u.defn.naval]
         if riders:
             w.cmd_unload_here(riders)
         enemies = set(self._enemy_pids())
