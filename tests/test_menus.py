@@ -97,9 +97,13 @@ def test_main_menu_buttons(app):
 def test_new_game_screen_options(app):
     click(app, button(app.top, "NEW GAME").rect.center)
     ng = app.top
-    click(app, ng.cards[1].center)
-    assert ng.faction == "raiders"
-    diff = widget(ng, Segmented, "Difficulty")
+    dd = ng.faction_dds[0]                 # the human's faction (slot 0)
+    click(app, dd.box.center)
+    assert dd.open
+    lr = dd._list_rect()
+    click(app, (lr.x + 10, lr.y + 2 + Dropdown.ROW_H + 5))     # second entry: Rust Raiders
+    assert ng.faction == "raiders" and not dd.open
+    diff = ng.diff_segs[1]                 # the AI opponent's difficulty
     click(app, diff._cells()[2].center)
     assert ng.difficulty == "hard"
     fog = widget(ng, Toggle)

@@ -1,0 +1,334 @@
+"""Map preview for the New Game screen.
+
+Two parts, both independent of the simulation (no ``world`` / ``entities``):
+
+* :func:`render_preview` draws a small top-down picture of a
+  :class:`~wasteland.mapgen.GameMap`: the minimap tile colours with light hill
+  shading, oil fields as dark dots and a numbered marker in the player's
+  colour on every start.  Costs a few milliseconds, so it runs on the UI
+  thread.
+* :class:`PreviewCache` generates the maps themselves in a background thread
+  (``GameMap.generate`` takes 0.03 s on a small map and up to ~0.4 s on a
+  giant one, too long for the UI thread), keeps the last few in an LRU and
+  never raises into the UI.
+
+Typical use (the caller debounces option changes itself)::
+
+    key = cache.request(seed, "giant", 6, "mid", "mountain")
+    m = cache.get(key)
+    if m is None:
+        draw "Generating..." (or cache.error(key))
+    else:
+        surf = cache.surface(key, 300, colors)
+"""
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
+
+import pygame
+
+from . import data
+from .mapgen import MOUNTAIN, WATER, GameMap
+from .settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_LEVELS
+from .terrain import MINIMAP_COLORS
+
+Color = Tuple[int, int, int]
+Key = Tuple[int, int, int, str, str]
+
+#: colour of an oil field dot (with a light rim so it shows on dark ground)
+OIL_DOT = (12, 10, 10)
+OIL_RIM = (210, 180, 90)
+
+
+def _shaded_tiles(m: GameMap) -> pygame.Surface:
+    """One pixel per tile: minimap colours with a light hill shading."""
+    w = m.width
+    h = m.height
+    t = m.tiles
+    hs = m.heights
+    wdepth = getattr(m, "_water_depth", None)
+    pal = [MINIMAP_COLORS.get(i, (0, 0, 0)) for i in range(256)]
+    buf = bytearray(w * h * 3)
+    j = 0
+    for y in range(h):
+        row = y * w
+        up = row - w if y > 0 else row
+        for x in range(w):
+            i = row + x
+            tt = t[i]
+            c = pal[tt]
+            if tt == MOUNTAIN:
+                k = 0.75 + hs[i] / 64.0 * 0.55
+            elif tt == WATER:
+                k = 1.0 - min(4, wdepth[i] if wdepth else 1) * 0.07
+            else:
+                # lit from the top left: brighter where the ground rises
+                # towards the light, darker on the far slopes
+                nb = hs[up + x - 1] if x > 0 else hs[up + x]
+                k = 1.0 + (hs[i] - nb) * 0.03
+                k = 0.8 if k < 0.8 else (1.2 if k > 1.2 else k)
+            r = int(c[0] * k)
+            g = int(c[1] * k)
+            b = int(c[2] * k)
+            buf[j] = 255 if r > 255 else r
+            buf[j + 1] = 255 if g > 255 else g
+            buf[j + 2] = 255 if b > 255 else b
+            j += 3
+    out = pygame.Surface((w, h))
+    out.blit(pygame.image.frombuffer(bytes(buf), (w, h), "RGB"), (0, 0))
+    return out
+
+
+def render_preview(game_map: GameMap, size_px: int,
+                   colors: Optional[Sequence[Color]] = None,
+                   num_players: Optional[int] = None) -> pygame.Surface:
+    """A ``size_px`` x ``size_px`` picture of ``game_map``.
+
+    Tiles in their minimap colours (lightly hill-shaded), oil fields as dark
+    dots, and a circle in the player's colour with the 1-based player number
+    on each of the first ``num_players`` (default: the map's) starts.
+    ``colors`` are the player colours in pid order (default
+    ``data.PLAYER_COLORS``)."""
+    size_px = max(16, int(size_px))
+    m = game_map
+    small = _shaded_tiles(m)
+    if size_px == m.width:
+        surf = small
+    elif size_px > m.width * 2:
+        # big upscale: nearest-neighbour to 2x the size first keeps the tiles
+        # crisp, smoothscale then only softens the edges
+        k = max(1, size_px // m.width)
+        surf = pygame.transform.smoothscale(
+            pygame.transform.scale(small, (m.width * k, m.height * k)), (size_px, size_px))
+    else:
+        surf = pygame.transform.smoothscale(small, (size_px, size_px))
+    sc = size_px / m.width
+    # oil fields
+    rad = max(2, int(round(sc * 1.4)))
+    for f in m.oil_fields:
+        x = (sum(p[0] for p in f.tiles) / len(f.tiles) + 0.5) * sc
+        y = (sum(p[1] for p in f.tiles) / len(f.tiles) + 0.5) * sc
+        pygame.draw.circle(surf, OIL_RIM, (int(x), int(y)), rad + 1)
+        pygame.draw.circle(surf, OIL_DOT, (int(x), int(y)), rad)
+    # start markers
+    if num_players is None:
+        num_players = m.num_players
+    pal = list(colors) if colors else list(data.PLAYER_COLORS)
+    starts = m.start_positions[:max(0, int(num_players))]
+    mr = max(6, int(round(size_px * 0.036)))
+    for p, (sx, sy) in enumerate(starts):
+        col = tuple(pal[p % len(pal)]) if pal else (220, 220, 220)
+        draw_start_marker(surf, (int((sx + 1.5) * sc), int((sy + 1.5) * sc)), mr, col, p + 1)
+    return surf
+
+
+def draw_start_marker(surf: pygame.Surface, pos: Tuple[int, int], radius: int,
+                      color: Color, number: int) -> None:
+    """A numbered start marker: a disc in ``color`` with a dark outline."""
+    x, y = pos
+    pygame.draw.circle(surf, (12, 12, 12), (x, y), radius + 2)
+    pygame.draw.circle(surf, (235, 230, 215), (x, y), radius + 1)
+    pygame.draw.circle(surf, color, (x, y), radius)
+    lum = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
+    ink = (15, 15, 15) if lum > 150 else (250, 250, 245)
+    try:
+        from .ui_widgets import font
+        img = font(max(9, int(radius * 1.45)), bold=True).render(str(number), True, ink)
+    except (pygame.error, OSError, RuntimeError):  # pragma: no cover - no font module
+        return
+    surf.blit(img, img.get_rect(center=(x, y + 1)))
+
+
+# ---------------------------------------------------------------------------
+# background generation
+# ---------------------------------------------------------------------------
+
+def make_key(seed: int, size, num_players: int, resources: str = "mid",
+             map_type: str = "mixed") -> Key:
+    """Normalised cache key: equal keys always give the same map."""
+    if isinstance(size, str):
+        size = MAP_SIZES.get(size, MAP_SIZES["medium"])
+    return (int(seed), int(size), max(1, min(MAX_PLAYERS, int(num_players))),
+            resources if resources in RESOURCE_LEVELS else "mid",
+            map_type if map_type in MAP_TYPES else "mixed")
+
+
+def _generate(key: Key) -> GameMap:
+    seed, size, np_, resources, map_type = key
+    return GameMap.generate(seed, size, np_, resources=resources, map_type=map_type)
+
+
+class PreviewCache:
+    """Generates preview maps in a background thread; LRU of the last few.
+
+    * :meth:`request` returns the key at once.  A map already in the cache is
+      reused; otherwise it is generated in a daemon thread.  At most one
+      generation runs at a time: a request made meanwhile waits, and a newer
+      request replaces (drops) an older waiting one, also when the newer one
+      is already cached or is the one being generated.
+    * :meth:`get` / :meth:`pending` / :meth:`error` poll the result.
+    * Thread-safe; nothing ever raises into the caller: a failed generation is
+      stored as an error string (:meth:`error`), and a new request for the
+      same key tries again.
+
+    The cached maps are shared: callers must not change them (a game started
+    from the menu must generate or copy its own map).
+    """
+
+    def __init__(self, max_maps: int = 6,
+                 generate: Optional[Callable[[Key], GameMap]] = None):
+        self.max_maps = max(1, int(max_maps))
+        self._generate = generate or _generate
+        self._lock = threading.Lock()
+        self._maps: "OrderedDict[Key, GameMap]" = OrderedDict()
+        self._errors: Dict[Key, str] = {}
+        self._running: Optional[Key] = None
+        self._queued: Optional[Key] = None
+        self._thread: Optional[threading.Thread] = None
+        self._done = threading.Condition(self._lock)
+        #: rendered surfaces (UI thread only): (key, size, colours, np) -> Surface
+        self._surfaces: "OrderedDict[Hashable, pygame.Surface]" = OrderedDict()
+        #: number of maps generated so far (for tests / stats)
+        self.generated = 0
+
+    key = staticmethod(make_key)
+
+    # -- requests ---------------------------------------------------------
+    def request(self, seed: int, size, num_players: int, resources: str = "mid",
+                map_type: str = "mixed") -> Key:
+        """Ask for a map; returns its key (generation runs in the background)."""
+        k = make_key(seed, size, num_players, resources, map_type)
+        with self._lock:
+            # the latest request wins: an older waiting one is dropped even
+            # when this one needs no new generation (already cached, or the
+            # one running right now, e.g. the user went back to it)
+            if k in self._maps:
+                self._maps.move_to_end(k)
+                self._queued = None
+                return k
+            if k == self._running:
+                self._queued = None
+                return k
+            self._errors.pop(k, None)
+            if self._running is None:
+                self._start(k)
+            else:
+                self._queued = k          # supersedes any older waiting request
+        return k
+
+    def _start(self, k: Key) -> None:
+        """Start the worker for ``k`` (lock held)."""
+        self._running = k
+        th = threading.Thread(target=self._work, args=(k,), name="map-preview", daemon=True)
+        self._thread = th
+        try:
+            th.start()
+        except RuntimeError as e:  # pragma: no cover - cannot start threads
+            self._running = None
+            self._errors[k] = f"{type(e).__name__}: {e}"
+
+    def _work(self, k: Key) -> None:
+        while True:
+            try:
+                m = self._generate(k)
+                err = None
+            except Exception as e:  # noqa: BLE001 - never raise into the UI
+                m = None
+                err = f"{type(e).__name__}: {e}"
+            with self._lock:
+                if m is not None:
+                    self._maps[k] = m
+                    self._maps.move_to_end(k)
+                    while len(self._maps) > self.max_maps:
+                        self._maps.popitem(last=False)
+                    self.generated += 1
+                else:
+                    self._errors[k] = err or "failed"
+                nxt = self._queued
+                self._queued = None
+                if nxt is not None and nxt in self._maps:
+                    nxt = None
+                self._running = nxt
+                if nxt is None:
+                    self._thread = None
+                self._done.notify_all()
+                if nxt is None:
+                    return
+            k = nxt
+
+    # -- results ----------------------------------------------------------
+    def get(self, key: Key) -> Optional[GameMap]:
+        """The finished map for ``key``, or None (not requested / pending / failed)."""
+        with self._lock:
+            m = self._maps.get(key)
+            if m is not None:
+                self._maps.move_to_end(key)
+            return m
+
+    def pending(self, key: Key) -> bool:
+        """True while ``key`` is being generated or waiting to be."""
+        with self._lock:
+            return key == self._running or key == self._queued
+
+    def error(self, key: Key) -> Optional[str]:
+        """Why the last generation of ``key`` failed (None if it did not)."""
+        with self._lock:
+            return self._errors.get(key)
+
+    def busy(self) -> bool:
+        """True while any generation is running or queued."""
+        with self._lock:
+            return self._running is not None or self._queued is not None
+
+    def wait(self, key: Key, timeout: float = 10.0) -> Optional[GameMap]:
+        """Block until ``key`` is ready (or failed / dropped); for tests and
+        callers that really need the map now."""
+        with self._done:
+            self._done.wait_for(
+                lambda: key in self._maps or key in self._errors
+                or (key != self._running and key != self._queued), timeout)
+            return self._maps.get(key)
+
+    def surface(self, key: Key, size_px: int, colors: Optional[Sequence[Color]] = None,
+                num_players: Optional[int] = None) -> Optional[pygame.Surface]:
+        """:func:`render_preview` of the map for ``key`` (None until it is
+        ready), cached per size / colours.  Call from the UI thread only."""
+        m = self.get(key)
+        if m is None:
+            return None
+        cols = tuple(tuple(c) for c in colors) if colors else None
+        skey = (key, int(size_px), cols, num_players)
+        s = self._surfaces.get(skey)
+        if s is None:
+            s = render_preview(m, size_px, cols, num_players)
+            self._surfaces[skey] = s
+            while len(self._surfaces) > 2 * self.max_maps:
+                self._surfaces.popitem(last=False)
+        else:
+            self._surfaces.move_to_end(skey)
+        return s
+
+    def clear(self) -> None:
+        """Forget every finished map and surface (a running generation goes on)."""
+        with self._lock:
+            self._maps.clear()
+            self._errors.clear()
+        self._surfaces.clear()
+
+
+def caption(size, map_type: str, num_players: int) -> str:
+    """Preview caption, e.g. ``"Giant 196x196 - Mountain - 6 players"``."""
+    from .settings import MAP_TYPE_NAMES
+    if isinstance(size, str):
+        name, n = size, MAP_SIZES.get(size, 0)
+    else:
+        n = int(size)
+        name = next((k for k, v in MAP_SIZES.items() if v == n), f"{n}")
+    return (f"{name.title()} {n}x{n} - {MAP_TYPE_NAMES.get(map_type, map_type.title())}"
+            f" - {int(num_players)} players")
+
+
+__all__ = ["render_preview", "draw_start_marker", "PreviewCache", "make_key", "caption",
+           "OIL_DOT", "OIL_RIM"]

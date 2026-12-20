@@ -48,7 +48,7 @@ from typing import Dict, Optional, Tuple
 
 import pygame
 
-from . import data, models
+from . import data, models, stormfx
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
 K = HEIGHT_SCALE
@@ -184,6 +184,31 @@ class WorldRenderer:
                 fx.pid_factions = {p.id: p.faction for p in world.players}
             except (AttributeError, TypeError):
                 pass
+        #: section 26: owner -> trim colour, only for players whose colour is
+        #: not their faction's (a duel draws exactly as before)
+        self._pcolors: Dict[int, tuple] = {}
+        for p in getattr(world, "players", None) or ():
+            col = getattr(p, "color", None)
+            f = data.FACTIONS.get(getattr(p, "faction", None))
+            if col is not None and f is not None and tuple(col) != tuple(f.color):
+                self._pcolors[p.id] = tuple(col)
+        if fx is not None:
+            fx.pid_colors = dict(self._pcolors)
+
+    def _ckw(self, e) -> dict:
+        """``color=`` keyword for the sprite calls of ``e``'s owner (empty for
+        the faction colour, so sprite banks without colours keep working)."""
+        col = self._pcolors.get(getattr(e, "owner", None)) if self._pcolors else None
+        return {"color": col} if col is not None else {}
+
+    def owner_color(self, owner, faction=None):
+        """Colour of player ``owner`` (rally flags, accents); ``faction``'s
+        colour if the world has no such player."""
+        try:
+            return tuple(self.world.players[owner].color)
+        except (AttributeError, IndexError, TypeError):
+            f = data.FACTIONS.get(faction)
+            return tuple(f.color) if f is not None else _OWN_SEL
 
     # ------------------------------------------------------------------
     # visibility
@@ -439,6 +464,8 @@ class WorldRenderer:
                 self.terrain.draw_fog(surf, cam_x, cam_y, vr, player)
         if own_missiles:
             self._draw_projectiles(surf, own_missiles, ox, oy, vr)
+        # ---- sandstorm haze and blowing sand (section 27) ------------------
+        self._draw_storm(surf, vr, cam_x, cam_y)
 
         # ---- overlays ------------------------------------------------------
         self._draw_reveals(surf, viewer_pid, ox, oy, vr)
@@ -521,8 +548,8 @@ class WorldRenderer:
     def _building_sprite(self, b, state: str):
         sp = self.sprites
         if self._is_wall(b) and hasattr(sp, "wall"):
-            return sp.wall(b.faction, self._wall_mask(b), state)
-        return sp.building(b.faction, b.role, state)
+            return sp.wall(b.faction, self._wall_mask(b), state, **self._ckw(b))
+        return sp.building(b.faction, b.role, state, **self._ckw(b))
 
     @staticmethod
     def _switched_off(b) -> bool:
@@ -555,7 +582,7 @@ class WorldRenderer:
         else:
             ov = self._overlay_stage(b)
             if ov:
-                o = sp.building_overlay(b.faction, b.role, ov)
+                o = sp.building_overlay(b.faction, b.role, ov, **self._ckw(b))
                 if o is not None:
                     if off:
                         o = sp.dimmed(o, self.DISABLED_DIM)
@@ -567,11 +594,12 @@ class WorldRenderer:
                                               os_.get_height()))
             cx = (b.tx + b.w / 2.0) * TILE + ox
             cy = (b.ty + b.h / 2.0) * TILE + oy
-            t = sp.building_turret(b.faction, b.role, getattr(b, "turret_angle", 0.0))
+            t = sp.building_turret(b.faction, b.role, getattr(b, "turret_angle", 0.0),
+                                   **self._ckw(b))
             if t is not None:
                 ts, (tax, tay) = sp.dimmed(t, self.DISABLED_DIM) if off else t
                 surf.blit(ts, (cx + tax, cy + tay))
-            spin = (sp.building_spinner(b.faction, b.role, self._spinner_angle(b))
+            spin = (sp.building_spinner(b.faction, b.role, self._spinner_angle(b), **self._ckw(b))
                     if hasattr(sp, "building_spinner") else None)
             if spin is not None:
                 ts, (tax, tay) = sp.dimmed(spin, self.DISABLED_DIM) if off else spin
@@ -667,8 +695,9 @@ class WorldRenderer:
         anim = getattr(u, "anim", 0.0)
         flying = getattr(u.defn, "flying", False)
         grounded = bool(getattr(u, "touchdown", False)) or (
-            getattr(u, "dock_id", None) is not None and flying
-            and hasattr(u, "target_altitude") and z <= u.target_altitude() + 0.5)
+            (getattr(u, "dock_id", None) is not None
+             or (getattr(u, "storm_grounded", False) and getattr(u, "storm_spot", 1) is None))
+            and flying and hasattr(u, "target_altitude") and z <= u.target_altitude() + 0.5)
         if z > 0 and flying and not grounded:
             z += math.sin(anim * 2.3 + u.id) * 1.2          # gentle hover bob
         falling = self._scanner_fall(u)
@@ -683,10 +712,11 @@ class WorldRenderer:
         if u.defn.category == "infantry" and getattr(u, "moving", False):
             frame = (0, 1, 0, 2)[int(anim * 7.0) % 4]
         variant = self._body_variant(u)
+        ckw = self._ckw(u)
         if variant:
-            spr = sp.unit_body(u.faction, u.role, u.angle, frame, variant)
+            spr = sp.unit_body(u.faction, u.role, u.angle, frame, variant, **ckw)
         else:
-            spr = sp.unit_body(u.faction, u.role, u.angle, frame)
+            spr = sp.unit_body(u.faction, u.role, u.angle, frame, **ckw)
         hidden = getattr(u, "hidden", False) and hasattr(sp, "translucent")
         if hidden:
             spr = sp.translucent(spr, self.HIDDEN_ALPHA)
@@ -696,9 +726,10 @@ class WorldRenderer:
         tv = self._turret_variant(u)
         if tv:
             t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle,
-                               variant=tv)
+                               variant=tv, **ckw)
         else:
-            t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle)
+            t = sp.unit_turret(u.faction, u.role, getattr(u, "turret_angle", u.angle), u.angle,
+                               **ckw)
         if t is not None:
             ts, (tax, tay) = t
             surf.blit(ts, (sx + tax, sy + tay))
@@ -871,9 +902,10 @@ class WorldRenderer:
         ang = heli.angle
         vx = sx - math.sin(ang) * swing
         vy = sy + hang * K + math.cos(ang) * swing
-        s, (ax, ay) = sp.unit_body(cargo.faction, cargo.role, ang)
+        ckw = self._ckw(cargo)
+        s, (ax, ay) = sp.unit_body(cargo.faction, cargo.role, ang, **ckw)
         surf.blit(s, (vx + ax, vy + ay))
-        t = sp.unit_turret(cargo.faction, cargo.role, ang, ang)
+        t = sp.unit_turret(cargo.faction, cargo.role, ang, ang, **ckw)
         if t is not None:
             ts, (tax, tay) = t
             surf.blit(ts, (vx + tax, vy + tay))
@@ -1804,7 +1836,7 @@ class WorldRenderer:
             pygame.draw.line(surf, (230, 230, 210), (sx + ux * t, sy + uy * t),
                              (sx + ux * t1, sy + uy * t1), 1)
             t += dash * 2
-        col = data.FACTIONS.get(b.faction).color if b.faction in data.FACTIONS else _OWN_SEL
+        col = self.owner_color(b.owner, b.faction)       # the owner's flag (section 26)
         pygame.draw.ellipse(surf, (20, 20, 20), (rx - 4, ry - 2, 8, 4))
         pygame.draw.line(surf, (220, 220, 210), (rx, ry), (rx, ry - 14), 1)
         wave = math.sin(self.anim_time * 6.0) * 1.5
@@ -2075,6 +2107,12 @@ class WorldRenderer:
             self._ring(surf, c, rad + 2 * pulse, (40, 10, 8), 3)
             self._ring(surf, c, rad + 2 * pulse, col, 1)
             self._ring(surf, c, rad * 0.45, col, 1, 8, -self.anim_time)
+            scatter = float(m.get("scatter") or 0.0)
+            if scatter > 0.0 and rad - scatter > 6.0:
+                # sandstorm (section 27): the outer circle is the possible
+                # miss; the dashed one the blast of an exact hit
+                self._ring(surf, c, rad - scatter, (230, 180, 100), 1, 18,
+                           self.anim_time * 0.4)
             r = int(rad + 6)
             for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 pygame.draw.line(surf, col, (int(c[0] + dx * (r - 6)), int(c[1] + dy * (r - 6))),
@@ -2257,8 +2295,19 @@ class WorldRenderer:
 
     SCAN_PERIOD = 2.4
 
+    def _draw_storm(self, surf, vr, cam_x: float, cam_y: float) -> None:
+        """The sandstorm over the battlefield (``World.storm_level``)."""
+        level_fn = getattr(self.world, "storm_level", None)
+        level = level_fn() if level_fn is not None else 0.0
+        if level > 0.01:
+            stormfx.draw_storm(surf, vr, level, stormfx.storm_clock(self.effects, self.world),
+                               cam_x, cam_y)
+
     def _draw_scanner_rings(self, surf, ground, pid, ox, oy) -> None:
-        """Own scanner boxes send out a faint radar ring to their sight radius."""
+        """Own scanner boxes send out a faint radar ring to their sight radius
+        (none in a sandstorm: the boxes see nothing then, section 27)."""
+        if getattr(self.world, "storm_active", False):
+            return
         for u in ground:
             if u.owner != pid or getattr(u.defn, "category", "") != "object":
                 continue

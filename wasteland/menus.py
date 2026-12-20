@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import math
 import random
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import pygame
 
 from . import data, saveload
-from .settings import DIFFICULTIES, GAME_TITLE, MAP_SIZES, RESOLUTIONS, RESOURCE_LEVELS
+from .settings import (DIFFICULTIES, GAME_TITLE, MAP_SIZES, MAP_TYPE_NAMES, MAP_TYPES,
+                       MAX_PLAYERS, RESOLUTIONS, RESOURCE_LEVELS, WEATHER_NAMES, WEATHERS,
+                       max_players)
 from .ui_widgets import (Button, Dropdown, Scene, Segmented, Slider, TextInput, Theme, Toggle,
-                         WidgetGroup, blit_text, dim_overlay, draw_window, fit_text, inset_panel,
-                         metal_panel, text, wrap_text)
+                         WidgetGroup, blit_text, dim_overlay, draw_tooltip, draw_window, fit_text,
+                         font, inset_panel, metal_panel, text, wrap_text)
 
 VERSION = "1.0"
 
@@ -450,143 +452,627 @@ def faction_specials(fid: str) -> List[Tuple[str, str]]:
     return out
 
 
+#: swatch / preview marker colour of a "Random" faction slot while the seed
+#: is random (empty seed field): the faction is drawn from the seed
+RANDOM_SLOT_COLOR = (150, 144, 132)
+
+#: faction choices of a player slot (New Game screen)
+FACTION_CHOICES: List[Tuple[str, str]] = \
+    [(fid, data.FACTIONS[fid].name) for fid in data.FACTION_IDS] + [("random", "Random")]
+
+def _minutes(seconds: float) -> str:
+    """``seconds`` as a short minute count ("7", "7.5")."""
+    return f"{round(seconds / 60.0, 1):g}"
+
+
+def weather_tip() -> str:
+    """Tooltip of the Weather option, with the storm schedule of
+    ``data.STORM_*`` (the first storm after ``STORM_FIRST``; each next one
+    ``STORM_INTERVAL`` after the previous storm ends, so start to start it is
+    ``STORM_INTERVAL + STORM_DURATION``)."""
+    f0, f1 = data.STORM_FIRST
+    i0, i1 = (v + data.STORM_DURATION for v in data.STORM_INTERVAL)
+    return (f"Sandstorms: the first storm hits after {_minutes(f0)}-{_minutes(f1)} minutes, "
+            f"then a new one every {_minutes(i0)}-{_minutes(i1)} minutes. Each lasts "
+            f"{_minutes(data.STORM_DURATION)} minutes, announced {data.STORM_WARNING:g} s "
+            "ahead: it jams all radar, blinds recon, halves the sight of units and "
+            "buildings, makes cruise missile and artillery marks imprecise and grounds "
+            "every aircraft. The Raiders' Sand Mutant does not care.")
+
+
+WEATHER_TIP = weather_tip()
+MAP_TYPE_TIP = ("Open land: very few mountains, wide open desert. Mountain: about a quarter "
+                "of the map is ridges, crossed by passes. Mixed: the classic map.")
+PLAYERS_TIP = ("Free-for-all: you and up to five computer players, everybody against "
+               "everybody. Small maps are duels, medium maps take 4 players.")
+
+
+def slot_factions(factions: Sequence[str], seed: int) -> List[str]:
+    """The concrete faction every slot gets in a game with ``seed``: "random"
+    slots are resolved exactly as the game resolves them
+    (``world.resolve_faction``, keyed by the seed and the slot)."""
+    from .world import resolve_faction
+    return [resolve_faction(f, seed, i) for i, f in enumerate(factions)]
+
+
+def slot_colors(factions: Sequence[str], seed: Optional[int] = None,
+                reveal: bool = True) -> List[Tuple[int, int, int]]:
+    """Colour of each New Game slot (pid order) - the ``Player.color`` the
+    game will give it.
+
+    With a ``seed`` the "random" slots are resolved like the game does
+    (:func:`slot_factions`) and ``data.assign_player_colors`` runs over every
+    slot, so each colour is the in-game one (a "random" slot takes a colour
+    in the assignment, which can move the colour of a later slot).
+    ``reveal=False`` still draws the "random" slots in
+    :data:`RANDOM_SLOT_COLOR` (used while the seed field is empty: the screen
+    assigns with a hidden pre-drawn seed, so the concrete slots stay exact).
+    Without a seed the "random" slots are grey and left out of the
+    assignment (a best guess for the concrete slots)."""
+    if seed is not None:
+        cols = [tuple(c) for c in data.assign_player_colors(slot_factions(factions, seed))]
+        if not reveal:
+            cols = [RANDOM_SLOT_COLOR if f not in data.FACTIONS else c
+                    for f, c in zip(factions, cols)]
+        return cols
+    conc = [(i, f) for i, f in enumerate(factions) if f in data.FACTIONS]
+    cols = data.assign_player_colors([f for _, f in conc])
+    out: List[Tuple[int, int, int]] = [RANDOM_SLOT_COLOR] * len(factions)
+    for (i, _), col in zip(conc, cols):
+        out[i] = tuple(col)
+    return out
+
+
 class NewGameScene(OverlayMenu):
-    """Faction choice, difficulty, map size, seed, fog of war, Start."""
+    """New Game setup (section 28): a table of player slots (you plus 1-5 AIs
+    with faction and difficulty), the map options, a live map preview with
+    the numbered starts in the slot colours, and Start.
+
+    State lives in plain attributes (``slots``, ``num_players``, ``map_size``,
+    ...); ``build()`` lays the widgets out from it for the current window, so
+    a resize keeps the setup.  ``faction`` (slot 0) and ``difficulty`` (the
+    hardest AI; setting it sets every AI) are properties for the classic duel
+    callers."""
 
     title = "New Game"
-    window_size = (900, 636)
+    window_size = (1240, 680)
+    #: seconds after the last change before a new preview map is requested
+    DEBOUNCE = 0.25
 
     def __init__(self, app):
+        from .preview import PreviewCache
         s = app.settings
-        self.faction = getattr(app, "last_faction", "coalition")
-        self.difficulty = s.difficulty if s.difficulty in DIFFICULTIES else "normal"
         self.map_size = s.map_size if s.map_size in MAP_SIZES else "medium"
         self.resources = s.resources if s.resources in RESOURCE_LEVELS else "mid"
+        self.map_type = s.map_type if s.map_type in MAP_TYPES else "mixed"
+        self.weather = s.weather if s.weather in WEATHERS else "clear"
         self.fog = bool(s.fog_of_war)
         self.seed_text = str(random.randrange(1, 999999))
+        #: the seed of a game started with an empty seed field, drawn up
+        #: front so the slot colours shown are the ones the game assigns
+        self.blank_seed = random.randrange(1, 999999)
+        default_dif = s.difficulty if s.difficulty in DIFFICULTIES else "normal"
+        human = getattr(app, "last_faction", "coalition")
+        if human not in data.FACTIONS and human != "random":
+            human = "coalition"
+        saved = [a for a in (s.ai_slots or []) if isinstance(a, dict)]
+        #: slot 1 follows the human's faction (the classic opposite faction)
+        #: until the player picks it or a saved setup fixes it
+        self._auto_opponent = not saved
+        self.slots: List[dict] = [{"faction": human, "difficulty": None}]
+        for i in range(1, MAX_PLAYERS):
+            src = saved[i - 1] if i - 1 < len(saved) else {}
+            fac = src.get("faction")
+            if fac not in data.FACTIONS and fac != "random":
+                fac = data.other_faction(human) if i == 1 and human in data.FACTIONS \
+                    else "random"
+            dif = src.get("difficulty")
+            self.slots.append({"faction": fac,
+                               "difficulty": dif if dif in DIFFICULTIES else default_dif})
+        try:
+            n = int(s.num_players)
+        except (TypeError, ValueError):
+            n = 2
+        self.num_players = max(2, min(n, max_players(self.map_size)))
+        self.t = 0.0
+        cache = getattr(app, "preview_cache", None)
+        if cache is None:
+            cache = PreviewCache()
+            try:
+                app.preview_cache = cache       # shared by every New Game screen
+            except AttributeError:
+                pass
+        self.cache = cache
+        self._want = self.map_key()
+        self._key = None
+        self._debounce = 0.0
+        self._shown: Optional[pygame.Surface] = None
+        self.L: Dict[str, pygame.Rect] = {}
+        self.faction_dds: List[Dropdown] = []
+        self.diff_segs: List[Optional[Segmented]] = []
+        self._request_now()
         super().__init__(app)
 
+    # -- derived state ----------------------------------------------------
+    @property
+    def faction(self) -> str:
+        """The human's faction (slot 0; may be "random")."""
+        return self.slots[0]["faction"]
+
+    @faction.setter
+    def faction(self, fid: str) -> None:
+        self._set_faction(0, fid)
+
+    @property
+    def difficulty(self) -> str:
+        """Summary difficulty: the hardest AI in the game."""
+        return max((s["difficulty"] for s in self.slots[1:self.num_players]),
+                   key=DIFFICULTIES.index, default="normal")
+
+    @difficulty.setter
+    def difficulty(self, v: str) -> None:
+        if v in DIFFICULTIES:
+            for i in range(1, MAX_PLAYERS):
+                self._set_slot_diff(i, v)
+
+    @property
+    def max_players(self) -> int:
+        return max(2, min(MAX_PLAYERS, max_players(self.map_size)))
+
+    def factions(self) -> List[str]:
+        """Faction choice of every active slot (may contain "random")."""
+        return [s["faction"] for s in self.slots[:self.num_players]]
+
+    def colors(self) -> List[Tuple[int, int, int]]:
+        """Colour of every active slot (swatches, preview markers): the
+        ``Player.color`` each slot gets in the game started with
+        :meth:`options` ("random" slots are resolved from the seed; they stay
+        grey while the seed field is empty)."""
+        seed = self.seed()
+        if seed is None:
+            return slot_colors(self.factions(), self.blank_seed, reveal=False)
+        return slot_colors(self.factions(), seed)
+
+    def seed(self) -> Optional[int]:
+        try:
+            return int(self.seed_text)
+        except ValueError:
+            return None
+
+    def map_key(self):
+        """Preview cache key of the current map options (None without a seed)."""
+        from .preview import make_key
+        seed = self.seed()
+        if seed is None:
+            return None
+        return make_key(seed, self.map_size, self.num_players, self.resources, self.map_type)
+
+    # -- preview requests -------------------------------------------------
+    def _map_changed(self) -> None:
+        """An option that shapes the map changed: request it after the debounce."""
+        self._want = self.map_key()
+        self._debounce = self.DEBOUNCE
+
+    def _request_now(self) -> None:
+        self._debounce = 0.0
+        want = self._want
+        self._key = None if want is None else self.cache.request(*want)
+
+    def preview_state(self) -> Tuple[str, Optional[object]]:
+        """("none" | "pending" | "error" | "ready", map or error text)."""
+        if self._want is None:
+            return "none", None
+        if self._debounce > 0 or self._key != self._want:
+            return "pending", None
+        m = self.cache.get(self._key)
+        if m is not None:
+            return "ready", m
+        err = self.cache.error(self._key)
+        if err:
+            return "error", err
+        return "pending", None
+
+    # -- layout -----------------------------------------------------------
     def build(self) -> None:
         self.ui.clear()
         c = self.content_rect()
-        card_w = (c.w - 16) // 2
-        self.cards = [pygame.Rect(c.x, c.y, card_w, 230),
-                      pygame.Rect(c.x + card_w + 16, c.y, card_w, 230)]
-        y = c.y + 248
-        lw = 150
-        self.ui.add(Segmented((c.x, y, c.w, 34), "Difficulty",
-                              [(d, d.title()) for d in DIFFICULTIES], self.difficulty,
-                              self._set_diff, label_w=lw))
-        y += 46
-        self.ui.add(Segmented((c.x, y, c.w, 34), "Map size",
-                              [(k, f"{k.title()} {v}x{v}") for k, v in MAP_SIZES.items()],
-                              self.map_size, self._set_size, label_w=lw))
-        y += 46
-        self.ui.add(Segmented((c.x, y, c.w, 34), "Resources",
-                              [(k, k.title()) for k in RESOURCE_LEVELS], self.resources,
-                              self._set_resources, label_w=lw))
-        y += 46
-        self.seed_input = self.ui.add(TextInput((c.x + lw, y, 160, 34), self.seed_text, 9,
+        L = self.L = {}
+        btn_h = 40
+        bottom = c.bottom - btn_h - 12
+        H = bottom - c.y
+        # right column: square preview, caption, faction info
+        P = max(160, min(int(c.w * 0.38), H - 26 - 112))
+        rx = c.right - P
+        L["preview"] = pygame.Rect(rx, c.y, P, P)
+        L["caption"] = pygame.Rect(rx, c.y + P + 2, P, 22)
+        L["info"] = pygame.Rect(rx, c.y + P + 26, P, bottom - (c.y + P + 26))
+        # left column: players table, then the map options
+        x = c.x
+        lw = rx - 24 - x
+        base = 30 + 18 + 6 * 30 + 12 + 4 * 38
+        extra = max(0, H - base)
+        row_h = 30 + min(10, extra // 12)
+        extra -= 6 * (row_h - 30)
+        opt_h = 38 + min(10, extra // 6)
+        extra -= 4 * (opt_h - 38)
+        gap = 12 + extra                 # the options end level with the info box
+        y = c.y
+        # number of players
+        np_seg = Segmented((x, y, 84 + 44 * (self.max_players - 1), 28), "Players",
+                           [(n, str(n)) for n in range(2, self.max_players + 1)],
+                           self.num_players, self._set_players, label_w=84)
+        np_seg.tooltip = PLAYERS_TIP
+        self.np_seg = self.ui.add(np_seg)
+        L["players_hdr"] = pygame.Rect(x, y, lw, 30)
+        y += 30
+        name_w = 74
+        fac_x = x + 34 + name_w
+        fac_w = int((lw - (fac_x - x) - 12) * 0.44)
+        diff_x = fac_x + fac_w + 12
+        diff_w = x + lw - diff_x
+        L["col_hdr"] = pygame.Rect(x, y, lw, 18)
+        L["fac_col"] = pygame.Rect(fac_x, y, fac_w, 18)
+        L["diff_col"] = pygame.Rect(diff_x, y, diff_w, 18)
+        y += 18
+        self.faction_dds = []
+        self.diff_segs = []
+        rows = []
+        for i in range(MAX_PLAYERS):
+            ry = y + i * row_h
+            rows.append(pygame.Rect(x, ry, lw, row_h))
+            dd = Dropdown((fac_x, ry, fac_w, row_h), "", FACTION_CHOICES,
+                          self.slots[i]["faction"],
+                          lambda v, i=i: self._set_faction(i, v), label_w=0)
+            dd.slot = i
+            self.faction_dds.append(self.ui.add(dd))
+            if i == 0:
+                self.diff_segs.append(None)
+                continue
+            seg = Segmented((diff_x, ry + 2, diff_w, row_h - 4), "",
+                            [(d, d.title()) for d in DIFFICULTIES], self.slots[i]["difficulty"],
+                            lambda v, i=i: self._set_slot_diff(i, v))
+            seg.slot = i
+            self.diff_segs.append(self.ui.add(seg))
+        L["rows"] = rows                               # type: ignore[assignment]
+        y += MAX_PLAYERS * row_h
+        L["sep"] = pygame.Rect(x, y + gap // 2, lw, 1)
+        y += gap
+        wh = opt_h - 6
+        self.size_seg = self.ui.add(Segmented(
+            (x, y, lw, wh), "Map size", [(k, f"{k.title()} {v}") for k, v in MAP_SIZES.items()],
+            self.map_size, self._set_size, label_w=100))
+        y += opt_h
+        mt = Segmented((x, y, lw, wh), "Map type",
+                       [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
+                       self.map_type, self._set_map_type, label_w=100)
+        mt.tooltip = MAP_TYPE_TIP
+        self.type_seg = self.ui.add(mt)
+        y += opt_h
+        half = (lw - 20) // 2
+        x2 = x + half + 20
+        self.res_seg = self.ui.add(Segmented((x, y, half, wh), "Resources",
+                                             [(k, k.title()) for k in RESOURCE_LEVELS],
+                                             self.resources, self._set_resources, label_w=100))
+        wt = Segmented((x2, y, x + lw - x2, wh), "Weather",
+                       [(k, WEATHER_NAMES.get(k, k.title())) for k in WEATHERS], self.weather,
+                       self._set_weather, label_w=80)
+        wt.tooltip = WEATHER_TIP
+        self.weather_seg = self.ui.add(wt)
+        y += opt_h
+        self.fog_toggle = self.ui.add(Toggle((x, y, half, wh), "Fog of war", self.fog,
+                                             self._set_fog,
+                                             tooltip="Off: the whole map is visible from the "
+                                                     "start."))
+        L["seed_label"] = pygame.Rect(x2, y, 80, wh)
+        in_w = max(80, x + lw - x2 - 80 - 8 - 118)
+        self.seed_input = self.ui.add(TextInput((x2 + 80, y, in_w, wh), self.seed_text, 9,
                                                 numeric=True, on_change=self._set_seed,
                                                 placeholder="random"))
-        self.ui.add(Button((c.x + lw + 170, y, 130, 34), "RANDOMISE", self._randomise, size=14))
-        y += 46
-        self.ui.add(Toggle((c.x, y, lw + 150, 34), "Fog of war", self.fog, self._set_fog))
-        r = self.window_rect()
-        self.ui.add(Button((r.x + 20, r.bottom - 66, 160, 46), "BACK", self.back,
-                           hotkey=None, size=18))
-        self.ui.add(Button((r.right - 240, r.bottom - 66, 220, 46), "START", self.start,
+        bx = x2 + 80 + in_w + 8
+        self.ui.add(Button((bx, y, x + lw - bx, wh), "RANDOMISE", self._randomise, size=14,
+                           tooltip="Roll a new map seed"))
+        L["options"] = pygame.Rect(x, L["sep"].bottom, lw, y + wh - L["sep"].bottom)
+        by = c.bottom - btn_h
+        self.ui.add(Button((c.x, by, 150, btn_h), "BACK", self.back, hotkey=None, size=18))
+        self.ui.add(Button((c.right - 200, by, 200, btn_h), "START", self.start,
                            hotkey=pygame.K_RETURN, style="primary", size=22))
+        L["status"] = pygame.Rect(c.x + 166, by, c.w - 166 - 216, btn_h)
+        self._sync_rows()
+
+    def _sync_rows(self) -> None:
+        """Show the rows of the active slots (and the right player counts) and
+        put the state into the widgets (after a setter call)."""
+        mp = self.max_players
+        self.num_players = max(2, min(self.num_players, mp))
+        for name, v in (("size_seg", self.map_size), ("type_seg", self.map_type),
+                        ("res_seg", self.resources), ("weather_seg", self.weather)):
+            w = getattr(self, name, None)
+            if w is not None:
+                w.value = v
+        tg = getattr(self, "fog_toggle", None)
+        if tg is not None:
+            tg.value = self.fog
+        seg = getattr(self, "np_seg", None)
+        if seg is not None:
+            seg.options = [(n, str(n)) for n in range(2, mp + 1)]
+            seg.rect.w = seg.label_w + 44 * len(seg.options)
+            seg.value = self.num_players
+        for i, dd in enumerate(self.faction_dds):
+            on = i < self.num_players
+            dd.visible = on
+            dd.value = self.slots[i]["faction"]
+            if not on:
+                dd.open = False
+            ds = self.diff_segs[i]
+            if ds is not None:
+                ds.visible = on
+                ds.value = self.slots[i]["difficulty"]
+
+    # -- setters (widget callbacks) ----------------------------------------
+    def _set_faction(self, i: int, fid: str) -> None:
+        if fid not in data.FACTIONS and fid != "random":
+            return
+        self.slots[i]["faction"] = fid
+        if i == 1:
+            self._auto_opponent = False
+        elif i == 0 and self._auto_opponent and fid in data.FACTIONS:
+            self.slots[1]["faction"] = data.other_faction(fid)
+        self._sync_rows()
+
+    def _set_slot_diff(self, i: int, v: str) -> None:
+        if i > 0 and v in DIFFICULTIES:
+            self.slots[i]["difficulty"] = v
+            self._sync_rows()
 
     def _set_diff(self, v):
         self.difficulty = v
 
+    def _set_players(self, n) -> None:
+        self.num_players = max(2, min(int(n), self.max_players))
+        self._sync_rows()
+        self._map_changed()
+
     def _set_size(self, v):
+        if v not in MAP_SIZES:
+            return
         self.map_size = v
+        self._sync_rows()          # clamps the player count to the new size
+        self._map_changed()
 
     def _set_resources(self, v):
-        self.resources = v
+        if v in RESOURCE_LEVELS:
+            self.resources = v
+            self._sync_rows()
+            self._map_changed()
+
+    def _set_map_type(self, v):
+        if v in MAP_TYPES:
+            self.map_type = v
+            self._sync_rows()
+            self._map_changed()
+
+    def _set_weather(self, v):
+        if v in WEATHERS:
+            self.weather = v
+            self._sync_rows()
 
     def _set_seed(self, v):
         self.seed_text = v
+        self._map_changed()
 
     def _set_fog(self, v):
-        self.fog = v
+        self.fog = bool(v)
+        self._sync_rows()
 
     def _randomise(self):
         self.seed_text = str(random.randrange(1, 999999))
         self.seed_input.value = self.seed_text
+        self._map_changed()
 
+    # -- events -----------------------------------------------------------
     def handle_event(self, ev) -> None:
-        if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
-            for i, rc in enumerate(self.cards):
-                if rc.collidepoint(ev.pos):
-                    self.faction = data.FACTION_IDS[i]
-                    if self.app.sound:
-                        self.app.sound.play("click")
-                    return
+        popup = any(w.visible and w.popup_open for w in self.ui.widgets)
         if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_LEFT, pygame.K_RIGHT) \
-                and not self.seed_input.focused:
-            i = data.FACTION_IDS.index(self.faction)
-            self.faction = data.FACTION_IDS[(i + (1 if ev.key == pygame.K_RIGHT else -1)) % 2]
+                and not popup and not self.seed_input.focused:
+            order = [v for v, _ in FACTION_CHOICES]
+            i = order.index(self.faction) if self.faction in order else 0
+            self._set_faction(0, order[(i + (1 if ev.key == pygame.K_RIGHT else -1)) % len(order)])
             return
         super().handle_event(ev)
 
+    def update(self, dt: float) -> None:
+        super().update(dt)
+        self.t += dt
+        if self._debounce > 0:
+            self._debounce -= dt
+            if self._debounce <= 0:
+                self._request_now()
+        elif self._key is not None and not self.cache.pending(self._key) \
+                and self.cache.get(self._key) is None and not self.cache.error(self._key):
+            self._request_now()        # dropped from the cache meanwhile: ask again
+
+    # -- result -----------------------------------------------------------
+    def players(self) -> List[dict]:
+        """The ``players`` slot list of the options (section 26)."""
+        out = [{"faction": self.slots[0]["faction"], "ai": False, "difficulty": None}]
+        for s in self.slots[1:self.num_players]:
+            out.append({"faction": s["faction"], "ai": True, "difficulty": s["difficulty"]})
+        return out
+
     def options(self) -> dict:
-        try:
-            seed = int(self.seed_text)
-        except ValueError:
-            seed = random.randrange(1, 999999)
+        seed = self.seed()
+        if seed is None:
+            seed = self.blank_seed
         return {"faction": self.faction, "difficulty": self.difficulty,
-                "map_size": self.map_size, "resources": self.resources, "seed": seed,
-                "fog_of_war": self.fog}
+                "map_size": self.map_size, "map_type": self.map_type,
+                "resources": self.resources, "weather": self.weather, "seed": seed,
+                "fog_of_war": self.fog, "players": self.players()}
 
     def start(self) -> None:
         s = self.app.settings
         s.difficulty, s.map_size, s.fog_of_war = self.difficulty, self.map_size, self.fog
-        s.resources = self.resources
+        s.resources, s.map_type, s.weather = self.resources, self.map_type, self.weather
+        s.num_players = self.num_players
+        s.ai_slots = [{"faction": sl["faction"], "difficulty": sl["difficulty"]}
+                      for sl in self.slots[1:]]
         s.save()
         self.app.last_faction = self.faction
         self.app.start_new_game(self.options())
 
+    # -- drawing ----------------------------------------------------------
+    def draw(self, surf) -> None:
+        super().draw(surf)
+        if any(w.visible and w.popup_open for w in self.ui.widgets):
+            return
+        tip = self.ui.hovered_tooltip()
+        if tip:
+            mx, my = self.app.mouse_pos
+            draw_tooltip(surf, (mx, my + 60), [(tip, Theme.TEXT)], width=330)
+
     def draw_content(self, surf, c) -> None:
-        sp = self.app.sprites
-        for i, rc in enumerate(self.cards):
-            fid = data.FACTION_IDS[i]
-            fac = data.FACTIONS[fid]
-            sel = fid == self.faction
-            surf.blit(inset_panel(rc.w, rc.h, (30, 27, 24) if sel else (18, 17, 15)), rc)
-            if sel:
-                pygame.draw.rect(surf, Theme.AMBER, rc, 2)
-                pygame.draw.rect(surf, fac.color, rc.inflate(-6, -6), 1)
-            icon = sp.icon(fid, "main_building", (168, 112))
-            surf.blit(icon, (rc.x + 12, rc.y + 12))
-            unit = sp.icon(fid, "heavy", (120, 80))
-            surf.blit(unit, (rc.x + 30, rc.y + 132))
-            tx = rc.x + 196
-            blit_text(surf, fac.name.upper(), (tx, rc.y + 16), 20, fac.color, bold=True)
-            y = rc.y + 48
-            for ln in wrap_text(fac.blurb, rc.right - tx - 12, 14):
-                blit_text(surf, ln, (tx, y), 14, Theme.TEXT if sel else Theme.TEXT_DIM)
-                y += 19
-            y += 6
-            blit_text(surf, "ONLY HERE:", (tx, y), 12, Theme.AMBER_DIM if not sel else Theme.AMBER,
-                      bold=True)
-            y += 17
-            for name, what in faction_specials(fid)[:4]:
-                blit_text(surf, fit_text(f"- {name} ({what})", rc.right - tx - 10, 13),
-                          (tx, y), 13, Theme.TEXT if sel else Theme.TEXT_DIM)
-                y += 17
-            if sel:
-                blit_text(surf, "SELECTED", (rc.right - 12, rc.bottom - 10), 13, Theme.AMBER,
-                          bold=True, anchor="bottomright")
-        y = c.y + 248 + 3 * 46
-        blit_text(surf, "Map seed", (c.x, y + 17), 17, Theme.TEXT, anchor="midleft")
-        # summary of the chosen opponent
-        opp = data.FACTIONS[data.other_faction(self.faction)]
-        r = self.window_rect()
-        blit_text(surf, f"Opponent: {opp.name} (AI, {self.difficulty})",
-                  (r.centerx - 40, r.bottom - 43), 15, Theme.TEXT_DIM, anchor="center")
+        from .preview import draw_start_marker
+        L = self.L
+        cols = self.colors()
+        mp = self.max_players
+        # players header: hint next to the count
+        seg = self.np_seg
+        hint = "free-for-all - everybody against everybody" if mp >= MAX_PLAYERS else \
+            f"{mp} players max on a {self.map_size} map"
+        hx = seg.rect.right + 14
+        blit_text(surf, fit_text(hint, L["players_hdr"].right - hx, 14),
+                  (hx, seg.rect.centery), 14, Theme.TEXT_DIM, anchor="midleft")
+        hy = L["col_hdr"].centery
+        blit_text(surf, "PLAYER", (L["col_hdr"].x + 34, hy), 12, Theme.AMBER_DIM, bold=True,
+                  anchor="midleft")
+        blit_text(surf, "FACTION", (L["fac_col"].x + 2, hy), 12, Theme.AMBER_DIM, bold=True,
+                  anchor="midleft")
+        blit_text(surf, "AI DIFFICULTY", (L["diff_col"].x + 2, hy), 12, Theme.AMBER_DIM,
+                  bold=True, anchor="midleft")
+        for i, row in enumerate(L["rows"]):
+            cy = row.centery
+            if i < self.num_players:
+                if i % 2 == 0:
+                    band = dim_overlay((row.w, row.h), 60)
+                    surf.blit(band, row)
+                draw_start_marker(surf, (row.x + 13, cy), 10, cols[i], i + 1)
+                if self.slots[i]["faction"] == "random":
+                    blit_text(surf, "?", (row.x + 27, cy - 9), 11, Theme.AMBER, bold=True,
+                              anchor="center")
+                name = "You" if i == 0 else f"AI {i + 1}"
+                blit_text(surf, name, (row.x + 34, cy), 17,
+                          Theme.AMBER if i == 0 else Theme.TEXT, bold=i == 0, anchor="midleft")
+                if i == 0:
+                    blit_text(surf, "Human player", (L["diff_col"].x + 8, cy), 14,
+                              Theme.TEXT_DIM, anchor="midleft")
+            else:
+                pygame.draw.circle(surf, (70, 64, 56), (row.x + 13, cy), 10, 1)
+                blit_text(surf, str(i + 1), (row.x + 13, cy), 12, (96, 90, 80), anchor="center")
+                msg = "open - raise the player count" if i < mp else \
+                    "more players need a larger map (Medium 4, Large+ 6)"
+                if i == self.num_players or i == mp:
+                    blit_text(surf, msg, (row.x + 34, cy), 14, (110, 102, 90), anchor="midleft")
+        sep = L["sep"]
+        pygame.draw.line(surf, Theme.AMBER_DIM, sep.topleft, sep.topright)
+        sl = L["seed_label"]
+        blit_text(surf, "Seed", (sl.x, sl.centery), 17, Theme.TEXT, anchor="midleft")
+        self._draw_preview(surf)
+        self._draw_info(surf)
+        st = L["status"]
+        n_ai = self.num_players - 1
+        parts = [f"You against {n_ai} AI{'s' if n_ai > 1 else ''}"]
+        if self.weather == "sandstorm":
+            parts.append("sandstorms")
+        if not self.fog:
+            parts.append("no fog of war")
+        summary = " - ".join(parts)
+        blit_text(surf, fit_text(summary, st.w, 15), st.center, 15, Theme.TEXT_DIM,
+                  anchor="center")
+
+    def _draw_preview(self, surf) -> None:
+        from .preview import caption
+        fr = self.L["preview"]
+        surf.blit(inset_panel(fr.w, fr.h), fr)
+        inner = fr.inflate(-8, -8)
+        state, val = self.preview_state()
+        img = None
+        if state == "ready":
+            img = self.cache.surface(self._key, inner.w, self.colors(), self.num_players)
+        if img is not None:
+            surf.blit(img, inner)
+            self._shown = img
+        else:
+            old = self._shown
+            if old is not None and old.get_size() == inner.size:
+                surf.blit(old, inner)
+                surf.blit(dim_overlay(inner.size, 170), inner)
+            cx, cy = inner.center
+            if state == "error":
+                blit_text(surf, "Map generation failed", (cx, cy - 12), 17, Theme.BAD, bold=True,
+                          anchor="center")
+                for k, ln in enumerate(wrap_text(str(val), inner.w - 30, 13)[:3]):
+                    blit_text(surf, ln, (cx, cy + 12 + 17 * k), 13, Theme.TEXT_DIM,
+                              anchor="center")
+            elif state == "none":
+                blit_text(surf, "Random seed", (cx, cy - 10), 17, Theme.TEXT, bold=True,
+                          anchor="center")
+                blit_text(surf, "the map is drawn when the game starts", (cx, cy + 14), 13,
+                          Theme.TEXT_DIM, anchor="center")
+            else:
+                for k in range(8):
+                    br = 0.25 + 0.75 * (((k - self.t * 8.0) % 8) / 8.0)
+                    col = tuple(int(v * br) for v in Theme.AMBER)
+                    pygame.draw.circle(surf, col, (int(cx + 16 * math.cos(k * math.pi / 4)),
+                                                   int(cy - 14 + 16 * math.sin(k * math.pi / 4))),
+                                       3)
+                blit_text(surf, "Generating" + "." * (1 + int(self.t * 3) % 3), (cx - 46, cy + 18),
+                          16, Theme.AMBER, bold=True, anchor="midleft")
+        cap = self.L["caption"]
+        blit_text(surf, fit_text(caption(self.map_size, self.map_type, self.num_players), cap.w, 14),
+                  cap.center, 14, Theme.TEXT, anchor="center")
+
+    def _draw_info(self, surf) -> None:
+        r = self.L["info"]
+        if r.h < 30:
+            return
+        surf.blit(inset_panel(r.w, r.h, (24, 22, 19)), r)
+        x, y, w = r.x + 10, r.y + 7, r.w - 20
+        bottom = r.bottom - 5
+        fid = self.faction
+        blit_text(surf, "YOUR FACTION", (r.right - 10, y + 2), 11, Theme.TEXT_DIM, bold=True,
+                  anchor="topright")
+        if fid not in data.FACTIONS:
+            blit_text(surf, "RANDOM", (x, y), 17, Theme.AMBER, bold=True)
+            y += 24
+            for ln in wrap_text("Iron Coalition or Rust Raiders - drawn when the game starts.",
+                                w, 13):
+                if y + 16 > bottom:
+                    break
+                blit_text(surf, ln, (x, y), 13, Theme.TEXT)
+                y += 16
+            return
+        fac = data.FACTIONS[fid]
+        blit_text(surf, fit_text(fac.name.upper(), w - 90, 17, True), (x, y), 17, fac.color,
+                  bold=True)
+        y += 23
+        for ln in wrap_text(fac.blurb, w, 13):
+            if y + 16 > bottom:
+                return
+            blit_text(surf, ln, (x, y), 13, Theme.TEXT)
+            y += 16
+        y += 3
+        names = ", ".join(n for n, _ in faction_specials(fid))
+        lab_w = font(11, True).size("ONLY HERE:")[0] + 8
+        lines = wrap_text(names, w - lab_w, 13)
+        if y + 16 > bottom or not lines:
+            return
+        blit_text(surf, "ONLY HERE:", (x, y + 2), 11, Theme.AMBER, bold=True)
+        room = max(1, (bottom - y) // 16)
+        if len(lines) > room:
+            lines = lines[:room]
+            lines[-1] = fit_text(lines[-1] + " ...", w - lab_w, 13)
+        for ln in lines:
+            blit_text(surf, ln, (x + lab_w, y), 13, Theme.TEXT_DIM)
+            y += 16
 
 
 # ---------------------------------------------------------------------------
@@ -988,9 +1474,13 @@ STAT_ROWS = (("units_built", "Units built"), ("units_lost", "Units lost"),
 
 
 class GameOverScene(OverlayMenu):
-    """Victory / defeat screen with statistics for both sides."""
+    """Victory / defeat screen with statistics for every player (one column
+    each, the human first; section 26)."""
 
     window_size = (680, 560)
+    #: width of the label column and of one player column (px)
+    LABEL_W = 250
+    COL_W = 120
 
     def __init__(self, app, victory: bool):
         self.victory = victory
@@ -1000,6 +1490,9 @@ class GameOverScene(OverlayMenu):
         self.is_draw = bool(not victory and w is not None and getattr(w, "game_over", False)
                          and w.winner is None)
         self.title = "Victory" if victory else ("Draw" if self.is_draw else "Defeat")
+        n = len(getattr(w, "players", ()) or ()) if w is not None else 2
+        # wide enough for every column (window_rect clamps it to the screen)
+        self.window_size = (max(680, self.LABEL_W + 60 + self.COL_W * max(2, n)), 560)
         self.t = 0.0
         super().__init__(app)
 
@@ -1011,9 +1504,10 @@ class GameOverScene(OverlayMenu):
                  ("LOAD GAME", lambda: self.app.push(SaveLoadScene(self.app, "load")), "normal"),
                  ("EXIT", self.app.quit, "danger")]
         gap = 10
-        bw = (r.w - 48 - gap * (len(items) - 1)) // len(items)
+        bw = (min(r.w, 680) - 48 - gap * (len(items) - 1)) // len(items)
+        x0 = r.centerx - (bw * len(items) + gap * (len(items) - 1)) // 2
         for i, (label, cb, style) in enumerate(items):
-            self.ui.add(Button((r.x + 24 + i * (bw + gap), r.bottom - 70, bw, 46), label, cb,
+            self.ui.add(Button((x0 + i * (bw + gap), r.bottom - 70, bw, 46), label, cb,
                                style=style, size=16))
 
     def back(self) -> None:
@@ -1033,6 +1527,23 @@ class GameOverScene(OverlayMenu):
         super().update(dt)
         self.t += dt
 
+    @staticmethod
+    def column_order(world, pid: int) -> list:
+        """Players in column order: the human first, then the others by id."""
+        players = list(world.players)
+        return [p for p in players if p.id == pid] + [p for p in players if p.id != pid]
+
+    @staticmethod
+    def player_status(world, p) -> Tuple[str, tuple]:
+        """("WINNER" | "DEFEATED" | "FIGHTING ON", colour) of player ``p``."""
+        if getattr(world, "winner", None) == p.id and not p.defeated:
+            return "WINNER", Theme.GOOD
+        if p.defeated:
+            return "DEFEATED", Theme.BAD
+        if getattr(world, "game_over", False):
+            return "", Theme.TEXT_DIM
+        return "FIGHTING ON", Theme.TEXT_DIM
+
     def draw_content(self, surf, c) -> None:
         game = self.app.game
         col = Theme.GOOD if self.victory else Theme.BAD
@@ -1045,24 +1556,34 @@ class GameOverScene(OverlayMenu):
         if game is None:
             return
         w = game.world
-        me = w.players[game.pid]
-        foe = w.players[1 - game.pid] if len(w.players) > 1 else me
-        y = c.y + 64
-        x_lab, x_me, x_foe = c.x + 20, c.right - 200, c.right - 60
-        blit_text(surf, data.FACTIONS[me.faction].name, (x_me, y), 15, me.color, bold=True,
-                  anchor="midtop")
-        blit_text(surf, data.FACTIONS[foe.faction].name, (x_foe, y), 15, foe.color, bold=True,
-                  anchor="midtop")
-        y += 30
+        cols = self.column_order(w, game.pid)
+        n = max(1, len(cols))
+        cw = max(60, min(self.COL_W, (c.w - self.LABEL_W - 10) // n))
+        xs = [c.right - 10 - cw * (n - i) + cw // 2 for i in range(n)]
+        y = c.y + 56
+        # my column is underlaid, so it reads at a glance among six
+        mine = pygame.Rect(xs[0] - cw // 2 + 2, y - 4, cw - 4, 52 + 30 * len(STAT_ROWS))
+        pygame.draw.rect(surf, (40, 36, 30), mine, border_radius=4)
+        for x, p in zip(xs, cols):
+            label = getattr(p, "label", data.FACTIONS[p.faction].name)
+            blit_text(surf, fit_text(label, cw - 8, 14, True), (x, y), 14, p.color, bold=True,
+                      anchor="midtop")
+            blit_text(surf, fit_text(data.FACTIONS[p.faction].name, cw - 8, 11), (x, y + 18), 11,
+                      Theme.TEXT_DIM, anchor="midtop", shadow=False)
+            st, scol = self.player_status(w, p)
+            if st:
+                blit_text(surf, st, (x, y + 32), 11, scol, bold=True, anchor="midtop",
+                          shadow=False)
+        y += 54
         for i, (key, label) in enumerate(STAT_ROWS):
             row = pygame.Rect(c.x + 8, y - 4, c.w - 16, 30)
             if i % 2 == 0:
                 pygame.draw.rect(surf, (26, 24, 21), row)
-            blit_text(surf, label, (x_lab, row.centery), 16, Theme.TEXT, anchor="midleft")
-            blit_text(surf, str(int(me.stats.get(key, 0))), (x_me, row.centery), 16, Theme.AMBER,
-                      bold=True, anchor="center")
-            blit_text(surf, str(int(foe.stats.get(key, 0))), (x_foe, row.centery), 16,
-                      Theme.TEXT_DIM, bold=True, anchor="center")
+            blit_text(surf, fit_text(label, self.LABEL_W - 20, 16), (c.x + 20, row.centery), 16,
+                      Theme.TEXT, anchor="midleft")
+            for j, (x, p) in enumerate(zip(xs, cols)):
+                blit_text(surf, str(int(p.stats.get(key, 0))), (x, row.centery), 16,
+                          Theme.AMBER if j == 0 else Theme.TEXT_DIM, bold=True, anchor="center")
             y += 30
         blit_text(surf, f"Game time {saveload.format_game_time(w.time)}", (c.centerx, y + 12), 15,
                   Theme.TEXT_DIM, anchor="midtop")

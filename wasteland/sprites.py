@@ -97,8 +97,21 @@ class SpriteBank:
         return int(round(angle / _TWO_PI * n)) % n
 
     @staticmethod
-    def team_color(faction: str) -> Tuple[int, int, int]:
-        return data.FACTIONS[faction].color
+    def team_color(faction: str, color=None) -> Tuple[int, int, int]:
+        """Trim colour: the player's ``color`` (section 26) or the faction's."""
+        return tuple(color) if color is not None else data.FACTIONS[faction].color
+
+    @staticmethod
+    def _tk(key: tuple, faction: str, color) -> tuple:
+        """Cache key of a team-coloured sprite: the colour is appended only
+        when it differs from the faction's own (a duel keeps the old keys)."""
+        if color is None:
+            return key
+        color = tuple(color)
+        f = data.FACTIONS.get(faction)
+        if f is not None and color == tuple(f.color):
+            return key
+        return key + (color,)
 
     def _cached_rot(self, key: tuple, idx: int, n: int, make: Callable[[float], Sprite]) -> Sprite:
         lst = self._unit_sprites.get(key)
@@ -140,13 +153,14 @@ class SpriteBank:
         return res
 
     def unit_body(self, faction: str, role: str, angle: float, frame: int = 0,
-                  variant: str = "") -> Sprite:
+                  variant: str = "", color=None) -> Sprite:
         """Body sprite. ``frame`` 1/2 are infantry stride poses (0 = standing);
         ``variant`` picks an alternative body (``"empty"``: a heavy helicopter
         without its bomb load; ``"fortified"`` / ``"deploy"``: a fortified /
         deploying cannon truck or heavy) plus optional add-ons joined with
         ``"+"`` (``"fortified+trophy"``, ``"+scanner"``); unknown variants give
-        the normal body."""
+        the normal body.  ``color``: the owner's trim colour (default: the
+        faction's)."""
         um = models.unit_model(faction, role)
         if frame and um.walk:
             model = um.walk[(frame - 1) % len(um.walk)]
@@ -158,13 +172,15 @@ class SpriteBank:
             variant, model = res
         else:
             variant = ""
-        col = self.team_color(faction)
+        col = self.team_color(faction, color)
         key = ("body", faction, role, frame) if not variant else ("body", faction, role, variant)
+        key = self._tk(key, faction, color)
         return self._cached_rot(key, self.rot_index(angle),
                                 self.ROTATIONS, lambda a: outlined(render(model, a, col)))
 
     def unit_turret(self, faction: str, role: str, angle: float,
-                    body_angle: Optional[float] = None, variant: str = "") -> Optional[Sprite]:
+                    body_angle: Optional[float] = None, variant: str = "",
+                    color=None) -> Optional[Sprite]:
         """Turret sprite (or None for units without a turret).
 
         The anchor is relative to the unit centre. If ``body_angle`` is given
@@ -176,12 +192,13 @@ class SpriteBank:
         um = models.unit_model(faction, role)
         if um.turret is None:
             return None
-        col = self.team_color(faction)
+        col = self.team_color(faction, color)
         model = um.turret_variants.get(variant) if variant else None
         if model is None:
             model, key = um.turret, ("turret", faction, role)
         else:
             key = ("turret", faction, role, variant)
+        key = self._tk(key, faction, color)
         surf, (ax, ay) = self._cached_rot(key, self.rot_index(angle), self.ROTATIONS,
                                           lambda a: render(model, a, col))
         if body_angle is not None:
@@ -366,15 +383,15 @@ class SpriteBank:
             state = "complete"
         return getattr(bm, state)
 
-    def building(self, faction: str, role: str, state: str = "complete") -> Sprite:
+    def building(self, faction: str, role: str, state: str = "complete", color=None) -> Sprite:
         """Building sprite; anchor relative to the footprint top-left corner."""
         if state not in BUILDING_STATES:
             state = "complete"
-        key = ("b", faction, role, state)
+        key = self._tk(("b", faction, role, state), faction, color)
         spr = self._building_sprites.get(key)
         if spr is None:
             spr = _fin(render(self._building_model(faction, role, state), 0.0,
-                              self.team_color(faction)))
+                              self.team_color(faction, color)))
             self._building_sprites[key] = spr
         return spr
 
@@ -402,33 +419,38 @@ class SpriteBank:
             self._building_sprites[key] = spr
         return spr
 
-    def building_turret(self, faction: str, role: str, angle: float) -> Optional[Sprite]:
+    def building_turret(self, faction: str, role: str, angle: float,
+                        color=None) -> Optional[Sprite]:
         """Rotating gun of main_building / light_tower; anchor relative to the
         projected (ground) building centre."""
         bm = models.building_model(faction, role)
         if bm.turret is None:
             return None
-        col = self.team_color(faction)
-        surf, (ax, ay) = self._cached_rot(("bturret", faction, role), self.rot_index(angle),
+        col = self.team_color(faction, color)
+        key = self._tk(("bturret", faction, role), faction, color)
+        surf, (ax, ay) = self._cached_rot(key, self.rot_index(angle),
                                           self.ROTATIONS, lambda a: render(bm.turret, a, col))
         w, h = bm.footprint
         mx, my = bm.turret_mount
         return surf, (ax + int(round(mx - w * TILE / 2)), ay + int(round(my - h * TILE / 2)))
 
-    def building_spinner(self, faction: str, role: str, angle: float) -> Optional[Sprite]:
+    def building_spinner(self, faction: str, role: str, angle: float,
+                         color=None) -> Optional[Sprite]:
         """Turning radar antenna of a com station (None for other buildings);
         anchor relative to the projected (ground) building centre."""
         bm = models.building_model(faction, role)
         if bm.spinner is None:
             return None
-        col = self.team_color(faction)
-        surf, (ax, ay) = self._cached_rot(("spinner", faction, role), self.rot_index(angle),
+        col = self.team_color(faction, color)
+        key = self._tk(("spinner", faction, role), faction, color)
+        surf, (ax, ay) = self._cached_rot(key, self.rot_index(angle),
                                           self.ROTATIONS, lambda a: render(bm.spinner, a, col))
         w, h = bm.footprint
         mx, my = bm.spinner_mount
         return surf, (ax + int(round(mx - w * TILE / 2)), ay + int(round(my - h * TILE / 2)))
 
-    def building_overlay(self, faction: str, role: str, stage: str) -> Optional[Sprite]:
+    def building_overlay(self, faction: str, role: str, stage: str,
+                         color=None) -> Optional[Sprite]:
         """A moving part drawn over the building sprite (the missile
         launcher's erector + missile in ``stage``, see
         ``models.LAUNCHER_STAGES``); anchor relative to the footprint top-left.
@@ -437,10 +459,10 @@ class SpriteBank:
         m = bm.overlays.get(stage)
         if m is None:
             return None
-        key = ("o", faction, role, stage)
+        key = self._tk(("o", faction, role, stage), faction, color)
         spr = self._building_sprites.get(key)
         if spr is None:
-            spr = _fin(render(m, 0.0, self.team_color(faction)))
+            spr = _fin(render(m, 0.0, self.team_color(faction, color)))
             self._building_sprites[key] = spr
         return spr
 
@@ -476,16 +498,16 @@ class SpriteBank:
         return models.building_model(faction, role).height
 
     # -- concrete walls (one look per set of joins) ---------------------------
-    def wall(self, faction: str, mask: int, state: str = "complete") -> Sprite:
+    def wall(self, faction: str, mask: int, state: str = "complete", color=None) -> Sprite:
         """Wall segment joined toward the neighbours of ``mask``
         (``models.wall_mask``); anchor relative to the tile's top-left."""
         if state not in BUILDING_STATES:
             state = "complete"
-        key = ("w", faction, int(mask) & 0xFF, state)
+        key = self._tk(("w", faction, int(mask) & 0xFF, state), faction, color)
         spr = self._wall_sprites.get(key)
         if spr is None:
             spr = _fin(render(models.wall_model(faction, mask, state), 0.0,
-                              self.team_color(faction)))
+                              self.team_color(faction, color)))
             self._wall_sprites[key] = spr
         return spr
 
@@ -691,3 +713,70 @@ class SpriteBank:
             job()
             if progress_cb is not None and (i % step == 0 or i == total - 1):
                 progress_cb((i + 1) / total)
+
+    def warm_colors(self, pairs: Iterable[Tuple[str, Tuple[int, int, int]]],
+                    progress_cb: Optional[Callable[[float], None]] = None) -> None:
+        """Pre-render the team-coloured sprites of extra player colours
+        (section 26): for each ``(faction, colour)`` the unit bodies / walk
+        frames / variants / turrets, the buildings with their overlays, guns
+        and antennas, and the walls.  Shadows, rotors, wrecks and icons do not
+        depend on the colour and are shared.  Already cached sprites cost
+        nothing, so calling it again for the same colours is cheap."""
+        jobs: List[Callable[[], object]] = []
+        n = self.ROTATIONS
+        for f, col in pairs:
+            if f not in data.FACTIONS or col is None:
+                continue
+            col = tuple(col)
+            if col == tuple(data.FACTIONS[f].color):
+                continue                    # the faction's own: warmup() covers it
+            legacy = data.LEGACY_UNIT_ROLES.get(f, ())
+            for role in data.UNIT_ROLES:
+                if not (data.unit_available(f, role) or role in legacy):
+                    continue
+                um = models.unit_model(f, role)
+                frames = [0] + ([1, 2] if um.walk else [])
+                for i in range(n):
+                    a = i * _TWO_PI / n
+                    for fr in frames:
+                        jobs.append(lambda f=f, r=role, a=a, fr=fr, c=col:
+                                    self.unit_body(f, r, a, fr, color=c))
+                    for var in um.variants:
+                        if var not in um.lazy_variants:
+                            jobs.append(lambda f=f, r=role, a=a, v=var, c=col:
+                                        self.unit_body(f, r, a, 0, v, color=c))
+                    if um.turret is not None:
+                        jobs.append(lambda f=f, r=role, a=a, c=col:
+                                    self.unit_turret(f, r, a, color=c))
+                    for var in um.turret_variants:
+                        if var not in um.lazy_variants:
+                            jobs.append(lambda f=f, r=role, a=a, v=var, c=col:
+                                        self.unit_turret(f, r, a, variant=v, color=c))
+            for role in data.BUILDING_ROLES:
+                if not data.building_available(f, role):
+                    continue
+                for st in BUILDING_STATES:
+                    jobs.append(lambda f=f, r=role, st=st, c=col: self.building(f, r, st, c))
+                bm = models.building_model(f, role)
+                for stage in bm.overlays:
+                    jobs.append(lambda f=f, r=role, st=stage, c=col:
+                                self.building_overlay(f, r, st, color=c))
+                for i in range(n):
+                    a = i * _TWO_PI / n
+                    if bm.turret is not None:
+                        jobs.append(lambda f=f, r=role, a=a, c=col:
+                                    self.building_turret(f, r, a, color=c))
+                    if bm.spinner is not None:
+                        jobs.append(lambda f=f, r=role, a=a, c=col:
+                                    self.building_spinner(f, r, a, color=c))
+            for mask in self.WARM_WALL_MASKS:
+                for st in BUILDING_STATES:
+                    jobs.append(lambda f=f, mk=mask, st=st, c=col: self.wall(f, mk, st, c))
+        total = len(jobs)
+        step = max(1, total // 100)
+        for i, job in enumerate(jobs):
+            job()
+            if progress_cb is not None and (i % step == 0 or i == total - 1):
+                progress_cb((i + 1) / total)
+        if progress_cb is not None and not total:
+            progress_cb(1.0)

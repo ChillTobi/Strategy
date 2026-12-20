@@ -29,7 +29,28 @@ HEIGHT_SCALE = 0.75
 LIGHT_DIR = (-0.45, -0.55, 0.70)
 
 # --- map sizes (tiles) ----------------------------------------------------
-MAP_SIZES = {"small": 64, "medium": 96, "large": 128, "huge": 160}
+MAP_SIZES = {"small": 64, "medium": 96, "large": 128, "huge": 160, "giant": 196}
+
+#: players (free-for-all) per map size: a small map is a duel, 6 is the maximum
+MAX_PLAYERS = 6
+MAP_MAX_PLAYERS = {"small": 2, "medium": 4, "large": 6, "huge": 6, "giant": 6}
+
+
+def max_players(map_size) -> int:
+    """Most players a map of ``map_size`` (MAP_SIZES key or tiles) can hold."""
+    if not isinstance(map_size, str):
+        map_size = next((k for k, v in MAP_SIZES.items() if v == map_size), "medium")
+    return MAP_MAX_PLAYERS.get(map_size, 2)
+
+
+#: map type (New Game screen): how much of the land is mountains.  "mixed" is
+#: the classic generation (old saves regenerate exactly as before)
+MAP_TYPES = ("open", "mountain", "mixed")
+MAP_TYPE_NAMES = {"open": "Open land", "mountain": "Mountain", "mixed": "Mixed"}
+
+#: weather option: "sandstorm" sends a heavy sandstorm now and then (data.STORM_*)
+WEATHERS = ("clear", "sandstorm")
+WEATHER_NAMES = {"clear": "Clear", "sandstorm": "Sandstorms"}
 
 DIFFICULTIES = ("easy", "normal", "hard")
 
@@ -97,6 +118,12 @@ class UserSettings:
     map_size: str = "medium"
     resources: str = "mid"
     fog_of_war: bool = True
+    map_type: str = "mixed"
+    weather: str = "clear"
+    #: players in the last New Game setup (human included)
+    num_players: int = 2
+    #: the computer players of the last setup: [{"faction", "difficulty"}, ...]
+    ai_slots: list = field(default_factory=list)
 
     @classmethod
     def path(cls) -> str:
@@ -147,6 +174,24 @@ class UserSettings:
             return v if isinstance(v, str) and v in MAP_SIZES else None
         if name == "resources":
             return v if isinstance(v, str) and v in RESOURCE_LEVELS else None
+        if name == "map_type":
+            return v if isinstance(v, str) and v in MAP_TYPES else None
+        if name == "weather":
+            return v if isinstance(v, str) and v in WEATHERS else None
+        if name == "ai_slots":
+            if not isinstance(v, list):
+                return None
+            out = []
+            for slot in v[:MAX_PLAYERS - 1]:
+                if not isinstance(slot, dict):
+                    continue
+                fac, dif = slot.get("faction"), slot.get("difficulty")
+                out.append({"faction": fac if isinstance(fac, str) else "random",
+                            "difficulty": dif if dif in DIFFICULTIES else "normal"})
+            return out
+        if name == "num_players":
+            n = _number(v)
+            return None if n is None else int(min(max(n, 2), MAX_PLAYERS))
         n = _number(v)
         if n is None:
             return None

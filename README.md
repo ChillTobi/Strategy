@@ -20,8 +20,17 @@ mountains are extruded, and everything casts shadows.
   and the **Napalm** upgrade (see [Faction differences](#faction-differences)).
 * **Procedural post-apocalyptic maps**: desert and dunes, rocky ground,
   lakes, impassable mountain ridges, and destroyed cities with cracked roads,
-  rubble and burnt-out ruins. Each map comes from a seed, in four sizes
-  (64, 96, 128 and 160 tiles).
+  rubble and burnt-out ruins. Each map comes from a seed, in five sizes
+  (small 64, medium 96, large 128, huge 160 and giant 196 tiles).
+* **Map types** (New Game screen): **Open land** (very few mountains, less
+  water, wide open desert), **Mountain** (about a quarter of the map is
+  mountain ridges, crossed by carved passes; every valley stays reachable)
+  and **Mixed** (the classic map). The same seed gives a related layout in
+  every type.
+* **Start positions**: two players start in opposite corners and four in the
+  four corners; three, five or six players start evenly spaced on a ring
+  around the map centre, and the mid-map oil fields and oil barrels are then
+  laid out in matching rotated groups, so every start gets the same share.
 * **Oil economy**: plant oil rigs on oil fields, and harvesters carry the
   crude to your refinery. Harvesters can also scoop **shallow** fields
   directly without a rig (half the load rate, only the first 30% of a
@@ -38,6 +47,13 @@ mountains are extruded, and everything casts shadows.
   towers stop firing. The main building,
   the barracks and light towers need no energy. Every other energy consumer
   can be **switched off** (DISABLE) to save power.
+* **Weather: sandstorms** (New Game option *Weather: Sandstorms*): after
+  7-11 minutes, then every 11-17 minutes, a heavy sandstorm sweeps over the
+  map for two minutes. It
+  jams every radar, blinds recon, halves the sight of all units and
+  buildings, makes cruise missile strikes and artillery marks imprecise and
+  grounds all aircraft - only the Raiders' Sand Mutant does not care (see
+  [Sandstorms](#sandstorms)).
 * **Construction with bulldozers**: you start with a main building, one
   bulldozer and one fast scout (the Iron Coalition a **Patrol Jeep**, the
   Rust Raiders a **Dune Buggy**). The main building is required for all
@@ -140,7 +156,15 @@ mountains are extruded, and everything casts shadows.
   saved with the game and remembered for the next one.
 * **Fog of war**: explored-but-unseen areas are darkened, and enemy
   structures are remembered where you last saw them.
-* **A computer opponent** on three difficulty levels. It builds a base,
+* **Free-for-all for up to 6 players**: you against 1 to 5 computer players
+  (a small map is a duel, a medium map holds 4, large, huge and giant maps
+  6). Every side fights every other one; each AI has its own faction and
+  difficulty, and every player has its own colour (unit trim, minimap, map
+  preview, results), so two Raider armies can be told apart. When an AI is
+  wiped out you get a message; if you lose your base while two or more AIs
+  are still fighting, the game ends in defeat for you. The results screen
+  lists everyone's statistics.
+* **Computer opponents** on three difficulty levels. Each builds a base,
   expands to more oil fields, counters your unit mix, defends, and launches
   attack waves. It also builds com stations, cannon and flak towers and a
   repair station, sends damaged vehicles to repair, fires rocket salvos at
@@ -176,6 +200,12 @@ mountains are extruded, and everything casts shadows.
 * **Menus**: new game, save and load (10 slots plus a quicksave), settings,
   and exit, both from the main menu and from the in-game pause menu, plus a
   victory/defeat screen with statistics (load or start a new game from there).
+* **New Game screen** with a live **map preview**: pick the number of players
+  and, per slot, the faction (Iron Coalition, Rust Raiders or Random) and each
+  AI's difficulty; then the map size, map type, resources, weather, fog of war
+  and seed. The preview on the right shows the map as it will be generated,
+  with every start numbered in the player's colour (see
+  [New Game screen](#new-game-screen)). The last setup is remembered.
 
 ## Installation
 
@@ -236,6 +266,7 @@ Manual installation without the scripts: `pip install -r requirements.txt`
 ./start.sh                               # main menu (Windows: start.bat)
 ./start.sh --quickstart coalition        # jump straight into a game
 ./start.sh --quickstart raiders --difficulty hard --map-size large --seed 1234
+./start.sh --quickstart coalition --players 4 --map-size large --map-type mountain
 ./start.sh --help                        # all options
 ```
 
@@ -248,14 +279,43 @@ environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`
 | `--quickstart FACTION` | skip the menus and start as `coalition` or `raiders` |
 | `--seed N` | map seed for `--quickstart` (default: random) |
 | `--difficulty {easy,normal,hard}` | AI difficulty for `--quickstart` |
-| `--map-size {small,medium,large,huge}` | map size for `--quickstart` |
+| `--map-size {small,medium,large,huge,giant}` | map size for `--quickstart` |
 | `--resources {low,mid,high}` | oil on the map for `--quickstart` |
+| `--players N` | free-for-all for `--quickstart`: you and N-1 AIs of random factions at `--difficulty` (2-6, limited by the map size) |
+| `--map-type {open,mountain,mixed}` | map type for `--quickstart` |
+| `--weather {clear,sandstorm}` | weather for `--quickstart` |
 | `--no-sound` | disable audio (effects and music) |
 
 Settings and save games are stored in `~/.wasteland_command`. Set the
 `WASTELAND_HOME` environment variable to use a different folder.
 
 ## Controls
+
+### New Game screen
+
+* **Players** (2-6, limited by the map size: Small 2, Medium 4, Large, Huge
+  and Giant 6; a smaller map size lowers the count): one row per player with
+  its colour and number (the same numbered marker as on the map preview), the
+  name (*You*, *AI 2* ...), the faction drop-down (Iron Coalition / Rust
+  Raiders / Random - a random slot shows a "?" on its marker; its faction is
+  drawn from the seed, so every marker already has the colour that player
+  gets in the game, only with an empty seed a random slot's marker is grey)
+  and for the computer players the difficulty
+  (Easy / Normal / Hard). Until you pick AI 2's faction yourself it takes the
+  faction opposite to yours (the classic duel).
+* **Map size** (Small 64 ... Giant 196 tiles), **Map type** (Open land /
+  Mountain / Mixed), **Resources** (Low / Mid / High), **Weather** (Clear /
+  Sandstorms - hover it for a summary of the storm effects), **Fog of war**
+  and the **Seed** (type a number or press RANDOMISE; an empty seed means a
+  random map that cannot be previewed).
+* **Map preview**: generated in the background a quarter of a second after
+  the last change of seed, size, player count, resources or map type
+  ("Generating..." meanwhile); faction changes only recolour the start
+  markers. The caption names size, type and player count; the box below
+  describes your faction and what only it has.
+* **Left / Right** arrows cycle your faction, **Enter** starts the game,
+  **Esc** closes an open drop-down list or goes back. The setup (players,
+  factions, difficulties and map options) is remembered for the next game.
 
 ### Mouse
 
@@ -444,8 +504,9 @@ The context panel shows:
 ## Gameplay
 
 1. **Start**: you have a main building, one bulldozer, one scout vehicle
-   (Coalition: Patrol Jeep, Raiders: Dune Buggy) and 3,500 oil. The enemy
-   starts in the opposite corner.
+   (Coalition: Patrol Jeep, Raiders: Dune Buggy) and 3,500 oil. In a duel
+   the enemy starts in the opposite corner (with 4 players every corner is
+   taken; 3, 5 or 6 players start on a ring around the map centre).
 2. **Economy**: build a **power plant**, then an **oil rig** on one of the
    black oil pools near your base. A rig only fits where all 4 of its tiles
    are oil, and only one rig fits per field. Then build a **refinery**, which
@@ -464,6 +525,9 @@ The context panel shows:
 4. **Win**: destroy every enemy building and armed unit (a side left with only
    bulldozers, harvesters or medics can never fight back and is defeated). If
    the last forces of both sides die at the same moment, the game ends in a draw.
+   With more players it is a free-for-all: the last side standing wins, the
+   AIs fight each other as well as you, and losing your base ends the game
+   for you even while AIs are still fighting.
 
 The buttons are always available while you have a bulldozer and your main
 building: power plant, refinery, oil rig, barracks, light tower and concrete
@@ -478,6 +542,41 @@ to (the area around your start and its oil fields are known from the
 beginning). Without a main building, bulldozers can only build a new main
 building; other sites wait until one stands again. When a barracks, factory or heliport is
 destroyed, the oil for its unfinished queue is refunded.
+
+### Sandstorms
+
+With the New Game option **Weather: Sandstorms** a heavy sandstorm hits the
+map for **two minutes**, the first one after 7-11 minutes, then again 9-15
+minutes after the last one ended. A warning comes **30 seconds** before it
+hits ("Sandstorm in 30 s - land your aircraft", a flashing countdown at the
+top of the screen); while it rages a banner shows the time left
+("SANDSTORM 1:43"; the messages in the top-left corner move below it), the
+view turns into a haze of blowing sand and the wind howls.
+
+* **Radar disturbed**: the minimap shows nothing but sandy static.
+* **Recon does not work**: the com station's RECON is unavailable (a scan
+  that is running stops revealing), scanner boxes see nothing and no scanner
+  can be dropped. The main building's DETECTOR still works.
+* **Sight halved** for every unit and building - the fog closes in.
+* **Marks are imprecise**: snipers designate and place artillery marks at
+  only **50%** of their normal range, artillery shells into a mark scatter
+  twice as wide, and a cruise missile launched in the storm (or homing on a
+  designated unit) misses by up to 1.5 times its blast radius - its target
+  circle shows the possible miss.
+* **Aircraft cannot fly.** Every helicopter still in the air when the storm
+  hits must come down on the spot (the nearest clear patch of ground). The
+  landing is rough: it may crash (passengers jump out hurt, a vehicle on the
+  sling is set down damaged) or be heavily damaged. Helicopters that are
+  already down - on a heliport or repair pad, or a transport landed in the
+  field - are safe. Grounded aircraft cannot take off, move or shoot until the
+  storm is over (they are ground targets meanwhile); on a pad they still
+  reload and repair. A landed transport can let its passengers out
+  (UNLOAD). Finished helicopters wait in the heliport's queue. Land your
+  aircraft on heliports during the warning!
+* The **Sand Mutant** knows the desert: it keeps its full sight in the storm.
+
+The computer opponent also lands its aircraft when the warning comes and
+sits the storm out.
 
 ### Tips
 
@@ -729,7 +828,7 @@ and idle units step out of a fire.
 
 
 The AI gets an oil income multiplier of 0.75 on easy, 1.0 on normal and 1.3 on
-hard. Otherwise it plays by the same rules and only sees what its units see
+hard (each computer player by its own difficulty). Otherwise it plays by the same rules and only sees what its units see
 (it does know the map layout, so it may build on land it has not explored).
 
 ## Audio
@@ -800,10 +899,12 @@ wasteland/
   pathfinding.py          A* on the tile grid with connected regions and path smoothing
   entities.py             Entity / Unit / Building / Projectile behaviour
   world.py                World + Player: rules, commands, events, fog, save data
+  weather.py              sandstorm schedule and rules (StormMixin, a base of World)
   render3d.py             small software 3D renderer (flat shading, shadows)
   models.py               3D models of every unit and building for both factions
   sprites.py              SpriteBank: cached pre-rendered rotations, shadows, icons
   effects.py              explosions, muzzle flashes, tracers, smoke, wrecks, decals
+  stormfx.py              sandstorm haze and blowing sand over the battlefield
   view.py                 WorldRenderer: draws the battlefield and its overlays
   ai.py                   AIController: the computer opponent
   app.py                  App: window, scene stack, main loop, loading, game scene
@@ -811,6 +912,7 @@ wasteland/
   hud.py                  Sidebar: minimap, oil, energy, build/production panel
   input.py                selection, commands, placement mode, cursors
   menus.py                title, new game, pause, save/load, settings, game over
+  preview.py              New Game map preview: picture of a map + background generation cache
   saveload.py             gzip JSON save games with a version number
   sound.py                synthesised sound effects (cached PCM bank, mixing, loops)
   music.py                procedurally composed background music + MusicPlayer

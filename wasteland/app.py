@@ -1,7 +1,8 @@
 """Application: window, scene stack, main loop, loading and the game scene.
 
 ``python main.py [--windowed|--fullscreen] [--seed N] [--quickstart FACTION]
-[--difficulty D] [--map-size S] [--no-sound]``
+[--difficulty D] [--map-size S] [--players N] [--map-type T] [--weather W]
+[--no-sound]``
 
 Structure
 ---------
@@ -44,8 +45,8 @@ from .input import (MINIMAP_TARGET_MODES, SCROLL_CURSORS, TARGET_CURSORS, InputC
                     draw_cursor)
 from .menus import (TIPS, Backdrop, GameOverScene, MainMenuScene, MessageScene, NewGameScene,
                     PauseScene, draw_loading)
-from .settings import (DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, RESOURCE_LEVELS, SIM_DT, TILE,
-                       UserSettings)
+from .settings import (DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
+                       RESOURCE_LEVELS, SIM_DT, TILE, WEATHERS, UserSettings, max_players)
 from .music import CombatMeter, MusicPlayer
 from .sound import SoundManager
 from .ui_widgets import Scene, Theme, Widget, blit_text
@@ -91,6 +92,52 @@ def sanitize_meta(meta, world) -> dict:
     gt = _finite(m.get("game_time"))
     m["game_time"] = gt if gt is not None else float(getattr(world, "time", 0.0) or 0.0)
     return m
+
+
+def extra_colors(world) -> List[Tuple[str, Tuple[int, int, int]]]:
+    """(faction, colour) pairs of the players whose colour is not their
+    faction's (their sprites are rendered separately, section 26)."""
+    out = []
+    for p in getattr(world, "players", ()):
+        col = tuple(getattr(p, "color", ()) or ())
+        if p.faction in data.FACTIONS and col and col != tuple(data.FACTIONS[p.faction].color):
+            if (p.faction, col) not in out:
+                out.append((p.faction, col))
+    return out
+
+
+def sanitize_players(raw, map_size: str, faction: str = "coalition",
+                     difficulty: str = "normal", seed: int = 0) -> List[dict]:
+    """Validated player slots of a new game (section 26).
+
+    ``raw`` is the New Game screen's list (``{"faction", "ai", "difficulty"}``
+    per slot) or None for the classic duel (``faction`` against one AI of the
+    other faction at ``difficulty``).  The result has 2..max_players(map_size)
+    slots, slot 0 is the human, every faction is concrete and every AI has a
+    valid difficulty.  "random" and unknown factions are resolved with
+    :func:`world.resolve_faction` from ``seed`` and the slot index - the same
+    draw the New Game screen uses for its slot colours.
+    """
+    from .world import resolve_faction
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raw = [{"faction": faction, "ai": False},
+               {"faction": data.other_faction(faction) if faction in data.FACTIONS
+                else "random", "ai": True, "difficulty": difficulty}]
+    cap = max(2, min(MAX_PLAYERS, max_players(map_size)))
+    slots = [s if isinstance(s, dict) else {} for s in list(raw)[:cap]]
+    while len(slots) < 2:
+        slots.append({"faction": "random", "ai": True, "difficulty": difficulty})
+    out = []
+    for i, s in enumerate(slots):
+        fac = resolve_faction(s.get("faction"), seed, i)
+        if i == 0:
+            out.append({"faction": fac, "ai": False, "difficulty": None})
+            continue
+        dif = s.get("difficulty")
+        out.append({"faction": fac, "ai": True,
+                    "difficulty": dif if dif in DIFFICULTIES else (
+                        difficulty if difficulty in DIFFICULTIES else "normal")})
+    return out
 
 
 def make_ai(world, pid: int, difficulty: str):
@@ -147,9 +194,10 @@ class GameScene(Scene):
         self._ai_failed: set = set()
         #: calm / combat decision for the background music (see App.update_music)
         self.music_meter = CombatMeter()
-        if world.winner is not None or getattr(world, "game_over", False):
-            # a save of a finished battle: show the victory / defeat screen
-            # right away instead of resuming a decided game
+        if world.winner is not None or getattr(world, "game_over", False) or \
+                world.players[self.pid].defeated:
+            # a save of a finished battle (or of a lost free-for-all): show the
+            # victory / defeat screen right away instead of resuming it
             self.game_over_t = 0.0
 
     # ------------------------------------------------------------------
@@ -200,10 +248,13 @@ class GameScene(Scene):
     def save_meta(self) -> dict:
         """HUD-independent state stored in a save game."""
         cx, cy = self.camera.center
-        return {"human_pid": self.pid, "human_faction": self.world.players[self.pid].faction,
-                "difficulty": self.world.difficulty,
-                "map_size": getattr(self.world, "map_size", "medium"),
-                "seed": self.world.seed, "camera": [cx, cy], "game_time": self.world.time}
+        w = self.world
+        return {"human_pid": self.pid, "human_faction": w.players[self.pid].faction,
+                "difficulty": str(w.difficulty),
+                "map_size": getattr(w, "map_size", "medium"),
+                "players": len(w.players), "map_type": getattr(w, "map_type", "mixed"),
+                "weather": getattr(w, "weather", "clear"),
+                "seed": w.seed, "camera": [cx, cy], "game_time": w.time}
 
     def on_resize(self) -> None:
         W, H = self.app.screen.get_size()
@@ -314,11 +365,27 @@ class GameScene(Scene):
                     self.terrain.oil_field_changed(int(ev.get("field_id")))
                 except (TypeError, ValueError):
                     pass
+            elif t == "player_defeated":
+                self._player_defeated(ev.get("pid"))
             elif t == "game_over" and self.game_over_t is None:
                 self.game_over_t = GAME_OVER_DELAY
                 won = ev.get("winner") == self.pid
                 self.notify("Victory!" if won else "Your base has been destroyed", "good" if won else "bad")
         return events
+
+    def _player_defeated(self, pid) -> None:
+        """Section 26: an eliminated AI is announced; the human's own defeat
+        ends the game for them even while two or more AIs fight on."""
+        players = self.world.players
+        if not isinstance(pid, int) or not 0 <= pid < len(players):
+            return
+        if pid == self.pid:
+            if self.game_over_t is None:
+                self.game_over_t = GAME_OVER_DELAY
+                self.notify("Your base has been destroyed", "bad")
+        elif not self.world.game_over:
+            # (the last opponent falling is announced as the victory)
+            self.notify(f"{players[pid].label} has been eliminated", "good")
 
     def update(self, dt: float) -> None:
         dt = max(0.0, min(dt, 0.25))
@@ -353,7 +420,8 @@ class GameScene(Scene):
             self.game_over_t -= dt
             if self.game_over_t <= 0:
                 self.game_over_shown = True
-                self.app.push(GameOverScene(self.app, self.world.winner == self.pid))
+                won = self.world.winner == self.pid and not self.world.players[self.pid].defeated
+                self.app.push(GameOverScene(self.app, won))
 
     # ------------------------------------------------------------------
     # drawing
@@ -409,8 +477,9 @@ class LoadingScene(Scene):
     """Builds a :class:`GameScene` across several frames with a progress bar.
 
     ``new_game`` is the dict from the New Game screen (faction, difficulty,
-    map_size, seed, fog_of_war); ``loaded`` is ``(world, ais, meta)`` from
-    :func:`saveload.load_game`.
+    map_size, seed, fog_of_war, resources and, section 26, players, map_type,
+    weather - see :meth:`App.start_new_game`); ``loaded`` is
+    ``(world, ais, meta)`` from :func:`saveload.load_game`.
     """
 
     def __init__(self, app, new_game: Optional[dict] = None, loaded=None):
@@ -447,8 +516,11 @@ class LoadingScene(Scene):
             yield
             world = World(int(o["seed"]), o.get("map_size", "medium"),
                           o.get("faction", "coalition"), o.get("difficulty", "normal"),
-                          bool(o.get("fog_of_war", True)), resources=o.get("resources", "mid"))
-            ais = [make_ai(world, p.id, world.difficulty) for p in world.players if p.is_ai]
+                          bool(o.get("fog_of_war", True)), resources=o.get("resources", "mid"),
+                          players=o.get("players"), map_type=o.get("map_type", "mixed"),
+                          weather=o.get("weather", "clear"))
+            ais = [make_ai(world, p.id, p.difficulty or world.difficulty)
+                   for p in world.players if p.is_ai]
             meta = {"human_pid": 0}
         else:
             world, ais, meta = self.loaded
@@ -465,6 +537,12 @@ class LoadingScene(Scene):
             app.sprites.warmup(progress_cb=self._cb(0.5, 0.92))
             app.sprites_ready = True
             app.sprites._app_warm = True
+        extra = extra_colors(world)
+        if extra and hasattr(app.sprites, "warm_colors"):
+            # free-for-all: the trims of the players beyond the two faction colours
+            self._set("Painting the war machines", 0.92)
+            yield
+            app.sprites.warm_colors(extra, progress_cb=self._cb(0.92, 0.94))
         self._set("Deploying forces", 0.94)
         yield
         game = GameScene(app, world, ais, terrain, meta)
@@ -559,13 +637,21 @@ class App:
         if self.args.quickstart:
             fac = self.args.quickstart if self.args.quickstart in data.FACTIONS else "coalition"
             self.last_faction = fac
-            self.start_new_game({"faction": fac,
-                                 "difficulty": self.args.difficulty or self.settings.difficulty,
-                                 "map_size": self.args.map_size or self.settings.map_size,
-                                 "resources": self.args.resources or self.settings.resources,
-                                 "seed": self.args.seed if self.args.seed is not None
-                                 else random.randrange(1, 999999),
-                                 "fog_of_war": self.settings.fog_of_war})
+            dif = self.args.difficulty or self.settings.difficulty
+            size = self.args.map_size or self.settings.map_size
+            opts = {"faction": fac, "difficulty": dif, "map_size": size,
+                    "resources": self.args.resources or self.settings.resources,
+                    "map_type": self.args.map_type or self.settings.map_type,
+                    "weather": self.args.weather or self.settings.weather,
+                    "seed": self.args.seed if self.args.seed is not None
+                    else random.randrange(1, 999999),
+                    "fog_of_war": self.settings.fog_of_war}
+            if self.args.players:
+                # free-for-all quickstart: the human plus N-1 AIs of random factions
+                n = max(2, min(int(self.args.players), max_players(size)))
+                opts["players"] = [{"faction": fac, "ai": False}] + [
+                    {"faction": "random", "ai": True, "difficulty": dif} for _ in range(n - 1)]
+            self.start_new_game(opts)
         else:
             self.push(MainMenuScene(self))
 
@@ -672,16 +758,42 @@ class App:
 
     def start_new_game(self, options: dict) -> None:
         """Start loading a new game with the New Game screen options."""
+        self.set_root(LoadingScene(self, new_game=self.new_game_options(options)))
+
+    @staticmethod
+    def new_game_options(options: dict) -> dict:
+        """Validated copy of the New Game options (also legacy dicts with only
+        faction / difficulty): seed, sizes, map type, weather and the
+        ``players`` slot list (see :func:`sanitize_players`; "random"
+        factions are resolved from the seed, so the result is deterministic
+        and matches the New Game screen's slot colours).  ``faction`` becomes
+        slot 0's faction and ``difficulty`` the hardest AI's (save meta)."""
+        from .world import resolve_faction
         o = dict(options)
+        try:
+            o["seed"] = int(o["seed"])
+        except (KeyError, TypeError, ValueError):
+            o["seed"] = random.randrange(1, 999999)
         if o.get("difficulty") not in DIFFICULTIES:
             o["difficulty"] = "normal"
         if o.get("map_size") not in MAP_SIZES:
             o["map_size"] = "medium"
         if o.get("resources") not in RESOURCE_LEVELS:
             o["resources"] = "mid"
+        if o.get("map_type") not in MAP_TYPES:
+            o["map_type"] = "mixed"
+        if o.get("weather") not in WEATHERS:
+            o["weather"] = "clear"
         if o.get("faction") not in data.FACTIONS:
-            o["faction"] = "coalition"
-        self.set_root(LoadingScene(self, new_game=o))
+            o["faction"] = resolve_faction("random", o["seed"], 0) \
+                if o.get("faction") == "random" else "coalition"
+        players = sanitize_players(o.get("players"), o["map_size"], o["faction"],
+                                   o["difficulty"], o["seed"])
+        o["players"] = players
+        o["faction"] = players[0]["faction"]
+        o["difficulty"] = max((p["difficulty"] for p in players[1:]),
+                              key=DIFFICULTIES.index, default=o["difficulty"])
+        return o
 
     def load_saved_game(self, slot) -> bool:
         """Load a save; on failure show a message and stay where we are."""
@@ -702,6 +814,8 @@ class App:
             return False, "No game in progress"
         if game.world.winner is not None or getattr(game.world, "game_over", False):
             return False, "The battle is over - nothing to save"
+        if game.world.players[game.pid].defeated:
+            return False, "You have been defeated - nothing to save"
         meta = game.save_meta()
         if name:
             meta["name"] = name
@@ -831,6 +945,13 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
                    help="oil on the map for --quickstart (default: from settings)")
     p.add_argument("--map-size", dest="map_size", choices=tuple(MAP_SIZES), default=None,
                    help="map size for --quickstart (default: from settings)")
+    p.add_argument("--players", type=int, default=None, metavar="N",
+                   help=f"players for --quickstart, you included (2..{MAX_PLAYERS}, limited by "
+                        "the map size; default: a duel)")
+    p.add_argument("--map-type", dest="map_type", choices=MAP_TYPES, default=None,
+                   help="map type for --quickstart (default: from settings)")
+    p.add_argument("--weather", choices=WEATHERS, default=None,
+                   help="weather for --quickstart (default: from settings)")
     p.add_argument("--no-sound", dest="no_sound", action="store_true", help="disable audio")
     return p.parse_args(argv)
 

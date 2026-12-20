@@ -645,9 +645,13 @@ class AIController:
         self.slot = self.pid % len(BRAINS)  # stagger the two AIs
         self.errors = 0
         # --- intel ---
-        #: id -> [role, x, y, tx, ty, w, h, last_seen]
+        #: id -> [role, x, y, tx, ty, w, h, last_seen, owner]  (the owner is
+        #: missing in old saves / hand-made entries: see :meth:`_kb_owner`)
         self.known_buildings: Dict[int, list] = {}
-        #: id -> [role, last_seen]   (recently seen enemy units, for counters)
+        #: free-for-all (section 26): the enemy whose base the army aims at
+        self.focus_pid: Optional[int] = None
+        #: id -> [role, last_seen, x, y, faction]   (recently seen enemy units,
+        #: for counters; older entries may be shorter)
         self.seen_units: Dict[int, list] = {}
         self.hp_memory: Dict[int, float] = {}
         self.threats: List[int] = []                 # enemy ids threatening the base
@@ -878,10 +882,33 @@ class AIController:
             return (m.width * TILE / 2.0, m.height * TILE / 2.0)
 
     def _initial_enemy_guess(self) -> Tuple[float, float]:
-        """Without scouting info, assume the enemy starts in the opposite corner."""
+        """Without scouting info, assume the nearest other start holds an enemy
+        (free-for-all); in a duel the opposite corner, as always."""
         m = self.world.map
         x, y = self._start_centre()
+        starts = self._enemy_starts() if len(self.world.players) > 2 else None
+        if starts:
+            return min(starts, key=lambda p: (_dist(x, y, p[0], p[1]), p))
         return (m.width * TILE - x, m.height * TILE - y)
+
+    def _enemy_starts(self, unexplored: bool = False) -> List[Tuple[float, float]]:
+        """Start centres (px) of the other players still in the game;
+        ``unexplored``: only those this AI has never seen."""
+        w = self.world
+        m = w.map
+        out = []
+        players = getattr(w, "players", ())
+        starts = list(getattr(m, "start_positions", ()) or ())
+        for p in players:
+            if p.id == self.pid or p.defeated or not 0 <= p.id < len(starts):
+                continue
+            sx, sy = starts[p.id]
+            if unexplored:
+                exp = w.players[self.pid].explored
+                if exp[int(sy + 1) * m.width + int(sx + 1)]:
+                    continue
+            out.append(((sx + 1.5) * TILE, (sy + 1.5) * TILE))
+        return out
 
     def _base_centre(self) -> Tuple[float, float]:
         hq = self._hq()
@@ -892,9 +919,29 @@ class AIController:
             return (sum(b.x for b in own) / len(own), sum(b.y for b in own) / len(own))
         return self._start_centre()
 
+    def _kb_owner(self, bid: int, v: list) -> Optional[int]:
+        """Owner of a known building (recorded, else looked up while it exists)."""
+        if len(v) > 8 and v[8] is not None:
+            return int(v[8])
+        e = self.world.get(bid)
+        return e.owner if e is not None else None
+
+    def _kb_faction(self, bid: int, v: list) -> Optional[str]:
+        """Faction of a known building's owner (None: unknown; free-for-all
+        and mirror matches, section 26)."""
+        o = self._kb_owner(bid, v)
+        players = self.world.players
+        return players[o].faction if o is not None and 0 <= o < len(players) else None
+
     def _enemy_base(self) -> Tuple[float, float]:
-        """Best estimate of the enemy base position (known HQ > known buildings > guess)."""
+        """Best estimate of the enemy base position (known HQ > known buildings > guess).
+
+        Free-for-all (section 26): the known buildings are grouped per owner
+        and the army aims at one focus enemy - the one whose base is closest
+        (it stays the focus while it is not much further than the closest)."""
         kb = self.known_buildings
+        if len(self.world.players) > 2 and kb:
+            return self._focus_base()
         for v in kb.values():
             if v[0] == "main_building":
                 return (v[1], v[2])
@@ -903,6 +950,29 @@ class AIController:
             ys = [v[2] for v in kb.values()]
             return (sum(xs) / len(xs), sum(ys) / len(ys))
         return self.enemy_guess
+
+    def _focus_base(self) -> Tuple[float, float]:
+        groups: Dict[Optional[int], list] = {}
+        for bid, v in self.known_buildings.items():
+            groups.setdefault(self._kb_owner(bid, v), []).append(v)
+        players = self.world.players
+        alive = {o: g for o, g in groups.items()
+                 if o is None or not (0 <= o < len(players)) or not players[o].defeated}
+        groups = alive or groups
+        bx, by = self._base_centre()
+        spots = {}
+        for o, g in groups.items():
+            hq = next((v for v in g if v[0] == "main_building"), None)
+            if hq is not None:
+                spots[o] = (hq[1], hq[2])
+            else:
+                spots[o] = (sum(v[1] for v in g) / len(g), sum(v[2] for v in g) / len(g))
+        dist = {o: _dist(bx, by, *p) for o, p in spots.items()}
+        best = min(dist, key=lambda o: (dist[o], -1 if o is None else o))
+        if self.focus_pid in dist and dist[self.focus_pid] <= dist[best] * 1.3 + 4 * TILE:
+            best = self.focus_pid
+        self.focus_pid = best
+        return spots[best]
 
     def _front_dir(self) -> Tuple[float, float]:
         bx, by = self._base_centre()
@@ -1078,10 +1148,11 @@ class AIController:
                 if e.defn.wall:
                     walls += 1      # (they make the bulldozer plating worth it)
                     continue        # walls are no targets (and never win a game)
-                self.known_buildings[e.id] = [e.role, e.x, e.y, e.tx, e.ty, e.w, e.h, now]
+                self.known_buildings[e.id] = [e.role, e.x, e.y, e.tx, e.ty, e.w, e.h, now,
+                                              e.owner]
             else:
-                # [role, last seen, last x, last y]
-                self.seen_units[e.id] = [e.role, now, e.x, e.y]
+                # [role, last seen, last x, last y, faction]
+                self.seen_units[e.id] = [e.role, now, e.x, e.y, e.faction]
                 seen_now.add(e.id)
                 if e.is_air:
                     self.air_seen_t = now
@@ -1094,7 +1165,7 @@ class AIController:
             ent = w.get(bid)
             if ent is not None and ent.alive:
                 continue
-            _, _, _, tx, ty, bw, bh, _ = self.known_buildings[bid]
+            tx, ty, bw, bh = self.known_buildings[bid][3:7]
             if any(self._tile_visible(x, y) for y in range(ty, ty + bh)
                    for x in range(tx, tx + bw)):
                 self._forget_building(bid)
@@ -1173,6 +1244,12 @@ class AIController:
         """Move the enemy-position guess to the next unexplored candidate."""
         w = self.world
         bx, by = self._base_centre()
+        if len(w.players) > 2:
+            # free-for-all: the starts of the other players come first
+            starts = self._enemy_starts(unexplored=True)
+            if starts:
+                self.enemy_guess = min(starts, key=lambda p: (_dist(bx, by, p[0], p[1]), p))
+                return
         best = None
         bestd = 1e18
         for f in w.map.oil_fields:
@@ -2226,7 +2303,9 @@ class AIController:
         for v in self.seen_units.values():
             role = v[0]
             try:
-                d = data.unit_def(ef, role)
+                # (the recorded faction; old entries: the other faction)
+                fac = v[4] if len(v) > 4 and v[4] in data.FACTIONS else ef
+                d = data.unit_def(fac, role)
             except KeyError:
                 continue
             if d.can_build or d.can_harvest:
@@ -2393,6 +2472,12 @@ class AIController:
     def _think_military(self) -> None:
         w = self.world
         _, _, combat = self._classify_units()
+        storm = self._storm_state()
+        if storm != "clear":
+            # sandstorm (section 27): aircraft land before it hits and sit it
+            # out - grounded ones leave the waves and the defence
+            self._storm_air(storm)
+            combat = [u for u in combat if not getattr(u, "storm_grounded", False)]
         alive = {u.id for u in combat}
         if self.wave and not any(i in alive for i in self.wave):
             self._wave_failed()                 # wiped out (section 24)
@@ -2483,7 +2568,7 @@ class AIController:
         for i in ids:
             u = w.get(i)
             if u is not None and u.kind == "unit" and u.order not in ABILITY_ORDERS \
-                    and not u.immobile:
+                    and not u.immobile and not getattr(u, "storm_grounded", False):
                 out.append(i)
         return out
 
@@ -3067,12 +3152,13 @@ class AIController:
         """Does known defence ``v`` (DEFENSE_VALUE entry ``val``) cover (tx, ty)?"""
         return _dist(tx, ty, v[1], v[2]) <= (val[1] + 1) * TILE
 
-    def _route_radius(self, role: str, val) -> float:
+    def _route_radius(self, role: str, val, faction: Optional[str] = None) -> float:
         """Radius (tiles) a route keeps off a known defence of ``role``: its
         real weapon range with every range upgrade the enemy could have (the
         AI cannot see research), at least the ``DEFENSE_VALUE`` radius, plus
-        ``route_margin``."""
-        foe = data.other_faction(self.faction)
+        ``route_margin``.  ``faction``: the defence owner's (default: the
+        other faction, as in a duel)."""
+        foe = faction if faction in data.FACTIONS else data.other_faction(self.faction)
         key = (foe, role)
         r = _ROUTE_RANGE.get(key)
         if r is None:
@@ -3123,14 +3209,15 @@ class AIController:
                         i = row + x
                         add[i] = add.get(i, 0.0) + c0 * (1.0 - 0.5 * d / R)
 
-        for v in self.known_buildings.values():
+        for bid, v in self.known_buildings.items():
             val = DEFENSE_VALUE.get(v[0])
             if not val:
                 continue
             c0 = min(ROUTE_TILE_MAX, val[0] * p["route_danger"])
             if self._covers(v, val, tx, ty):
                 c0 *= ROUTE_TARGET_WEIGHT     # the wave must enter the target's cover
-            disc(v[3] + v[5] / 2.0, v[4] + v[6] / 2.0, self._route_radius(v[0], val), c0)
+            disc(v[3] + v[5] / 2.0, v[4] + v[6] / 2.0,
+                 self._route_radius(v[0], val, self._kb_faction(bid, v)), c0)
         if keep_off:
             disc(tx / TILE, ty / TILE, FLANK_KEEP_OFF_TILES, ROUTE_TILE_MAX)
         if p["route_units"]:
@@ -3141,7 +3228,9 @@ class AIController:
                 if len(v) < 4 or v[2] is None or now - v[1] > ROUTE_UNIT_TTL:
                     continue
                 try:
-                    ud = data.unit_def(foe, v[0])
+                    # the recorded faction (section 26); old entries: the other one
+                    ud = data.unit_def(v[4] if len(v) > 4 and v[4] in data.FACTIONS else foe,
+                                       v[0])
                 except KeyError:
                     continue
                 if not ud.weapons or ud.flying or ud.can_build or ud.can_harvest:
@@ -3187,10 +3276,11 @@ class AIController:
                             tx: float, ty: float) -> bool:
         """Does the leg (cx, cy) -> (lx, ly) cut through the disc of a known
         defence that does not cover the target (tx, ty)?"""
-        for v in self.known_buildings.values():
+        for bid, v in self.known_buildings.items():
             val = DEFENSE_VALUE.get(v[0])
             if val and not self._covers(v, val, tx, ty) and \
-                    _seg_dist(v[1], v[2], cx, cy, lx, ly) < self._route_radius(v[0], val) * TILE:
+                    _seg_dist(v[1], v[2], cx, cy, lx, ly) < \
+                    self._route_radius(v[0], val, self._kb_faction(bid, v)) * TILE:
                 return True
         return False
 
@@ -3648,7 +3738,8 @@ class AIController:
             val = DEFENSE_VALUE.get(e.role) if e.kind == "building" else None
             if val is not None and e.id not in hit_by and \
                     _dist(tx, ty, e.x, e.y) > (val[1] + 1) * TILE:
-                reach = (self._route_radius(e.role, val) - self.prof["route_margin"]) * TILE
+                reach = (self._route_radius(e.role, val, e.faction)
+                         - self.prof["route_margin"]) * TILE
                 if not any(_dist(e.x, e.y, u.x, u.y) < reach for u in units):
                     continue            # off the route: pass it by
             out.append(e)
@@ -3847,6 +3938,39 @@ class AIController:
         return [u for u in home if u.id not in taken]
 
     # -- scouting --------------------------------------------------------
+    # -- sandstorm (ARCHITECTURE.md section 27) -------------------------------
+    def _storm_state(self) -> str:
+        """``"clear"``, ``"warning"`` (a sandstorm is coming) or ``"storm"``."""
+        info = getattr(self.world, "storm_info", None)
+        return info()["state"] if info is not None else "clear"
+
+    def _storm_air(self, state: str) -> None:
+        """Before a sandstorm hits, every own aircraft in the air lands: on a
+        heliport (``cmd_land``; a full one queues and is forced down beside
+        it), a transport with a vehicle on the sling sets it down where it
+        is, without a heliport it just stops.  Once the storm rages the
+        grounded aircraft get no orders at all."""
+        if state != "warning":
+            return
+        w = self.world
+        ferry_heli = self.ferry["heli"] if self.ferry is not None else None
+        for u in w.units_of(self.pid):
+            if (not u.alive or not u.is_air or u.carried_by is not None or u.id == ferry_heli
+                    or getattr(u, "storm_grounded", False) or u.landed or u.touchdown):
+                continue
+            if u.order == "land" or u.order == "repair" or (
+                    u.order == "rearm" and u.rearm_state != "no_pad"):
+                continue        # on its way to a pad already
+            if u.carried is not None:
+                if u.order != "unload":
+                    w.cmd_unload([u.id], u.x, u.y)
+                continue
+            if "land" in u.defn.abilities and \
+                    w.nearest_rearm_pad(self.pid, u.x, u.y, u) is not None:
+                w.cmd_land([u.id])
+            elif u.order != "idle" or u.moving:
+                w.cmd_stop([u.id])
+
     def _manage_scout(self, home) -> None:
         w = self.world
         if self.known_buildings:
@@ -3871,6 +3995,8 @@ class AIController:
         if u is None:
             self.scout_id = None
             return
+        if u.is_air and self._storm_state() != "clear":
+            return              # (sandstorm: an air scout sits it out)
         gx, gy = self.enemy_guess
         if not u.moving or u.order == "idle" or _dist(u.x, u.y, gx, gy) < 3 * TILE:
             if _dist(u.x, u.y, gx, gy) < 4 * TILE:
@@ -3919,7 +4045,7 @@ class AIController:
         for u in list(combat) + self._heavies():
             if (u.id in busy or not u.defn.repairable or u.order in ABILITY_ORDERS
                     or u.immobile or u.id in self.artillery
-                    or u.hp >= u.max_hp * lim
+                    or u.hp >= u.max_hp * lim or getattr(u, "storm_grounded", False)
                     or _dist(u.x, u.y, bx, by) > DEFENSE_ZONE_TILES * TILE):
                 continue
             if u.defn.bomb_load is not None and u.bombs < u.bombs_max:
@@ -3941,7 +4067,7 @@ class AIController:
         w = self.world
         broke = w.players[self.pid].oil < REPAIR_GIVE_UP_OIL
         for u in w.units_of(self.pid):
-            if u.order != "repair" or not u.alive:
+            if u.order != "repair" or not u.alive or getattr(u, "storm_grounded", False):
                 continue
             state = u.repair_state
             if state == "repairing" and not broke:
@@ -4142,6 +4268,8 @@ class AIController:
     def _manage_bombers(self, threatened: bool) -> None:
         """Loaded, idle heavy helicopters fly bomb runs (they rearm on their own)."""
         w = self.world
+        if self._storm_state() != "clear":
+            return              # no air orders around a sandstorm (section 27)
         ferry_heli = self.ferry["heli"] if self.ferry is not None else None
         ready = []
         for h in self._heavies():
@@ -4209,6 +4337,24 @@ class AIController:
 
     def _manage_ferry(self) -> None:
         """A heavy helicopter flies a fresh vehicle from home to a distant wave."""
+        storm = self._storm_state()
+        if storm != "clear":
+            # sandstorm (section 27): a ferry on its way sets the vehicle down
+            # before the storm hits (or is called off); none starts meanwhile
+            f = self.ferry
+            if f is not None:
+                h = self.world.get(f["heli"])
+                f["t"] = self.time          # (the timeout pauses)
+                if h is None or not h.alive:
+                    self.ferry = None
+                elif storm == "warning" and h.carried is None:
+                    self._end_ferry(h)
+                elif storm == "warning" and h.order != "unload" \
+                        and not getattr(h, "storm_grounded", False):
+                    self.world.cmd_unload([h.id], h.x, h.y)
+                elif h.carried is None:
+                    self._end_ferry(h)
+            return
         if self.ferry is not None:
             self._drive_ferry(self.ferry)
             return
@@ -4872,7 +5018,14 @@ class AIController:
         also catches those the army keeps moving); scanner boxes are dropped
         where the AI needs eyes."""
         w = self.world
+        if self._storm_state() != "clear":
+            return              # no air orders around a sandstorm (section 27)
         for u in combat:
+            if u.is_air and u.order == "land" and u.defn.bomb_load is None \
+                    and u.rearm_state != "reloading":
+                # a Hawk parked on a pad for the sandstorm: back to work
+                w.cmd_stop([u.id])
+                continue
             if u.ammo_max > 0 and u.ammo <= 0 and u.order not in ("rearm", "land") and \
                     u.carried_by is None and \
                     w.nearest_rearm_pad(self.pid, u.x, u.y, u) is not None:
@@ -5101,7 +5254,8 @@ class AIController:
             return False
         if self.time - self._mark_t.get(sniper.id, -1e9) < MARK_PAUSE:
             return False
-        cands = [e for e in w.visible_enemies(self.pid, sniper.x, sniper.y, sniper.sight_px)
+        cands = [e for e in w.visible_enemies(self.pid, sniper.x, sniper.y,
+                                              self._mark_reach(sniper))
                  if not e.is_air and not (e.kind == "building" and e.defn.wall)]
         if not cands:
             return False
@@ -5187,8 +5341,12 @@ class AIController:
         # sight (out of the defence's range); it marks a point in between
         v = self.known_buildings[bid]
         half = max(v[5], v[6]) * TILE / 2.0
-        sd = min(SIEGE_SNIPER_TILES * TILE, snipers[0].sight_px - TILE * 0.5)
-        ssx, ssy = self._snap(tx + dx * (half + sd), ty + dy * (half + sd))
+        sspot = self._siege_sniper_spot(tx, ty, dx, dy, half, snipers[0])
+        if sspot is None:
+            # (sandstorm: the sniper would have to stand inside a defence's
+            # reach to mark it) - not now; tried again when it is over
+            return False
+        ssx, ssy = sspot
         self.siege = {"target": bid, "x": tx, "y": ty, "spot": [spot[0], spot[1]],
                       "sspot": [ssx, ssy], "trucks": [u.id for u in trucks],
                       "snipers": [u.id for u in snipers[:1]], "t": now, "kind": "mark"}
@@ -5224,9 +5382,9 @@ class AIController:
         # just inside its sight of the footprint's near edge, out of reach
         spotter, sspot = None, None
         cands = sorted((u for u in units if not self._is_lobber(u) and u.weapons),
-                       key=lambda u: (-u.sight_px, u.id))
+                       key=lambda u: (-self._sight_px(u), u.id))
         for u in cands + lobbers:
-            sd = half + u.sight_px - 0.7 * TILE
+            sd = half + self._sight_px(u) - 0.7 * TILE
             if u.is_air:
                 sx_, sy_ = tx + dx * sd, ty + dy * sd
                 if self._air_danger(sx_, sy_) > 0.0:
@@ -5280,8 +5438,51 @@ class AIController:
                     (s.order in ("idle", "attack") or not s.moving):
                 self._move([s.id], ssx, ssy)
 
-    @staticmethod
-    def _siege_mark_point(tgt, sniper) -> Tuple[float, float]:
+    def _sight_px(self, u) -> float:
+        """Effective sight (px) of own unit ``u`` (halved in a sandstorm)."""
+        f = getattr(self.world, "sight_px_of", None)
+        return f(u) if f is not None else u.sight_px
+
+    def _mark_reach(self, sniper) -> float:
+        """How far (px) ``sniper`` places an artillery mark (halved in a sandstorm)."""
+        f = getattr(self.world, "mark_range_px", None)
+        return f(sniper) if f is not None else sniper.sight_px
+
+    def _siege_sniper_spot(self, tx: float, ty: float, dx: float, dy: float, half: float,
+                           sniper) -> Optional[Tuple[float, float]]:
+        """Where the spotting sniper of a mark siege of the defence at (tx,
+        ty) (footprint half size ``half`` px) stands, on the ray (dx, dy)
+        from it: ``SIEGE_SNIPER_TILES`` from the footprint edge, nearer when
+        its mark reach is shorter (a sandstorm halves it) - such a nearer
+        spot only out of every known defence's reach; None if it is not."""
+        sd = min(SIEGE_SNIPER_TILES * TILE, self._mark_reach(sniper) - TILE * 0.5)
+        ssx, ssy = self._snap(tx + dx * (half + sd), ty + dy * (half + sd))
+        if sd < SIEGE_SNIPER_TILES * TILE and self._danger_at(ssx, ssy) > 0.0:
+            return None
+        return ssx, ssy
+
+    def _siege_sniper_closer(self, sg: dict, tgt, sniper) -> bool:
+        """The siege sniper stands at its spot but cannot mark ``tgt`` (a
+        sandstorm shrank its mark reach): it steps onto the spot itself, or
+        the spot moves in on the same line to where the shorter reach
+        covers the target (``sg["sspot"]``; the sniper walks there next).
+        False when that spot is inside a known defence's reach (or no
+        nearer): the siege cannot go on."""
+        ssx, ssy = sg["sspot"]
+        if _dist(sniper.x, sniper.y, ssx, ssy) > 0.5 * TILE:
+            if not sniper.moving and sniper.order not in ABILITY_ORDERS:
+                self.world.cmd_move([sniper.id], *self._unburnt(ssx, ssy))
+            return True
+        tx, ty = sg["x"], sg["y"]
+        d = max(1.0, _dist(ssx, ssy, tx, ty))
+        half = max(tgt.w, tgt.h) * TILE / 2.0
+        spot = self._siege_sniper_spot(tx, ty, (ssx - tx) / d, (ssy - ty) / d, half, sniper)
+        if spot is None or _dist(spot[0], spot[1], tx, ty) > d - 0.25 * TILE:
+            return False
+        sg["sspot"] = [spot[0], spot[1]]
+        return True
+
+    def _siege_mark_point(self, tgt, sniper) -> Tuple[float, float]:
         """Mark centre for shelling ``tgt``: its centre when the sniper sees
         that far (the bombardment scatters over the whole mark, so a centred
         mark puts the most shells on it), else the nearest point the sniper
@@ -5289,7 +5490,7 @@ class AIController:
         dx, dy = sniper.x - tgt.x, sniper.y - tgt.y
         d = max(1.0, math.hypot(dx, dy))
         half = max(tgt.w, tgt.h) * TILE / 2.0 if tgt.kind == "building" else 0.0
-        reach = sniper.sight_px - 0.5 * TILE
+        reach = self._mark_reach(sniper) - 0.5 * TILE
         k = min(d, max(0.0, d - reach), half + sniper.defn.mark.radius_px * 0.8)
         return tgt.x + dx / d * k, tgt.y + dy / d * k
 
@@ -5307,7 +5508,8 @@ class AIController:
             w.cmd_fortify(trucks, False)
 
     def _drive_siege(self, units) -> bool:
-        """One step of the siege; False once it is over (the wave moves on)."""
+        """One step of the siege; False once it is over (the wave moves on;
+        True also when it ended with the wave called off)."""
         sg = self.siege
         w = self.world
         tgt = w.get(sg["target"])
@@ -5349,9 +5551,18 @@ class AIController:
                 m = w.mark_of(s.id)
                 if m is None or not w.in_mark(self.pid, tgt):
                     mx, my = self._siege_mark_point(tgt, s)
-                    if w.can_mark(s.id, mx, my)[0] and w.cmd_mark(s.id, mx, my):
-                        self.marks += 1
-                        m = w.mark_of(s.id)
+                    if w.can_mark(s.id, mx, my)[0]:
+                        if w.cmd_mark(s.id, mx, my):
+                            self.marks += 1
+                            m = w.mark_of(s.id)
+                    elif not self._siege_sniper_closer(sg, tgt, s):
+                        # a sandstorm cut its mark reach and nowhere nearer
+                        # is safe: the siege is over (the trucks pack up) and
+                        # the wave, half blind, regroups at home instead of
+                        # walking into the defences
+                        self._end_siege()
+                        self._end_wave(units, self.prof["attack_interval"] * 0.5)
+                        return True
                 if m is not None:
                     self._bombard_marks(trucks, m["id"])
         self._guard_siege(sg, units, sx, sy)
@@ -6066,6 +6277,7 @@ class AIController:
             "threat_t": self.threat_t,
             "med_t": self.med_t,
             "enemy_guess": list(self.enemy_guess),
+            "focus_pid": self.focus_pid,
             "search_done": list(self.search_done),
             "own_rigs": [[int(k), int(v)] for k, v in self.own_rigs.items()],
             "field_lost": [[int(k), float(v)] for k, v in self.field_lost.items()],
@@ -6150,7 +6362,14 @@ class AIController:
     @classmethod
     def from_dict(cls, world, d: dict) -> "AIController":
         """Recreate a controller saved with :meth:`to_dict` for ``world``."""
-        ai = cls(world, int(d.get("pid", 1)), d.get("difficulty", "normal"))
+        pid = int(d.get("pid", 1))
+        dif = d.get("difficulty")
+        if dif is None:         # (the player's own difficulty, section 26)
+            try:
+                dif = world.players[pid].difficulty
+            except (AttributeError, IndexError, TypeError):
+                dif = None
+        ai = cls(world, pid, dif or "normal")
         rng = d.get("rng")
         if rng:
             try:
@@ -6172,6 +6391,8 @@ class AIController:
         ai.threat_t = float(d.get("threat_t", -1e9))
         ai.med_t = float(d.get("med_t", 0.0))
         ai.enemy_guess = tup(d.get("enemy_guess")) or ai.enemy_guess
+        fp = d.get("focus_pid")
+        ai.focus_pid = fp if isinstance(fp, int) and not isinstance(fp, bool) else None
         ai.search_done = [int(i) for i in d.get("search_done", [])]
         ai.own_rigs = {int(k): int(v) for k, v in d.get("own_rigs", [])}
         ai.field_lost = {int(k): float(v) for k, v in d.get("field_lost", [])}

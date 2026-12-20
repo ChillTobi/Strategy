@@ -15,6 +15,7 @@ import pytest
 from wasteland import data, saveload
 from wasteland.app import App, GameScene
 from wasteland.settings import SIM_DT, TILE, UserSettings
+from wasteland.ui_widgets import Dropdown
 from wasteland.view import WorldRenderer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -169,7 +170,9 @@ def test_full_session_through_real_input(sprites):
     p.press("NEW GAME")
     ng = p.app.top
     ng.seed_input.value = ng.seed_text = "4242"
-    p.click(ng.cards[1].center)
+    p.click(ng.faction_dds[0].box.center)
+    lr = ng.faction_dds[0]._list_rect()
+    p.click((lr.x + 10, lr.y + 2 + Dropdown.ROW_H + 5))       # Rust Raiders
     assert ng.faction == "raiders"
     p.press("START")
     g = p.wait_game()
