@@ -7554,7 +7554,9 @@ class World(StormMixin, BridgeMixin):
         tz = target.z + (4.0 if target.kind == "unit" else 10.0)
         dmg = weapon.damage * shooter.damage_for(weapon)
         if shooter.kind == "unit" and shooter.td_designated(self, target):
-            dmg *= data.TD_DESIGNATED_DAMAGE     # tank rockets at a designated target
+            # rockets at a designated target: the Longbow +25 %, the Hawk's +20 %
+            dmg *= (data.LONGBOW_DESIGNATED_DAMAGE if shooter.defn.designated_fire
+                    else data.TD_DESIGNATED_DAMAGE)
         tx, ty = target.x, target.y
         if (weapon.id == "tower_cannon" and target.kind == "unit"
                 and target.defn.category == "infantry"):

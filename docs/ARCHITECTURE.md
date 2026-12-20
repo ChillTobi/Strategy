@@ -4289,3 +4289,21 @@ view, minimap, hover plates).
 - **Hover plate** (`input._draw_bridge_label`, `_bridge_height_text`): a line under the head,
   `BRIDGE_HIGH_TEXT` "High bridge - ships pass under" or `BRIDGE_LOW_TEXT` "Low bridge - blocks
   ships"; a fallen low bridge says `BRIDGE_LOW_DOWN_TEXT` "Low bridge - fallen, ships can pass".
+
+## 50. Longbow range and designated damage, cheap range rings
+
+(Section 49 is the naval content of PR #59.)
+
+**Longbow Rocket Tank** (Coalition `rocket_truck`): both rockets reach 9.6 tiles (+20 %:
+`tank_rocket` mobile, `tank_rocket_aa` fortified, which with `range_mult` 1.5 now reaches 14.4
+tiles). Against a sniper-designated target the rocket does `data.LONGBOW_DESIGNATED_DAMAGE`
+(1.25) - the Hawk's tank-destroyer rockets keep `TD_DESIGNATED_DAMAGE` (1.2); the designated
+range bonus (`TD_DESIGNATED_RANGE`, 1.5) is shared. `mark_range_mult` went from 1.8 to 1.5 so
+that the sniper-mark reach stays at 14.4 tiles.
+
+**Range rings** (`input._dashed_circle`): the translucent layer covers only the visible part of
+the ring (its box clipped to the screen) and off-screen dashes are skipped; opaque rings draw
+straight onto the screen. The mark preview's rings - the artillery's outer ring and its larger
+high-ground rings (section 45) - used to allocate and blend a layer the size of the whole ring
+every frame (25 ms for one ring 1800 px wide, about 1 ms now). Tests:
+`tests/test_v50_longbow_mark_fps.py`.

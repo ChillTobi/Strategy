@@ -206,6 +206,9 @@ class WeaponDef:
 TD_AMMO = 10
 TD_DESIGNATED_DAMAGE = 1.2
 TD_DESIGNATED_RANGE = 1.5
+#: the Longbow Rocket Tank's rocket at a sniper-designated target: +25 % damage
+#: (the Hawk's tank-destroyer rockets keep TD_DESIGNATED_DAMAGE)
+LONGBOW_DESIGNATED_DAMAGE = 1.25
 # Advanced Artillery Shells (Coalition upgrade, section 35): "long" shells reach 1.5x as
 # far (3x as far at a sniper mark), do 15 % less damage, no blast, scatter 40 % less at
 # a mark; "blast" shells do 15 % more blast (splash) damage
@@ -275,11 +278,11 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               targets_air=True, turret=True, indirect=True),
     # Coalition Rocket Tank (replaces the rocket truck): ONE big rocket, slow to
     # reload.  Mobile it hits ground targets (a sniper-designated one from
-    # 1.5x as far, +20 % damage) and bombards sniper marks; fortified it swaps
-    # to the air-only twin and reaches 1.5x as far.
-    WeaponDef("tank_rocket", "Heavy Rocket", 130, 8.0, 4.5, "rocket", "rocket", 340,
+    # 1.5x as far, +25 % damage) and bombards sniper marks; fortified it swaps
+    # to the air-only twin and reaches 1.5x as far.  (Ranges 9.6 tiles: +20 %.)
+    WeaponDef("tank_rocket", "Heavy Rocket", 130, 9.6, 4.5, "rocket", "rocket", 340,
               targets_air=False, turret=True, splash=22, indirect=True),
-    WeaponDef("tank_rocket_aa", "AA Rocket", 130, 8.0, 3.2, "rocket", "rocket", 380,
+    WeaponDef("tank_rocket_aa", "AA Rocket", 130, 9.6, 3.2, "rocket", "rocket", 380,
               targets_ground=False, targets_air=True, turret=True, indirect=True),
     # not auto-fired: used by the salvo ability (SalvoDef) and the bomb load (BombDef)
     WeaponDef("salvo_rocket", "Salvo Rocket", 75, 12.0, 0.0, "he", "rocket", 420,
@@ -1135,15 +1138,17 @@ _RAIDER_IMMUNE = {"flamethrower": ("flame",)}
 
 #: the Coalition "Longbow Rocket Tank" (section 35): medium armour, ONE heavy rocket that
 #: reloads slowly, no salvo; mobile it fires at ground targets (a sniper-designated one from
-#: 1.5x as far) and bombards sniper marks, fortified (3 s) it shoots air targets only, 1.5x as far
+#: 1.5x as far, +25 % damage) and bombards sniper marks, fortified (3 s) it shoots air targets
+#: only, 1.5x as far; both rockets reach 9.6 tiles (+20 %, the mark reach stays ~14.4 tiles)
 _COALITION_ROCKET_TANK = dict(
     hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket",), salvo=None,
     abilities=("fortify", "hold_fire"), crushes=True, designated_fire=True,
     fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa",),
-                       mark_range_mult=1.8, mark_when="mobile", mark_precision=0.5,
+                       mark_range_mult=1.5, mark_when="mobile", mark_precision=0.5,
                        mark_splash=26.0, mark_scatter=0.2),
     description="Medium rocket tank (as fast as the Bastion Tank). One heavy rocket, slow to "
-                "reload: ground targets, sniper-designated ones from 1.5x as far, and sniper "
+                "reload: ground targets, sniper-designated ones from 1.5x as far for 25% more "
+                "damage, and sniper "
                 "marks (FIRE AT MARK). Fortified (3 s) it shoots only air targets, 1.5x as "
                 "far. Requires {com_station}.",
 )
