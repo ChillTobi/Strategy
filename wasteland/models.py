@@ -757,6 +757,19 @@ def _jeep_medic(P) -> Model:
     return m
 
 
+def _jeep_outpost(P) -> Model:
+    """Recon Outpost add-ons (section 34): a tall radio mast with a dish and a
+    sensor box on the rear tub, plus camouflage netting over the bench."""
+    m = Model()
+    m.add(box_at(-10.2, -4.9, 6.0, -3.6, 4.9, 7.0, (150, 134, 92)))        # camo netting
+    m.add(box_at(-8.4, -1.4, 6.5, -5.6, 1.4, 9.2, P.dark))                 # sensor box
+    m.add(cyl_between((-7.0, 3.2, 6.5), (-7.0, 3.2, 19.0), 0.45, 6, P.metal2))  # mast
+    m.add(cyl_between((-7.0, 3.2, 16.6), (-7.0, 3.2, 19.6), 2.6, 10, (205, 205, 196)))  # dish
+    m.add(cyl_between((-7.0, -3.2, 6.5), (-7.0, -3.2, 15.0), 0.3, 6, P.metal2))  # whip
+    m.add(box_at(-8.0, -0.6, 9.2, -6.0, 0.6, 9.9, (214, 34, 30)))          # red beacon
+    return m
+
+
 def _patrol_jeep(f, P) -> UnitModel:
     """Patrol Jeep: an open, boxy military jeep (flat bonnet, flat fenders,
     fold-up windscreen, roll bar) with a pintle machine gun behind the
@@ -843,7 +856,8 @@ def _patrol_jeep(f, P) -> UnitModel:
                      extras={"riders1": _jeep_rider(P, coal, -7.0, -1.9),
                              "riders2": Model([_jeep_rider(P, coal, -7.0, -1.9),
                                                _jeep_rider(P, coal, -7.0, 1.9)]),
-                             "medic": _jeep_medic(P)})
+                             "medic": _jeep_medic(P),
+                             "outpost": _jeep_outpost(P)})
 
 
 def _cannon_truck(f, P) -> UnitModel:
@@ -1012,13 +1026,22 @@ def _ifv(f, P) -> UnitModel:
                 (4.0, -2.8, 12.6), (4.0, 2.8, 12.6), (-3.0, -3.6, 12.6), (-3.0, 3.6, 12.6)],
                P.main))
     t.add(box_at(-3.0, -4.6, 9.4, 0.2, 4.6, 10.6, P.main2))              # sensor pack
-    t.add(box_at(-2.0, 1.8, 12.6, 3.0, 4.6, 15.2, P.gun))                 # twin rocket pod
-    t.add(box_at(-2.0, -4.6, 12.6, 3.0, -1.8, 15.2, P.gun))
-    for y in (2.9, 4.0, -2.9, -4.0):
-        t.add(cyl_between((3.0, y, 13.9), (9.5, y, 13.9), 0.45, 6, P.gun))
-    t.add(cyl_between((5.0, 0, 11.2), (13.0, 0, 11.2), 0.7, 8, P.gun))  # machine cannon
-    t.add(cylinder(0.9, 1.6, 8, P.gun, x=5.0, y=0, z=11.2))
-    return UnitModel(body=m, turret=t, turret_mount=(-0.5, 0.0), muzzle=(13.0, 11.2))
+    # side-mounted rocket launcher: a boxed 2x2 pod on a bracket on the left of the turret,
+    # tubes pointing forward and a little up, rear blast plate
+    t.add(box_at(-2.4, -5.0, 10.2, -0.6, -4.5, 13.6, P.dark))              # bracket
+    t.add(box_at(-2.0, -8.8, 10.6, 5.4, -4.9, 14.8, P.gun))                 # launcher box
+    t.add(box_at(-2.0, -8.8, 14.8, 5.4, -4.9, 15.3, P.metal2))              # top rail
+    for yy, zz in ((-7.9, 11.8), (-5.9, 11.8), (-7.9, 13.8), (-5.9, 13.8)):
+        t.add(cyl_between((5.2, yy, zz), (9.6, yy, zz + 0.5), 0.75, 8, P.black))   # tube mouths
+        t.add(cylinder(0.55, 0.5, 8, (210, 80, 50), x=9.5, y=yy, z=zz + 0.5))      # warheads
+    t.add(box_at(-2.4, -8.8, 10.6, -2.0, -4.9, 14.8, P.hazard))             # blast plate
+    # the cannon: a heavy autocannon with a shroud, a muzzle brake and a belt box
+    t.add(box_at(2.6, -1.8, 9.9, 6.2, 1.8, 12.4, P.main2))                  # gun mantlet
+    t.add(cyl_between((6.0, 0, 11.2), (12.6, 0, 11.2), 1.2, 8, P.metal))    # shroud
+    t.add(cyl_between((12.2, 0, 11.2), (17.0, 0, 11.2), 0.75, 8, P.gun))    # barrel
+    t.add(cylinder(1.35, 1.4, 8, P.dark, x=16.0, y=0, z=11.2))              # muzzle brake
+    t.add(box_at(1.0, 1.8, 9.9, 5.2, 4.2, 12.0, P.dark))                    # ammo belt box
+    return UnitModel(body=m, turret=t, turret_mount=(-0.5, 0.0), muzzle=(17.0, 11.2))
 
 
 def _heavy(f, P) -> UnitModel:
@@ -1087,7 +1110,23 @@ def _heavy(f, P) -> UnitModel:
                 for k, d in (("deploy", 0.5), ("fortified", 1.0))}
     return UnitModel(body=m, turret=t, turret_mount=(-2.0, 0.0), muzzle=(6.0, 14.0),
                      variants=variants, lazy_variants=("deploy",),
-                     extras={"trophy": _trophy(P, False, -10.4, 0.0, 10.0)})
+                     extras={"trophy": _trophy(P, False, -10.4, 0.0, 10.0),
+                             "plates": _crawler_blade(P)})
+
+
+def _crawler_blade(P) -> Model:
+    """The dozer blade welded to the front of a Raiders Scrap Crawler (upgrade
+    "Dozer Blade", ``Unit.plated``): a bright steel blade on two push arms
+    with a row of welded teeth."""
+    m = Model()
+    steel = _ARMOUR_STEEL
+    for s in (-1, 1):
+        m.add(beam((11.0, s * 7.2, 3.6), (16.0, s * 7.8, 3.2), 1.3, 1.5, P.gun))
+    m.add(prism_y([(15.6, 0.4), (17.6, 0.4), (17.0, 5.4), (15.6, 6.0)], -10.4, 10.4, steel))
+    m.add(prism_y([(15.6, 6.0), (17.0, 5.4), (18.0, 8.6), (16.6, 9.0)], -10.4, 10.4, steel))
+    for y in (-8.5, -4.2, 0.0, 4.2, 8.5):
+        m.add(_spike((17.8, y, 1.0), (19.8, y, 1.2), 0.7, P.metal2))
+    return m
 
 
 def _tank_dug_in(P, coal: bool, d: float) -> Model:
@@ -1249,35 +1288,51 @@ def _launcher_box(P, coal: bool, z_base: float, elev: float = 0.3) -> Model:
     return t
 
 
+def _rocket_tank(P) -> UnitModel:
+    """Coalition Longbow Rocket Tank (section 35): a medium tracked hull with a swivelling
+    turret that carries ONE big rocket on an elevated rail, two side stowage boxes and
+    an AA sensor mast.  Fortified it digs in like the other tanks."""
+    m = Model()
+    for yc in (-6.8, 6.8):
+        m.add(_track(-13.0, 13.0, yc, 4.4, 5.4, P, 5))
+    m.add(box_at(-12.0, -4.6, 2.0, 12.0, 4.6, 5.4, P.dark))
+    m.add(prism_y([(-12.6, 5.4), (11.6, 5.4), (14.0, 6.6), (10.2, 8.6), (-12.0, 8.6),
+                   (-13.2, 7.2)], -9.2, 9.2, P.main))
+    m.add(box_at(-12.0, -3.0, 8.6, -8.6, 3.0, 9.3, P.metal))            # engine deck
+    for s in (-1, 1):
+        m.add(box_at(-10.0, 7.2 if s > 0 else -8.6, 8.6, -3.0,
+                     8.6 if s > 0 else -7.2, 10.6, P.main2))             # stowage boxes
+    m.add(box_at(8.0, -8.2, 8.0, 10.0, 8.2, 8.6, (0, 0, 0), team=True))
+    t = Model()
+    t.add(cylinder(5.0, 0.8, 12, P.dark, z=8.6))
+    t.add(hull([(5.6, -3.2, 9.4), (5.6, 3.2, 9.4), (1.6, -5.8, 9.4), (1.6, 5.8, 9.4),
+                (-6.6, -5.0, 9.4), (-6.6, 5.0, 9.4), (4.6, -2.6, 12.6), (4.6, 2.6, 12.6),
+                (0.6, -5.0, 13.2), (0.6, 5.0, 13.2), (-5.8, -4.2, 12.8),
+                (-5.8, 4.2, 12.8)], P.main))
+    t.add(box_at(-5.8, -3.8, 13.0, -3.2, 3.8, 13.5, (0, 0, 0), team=True))
+    # the rocket: a thick body on two rails, red nose, finned tail
+    t.add(box_at(-6.0, -3.2, 13.4, 9.0, -2.2, 14.2, P.dark))             # rails
+    t.add(box_at(-6.0, 2.2, 13.4, 9.0, 3.2, 14.2, P.dark))
+    t.add(cyl_between((-5.5, 0, 16.2), (10.5, 0, 16.2), 2.2, 10, P.metal))   # rocket body
+    t.add(cyl_between((-5.5, 0, 16.2), (-4.5, 0, 16.2), 2.45, 10, P.hazard))  # band
+    t.add(cyl_between((10.5, 0, 16.2), (14.6, 0, 16.2), 1.5, 10, P.red))      # warhead
+    t.add(cyl_between((14.6, 0, 16.2), (16.4, 0, 16.2), 0.5, 8, P.red))       # nose
+    for s in (-1, 1):
+        t.add(box_at(-6.4, s * 2.0 - 0.3, 14.2, -3.4, s * 4.4 + 0.3, 16.0, P.gun))   # fins
+    t.add(box_at(-6.0, -1.4, 13.8, 1.0, 1.4, 14.6, P.dark))              # cradle
+    t.add(cylinder(0.25, 9.0, 4, P.gun, x=-5.0, y=-4.0, z=12.8, fragile=True))   # AA mast
+    t.add(box_at(-5.6, -4.6, 12.8, -3.6, -3.4, 13.6, P.black))
+    variants = {k: Model([m, _tank_dug_in(P, True, d)])
+                for k, d in (("deploy", 0.5), ("fortified", 1.0))}
+    return UnitModel(body=m, turret=t, turret_mount=(-0.5, 0.0), muzzle=(16.4, 16.2),
+                     variants=variants, lazy_variants=("deploy",))
+
+
 def _rocket_truck(f, P) -> UnitModel:
     coal = f == "coalition"
     m = Model()
     if coal:
-        body = P.main
-        m.add(box_at(-13.5, -4.6, 2.2, 13.0, 4.6, 4.0, P.gun))
-        for x in (9.0, -4.2, -9.6):
-            for y in (-5.8, 5.8):
-                m.add(_wheel(x, y, 3.0, 2.7, P))
-        # forward-control cab
-        m.add(prism_y([(5.8, 4.0), (13.4, 4.0), (14.2, 7.0), (13.2, 11.8), (5.8, 11.8)],
-                      -5.2, 5.2, body))
-        m.add(_glass_panel((13.25, 0, 11.3), (14.05, 0, 7.6), 9.2, P))
-        for s in (-1, 1):
-            m.add(box_at(8.0, s * 5.2 if s > 0 else -5.3, 8.2, 12.0,
-                         5.3 if s > 0 else -5.2, 10.8, P.glass, shine=0.8))
-        m.add(box_at(5.8, -5.3, 11.8, 10.4, 5.3, 12.4, (0, 0, 0), team=True))
-        m.add(box_at(13.8, -4.6, 3.4, 14.6, 4.6, 5.6, P.metal2))
-        m.add(cylinder(0.6, 4.0, 6, P.gun, x=6.4, y=-4.4, z=11.8))
-        # flatbed with stabiliser jacks and equipment lockers
-        m.add(box_at(-13.6, -5.4, 4.0, 5.6, 5.4, 6.2, P.main2))
-        for s in (-1, 1):
-            y0, y1 = (2.6, 5.4) if s > 0 else (-5.4, -2.6)
-            m.add(box_at(1.0, y0, 6.2, 5.4, y1, 9.0, P.dark))
-            m.add(beam((-12.0, s * 5.0, 5.2), (-12.4, s * 7.4, 0.6), 1.0, 1.0, P.hazard))
-            m.add(box_at(-13.4, s * 7.4 - 1.0, 0.0, -11.4, s * 7.4 + 1.0, 0.6, P.gun))
-        m.add(box_at(-13.8, -5.5, 4.4, -13.4, 5.5, 5.8, P.hazard))
-        return UnitModel(body=m, turret=_launcher_box(P, True, 6.2), turret_mount=(-5.0, 0.0),
-                         muzzle=(8.0, 14.0))
+        return _rocket_tank(P)
     # raiders "screamer": pickup with a welded pipe rack
     body = P.rust
     m.add(box_at(-13.0, -4.4, 2.4, 12.6, 4.4, 4.0, P.gun))

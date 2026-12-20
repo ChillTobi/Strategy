@@ -2201,6 +2201,10 @@ class AIController:
             # deep behind the core (an exploding reservoir must not take the base along),
             # in a row next to the science center's corner
             n = sum(1 for b in own_b if b.role == "oil_reservoir")
+            refs = [b for b in own_b if b.role == "refinery"]
+            if refs:                # a reservoir must touch a refinery or another reservoir
+                r = refs[0]
+                return (r.x, r.y, 7)
             return (hx - fx * 9 * TILE + px * side * (2 + 2 * n) * TILE,
                     hy - fy * 9 * TILE + py * side * (2 + 2 * n) * TILE, 12)
         if role == "heliport":
@@ -2289,6 +2293,12 @@ class AIController:
                 return best
         return None
 
+    def _is_depot(self, bid) -> bool:
+        """Is building id ``bid`` an own refinery / oil reservoir?"""
+        b = self.world.get(bid)
+        return (b is not None and b.kind == "building" and b.owner == self.pid
+                and b.role in ("refinery", "oil_reservoir"))
+
     def _spot_ok(self, role: str, tx: int, ty: int, bw: int, bh: int,
                  reserved: set, hq_comp: int) -> bool:
         """Base-layout rules for a footprint that ``World.can_place`` accepts.
@@ -2311,6 +2321,9 @@ class AIController:
             for x in range(tx - 1, tx + bw + 1):
                 if tx <= x < tx + bw and ty <= y < ty + bh:
                     continue
+                if (role == "oil_reservoir" and m.in_bounds(x, y) and grid[y * W + x]
+                        and self._is_depot(grid[y * W + x])):
+                    continue        # a reservoir must touch a refinery / reservoir (section 37)
                 if not m.in_bounds(x, y) or grid[y * W + x] or \
                         not m.ground_passable(x, y) or m.tile(x, y) == OIL:
                     return False
@@ -2733,9 +2746,11 @@ class AIController:
                 weights[r] = weights.get(r, 0.0) * max(0.5, 1 - 1.5 * mix["fire"])
         queued = Counter(q.get("role") for b in producers for q in b.queue)
         # rocket trucks: guided rockets hit air, the salvo cracks clusters and bases
-        trucks = sum(1 for u in combat if u.defn.salvo is not None)
+        # (the Coalition's rocket TANK is ground-only unless fortified - no air bonus)
+        trucks = sum(1 for u in combat if u.role == "rocket_truck")
+        air_bonus = 1.5 * mix["air"] if self.faction != "coalition" else 0.0
         weights["rocket_truck"] = weights.get("rocket_truck", 0.0) * (
-            1 + 1.5 * mix["air"] + 0.5 * mix["armored"])
+            1 + air_bonus + 0.5 * mix["armored"])
         if trucks >= max(2, len(combat) // 4):
             weights["rocket_truck"] = 0.0
         # balance pass (Coalition only units): one IFV per ``ifv_share``
@@ -6133,7 +6148,7 @@ class AIController:
         scored = []
         if deep:
             scored.append((5.0 + deep, "drill_improvement"))
-        if cannons >= 2:
+        if cannons >= 2 and data.upgrade_available(self.faction, "cannon_150mm"):
             scored.append((3.0 + 0.4 * cannons, "cannon_150mm"))
         if trophies >= 2 and (rockets or self.artillery or self.siege is not None) and \
                 data.upgrade_available(self.faction, "trophy_system"):
@@ -6155,6 +6170,19 @@ class AIController:
             elif dozers >= 2 and self.walls_seen >= 3:
                 # enemy walls ahead: plated bulldozers will have work to do
                 scored.append((1.5, "heavy_armor"))
+        # a welded blade on the Raiders' heavy tanks (they brawl up close)
+        if roles["heavy"] >= 2 and data.upgrade_available(self.faction, "dozer_blade"):
+            scored.append((2.0 + 0.3 * min(roles["heavy"], 8), "dozer_blade"))
+        # section 35: hollow-point rockets for the Scrap Crawlers, Uranium Ammunition for a
+        # gun army (Raiders), Advanced Artillery Shells for two or more Artillery (Coalition)
+        if roles["heavy"] >= 2 and data.upgrade_available(self.faction, "hollow_point"):
+            scored.append((2.2 + 0.3 * min(roles["heavy"], 8), "hollow_point"))
+        guns = sum(roles[r] for r in ("soldier", "buggy", "patrol_jeep", "heavy", "ifv",
+                                      "cannon_truck", "aa_jeep"))
+        if guns >= 8 and data.upgrade_available(self.faction, "uranium_ammo"):
+            scored.append((1.8 + 0.1 * min(guns, 20), "uranium_ammo"))
+        if roles["cannon_truck"] >= 2 and data.upgrade_available(self.faction, "advanced_shells"):
+            scored.append((2.4 + 0.4 * min(roles["cannon_truck"], 6), "advanced_shells"))
         scored.sort(key=lambda t: -t[0])
         return [uid for _, uid in scored]
 

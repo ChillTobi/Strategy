@@ -193,16 +193,17 @@ def test_generator_3_is_deterministic():
 #: changes the maps of saved generator 4 games (they regenerate from the seed).
 #: (Re-pinned once before release: barrels moved off plateau tops; the two
 #: "high" maps again when generator 4 got its water layouts: they are now
-#: "radial" and "lake", see test_v35_water_layouts_map for the "ring" pins.)
+#: "radial" and "lake", see test_v35_water_layouts_map for the "ring" pins;
+#: all of them once more when main's 2x2 oil fields (generator 3) came in.)
 GEN3 = [
-    (1, "medium", 2, "mixed", "normal", "6432e9310a8c69a0ac8f4df0b8eeccf9",
-     "beed2091b245668c", "5116c0979f37f8bc"),
-    (2, "large", 3, "open", "high", "1173ef268a4eaab0e93169bec2da8401",
-     "7b6d822f384b7b0e", "b3375a935003653c"),
-    (3, "huge", 4, "mountain", "normal", "b4f8d01f24fb646576d506c3172ab6f4",
-     "bd90067a852034ec", "55db52683155d0a6"),
-    (4, "giant", 6, "mixed", "high", "3f1bdb879830349230b115468cab6da2",
-     "f14d43a27ee92e9f", "58b27ded8388d6be"),
+    (1, "medium", 2, "mixed", "normal", "739a1fa62f4fe4df67b38e5ad043dcf4",
+     "baf4283f230cdad6", "5116c0979f37f8bc"),
+    (2, "large", 3, "open", "high", "58e87be3d7527357c9b611491f93c333",
+     "20a40634ec839841", "b3375a935003653c"),
+    (3, "huge", 4, "mountain", "normal", "f9b7c01f75a2252b4b15a7ea3c3be087",
+     "dfa27588d55dda2e", "55db52683155d0a6"),
+    (4, "giant", 6, "mixed", "high", "c2a82b3f000561369d8218e91a7afdbc",
+     "ded6810e3f6d5aec", "58b27ded8388d6be"),
 ]
 
 

@@ -130,7 +130,7 @@ def test_deploying_stops_a_moving_unit_and_only_fortify_units_deploy():
     x = tank.x
     run(w, 1.0)
     assert tank.x == x
-    for role in ("buggy", "rocket_truck", "soldier", "light_heli"):
+    for role in ("buggy", "soldier", "light_heli"):      # (the Coalition Rocket Tank fortifies since v29)
         u = w.spawn_unit(0, role, T(20), T(20))
         assert w.cmd_fortify([u.id], True) == 0 and "fortify" not in w.ability_state(u.id)
     assert w.cmd_fortify([tank.id], True) == 0              # already deploying
@@ -617,8 +617,9 @@ def test_a_mixed_group_splits_sabotage_and_attack_on_right_click():
     w.cmd_smart([eng.id, sol.id, tank.id], target.x, target.y)
     assert eng.order == "sabotage" and sol.order == "attack" and tank.order == "attack"
     # engineers in a group on an own damaged vehicle repair it, the rest moves
-    tank.hp = 300
-    w.cmd_smart([eng.id, sol.id], tank.x, tank.y)
+    truck = w.spawn_unit(0, "harvester", T(10), T(15))
+    truck.hp = 300
+    w.cmd_smart([eng.id, sol.id], truck.x, truck.y)
     assert eng.order == "field_repair" and sol.order == "move"
 
 

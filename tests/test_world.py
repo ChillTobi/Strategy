@@ -67,8 +67,8 @@ def test_world_creation_all_sizes_and_factions():
 def test_single_unit_moves_to_target_around_obstacle():
     w = arena()
     set_tiles(w, [(20, y) for y in range(5, 30)], MOUNTAIN)
-    u = w.spawn_unit(0, "buggy", T(15), T(15))
-    w.cmd_move([u.id], T(25), T(15))
+    u = w.spawn_unit(0, "buggy", T(12), T(24))     # off the arena's oil fields (they are not driven on)
+    w.cmd_move([u.id], T(25), T(24))
     seen_blocked = False
     for _ in range(int(20 / SIM_DT)):
         w.update(SIM_DT)
@@ -76,7 +76,7 @@ def test_single_unit_moves_to_target_around_obstacle():
         if u.order == "idle":
             break
     assert u.order == "idle" and not u.moving
-    assert math.hypot(u.x - T(25), u.y - T(15)) < 4
+    assert math.hypot(u.x - T(25), u.y - T(24)) < 4
     assert not seen_blocked
 
 

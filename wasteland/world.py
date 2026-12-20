@@ -23,10 +23,10 @@ import random
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
-from .entities import (FIRE_HOLD, FORTIFIED_REASON, NO_LAND_ROUTE_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, gap,
+from .entities import (FIRE_HOLD, FORTIFIED_REASON, NO_LAND_ROUTE_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, angdiff, gap,
                        point_rect_dist)
 from .bridges import BridgeMixin
-from .mapgen import GENERATOR_VERSION, OIL, GameMap, OilField
+from .mapgen import GENERATOR_VERSION, MOUNTAIN, OIL, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
 from .settings import (DIFFICULTIES, HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
                        RESOURCE_LEVELS, SIM_DT, TILE, WATER_LEVELS, WEATHERS)
@@ -42,6 +42,7 @@ START_FIELD_TILES = 17
 #: resumed next tick, requests beyond it wait for the next tick
 PATH_BUDGET = 3000
 #: seconds between two "under_attack" events for the same player
+FRONT_ARC = math.radians(70.0)     # dozer blade: shots within this angle of the heading are blunted
 UNDER_ATTACK_THROTTLE = 8.0
 #: friends under attack call idle armed units: within this many tiles of a
 #: building / a unit, at most once per ``HELP_COOLDOWN`` s per victim
@@ -428,6 +429,11 @@ class World(StormMixin, BridgeMixin):
         #: fire id -> tiles it adds to the path finder's cost overlay (derived)
         self._fire_cells: Dict[int, List[Tuple[int, int]]] = {}
         self.pf = PathFinder(W, H, m.ground_passable)
+        # ground units never drive over an oil field (section 37): its tiles are blocked for
+        # path finding like a building (placement still uses the terrain layer)
+        for f in m.oil_fields:
+            for (fx, fy) in f.tiles:
+                self.pf.set_blocked(fx, fy, True)
         self.pf.fire_cost = data.FIRE_PATH_COST
         #: plateaus (section 39): per-tile combat level (``GameMap.combat_levels``:
         #: a ramp counts as its lower level), None on flat maps - every
@@ -995,9 +1001,15 @@ class World(StormMixin, BridgeMixin):
         """Does an armed building of ``pid`` stand close enough
         (``StealthDef.defense_detect``) to see a hidden unit?  Sensors never do."""
         sd = entity.defn.stealth
-        if sd is None or sd.defense_detect <= 0.0:
+        if sd is None:
+            op = entity.defn.outpost         # a fortified Recon Outpost (section 34)
+            if op is None:
+                return False
+            r = op.reveal_px
+        elif sd.defense_detect <= 0.0:
             return False
-        r = sd.defense_detect_px
+        else:
+            r = sd.defense_detect_px
         for b in self.entities_in_radius(entity.x, entity.y, r + 3 * TILE):
             if (b.kind == "building" and b.owner == pid and b.alive and b.complete
                     and b.defn.weapons
@@ -1216,6 +1228,9 @@ class World(StormMixin, BridgeMixin):
             for e in self.entities.values():
                 if e.kind == "building" and e.defn.requires_oil_field and e.field_id == field.id:
                     return "Oil field already has a rig"
+        if role == "oil_reservoir" and not self._depot_contact(pid, tx, ty, w, h):
+            ref = data.building_def(p.faction, "refinery").name
+            return f"Must touch a {ref} or another {defn.name}"
         x0, y0 = tx * TILE, ty * TILE
         x1, y1 = (tx + w) * TILE, (ty + h) * TILE
         for e in self._query((x0 + x1) / 2, (y0 + y1) / 2, max(w, h) * TILE):
@@ -1231,6 +1246,20 @@ class World(StormMixin, BridgeMixin):
                              for rx, ry in self._ring_rect(tx, ty, w, h)):
             return "Bulldozer cannot reach this place"
         return ""
+
+    def _depot_contact(self, pid: int, tx: int, ty: int, w: int, h: int) -> bool:
+        """An oil reservoir at (tx, ty) must sit directly against an own refinery or an
+        own oil reservoir (a chain of depots; the first one touches the refinery)."""
+        for e in self.entities.values():
+            if (e.kind != "building" or not e.alive or e.owner != pid
+                    or e.role not in ("refinery", "oil_reservoir")):
+                continue
+            ew, eh = e.defn.footprint
+            horiz = (tx + w == e.tx or e.tx + ew == tx) and ty < e.ty + eh and e.ty < ty + h
+            vert = (ty + h == e.ty or e.ty + eh == ty) and tx < e.tx + ew and e.tx < tx + w
+            if horiz or vert:
+                return True
+        return False
 
     def _builder_components(self, pid: int, builder: Optional[Unit]) -> set:
         """Ground components the builder (or any bulldozer of ``pid``) can drive in."""
@@ -1708,7 +1737,7 @@ class World(StormMixin, BridgeMixin):
         mark = self.mark_at(units[0].owner, x, y)
         if mark is None:
             return [], None
-        arty = [u for u in units if u.immobile and self.is_artillery(u)]
+        arty = [u for u in units if (u.immobile or u.mark_ready) and self.is_artillery(u)]
         return arty, (mark if arty else None)
 
     def attack_action(self, ids, x: float, y: float) -> str:
@@ -2158,7 +2187,7 @@ class World(StormMixin, BridgeMixin):
         over ``pid``'s researched upgrades that affect ``role``."""
         f = 1.0
         for u in self._researched(pid):
-            if role in u.roles:
+            if role in u.roles or "*" in u.roles:
                 f *= getattr(u, attr)
         return f
 
@@ -2174,11 +2203,24 @@ class World(StormMixin, BridgeMixin):
         pid, role = e.owner, e.role
         e.upgrade_damage = self.upgrade_factor(pid, role, "damage_mult")
         e.upgrade_range = self.upgrade_factor(pid, role, "range_mult")
+        e.upgrade_shell_speed = self.upgrade_factor(pid, role, "shell_speed_mult")
         if e.kind == "unit":
             e.upgrade_heal = (self.upgrade_factor(pid, role, "heal_mult")
                               * self.upgrade_factor(pid, role, "heal_speed_mult"))
             e.upgrade_armor = self.upgrade_factor(pid, role, "armor_mult")
             e.upgrade_ram = self.upgrade_factor(pid, role, "ram_mult")
+            e.upgrade_front = self.upgrade_factor(pid, role, "front_mult")
+        # section 35: damage by warhead (Uranium Ammunition) and vs armour classes (Hollow Point)
+        wh: Dict[str, float] = {}
+        vs: Dict[str, float] = {}
+        for u in self._researched(pid):
+            if role in u.roles or "*" in u.roles:
+                for k, m in u.warhead_mult:
+                    wh[k] = wh.get(k, 1.0) * m
+                for k, m in u.vs_armor:
+                    vs[k] = vs.get(k, 1.0) * m
+        e.upgrade_warhead = wh
+        e.upgrade_vs = vs
 
     def _apply_all_upgrades(self) -> None:
         # (a Patrol Jeep in an Atlas sling keeps its riders inside; a
@@ -2717,6 +2759,88 @@ class World(StormMixin, BridgeMixin):
             n += 1
         return n
 
+    def can_set_shell(self, uid, shell: str) -> Tuple[bool, str]:
+        """May Artillery ``uid`` switch to shell type ``shell`` ("blast" | "long")?"""
+        u = self.get(uid)
+        if u is None or u.kind != "unit" or u.role != "cannon_truck":
+            return False, "Not an Artillery"
+        if shell not in ("blast", "long"):
+            return False, "Unknown shell type"
+        if not self.ability_unlocked(u.owner, u.role, "shells"):
+            fac = self.players[u.owner].faction
+            if not data.upgrade_available(fac, "advanced_shells"):
+                return False, "Not available to the Rust Raiders"
+            return False, f"Research {data.upgrade_def(fac, 'advanced_shells').name} first"
+        return True, ""
+
+    def cmd_set_shell(self, ids, shell: str) -> int:
+        """SHELL: switch the Artillery of ``ids`` between blast shells (+15 % blast damage) and
+        long-range shells (+50 % range, -15 % damage, no blast, 3x the mark reach, more
+        precise at a mark) - section 35, needs Advanced Artillery Shells.  Takes effect with
+        the next shot; an artillery that can no longer reach its mark stops bombarding.
+        Returns the number switched (event ``shell_mode``)."""
+        n = 0
+        for u in self._units(ids):
+            ok, _reason = self.can_set_shell(u.id, shell)
+            if not ok or u.shell == shell:
+                continue
+            u.shell = shell
+            u.target_id = None
+            self.emit("shell_mode", pid=u.owner, id=u.id, shell=shell)
+            n += 1
+        return n
+
+    def cmd_td_mode(self, ids, on: bool) -> int:
+        """Switch Hawks / Vulture Copters between the chin gun and the tank
+        destroyer rockets (section 32).  Needs the heliport upgrade and an
+        own heliport pad (landed, or hovering next to a free pad, like the
+        heavy helicopter's mode switch); the helicopter lands there and
+        reloads.  Returns the number of helicopters switched."""
+        n = 0
+        units = self._units(ids)
+        units = [u for u in units if u.landed] + self._airworthy(
+            [u for u in units if not u.landed])
+        for u in units:
+            ok, _reason = self.can_td_mode(u.id, on)
+            if not ok or u.td == on:
+                continue
+            if not u.landed:
+                self.cmd_land([u.id], self._switch_pad(u).id)
+            u.apply_td(on)
+            u.ammo = 0                  # the racks / the belt are loaded on the pad
+            u.scanners = 0              # the scanner box stays behind
+            u.scanner_target = None
+            u.order = "land"
+            u.rearm_return = None
+            u.target_id = None
+            if u.landed:
+                u.rearm_state = "reloading"
+                u.reload = 0.0
+            self.emit("td_mode", pid=u.owner, id=u.id, on=on)
+            n += 1
+        return n
+
+    def can_td_mode(self, eid, on: bool) -> Tuple[bool, str]:
+        """May Hawk ``eid`` switch tank destroyer mode on / off now?"""
+        u = self.get(eid)
+        if u is None or u.kind != "unit" or u.role != "light_heli":
+            return False, "Not a Hawk"
+        if on and not data.upgrade_available(self.players[u.owner].faction, "tank_destroyer"):
+            return False, "Not available to the Rust Raiders"
+        if on and not self.ability_unlocked(u.owner, u.role, "td"):
+            up = data.upgrade_def(self.players[u.owner].faction, "tank_destroyer")
+            return False, f"Research {up.name} at the heliport first"
+        if u.storm_grounded and not u.landed:
+            return False, "Sandstorm - only on a heliport pad"
+        if u.td == on:
+            return True, ""
+        if u.landed and self.rearm_pad_usable(self.get(u.dock_id), u.owner):
+            return True, ""
+        if self._switch_pad(u) is not None:
+            return True, ""
+        pad = data.building_def(self.players[u.owner].faction, "heliport").name
+        return False, f"Land on a {pad} to switch mode"
+
     def can_set_heli_mode(self, eid, mode: str) -> Tuple[bool, str]:
         """May heavy helicopter ``eid`` switch to ``mode`` now? (ok, reason)."""
         u = self.get(eid)
@@ -2793,15 +2917,19 @@ class World(StormMixin, BridgeMixin):
             n += 1
         return n
 
-    def cmd_rearm(self, ids) -> None:
+    def cmd_rearm(self, ids, back: bool = False) -> None:
         """Send helicopters with something to reload (bombs, ammunition, the
-        scanner box) to the best own heliport; they lift off when done."""
+        scanner box) to the best own heliport; they lift off when done.
+
+        ``back`` (the RELOAD button): they fly back to where they were when
+        ordered; without it they leave the pad and stay beside it."""
         for u in self._airworthy([u for u in self._units(ids) if not u.landed]):
-            if u.landed or u.order == "rearm" or not u.needs_rearm(self):
+            if u.landed or u.order == "rearm" or u.has_cargo or not u.needs_rearm(self):
                 continue
-            u.clear_orders(self)
-            if not self.start_rearm(u):
+            here = (u.x, u.y) if back else None
+            if not self.start_rearm(u, here):
                 self.hold_no_pad(u, None, notify=True)
+                u.rearm_return = here
 
     def auto_rearm(self, u: Unit) -> None:
         """A helicopter ran out of ammunition: rearm, then fly back here."""
@@ -2845,6 +2973,43 @@ class World(StormMixin, BridgeMixin):
                 continue
             u.rearm_id = target.id
             u.rearm_state = "to_pad"
+        return n
+
+    def cmd_land_at(self, ids, x: float, y: float) -> int:
+        """LAND on open ground (section 36): helicopters fly to the free ground
+        spot nearest (x, y), set down there and stay (a ground target) until
+        ordered away.  They do not reload there (that needs a heliport pad),
+        but a helicopter already down when a sandstorm hits is left alone: no
+        forced-landing roll.  A transport carrying cargo unloads instead.
+        Returns the number ordered; ``cannot_move`` explains a refusal."""
+        fliers = [u for u in self._units(ids) if u.defn.flying and "land" in u.defn.abilities
+                  and u.carried_by is None and not u.has_cargo]
+        units = self._airworthy(fliers)             # (section 27)
+        if not units:
+            return 0
+        taken = [e.land_pos for e in self.entities.values()
+                 if e.kind == "unit" and e.alive and e.order == "land"
+                 and e.rearm_state == "field" and e.land_pos is not None
+                 and e.id not in {u.id for u in units}]
+        taken += [(px, py) for px, py, _r in self._grounded_aircraft(None)]
+        n = 0
+        no_room = []
+        for u in sorted(units, key=lambda e: e.id):
+            spot = self._storm_landing_spot(u, taken, at=(x, y))
+            if spot is None:
+                no_room.append(u)
+                continue
+            u.clear_orders(self)
+            u.order = "land"
+            u.rearm_state = "field"
+            u.land_pos = (float(spot[0]), float(spot[1]))
+            u.field_landed = False
+            u.stop_moving()
+            taken.append(u.land_pos)
+            n += 1
+        if no_room:
+            self.emit("cannot_move", pid=no_room[0].owner, id=no_room[0].id,
+                      ids=[u.id for u in no_room], reason="No room to land there")
         return n
 
     def hold_no_pad(self, u: Unit, home: Optional[Tuple[float, float]] = None,
@@ -3092,9 +3257,11 @@ class World(StormMixin, BridgeMixin):
             self.set_down(heli, spot)
             return True
         out = list(heli.passengers)
+        if self.outpost_deployed(heli):
+            out = [p for p in out if p in self.outpost_extras(heli)]    # the snipers stay inside
         n = len(out)
         if not n:
-            return True
+            return not heli.passengers
         ring = heli.radius + 0.6 * TILE
         first = None
         # (plateaus, section 39: they step out on the transport's level)
@@ -3263,6 +3430,10 @@ class World(StormMixin, BridgeMixin):
             return 0
         if u.order == "pickup":
             u._take_off()
+        if self.outpost_deployed(u) and not self.outpost_extras(u):
+            self.emit("cannot_move", pid=u.owner, id=u.id, ids=[u.id],
+                      reason="Fold up the outpost first - the snipers stay inside while it is deployed")
+            return 0
         self.unload_cargo(u)
         n = before - len(u.passengers)
         if n == 0:
@@ -3789,24 +3960,30 @@ class World(StormMixin, BridgeMixin):
         n = 0
         for u in self._units(ids):
             f = u.defn.fortify
-            if f is None:
+            op = u.defn.outpost
+            if f is None and op is None:
                 continue
+            total = f.deploy_time if f is not None else op.deploy_time
             st = u.fortify_state
             want = (st in ("", "undeploying")) if on is None else bool(on)
+            if f is None and want and not u.outpost_active:
+                self.emit("cannot_build", pid=u.owner,
+                          reason=self.outpost_check(u)[1] or "Not a Recon Outpost")
+                continue
             if want:
                 if st in ("deploying", "fortified"):
                     continue
-                left = (f.deploy_time - u.fortify_t) if st == "undeploying" else f.deploy_time
+                left = (total - u.fortify_t) if st == "undeploying" else total
                 u.clear_orders(self)
                 u.fortify_state = "deploying"
             else:
                 if st in ("", "undeploying"):
                     continue
-                left = (f.deploy_time - u.fortify_t) if st == "deploying" else f.deploy_time
+                left = (total - u.fortify_t) if st == "deploying" else total
                 u.fortify_state = "undeploying"
                 if u.order not in ("idle", "attack"):
                     u.clear_orders(self)
-            u.fortify_t = max(0.0, min(f.deploy_time, left))
+            u.fortify_t = max(0.0, min(total, left))
             n += 1
             self.emit("fortify", pid=u.owner, id=u.id, state=u.fortify_state, x=u.x, y=u.y)
         return n
@@ -3918,6 +4095,8 @@ class World(StormMixin, BridgeMixin):
         u = self.get(sniper_id)
         if u is None or u.kind != "unit" or u.defn.mark is None:
             return False, "No mark"
+        if u.defn.outpost is not None and not u.outpost_ready:
+            return False, "Fortify the Recon Outpost first"
         if not self.map.in_bounds(int(x // TILE), int(y // TILE)):
             return False, "Outside the map"
         if math.hypot(x - u.x, y - u.y) > self.mark_range_px(u):
@@ -4178,7 +4357,7 @@ class World(StormMixin, BridgeMixin):
             w.targets_ground for w in u.weapons)
 
     def _artillery_rings(self, pid: int, defn: data.UnitDef,
-                         radius: float = 0.0) -> Tuple[float, float]:
+                         radius: float = 0.0, long_shell: bool = False) -> Tuple[float, float]:
         """(inner, outer) px of the mark rings of ``pid``'s artillery type
         ``defn`` for a mark of ``radius`` px: the outer ring is
         ``mark_range_mult`` x its normal ground range (the 150mm upgrade
@@ -4193,11 +4372,15 @@ class World(StormMixin, BridgeMixin):
         rng = max((w.range_px for w in weapons if w.targets_ground), default=0.0)
         upg = self.upgrade_factor(pid, defn.role, "range_mult")
         outer = rng * upg * f.mark_range_mult
+        if long_shell:
+            outer *= data.SHELL_LONG_MARK_RANGE     # long-range shells (section 35)
         inner = max([f.min_range_px] + [w.min_range_px for w in weapons if w.targets_ground])
         if f.mark_inner_ref > 0.0:
             ref, spread = rng * upg * f.mark_inner_ref, radius
         else:
             ref, spread = outer, radius * f.mark_precision
+            if long_shell:
+                spread *= data.SHELL_LONG_PRECISION
         if spread > 0.0 and ref > 0.0:
             # d - spread * (1 + scatter * d / ref) >= inner, solved for d
             inner = (inner + spread) / max(0.5, 1.0 - spread * f.mark_scatter / ref)
@@ -4219,7 +4402,9 @@ class World(StormMixin, BridgeMixin):
             f = d.fortify
             if f is None or f.mark_range_mult <= 0.0:
                 continue
-            rings = self._artillery_rings(pid, d, float(mark.get("radius", 0.0)))
+            rings = self._artillery_rings(
+                pid, d, float(mark.get("radius", 0.0)),
+                long_shell=(role == "cannon_truck" and self.has_upgrade(pid, "advanced_shells")))
             if rings[1] > best[1]:
                 best = rings
         # plateaus (section 39): the outer ring for an artillery standing 1 /
@@ -4251,12 +4436,14 @@ class World(StormMixin, BridgeMixin):
             marks = self.marks_of(u.owner)
         if not marks:
             return False, "No mark", None
-        if not u.fortified:
+        if not u.mark_ready:
+            if u.defn.fortify.mark_when == "mobile":
+                return False, "Unfortify first", None
             return False, FORTIFY_FIRST_REASON, None
         best = None
         bestd = 1e18
         for m in marks:
-            inner, outer = self._artillery_rings(u.owner, u.defn, m["radius"])
+            inner, outer = self._artillery_rings(u.owner, u.defn, m["radius"], u.shell_long)
             if self.levels is not None:
                 # high ground (section 39): the outer ring reaches further
                 # down; the inner one (dead zone) stays
@@ -4315,6 +4502,8 @@ class World(StormMixin, BridgeMixin):
             d = math.hypot(x - shooter.x, y - shooter.y)
             spread = (mark["radius"] * (1.0 + f.mark_scatter * min(1.0, d / reach))
                       * f.mark_precision)       # section 14: 25 % more precise
+            if shooter.kind == "unit" and shooter.shell_long:
+                spread *= data.SHELL_LONG_PRECISION     # long-range shells (section 35)
             if self.storm_on:
                 spread *= data.STORM_MARK_SPREAD_MULT   # sandstorm (section 27)
             ang = self.rng.uniform(0.0, 2.0 * math.pi)
@@ -4339,18 +4528,28 @@ class World(StormMixin, BridgeMixin):
             z0 = shooter.z + 8.0
         mx = shooter.x + math.cos(ang) * r0
         my = shooter.y + math.sin(ang) * r0
-        dmg = weapon.damage * shooter.damage_mult
+        dmg = weapon.damage * shooter.damage_for(weapon)
+        blast = 1.0
+        if shooter.kind == "unit" and shooter.defn.role == "cannon_truck":
+            if shooter.shell_long:
+                splash = 0.0                # long-range shells have no blast (section 35)
+            elif self.has_upgrade(shooter.owner, "advanced_shells"):
+                blast = data.SHELL_BLAST_SPLASH
         for k in range(max(1, weapon.burst)):
             off = (k - (weapon.burst - 1) / 2.0) * 5.0
             px = mx - math.sin(ang) * off
             py = my + math.cos(ang) * off
-            self.projectiles.append(Projectile(px, py, z0, weapon, shooter.owner, None, x, y,
-                                               0.0, dmg, shooter.id, force=True,
-                                               splash=splash))
+            proj = Projectile(px, py, z0, weapon, shooter.owner, None, x, y, 0.0, dmg,
+                              shooter.id, force=True, splash=splash)
+            proj.blast_mult = blast
+            if weapon.projectile == "shell":
+                proj.speed *= shooter.upgrade_shell_speed
+            self.projectiles.append(proj)
         self.emit("shot", x=shooter.x, y=shooter.y, tx=x, ty=y, weapon=weapon.id,
                   owner=shooter.owner, z=shooter.z, tz=0.0, id=shooter.id, ground=True,
                   mark=mark["id"] if mark is not None else None)
-        if shooter.kind == "unit" and shooter.defn.stealth is not None:
+        if shooter.kind == "unit" and (shooter.defn.stealth is not None
+                                       or shooter.defn.outpost is not None):
             shooter.shot_fired(self)
 
     # engineer: field repair and sabotage -----------------------------------------
@@ -6183,7 +6382,9 @@ class World(StormMixin, BridgeMixin):
             if pad is not None and pad.kind == "building" and u.id in pad.pad_queue:
                 qpos = pad.pad_queue.index(u.id)
             out["land"] = {"state": u.rearm_state if u.order in ("rearm", "land") else "",
-                           "pad": u.rearm_id, "queue_pos": qpos, "landed": u.landed}
+                           "pad": u.rearm_id, "queue_pos": qpos, "landed": u.landed,
+                           "field": u.order == "land" and u.rearm_state == "field",
+                           "field_down": u.field_down}
         if d.scanner is not None:
             out["scanner"] = {"count": u.scanners, "max": d.scanner.count,
                               "unlocked": self.ability_unlocked(u.owner, u.role, "scanner")}
@@ -6219,7 +6420,7 @@ class World(StormMixin, BridgeMixin):
                 "can_bomb": (u.heli_mode == "bomber" and u.bombs > 0 and not u.has_cargo),
                 "state": u.order,
                 # section 13: troops on board, landing in the field
-                "passengers": len(u.passengers), "capacity": d.troop_capacity,
+                "passengers": len(u.passengers), "capacity": u.troop_cap,
                 "passenger_roles": [p.role for p in u.passengers],
                 "carry_state": u.carry_state, "touchdown": u.touchdown,
                 "boarding": len(u.load_ids) if u.order == "pickup" else 0,
@@ -6235,7 +6436,7 @@ class World(StormMixin, BridgeMixin):
         if d.ground_transport:
             # Patrol Jeep (section 15): troops on board, UNLOAD
             out["passengers"] = {
-                "count": len(u.passengers), "capacity": d.troop_capacity,
+                "count": len(u.passengers), "capacity": u.troop_cap,
                 "roles": [p.role for p in u.passengers],
                 "ids": [p.id for p in u.passengers],
                 "names": [p.defn.name for p in u.passengers],
@@ -6249,6 +6450,15 @@ class World(StormMixin, BridgeMixin):
             out["repair"] = {"state": u.repair_state, "station": u.repair_id}
         # part 3: infantry and armour
         f = d.fortify
+        if f is None and d.outpost is not None and u.outpost_active:
+            total = d.outpost.deploy_time
+            prog = (1.0 - u.fortify_t / total
+                    if u.fortify_state in ("deploying", "undeploying") else 1.0)
+            out["fortify"] = {"state": u.fortify_state, "progress": prog, "time": total,
+                              "fortified": u.fortified, "left": u.fortify_t,
+                              "mark_range": 0.0, "min_range": 0.0}
+        if d.outpost is not None:
+            out["outpost"] = self.outpost_state(u.id)
         if f is not None:
             total = f.deploy_time
             if u.fortify_state in ("deploying", "undeploying") and total > 0:
@@ -6320,6 +6530,165 @@ class World(StormMixin, BridgeMixin):
         return out
 
     # -- Patrol Jeep / MedVehicle (section 15) ------------------------------------
+    # -- Recon Outpost (section 34) ---------------------------------------------------
+    def outpost_check(self, u: Optional[Entity]) -> Tuple[bool, str]:
+        """Is ``u`` a Recon Outpost right now: a unit with an ``OutpostDef`` carrying
+        at least ``crew`` (2) snipers while its owner has the upgrade (Recon Drop)?
+        Reasons: "Recon Outpost: needs 2 snipers on board (n/2)" /
+        "Recon Outpost: needs <upgrade>"."""
+        if u is None or u.kind != "unit" or u.defn.outpost is None or not u.alive:
+            return False, "Not a Patrol Jeep"
+        op = u.defn.outpost
+        crew = sum(1 for p in u.passengers if p.role == op.crew_role)
+        if crew < op.crew:
+            return False, f"Recon Outpost: needs {op.crew} snipers on board ({crew}/{op.crew})"
+        if not self.has_upgrade(u.owner, op.upgrade):
+            return False, f"Recon Outpost: needs {self._upgrade_name(u.owner, op.upgrade)}"
+        return True, ""
+
+    def outpost_extras(self, u: Unit) -> List[Unit]:
+        """The passengers of an outpost that are not its sniper crew: they shoot out of it."""
+        op = u.defn.outpost
+        need = op.crew if op is not None else 0
+        out = []
+        for p in u.passengers:
+            if p.role == (op.crew_role if op is not None else "") and need > 0:
+                need -= 1
+                continue
+            out.append(p)
+        return out
+
+    def outpost_deployed(self, u: Unit) -> bool:
+        """A Recon Outpost that is fortifying / fortified: only its extra riders may get out
+        (section 37); the two snipers can leave once it is folded up again."""
+        return (u.defn.outpost is not None and u.outpost_active
+                and u.fortify_state in ("deploying", "fortified"))
+
+    def update_outpost(self, u: Unit, dt: float) -> None:
+        """(Unit.update, every tick) Recon Outpost state: ``outpost_active`` (event
+        ``outpost`` on a change; the outpost folds up again when it ends), hidden
+        while fortified, the uncovering of hidden enemies nearby and the extra
+        infantry shooting out of a fortified outpost."""
+        op = u.defn.outpost
+        active, reason = self.outpost_check(u)
+        if active != u.outpost_active:
+            u.outpost_active = active
+            self.emit("outpost", pid=u.owner, id=u.id, x=u.x, y=u.y, active=active,
+                      reason=reason)
+            if not active:
+                if u.fortify_state:
+                    u.fortify_state, u.fortify_t = "", 0.0
+                    self.emit("fortify", pid=u.owner, id=u.id, state="mobile", x=u.x, y=u.y)
+                if len(u.passengers) > u.troop_cap:
+                    self.cmd_unload([u.id], u.x, u.y)   # nobody stays on a seat that is gone
+        if u.reveal_t > 0.0:
+            u.reveal_t = max(0.0, u.reveal_t - dt)
+        if not active:
+            u.hidden = False
+            return
+        # a sensor: hidden enemies close by are uncovered (also while driving)
+        for e in self.entities_in_radius(u.x, u.y, op.detect_px):
+            if (e.kind == "unit" and e.alive and e.owner != u.owner
+                    and e.defn.stealth is not None):
+                e.reveal(0.6)
+        if u.fortify_state == "fortified":
+            if self.enemy_near(u, op.reveal_px):
+                u.reveal_t = max(u.reveal_t, op.reveal_time)    # an enemy came too close
+            u.hidden = u.reveal_t <= 0.0
+            if u.fire_on_sight and not u.hold_fire:
+                self._outpost_garrison_tick(u, dt)
+        else:
+            u.hidden = False
+
+    def update_crew_seat(self, u: Unit, dt: float) -> None:
+        """(Unit.update) The rider of a Bastion Tank (section 38): an engineer repairs the tank
+        (``field_repair_rate`` hp/s, free), a medic does nothing, any other infantry shoots out
+        of it with its own weapons (unless the tank holds fire)."""
+        u.garrison_t = getattr(u, "garrison_t", 0.0) - dt
+        scan = u.garrison_t <= 0.0
+        if scan:
+            u.garrison_t += 0.3
+        for p in u.passengers:
+            p.x, p.y = u.x, u.y
+            if p.defn.can_field_repair:
+                if u.hp < u.max_hp:
+                    u.hp = min(u.max_hp, u.hp + p.defn.field_repair_rate * dt)
+                continue
+            if p.role == "medic" or not p.weapons or u.hold_fire:
+                continue
+            t = self.get(p.target_id) if p.target_id is not None else None
+            if scan:
+                if (t is None or not t.alive or t.owner == p.owner
+                        or not self.is_visible_to(t, p.owner)
+                        or gap(p, t) > p.reach_vs(self, t)):
+                    t = self.find_target(p)
+                    p.target_id = t.id if t is not None else None
+                    p.auto_target = True
+            if t is not None:
+                p.angle = math.atan2(t.y - p.y, t.x - p.x)
+            p.update_weapons(self, dt, can_fire=True)
+
+    def _outpost_garrison_tick(self, u: Unit, dt: float) -> None:
+        """The extra infantry of a fortified outpost shoot out of it (FIRE ON SIGHT)."""
+        u.garrison_t = getattr(u, "garrison_t", 0.0) - dt
+        scan = u.garrison_t <= 0.0
+        if scan:
+            u.garrison_t += 0.3
+        for p in self.outpost_extras(u):
+            p.x, p.y = u.x, u.y
+            if not p.weapons:
+                continue
+            t = self.get(p.target_id) if p.target_id is not None else None
+            if scan:
+                if (t is None or not t.alive or t.owner == p.owner
+                        or not self.is_visible_to(t, p.owner)
+                        or gap(p, t) > p.reach_vs(self, t)):
+                    t = self.find_target(p)
+                    p.target_id = t.id if t is not None else None
+                    p.auto_target = True
+            if t is not None:
+                p.angle = math.atan2(t.y - p.y, t.x - p.x)
+            before = p.last_fire
+            p.update_weapons(self, dt, can_fire=True)
+            if p.last_fire != before:
+                u.reveal_t = max(u.reveal_t, u.defn.outpost.reveal_time)   # a shot gives it away
+                u.hidden = False
+
+    def outpost_state(self, uid) -> dict:
+        """HUD / AI view of a Patrol Jeep's outpost status ({} for other units)."""
+        u = self.get(uid)
+        if u is None or u.kind != "unit" or u.defn.outpost is None:
+            return {}
+        op = u.defn.outpost
+        active, reason = self.outpost_check(u)
+        return {"active": active, "reason": reason, "name": u.display_name,
+                "snipers": sum(1 for p in u.passengers if p.role == op.crew_role),
+                "needed": op.crew, "upgrade": self.has_upgrade(u.owner, op.upgrade),
+                "upgrade_name": self._upgrade_name(u.owner, op.upgrade),
+                "ready": u.outpost_ready, "hidden": u.hidden,
+                "mark_range": op.mark_range_px, "detect_radius": op.detect_px,
+                "blip_radius": op.blip_px, "extras": len(self.outpost_extras(u)) if active else 0}
+
+    def outposts(self, pid: Optional[int] = None, ready: Optional[bool] = None) -> List[Unit]:
+        """Working Recon Outposts (of ``pid``); ``ready`` True: only fortified ones."""
+        return [e for e in self.entities.values()
+                if e.kind == "unit" and e.alive and e.defn.outpost is not None
+                and e.outpost_active and (pid is None or e.owner == pid)
+                and (ready is None or e.outpost_ready == ready)]
+
+    def outpost_blips(self, pid: int) -> List[Tuple[float, float, int]]:
+        """Markers (x, y, id) of enemy entities that fortified outposts of ``pid`` sense
+        within their blip radius although the owner cannot see them (fog of war or
+        hidden): only a marker, nothing else is revealed."""
+        out = {}
+        for u in self.outposts(pid, ready=True):
+            for e in self.entities_in_radius(u.x, u.y, u.defn.outpost.blip_px):
+                if (e.alive and e.owner != pid and e.id not in out and e.kind in ("unit", "building")
+                        and not (e.kind == "unit" and e.defn.is_object)
+                        and not self.is_visible_to(e, pid)):
+                    out[e.id] = (e.x, e.y, e.id)
+        return list(out.values())
+
     def med_vehicle_check(self, u: Optional[Entity]) -> Tuple[bool, str]:
         """Is ``u`` a MedVehicle right now: a unit with a ``MedVehicleDef``
         carrying EXACTLY ``medics`` (2) medics while its owner has the upgrade
@@ -6745,8 +7114,10 @@ class World(StormMixin, BridgeMixin):
               and (target.defn.can_transport or target.defn.ground_transport)
               and any(u.is_infantry and self.can_load(target, u) for u in rest)):
             # infantry right-clicking an own transport / Patrol Jeep: board it
-            # (engineers repair a damaged jeep first: section 15)
-            eng = [u for u in rest if self.field_repairable(target, u)]
+            # (engineers repair a damaged jeep first: section 15; a tank seat is boarded
+            # instead - the engineer inside repairs it, section 38)
+            eng = [u for u in rest if self.field_repairable(target, u)
+                   and not (target.defn.crew_seat and self.can_load(target, u))]
             if eng:
                 plan["field_repair"] = eng
                 rest = [u for u in rest if u not in eng]
@@ -6998,6 +7369,7 @@ class World(StormMixin, BridgeMixin):
         owner = ent.owner
         picky = self._infantry_hunter(ent)
         ammo = ent.ammo_max > 0
+        lobber = any(w.indirect for w in ent.weapons)
         for e in self._query(ent.x, ent.y, rmax + TILE):
             if e.owner == owner or not e.alive:
                 continue
@@ -7017,8 +7389,8 @@ class World(StormMixin, BridgeMixin):
                 continue        # too close for a lobbed shot
             if not self.is_visible_to(e, owner):
                 continue
-            if self._has_walls and not self._can_shoot_over(ent, e):
-                continue        # a wall is in the way of every weapon that could hit
+            if (self._has_walls or lobber) and not self._can_shoot_over(ent, e):
+                continue        # a wall / mountain is in the way of every weapon that could hit
             score = self.target_score(ent, e, d)
             if score < bests:
                 best, bests = e, score
@@ -7051,15 +7423,41 @@ class World(StormMixin, BridgeMixin):
                     return True
         return False
 
-    def line_blocked(self, shooter: Entity, weapon: data.WeaponDef, x: float, y: float,
-                     target: Optional[Entity] = None) -> bool:
-        """Does a wall stop a shot of ``weapon`` from ``shooter`` to (x, y)?
+    def mountain_between(self, x0: float, y0: float, x1: float, y1: float) -> bool:
+        """Does the straight line (x0, y0) -> (x1, y1) cross a MOUNTAIN tile?
+        (The tiles under both end points do not count.)"""
+        m = self.map
+        W = m.width
+        tiles = m.tiles
+        sx, sy = int(x0 // TILE), int(y0 // TILE)
+        ex, ey = int(x1 // TILE), int(y1 // TILE)
+        dx, dy = x1 - x0, y1 - y0
+        steps = max(1, int(math.hypot(dx, dy) / (TILE * 0.4)))
+        for i in range(1, steps):
+            t = i / steps
+            tx = int((x0 + dx * t) // TILE)
+            ty = int((y0 + dy * t) // TILE)
+            if (tx, ty) == (sx, sy) or (tx, ty) == (ex, ey):
+                continue
+            if 0 <= tx < W and 0 <= ty < m.height and tiles[ty * W + tx] == MOUNTAIN:
+                return True
+        return False
 
-        Only direct-fire weapons on the ground are blocked; lobbed weapons
-        (``WeaponDef.indirect``), air shooters and air targets are not."""
-        if (not self._has_walls or weapon.indirect or shooter.air_layer
-                or shooter.kind == "building"       # defence buildings see over walls
+    def line_blocked(self, shooter: Entity, weapon: data.WeaponDef, x: float, y: float,
+                     target: Optional[Entity] = None, marked: bool = False) -> bool:
+        """Does a wall (or, for a lobbed weapon, a mountain) stop a shot of ``weapon`` from
+        ``shooter`` to (x, y)?
+
+        Direct-fire weapons on the ground are blocked by walls; lobbed weapons
+        (``WeaponDef.indirect``: artillery, rocket truck, catapult) fly over walls but not
+        over mountains - except when they bombard a sniper ``marked`` area.  Air shooters,
+        air targets and buildings' guns are never blocked."""
+        if (shooter.air_layer or shooter.kind == "building"       # defence buildings see over
                 or (target is not None and target.air_layer)):
+            return False
+        if weapon.indirect:
+            return (not marked) and self.mountain_between(shooter.x, shooter.y, x, y)
+        if not self._has_walls:
             return False
         ign = (shooter.id,) if target is None else (shooter.id, target.id)
         return self.wall_between(shooter.x, shooter.y, x, y, ign)
@@ -7073,7 +7471,9 @@ class World(StormMixin, BridgeMixin):
             if not w.targets_ground:
                 continue
             if w.indirect:
-                return True
+                if not self.mountain_between(ent.x, ent.y, e.x, e.y):
+                    return True
+                continue                  # a mountain is in the way of the lobbed shot
             if blocked is None:
                 blocked = self.wall_between(ent.x, ent.y, e.x, e.y, (ent.id, e.id))
             if not blocked:
@@ -7145,7 +7545,25 @@ class World(StormMixin, BridgeMixin):
         mx = shooter.x + math.cos(ang) * r
         my = shooter.y + math.sin(ang) * r
         tz = target.z + (4.0 if target.kind == "unit" else 10.0)
-        dmg = weapon.damage * shooter.damage_mult
+        dmg = weapon.damage * shooter.damage_for(weapon)
+        if shooter.kind == "unit" and shooter.td_designated(self, target):
+            dmg *= data.TD_DESIGNATED_DAMAGE     # tank rockets at a designated target
+        tx, ty = target.x, target.y
+        if (weapon.id == "tower_cannon" and target.kind == "unit"
+                and target.defn.category == "infantry"):
+            # defence cannons are poor against infantry (section 35)
+            dmg *= data.TOWER_CANNON_INFANTRY_DAMAGE
+            if self.rng.random() < data.TOWER_CANNON_INFANTRY_MISS:
+                a = self.rng.uniform(0.0, 2.0 * math.pi)
+                r = self.rng.uniform(1.5, 2.5) * TILE
+                tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)
+        shell_splash = None
+        blast = 1.0
+        if shooter.kind == "unit" and shooter.defn.role == "cannon_truck" and weapon.indirect:
+            if shooter.shell_long:
+                shell_splash = 0.0
+            elif self.has_upgrade(shooter.owner, "advanced_shells"):
+                blast = data.SHELL_BLAST_SPLASH
         # lobbed weapons fly to where the target was (splash only, no homing)
         aim = target if weapon.homing else None
         # friendly fire on purpose (force attack on an own entity, section 13)
@@ -7156,12 +7574,16 @@ class World(StormMixin, BridgeMixin):
             off = (k - (weapon.burst - 1) / 2.0) * 5.0
             px = mx - math.sin(ang) * off
             py = my + math.cos(ang) * off
-            self.projectiles.append(Projectile(px, py, z0, weapon, shooter.owner, aim,
-                                               target.x, target.y, tz, dmg, shooter.id,
-                                               force=force))
-        self.emit("shot", x=shooter.x, y=shooter.y, tx=target.x, ty=target.y,
+            proj = Projectile(px, py, z0, weapon, shooter.owner, aim, tx, ty, tz, dmg,
+                              shooter.id, force=force, splash=shell_splash)
+            proj.blast_mult = blast
+            if weapon.projectile == "shell":
+                proj.speed *= shooter.upgrade_shell_speed
+            self.projectiles.append(proj)
+        self.emit("shot", x=shooter.x, y=shooter.y, tx=tx, ty=ty,
                   weapon=weapon.id, owner=shooter.owner, z=shooter.z, tz=tz, id=shooter.id)
-        if shooter.kind == "unit" and shooter.defn.stealth is not None:
+        if shooter.kind == "unit" and (shooter.defn.stealth is not None
+                                       or shooter.defn.outpost is not None):
             shooter.shot_fired(self)     # a quick second shot gives it away
 
     # ------------------------------------------------------------------
@@ -7229,8 +7651,8 @@ class World(StormMixin, BridgeMixin):
                     d = point_rect_dist(p.x, p.y, *e.rect_px())
                 f = max(0.0, 1.0 - w.splash_falloff * d / splash)
                 if f > 0:
-                    self.damage(e, p.damage * f * self.warhead_factor(w.warhead, e),
-                                p.owner, p.shooter_id)
+                    self.damage(e, p.damage * f * p.blast_mult
+                                * self.warhead_factor(w.warhead, e), p.owner, p.shooter_id)
         if self.bridges and not p.air:
             # section 32: splash always, the direct hit only for point fire
             self.damage_bridges(p.x, p.y, splash, p.damage, w.warhead, p.owner,
@@ -7282,6 +7704,16 @@ class World(StormMixin, BridgeMixin):
             return
         if target.kind == "unit":
             amount *= target.upgrade_armor      # heavy armor (Raiders' bulldozers)
+            if target.upgrade_front < 1.0 and by_id is not None:
+                att = self.get(by_id)       # dozer blade: shots from the front
+                if att is not None and att is not target:
+                    to_att = math.atan2(att.y - target.y, att.x - target.x)
+                    if abs(angdiff(target.angle, to_att)) <= FRONT_ARC:
+                        amount *= target.upgrade_front
+        if by_id is not None:
+            att_v = self.get(by_id)         # Hollow Point: more vs heavy / medium armour
+            if att_v is not None and att_v.upgrade_vs:
+                amount *= att_v.upgrade_vs.get(target.armor, 1.0)
         target.hp -= amount
         if by_id is not None:
             target.last_attacker = by_id
@@ -7829,8 +8261,9 @@ class World(StormMixin, BridgeMixin):
     def field_problem(self, field_id, u: Optional[Unit] = None) -> str:
         """Why harvesters cannot scoop oil field ``field_id`` directly ("" if
         they can): deep fields need a rig, the surface oil (the first
-        ``data.SURFACE_OIL_SHARE`` of its capacity) may be used up, or a rig
-        stands on it (harvest at the rig instead)."""
+        ``data.SURFACE_OIL_SHARE`` of its capacity) may be used up, or a
+        finished rig stands on it (harvest at the rig instead; a rig under
+        construction does not block scooping)."""
         f = self.oil_field(field_id)
         if f is None:
             return "No oil field"
@@ -7840,16 +8273,23 @@ class World(StormMixin, BridgeMixin):
             # a tanker pumps any field, but only its first 10% (section 23)
             if self.tanker_field_left(f) <= 1e-6:
                 return "A tanker can only take 10% of a field"
-            if self.field_rig(f.id) is not None:
+            if self._field_rig_done(f.id):
                 return "Oil field has a rig"
             return ""
         if f.deep:
             return DEEP_FIELD_NOTE
         if f.surface_oil <= 1e-6:
             return SURFACE_DEPLETED_NOTE
-        if self.field_rig(f.id) is not None:
+        if self._field_rig_done(f.id):
             return "Oil field has a rig"
         return ""
+
+    def _field_rig_done(self, field_id) -> bool:
+        """A finished rig stands on the field.  A rig still under construction
+        does not block direct scooping (harvesters keep working the field's
+        free tiles until the rig is done, then switch to it)."""
+        rig = self.field_rig(field_id)
+        return rig is not None and bool(rig.complete)
 
     def field_scoopable(self, field_id, u: Optional[Unit] = None) -> bool:
         """Can harvesters collect oil from field ``field_id`` without a rig?"""
@@ -7914,8 +8354,17 @@ class World(StormMixin, BridgeMixin):
         W = self.map.width
         best = None
         bests = 1e18
-        for (tx, ty) in f.tiles:
-            if self.building_grid[ty * W + tx] or not self.pf.passable(tx, ty):
+        own = set(f.tiles)
+        cands = set()
+        for (fx, fy) in f.tiles:        # oil fields are not driven on: scoop from the edge
+            for ddy in (-1, 0, 1):
+                for ddx in (-1, 0, 1):
+                    q = (fx + ddx, fy + ddy)
+                    if q not in own:
+                        cands.add(q)
+        for (tx, ty) in sorted(cands):
+            if (not (0 <= tx < W and 0 <= ty < self.map.height) or self.building_grid[ty * W + tx]
+                    or not self.pf.passable(tx, ty)):
                 continue
             cx, cy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
             s = math.hypot(cx - u.x, cy - u.y) + taken.get((tx, ty), 0) * 40 * TILE

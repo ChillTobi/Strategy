@@ -3,6 +3,7 @@ import math
 
 import pytest
 
+from salvo_helpers import spawn_screamer
 from wasteland import data
 from wasteland.mapgen import DIRT, OIL
 from wasteland.settings import SIM_DT, TILE
@@ -297,12 +298,13 @@ def test_mode_switch_is_refused_during_a_bomb_run():
 
 def test_rocket_truck_guided_rockets_hit_air_and_ground():
     w = arena()
-    truck = w.spawn_unit(0, "rocket_truck", T(10), T(10))
+    truck = spawn_screamer(w, 0, T(10), T(10))
     heli = w.spawn_unit(1, "light_heli", T(15), T(10))
     disarm(heli)
     assert run_until(w, lambda: heli.hp < heli.max_hp, 4)
     gr = data.WEAPONS["guided_rocket"]
-    assert heli.max_hp - heli.hp == pytest.approx(gr.damage * data.damage_multiplier("rocket", "air"))
+    assert heli.max_hp - heli.hp == pytest.approx(gr.damage * data.damage_multiplier("rocket", "air")
+                                                      * data.unit_def("raiders", "rocket_truck").damage_mult)
     w.kill(heli)
     tank = w.spawn_unit(1, "cannon_truck", T(10), T(16))
     disarm(tank)
@@ -313,7 +315,7 @@ def test_rocket_truck_guided_rockets_hit_air_and_ground():
 
 def test_salvo_damages_an_area_then_reloads():
     w = arena()
-    truck = w.spawn_unit(0, "rocket_truck", T(10), T(10))
+    truck = spawn_screamer(w, 0, T(10), T(10))
     group = [w.spawn_unit(1, "soldier", T(20) + dx * 12, T(10) + dy * 12)
              for dx in range(3) for dy in range(3)]
     disarm(*group)
@@ -326,7 +328,7 @@ def test_salvo_damages_an_area_then_reloads():
     salvo = [e for e in ev if e["type"] == "salvo"]
     shots = [e for e in ev if e["type"] == "shot" and e["weapon"] == "salvo_rocket"]
     assert len(salvo) == 1 and salvo[0]["count"] == 8 and len(shots) == 8
-    sd = data.unit_def("coalition", "rocket_truck").salvo
+    sd = data.unit_def("raiders", "rocket_truck").salvo
     for e in shots:      # scattered over the area
         assert math.hypot(e["tx"] - (T(20) + 12), e["ty"] - (T(10) + 12)) <= sd.scatter_px + 1
     assert len({(round(e["tx"]), round(e["ty"])) for e in shots}) > 4
@@ -348,7 +350,7 @@ def test_salvo_damages_an_area_then_reloads():
 
 def test_salvo_is_ground_only():
     w = arena()
-    truck = w.spawn_unit(0, "rocket_truck", T(10), T(10))
+    truck = spawn_screamer(w, 0, T(10), T(10))
     disarm(truck)                                   # only the salvo shoots
     heli = w.spawn_unit(1, "light_heli", T(18), T(10))
     tank = w.spawn_unit(1, "heavy", T(18), T(10))
@@ -361,7 +363,7 @@ def test_salvo_is_ground_only():
 
 def test_salvo_out_of_range_drives_into_range_first():
     w = arena()
-    truck = w.spawn_unit(0, "rocket_truck", T(5), T(5))
+    truck = spawn_screamer(w, 0, T(5), T(5))
     sd = truck.defn.salvo
     tx, ty = T(5) + sd.range_px + 8 * TILE, T(5)
     w.cmd_salvo([truck.id], tx, ty)
@@ -376,7 +378,7 @@ def test_salvo_out_of_range_drives_into_range_first():
 
 def test_interrupted_salvo_is_spent():
     w = arena()
-    truck = w.spawn_unit(0, "rocket_truck", T(10), T(10))
+    truck = spawn_screamer(w, 0, T(10), T(10))
     w.cmd_salvo([truck.id], T(18), T(10))
     assert run_until(w, lambda: 0 < truck.salvo_left < 6, 3)
     w.cmd_stop([truck.id])

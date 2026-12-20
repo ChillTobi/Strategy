@@ -97,7 +97,7 @@ mountains are extruded, and everything casts shadows.
   vehicles / helicopters parked on the repair pad for 80% of what you paid
   for them (a refinery's free harvester is worth nothing; a transport with
   passengers must unload them first).
-* **Science center** with one-time upgrades: 150mm Cannon, Drill Improvement
+* **Science center** with one-time upgrades: 150mm Cannon (Coalition only), Drill Improvement
   (deep oil fields pump 60% more), Recon Drop (Hawks drop a scanner box),
   Trophy System (Coalition only: fortified tanks and artillery shoot down
   rockets),
@@ -130,7 +130,7 @@ mountains are extruded, and everything casts shadows.
   drives away is missed and only the blast can still reach it. The
   artillery's shells explode with a small blast (~0.8 tiles).
 * **Artillery** (Coalition only; needs a factory and a com station) and the
-  Coalition's Bastion Tank can **fortify** (the Raiders' Scrap Crawler cannot): half damage from machine guns, 1.5x range for
+  Coalition's Bastion Tank has **one infantry seat** (right-click it with infantry; UNLOAD / `U` lets the rider out): a rider shoots out of the tank with its own weapon, an engineer repairs the tank, a medic gives no benefit. It can **fortify** (the Raiders' Scrap Crawler cannot): half damage from machine guns, 1.5x range for
   the heavy tank and **2.1x** (12.6 tiles) for the artillery. Fortified
   artillery has a 4-tile dead zone around it and, on **FIRE AT MARK**,
   bombards a sniper mark from up to **4.5 times** its range (27 tiles): it
@@ -368,7 +368,7 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
 
 ### Sidebar (navigation panel)
 
-From top to bottom: **minimap**, **oil counter**, **energy bar**, and the
+From top to bottom: **minimap**, **oil counter** ("current / max": the capacity in a smaller font, red when full), **energy bar**, and the
 **context panel** for the current selection. The panel grows with the window
 height (260 px at 720p up to 340 px at 1080p).
 
@@ -404,7 +404,8 @@ The context panel shows:
   disabled or the base is low on power.
 * **Science center selected** (and the barracks for the medic upgrade): the
   upgrade buttons with cost, research time, a progress bar while researching
-  and DONE once bought. One research at a time; left-click starts it,
+  and, once bought, a small icon with a check mark (no text; the tooltip names
+  it) - only things you can still use show text. One research at a time; left-click starts it,
   right-click cancels it with a full refund. A locked upgrade says why in its
   tooltip (busy, not enough oil, requires a Science Center). Research halts
   while the building is disabled or the base is low on power.
@@ -456,12 +457,17 @@ The context panel shows:
     Heliport to switch mode" in the air), also with bombs still loaded; a
     carrying helicopter must unload first. In bomber mode the button shows
     the loaded bombs.
-  * **REARM** (R, bombers): fly back to the nearest heliport now to reload.
+  * **RELOAD** (R, every helicopter with ammunition, bombs or a scanner box): fly back to the
+    nearest heliport now, reload, then return to where you left off. **LAND** (L) instead sets
+    the helicopter down where you click and keeps it there.
   * **UNLOAD** (U, transports and Patrol Jeeps): land and set the vehicle
     down / let the passengers out next to the helicopter; a Patrol Jeep
     lets its passengers out around itself where it is.
-  * **LAND** (L, helicopters): land on the nearest free heliport (or queue
-    up for it) to rearm and reload; shows the landing queue position.
+  * **LAND** (L, helicopters): then click the map: the helicopters set down on the free ground
+    next to the click and stay there (a ground target) until ordered away. A helicopter that is
+    already down when a sandstorm hits is left alone (no forced landing, no crash roll), so LAND
+    before the storm arrives. Clicking an own heliport lands on its pad instead (reloads there,
+    shows the landing queue position).
   * **SCANNER** (C, Hawks after Recon Drop): drop the scanner box on a spot.
     Enemies never see the box, so they cannot shoot at it (blasts and
     fires can still destroy it).
@@ -505,9 +511,10 @@ The context panel shows:
 | W | Artillery / heavy tanks: STOP FIRING on / off |
 | G | Heavy helicopters: switch Transport / Bomber (landed on a heliport) |
 | U | Heavy helicopters: land and unload the vehicle or the passengers; Patrol Jeeps: let the passengers out |
-| R | Heavy helicopters (bomber): fly home and rearm; com station: RECON targeting |
+| R | Helicopters: RELOAD (fly to a heliport, reload and fly back); com station: RECON targeting |
 | L | Helicopters: land on a heliport |
 | C | Hawks (Recon Drop): drop the scanner box |
+| . | Hawks (Tank Destroyer Kit): switch chin gun / tank rockets (on a heliport pad; Coalition only) |
 | M | Snipers: artillery mark |
 | X | Snipers: clear the artillery mark |
 | D | Snipers: designate a target for the cruise missile / clear the designation |
@@ -647,6 +654,19 @@ sits the storm out.
   lets them out around the jeep. If the jeep is destroyed the passengers
   bail out alive, losing half of their current health. Sell a jeep at the
   repair station only when it is empty.
+* **Recon Outpost** (Coalition): once the scanner upgrade **Recon Drop** is
+  researched, a Patrol Jeep with **two snipers** on board is a Recon Outpost
+  (antenna mast, dish and camouflage netting; its name changes). It shows
+  hidden enemy units within **5 tiles**, **FORTIFY** (F, **4 s** each way,
+  the jeep then cannot move) hides it: it can **mark** targets for artillery
+  from **18 tiles** (sniper: 11) and senses enemies within **12 tiles** even
+  in the fog of war (only a red marker, nothing is revealed). It has FIRE ON
+  SIGHT (V, only the machine gun) and **two extra seats** (4 in total) whose
+  riders shoot out of it while it is fortified and FIRE ON SIGHT is on. Enemy
+  units within 3 tiles, or a shot, give it away for 2 s. It turns back into
+  a normal jeep when a sniper leaves. Selected, its detection and sensing
+  radii are drawn.
+  While it is deployed only the extra riders can get out; the snipers leave once it is folded up.
 * **MedVehicle**: put exactly two medics into a Patrol Jeep after
   researching Advanced Medic Training at the barracks and it heals the 5
   most wounded own soldiers within 3 tiles at once, each at the trained
@@ -764,13 +784,13 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | engineer | Combat Engineer | Wrecker | barracks | 500 / 450 | 50 / 42 | infantry | 36 / 40 | Sidearm (3.2 dmg, 4 tiles, ground); field repair of own vehicles 7.5 hp/s (free); **Sabotage**: destroys an enemy building after 5 s next to it (main building: -40% hp) |
 | buggy (Raiders only) | - | Dune Buggy | factory (one at the start) | - / 360 | - / 153 | light | - / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
 | patrol jeep (Coalition only) | Patrol Jeep | - | factory (one at the start) | 450 / - | 220 / - | light | 112 / - | Roof Machine Gun (10 dmg, 5 tiles, ground, turret); carries **2 infantry** (any type; bail out with half their health when it is destroyed); **MedVehicle** with exactly 2 medics on board + Advanced Medic Training: heals up to 5 own infantry within 3 tiles at 22.4 hp/s each; does not crush infantry |
-| cannon truck (artillery, Coalition only) | Artillery | - | factory (needs com station) | 700 / - | 420 / - | medium | 70 / - | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 2.1x range (12.6 tiles), half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 27 tiles, shells scatter over the mark (25% tighter than on a plain spot); **Stop Firing** toggle; crushes infantry |
+| cannon truck (artillery, Coalition only) | Artillery | - | factory (needs com station) | 900 / - | 420 / - | medium | 70 / - | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 2.1x range (12.6 tiles), half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 27 tiles, shells scatter over the mark (25% tighter than on a plain spot); **Stop Firing** toggle; crushes infantry |
 | aa jeep (Raiders only) | - | Flak Jeep | factory (needs com station) | - / 540 | - / 221 | light | - / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
-| heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1200 / 1080 | 800 / 680 | heavy / medium (Scrap Crawler) | 50 / 56 | C: Heavy Cannon (100 dmg, 8.45 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 8.45 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
-| light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 6.5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop: one scanner box |
-| rocket truck | Longbow Rocket Truck | Screamer Truck | factory (needs com station) | 1100 / 990 | 320 / 272 | medium | 72 / 80 | Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s; crushes infantry |
+| heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1600 / 1080 | 800 / 680 | heavy / medium (Scrap Crawler) | 50 / 56 | C: Heavy Cannon (100 dmg, 8.45 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 8.45 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
+| light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 190 | Chin Gun (9 dmg, 6.5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop: one scanner box; **Tank Destroyer Kit** (Coalition Hawk only, researched at the heliport): on a pad it switches to 10 tank rockets (70 dmg, 7.5 tiles, ground only, no scanner drop, no fire at aircraft) - at a sniper-designated target +20 % damage and +50 % range |
+| rocket truck | **Longbow Rocket Tank** (tracked, same speed as the Bastion Tank) | Screamer Truck | factory (needs com station) | 800 / 720 | 420 / 357 (Raiders truck 320 / 272) | medium | 50 / 80 | Coalition: one **Heavy Rocket** (130 dmg, small blast, 8 tiles, ground only, reload 4.5 s, no salvo); fires at **designated** targets (+50 % range, +20 % damage) and **marks** like artillery (up to 14 tiles, FIRE AT MARK while mobile); **fortified** (3 s) it only shoots **air** (+50 % range); crushes infantry. Raiders: Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s |
 | heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; the mode is switched on a heliport (also with bombs loaded) Raiders: with **Junk Scanner Drop** it also carries one scanner box (like the Vulture Copter). |
-| ifv (Coalition only) | IFV | - | factory | - / 950 | - / 520 | medium | - / 80 | IFV Cannon (12 dmg, 6.5 tiles, air + ground) and an anti-air rocket (60 dmg, 5.5 tiles, reloads in 4 s, air only); carries 5 infantry |
+| ifv (Coalition only) | IFV | - | factory (listed next to the Patrol Jeep) | 700 / - | 520 / - | medium | 80 / - | IFV Cannon (12 dmg, 6.5 tiles, air + ground; the cannon sits on the turret, the 2x2 rocket launcher on its side) and an anti-air rocket (60 dmg, 5.5 tiles, reloads in 4 s, air only); carries 5 infantry |
 | sand_mutant (Raiders only) | - | Sand Mutant | barracks (needs science center) | - / 1000 | - / 60 | infantry | - / 170 | Mutant rifle (2x the Raider's damage, +10 % range). Hidden while still (moves up to 3.5 tiles unseen; armed buildings within 2 tiles see it). **DIG IN (I)** on sand/dirt: crawls at 12 % speed unseen, regenerates 6 hp/s, 1.5 s to dig/climb out. **Timed charge**: right-click / SABOTAGE an enemy building, 1 s to plant, goes off after 3 s (main building: 40 % damage); the blast uncovers it (2 s dug in, else 5 s). **Remote charge (Z / right-click an enemy vehicle)** on any ground vehicle, own included, one at a time; **DETONATE (H)** within the ring (a sniper shot, 13.5 tiles): 450 damage, half splash. **KNIFE (Y)**: kills up to 5 visible soldiers within 7 tiles in a row, 30 s recharge. Three sniper shots kill it |
 | (map feature) | Watch Post / Fortified House / Bunker Tower (Coalition), Lookout Shack / Scrap Fort / Junk Citadel (Raiders) | - | neutral ruins drawn as fortified concrete buildings with a grey banner | - | - | building | 700 / 1100 / 1600 | Any infantry (incl. snipers and Sand Mutants) can move in by right-clicking a marked ruin: 5 / 8 / 12 per building. The garrison shoots out with its own weapons; EVACUATE (Q) lets it out; if the building falls the occupants get out hurt. An enemy-held ruin cannot be entered |
 | flamethrower (Raiders only) | - | Torcher | barracks | - / 270 | - / 60 | infantry (immune to flame) | - / 38 | Flamethrower (12 dmg every 0.3 s, 2.5 tiles, ground, flame warhead); leaves burning patches (0.75 tiles, 2.5 s); attacking an oil rig sets it on fire |
@@ -782,13 +802,13 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | Role | Iron Coalition | Rust Raiders | Size | Cost (C / R) | HP (C / R) | Power | Requires | Produces / function |
 |---|---|---|---|---|---|---|---|---|
 | main building | Command Center | Stronghold | 3x3 | 4000 / 4000 (45 s; free at the start) | 3000 / 2700 | +40 | - (start building; bulldozers build more, also without one) | Dozer; Machine Cannon (22 dmg, 10.1 tiles = 75% of a sniper shot, ground+air); holds **6 infantry** that shoot out of it plus **one bulldozer** (right-click to move in, EVACUATE Q); each **engineer** inside repairs it (and the hidden bulldozer), more engineers faster; **DETECTOR (C)** uncovers every hidden unit within 10.1 tiles for 10 s (2 min 30 s reload) - green radar waves roll out of the building while it is active (orange for an enemy's); stores 2500 oil; cannot be sold; losing one of several is no defeat |
-| oil reservoir | Oil Reservoir | Fuel Tank | 2x1 | 300 / 300 | 450 / 405 | 0 | build menu **L** | Stores 1000 oil (raises the oil limit), no energy, light armour; explodes in a fireball (scaled by its fill) and takes its share of the stock when destroyed |
+| oil reservoir | Oil Reservoir | Fuel Tank | 2x1 | 300 / 300 | 450 / 405 | 0 | build menu **L** | Must touch a refinery or another reservoir. Stores 1000 oil (raises the oil limit), no energy, light armour; explodes in a fireball (scaled by its fill) and takes its share of the stock when destroyed |
 | power plant | Power Plant | Scrap Generator | 2x2 | 300 / 270 | 700 / 630 | +100 | - | Generates energy for the base. |
 | refinery | Refinery | Crude Refinery | 3x2 | 2000 / 2000 | 1100 / 990 | -30 | - | comes with a free harvester; sells for 1600 |
 | oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 30 oil/s, stores 1500, must sit on an oil field |
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Combat Engineer, Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training |
 | light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Tower Autocannon (12 dmg, 7 tiles, ground only); fires without power |
-| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 1200 / 1080 | 1400 / 1260 | -40 | barracks | Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy, the Flak Jeep and the Barrel Slinger |
+| factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 2000 / 1800 | 1400 / 1260 | -40 | barracks | Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy, the Flak Jeep and the Barrel Slinger |
 | heliport | Heliport | Rotor Pad | 2x2 | 1000 / 900 | 900 / 810 | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
 | com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; **Recon**: reveals 6 tiles anywhere for 10 s, reload 2 min; unlocks flak tower, rocket truck and (Coalition) artillery |
 | repair station | Repair Depot | Grease Pit | 3x3 | 900 / 810 | 1000 / 900 | -30 | factory | repairs vehicles and helicopters on its pad, 30 hp/s; costs 1/4 of the unit's cost per full repair; units parked on the pad can be sold for 80% |
@@ -813,7 +833,10 @@ cancelled research is refunded in full.
 
 | Upgrade | Bought at | Cost | Time | Effect |
 |---|---|---|---|---|
-| 150mm Cannon | science center | 1500 | 60 s | +25% damage and +20% range for the cannon tower, the heavy tank and (Coalition) the artillery |
+| 150mm Cannon (Coalition only) | science center | 1500 | 60 s | +25% damage, +20% range and 15% faster shells for the cannon tower, the heavy tank and the artillery |
+| Hollow Point Load (Raiders only) | science center | 1500 | 90 s | the Scrap Crawler's rocket pods do +40 % to heavy and +15 % to medium armour, nothing extra to light |
+| Uranium Ammunition (Raiders only) | science center | 1800 | 75 s | +10 % damage for all Raiders machine guns, autocannons and cannons (not rockets) |
+| Advanced Artillery Shells (Coalition only) | science center | 1800 | 75 s | unlocks the SHELL button (`/`) on the Artillery: **long-range shells** (+50 % range, -15 % damage, no blast, tighter on sniper marks, mark reach x3) or **blast shells** (+15 % blast damage) |
 | Drill Improvement | science center | 1000 | 45 s | oil rigs on deep oil fields pump 60% more |
 | Recon Drop | science center | 800 | 40 s | every Hawk carries one recon scanner box (DROP SCANNER, C), reloaded on a heliport |
 | Trophy System (Coalition only) | science center | 1200 | 50 s | fortified heavy tanks and artillery shoot down an incoming rocket within 1.5 tiles, then reload for 3 s |
@@ -968,3 +991,14 @@ the slow AI-vs-AI match matrix, set `WASTELAND_SLOW_TESTS=1`.
 ## License
 
 GNU Affero General Public License v3.0, see [LICENSE](LICENSE).
+
+## Mountains, dozer blade and tank destroyer
+
+* **Artillery behind mountains.** Lobbed weapons (artillery, rocket truck, Barrel Slinger) can't fire over a `MOUNTAIN` tile: units don't pick
+  targets behind a ridge, and attack orders hold fire. A bombardment of a sniper **mark** is
+  the one exception. Direct fire only has the wall rule.
+* **Dozer Blade** (Raiders, Science Center, 1000 oil): a steel blade on the front of the
+  Scrap Crawler (the tank with the two rocket pods). Shots from the front arc (+-70 degrees) do 60 % less damage.
+* **Tank Destroyer Kit** (Coalition, heliport, 1200 oil): Hawks (not the Raiders' Vulture Copter) switch on a heliport
+  pad to 10 tank rockets for ground targets (no fire at aircraft, no recon drop). Against a
+  sniper-designated target the rockets do 20 % more damage and reach 50 % further.

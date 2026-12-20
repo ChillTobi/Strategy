@@ -413,13 +413,14 @@ def test_map_dict_round_trip_regenerates_the_layout(args):
 # ---------------------------------------------------------------------------
 
 #: today's generator 4 "high" maps whose layout pick is "ring" (recorded
-#: before the layouts were added: the ring layout is that map, byte for byte)
+#: before the layouts were added: the ring layout is that map, byte for byte;
+#: re-recorded with the 2x2 oil fields of generator 3+)
 RING = [
-    (10, "medium", 2, "open", "958fe7e297c965d8f2f37af77a3300ff", "7b84866d8eb348ff",
+    (10, "medium", 2, "open", "357e883b1812bb111e0d0953ecfcd933", "f62cf29d4f065892",
      "58c8e5f68bfa3e73"),
-    (6, "large", 4, "open", "1cca8f21366b0153c8aea3aaca449ca0", "0155ee9c5a7f6b40",
+    (6, "large", 4, "open", "ae2dd655b2a4cbbf07f216d94219ba9f", "8c83afbf70274998",
      "b4abee87d8a2ad5e"),
-    (7, "huge", 5, "mixed", "1ffd25a153312db018c1120dbeb06650", "f3c0e105582d4763",
+    (7, "huge", 5, "mixed", "cdf5d6332946b079fe1236f579e3075d", "6d89183eef46a3bb",
      "81083819bcdd1f4d"),
 ]
 

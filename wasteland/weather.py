@@ -181,6 +181,9 @@ class StormMixin:
         sight, ``STORM_MARK_RANGE_MULT`` of it in the storm (defined on the
         UNHALVED sight, so the storm makes it 50 %, not 25 %)."""
         r = u.sight_px
+        op = getattr(u.defn, "outpost", None)
+        if op is not None:
+            r = op.mark_range_px             # a fortified Recon Outpost marks from far away
         if self.storm_hinders(u):
             r *= data.STORM_MARK_RANGE_MULT
         return r
@@ -302,14 +305,15 @@ class StormMixin:
             return abs(u.z - (data.CARRY_HANG_Z + 2)) <= STORM_GROUND_EPS
         return u.z <= max(data.LANDED_ALTITUDE, data.PAD_ALTITUDE) + STORM_GROUND_EPS
 
-    def _storm_landing_spot(self, u, taken: Sequence[Tuple[float, float]]
+    def _storm_landing_spot(self, u, taken: Sequence[Tuple[float, float]],
+                            at: Optional[Tuple[float, float]] = None
                             ) -> Optional[Tuple[float, float]]:
         """Nearest free spot for aircraft ``u`` to come down on: passable
         ground (no water / cliff), no building, not burning, no ground unit
         and away from the other aircraft coming down (``taken``); with a
         vehicle on the sling also room to set the vehicle down beside it
         (:meth:`_beside_spot`).  None within ``STORM_LAND_SEARCH_TILES``."""
-        x, y = self.clamp_point(u.x, u.y)
+        x, y = self.clamp_point(*(at if at is not None else (u.x, u.y)))
         sep = max(1.2 * TILE, 2.3 * u.radius)
         tx, ty = int(x // TILE), int(y // TILE)
         v = u.carried

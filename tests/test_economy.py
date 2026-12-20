@@ -367,10 +367,14 @@ def test_refinery_harvester_and_oil_income(world):
     assert rig.field_id is not None
     field = world.map.oil_fields[rig.field_id]
     reserve0 = field.reserve
+    # (the harvester may have scooped the field while the rig was being built; it delivers
+    # that load first and then works the finished rig)
+    p.oil = 100.0                      # (income stops at the storage limit)
+    assert run_until(world, lambda: hv.rig_id == rig.id, 90)
     run(world, 5.0)
     assert field.reserve < reserve0
     assert hv.order == "harvest" and hv.rig_id == rig.id
-    p.oil = 100.0                      # (income stops at the storage limit)
+    p.oil = 100.0
     oil_before = p.oil
     world.drain_events()
     assert run_until(world, lambda: p.oil > oil_before, 150)

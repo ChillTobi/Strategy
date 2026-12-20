@@ -3609,6 +3609,132 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   bridge sprites, CLI `--water normal|high|lakes|islands` (quickstart, default from the
   settings), save meta `"water"` (`saveload.build_meta` setdefault; older saves "normal").
 
+
+## 33. Mountain line of fire, dozer blade, tank destroyer
+
+* **Mountains.** `World.mountain_between(x0, y0, x1, y1)` steps along the line (0.4 tile)
+  and is True if a `MOUNTAIN` tile other than the shooter's / target's own lies on it.
+  `World.line_blocked(shooter, weapon, x, y, target, marked)`: air shooters, buildings and
+  air targets never block; **indirect** weapons are blocked by mountains unless `marked`
+  (a bombardment of a sniper mark); direct weapons keep the wall rule (section 17).
+  `_can_shoot_over` / `find_target` apply the same rule, so lobbers do not choose targets
+  behind a ridge. `Unit.update_weapons` passes `marked=(target is None and mark point)`.
+* **Dozer Blade.** `UpgradeDef.front_mult` (0.4), Raiders only, researched at the
+  Science Center, roles `heavy` (the Scrap Crawler, the tank with the two rocket pods). `Entity.upgrade_front` is cached by
+  `apply_upgrades`; `World.damage` applies it when the attacker (`by_id`) lies within
+  `FRONT_ARC` (70 degrees) of the target's heading. `Unit.plated` is also True, which
+  adds the "plates" model extra (`models._crawler_blade`). The AI researches it with
+  two or more heavy tanks.
+* **Tank destroyer.** Upgrade `tank_destroyer` (Coalition only - the Vulture Copter has no such mode; heliport, 1200 oil, unlocks `"td"`).
+  `Unit.td` (saved) swaps `weapons` to `td_rocket` (`Unit.apply_td`, restored in
+  `from_dict`), `ammo_max` is `data.TD_AMMO` (10) and `scanner_max` 0.
+  `World.cmd_td_mode` / `can_td_mode` follow `cmd_set_heli_mode` (heliport pad, landed or
+  hovering next to a free pad; the Hawk reloads there; event `td_mode`).
+  `Unit.td_designated` (own sniper designation): `weapon_reach` / `reach_vs` x1.5
+  (`TD_DESIGNATED_RANGE`) and `World.fire` damage x1.2 (`TD_DESIGNATED_DAMAGE`).
+  `td_rocket` has `targets_air=False`. HUD: TD button (key `.`), glyph "rockets".
+
+
+## 34. Prices, upgrade icons, oil display, IFV model, Recon Outpost
+
+* **Data.** IFV 700 (listed right after the Patrol Jeep in the factory's `produces`), artillery
+  900 (needs the Com Station), rocket truck 800 (Com Station), `vehicle_factory` 2000 (the Raiders
+  pay 90%). `cannon_150mm` has `factions=("coalition",)`, the Raiders' description says so; old
+  Raiders saves drop it on load (`apply_upgrades` ignores unavailable upgrades); the AI only
+  considers it when `data.upgrade_available`.
+* **HUD.** Researched research buttons (`b.kind == "research"`, `state == "done"`) are drawn by
+  `_draw_done_upgrade` as an icon tile with a check mark (name only in the tooltip).
+  `_draw_oil` shows `current` (22 px bold) and `/ max` (13 px, dim; `Theme.BAD` when full).
+  The IFV model (`models._ifv`) has the cannon on the turret and a 2x2 launcher on its side;
+  `effects._MUZZLE["ifv_cannon"]` is its muzzle.
+* **Recon Outpost** (`data.OutpostDef`, on the Patrol Jeep only). Active when the jeep carries
+  `crew` (2) snipers and the owner has `recon_drop` (`World.outpost_check`; `Unit.outpost_active`
+  saved; event `outpost`). Then `Unit.troop_cap` = 2 + `extra_slots` (2), `display_name` is "Recon
+  Outpost", the model gets the `outpost` extra. `World.update_outpost` each tick: hidden enemy
+  stealth units within `detect_px` (5 tiles) are `reveal(0.6)`d; FORTIFY (the existing
+  `cmd_fortify`, `deploy_time` 4 s) makes it `outpost_ready`: `hidden` unless an enemy is within
+  `reveal_px` (3 tiles) or it shot (`reveal_time`, 2 s), `can_mark` / `mark_range_px` use
+  `mark_range` (18 tiles) and refuse "Fortify the Recon Outpost first"; `outpost_blips(pid)` lists
+  enemies within `blip_px` (12 tiles) that the owner cannot see (markers only, drawn by
+  `view._draw_outpost_overlays`, which also draws the selected outpost's radii).
+  The passengers beyond the first two snipers (`outpost_extras`) shoot via
+  `_outpost_garrison_tick` while it is fortified, FIRE ON SIGHT is on and it is not holding fire.
+  The HUD gates FORTIFY / MARK / CLEAR MARK / FIRE ON SIGHT for jeeps on `outpost_active` /
+  `outpost_ready` and shows the "Recon Outpost" lines; `sound.py` voices `outpost`.
+
+
+## 35. Coalition Rocket Tank, Hollow Point, Uranium Ammunition, Advanced Artillery Shells
+
+* **Longbow Rocket Tank** replaces the Coalition `rocket_truck` role (the Raiders keep the Screamer Truck with
+  its guided rocket and 8-rocket salvo; the Coalition has no salvo any more).  Medium armour, hp 420, speed of
+  the heavy tank, 800 oil, needs a Com Station.  Weapon `tank_rocket` (130 dmg, 8 tiles, reload 4.5 s, ground
+  only, `indirect`, splash 22).  `UnitDef.designated_fire` gives it the Tank Destroyer's designated-target bonus
+  (+50 % range, +20 % damage).  It marks like artillery (`FortifyDef.mark_when = "mobile"`: `Unit.mark_ready`
+  is true while *not* fortified, `mark_range_mult` 1.8, FIRE AT MARK, precision 0.5).  Fortified (3 s) it swaps
+  to `FortifyDef.fortified_weapons = ("tank_rocket_aa",)` (air only, range x1.5) through `Unit.sync_weapons()`,
+  which also serves the Hawk's tank-destroyer weapons.
+* **Upgrades** (`UpgradeDef.warhead_mult`, `vs_armor`, role `"*"` = every unit): **Hollow Point Load**
+  (Raiders, 1500 oil, 90 s, role `heavy`): `World.damage` multiplies by `attacker.upgrade_vs[target.armor]`
+  (heavy x1.4, medium x1.15, light x1).  **Uranium Ammunition** (Raiders, 1800 oil, 75 s): `Entity.damage_for(w)`
+  applies `upgrade_warhead` (mg / autocannon / cannon x1.1).  **Advanced Artillery Shells** (Coalition, 1800 oil,
+  75 s) unlocks `shells`.
+* **Shells**: `Unit.shell` ("blast" | "long", saved) is switched by `World.cmd_set_shell` (event `shell_mode`,
+  HUD ability `shell`, key `/`).  Long shells: range x1.5, damage x0.85, splash 0, scatter x0.6 on sniper marks,
+  mark reach x3 (`SHELL_LONG_*`).  Blast shells with the upgrade: `Projectile.blast_mult` 1.15 on the splash.
+* **Defence cannons** (the cannon tower's `tower_cannon`) do x0.9 damage to infantry and 30 % of their shells land
+  1.5-2.5 tiles beside an infantry target (`TOWER_CANNON_INFANTRY_*`).
+* **Oil rig under construction** no longer blocks direct scooping: `World._field_rig_done` (a *finished* rig)
+  replaces "any rig" in `field_problem`; harvesters keep scooping the free field tiles and switch to the rig when
+  it is done.  Deep fields still need a rig.
+
+## 36. RELOAD button
+
+The old REARM button (bombers only) is now **RELOAD** for every helicopter that can run out of something
+(ammunition, bombs in bomber mode, the scanner box); transport-mode Atlases keep UNLOAD.  `World.cmd_rearm(ids,
+back=True)` sends each helicopter that needs a reload to the best heliport (`start_rearm`) and has it fly back to
+where it was when ordered (`rearm_return`), like the automatic rearm of an empty helicopter.  The LAND button
+keeps its meaning: land on a pad and stay there.
+
+LAND is a target mode (`input.TARGET_MODES["land"]`, HUD `TARGET_ABILITIES`): a click on an own heliport still goes
+to `World.cmd_land(ids, pad_id)` (pad, queue, reload); any other point goes to `World.cmd_land_at(ids, x, y)`.
+The helicopters take the nearest free ground spot (`weather._storm_landing_spot(u, taken, at=(x, y))`), fly there
+(`order "land"`, `rearm_state "field"`, `land_pos`) and set down: `Unit.field_landed` (saved) lowers the target
+altitude to `LANDED_ALTITUDE`, `Unit.field_down` makes it a ground target like a touched-down transport
+(`touchdown`).  A new order calls `clear_orders` and it lifts off.  A helicopter down at storm start counts as
+`_aircraft_on_ground`: no forced landing, no crash roll (section 27).  Nothing is reloaded in the field.
+
+## 37. Outpost exit rule, Bastion price, shell speed, 2x2 oil fields, reservoir contact
+
+* **Recon Outpost rings** (`view._draw_outpost_overlays`) animate slowly: phases `t * 0.25` (detection ring) and
+  `-t * 0.18` (sensing ring), previously `t * 6.0` / `-t * 4.0`.
+* **Exit rule.** `World.outpost_deployed(u)` is true while an outpost is `deploying` / `fortified`. Then
+  `unload_cargo` releases only `outpost_extras(u)` (never the two sniper crew); with no extras `unload_here` emits
+  `cannot_move` ("Fold up the outpost first - the snipers stay inside while it is deployed") and the HUD UNLOAD
+  button is disabled with the same reason. Folded up again, everybody may leave.
+* **Prices.** Coalition `heavy` (Bastion Tank) costs 1600; the Scrap Crawler (Raiders `heavy`) keeps 1080
+  (`_round_cost(1200 * cost_m)`).
+* **150mm Cannon** adds `UpgradeDef.shell_speed_mult = 1.15`: `Entity.upgrade_shell_speed` scales the speed of
+  every `shell` projectile of cannon tower, Bastion Tank and Artillery (both `fire` and `fire_at_point`).
+* **Oil fields.** Map generator 3 (`GENERATOR_VERSION = 3`) trims every field to the 2x2 core of an oil rig
+  (`commit_field`). Generators 1 and 2 are untouched, so old seeds and saves keep their maps. In `World.__init__`
+  all oil-field tiles are blocked in the path finder (`pf.set_blocked`), so ground units never drive over a field;
+  `pf.terrain_passable` stays true, so rigs can still be placed. Harvesters scoop from the 8-neighbourhood ring
+  around the field (`World.field_spot`).
+* **Oil reservoir placement.** `placement_problem` requires the footprint to be edge-adjacent to an own refinery
+  or to another own oil reservoir (`World._depot_contact`); otherwise "Must touch a Refinery or another Oil
+  Reservoir". The AI anchors its reservoirs at the refinery (`ai._anchor`).
+
+## 38. Bastion Tank seat
+
+* Coalition `heavy` (Bastion Tank): `troop_capacity = 1`, `UnitDef.crew_seat = True` (the Raiders' Scrap Crawler has
+  no seat). It boards, unloads, drops its rider (half health) and cannot be sold with a rider exactly like the
+  Patrol Jeep (`ground_transport` rules).
+* `World.update_crew_seat(u, dt)` (every tick while the seat is taken): an **engineer** repairs the tank at its
+  `field_repair_rate` (free, no oil); a **medic** does nothing; any other infantry **shoots out of the tank** with
+  its own weapons, finding its own targets every 0.3 s, unless the tank holds fire.
+* Smart action: engineers right-clicking an own damaged tank with a free seat **board** it (the engineer inside
+  repairs); with the seat taken they repair from outside as before.
+
 ## 39. Plateaus and high ground
 
 User request: raised terrain that matters in combat. Generator 4 (`mapgen.GENERATOR_VERSION` = 4,

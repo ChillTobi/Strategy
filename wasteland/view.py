@@ -734,6 +734,7 @@ class WorldRenderer:
             if r is not None:
                 self._unit_overlay(surf, e, r, viewer_pid, selection, hover_id)
         self._draw_designations(surf, viewer_pid, ox, oy, vr, selection, drawn)
+        self._draw_outpost_overlays(surf, viewer_pid, ox, oy, vr, selection)
         for e in buildings:
             if e.id in selection and e.owner == viewer_pid:
                 self._draw_rally(surf, e, ox, oy)
@@ -912,6 +913,8 @@ class WorldRenderer:
                 extras.append("riders2" if n >= 2 else "riders1")
             if getattr(u, "med_active", False):
                 extras.append("medic")
+            if getattr(u, "outpost_active", False):
+                extras.append("outpost")
         if extras:
             variant += "+" + "+".join(extras)
         return variant
@@ -2320,7 +2323,9 @@ class WorldRenderer:
             e = self.world.entities.get(i)
             if e is None or e.kind != "unit" or e.owner != pid:
                 continue
-            if getattr(e.defn, "mark", None) is not None:
+            if getattr(e.defn, "mark", None) is not None and (
+                    getattr(e.defn, "outpost", None) is None
+                    or getattr(e, "outpost_ready", False)):
                 return True
             if is_arty is not None and is_arty(e):
                 return True
@@ -2401,6 +2406,36 @@ class WorldRenderer:
                 self._ring(surf, c, rad * (2.2 - 1.2 * k), (255, int(200 * (1 - k)) + 40, 60), 2)
             if hovered:
                 self._label(surf, "ARTILLERY MARK", (c[0], c[1] - rad - 6), (255, 214, 90))
+
+    def _draw_outpost_overlays(self, surf, pid, ox, oy, vr, selection=()) -> None:
+        """Recon Outposts (section 34): for the viewer's selected outposts the
+        detection radius (dashed, green) and - fortified - the sensing radius
+        (dotted); and for every enemy a fortified outpost senses in the fog a
+        small pulsing red marker (only a marker - nothing else is revealed)."""
+        w = self.world
+        outs = getattr(w, "outposts", None)
+        if outs is None:
+            return
+        t = self.anim_time
+        for u in outs(pid):
+            if u.id not in (selection or ()):
+                continue
+            op = u.defn.outpost
+            c = (int(u.x + ox), int(u.y + oy))
+            self._ring(surf, c, op.detect_px, (120, 230, 130), 1, dashes=24, phase=t * 0.25)
+            if u.outpost_ready:
+                self._ring(surf, c, op.blip_px, (230, 200, 90), 1, dashes=40, phase=-t * 0.18)
+        for (bx, by, bid) in self._query("outpost_blips", pid):
+            cx, cy = int(bx + ox), int(by + oy)
+            if not vr.inflate(40, 40).collidepoint(cx, cy):
+                continue
+            pulse = 0.5 + 0.5 * math.sin(t * 5.0 + bid)
+            rad = 4 + int(2 * pulse)
+            col = (255, int(60 + 40 * pulse), 50)
+            pts = [(cx, cy - rad), (cx + rad, cy), (cx, cy + rad), (cx - rad, cy)]
+            pygame.draw.polygon(surf, (30, 8, 8), [(px, py + 1) for px, py in pts])
+            pygame.draw.polygon(surf, col, pts, 2)
+            pygame.draw.circle(surf, col, (cx, cy), 1)
 
     def _draw_designations(self, surf, pid, ox, oy, vr, selection=(), drawn=None) -> None:
         """Sniper target designations (section 14): a pulsing RED laser DOT on

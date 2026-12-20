@@ -20,6 +20,7 @@ import math
 import pygame
 import pytest
 
+from salvo_helpers import spawn_screamer
 from wasteland import data, mapgen
 from wasteland.app import App, GameScene
 from wasteland.settings import SIM_DT, TILE, UserSettings
@@ -356,7 +357,7 @@ def test_new_content_through_the_real_app(game):
     gm.select(vf)
     assert gm.menu_button("rocket_truck").enabled
     ux, uy = gm.inward(hq)
-    rts = [w.spawn_unit(0, "rocket_truck", hq.x + (7 + i) * TILE * ux, hq.y + 7 * TILE * uy)
+    rts = [spawn_screamer(w, 0, hq.x + (7 + i) * TILE * ux, hq.y + 7 * TILE * uy)
            for i in range(2)]
     gm.ff(1.0)
     target = w.spawn_unit(1, "light_heli", rts[0].x + 6 * TILE * ux, rts[0].y + 6 * TILE * uy)

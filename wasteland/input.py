@@ -78,7 +78,7 @@ SMART_CURSORS = ("bomb", "pickup", "unload", "repair", "land", "harvest", "build
 
 #: ability target modes of :attr:`InputController.target_mode`
 TARGET_MODES = ("salvo", "attack", "repair", "sabotage", "mark", "scanner", "recon", "launch",
-                "designate", "patrol", "remote")
+                "designate", "patrol", "remote", "land")
 #: target modes that also accept a left click on the minimap (area targets)
 MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon", "launch", "patrol")
 #: cursor of each target mode (``"attack"`` / ``"repair"`` / ``"launch"`` pick
@@ -86,7 +86,7 @@ MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon", "launch",
 TARGET_CURSORS = {"salvo": "salvo", "attack": "attack_ground", "repair": "repair_building",
                   "sabotage": "sabotage", "mark": "mark", "scanner": "scanner",
                   "recon": "recon", "launch": "missile", "designate": "designate",
-                  "patrol": "attack_move", "remote": "sabotage"}
+                  "patrol": "attack_move", "remote": "sabotage", "land": "land"}
 #: seconds a cruise missile target lock waits for its confirming click
 MISSILE_LOCK_TIME = 5.0
 
@@ -1020,6 +1020,9 @@ class InputController:
                     and getattr(u, "carried_by", None) is None]
         if mode == "patrol":
             return [u for u in units if self.can_patrol(u)]
+        if mode == "land":
+            return [u for u in units if u.is_air and "land" in u.defn.abilities
+                    and not u.has_cargo and getattr(u, "carried_by", None) is None]
         return []
 
     @staticmethod
@@ -1102,7 +1105,7 @@ class InputController:
                    "mark": self._target_mark, "scanner": self._target_scanner,
                    "recon": self._target_recon, "launch": self._target_launch,
                    "designate": self._target_designate, "patrol": self._target_patrol,
-                   "remote": self._target_remote}[mode]
+                   "remote": self._target_remote, "land": self._target_land}[mode]
         self._target_minimap = minimap
         self._apply_keep = keep
         res = handler(wx, wy)
@@ -1410,6 +1413,24 @@ class InputController:
         if not n:
             return False
         self._add_marker(t.x, t.y, "designate")
+        self._ui_sound()
+        return True
+
+    def _target_land(self, wx: float, wy: float) -> bool:
+        """LAND: a click on an own heliport lands on its pad; anywhere else the
+        helicopters set down on the free ground nearest the click (section 36)."""
+        ids = [u.id for u in self.target_actors("land")]
+        if not ids:
+            return False
+        t = self._target_entity(wx, wy)
+        if (t is not None and t.kind == "building" and t.owner == self.pid
+                and self.world.rearm_pad_usable(t, self.pid)):
+            n = self.world.cmd_land(ids, t.id)
+        else:
+            n = self.world.cmd_land_at(ids, wx, wy)
+        if not n:
+            return False
+        self._add_marker(wx, wy, "land")
         self._ui_sound()
         return True
 
@@ -2606,6 +2627,13 @@ class InputController:
                 if len(ok) < len(acts):
                     lines.append((f"{len(ok)} of {len(acts)} snipers in range", 11,
                                   Theme.WARN, False))
+        elif mode == "land":
+            t = self._target_entity(wx, wy)
+            pad = (t is not None and t.kind == "building" and t.owner == self.pid
+                   and w.rearm_pad_usable(t, self.pid))
+            self._area(surf, pos, 1.2 * TILE, (110, 210, 255),
+                       w.map.in_bounds(int(wx // TILE), int(wy // TILE)))
+            lines.append(("LAND ON THE PAD" if pad else "LAND HERE", 13, (130, 215, 255), True))
         elif mode == "recon":
             rd = acts[0].defn.recon
             self._area(surf, pos, rd.radius_px, (120, 230, 255),

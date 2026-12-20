@@ -12,7 +12,7 @@ JSON-safe types only.
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from . import data
 from .settings import SIM_DT, TILE
@@ -207,8 +207,12 @@ class Entity:
         # from the owner's researched upgrades (not saved)
         self.upgrade_damage = 1.0
         self.upgrade_range = 1.0
+        self.upgrade_shell_speed = 1.0     # shell flight speed (150mm Cannon, section 37)
         self.upgrade_armor = 1.0           # damage taken (Raiders' heavy armor: bulldozers)
         self.upgrade_ram = 1.0             # ram damage (bulldozer blade)
+        self.upgrade_front = 1.0           # damage taken from the front (Scrap Crawler dozer blade)
+        self.upgrade_warhead: Dict[str, float] = {}   # damage by warhead (Uranium Ammunition)
+        self.upgrade_vs: Dict[str, float] = {}        # damage vs armour classes (Hollow Point)
 
     # -- descriptive properties ------------------------------------------
     @property
@@ -320,6 +324,14 @@ class Entity:
         """Weapon damage factor: faction weapon quality, veterancy and upgrades."""
         return (getattr(self.defn, "damage_mult", 1.0) * (1.0 + VETERANCY_BONUS * self.veterancy)
                 * self.upgrade_damage)
+
+    def damage_for(self, w: data.WeaponDef) -> float:
+        """Damage factor of one shot of weapon ``w``: :attr:`damage_mult` x the warhead
+        upgrades (Uranium Ammunition: +10 % mg / autocannon / cannon)."""
+        d = self.damage_mult
+        if self.upgrade_warhead:
+            d *= self.upgrade_warhead.get(w.warhead, 1.0)
+        return d
 
     @property
     def range_mult(self) -> float:
@@ -485,7 +497,7 @@ class Entity:
                 continue
             if magazine > 0 and self.ammo <= 0:
                 break           # out of ammunition: rearm on a heliport
-            if world.line_blocked(self, w, tx, ty, target):
+            if world.line_blocked(self, w, tx, ty, target, marked=(target is None and point[2] is not None)):
                 # a wall is in the way: direct fire is held; a unit that picked
                 # the target itself looks for another one
                 if target is not None and self.auto_target:
@@ -598,6 +610,7 @@ class Unit(Entity):
         d = self.defn
         # heavy helicopter: "bomber" | "transport" ("" for every other unit)
         self.heli_mode = "bomber" if d.can_bomb else ""
+        self.td = False                 # Hawk tank destroyer mode (section 33)
         self.bombs = d.bomb_load.count if d.bomb_load is not None else 0
         self.reload = 0.0           # bomb reload progress on a heliport pad, 0..1
         self.rearm_id: Optional[int] = None
@@ -709,6 +722,10 @@ class Unit(Entity):
         #: a Patrol Jeep with exactly 2 medics on board and the owner's Advanced
         #: Medic Training: shown as "MedVehicle", heals up to 5 own infantry
         self.med_active = False
+        #: a Patrol Jeep with 2 snipers on board and the owner's Recon Drop (section 34):
+        #: a Recon Outpost (detects hidden units, 2 extra seats, can fortify)
+        self.outpost_active = False
+        self.shell = "blast"            # Advanced Artillery Shells: "blast" | "long" (section 35)
         #: MedVehicle: ids of the infantry it heals right now (GFX heal effect)
         self.med_targets: List[int] = []
         self.med_t = 0.0            # s until the next target choice
@@ -717,6 +734,8 @@ class Unit(Entity):
         #: an aircraft the storm holds on the ground (until it ends): it does
         #: not take off, move or shoot; off a pad it is a ground target
         self.storm_grounded = False
+        #: LAND on open ground (section 36): True once it reached ``land_pos`` and sinks / sits there
+        self.field_landed = False
         #: forced landing in progress: the spot it comes down on (None: down)
         self.storm_spot: Optional[Tuple[float, float]] = None
         # -- bridges (ARCHITECTURE.md section 32) ----------------------------------
@@ -770,9 +789,15 @@ class Unit(Entity):
                # Patrol Jeep / MedVehicle (section 15)
                "med_active", "med_targets", "med_t", "med_pulse_t",
                # sandstorm (section 27)
-               "storm_grounded", "storm_spot",
+               "storm_grounded", "storm_spot", "field_landed",
                # bridges (section 32)
                "bridge_id", "bridge_progress", "fire_bridge",
+               # tank destroyer mode (section 33)
+               "td",
+               # Recon Outpost (section 34)
+               "outpost_active",
+               # artillery shell type (section 35)
+               "shell",
                # old-world landmarks (section 40)
                "uranium", "uranium_site", "uranium_drop", "uranium_t", "uranium_bid", "rad_t")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
@@ -794,6 +819,10 @@ class Unit(Entity):
         u._load_fields(d)
         if u.tanker:
             u.defn = data.tanker_def(u.faction)
+        if u.td:
+            u.apply_td(True)            # weapons are not saved: swap them back
+        else:
+            u.sync_weapons()            # a fortified Rocket Tank keeps its air rockets
         u.path = [_tup(p) for p in u.path]
         u.move_queue = [_tup(p) for p in u.move_queue]
         u.patrol_pts = [_tup(p) for p in u.patrol_pts]
@@ -827,8 +856,18 @@ class Unit(Entity):
     def touchdown(self) -> bool:
         """A transport landed in the field to load / unload (section 13): it
         sits on the ground and is a ground target meanwhile."""
-        return (self.defn.flying and self.dock_id is None
+        if (self.defn.flying and self.dock_id is None
                 and self.carry_state in ("loading", "unloading")
+                and self.z <= self.target_altitude() + 0.5):
+            return True
+        return self.field_down
+
+    @property
+    def field_down(self) -> bool:
+        """A helicopter that took the LAND order for open ground and sits on it
+        (section 36): a ground target, safe from a sandstorm's forced landing."""
+        return (self.defn.flying and self.order == "land" and self.rearm_state == "field"
+                and self.field_landed and self.dock_id is None
                 and self.z <= self.target_altitude() + 0.5)
 
     @property
@@ -862,7 +901,7 @@ class Unit(Entity):
     def plated(self) -> bool:
         """Armoured by an upgrade (the Raiders' heavy armor on bulldozers):
         takes less damage and is drawn with extra plates."""
-        return self.upgrade_armor < 1.0
+        return self.upgrade_armor < 1.0 or self.upgrade_front < 1.0
 
     @property
     def cargo_count(self) -> int:
@@ -873,10 +912,23 @@ class Unit(Entity):
     def cargo_room(self) -> int:
         """Infantry this transport can still take on board (0 while it carries
         a vehicle or is not a troop transport)."""
-        cap = self.defn.troop_capacity
+        cap = self.troop_cap
         if cap <= 0 or self.carried is not None:
             return 0
         return max(0, cap - len(self.passengers))
+
+    @property
+    def troop_cap(self) -> int:
+        """Infantry seats: ``UnitDef.troop_capacity`` plus the Recon Outpost's extra
+        slots while it works as one (section 34)."""
+        op = self.defn.outpost
+        extra = op.extra_slots if op is not None and self.outpost_active else 0
+        return self.defn.troop_capacity + extra
+
+    @property
+    def outpost_ready(self) -> bool:
+        """A fortified, working Recon Outpost (hidden, marks, shoots from inside)."""
+        return self.outpost_active and self.fortify_state == "fortified"
 
     @property
     def has_cargo(self) -> bool:
@@ -899,12 +951,15 @@ class Unit(Entity):
         mv = self.defn.med_vehicle
         if mv is not None and self.med_active:
             return mv.name
+        op = self.defn.outpost
+        if op is not None and self.outpost_active:
+            return op.name
         return self.defn.name
 
     def point_target(self, world):
         if self.order == "attack_ground" and self.fire_pos is not None:
             return (self.fire_pos[0], self.fire_pos[1], None)
-        if self.order == "bombard" and self.mark_id is not None and self.fortified:
+        if self.order == "bombard" and self.mark_id is not None and self.mark_ready:
             m = world.mark_by_id(self.mark_id)
             if m is not None:
                 return (m["x"], m["y"], m)
@@ -949,7 +1004,64 @@ class Unit(Entity):
     @property
     def ammo_max(self) -> int:
         """Magazine size (0: unlimited ammunition)."""
-        return self.defn.ammo
+        return data.TD_AMMO if self.td else self.defn.ammo
+
+    # -- tank destroyer mode (section 33) ------------------------------------
+    def apply_td(self, on: bool) -> None:
+        """Swap the chin gun for the tank rockets (or back).  Ammunition and
+        cooldowns are the caller's business."""
+        self.td = on
+        ids = ("td_rocket",) if on else self.defn.weapons
+        self.weapons = [data.WEAPONS[w] for w in ids]
+        self.cooldowns = [0.0] * len(self.weapons)
+        self._weapon_min = any(w.min_range > 0.0 for w in self.weapons)
+
+    def sync_weapons(self) -> None:
+        """Weapons now in use: the Hawk's tank rockets (``td``), the fortified weapons
+        of a Rocket Tank (air only, section 35) or the unit's normal ones.  Cooldowns
+        restart on a change."""
+        f = self.defn.fortify
+        if self.td:
+            ids = ("td_rocket",)
+        elif f is not None and f.fortified_weapons and self.fortify_state == "fortified":
+            ids = f.fortified_weapons
+        else:
+            ids = self.defn.weapons
+        cur = tuple(w.id for w in self.weapons)
+        if cur == tuple(ids):
+            return
+        self.weapons = [data.WEAPONS[w] for w in ids]
+        self.cooldowns = [0.0] * len(self.weapons)
+        self._weapon_min = any(w.min_range > 0.0 for w in self.weapons)
+        self.target_id = None
+
+    @property
+    def mark_ready(self) -> bool:
+        """May this unit bombard a sniper mark now: fortified artillery, or a Rocket
+        Tank that is NOT fortified (``FortifyDef.mark_when``)."""
+        f = self.defn.fortify
+        if f is None or f.mark_range_mult <= 0.0:
+            return False
+        if f.mark_when == "mobile":
+            return self.fortify_state == ""
+        return self.fortify_state == "fortified"
+
+    def td_designated(self, world, target: "Entity") -> bool:
+        """Is ``target`` marked by an own sniper (rockets: +20 % damage, +50 % range)?"""
+        return ((self.td or self.defn.designated_fire) and target is not None
+                and world.is_designated(target.id, self.owner))
+
+    def weapon_reach(self, world, w: data.WeaponDef, target: "Entity") -> float:
+        r = self.weapon_range(w)
+        if self.td_designated(world, target):
+            r *= data.TD_DESIGNATED_RANGE
+        return r
+
+    def reach_vs(self, world, target: "Entity") -> float:
+        r = self.range_vs(target)
+        if self.td_designated(world, target):
+            r *= data.TD_DESIGNATED_RANGE
+        return r
 
     @property
     def fortified(self) -> bool:
@@ -977,8 +1089,8 @@ class Unit(Entity):
     def scanner_max(self, world) -> int:
         """Scanner boxes this helicopter can carry (0 until the upgrade)."""
         sd = self.defn.scanner
-        if sd is None or not world.ability_unlocked(self.owner, self.role, "scanner"):
-            return 0
+        if self.td or sd is None or not world.ability_unlocked(self.owner, self.role, "scanner"):
+            return 0                    # (tank destroyer mode: no recon drop)
         return sd.count
 
     def in_fire(self, world) -> bool:
@@ -995,9 +1107,22 @@ class Unit(Entity):
     @property
     def range_mult(self) -> float:
         f = self.defn.fortify
+        r = self.upgrade_range
         if f is not None and self.fortify_state == "fortified":
-            return self.upgrade_range * f.range_mult
-        return self.upgrade_range
+            r *= f.range_mult
+        if self.shell == "long":
+            r *= data.SHELL_LONG_RANGE       # long-range shells (section 35)
+        return r
+
+    @property
+    def shell_long(self) -> bool:
+        return self.shell == "long" and self.defn.role == "cannon_truck"
+
+    def damage_for(self, w: data.WeaponDef) -> float:
+        d = Entity.damage_for(self, w)
+        if self.shell_long and w.indirect:
+            d *= data.SHELL_LONG_DAMAGE      # 15 % less damage per long-range shell
+        return d
 
     @property
     def marks_artillery(self) -> bool:
@@ -1009,7 +1134,8 @@ class Unit(Entity):
         """Artillery reach (px) of weapon ``w`` into a sniper mark: a multiple
         of its NORMAL (unfortified) range, upgrades included."""
         f = self.defn.fortify
-        return w.range_px * self.upgrade_range * (f.mark_range_mult if f is not None else 0.0)
+        r = w.range_px * self.upgrade_range * (f.mark_range_mult if f is not None else 0.0)
+        return r * (data.SHELL_LONG_MARK_RANGE if self.shell_long else 1.0)
 
     def max_mark_range(self) -> float:
         """Longest artillery reach (px) of the ground weapons (0: none)."""
@@ -1032,6 +1158,8 @@ class Unit(Entity):
                 return float(data.CARRY_HANG_Z + 2)
             return float(data.PAD_ALTITUDE if self.dock_id is not None
                          else data.LANDED_ALTITUDE)
+        if self.order == "land" and self.rearm_state == "field" and self.field_landed:
+            return float(data.LANDED_ALTITUDE)         # LAND on open ground (section 36)
         if self.dock_id is not None and (self.rearm_state in ("reloading", "landed")
                                          or self.repair_state in ("repairing", "no_oil",
                                                                   "parked")):
@@ -1113,6 +1241,7 @@ class Unit(Entity):
         self.carry_state = ""
         self.load_ids = []
         self.land_pos = None
+        self.field_landed = False
         self.cargo_t = 0.0
         self.bomb_target = None
         self.bomb_target_id = None
@@ -1310,8 +1439,12 @@ class Unit(Entity):
             # position and its reload timers running from here
             v.x, v.y = self.x, self.y
             v.tick_carried(world, dt)
+        if d.crew_seat and self.passengers:
+            world.update_crew_seat(self, dt)
         if d.med_vehicle is not None:
             world.update_med_vehicle(self, dt)
+        if d.outpost is not None:
+            world.update_outpost(self, dt)
         if self.storm_grounded and self._storm_hold(world, dt):
             self.anim += dt
             self.last_pos = (self.x, self.y)
@@ -1451,6 +1584,7 @@ class Unit(Entity):
                 self.fortify_state = "fortified" if st == "deploying" else ""
                 if not self.fortify_state:
                     self.guard_pos = (self.x, self.y)
+                self.sync_weapons()
                 world.emit("fortify", pid=self.owner, id=self.id,
                            state=self.fortify_state or "mobile", x=self.x, y=self.y)
 
@@ -1484,9 +1618,14 @@ class Unit(Entity):
 
     def shot_fired(self, world) -> None:
         """A stealth unit fired: it is only uncovered when the previous shot
-        was less than ``StealthDef.shot_gap`` s ago (0: every shot)."""
+        was less than ``StealthDef.shot_gap`` s ago (0: every shot).  A fortified
+        Recon Outpost is uncovered for ``OutpostDef.reveal_time`` s by every shot."""
         sd = self.defn.stealth
         if sd is None:
+            op = self.defn.outpost
+            if op is not None and self.outpost_active:
+                self.reveal_t = max(self.reveal_t, op.reveal_time)
+                self.hidden = False
             return
         quick = world.time - self.last_shot_t < sd.shot_gap or sd.shot_gap <= 0.0
         self.last_shot_t = world.time
@@ -1495,7 +1634,8 @@ class Unit(Entity):
 
     def reveal(self, seconds: float) -> None:
         """Uncover a stealth unit for ``seconds`` (a shot)."""
-        if self.defn.stealth is not None:
+        if self.defn.stealth is not None or (self.defn.outpost is not None
+                                             and self.outpost_active):
             self.reveal_t = max(self.reveal_t, seconds)
             self.hidden = False
 
@@ -1863,7 +2003,7 @@ class Unit(Entity):
         (random points inside it, ``update_weapons`` / ``World.fire_at_point``)
         until stopped, undeployed or the mark is gone."""
         m = world.mark_by_id(self.mark_id) if self.mark_id is not None else None
-        if m is None or not self.fortified or not world.artillery_can_fire_at_mark(
+        if m is None or not self.mark_ready or not world.artillery_can_fire_at_mark(
                 self.id, m["id"])[0]:
             self.mark_id = None
             self.stop_moving()
@@ -3178,6 +3318,9 @@ class Unit(Entity):
         bombs and the scanner box.  ``"rearm"`` lifts off when done (back to
         ``rearm_return`` or just beside the pad); ``"land"`` stays landed
         until ordered away or another helicopter waits for the pad."""
+        if self.order == "land" and self.rearm_state == "field":
+            self._update_field_land(world, dt, scan)
+            return
         stay = self.order == "land"
         #: sandstorm (section 27): it reloads on the pad but never leaves it
         hold = self.storm_grounded
@@ -3264,6 +3407,33 @@ class Unit(Entity):
             # parked on the pad, but another helicopter wants to land: make room
             # (not with a sandstorm coming: it stays to sit the storm out)
             self._leave_pad(world, pad, None)
+
+    def _update_field_land(self, world, dt: float, scan: bool) -> None:
+        """Order ``"land"`` on open ground (section 36): fly to ``land_pos``, set
+        down there and stay (a ground target, safe from a sandstorm's forced
+        landing) until ordered away.  Nothing is reloaded: that needs a pad."""
+        if self.land_pos is None:
+            self.become_idle()
+            return
+        lx, ly = self.land_pos
+        if not self.field_landed:
+            if self.storm_grounded:
+                if self.goal is not None or self.path_pending:
+                    self.stop_moving()
+                return
+            if math.hypot(lx - self.x, ly - self.y) > 4.0:
+                if self.goal is None or math.hypot(self.goal[0] - lx, self.goal[1] - ly) > 1.0:
+                    self.set_goal(world, lx, ly)
+                self.step_move(world, dt)
+                self._fire_at_will(world, scan, dt)
+                return
+            self.stop_moving()
+            self.x, self.y = lx, ly
+            self.field_landed = True
+            world.emit("landed", pid=self.owner, id=self.id, x=self.x, y=self.y, pad=None,
+                       field=True, loading=False)
+            return
+        self._fire_at_will(world, scan, dt)
 
     def _reloaded(self, world) -> None:
         """Reload finished on the pad: full ammunition and bombs (events)."""
@@ -3671,7 +3841,9 @@ class Unit(Entity):
                 return "Holding fire"
         if self.fortify_state:
             f = self.defn.fortify
-            total = f.deploy_time if f is not None and f.deploy_time > 0 else 1.0
+            op = self.defn.outpost
+            total = (f.deploy_time if f is not None and f.deploy_time > 0
+                     else op.deploy_time if op is not None else 1.0)
             pct = int(round((1.0 - self.fortify_t / total) * 100))
             return {"deploying": f"Fortifying {pct}%", "undeploying": f"Undeploying {pct}%",
                     }.get(self.fortify_state, "Fortified")
@@ -3699,6 +3871,8 @@ class Unit(Entity):
                     "waiting": "Waiting for the pad",
                     "reloading": f"Reloading {what} {int(self.reload * 100)}%",
                     "landed": "Landed",
+                    "field": "Landed" if self.field_landed and self.z <= self.target_altitude() + 0.5
+                    else "Landing",
                     "no_pad": "No heliport to land on" if land else "No heliport to rearm",
                     }.get(self.rearm_state, "Landing" if land else "Rearming")
         if self.order == "patrol":
@@ -3716,11 +3890,11 @@ class Unit(Entity):
             return f"Scanning {int(math.ceil(max(0.0, self.life_t)))} s" \
                 if self.defn.lifetime > 0 else "Scanning"
         if self.order == "pickup" and not self.defn.flying:
-            return f"Waiting for passengers {len(self.passengers)}/{self.defn.troop_capacity}"
+            return f"Waiting for passengers {len(self.passengers)}/{self.troop_cap}"
         if self.order == "pickup":
             return {"landing": "Landing", "loading": (
                 "Lifting vehicle" if self.carry_target_id is not None
-                else f"Boarding {len(self.passengers)}/{self.defn.troop_capacity}")
+                else f"Boarding {len(self.passengers)}/{self.troop_cap}")
             }.get(self.carry_state, "Flying to pick up")
         if self.order == "unload":
             return {"landing": "Landing", "unloading": "Unloading"}.get(
@@ -3748,7 +3922,11 @@ class Unit(Entity):
         if self.has_cargo and not self.defn.flying:
             if self.med_active:
                 return "MedVehicle - ready"
-            return f"Idle - {len(self.passengers)}/{self.defn.troop_capacity} on board"
+            if self.outpost_active:
+                return ("Recon Outpost - hidden" if self.hidden else
+                        "Recon Outpost - ready" if self.fortify_state == "fortified"
+                        else "Recon Outpost")
+            return f"Idle - {len(self.passengers)}/{self.troop_cap} on board"
         if self.has_cargo:
             return "Hovering with cargo"
         if self.defn.stealth is not None:
@@ -4005,11 +4183,11 @@ class Projectile:
     _FIELDS = ("x", "y", "z", "angle", "kind", "owner", "alive", "weapon_id", "target_id",
                "tx", "ty", "tz", "speed", "damage", "shooter_id", "sx", "sy", "sz", "air",
                "travelled", "total", "fall_t", "fall_time", "force", "splash",
-               "track_id", "track_pid", "aim_dx", "aim_dy", "scatter")
+               "track_id", "track_pid", "aim_dx", "aim_dy", "scatter", "blast_mult")
     #: fields added after the first release: (name, default) for old saves
     _DEFAULTS = {"fall_t": 0.0, "fall_time": 0.0, "force": False, "splash": None,
                  "track_id": None, "track_pid": None, "aim_dx": 0.0, "aim_dy": 0.0,
-                 "scatter": 0.0}
+                 "scatter": 0.0, "blast_mult": 1.0}
 
     def __init__(self, x: float, y: float, z: float, weapon: data.WeaponDef, owner: int,
                  target: Optional[Entity], tx: float, ty: float, tz: float,
@@ -4050,6 +4228,8 @@ class Projectile:
         self.aim_dx = 0.0
         self.aim_dy = 0.0
         self.scatter = 0.0
+        #: blast shells (section 35): factor on the SPLASH damage only
+        self.blast_mult = 1.0
 
     @property
     def weapon(self) -> data.WeaponDef:
