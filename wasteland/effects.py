@@ -42,6 +42,8 @@ from typing import Dict, List, Optional, Tuple
 import pygame
 
 from . import data
+from .mapgen import WATER
+from .sprites import bridge_origin
 from .settings import HEIGHT_SCALE, TILE
 
 K = HEIGHT_SCALE
@@ -435,13 +437,51 @@ class Effects:
 
     def add_fire(self, x: float, y: float, duration: float = 8.0, size: float = 3.0,
                  z: float = 0.0, spread: float = 4.0) -> None:
-        """Persistent burning spot (flames + smoke) for ``duration`` seconds."""
+        """Persistent burning spot (flames + smoke) for ``duration`` seconds
+        (nothing burns on open water)."""
+        if self._wet(x, y):
+            return
         if len(self.fires) >= self.MAX_FIRES:
             self.fires.pop(0)
         self.fires.append(_Fire(x, y, z, self.time + duration, size, spread))
 
+    def _wet(self, x: float, y: float) -> bool:
+        """Is (x, y) px open water (a lake, a river, a fallen bridge's gap)?
+        A standing bridge deck is not: it scorches like a road."""
+        w = self.world
+        m = getattr(w, "map", None) if w is not None else None
+        if m is None:
+            return False
+        try:
+            return m.tile(int(x // TILE), int(y // TILE)) == WATER
+        except (AttributeError, TypeError, IndexError):
+            return False
+
+    def water_splash(self, x: float, y: float, scale: float = 1.0) -> None:
+        """Something hits / falls into the water: a white spray column, a
+        ring on the surface and a little drifting mist."""
+        rng = self.rng
+        s = max(0.4, float(scale))
+        self._add(Particle("ring", x, y, 0.0, 0.5 + 0.1 * s, 3.0, "white", L_GROUND,
+                           grow=(18 * s) / (0.5 + 0.1 * s)))
+        for _ in range(int(3 + 4 * s)):
+            a = rng.uniform(0, math.tau)
+            sp = rng.uniform(4, 16) * s
+            self._add(Particle("puff", x + math.cos(a) * 2 * s, y + math.sin(a) * 2 * s,
+                               rng.uniform(0.5, 3.0), rng.uniform(0.5, 0.9) * (0.8 + 0.2 * s),
+                               rng.uniform(1.6, 2.8) * s, "steam", L_LOW,
+                               vx=math.cos(a) * sp, vy=math.sin(a) * sp,
+                               vz=rng.uniform(30, 60) * (0.7 + 0.3 * s), gravity=90.0,
+                               grow=2.0 * s, drag=1.2, alpha=0.8))
+        self._add(Particle("puff", x, y, 2.0, rng.uniform(1.2, 1.8), 3.0 * s, "steam",
+                           L_SMOKE, vx=rng.uniform(-3, 3), vz=rng.uniform(4, 8),
+                           grow=5.0 * s, drag=0.8, alpha=0.45))
+
     def add_scorch(self, x: float, y: float, diameter: int = 24) -> None:
-        """Persistent scorch-mark decal on the ground."""
+        """Persistent scorch-mark decal on the ground (a splash on water)."""
+        if self._wet(x, y):
+            self.water_splash(x, y, max(0.5, diameter / 30.0))
+            return
         d = max(8, int(diameter) // 4 * 4)
         surf = self.rng.choice(self._scorch_variants(d))
         self._add_decal([x, y, surf, -d // 2, -d // 2, None, False])
@@ -453,7 +493,11 @@ class Effects:
         self.decals.append(dec)
 
     def add_wreck(self, faction: str, role: str, x: float, y: float, angle: float) -> None:
-        """Burnt-out vehicle hulk decal (needs ``self.sprites``)."""
+        """Burnt-out vehicle hulk decal (needs ``self.sprites``); a vehicle
+        lost on open water sinks in a splash instead."""
+        if self._wet(x, y):
+            self.water_splash(x, y, 1.4)
+            return
         if self.sprites is None or not hasattr(self.sprites, "wreck"):
             return
         try:
@@ -520,13 +564,14 @@ class Effects:
                                drag=2.2, alpha=1.0, delay=rng.uniform(0, 0.08 * s)))
         # shockwave + ground dust
         if z < 4:
+            wet = self._wet(x, y)
             self._add(Particle("ring", x, y, 0.0, 0.32 + 0.06 * s, 3.0, "white", L_GROUND,
                                grow=(26 * s) / (0.32 + 0.06 * s)))
             for _ in range(int(3 * s)):
                 a = rng.uniform(0, math.tau)
                 self._add(Particle("puff", x + math.cos(a) * 4 * s, y + math.sin(a) * 4 * s, 1.0,
-                                   rng.uniform(0.9, 1.5), 3.0 * s, "dust", L_LOW,
-                                   vx=math.cos(a) * 30 * s, vy=math.sin(a) * 30 * s, vz=4,
+                                   rng.uniform(0.9, 1.5), 3.0 * s, "steam" if wet else "dust",
+                                   L_LOW, vx=math.cos(a) * 30 * s, vy=math.sin(a) * 30 * s, vz=4,
                                    grow=5 * s, drag=2.5, alpha=0.55))
         # debris
         for _ in range(int(3 + 3 * s)):
@@ -1217,6 +1262,8 @@ class Effects:
         elif t == "missile_ready":
             x, y = float(ev["x"]), float(ev["y"])
             self.sparks(x, y, 20.0, 5, 30, 0.4)
+        elif isinstance(t, str) and t.startswith("bridge_"):
+            self._handle_bridge(t, ev)
 
     def _target_z(self, event: dict) -> float:
         if "tz" in event:
@@ -1302,6 +1349,14 @@ class Effects:
             if z > 4:
                 return     # air bursts come from the vanished flak projectile
             self.air_burst(x, y, 4.0)
+            return
+        if wh in ("mg", "autocannon") and z < 4 and self._wet(x, y):
+            # bullets into the water: small spray, no sparks / dust
+            for _ in range(1 if wh == "mg" else 2):
+                self._add(Particle("puff", x + rng.uniform(-2, 2), y + rng.uniform(-2, 2), 1.0,
+                                   rng.uniform(0.3, 0.5), 1.2, "steam", L_LOW,
+                                   vz=rng.uniform(25, 45), gravity=120.0, grow=2.0,
+                                   drag=1.0, alpha=0.7))
             return
         if wh == "mg":
             self.sparks(x, y, z + 2, 2, 40, 0.2)
@@ -1614,9 +1669,16 @@ class Effects:
         surf.set_clip(old_clip)
 
     def _draw_sinkers(self, surf, ox: float, oy: float) -> None:
-        """Sold buildings sliding down into the ground, fading out."""
-        for img, x, y, t0, dur, _w in self.sinkers:
+        """Sold buildings sliding down into the ground, fading out; fallen
+        bridge decks (entries with a 7th ``drop`` px) dropping into the water."""
+        for sk in self.sinkers:
+            img, x, y, t0, dur, _w = sk[:6]
             k = max(0.0, min(1.0, (self.time - t0) / dur))
+            if len(sk) > 6:
+                img.set_alpha(int(255 * (1.0 - k) ** 1.5))
+                jitter = int(round(math.sin(self.time * 50.0 + t0) * 2.0 * (1.0 - k)))
+                surf.blit(img, (int(x + ox) + jitter, int(y + oy + sk[6] * k * k)))
+                continue
             h = img.get_height()
             off = int(h * 0.75 * k * k)
             if h - off <= 0:
@@ -1743,6 +1805,140 @@ class Effects:
         surf.blit(img, (sx - 5, sy - 5), special_flags=pygame.BLEND_RGB_ADD)
 
     # ------------------------------------------------------------------
+    # -- bridges (section 30) ---------------------------------------------------
+    def _bridge_def(self, bid):
+        w = self.world
+        try:
+            return w.map.bridges[int(bid)]
+        except (AttributeError, IndexError, TypeError, ValueError):
+            return None
+
+    def bridge_collapse(self, x0: float, y0: float, x1: float, y1: float,
+                        bid=None) -> None:
+        """A bridge deck (rect x0, y0 - x1, y1 px) falls into the water:
+        staggered blasts along the span, concrete debris, spray columns, a
+        screen shake and the (damaged) deck sinking away; scorch marks / wrecks
+        that lay on the deck are gone with it."""
+        rng = self.rng
+        horiz = (x1 - x0) >= (y1 - y0)
+        length = (x1 - x0) if horiz else (y1 - y0)
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        n = max(2, min(7, int(length / TILE)))
+        for k in range(n):
+            f = (k + 0.5) / n
+            ex = x0 + (x1 - x0) * (f if horiz else 0.5) + rng.uniform(-4, 4)
+            ey = y0 + (y1 - y0) * (0.5 if horiz else f) + rng.uniform(-4, 4)
+            d = 0.05 + 0.11 * k + rng.uniform(0.0, 0.06)
+            self._add(Particle("glow", ex, ey, 4.0, 0.3, 18, "fire", L_GLOW, delay=d))
+            for _ in range(3):
+                self._add(Particle("flame", ex + rng.uniform(-5, 5), ey + rng.uniform(-5, 5),
+                                   rng.uniform(1, 6), rng.uniform(0.45, 0.8),
+                                   rng.uniform(4, 7), "fire_y", L_FIRE,
+                                   vx=rng.uniform(-12, 12), vy=rng.uniform(-12, 12),
+                                   vz=rng.uniform(16, 34), grow=4.0, drag=2.0, delay=d))
+            for _ in range(4):              # concrete chunks
+                a = rng.uniform(0, math.tau)
+                sp = rng.uniform(25, 70)
+                self._add(Particle("debris", ex, ey, 3.0, 1.4, rng.uniform(1.2, 2.2), "smoke",
+                                   L_LOW, vx=math.cos(a) * sp, vy=math.sin(a) * sp,
+                                   vz=rng.uniform(40, 100), gravity=240.0, delay=d))
+            # the spray where the pieces hit the water
+            for j in range(4):
+                self._add(Particle("puff", ex + rng.uniform(-6, 6), ey + rng.uniform(-6, 6),
+                                   2.0 + j * 5.0, rng.uniform(1.0, 1.6), 4.0, "steam", L_SMOKE,
+                                   vx=rng.uniform(-6, 6), vz=rng.uniform(30, 50),
+                                   gravity=40.0, grow=5.0, drag=0.9, alpha=0.75,
+                                   delay=d + 0.25 + j * 0.05))
+            self._add(Particle("ring", ex, ey, 0.0, 0.7, 4.0, "white", L_GROUND, grow=50.0,
+                               delay=d + 0.3))
+            for _ in range(2):
+                self._add(Particle("puff", ex + rng.uniform(-6, 6), ey + rng.uniform(-6, 6),
+                                   rng.uniform(4, 10), rng.uniform(2.2, 3.2), 6.0,
+                                   "smoke_dark", L_SMOKE, vx=rng.uniform(2, 8),
+                                   vy=rng.uniform(-3, 3), vz=rng.uniform(10, 20), grow=5.0,
+                                   drag=0.5, alpha=0.7, delay=d + 0.1))
+        self._recent_blasts.append((cx, cy, self.time))
+        self.shake(cx, cy, 6.0, 0.6)
+        # the deck sinks away (the view draws the fallen look underneath)
+        bd = self._bridge_def(bid) if bid is not None else None
+        sp = self.sprites
+        if bd is not None and sp is not None and hasattr(sp, "bridge"):
+            try:
+                surf, (ax, ay) = sp.bridge(bd.span, bd.width, "damaged", bd.id, bd.horizontal)
+                bx, by = bridge_origin(bd)
+                # only the part over the water falls (the abutments stay)
+                sw, sh = surf.get_size()
+                if bd.horizontal:
+                    c0 = max(0, min(sw, TILE - ax))
+                    c1 = max(c0, min(sw, (bd.span + 1) * TILE - ax))
+                    part = pygame.Rect(c0, 0, c1 - c0, sh)
+                else:
+                    c0 = max(0, min(sh, TILE - ay))
+                    c1 = max(c0, min(sh, (bd.span + 1) * TILE - ay + 6))
+                    part = pygame.Rect(0, c0, sw, c1 - c0)
+                if part.w > 0 and part.h > 0:
+                    self.sinkers.append([surf.subsurface(part).copy(), bx + ax + part.x,
+                                         by + ay + part.y, self.time, 1.2,
+                                         bd.span * TILE, 10.0])
+                if len(self.sinkers) > 12:
+                    self.sinkers.pop(0)
+            except (KeyError, AttributeError, TypeError, pygame.error):
+                pass
+        # decals that lay on the deck went down with it
+        pad = 2.0
+        self.decals = [d for d in self.decals
+                       if not (x0 - pad <= d[0] <= x1 + pad and y0 - pad <= d[1] <= y1 + pad)]
+
+    def bridge_hit(self, x: float, y: float) -> None:
+        """A bridge takes damage: chips of concrete and grit off the deck."""
+        rng = self.rng
+        for _ in range(4):
+            a = rng.uniform(0, math.tau)
+            sp = rng.uniform(15, 45)
+            self._add(Particle("debris", x + rng.uniform(-6, 6), y + rng.uniform(-6, 6), 3.0,
+                               0.9, rng.uniform(0.9, 1.5), "smoke", L_LOW,
+                               vx=math.cos(a) * sp, vy=math.sin(a) * sp,
+                               vz=rng.uniform(25, 60), gravity=240.0))
+        self._add(Particle("puff", x, y, 2.0, rng.uniform(0.8, 1.2), 3.4, "dust", L_LOW,
+                           vz=8, grow=6, drag=2, alpha=0.55))
+
+    def bridge_rebuilt(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        """A rebuilt deck is open again: dust settling along it and a green
+        "done" sparkle in the middle."""
+        rng = self.rng
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        for _ in range(8):
+            px, py = rng.uniform(x0, x1), rng.uniform(y0, y1)
+            self._add(Particle("puff", px, py, 1.0, rng.uniform(0.8, 1.3), 3.0, "dust", L_LOW,
+                               vx=rng.uniform(-8, 8), vy=rng.uniform(-8, 8), vz=6, grow=6,
+                               drag=2, alpha=0.5, delay=rng.uniform(0, 0.3)))
+        self.repair_done(cx, cy, 2.0)
+
+    def _handle_bridge(self, t: str, ev: dict) -> None:
+        if t == "bridge_destroyed":
+            x, y = float(ev["x"]), float(ev["y"])
+            if all(k in ev for k in ("x0", "y0", "x1", "y1")):
+                x0, y0, x1, y1 = (float(ev["x0"]), float(ev["y0"]),
+                                  float(ev["x1"]), float(ev["y1"]))
+            else:
+                x0, y0, x1, y1 = x - TILE, y - TILE / 2, x + TILE, y + TILE / 2
+            self.bridge_collapse(x0, y0, x1, y1, ev.get("id"))
+        elif t == "bridge_damaged":
+            if float(ev.get("hp", 1.0)) > 0.0:
+                self.bridge_hit(float(ev["x"]), float(ev["y"]))
+        elif t in ("bridge_rebuilt", "bridge_repaired"):
+            x, y = float(ev["x"]), float(ev["y"])
+            bd = self._bridge_def(ev.get("id"))
+            if bd is not None:
+                tx, ty, w, h = bd.rect_tiles()
+                x0, y0, x1, y1 = tx * TILE, ty * TILE, (tx + w) * TILE, (ty + h) * TILE
+            else:
+                x0, y0, x1, y1 = x - TILE, y - TILE / 2, x + TILE, y + TILE / 2
+            if t == "bridge_rebuilt":
+                self.bridge_rebuilt(x0, y0, x1, y1)
+            else:
+                self.repair_done(x, y, 2.0)
+
     def clear(self) -> None:
         """Remove every particle, fire and decal (e.g. when loading a game)."""
         self.particles.clear()

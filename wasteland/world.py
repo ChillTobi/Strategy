@@ -24,10 +24,11 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from . import data
 from .entities import (FIRE_HOLD, FORTIFIED_REASON, PATROL_MAX_POINTS, Building, Entity, Projectile, Unit, gap,
                        point_rect_dist)
-from .mapgen import OIL, GameMap, OilField
+from .bridges import BridgeMixin
+from .mapgen import GENERATOR_VERSION, OIL, GameMap, OilField
 from .pathfinding import LINE_STEPS_PER_EXPANSION, PathFinder
 from .settings import (DIFFICULTIES, HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
-                       RESOURCE_LEVELS, SIM_DT, TILE, WEATHERS)
+                       RESOURCE_LEVELS, SIM_DT, TILE, WATER_LEVELS, WEATHERS)
 from .weather import STORM_HOLD_TEXT, STORM_RECON_REASON, StormMixin
 
 #: fog of war is recomputed every this many ticks (~0.27 s at 30 Hz)
@@ -161,7 +162,7 @@ def _rgb(v) -> Optional[Tuple[int, int, int]]:
 _DIFF_RANK = {d: i for i, d in enumerate(DIFFICULTIES)}
 
 STAT_KEYS = ("units_built", "units_lost", "units_killed", "buildings_built",
-             "buildings_lost", "buildings_killed", "oil_harvested")
+             "buildings_lost", "buildings_killed", "oil_harvested", "bridges_destroyed")
 
 
 # ---------------------------------------------------------------------------
@@ -263,15 +264,17 @@ class Player:
 # World
 # ---------------------------------------------------------------------------
 
-class World(StormMixin):
+class World(StormMixin, BridgeMixin):
     """Complete simulation state plus the command / query API (the
-    sandstorm rules live in :class:`wasteland.weather.StormMixin`)."""
+    sandstorm rules live in :class:`wasteland.weather.StormMixin`, the
+    bridges in :class:`wasteland.bridges.BridgeMixin`)."""
 
     def __init__(self, seed: int, map_size="medium", human_faction: str = "coalition",
                  difficulty: str = "normal", fog_of_war: bool = True, _empty: bool = False,
                  _map: Optional[GameMap] = None, resources: str = "mid",
                  players: Optional[List[dict]] = None, map_type: str = "mixed",
-                 weather: str = "clear"):
+                 weather: str = "clear", water: str = "normal",
+                 generator: Optional[int] = None):
         """Create a new game.
 
         ``players`` lists the sides of a free-for-all (section 26), slot i
@@ -281,6 +284,9 @@ class World(StormMixin):
         ``difficulty``.  ``_empty=True`` creates the map and the players but no
         entities (used by :meth:`from_dict` and by tests).  ``_map`` lets
         callers reuse an already generated map (it needs a start per player).
+        ``water`` (settings.WATER_LEVELS) and ``generator`` (map generator
+        version, None: ``mapgen.GENERATOR_VERSION``; section 30) are passed
+        to :meth:`GameMap.generate`; a given ``_map`` keeps its own.
         """
         slots = self.player_slots(players, human_faction, difficulty, seed)
         self.seed = int(seed)
@@ -299,13 +305,21 @@ class World(StormMixin):
         #: map type (settings.MAP_TYPES) and weather option (settings.WEATHERS)
         self.map_type = map_type if map_type in MAP_TYPES else "mixed"
         self.weather = weather if weather in WEATHERS else "clear"
+        if generator is None:
+            generator = GENERATOR_VERSION
         if _map is not None and _map.num_players < len(slots):
             raise ValueError(f"the map has {_map.num_players} starts for {len(slots)} players")
         self._init_weather()            # sandstorm schedule (section 27)
         self.map: GameMap = _map if _map is not None else \
             GameMap.generate(self.seed, size, num_players=len(slots), resources=self.resources,
-                             map_type=self.map_type)
+                             map_type=self.map_type,
+                             water=water if water in WATER_LEVELS else "normal",
+                             generator=int(generator))
         m = self.map
+        #: water level of the map (settings.WATER_LEVELS; section 30)
+        self.water = getattr(m, "water", "normal")
+        #: live state of the map's bridges (section 30, ``BridgeMixin``)
+        self._make_bridges()
         W, H = m.width, m.height
         self.rng = random.Random(self.seed * 7919 + 17)
         self.time = 0.0
@@ -529,8 +543,10 @@ class World(StormMixin):
                 self.pf.set_blocked(x, y, True)
 
     def refresh_terrain(self) -> None:
-        """Re-read terrain passability / speed after the map tiles were edited."""
+        """Re-read terrain passability / speed after the map tiles were edited
+        (bridges whose deck was painted over are dropped, section 30)."""
         m = self.map
+        self._sync_bridges()
         self.pf.reset_static(m.ground_passable)
         self._speed = [m.speed_mult(tx, ty) for ty in range(m.height) for tx in range(m.width)]
         self._refresh_docks()
@@ -1305,10 +1321,18 @@ class World(StormMixin):
         a bomb run on the point.  Fortified units only fire if the point is
         between their minimum range and their range; units without a ground
         weapon (and bulldozers) ignore the order - one ``cannot_move`` notice
-        names the reason.  Returns the number of units ordered."""
+        names the reason.  A point on a seen standing bridge (section 30)
+        marks the order as fire on that bridge (``Unit.fire_bridge``): the
+        units go idle once it is down.  Returns the number of units ordered."""
         x, y = self.clamp_point(x, y)
         n = 0
         bombers = []
+        fire_bridge = None
+        if self.bridges:
+            own = self._units(ids)
+            br = self.bridge_at(x, y, own[0].owner) if own else None
+            if self.bridge_standing(br):
+                fire_bridge = br["id"]
         refused: List[Tuple[Unit, str]] = []
         for u in self._airworthy(self._units(ids)):
             if self._bomber_ready(u, need_bombs=False):
@@ -1329,6 +1353,7 @@ class World(StormMixin):
             u.clear_orders(self)
             u.order = "attack_ground"
             u.fire_pos = (x, y)
+            u.fire_bridge = fire_bridge
             u.attack_force = True
             u.hold_fire = False
             u.chase_t = 0.0
@@ -1436,8 +1461,9 @@ class World(StormMixin):
         (an own / neutral entity someone can shoot: friendly fire),
         ``"bomb"`` (bomb run: a ground target / point only the bombers of
         the group can hit), ``"ram"`` (bulldozers on a building / a light
-        vehicle), ``"attack_ground"`` (a ground point) or ``""`` (nobody
-        selected can attack that - the UI shows an invalid cursor).
+        vehicle), ``"attack_bridge"`` (a ground point on a seen standing
+        bridge, section 30), ``"attack_ground"`` (a ground point) or ``""``
+        (nobody selected can attack that - the UI shows an invalid cursor).
         """
         units = [u for u in self._units(ids) if u.defn.can_attack_cmd]
         if not units:
@@ -1471,6 +1497,8 @@ class World(StormMixin):
                 return "ram"
             return ""
         if any(u.ground_range() > 0.0 and not self._fixed_reach(u, None, x, y) for u in units):
+            if self.bridges and self.bridge_standing(self.bridge_at(x, y, pid)):
+                return "attack_bridge"
             return "attack_ground"
         if bombers:
             return "bomb"
@@ -1600,6 +1628,11 @@ class World(StormMixin):
             f = self.field_at_px(x, y)
             if f is not None:
                 self.cmd_harvest_field(ids_of("harvest_field"), f.id)
+        if plan.get("rebuild_bridge") or plan.get("repair_bridge"):
+            br = self.bridge_at(x, y, pid)
+            if br is not None:
+                self.cmd_rebuild_bridge(ids_of("rebuild_bridge") + ids_of("repair_bridge"),
+                                        br["id"])
         if plan.get("collect"):
             b = self.barrel_at(x, y, pid)
             if b is not None:
@@ -3183,7 +3216,8 @@ class World(StormMixin):
         """Free passable point at or near (x, y) to set vehicle ``u`` down on."""
         x, y = self.clamp_point(x, y)
         tx, ty = int(x // TILE), int(y // TILE)
-        if self.pf.passable(tx, ty) and self._spot_free(x, y, u):
+        deck = self.bridge_on_tile if self.bridges else (lambda _x, _y: False)
+        if self.pf.passable(tx, ty) and not deck(tx, ty) and self._spot_free(x, y, u):
             return (x, y)
         for r in range(1, max_radius + 1):
             ring = []
@@ -3195,7 +3229,7 @@ class World(StormMixin):
                     ring.append(((cx - x) ** 2 + (cy - y) ** 2, tx + ox, ty + oy, cx, cy))
             ring.sort()
             for _d, rx, ry, cx, cy in ring:
-                if self.pf.passable(rx, ry) and self._spot_free(cx, cy, u):
+                if self.pf.passable(rx, ry) and not deck(rx, ry) and self._spot_free(cx, cy, u):
                     return (cx, cy)
         return None
 
@@ -4369,6 +4403,8 @@ class World(StormMixin):
                                 u.owner, u.id)
         finally:
             self._flush_bailouts()
+        if self.bridges:
+            self.damage_bridges(x, y, r, 0.5 * rc.damage, "bomb", u.owner)
         self.emit("impact", x=x, y=y, z=0.0, warhead="bomb", splash=r)
         self.emit("bomb_explode", pid=u.owner, x=x, y=y, radius=r)
         self.emit("remote_detonated", pid=u.owner, id=u.id, target=t.id, x=x, y=y)
@@ -4431,6 +4467,8 @@ class World(StormMixin):
         dmg = bd.damage * load
         self.emit("explosion", x=x, y=y, z=0.0, size="large", air=False, blast=True,
                   radius=radius)
+        if self.bridges:
+            self.damage_bridges(x, y, radius, dmg, bd.warhead, credit)
         for e in self.entities_in_radius(x, y, radius + TILE):
             if e is h or not e.alive or e.air_layer:
                 continue
@@ -5318,7 +5356,9 @@ class World(StormMixin):
         ``"repair_building"``, ``"heal"``, ``"field_repair"`` (engineers on an
         own damaged vehicle), ``"sabotage"`` (engineers on an enemy building),
         ``"attack"`` (also: bulldozers ramming, fortified artillery
-        bombarding a clicked own sniper mark), ``"pickup"`` (also: infantry
+        bombarding a clicked own sniper mark), ``"rebuild_bridge"`` /
+        ``"repair_bridge"`` (bulldozers on a seen destroyed / damaged bridge,
+        section 30), ``"pickup"`` (also: infantry
         boarding a clicked own transport), ``"move"`` or ``""`` (no own
         units).  The most specific action of the group wins.
         """
@@ -5330,7 +5370,7 @@ class World(StormMixin):
         target = self._smart_target(units, self.entity_at(x, y, visible_to=pid), x, y)
         plan = self._smart_plan(units, target, x, y)
         for kind in ("bomb", "pickup", "board", "unload", "repair", "park", "land", "harvest",
-                     "collect", "harvest_field", "build", "repair_building", "heal", "field_repair", "sabotage",
+                     "rebuild_bridge", "repair_bridge", "collect", "harvest_field", "build", "repair_building", "heal", "field_repair", "sabotage",
                      "garrison", "remote", "bombard", "ram", "attack"):
             if plan.get(kind):
                 return _SMART_ALIASES.get(kind, kind)
@@ -5371,6 +5411,16 @@ class World(StormMixin):
         pid = units[0].owner
         plan: Dict[str, list] = {}
         rest = []
+        if target is None and x is not None and y is not None and self.bridges:
+            # bulldozers: a right-click on a seen destroyed / damaged bridge
+            # rebuilds / repairs it (section 30)
+            br = self.bridge_at(x, y, pid)
+            if self.bridge_needs_work(br):
+                dz = [u for u in units if self.can_work_bridge(u)]
+                if dz:
+                    key = "rebuild_bridge" if br["state"] == "destroyed" else "repair_bridge"
+                    plan[key] = dz
+                    units = [u for u in units if u not in dz]
         if target is None and x is not None and y is not None and self.barrels:
             # tankers: a right-click on a seen loose barrel fetches its oil
             if self.barrel_at(x, y, pid) is not None:
@@ -5968,6 +6018,10 @@ class World(StormMixin):
                 if f > 0:
                     self.damage(e, p.damage * f * self.warhead_factor(w.warhead, e),
                                 p.owner, p.shooter_id)
+        if self.bridges and not p.air:
+            # section 30: splash always, the direct hit only for point fire
+            self.damage_bridges(p.x, p.y, splash, p.damage, w.warhead, p.owner,
+                                direct=p.target_id is None, falloff=w.splash_falloff)
         self.emit("impact", x=p.x, y=p.y, z=p.z, warhead=w.warhead, splash=splash)
         if p.kind == "bomb":
             self.emit("bomb_explode", pid=p.owner, x=p.x, y=p.y, radius=w.splash)
@@ -6385,13 +6439,37 @@ class World(StormMixin):
         return (occ is None or occ is unit or not occ.alive
                 or getattr(occ, "dock_id", None) != b.id)
 
+    def ground_comp_at(self, x: float, y: float) -> int:
+        """Ground component of the point (x, y) px - of the nearest passable
+        tile when it stands on a blocked one; 0: unknown (no filtering)."""
+        pf = self.pf
+        tx, ty = int(x // TILE), int(y // TILE)
+        comp = pf.component(tx, ty)
+        if not comp:
+            near = pf.nearest_passable(tx, ty, max_radius=3)
+            comp = pf.component(*near) if near is not None else 0
+        return comp
+
+    def dock_reachable(self, b: Building, comp: int) -> bool:
+        """Can a ground unit in component ``comp`` (0: unknown) reach the dock
+        of ``b``?  (A fallen bridge can cut a rig / refinery off.)"""
+        if not comp:
+            return True
+        dc = self.pf.component(int(b.dock[0] // TILE), int(b.dock[1] // TILE))
+        return not dc or dc == comp
+
     def nearest_refinery(self, pid: int, x: float, y: float,
                          exclude: Optional[int] = None) -> Optional[Building]:
+        """The own refinery nearest to (x, y) whose dock is reachable by
+        ground from there (an occupied dock counts 6 tiles further)."""
         best = None
         bestd = 1e18
+        comp = self.ground_comp_at(x, y)
         for e in self.entities.values():
             if (e.kind != "building" or e.owner != pid or e.role != "refinery"
                     or not e.complete or not e.enabled or e.id == exclude):
+                continue
+            if not self.dock_reachable(e, comp):
                 continue
             d = math.hypot(e.dock[0] - x, e.dock[1] - y)
             if e.docked_id is not None and self.get(e.docked_id) is not None:
@@ -6647,10 +6725,11 @@ class World(StormMixin):
                 assigned[e.rig_id] = assigned.get(e.rig_id, 0) + 1
         best = None
         bests = 1e18
+        comp = self.ground_comp_at(u.x, u.y) if not u.is_air else 0
         for e in self.entities.values():
             if e.kind != "building" or e.role != "oil_rig" or e.id == exclude:
                 continue
-            if not self.rig_usable(e, u.owner):
+            if not self.rig_usable(e, u.owner) or not self.dock_reachable(e, comp):
                 continue
             s = (math.hypot(e.dock[0] - u.x, e.dock[1] - u.y)
                  + assigned.get(e.id, 0) * 12 * TILE - e.stored_oil * 0.05)
@@ -6671,10 +6750,13 @@ class World(StormMixin):
                 busy.add(e.rig_id)
         best = None
         bestd = 1e18
+        comp = self.ground_comp_at(u.x, u.y) if not u.is_air else 0
         for e in self.entities.values():
             if (e.kind != "building" or e.role != "oil_rig" or e.id == exclude
                     or e.id in busy or e.owner != u.owner or not e.complete
                     or e.stored_oil < want):
+                continue
+            if not self.dock_reachable(e, comp):
                 continue
             d = math.hypot(e.dock[0] - u.x, e.dock[1] - u.y)
             if d < bestd:
@@ -6798,6 +6880,8 @@ class World(StormMixin):
             self.projectiles = [p for p in self.projectiles if p.alive]
         if self.barrels:
             self._update_barrels(dt, ev0)
+        if self.bridges:
+            self._update_bridges(dt)
         if self.tick % FOG_EVERY == 0:
             self._update_fog()
         self._check_victory()
@@ -6923,6 +7007,8 @@ class World(StormMixin):
         self.emit("explosion", x=x, y=y, z=0.0, size="large", air=False, blast=True,
                   radius=radius, barrel=True)
         self.emit("barrel_explode", x=x, y=y, radius=radius, oil=b["oil"], id=b["id"])
+        if self.bridges:
+            self.damage_bridges(x, y, radius, dmg, "blast", None)
         for e in self.entities_in_radius(x, y, radius + TILE):
             if not e.alive or e.air_layer:
                 continue
@@ -7214,6 +7300,7 @@ class World(StormMixin):
             "barrels": [dict(b) for b in self.barrels],
             "charges": [dict(c) for c in self.charges],
             "sites": [dict(s) for s in self.sites],
+            "bridges": self._bridges_to_dict(),
             "next_barrel_id": self.next_barrel_id,
             "next_mark_id": self.next_mark_id,
             "fires": [dict(f) for f in self.fires],
@@ -7273,6 +7360,7 @@ class World(StormMixin):
             w.sites = [dict(s) for s in d["sites"]]
         else:
             w._make_sites()                                         # (old saves: fresh ruins)
+        w._bridges_from_dict(d)                                     # (section 30)
         w.next_barrel_id = int(d.get("next_barrel_id", 1 + max((b["id"] for b in w.barrels),
                                                                default=0)))
         w.next_mark_id = int(d.get("next_mark_id", 1))

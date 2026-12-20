@@ -762,6 +762,7 @@ class AIController:
         self.raid: Optional[dict] = None
         #: counters (statistics / tests)
         self.building_repairs = 0
+        self.bridge_rebuilds = 0        # fallen bridges sent a bulldozer to (section 30)
         self.researches = 0
         self.sabotages = 0
         self.marks = 0
@@ -1352,7 +1353,7 @@ class AIController:
         self._emergency_sell(own_b, dozers)
         for d in dozers:
             # a repair is not worth a bulldozer: back off when a fight comes
-            if d.order in ("repair_building", "ram") and \
+            if d.order in ("repair_building", "ram", "rebuild_bridge") and \
                     self._enemy_armed_near(d.x, d.y, 7 * TILE):
                 w.cmd_stop([d.id])
         hq = self._hq()
@@ -1399,8 +1400,8 @@ class AIController:
                 continue
             # 2b) repair a damaged building, (hard) wall off the front, or
             # demolish an undefended enemy wall / building near the base
-            if self._repair_building(d, own_b) or self._build_wall(d, own_b) or \
-                    self._ram_building(d):
+            if self._rebuild_bridge(d) or self._repair_building(d, own_b) or \
+                    self._build_wall(d, own_b) or self._ram_building(d):
                 own_b = w.buildings_of(self.pid)
                 continue
             # 3) help with the biggest site
@@ -2062,10 +2063,16 @@ class AIController:
                        and getattr(h, "dock_id", None) is None)
             if not idle and not heading:
                 continue
-            best = max(rigs, key=lambda r: rate(h, r))
+            # only docks it can reach by ground (a fallen bridge, section 30)
+            comp = w.ground_comp_at(h.x, h.y) if hasattr(w, "ground_comp_at") else 0
+            h_rigs = [r for r in rigs if w.dock_reachable(r, comp)] if comp else rigs
+            h_refs = [f for f in refs if w.dock_reachable(f, comp)] if comp else refs
+            if not h_rigs:
+                continue
+            best = max(h_rigs, key=lambda r: rate(h, r))
             best_rate = rate(h, best)
-            if h.cargo >= 200:
-                ref = min(refs, key=lambda f: _dist(f.dock[0], f.dock[1], h.x, h.y))
+            if h.cargo >= 200 and h_refs:
+                ref = min(h_refs, key=lambda f: _dist(f.dock[0], f.dock[1], h.x, h.y))
                 unload = h.cargo / (_dist(h.x, h.y, ref.dock[0], ref.dock[1]) / speed + 6.0)
                 if unload > best_rate * 1.2:
                     # partial load and only distant oil left: deliver what we have
@@ -2999,12 +3006,22 @@ class AIController:
         safest = None
         safest_d = 1e18
         bx, by = self._base_centre()
+        # ground waves prefer targets they can reach (fallen bridges, section 30)
+        wcomp = 0
+        if getattr(self.world, "bridges", None) and not all(u.is_air for u in units):
+            ground = [u for u in units if not u.is_air]
+            wcomp = self._ground_comp(sum(u.x for u in ground) / len(ground),
+                                      sum(u.y for u in ground) / len(ground))
         for bid, v in self.known_buildings.items():
             role, x, y = v[0], v[1], v[2]
             if self.difficulty == "easy":
                 score = _dist(x, y, bx, by)
             else:
                 score = _dist(x, y, cx, cy)
+            if wcomp:
+                tc = self._ground_comp(x, y)
+                if tc and tc != wcomp:
+                    score = score * 4.0 + 200 * TILE
             if self.prof["smart_targets"]:
                 score *= SMART_TARGET_WEIGHT.get(role, 1.0)
             elif role == "light_tower":
@@ -3644,6 +3661,12 @@ class AIController:
                                      if _dist(s[0], s[1], tx, ty) > 3 * TILE]
             else:
                 ent = w.get(eid)
+                if ent is not None and getattr(w, "bridges", None) and \
+                        not self._ground_reachable(units, tx, ty):
+                    # cut off by water (a fallen bridge, section 30): the
+                    # building still stands - keep it, call the wave off
+                    self._end_wave(units, self.prof["attack_interval"] * 0.5)
+                    return
                 if ent is None or not w.is_visible_to(ent, self.pid):
                     self._forget_building(eid)     # it is gone
                     self._note_approach(False)
@@ -4500,6 +4523,93 @@ class AIController:
         if best is None or not w.cmd_repair_building([dozer.id], best.id):
             return False
         self.building_repairs += 1
+        return True
+
+    # -- bridges (section 30) ----------------------------------------------
+    def _ground_comp(self, x: float, y: float) -> int:
+        """Terrain component at (x, y) (buildings / walls ignored: walls are
+        sieged or rammed, water is not; 0: unknown)."""
+        w = self.world
+        if not hasattr(w, "terrain_comp_at"):
+            return 0
+        return w.terrain_comp_at(x, y)
+
+    def _ground_reachable(self, units, x: float, y: float) -> bool:
+        """Can the ground units of ``units`` reach (x, y) by ground (True
+        for an all-air group or when unknown)?  A fallen bridge can cut a
+        target off."""
+        ground = [u for u in units if not u.is_air]
+        if not ground:
+            return True
+        cx = sum(u.x for u in ground) / len(ground)
+        cy = sum(u.y for u in ground) / len(ground)
+        a = self._ground_comp(cx, cy)
+        b = self._ground_comp(x, y)
+        return not a or not b or a == b
+
+    def _rebuild_bridge(self, dozer) -> bool:
+        """Send an idle bulldozer to rebuild a fallen bridge that cuts the
+        home side (the HQ exit's ground component) off from own buildings /
+        units, the wave target or a free oil field near the base.  Only from
+        spare oil, never into a fight, at most 2 crews per bridge.  Returns
+        True if it was sent."""
+        w = self.world
+        bridges = getattr(w, "bridges", None)
+        if not bridges or not any(b["state"] == "destroyed" for b in bridges):
+            return False
+        if dozer.tanker:
+            return False
+        oil = w.players[self.pid].oil
+        if oil < BUILDING_REPAIR_MIN_OIL:
+            return False
+        if self.planned is not None and self.planned_essential and \
+                oil < data.building_def(self.faction, self.planned).cost + BUILDING_REPAIR_MIN_OIL:
+            return False
+        hq = self._hq()
+        spot = self._exit_tile(hq) if hq is not None else None
+        home = self._ground_comp((spot[0] + 0.5) * TILE, (spot[1] + 0.5) * TILE) \
+            if spot is not None else 0
+        if not home or self._ground_comp(dozer.x, dozer.y) != home:
+            return False
+        # components (other than home) we want to get to
+        want = set()
+        for b in w.buildings_of(self.pid):
+            want.add(self._ground_comp(b.x, b.y))
+        for u in w.units_of(self.pid):
+            if not u.is_air and u.carried_by is None and not u.defn.is_object:
+                want.add(self._ground_comp(u.x, u.y))
+        if self.wave_target is not None:
+            want.add(self._ground_comp(self.wave_target[0], self.wave_target[1]))
+        hx, hy = hq.x, hq.y
+        for f in w.map.oil_fields:
+            if f.reserve > 0 and w.field_rig(f.id) is None and \
+                    _dist((f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE, hx, hy) < 40 * TILE:
+                want.add(self._ground_comp((f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE))
+        want.discard(0)
+        want.discard(home)
+        if not want:
+            return False
+        crews: Dict[int, int] = {}
+        for u in w.units_of(self.pid):
+            if u.order == "rebuild_bridge" and u.bridge_id is not None:
+                crews[u.bridge_id] = crews.get(u.bridge_id, 0) + 1
+        best, bestd = None, 1e18
+        for b in bridges:
+            if b["state"] != "destroyed" or crews.get(b["id"], 0) >= 2:
+                continue
+            bd = w.bridge_def(b["id"])
+            ends = {self._ground_comp((ex + 0.5) * TILE, (ey + 0.5) * TILE) for ex, ey in bd.ends}
+            if home not in ends or not (ends & want):
+                continue
+            cx, cy = w.bridge_centre(b["id"])
+            if self._enemy_armed_near(cx, cy, 8 * TILE):
+                continue
+            d = _dist(cx, cy, dozer.x, dozer.y)
+            if d < bestd:
+                best, bestd = b, d
+        if best is None or not w.cmd_rebuild_bridge([dozer.id], best["id"]):
+            return False
+        self.bridge_rebuilds += 1
         return True
 
     # -- bulldozer ram (section 13, I2) ------------------------------------
@@ -6551,7 +6661,9 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             "ruin_garrisons",
             # sneaky approaches (section 24)
             "avoid_waves", "flank_waves", "rear_waves", "route_detours",
-            "approach_switches", "failed_approaches", "flank_degrades")
+            "approach_switches", "failed_approaches", "flank_degrades",
+            # bridges (section 30)
+            "bridge_rebuilds")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:

@@ -49,6 +49,7 @@ from typing import Dict, Optional, Tuple
 import pygame
 
 from . import data, models, stormfx
+from .sprites import bridge_origin
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
 K = HEIGHT_SCALE
@@ -169,12 +170,18 @@ class WorldRenderer:
         self._fires_vis: list = []                # burning fields drawn this frame
         self._fire_layout: Dict[tuple, list] = {} # (fire id, n) -> flame tongue spots
         self._fire_acc: Dict[object, float] = {}  # smoke emission accumulators
+        #: section 30: bridge looks the viewer last saw (pid -> {bridge id:
+        #: (sprite state, hp ratio, rebuild progress, live state)})
+        self._bridge_mem: Dict[int, Dict[int, tuple]] = {}
+        self._bridge_mem_t: Dict[int, float] = {}
 
     def set_world(self, world) -> None:
         """Switch to another world (e.g. after loading a save)."""
         self.world = world
         self._memory = {}
         self._memory_t = {}
+        self._bridge_mem = {}
+        self._bridge_mem_t = {}
         fx = self.effects
         if fx is not None:
             if getattr(fx, "sprites", None) is None:
@@ -289,6 +296,157 @@ class WorldRenderer:
             if not alive and self._footprint_seen(player, mem[bid]):
                 del mem[bid]
 
+    # ------------------------------------------------------------------
+    # bridges (section 30): dynamic deck sprites over the water, last-seen looks
+    # ------------------------------------------------------------------
+    #: hp ratio below which a standing bridge shows the damaged (sagging) deck
+    BRIDGE_DAMAGED_RATIO = 0.6
+
+    @classmethod
+    def bridge_look_of(cls, b: dict) -> tuple:
+        """(sprite state, hp ratio, rebuild progress, live state) of the live
+        bridge dict ``b`` (``World.bridges``)."""
+        st = b.get("state", "intact")
+        mx = max(1e-6, float(b.get("max_hp", 1.0)))
+        ratio = max(0.0, min(1.0, float(b.get("hp", mx)) / mx))
+        prog = max(0.0, min(1.0, float(b.get("progress", 0.0))))
+        if st == "destroyed":
+            k = min(3, int(prog * 4.0))
+            look = "destroyed" if k == 0 else f"rebuild{k}"
+            ratio = 0.0
+        elif st == "collapsing":
+            look = "damaged"
+        else:
+            look = "damaged" if ratio < cls.BRIDGE_DAMAGED_RATIO else "intact"
+        return (look, ratio, prog, st)
+
+    def _bridge_visible(self, player, bd) -> bool:
+        vis = getattr(player, "visible", None)
+        if vis is None:
+            return True
+        W = self.world.map.width
+        try:
+            return any(vis[y * W + x] for x, y in bd.tiles)
+        except (IndexError, TypeError):
+            return True
+
+    def bridge_looks(self, viewer_pid: int) -> Dict[int, tuple]:
+        """Bridge id -> look (:meth:`bridge_look_of`) of every bridge the
+        viewer has explored, as last seen: a bridge under the fog keeps the
+        look it had when the viewer last had eyes on it (a collapse in the
+        dark does not leak).  With the fog off: the live looks."""
+        world = self.world
+        bridges = getattr(world, "bridges", None)
+        if not bridges:
+            return {}
+        if not getattr(world, "fog_of_war", True):
+            return {b["id"]: self.bridge_look_of(b) for b in bridges}
+        try:
+            player = world.players[viewer_pid]
+        except (IndexError, TypeError, AttributeError):
+            return {}
+        mem = self._bridge_mem.setdefault(viewer_pid, {})
+        t = float(getattr(world, "time", 0.0))
+        fresh = self._bridge_mem_t.get(viewer_pid) != t
+        self._bridge_mem_t[viewer_pid] = t
+        seen = getattr(world, "bridge_seen", None)
+        defs = world.map.bridges
+        out = {}
+        for b in bridges:
+            bid = b["id"]
+            if seen is not None and not seen(b, viewer_pid):
+                continue
+            if fresh or bid not in mem:
+                if bid not in mem or self._bridge_visible(player, defs[bid]):
+                    mem[bid] = self.bridge_look_of(b)
+            out[bid] = mem[bid]
+        return out
+
+    def bridge_anchor(self, bd) -> Tuple[float, float]:
+        """World px of the top-left corner of bridge ``bd``'s sprite box
+        (deck plus one abutment tile per bank)."""
+        return bridge_origin(bd)
+
+    def _draw_bridges(self, surf, pid, ox, oy, vr) -> None:
+        """Bridge decks the viewer has explored, in the look last seen; drawn
+        over the terrain and under decals, units and the fog."""
+        world = self.world
+        sp = self.sprites
+        if not getattr(world, "bridges", None) or not hasattr(sp, "bridge"):
+            return
+        looks = self.bridge_looks(pid)
+        if not looks:
+            return
+        defs = world.map.bridges
+        cull = vr.inflate(2 * TILE + 40, 2 * TILE + 40)
+        for bid, look in looks.items():
+            bd = defs[bid]
+            x0, y0 = self.bridge_anchor(bd)
+            span = (bd.span + 2) * TILE
+            w, h = (span, bd.width * TILE) if bd.horizontal else (bd.width * TILE, span)
+            if not cull.colliderect((x0 + ox, y0 + oy, w, h)):
+                continue
+            state = look[0]
+            jx = jy = 0
+            if look[3] == "collapsing":            # the crumbling deck shudders
+                jx = int(round(math.sin(self.anim_time * 61.0 + bid) * 1.5))
+                jy = int(round(math.cos(self.anim_time * 47.0 + bid)))
+            s, (ax, ay) = sp.bridge_shadow(bd.span, bd.width, state, bid, bd.horizontal)
+            surf.blit(s, (x0 + ox + ax, y0 + oy + ay))
+            s, (ax, ay) = sp.bridge(bd.span, bd.width, state, bid, bd.horizontal)
+            surf.blit(s, (x0 + ox + ax + jx, y0 + oy + ay + jy))
+
+    def hovered_bridge(self, pid: int) -> Optional[dict]:
+        """The explored bridge under :attr:`mouse_world` (or None)."""
+        mw = self.mouse_world
+        at = getattr(self.world, "bridge_at", None)
+        if mw is None or at is None or not getattr(self.world, "bridges", None):
+            return None
+        try:
+            return at(mw[0], mw[1], pid)
+        except (TypeError, IndexError):
+            return None
+
+    def _draw_bridge_bars(self, surf, pid, ox, oy, vr) -> None:
+        """Hp bar over a damaged bridge the viewer sees (or hovers), rebuild
+        progress bar over a fallen one being rebuilt; drawn above the fog."""
+        world = self.world
+        if not getattr(world, "bridges", None):
+            return
+        looks = self.bridge_looks(pid)
+        if not looks:
+            return
+        hov = self.hovered_bridge(pid)
+        hid = hov["id"] if hov is not None else None
+        try:
+            player = world.players[pid]
+        except (IndexError, TypeError, AttributeError):
+            player = None
+        defs = world.map.bridges
+        for bid, look in looks.items():
+            _state, ratio, prog, live = look
+            hovered = bid == hid
+            bd = defs[bid]
+            if live == "destroyed":
+                if prog <= 0.0:
+                    continue
+            elif ratio >= 0.999 and not hovered:
+                continue
+            if not hovered and player is not None and getattr(world, "fog_of_war", True) \
+                    and not self._bridge_visible(player, bd):
+                continue
+            cx, cy = bd.centre_px()
+            tx, ty, w, h = bd.rect_tiles()
+            bw = max(24, min(64, int((w if bd.horizontal else h) * TILE * 0.6)))
+            top = ty * TILE + oy - (10 if bd.horizontal else 6)
+            x = int(cx + ox - bw / 2)
+            if not vr.collidepoint(x, top) and not vr.collidepoint(x + bw, top):
+                continue
+            if live == "destroyed":
+                self._bar(surf, x, int(top), bw, 4, prog, (120, 170, 230))
+            else:
+                self._bar(surf, x, int(top), bw, 4, ratio)
+
     def remembered_buildings(self, viewer_pid: int):
         """Snapshots of enemy buildings the viewer remembers but can't see now."""
         mem = self._memory.get(viewer_pid)
@@ -341,6 +499,7 @@ class WorldRenderer:
         self._viewer = viewer_pid
         self._masks = {}
         self.terrain.draw(surf, cam_x, cam_y, vr)
+        self._draw_bridges(surf, viewer_pid, ox, oy, vr)
         if fx is not None and hasattr(fx, "draw_decals"):
             fx.draw_decals(surf, cam_x, cam_y, vr)
         self._draw_deep_fields(surf, viewer_pid, ox, oy, vr)
@@ -475,6 +634,7 @@ class WorldRenderer:
         self._draw_missile_marks(surf, viewer_pid, ox, oy, vr)
         self._draw_mutant_overlays(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_sites(surf, viewer_pid, ox, oy, vr)
+        self._draw_bridge_bars(surf, viewer_pid, ox, oy, vr)
         self._draw_scanner_rings(surf, ground, viewer_pid, ox, oy)
         for e in buildings:
             r = drawn.get(e.id)
@@ -1186,6 +1346,32 @@ class WorldRenderer:
                                   special_flags=pygame.BLEND_RGB_ADD)
                     if dt > 0 and fx is not None and rng.random() < dt * 10:
                         fx.sparks(px, py, pz, 3, 50, 0.35)
+            elif order == "rebuild_bridge" and getattr(u, "fix_state", "") in ("repairing",
+                                                                                "rebuilding"):
+                # section 30: welding sparks where the blade meets the deck
+                if now - getattr(u, "last_fire", -99.0) > self.WORK_FLASH:
+                    continue
+                box = getattr(world, "_bridge_box", None)
+                bid = getattr(u, "bridge_id", None)
+                if box is None or bid is None:
+                    continue
+                try:
+                    x0, y0, x1, y1 = box(bid)
+                except (IndexError, TypeError, ValueError):
+                    continue
+                ex = min(max(u.x + math.cos(u.angle) * u.defn.radius, x0 + 2), x1 - 2)
+                ey = min(max(u.y + math.sin(u.angle) * u.defn.radius, y0 + 2), y1 - 2)
+                if math.sin(self.anim_time * 11.0 + u.id) < -0.2:
+                    continue
+                px = ex + rng.uniform(-5.0, 5.0)
+                py = ey + rng.uniform(-4.0, 4.0)
+                pz = rng.uniform(2.0, 8.0)
+                if glow is not None:
+                    g = glow(5, "spark", 8)
+                    surf.blit(g, (px + ox - 5, py - pz * K + oy - 5),
+                              special_flags=pygame.BLEND_RGB_ADD)
+                if dt > 0 and fx is not None and rng.random() < dt * 8:
+                    fx.sparks(px, py, pz, 3, 50, 0.35)
             elif order == "field_repair" and getattr(u, "fix_state", "") == "repairing":
                 if now - getattr(u, "last_fire", -99.0) > self.WORK_FLASH:
                     continue

@@ -1390,6 +1390,31 @@ BARREL_BLAST_RADIUS = 2.6        # tiles for a full barrel (1000 oil)
 BARREL_BLAST_MIN_RADIUS = 1.1    # tiles for the smallest one
 BARREL_BLAST_DAMAGE = 230.0      # at the centre of a full barrel; linear falloff
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
+
+# -- bridges (generator 2 maps, ARCHITECTURE.md section 30) -------------------
+#: neutral: anybody's explosives wear them down, anybody's bulldozer rebuilds
+BRIDGE_HP_PER_TILE = 200.0       # max hp of a bridge = this x its deck tiles
+BRIDGE_COLLAPSE_DELAY = 0.6      # s from 0 hp until the deck falls (crumble)
+BRIDGE_REBUILD_TIME_PER_TILE = 3.0   # s per deck tile for one bulldozer
+BRIDGE_REBUILD_COST_PER_TILE = 40.0  # oil per deck tile, paid as the work goes on
+#: a full 0 -> max hp repair of a standing bridge costs this x the rebuild cost
+BRIDGE_REPAIR_COST = 0.35
+BRIDGE_REPAIR_RATE = 60.0        # hp / s one bulldozer restores on a standing bridge
+#: s between two "bridge_damaged" events of one bridge
+BRIDGE_DAMAGED_EVENT_GAP = 1.0
+#: damage multiplier per warhead on a bridge (others: the "building" column of
+#: DAMAGE_TABLE): bullets, flames and the blade do nothing to the concrete
+BRIDGE_WARHEAD_MULT: Dict[str, float] = {"mg": 0.0, "sniper": 0.0, "flame": 0.0,
+                                         "fire": 0.0, "ram": 0.0, "autocannon": 0.1,
+                                         "flak": 0.1}
+
+
+def bridge_damage_multiplier(warhead: str) -> float:
+    """Damage multiplier of ``warhead`` on a bridge deck."""
+    if warhead in BRIDGE_WARHEAD_MULT:
+        return BRIDGE_WARHEAD_MULT[warhead]
+    return damage_multiplier(warhead, "building")
+
 LOW_POWER_PRODUCTION_FACTOR = 0.5  # production speed when consumption > production
 MAX_QUEUE = 10                   # production queue length per building
 QUEUE_BATCH = 5                  # units queued by one Shift-click on a production button

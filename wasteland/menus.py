@@ -19,7 +19,8 @@ import pygame
 
 from . import data, saveload
 from .settings import (DIFFICULTIES, GAME_TITLE, MAP_SIZES, MAP_TYPE_NAMES, MAP_TYPES,
-                       MAX_PLAYERS, RESOLUTIONS, RESOURCE_LEVELS, WEATHER_NAMES, WEATHERS,
+                       MAX_PLAYERS, RESOLUTIONS, RESOURCE_LEVELS, WATER_LEVELS, WATER_NAMES,
+                       WEATHER_NAMES, WEATHERS,
                        max_players)
 from .ui_widgets import (Button, Dropdown, Scene, Segmented, Slider, TextInput, Theme, Toggle,
                          WidgetGroup, blit_text, dim_overlay, draw_tooltip, draw_window, fit_text,
@@ -483,6 +484,10 @@ def weather_tip() -> str:
 WEATHER_TIP = weather_tip()
 MAP_TYPE_TIP = ("Open land: very few mountains, wide open desert. Mountain: about a quarter "
                 "of the map is ridges, crossed by passes. Mixed: the classic map.")
+WATER_TIP = ("Normal: lakes as usual; some roads cross them on bridges. High: rivers "
+             "and linked lakes cut the map into land masses joined by bridges (room for "
+             "boats later). Bridges can be destroyed with explosives and rebuilt by "
+             "bulldozers; your base always reaches its own oil fields by land.")
 PLAYERS_TIP = ("Free-for-all: you and up to five computer players, everybody against "
                "everybody. Small maps are duels, medium maps take 4 players.")
 
@@ -546,6 +551,9 @@ class NewGameScene(OverlayMenu):
         self.resources = s.resources if s.resources in RESOURCE_LEVELS else "mid"
         self.map_type = s.map_type if s.map_type in MAP_TYPES else "mixed"
         self.weather = s.weather if s.weather in WEATHERS else "clear"
+        self.water = getattr(s, "water", "normal")
+        if self.water not in WATER_LEVELS:
+            self.water = "normal"
         self.fog = bool(s.fog_of_war)
         self.seed_text = str(random.randrange(1, 999999))
         #: the seed of a game started with an empty seed field, drawn up
@@ -645,7 +653,8 @@ class NewGameScene(OverlayMenu):
         seed = self.seed()
         if seed is None:
             return None
-        return make_key(seed, self.map_size, self.num_players, self.resources, self.map_type)
+        return make_key(seed, self.map_size, self.num_players, self.resources, self.map_type,
+                        self.water)
 
     # -- preview requests -------------------------------------------------
     def _map_changed(self) -> None:
@@ -742,11 +751,19 @@ class NewGameScene(OverlayMenu):
             (x, y, lw, wh), "Map size", [(k, f"{k.title()} {v}") for k, v in MAP_SIZES.items()],
             self.map_size, self._set_size, label_w=100))
         y += opt_h
-        mt = Segmented((x, y, lw, wh), "Map type",
+        # "Map type" and "Water" share a row (a fifth option row does not fit
+        # at 1024 x 600)
+        wa_w = 212
+        mt = Segmented((x, y, lw - wa_w - 16, wh), "Map type",
                        [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
-                       self.map_type, self._set_map_type, label_w=100)
+                       self.map_type, self._set_map_type, label_w=90)
         mt.tooltip = MAP_TYPE_TIP
         self.type_seg = self.ui.add(mt)
+        wa = Segmented((x + lw - wa_w, y, wa_w, wh), "Water",
+                       [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], self.water,
+                       self._set_water, label_w=64)
+        wa.tooltip = WATER_TIP
+        self.water_seg = self.ui.add(wa)
         y += opt_h
         half = (lw - 20) // 2
         x2 = x + half + 20
@@ -785,7 +802,8 @@ class NewGameScene(OverlayMenu):
         mp = self.max_players
         self.num_players = max(2, min(self.num_players, mp))
         for name, v in (("size_seg", self.map_size), ("type_seg", self.map_type),
-                        ("res_seg", self.resources), ("weather_seg", self.weather)):
+                        ("res_seg", self.resources), ("weather_seg", self.weather),
+                        ("water_seg", self.water)):
             w = getattr(self, name, None)
             if w is not None:
                 w.value = v
@@ -851,6 +869,12 @@ class NewGameScene(OverlayMenu):
             self._sync_rows()
             self._map_changed()
 
+    def _set_water(self, v):
+        if v in WATER_LEVELS:
+            self.water = v
+            self._sync_rows()
+            self._map_changed()       # water shapes the map: new preview
+
     def _set_weather(self, v):
         if v in WEATHERS:
             self.weather = v
@@ -905,13 +929,15 @@ class NewGameScene(OverlayMenu):
             seed = self.blank_seed
         return {"faction": self.faction, "difficulty": self.difficulty,
                 "map_size": self.map_size, "map_type": self.map_type,
-                "resources": self.resources, "weather": self.weather, "seed": seed,
+                "resources": self.resources, "weather": self.weather,
+                "water": self.water, "seed": seed,
                 "fog_of_war": self.fog, "players": self.players()}
 
     def start(self) -> None:
         s = self.app.settings
         s.difficulty, s.map_size, s.fog_of_war = self.difficulty, self.map_size, self.fog
         s.resources, s.map_type, s.weather = self.resources, self.map_type, self.weather
+        s.water = self.water
         s.num_players = self.num_players
         s.ai_slots = [{"faction": sl["faction"], "difficulty": sl["difficulty"]}
                       for sl in self.slots[1:]]
@@ -980,6 +1006,8 @@ class NewGameScene(OverlayMenu):
         st = L["status"]
         n_ai = self.num_players - 1
         parts = [f"You against {n_ai} AI{'s' if n_ai > 1 else ''}"]
+        if self.water == "high":
+            parts.append("rivers and bridges")
         if self.weather == "sandstorm":
             parts.append("sandstorms")
         if not self.fog:

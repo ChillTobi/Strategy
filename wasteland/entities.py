@@ -617,6 +617,13 @@ class Unit(Entity):
         self.storm_grounded = False
         #: forced landing in progress: the spot it comes down on (None: down)
         self.storm_spot: Optional[Tuple[float, float]] = None
+        # -- bridges (ARCHITECTURE.md section 30) ----------------------------------
+        #: bulldozer: the bridge it rebuilds / repairs (order "rebuild_bridge")
+        self.bridge_id: Optional[int] = None
+        #: rebuild progress (0..1) of that bridge, for the status line
+        self.bridge_progress = 0.0
+        #: attack_ground on a bridge: its id (the unit goes idle once it is down)
+        self.fire_bridge: Optional[int] = None
 
     _FIELDS = ("order", "path", "moving", "anim", "cargo", "harvest_state", "goal",
                "path_pending", "move_queue", "patrol_pts", "patrol_i", "patrol_wait",
@@ -650,7 +657,9 @@ class Unit(Entity):
                # Patrol Jeep / MedVehicle (section 15)
                "med_active", "med_targets", "med_t", "med_pulse_t",
                # sandstorm (section 27)
-               "storm_grounded", "storm_spot")
+               "storm_grounded", "storm_spot",
+               # bridges (section 30)
+               "bridge_id", "bridge_progress", "fire_bridge")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
@@ -961,6 +970,8 @@ class Unit(Entity):
         self.field_id = None
         self.scoop_pos = None
         self.designate_id = None        # a new order ends a designation (section 14)
+        self.bridge_id = None           # (section 30)
+        self.fire_bridge = None
         self._clear_ability_orders()
         self.stop_moving()
         self.guard_pos = (self.x, self.y)
@@ -1199,6 +1210,8 @@ class Unit(Entity):
             self._update_build(world, dt)
         elif order == "repair_building":
             self._update_fix(world, dt)
+        elif order == "rebuild_bridge":
+            self._update_bridge_work(world, dt)
         elif order == "heal":
             self._update_heal(world, dt)
         elif order == "repair":
@@ -1641,8 +1654,12 @@ class Unit(Entity):
         fire at the point (``update_weapons``) until ordered otherwise."""
         pos = self.fire_pos
         rng = self.ground_range()
+        if self.fire_bridge is not None and not world.bridge_standing(
+                world.bridge(self.fire_bridge)):
+            pos = None                  # the bridge it shelled is down (section 30)
         if pos is None or rng <= 0.0:
             self.fire_pos = None
+            self.fire_bridge = None
             self.stop_moving()
             self.become_idle()
             return
@@ -1953,6 +1970,57 @@ class Unit(Entity):
                 return
             sx, sy = world.build_spot(b, self, self.tries)
             self.set_goal(world, sx, sy)
+            self.tries += 1
+            return
+        self.step_move(world, dt)
+
+    # -- bulldozer: rebuild / repair a bridge (section 30) --------------------------
+    def _update_bridge_work(self, world, dt: float) -> None:
+        """Order ``rebuild_bridge``: drive next to the deck of bridge
+        ``bridge_id`` and rebuild it (destroyed) or repair it (damaged),
+        paying oil as the work goes on (``World.bridge_work_step``)."""
+        b = world.bridge(self.bridge_id)
+        if not world.bridge_needs_work(b):
+            self.bridge_id = None
+            self.fix_state = ""
+            self.stop_moving()
+            self.become_idle()
+            return
+        self.bridge_progress = b["progress"]
+        rect = world._bridge_box(b["id"])
+        if point_rect_dist(self.x, self.y, *rect) <= BUILD_REACH_PX:
+            if self.goal is not None or self.path_pending:
+                self.stop_moving()
+            self.tries = 0
+            cx, cy = (rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0
+            desired = math.atan2(cy - self.y, cx - self.x)
+            self.angle = turn_toward(self.angle, desired, self.defn.turn_rate * dt)
+            self.anim += dt
+            self.fix_state = "rebuilding" if b["state"] == "destroyed" else "repairing"
+            if not world.bridge_work_step(b, self, dt):
+                world.emit("insufficient_oil", pid=self.owner)
+                self.bridge_id = None
+                self.fix_state = ""
+                self.become_idle()
+                return
+            self.bridge_progress = b["progress"]
+            if not world.bridge_needs_work(b):
+                self.bridge_id = None
+                self.fix_state = ""
+                self.become_idle()
+            return
+        self.fix_state = "to_site"
+        if self.goal is None and not self.path_pending:
+            spot = world.bridge_work_spot(b, self, self.tries) \
+                if self.tries < MAX_BUILD_TRIES else None
+            if spot is None:
+                world.emit("cannot_build", pid=self.owner, reason="Bridge unreachable")
+                self.bridge_id = None
+                self.fix_state = ""
+                self.tries = 0
+                self.become_idle()
+                return
+            self.set_goal(world, *spot)
             self.tries += 1
             return
         self.step_move(world, dt)
@@ -2408,6 +2476,7 @@ class Unit(Entity):
                     self.x, self.y = dx, dy
             return
         if dist <= DOCK_CLAIM_PX:
+            self.tries = 0
             if world.dock_free(b, self):
                 b.docked_id = self.id
                 self.dock_id = b.id
@@ -2432,6 +2501,15 @@ class Unit(Entity):
             return
         self.harvest_state = "to_rig" if next_state == "loading" else "to_refinery"
         if self.goal is None and not self.path_pending:
+            if self.tries >= MAX_BUILD_TRIES:
+                # cannot get there (e.g. a fallen bridge, section 30): other work
+                self.tries = 0
+                if next_state == "loading":
+                    world.harvester_seek_work(self, exclude=b.id)
+                else:
+                    self._go_refinery(world, exclude=b.id)
+                return
+            self.tries += 1
             self.set_goal(world, dx, dy)
         self.step_move(world, dt)
 
@@ -2469,6 +2547,7 @@ class Unit(Entity):
         ref = world.nearest_refinery(self.owner, self.x, self.y, exclude)
         self.order = "harvest"
         self.wait_t = 0.0
+        self.tries = 0
         if ref is None:
             # no refinery: wait where we are and retry later
             self.refinery_id = -1
@@ -2531,6 +2610,7 @@ class Unit(Entity):
         self.scoop_pos = None
         self.field_auto = False
         self.wait_t = 0.0
+        self.tries = 0
         if self.cargo >= self.defn.cargo_capacity - 1e-6:
             self._go_refinery(world)
             return
@@ -2545,6 +2625,7 @@ class Unit(Entity):
         self.refinery_id = refinery.id
         self.harvest_state = "to_refinery"
         self.wait_t = 0.0
+        self.tries = 0
         self.set_goal(world, *refinery.dock)
 
     # -- pads (repair station, heliport) ---------------------------------------
@@ -3294,6 +3375,12 @@ class Unit(Entity):
         if self.order == "repair_building":
             return "Repairing building" if self.fix_state == "repairing" else \
                 "Driving to repair"
+        if self.order == "rebuild_bridge":
+            if self.fix_state == "rebuilding":
+                return f"Rebuilding bridge {int(self.bridge_progress * 100)}%"
+            if self.fix_state == "repairing":
+                return "Repairing bridge"
+            return "Driving to the bridge"
         if (not self.fire_on_sight and self.order in ("idle", "guard") and self.defn.stealth
                 is not None):
             return "Idle - hidden, fire on sight off" if self.hidden else \
@@ -3362,7 +3449,8 @@ class Unit(Entity):
         if self.order == "board":
             return "Boarding"
         if self.order == "attack_ground":
-            return "Firing at the ground"
+            return "Firing at the bridge" if self.fire_bridge is not None else \
+                "Firing at the ground"
         if self.order == "bombard":
             return "Bombarding the mark"
         if self.order == "ram":

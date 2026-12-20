@@ -14,7 +14,7 @@ Two parts, both independent of the simulation (no ``world`` / ``entities``):
 
 Typical use (the caller debounces option changes itself)::
 
-    key = cache.request(seed, "giant", 6, "mid", "mountain")
+    key = cache.request(seed, "giant", 6, "mid", "mountain", "high")
     m = cache.get(key)
     if m is None:
         draw "Generating..." (or cache.error(key))
@@ -30,13 +30,18 @@ from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
 import pygame
 
 from . import data
-from .mapgen import MOUNTAIN, WATER, GameMap
-from .settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_LEVELS
+from .mapgen import BRIDGE, GENERATOR_VERSION, MOUNTAIN, WATER, GameMap
+from .settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_LEVELS, WATER_LEVELS
 from .terrain import MINIMAP_COLORS
 
 Color = Tuple[int, int, int]
-Key = Tuple[int, int, int, str, str]
+#: (seed, size, players, resources, map type[, water]): the water level is
+#: only appended when it is not "normal" (keys of normal maps keep 5 fields)
+Key = Tuple
 
+#: colours of a bridge over the water (deck, dark edge), section 30
+BRIDGE_DECK = (196, 186, 160)
+BRIDGE_EDGE = (30, 27, 24)
 #: colour of an oil field dot (with a light rim so it shows on dark ground)
 OIL_DOT = (12, 10, 10)
 OIL_RIM = (210, 180, 90)
@@ -61,7 +66,7 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
             c = pal[tt]
             if tt == MOUNTAIN:
                 k = 0.75 + hs[i] / 64.0 * 0.55
-            elif tt == WATER:
+            elif tt == WATER or tt == BRIDGE:     # decks are drawn on top
                 k = 1.0 - min(4, wdepth[i] if wdepth else 1) * 0.07
             else:
                 # lit from the top left: brighter where the ground rises
@@ -105,6 +110,7 @@ def render_preview(game_map: GameMap, size_px: int,
     else:
         surf = pygame.transform.smoothscale(small, (size_px, size_px))
     sc = size_px / m.width
+    draw_bridges(surf, m, sc)
     # oil fields
     rad = max(2, int(round(sc * 1.4)))
     for f in m.oil_fields:
@@ -122,6 +128,26 @@ def render_preview(game_map: GameMap, size_px: int,
         col = tuple(pal[p % len(pal)]) if pal else (220, 220, 220)
         draw_start_marker(surf, (int((sx + 1.5) * sc), int((sy + 1.5) * sc)), mr, col, p + 1)
     return surf
+
+
+def draw_bridges(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
+                 oy: float = 0.0) -> None:
+    """The bridges of ``m`` (generator 2+; standing decks) as short light
+    lines across the water at ``sc`` px per tile."""
+    for bd in getattr(m, "bridges", ()) or ():
+        if not m.bridge_intact(bd.id):
+            continue
+        tx, ty, w, h = bd.rect_tiles()
+        if bd.horizontal:
+            a = (ox + (tx - 0.4) * sc, oy + (ty + h / 2.0) * sc)
+            b = (ox + (tx + w + 0.4) * sc, a[1])
+        else:
+            a = (ox + (tx + w / 2.0) * sc, oy + (ty - 0.4) * sc)
+            b = (a[0], oy + (ty + h + 0.4) * sc)
+        thick = max(1, int(round(sc * bd.width * 0.8)))
+        if thick >= 2:
+            pygame.draw.line(surf, BRIDGE_EDGE, a, b, thick + 2)
+        pygame.draw.line(surf, BRIDGE_DECK, a, b, thick)
 
 
 def draw_start_marker(surf: pygame.Surface, pos: Tuple[int, int], radius: int,
@@ -146,18 +172,29 @@ def draw_start_marker(surf: pygame.Surface, pos: Tuple[int, int], radius: int,
 # ---------------------------------------------------------------------------
 
 def make_key(seed: int, size, num_players: int, resources: str = "mid",
-             map_type: str = "mixed") -> Key:
-    """Normalised cache key: equal keys always give the same map."""
+             map_type: str = "mixed", water: str = "normal") -> Key:
+    """Normalised cache key: equal keys always give the same map.  The
+    water level is appended only when it is not "normal"."""
     if isinstance(size, str):
         size = MAP_SIZES.get(size, MAP_SIZES["medium"])
-    return (int(seed), int(size), max(1, min(MAX_PLAYERS, int(num_players))),
-            resources if resources in RESOURCE_LEVELS else "mid",
-            map_type if map_type in MAP_TYPES else "mixed")
+    key = (int(seed), int(size), max(1, min(MAX_PLAYERS, int(num_players))),
+           resources if resources in RESOURCE_LEVELS else "mid",
+           map_type if map_type in MAP_TYPES else "mixed")
+    if water in WATER_LEVELS and water != "normal":
+        key += (water,)
+    return key
+
+
+def key_water(key: Key) -> str:
+    """The water level of a preview key."""
+    return key[5] if len(key) > 5 else "normal"
 
 
 def _generate(key: Key) -> GameMap:
-    seed, size, np_, resources, map_type = key
-    return GameMap.generate(seed, size, np_, resources=resources, map_type=map_type)
+    """The map a new game with these options plays on (the newest generator)."""
+    seed, size, np_, resources, map_type = key[:5]
+    return GameMap.generate(seed, size, np_, resources=resources, map_type=map_type,
+                            water=key_water(key), generator=GENERATOR_VERSION)
 
 
 class PreviewCache:
@@ -197,9 +234,9 @@ class PreviewCache:
 
     # -- requests ---------------------------------------------------------
     def request(self, seed: int, size, num_players: int, resources: str = "mid",
-                map_type: str = "mixed") -> Key:
+                map_type: str = "mixed", water: str = "normal") -> Key:
         """Ask for a map; returns its key (generation runs in the background)."""
-        k = make_key(seed, size, num_players, resources, map_type)
+        k = make_key(seed, size, num_players, resources, map_type, water)
         with self._lock:
             # the latest request wins: an older waiting one is dropped even
             # when this one needs no new generation (already cached, or the
@@ -330,5 +367,5 @@ def caption(size, map_type: str, num_players: int) -> str:
             f" - {int(num_players)} players")
 
 
-__all__ = ["render_preview", "draw_start_marker", "PreviewCache", "make_key", "caption",
-           "OIL_DOT", "OIL_RIM"]
+__all__ = ["render_preview", "draw_start_marker", "draw_bridges", "PreviewCache", "make_key",
+           "key_water", "caption", "OIL_DOT", "OIL_RIM", "BRIDGE_DECK"]
