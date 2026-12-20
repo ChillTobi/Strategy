@@ -17,6 +17,11 @@ looks like a path (contains a directory separator or ends in ``.sav`` /
 ``seed``, ``game_time``, ``camera`` ([x, y] world px), ``date`` (unix time),
 ``players`` (count, section 26), ``map_type``, ``weather`` and ``water``
 (section 32; older saves lack the last four: 2, "mixed", "clear", "normal").
+``water`` is one of ``settings.WATER_LEVELS``: "normal", "high", "lakes" or
+"islands" (section 47; the last two need map generator 4).  A save whose map
+was made by a newer generator or with an unknown water level is refused
+("This save needs a newer version of the game") instead of being loaded onto
+a different map.
 """
 from __future__ import annotations
 
@@ -29,7 +34,7 @@ import time
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from . import data
-from .settings import MAX_PLAYERS, saves_dir
+from .settings import MAX_PLAYERS, WATER_LEVELS, saves_dir
 
 SAVE_FORMAT_VERSION = 1
 SAVE_FORMAT_ID = "wasteland-save"
@@ -176,6 +181,21 @@ def _check_version(doc: dict) -> None:
     wv = world.get("version", WORLD_VERSION)
     if wv != WORLD_VERSION:
         raise SaveError(f"Incompatible world data version {wv}")
+    _check_generator(world.get("map"))
+
+
+def _check_generator(m) -> None:
+    """Refuse a map made by a newer generator or with a water level this
+    build does not know: an older generator would silently draw a different
+    map under the saved units (section 47)."""
+    if not isinstance(m, dict):
+        return                             # damaged: World.from_dict reports it
+    from .mapgen import GENERATOR_VERSION
+    gen = m.get("generator", 1)
+    if isinstance(gen, int) and not isinstance(gen, bool) and gen > GENERATOR_VERSION:
+        raise SaveError("This save needs a newer version of the game")
+    if "water" in m and m.get("water") not in WATER_LEVELS:
+        raise SaveError("This save needs a newer version of the game")
 
 
 def read_meta(path_or_slot: Slot) -> dict:

@@ -40,8 +40,10 @@ class V4Duel:
     every AI move order whose destination burns."""
 
     def __init__(self, seed, size, d0, d1, faction="coalition"):
+        # generator 3: these duels pin the maps they were tuned on (generator 4
+        # adds plateaus and landmarks, which changes how the seeded games play out)
         self.world = w = World(seed, size, human_faction=faction, difficulty=d1,
-                               fog_of_war=True)
+                               fog_of_war=True, generator=3)
         w.players[0].is_ai = True
         self.ais = [AIController(w, 0, d0), AIController(w, 1, d1)]
         self.built = [Counter(), Counter()]

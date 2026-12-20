@@ -14,6 +14,9 @@ Features
   when buildings change.  A request whose goal lies in another component, or
   on a blocked tile, is redirected to the nearest tile reachable from the
   start - unreachable goals therefore never trigger a full-map search.
+  Goals whose ring search finds nothing (far across an ocean, section 47)
+  are cached per 4x4 block and fall back to the nearest tile of the start's
+  component (:meth:`PathFinder.far_goal_tile`): the unit drives to its shore.
 * An expansion cap; when it is hit the path to the explored node closest to
   the goal is returned.
 * Sliced searches (:meth:`PathFinder.start_search`): one long search can be
@@ -27,6 +30,9 @@ Features
   around a fire when a reasonable detour exists and goes through it
   otherwise (a unit is never trapped); smoothing never cuts a corner
   through a burning tile.
+* A static cost layer under it (radiation zones, see
+  :meth:`PathFinder.add_static_cost`): fires come and go on top of it
+  without erasing it; smoothing never cuts through it either.
 
 Everything is deterministic and pure Python.
 """
@@ -49,6 +55,12 @@ SMOOTH_REACH_PX = 16 * TILE
 #: line-of-sight samples (see ``PathFinder.work``) that cost about as much
 #: time as one A* expansion
 LINE_STEPS_PER_EXPANSION = 5
+#: default radius (tiles) of :meth:`PathFinder.nearest_passable`
+NEAR_RADIUS = 64
+#: most entries of the unreachable-goal cache before it is emptied
+NEAR_CACHE_MAX = 4096
+#: "not computed yet" marker of the unreachable-goal cache
+_UNSET = object()
 
 Waypoint = Tuple[float, float]
 
@@ -92,6 +104,22 @@ class PathFinder:
         # components of the terrain alone (buildings ignored; bridges count)
         self._tcomp: List[int] = []
         self._tcomp_dirty = True
+        #: bumped whenever the terrain components may change (a deck falls or
+        #: is rebuilt: :meth:`set_terrain`; :meth:`reset_static`); callers
+        #: cache terrain-component derived data on it (section 47)
+        self.tcomp_version = 0
+        #: bumped by :meth:`reset_static` only (the whole terrain re-read)
+        self.static_version = 0
+        #: unreachable-goal cache (section 47): ``(gx >> 2, gy >> 2, comp)`` ->
+        #: fallback tile (or None) of a 4x4 goal block that has no tile of
+        #: ``comp`` within ``NEAR_RADIUS + 3`` (so every goal of the block
+        #: fails the ring search); emptied whenever ``_comp`` is relabelled
+        self._near_cache: dict = {}
+        #: exact goals whose ring search failed but whose block could not be
+        #: proven to fail: ``(gx, gy, comp)`` -> fallback tile (or None)
+        self._near_exact: dict = {}
+        #: failed ring searches so far (statistics for tests / profiling)
+        self.near_failures = 0
         # neighbour table: (offset, cost, ortho_a, ortho_b) - ortho 0 = straight move
         self._nbrs = (
             (1, 1.0, 0, 0), (-1, 1.0, 0, 0), (pw, 1.0, 0, 0), (-pw, 1.0, 0, 0),
@@ -111,6 +139,11 @@ class PathFinder:
         self.fire_tiles = 0
         #: extra cost of one burning tile (World sets data.FIRE_PATH_COST)
         self.fire_cost = 8.0
+        #: static cost layer (radiation zones, section 46): ``extra`` is
+        #: ``base`` plus the fire cost of burning tiles; fires never erase it
+        self.base = [0.0] * self.size
+        #: tiles with a static cost (0: the layer is empty)
+        self.base_tiles = 0
 
     # ------------------------------------------------------------------
     # grid access
@@ -159,6 +192,7 @@ class PathFinder:
         if self.static[i] != s:
             self.static[i] = s
             self._tcomp_dirty = True
+            self.tcomp_version += 1
         new = 1 if (s and self._blocked_count[i] == 0) else 0
         if new != self.grid[i]:
             self.grid[i] = new
@@ -179,17 +213,46 @@ class PathFinder:
         self.fire[i] = new
         if old == 0:
             self.fire_tiles += 1
-            self.extra[i] = self.fire_cost
+            self.extra[i] = self.base[i] + self.fire_cost
         elif new == 0:
             self.fire_tiles -= 1
-            self.extra[i] = 0.0
+            self.extra[i] = self.base[i]
 
     def clear_fire(self) -> None:
-        """Remove the whole cost overlay."""
+        """Remove the whole fire overlay (the static cost layer stays)."""
         if self.fire_tiles:
             self.fire = bytearray(self.size)
-            self.extra = [0.0] * self.size
+            self.extra = list(self.base)
             self.fire_tiles = 0
+
+    def add_static_cost(self, tx: int, ty: int, cost: float) -> None:
+        """Add ``cost`` to the static A* cost of tile (tx, ty) (radiation,
+        section 46): the tile stays passable, fires add on top of it."""
+        if not (0 <= tx < self.width and 0 <= ty < self.height) or cost == 0.0:
+            return
+        i = (ty + 1) * self.pw + tx + 1
+        old = self.base[i]
+        new = max(0.0, old + cost)
+        self.base[i] = new
+        if old <= 0.0 < new:
+            self.base_tiles += 1
+        elif new <= 0.0 < old:
+            self.base_tiles -= 1
+        self.extra[i] = new + (self.fire_cost if self.fire[i] else 0.0)
+
+    def clear_static_cost(self) -> None:
+        """Remove the whole static cost layer (fires stay)."""
+        if self.base_tiles:
+            self.base = [0.0] * self.size
+            self.base_tiles = 0
+            fc = self.fire_cost
+            self.extra = [fc if f else 0.0 for f in self.fire]
+
+    def static_cost(self, tx: int, ty: int) -> float:
+        """Static A* cost of tile (tx, ty) (0 outside every zone)."""
+        if 0 <= tx < self.width and 0 <= ty < self.height:
+            return self.base[(ty + 1) * self.pw + tx + 1]
+        return 0.0
 
     def burning(self, tx: int, ty: int) -> bool:
         """Is tile (tx, ty) inside a burning field?"""
@@ -209,6 +272,8 @@ class PathFinder:
                     static[row + tx] = 1
         self.static = static
         self._tcomp_dirty = True
+        self.tcomp_version += 1
+        self.static_version += 1
         for i in range(self.size):
             self.grid[i] = 1 if (static[i] and self._blocked_count[i] == 0) else 0
         self._comp_dirty = True
@@ -221,6 +286,9 @@ class PathFinder:
             return self._comp
         self._comp = self._label(self.grid)
         self._comp_dirty = False
+        if self._near_cache or self._near_exact:
+            self._near_cache = {}
+            self._near_exact = {}
         return self._comp
 
     def terrain_component(self, tx: int, ty: int) -> int:
@@ -267,25 +335,42 @@ class PathFinder:
         return ca != 0 and ca == self.component(bx, by)
 
     def nearest_passable(self, tx: int, ty: int, comp: int = 0,
-                         max_radius: int = 64) -> Optional[Tuple[int, int]]:
+                         max_radius: int = NEAR_RADIUS) -> Optional[Tuple[int, int]]:
         """Nearest passable tile to (tx, ty), optionally in component ``comp``.
 
         Searches square rings of growing radius and returns the closest
-        (Euclidean) candidate of the first ring that has any.
+        (Euclidean) candidate of the first ring that has any.  With ``comp``
+        a goal block known to be far from every tile of ``comp`` answers
+        None at once (the unreachable-goal cache, section 47; exact: it only
+        holds blocks proven to fail for every goal in them).
         """
         comps = self._components() if comp else None
-        grid = self.grid
         w, h = self.width, self.height
         tx = min(max(tx, 0), w - 1)
         ty = min(max(ty, 0), h - 1)
-        for r in range(0, max_radius + 1):
+        if comps is not None and max_radius <= NEAR_RADIUS:
+            if ((tx >> 2, ty >> 2, comp) in self._near_cache
+                    or (tx, ty, comp) in self._near_exact):
+                return None
+        best = self._ring_scan(tx, ty, comps, comp, 0, max_radius)
+        if best is None and comps is not None and max_radius == NEAR_RADIUS:
+            self._note_far(tx, ty, comp, comps)
+        return best
+
+    def _ring_scan(self, tx: int, ty: int, comps, comp: int, r0: int,
+                   r1: int) -> Optional[Tuple[int, int]]:
+        """The ring search of :meth:`nearest_passable` over radii r0..r1."""
+        grid = self.grid
+        w, h = self.width, self.height
+        pw = self.pw
+        for r in range(r0, r1 + 1):
             best = None
             bestd = 1e18
             x0, x1, y0, y1 = tx - r, tx + r, ty - r, ty + r
             for y in range(max(0, y0), min(h - 1, y1) + 1):
                 edge = y == y0 or y == y1
                 xs = range(max(0, x0), min(w - 1, x1) + 1) if edge else (x0, x1)
-                row = (y + 1) * self.pw + 1
+                row = (y + 1) * pw + 1
                 for x in xs:
                     if x < 0 or x >= w:
                         continue
@@ -303,6 +388,49 @@ class PathFinder:
             if x0 < 0 and y0 < 0 and x1 >= w and y1 >= h:
                 break
         return None
+
+    def _note_far(self, tx: int, ty: int, comp: int, comps) -> None:
+        """The ring search for goal (tx, ty) in ``comp`` failed: remember it.
+        When the next 3 rings are empty too, no goal of its 4x4 block can
+        reach a tile of ``comp`` within ``NEAR_RADIUS`` (their squares lie
+        inside this one), so the whole block is cached; else only this goal."""
+        self.near_failures += 1
+        if len(self._near_cache) + len(self._near_exact) >= NEAR_CACHE_MAX:
+            self._near_cache = {}
+            self._near_exact = {}
+        if self._ring_scan(tx, ty, comps, comp, NEAR_RADIUS + 1, NEAR_RADIUS + 3) is None:
+            self._near_cache.setdefault((tx >> 2, ty >> 2, comp), _UNSET)
+        else:
+            self._near_exact.setdefault((tx, ty, comp), _UNSET)
+
+    def far_goal_tile(self, tx: int, ty: int, comp: int) -> Optional[Tuple[int, int]]:
+        """Fallback of a goal (tx, ty) whose ring search for ``comp`` failed
+        (section 47): the nearest tile of ``comp`` to the goal's 4x4 block,
+        from a search over the rest of the map, cached per block - so a far
+        click across an ocean takes the unit to its nearest shore.  The
+        answer depends on the block only (deterministic whatever the cache
+        holds).  None if ``comp`` has no tile at all."""
+        comps = self._components()
+        w, h = self.width, self.height
+        tx = min(max(tx, 0), w - 1)
+        ty = min(max(ty, 0), h - 1)
+        key = (tx >> 2, ty >> 2, comp)
+        cache = self._near_cache
+        hit = cache.get(key, _UNSET) if key in cache else self._near_exact.get(
+            (tx, ty, comp), _UNSET)
+        if hit is not _UNSET:
+            return hit
+        # the block's centre lies within 3 tiles of every goal of the block,
+        # whose search found nothing within NEAR_RADIUS: nothing of ``comp``
+        # within NEAR_RADIUS - 3 of the centre either
+        cx = min((tx >> 2) * 4 + 2, w - 1)
+        cy = min((ty >> 2) * 4 + 2, h - 1)
+        best = self._ring_scan(cx, cy, comps, comp, NEAR_RADIUS - 3, max(w, h))
+        if key in cache:
+            cache[key] = best
+        elif (tx, ty, comp) in self._near_exact:
+            self._near_exact[(tx, ty, comp)] = best
+        return best
 
     # ------------------------------------------------------------------
     # A*
@@ -322,7 +450,10 @@ class PathFinder:
         if self.component(gx, gy) != comp:
             near = self.nearest_passable(gx, gy, comp)
             if near is None:
-                return sx, sy, sx, sy
+                # far across the water (section 47): the nearest shore
+                near = self.far_goal_tile(gx, gy, comp)
+                if near is None:
+                    return sx, sy, sx, sy
             gx, gy = near
         return sx, sy, gx, gy
 
@@ -382,9 +513,10 @@ class PathFinder:
                    clearance: float = 10.0, avoid_fire: bool = True) -> bool:
         """True if a unit of half-width ``clearance`` (px) can drive straight
         from (x0, y0) to (x1, y1) without touching a blocked tile (nor, with
-        ``avoid_fire``, a burning one: the line's centre must stay out of
-        the cost overlay)."""
+        ``avoid_fire``, a burning one or one of the static cost layer: the
+        line's centre must stay out of the cost overlay)."""
         fire = self.fire if (avoid_fire and self.fire_tiles) else None
+        base = self.base if (avoid_fire and self.base_tiles) else None
         dx = x1 - x0
         dy = y1 - y0
         length = math.hypot(dx, dy)
@@ -409,10 +541,9 @@ class PathFinder:
                 ty = int((cy + oy) // TILE)
                 if tx < 0 or ty < 0 or tx >= w or ty >= h or not grid[(ty + 1) * pw + tx + 1]:
                     return False
-            if fire is not None:
-                tx = int(cx // TILE)
-                ty = int(cy // TILE)
-                if fire[(ty + 1) * pw + tx + 1]:
+            if fire is not None or base is not None:
+                j = (int(cy // TILE) + 1) * pw + int(cx // TILE) + 1
+                if (fire is not None and fire[j]) or (base is not None and base[j] > 0.0):
                     return False
         return True
 

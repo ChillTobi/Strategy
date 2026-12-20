@@ -252,6 +252,8 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               targets_ground=False, targets_air=True, turret=True, hit_chance=0.8),
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
               turret=True),
+    # old military base (section 46): the base's own mounted gun (no turret model)
+    WeaponDef("base_mg", "Mounted Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950),
     # Raiders' Lamp Tower (section 39): a flame cannon instead of the autocannon. Shorter range,
     # hotter against infantry and light vehicles, a constant 2 s stream then a short rest
     WeaponDef("tower_flame", "Lamp Flamer", 16, 4.5, 0.3, "flamer", "flame", 360,
@@ -1022,6 +1024,7 @@ _UNIT_BASE = {
                         sabotage=SabotageDef(plant_time=1.0, fuse=3.0),
                         dig=DigDef(), knife=KnifeDef(), remote_charge=RemoteChargeDef(),
                         factions=("raiders",), storm_immune=True,
+                        immune_warheads=("radiation",),
                         description="Hidden infantry that digs into the sand. Plants a charge "
                                     "on a building (3 s fuse, then it is destroyed; the main "
                                     "building is badly damaged) or a remote charge on a "
@@ -1154,7 +1157,8 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
             kw = dict(base)
             if fid == "raiders":
                 kw["armor"] = _RAIDER_ARMOR.get(role, kw["armor"])
-                kw["immune_warheads"] = _RAIDER_IMMUNE.get(role, ())
+                kw["immune_warheads"] = tuple(kw.get("immune_warheads", ())) + \
+                    _RAIDER_IMMUNE.get(role, ())
                 if role == "heavy_heli":
                     kw["abilities"] = tuple(kw.get("abilities", ())) + ("scanner",)
                     kw["scanner"] = ScannerDef()
@@ -1402,6 +1406,39 @@ _BUILDING_BASE = {
                           garrison=12, sellable=False, counts_for_victory=False,
                           description="Fortified tower block: holds 12 infantry that shoot "
                                       "out of it."),
+    # old-world landmarks (section 46): garrison sites on generator 4 maps,
+    # never built; the holder (the side whose infantry is inside) gets a bonus
+    "garrison_military": dict(footprint=(3, 3), hp=3000, cost=0,
+                              build_time=0, power=0, sight=10, garrison=12,
+                              weapons=("base_mg",), sellable=False, buildable=False,
+                              counts_for_victory=False,
+                              description="Old military base: holds 12 infantry and fires "
+                                          "its own mounted autocannon while held. The first "
+                                          "side to take it finds a loot cache of oil."),
+    "garrison_station": dict(footprint=(4, 2), hp=1500, cost=0,
+                             build_time=0, power=0, sight=9, garrison=10, sellable=False,
+                             buildable=False, counts_for_victory=False,
+                             description="Train station: holds 10 infantry. While held, "
+                                         "the holder's ground units drive faster on the "
+                                         "old railways."),
+    "garrison_airport": dict(footprint=(4, 2), hp=1500, cost=0,
+                             build_time=0, power=0, sight=12, garrison=6, sellable=False,
+                             buildable=False, counts_for_victory=False, rearms_aircraft=True,
+                             description="Old airport: holds 6 infantry. While held, the "
+                                         "holder's helicopters land on it to rearm and are "
+                                         "repaired there for free."),
+    "garrison_hospital": dict(footprint=(4, 3), hp=1400, cost=0,
+                              build_time=0, power=0, sight=8, garrison=8, sellable=False,
+                              buildable=False, counts_for_victory=False,
+                              description="Old hospital: holds 8 infantry. While held, the "
+                                          "holder's infantry nearby and inside heals."),
+    "garrison_nuclear": dict(footprint=(3, 3), hp=2000, cost=0,
+                             build_time=0, power=0, sight=8, garrison=5, sellable=False,
+                             buildable=False, counts_for_victory=False,
+                             description="Nuclear plant: holds 5 infantry. Its radiation "
+                                         "hurts every ground unit nearby. A bulldozer can "
+                                         "take uranium from it: +200 energy for good per "
+                                         "load delivered to a main building or power plant."),
     "science_center": dict(footprint=(3, 3), hp=1200, cost=1500, build_time=24, power=-50,
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
@@ -1446,6 +1483,11 @@ UNIT_ROLES = tuple(r for r in ALL_UNIT_ROLES if r not in PENDING_MODEL_ROLES)
 BUILDING_ROLES = tuple(r for r in ALL_BUILDING_ROLES if r not in PENDING_MODEL_ROLES)
 CONSTRUCTION_MENU = tuple(r for r in _CONSTRUCTION_ORDER if r not in PENDING_MODEL_ROLES)
 
+#: old-world landmarks (section 46): the same names for both factions
+_LANDMARK_NAMES = dict(garrison_military="Old Military Base", garrison_station="Train Station",
+                       garrison_airport="Old Airport", garrison_hospital="Old Hospital",
+                       garrison_nuclear="Nuclear Plant")
+
 _BUILDING_NAMES = {
     "coalition": dict(main_building="Command Center", power_plant="Power Plant",
                       refinery="Refinery", oil_rig="Oil Rig", barracks="Barracks",
@@ -1456,7 +1498,7 @@ _BUILDING_NAMES = {
                       science_center="Science Center", oil_reservoir="Oil Reservoir",
                       missile_launcher="Cruise Missile Launcher",
                       garrison_low="Watch Post", garrison_mid="Fortified House",
-                      garrison_high="Bunker Tower"),
+                      garrison_high="Bunker Tower", **_LANDMARK_NAMES),
     "raiders": dict(main_building="Stronghold", power_plant="Scrap Generator",
                     refinery="Crude Refinery", oil_rig="Oil Derrick", barracks="Raider Camp",
                     light_tower="Lamp Tower", vehicle_factory="Chop Shop",
@@ -1466,7 +1508,7 @@ _BUILDING_NAMES = {
                     science_center="Tinker Lab", missile_launcher="Scrap Missile Rack",
                     oil_reservoir="Fuel Tank",
                     garrison_low="Lookout Shack", garrison_mid="Scrap Fort",
-                    garrison_high="Junk Citadel"),
+                    garrison_high="Junk Citadel", **_LANDMARK_NAMES),
 }
 
 _BUILDING_MODS = {  # (hp mult, cost mult)
@@ -1536,6 +1578,53 @@ BARREL_BLAST_RADIUS = 2.6        # tiles for a full barrel (1000 oil)
 BARREL_BLAST_MIN_RADIUS = 1.1    # tiles for the smallest one
 BARREL_BLAST_DAMAGE = 230.0      # at the centre of a full barrel; linear falloff
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
+
+# -- plateaus / high ground (generator 4 maps, ARCHITECTURE.md section 45) ----
+MAX_TERRAIN_LEVEL = 2
+ELEV_RANGE_BONUS = 0.15     # +range per level the shooter stands above a ground target
+ELEV_SIGHT_BONUS = 0.15     # +sight per level the viewer stands on
+ELEV_RANGE_MULT = tuple(1.0 + ELEV_RANGE_BONUS * k for k in range(MAX_TERRAIN_LEVEL + 1))
+ELEV_SIGHT_MULT = tuple(1.0 + ELEV_SIGHT_BONUS * k for k in range(MAX_TERRAIN_LEVEL + 1))
+
+
+def elev_range_mult(shooter_level: int, target_level: int) -> float:
+    """Range factor of a shooter on ``shooter_level`` against a ground target
+    on ``target_level`` (levels < 0: air layer, no bonus)."""
+    d = shooter_level - target_level
+    if d <= 0 or target_level < 0 or shooter_level < 0:
+        return 1.0
+    return ELEV_RANGE_MULT[min(d, MAX_TERRAIN_LEVEL)]
+
+
+# -- old-world landmarks (generator 4 maps, ARCHITECTURE.md section 46) --------
+LANDMARK_KINDS = ("military", "station", "airport", "hospital", "nuclear")
+#: core footprint (garrison site, building role "garrison_<kind>") per kind
+LANDMARK_FOOTPRINT: Dict[str, Tuple[int, int]] = {
+    "military": (3, 3), "station": (4, 2), "airport": (4, 2), "hospital": (4, 3),
+    "nuclear": (3, 3)}
+assert all(_BUILDING_BASE["garrison_" + k]["footprint"] == v for k, v in LANDMARK_FOOTPRINT.items())
+MILITARY_LOOT = 1500            # oil, once, to the first player that takes the base
+HOSPITAL_RADIUS = 6.0           # tiles from the footprint edge
+HOSPITAL_HEAL = 4.0             # hp/s, own infantry nearby
+HOSPITAL_HEAL_INSIDE = 8.0      # hp/s, the garrison
+HOSPITAL_EVERY = 0.5            # s between heal passes
+HOSPITAL_PULSE = 1.0            # s between "hospital_heal" events
+AIRPORT_REPAIR = 0.02           # share of max hp per s for own aircraft landed on it
+RAIL_HOLDER_MULT = 1.25         # station holder's ground units on railway tiles
+RAD_RADIUS: Dict[int, float] = {64: 4.5, 96: 5.0, 128: 6.0, 160: 6.0, 196: 6.0}
+RAD_CORE = 0.4                  # full strength inside RAD_CORE * radius
+RAD_DPS: Dict[str, float] = {"infantry": 8.0, "light": 6.0, "medium": 5.0, "heavy": 3.0}
+RAD_PATH_COST = 3.0             # extra A* cost per tile inside the zone (core x2)
+RAD_EVENT_GAP = 10.0            # s between "radiation" warnings per player
+CRATE_RAD_RADIUS = 1.5          # tiles around a dropped uranium crate (DPS x 0.5)
+URANIUM_PER_SITE = 3
+URANIUM_LOAD_TIME = 8.0         # s at the site
+URANIUM_PICKUP_TIME = 2.0       # s for a dropped crate
+URANIUM_ENERGY = 200            # permanent energy per delivered load (stacks)
+URANIUM_SPEED_MULT = 0.8        # a loaded bulldozer drives slower
+URANIUM_REACH = 2.0             # tiles from the delivery building
+URANIUM_TARGET_ROLES = ("main_building", "power_plant")
+
 
 # -- bridges (generator 2 maps, ARCHITECTURE.md section 32) -------------------
 #: neutral: anybody's explosives wear them down, anybody's bulldozer rebuilds

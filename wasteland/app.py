@@ -2,7 +2,7 @@
 
 ``python main.py [--windowed|--fullscreen] [--seed N] [--quickstart FACTION]
 [--difficulty D] [--map-size S] [--players N] [--map-type T] [--weather W]
-[--water normal|high] [--no-sound]``
+[--water normal|high|lakes|islands] [--no-sound]``
 
 Structure
 ---------
@@ -179,6 +179,7 @@ class GameScene(Scene):
         m = world.map
         self.camera = Camera(0, 0, pygame.Rect(0, 0, W - sw, H), m.width * TILE,
                              m.height * TILE)
+        self.camera.set_map(m)              # plateaus: ground picking (section 45)
         self.input = InputController(self)
         self.hud = Sidebar(self, pygame.Rect(W - sw, 0, sw, H))
         cam = meta.get("camera")
@@ -431,7 +432,7 @@ class GameScene(Scene):
     def draw(self, surf: pygame.Surface) -> None:
         inp = self.input
         mp = self.app.mouse_pos
-        self.renderer.mouse_world = (self.camera.screen_to_world(*mp)
+        self.renderer.mouse_world = (self.camera.screen_to_ground(*mp)
                                      if self.camera.view_rect.collidepoint(mp) else None)
         self.renderer.group_labels = inp.group_labels()
         self.renderer.draw(surf, self.camera, self.pid, inp.selection, inp.hover_id,
@@ -560,6 +561,10 @@ class LoadingScene(Scene):
             game.notify("Game loaded", "good")
         else:
             game.notify("Construct a power plant, a refinery and an oil rig", "info")
+            from .menus import WATER_HINTS
+            hint = WATER_HINTS.get(getattr(world, "water", "normal"))
+            if hint:
+                game.notify(hint, "info")
 
     def update(self, dt: float) -> None:
         self.app.backdrop.update(dt, self.app.screen.get_size())
@@ -703,6 +708,10 @@ class App:
     def ctrl_held(self) -> bool:
         return bool(self.keys_down & {pygame.K_LCTRL, pygame.K_RCTRL}) or \
             bool(pygame.key.get_mods() & pygame.KMOD_CTRL)
+
+    def alt_held(self) -> bool:
+        return bool(self.keys_down & {pygame.K_LALT, pygame.K_RALT}) or \
+            bool(pygame.key.get_mods() & pygame.KMOD_ALT)
 
     def mouse_focused(self) -> bool:
         """Does the window have mouse focus (edge scrolling)?"""
@@ -961,8 +970,9 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--weather", choices=WEATHERS, default=None,
                    help="weather for --quickstart (default: from settings)")
     p.add_argument("--water", choices=WATER_LEVELS, default=None,
-                   help="water level for --quickstart: high adds rivers and bridges "
-                        "(default: from settings)")
+                   help="water level for --quickstart: high: rivers and bridges; lakes: "
+                        "great lakes and rivers; islands: one island per player, airlift "
+                        "only (default: from settings)")
     p.add_argument("--no-sound", dest="no_sound", action="store_true", help="disable audio")
     return p.parse_args(argv)
 

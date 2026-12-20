@@ -20,7 +20,7 @@ Rules:
   missiles).  Bullets / flames do nothing (``data.BRIDGE_WARHEAD_MULT``).
 * At 0 hp the deck crumbles for ``BRIDGE_COLLAPSE_DELAY`` s and falls: its
   tiles become WATER (map + path finder), every ground unit on it dies,
-  barrels on it sink and paths across it are recomputed.
+  barrels and uranium crates on it sink and paths across it are recomputed.
 * A bulldozer (order ``"rebuild_bridge"``) rebuilds a destroyed bridge
   (paid as the work goes on, ``BRIDGE_REBUILD_COST_PER_TILE`` per deck tile)
   or repairs a damaged one; no main building is needed.
@@ -35,6 +35,10 @@ from . import data
 from .entities import BUILD_REACH_PX, point_rect_dist
 from .mapgen import WATER_SURFACE, Bridge
 from .settings import TILE
+
+#: bridge height lines (section 48: ``Bridge.high``)
+HIGH_BRIDGE_NOTE = "High bridge - ships pass under"
+LOW_BRIDGE_NOTE = "Low bridge - blocks ships"
 
 
 class BridgeMixin:
@@ -189,6 +193,21 @@ class BridgeMixin:
         """Centre (px) of the deck of bridge ``bid``."""
         return self.map.bridges[int(bid)].centre_px()
 
+    def bridge_high(self, bid) -> bool:
+        """Do ships pass under bridge ``bid`` (section 48, ``Bridge.high``)?"""
+        return bool(getattr(self.map.bridges[int(bid)], "high", False))
+
+    def bridge_height_note(self, bid) -> str:
+        """Tooltip / selection line of bridge ``bid``'s height (section 48)."""
+        return HIGH_BRIDGE_NOTE if self.bridge_high(bid) else LOW_BRIDGE_NOTE
+
+    def ship_blocked(self, tx: int, ty: int) -> bool:
+        """Navigation query for the naval units that come later (section 48):
+        :meth:`wasteland.mapgen.GameMap.ship_blocked` on the live map - the
+        decks follow :meth:`_set_deck` (collapse / rebuild / load), so a
+        fallen low bridge opens the waterway and a rebuilt one closes it."""
+        return self.map.ship_blocked(tx, ty)
+
     def bridge_seen(self, b: dict, pid: int, tx: Optional[int] = None,
                     ty: Optional[int] = None) -> bool:
         """Has player ``pid`` explored the deck of ``b`` (tile (tx, ty) of it,
@@ -328,6 +347,101 @@ class BridgeMixin:
                 return best
         return 0
 
+    # ------------------------------------------------------------------
+    # land masses (section 47: Lakes / Islands)
+    # ------------------------------------------------------------------
+    def _hq_spots(self) -> dict:
+        """pid -> (x, y) px of the player's main building (the lowest id of
+        the living ones, finished or not); cached per tick."""
+        c = getattr(self, "_hq_spot_cache", None)
+        if c is not None and c[0] == self.tick:
+            return c[1]
+        spots: dict = {}
+        for e in self.entities.values():
+            if e.kind == "building" and e.role == "main_building" and e.alive:
+                old = spots.get(e.owner)
+                if old is None or e.id < old[0]:
+                    spots[e.owner] = (e.id, e.x, e.y)
+        out = {pid: (x, y) for pid, (_i, x, y) in spots.items()}
+        self._hq_spot_cache = (self.tick, out)
+        return out
+
+    def land_comp_of(self, pid: int) -> int:
+        """Terrain component (:meth:`terrain_comp_at`) of player ``pid``'s
+        home: under its main building (terrain labels ignore buildings),
+        else at its start position.  0: unknown."""
+        spot = self._hq_spots().get(pid)
+        if spot is None:
+            starts = self.map.start_positions
+            if not 0 <= pid < len(starts):
+                return 0
+            sx, sy = starts[pid]
+            spot = ((sx + 1.5) * TILE, (sy + 1.5) * TILE)
+        return self.terrain_comp_at(spot[0], spot[1])
+
+    def land_split(self) -> bool:
+        """Are two players still in the game on different land (water or a
+        fallen bridge between their homes)?  Cached on the terrain
+        components, the defeated flags and the main building spots."""
+        alive = tuple(p.id for p in self.players if not p.defeated)
+        spots = self._hq_spots()
+        key = (self.pf.tcomp_version, alive, tuple(spots.get(pid) for pid in alive))
+        c = getattr(self, "_land_split_cache", None)
+        if c is not None and c[0] == key and c[1] is self.pf:
+            return c[2]
+        comps = {self.land_comp_of(pid) for pid in alive}
+        comps.discard(0)
+        split = len(comps) > 1
+        self._land_split_cache = (key, self.pf, split)
+        return split
+
+    def _potential_labels(self) -> List[int]:
+        """Component labels of the terrain with every bridge deck (standing
+        or fallen) counted as land; derived from the static terrain, rebuilt
+        only when the whole terrain is re-read (``pf.static_version``)."""
+        pf = self.pf
+        c = getattr(self, "_potential_cache", None)
+        if c is not None and c[0] is pf and c[1] == pf.static_version:
+            return c[2]
+        grid = bytearray(pf.static)
+        for bd in getattr(self.map, "bridges", None) or ():
+            for tx, ty in bd.tiles:
+                if 0 <= tx < pf.width and 0 <= ty < pf.height:
+                    grid[pf.index(tx, ty)] = 1
+        labels = pf._label(grid)
+        self._potential_cache = (pf, pf.static_version, labels)
+        return labels
+
+    def potential_comp_at(self, x: float, y: float) -> int:
+        """Like :meth:`terrain_comp_at` but on the land a rebuilt bridge
+        could join: every deck, standing or fallen, counts as land.  Two
+        points with different labels are cut apart by real water (an
+        Islands map: only a transport helicopter gets across); equal labels
+        with different :meth:`terrain_comp_at` mean a fallen bridge."""
+        labels = self._potential_labels()
+        pf = self.pf
+        W, H = pf.width, pf.height
+        tx, ty = int(x // TILE), int(y // TILE)
+        if 0 <= tx < W and 0 <= ty < H:
+            c = labels[pf.index(tx, ty)]
+            if c:
+                return c
+        for r in range(1, 4):
+            best, bd = 0, 1e18
+            for oy in range(-r, r + 1):
+                for ox in range(-r, r + 1):
+                    if max(abs(ox), abs(oy)) != r:
+                        continue
+                    nx, ny = tx + ox, ty + oy
+                    if not (0 <= nx < W and 0 <= ny < H):
+                        continue
+                    c = labels[pf.index(nx, ny)]
+                    if c and ox * ox + oy * oy < bd:
+                        best, bd = c, ox * ox + oy * oy
+            if best:
+                return best
+        return 0
+
     def bridge_on_tile(self, tx: int, ty: int) -> bool:
         """Is tile (tx, ty) a bridge deck (standing or not)?  Aircraft never
         land / set vehicles down there."""
@@ -407,7 +521,8 @@ class BridgeMixin:
 
     def _collapse_bridge(self, b: dict) -> None:
         """The deck of ``b`` falls into the water: tiles to WATER, ground
-        units on it die, barrels sink, paths across it are recomputed."""
+        units on it die, barrels / uranium crates sink, paths across it are
+        recomputed."""
         bid = b["id"]
         deck = set(self._set_deck(bid, False))
         b["state"] = "destroyed"
@@ -432,6 +547,12 @@ class BridgeMixin:
         if self.barrels:
             self.barrels = [br for br in self.barrels
                             if (int(br["x"] // TILE), int(br["y"] // TILE)) not in deck]
+        drops = getattr(self, "uranium_drops", None)
+        if drops:
+            # uranium crates on the deck sink with it (section 46)
+            for c in [c for c in drops if (int(c["x"] // TILE), int(c["y"] // TILE)) in deck]:
+                drops.remove(c)
+                self.emit("uranium_lost", pid=None, id=None, x=c["x"], y=c["y"], drop=c["id"])
         self._repath_through(deck)
         if by is not None and 0 <= by < len(self.players):
             st = self.players[by].stats

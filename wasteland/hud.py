@@ -56,7 +56,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
 ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "shell", "mark", "clear_mark",
                  "designate", "fire_on_sight", "mode", "td", "unload", "rearm", "land", "scanner", "repair", "sabotage",
-                 "dig", "knife", "remote", "detonate", "tanker", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
+                 "dig", "knife", "remote", "detonate", "tanker", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "td": pygame.K_PERIOD, "unload": pygame.K_u,
@@ -69,6 +69,7 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "shell": pygame.K_SLASH,
                 "fire_on_sight": pygame.K_v, "stance": pygame.K_COMMA, "dig": pygame.K_i, "knife": pygame.K_y,
                 "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g,
+                "deliver_uranium": pygame.K_h,
                 "detect": pygame.K_c, "launch_designated": pygame.K_e}
 ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G", "td": ".",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
@@ -76,7 +77,7 @@ ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
                      "clear_mark": "X", "shell": "/", "stop_fire": "W", "designate": "D", "fire_on_sight": "V", "stance": ",",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
-                     "evacuate": "Q", "detect": "C", "tanker": "G",
+                     "evacuate": "Q", "detect": "C", "tanker": "G", "deliver_uranium": "H",
                      "launch_designated": "E"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
@@ -132,6 +133,10 @@ def _mmss(t: float) -> str:
     t = max(0, int(math.ceil(t - 1e-6)))
     return f"{t // 60}:{t % 60:02d}"
 
+
+#: train tooltip line of a transport helicopter on an Islands map (section 47)
+ISLANDS_TRANSPORT_LINE = ("Islands map: the only way to move ground units to another island "
+                          "- comes out in transport mode")
 
 #: sandstorm colours (section 27)
 STORM_COL = (232, 182, 104)
@@ -393,6 +398,37 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
     """Small vector picture of an ability (about 24 x 22 px around ``center``)."""
     cx, cy = int(center[0]), int(center[1])
     dark = (12, 10, 8)
+    if kind == "uranium_badge":
+        # a small radiation trefoil (yellow disc, three dark blades)
+        pygame.draw.circle(surf, dark, (cx, cy), 7)
+        pygame.draw.circle(surf, (236, 206, 46), (cx, cy), 6)
+        for k in range(3):
+            a0 = math.radians(-90 + k * 120 - 30)
+            pts = [(cx + math.cos(a0 + j * math.radians(60) / 4) * 5.2,
+                    cy + math.sin(a0 + j * math.radians(60) / 4) * 5.2) for j in range(5)]
+            pygame.draw.polygon(surf, dark, [(cx, cy)] + pts)
+        pygame.draw.circle(surf, (236, 206, 46), (cx, cy), 2)
+        pygame.draw.circle(surf, dark, (cx, cy), 1)
+        return
+    if kind == "uranium":
+        # section 46: the radiation trefoil and a lightning bolt (energy)
+        tx, ty = cx - 3, cy
+        pygame.draw.circle(surf, dark, (tx, ty), 9)
+        pygame.draw.circle(surf, (236, 206, 46), (tx, ty), 8)
+        for k in range(3):
+            a0 = math.radians(-90 + k * 120 - 30)
+            a1 = math.radians(-90 + k * 120 + 30)
+            pts = [(tx + math.cos(a0) * 2.4, ty + math.sin(a0) * 2.4)]
+            pts += [(tx + math.cos(a0 + (a1 - a0) * j / 3) * 6.8,
+                     ty + math.sin(a0 + (a1 - a0) * j / 3) * 6.8) for j in range(4)]
+            pts.append((tx + math.cos(a1) * 2.4, ty + math.sin(a1) * 2.4))
+            pygame.draw.polygon(surf, dark, pts)
+        bolt = [(cx + 9, cy - 9), (cx + 4, cy + 1), (cx + 7, cy + 1), (cx + 5, cy + 9),
+                (cx + 11, cy - 2), (cx + 8, cy - 2)]
+        pygame.draw.polygon(surf, dark, bolt)
+        pygame.draw.polygon(surf, col, bolt, 0)
+        pygame.draw.polygon(surf, dark, bolt, 1)
+        return
     if kind == "salvo":
         for i in range(3):
             bx, by = cx - 10 + i * 6, cy + 7 - i * 3
@@ -989,11 +1025,112 @@ class Sidebar:
         if t == "storm_warning":
             eta = int(round(float(ev.get("eta", 30.0) or 0.0)))
             self.notify(f"Sandstorm in {eta} s - land your aircraft", "bad")
+            n = self.aircraft_over_water()
+            if n:
+                # section 47: far out over a lake or the sea there is no land
+                # within reach when the storm forces them down
+                self.notify(f"Sandstorm coming - {n} aircraft over open water: land them",
+                            "bad")
         elif t == "storm_start":
             self.notify("Sandstorm! Radar and recon down, sight halved, aircraft grounded",
                         "bad")
         elif t == "storm_end":
             self.notify("The sandstorm is over - radar and aircraft back", "good")
+
+    def water_train_line(self, defn) -> str:
+        """Extra train tooltip line for a transport helicopter on an Islands
+        map (section 47), else ""."""
+        if getattr(self.game.world, "water", "normal") == "islands" \
+                and getattr(defn, "can_transport", False):
+            return ISLANDS_TRANSPORT_LINE
+        return ""
+
+    def aircraft_over_water(self) -> int:
+        """The human player's aircraft in the air above WATER tiles (the
+        storm warning names them, section 47)."""
+        from .mapgen import WATER
+        world = self.game.world
+        pid = self.game.pid
+        m = world.map
+        on_ground = getattr(world, "_aircraft_on_ground", None)
+        n = 0
+        for e in world.entities.values():
+            if (e.kind != "unit" or not e.alive or e.owner != pid or not e.is_air
+                    or e.carried_by is not None or e.defn.is_object
+                    or getattr(e.defn, "storm_immune", False)):
+                continue
+            if on_ground is not None and on_ground(e):
+                continue
+            tx, ty = int(e.x // TILE), int(e.y // TILE)
+            if m.in_bounds(tx, ty) and m.tile(tx, ty) == WATER:
+                n += 1
+        return n
+
+    #: section 46: world events of the old-world landmarks and uranium
+    LANDMARK_EVENTS = ("garrison_taken", "loot_cache", "radiation", "uranium_loaded",
+                       "uranium_delivered", "uranium_dropped", "uranium_lost")
+    #: what an own captured landmark does (ticker text)
+    LANDMARK_TAKEN = {"military": "its gun position now fights for you",
+                      "station": "your ground units drive faster on railways",
+                      "airport": "your helicopters rearm and repair there",
+                      "hospital": "it heals your infantry nearby",
+                      "nuclear": "bulldozers can fetch its uranium"}
+
+    def _landmark_event(self, ev: dict) -> None:
+        """Ticker lines (and minimap pings) for the landmark / uranium events
+        (section 46): own captures with their bonus, an enemy capture the
+        player sees, loot, radiation, uranium loaded / delivered / dropped /
+        lost."""
+        game = self.game
+        pid = game.pid
+        world = game.world
+        t = ev.get("type")
+        own = ev.get("pid") == pid
+        if t == "garrison_taken":
+            kind = ev.get("landmark")
+            if not kind:
+                return          # a plain fortified ruin: no message (as before)
+            name = self._bname(ev.get("pid") if ev.get("pid") is not None else pid,
+                               "garrison_" + kind, "landmark")
+            if own:
+                self.notify(f"{name} taken - {self.LANDMARK_TAKEN.get(kind, 'bonus active')}",
+                            "good")
+            elif self._seen_at(ev):
+                self.notify(f"The enemy took the {name}", "warn")
+                self.ping(float(ev["x"]), float(ev["y"]))
+            return
+        if not own:
+            return
+        if t == "loot_cache":
+            self.notify(f"Loot cache: +{int(ev.get('oil', 0) or 0)} oil", "good")
+        elif t == "radiation":
+            self.notify("Units in radiation!", "warn")
+            if ev.get("x") is not None and ev.get("y") is not None:
+                self.ping(float(ev["x"]), float(ev["y"]))
+        elif t == "uranium_loaded":
+            left = ev.get("left")
+            where = ("bring it to the main building or a power plant")
+            if left is None:
+                self.notify(f"Uranium crate picked up - {where}", "good")
+            else:
+                self.notify(f"Uranium loaded ({int(left)} left) - {where}", "good")
+        elif t == "uranium_delivered":
+            self.notify(f"Uranium delivered: +{int(ev.get('energy', 0) or 0)} energy "
+                        f"(total +{int(ev.get('total', 0) or 0)})", "good")
+        elif t == "uranium_dropped":
+            self.notify("Uranium dropped - a bulldozer can pick it up", "warn")
+            if ev.get("x") is not None and ev.get("y") is not None:
+                self.ping(float(ev["x"]), float(ev["y"]))
+        elif t == "uranium_lost":
+            self.notify("Uranium lost in the water", "warn")
+
+    def _seen_at(self, ev: dict) -> bool:
+        """Does the player currently see the event's point?"""
+        try:
+            x, y = float(ev["x"]), float(ev["y"])
+            return self.game.world.tile_visible(self.game.pid, int(x // TILE), int(y // TILE))
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+            return False
 
     def ping(self, wx: float, wy: float) -> None:
         self.pings.append([wx, wy, 0.0])
@@ -1140,6 +1277,9 @@ class Sidebar:
             if u is not None:
                 self.ping(u.x, u.y)
             return
+        if t in self.LANDMARK_EVENTS:
+            self._landmark_event(ev)
+            return
         if t == "rig_burning" and ev.get("by") == pid and ev.get("pid") != pid:
             name = self._bname(ev.get("pid"), "oil_rig", "oil rig")
             self.notify(f"Enemy {name} set on fire", "good")
@@ -1188,7 +1328,8 @@ class Sidebar:
         elif t == "no_rearm_pad":
             self.notify("No heliport to rearm", "warn")
         elif t == "unload_failed":
-            self.notify("No room to set down", "warn")
+            self.notify("No land within reach - fly closer to the shore"
+                        if ev.get("reason") == "no_land" else "No room to set down", "warn")
         elif t == "unload" and ev.get("bailout"):
             n = int(ev.get("count", 0) or 0)
             self.notify(f"Jeep destroyed - {n} soldier{'s' if n != 1 else ''} bailed out",
@@ -1628,6 +1769,8 @@ class Sidebar:
                 out.add("dig")
             if "tanker" in d.abilities:
                 out.add("tanker")
+            if getattr(u, "uranium", 0) or getattr(u, "order", "") == "take_uranium":
+                out.add("deliver_uranium")      # section 46
             if d.knife is not None:
                 out.add("knife")
             if d.remote_charge is not None:
@@ -1762,6 +1905,9 @@ class Sidebar:
             return [u for u in units if u.defn.dig is not None]
         if ability == "tanker":
             return [u for u in units if "tanker" in u.defn.abilities]
+        if ability == "deliver_uranium":
+            return [u for u in units if getattr(u, "uranium", 0)
+                    or getattr(u, "order", "") == "take_uranium"]
         if ability == "knife":
             return [u for u in units if u.defn.knife is not None]
         if ability in ("remote", "detonate"):
@@ -2195,6 +2341,34 @@ class Sidebar:
         else:
             b.status, b.status_col = "200 OIL", Theme.TEXT_DIM
 
+    def _refresh_deliver_uranium(self, b: ActionButton, units) -> None:
+        """DELIVER URANIUM (section 46): carriers bring their load to the
+        nearest own main building / power plant; the loading progress of a
+        bulldozer at the plant / a crate shows as a bar."""
+        world = self.game.world
+        b.name, b.glyph = "DELIVER URANIUM", "uranium"
+        carriers = [u for u in units if getattr(u, "uranium", 0)]
+        loading = [world.ability_state(u.id).get("uranium", {}).get("loading")
+                   for u in units if not getattr(u, "uranium", 0)]
+        loading = [x for x in loading if x is not None]
+        b.enabled = bool(carriers)
+        if carriers:
+            if any(u.order == "deliver_uranium" for u in carriers):
+                b.status, b.status_col = "DELIVERING", Theme.AMBER
+            else:
+                b.status, b.status_col = f"{len(carriers)} LOADED" if len(carriers) > 1 \
+                    else "LOADED", Theme.GOOD
+            if all(world.uranium_target(u) is None for u in carriers):
+                b.enabled = False
+                b.reason = f"Needs a {self._bname(self.game.pid, 'main_building', 'main building')} or power plant"
+        elif loading:
+            prog = max(loading)
+            b.progress = prog
+            b.status, b.status_col = f"LOADING {int(prog * 100)}%", Theme.AMBER
+            b.reason = "Loading the uranium"
+        else:
+            b.status, b.reason = "TO THE PLANT", "Driving to the uranium"
+
     def _refresh_dig(self, b: ActionButton, units) -> None:
         """DIG IN / CLIMB OUT toggle of the Sand Mutant (section 21)."""
         b.glyph = "fortify"
@@ -2484,6 +2658,11 @@ class Sidebar:
         elif b.role == "fortify":
             deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
             world.cmd_fortify([u.id for u in units], not deployed)
+        elif b.role == "deliver_uranium":
+            ids = [u.id for u in units if getattr(u, "uranium", 0)]
+            if not b.enabled or not ids or not world.cmd_deliver_uranium(ids):
+                refuse(b.reason or "Not carrying uranium")
+                return
         elif b.role == "tanker":
             on = not all(u.tanker for u in units)
             if not world.cmd_tanker([u.id for u in units], on):
@@ -2880,6 +3059,9 @@ class Sidebar:
                 lines.append((f"Weapon: {weapon_text(d)}", Theme.TEXT_DIM))
                 lines.append((f"Armour: {d.armor}", Theme.TEXT_DIM))
                 lines.append((d.description, Theme.TEXT))
+                water_line = self.water_train_line(d)
+                if water_line:
+                    lines.append((water_line, Theme.AMBER))
                 if not b.enabled:
                     lines.append((b.reason, Theme.BAD))
                 else:
@@ -2924,6 +3106,12 @@ class Sidebar:
         elif self.hover_area == "energy":
             pr, co = player.power_produced, player.power_consumed
             lines = [(f"Produced: {pr}", Theme.GOOD), (f"Consumed: {co}", Theme.WARN)]
+            bonus = int(getattr(player, "energy_bonus", 0) or 0)
+            if bonus > 0:
+                # section 46: delivered uranium (permanent, part of "Produced")
+                n = int(getattr(player, "uranium_loads", 0) or 0)
+                lines.insert(1, (f"Uranium: +{bonus} ({n} load{'s' if n != 1 else ''})",
+                                 Theme.GOOD))
             off = [x for x in world.buildings_of(self.game.pid)
                    if x.complete and not getattr(x, "enabled", True)]
             if off:
@@ -3034,6 +3222,8 @@ class Sidebar:
                 lines.append(("Land right here and set the vehicle down / let the passengers "
                               "out. A right-click on the ground just flies there with the "
                               "cargo on board.", T))
+                lines.append(("Alt+right-click the ground: UNLOAD AT - fly there and set "
+                              "down.", D))
             lines.append((key.strip(), D))
             return "Unload"
         if b.role == "land":
@@ -3135,6 +3325,13 @@ class Sidebar:
                               "free, slower than a repair station.", T))
             lines.append((f"{key}Also: right-click the target. {cancel}", D))
             return "Repair"
+        if b.role == "deliver_uranium":
+            lines.append((f"Bring the uranium to the nearest own main building or power plant: "
+                          f"+{int(data.URANIUM_ENERGY)} energy for good (it stacks). A loaded "
+                          f"bulldozer is slower; if it is lost the crate drops (it radiates).",
+                          T))
+            lines.append((f"{key}Also: right-click the building.", D))
+            return "Deliver uranium"
         if b.role == "tanker":
             lines.append(("Change into a small oil tanker: carries 200 oil to a refinery and "
                           "pumps up to 10% of an oil field. It cannot build in this mode and "
@@ -3437,6 +3634,7 @@ class Sidebar:
         fog = self._fog_overlay()
         if fog is not None:
             surf.blit(fog, (int(ox), int(oy)))
+        self._draw_minimap_uranium(surf, ox, oy, k)
         self._draw_minimap_fire_and_missiles(surf, ox, oy, k)
         # attack pings
         for wx, wy, age in self.pings:
@@ -3455,6 +3653,8 @@ class Sidebar:
     #: minimap colours of a standing bridge (deck, outline) and of the stubs
     #: of a fallen one (section 32)
     MM_BRIDGE = (196, 186, 160)
+    #: a high bridge (ships pass under, section 48) a little brighter
+    MM_BRIDGE_HIGH = (226, 218, 194)
     MM_BRIDGE_EDGE = (34, 30, 26)
     MM_BRIDGE_DOWN = (150, 64, 48)
 
@@ -3494,7 +3694,30 @@ class Sidebar:
                     pygame.draw.line(surf, self.MM_BRIDGE_DOWN, p, e, thick)
                 continue
             pygame.draw.line(surf, self.MM_BRIDGE_EDGE, a, b, thick + 2)
-            pygame.draw.line(surf, self.MM_BRIDGE, a, b, thick)
+            pygame.draw.line(surf, self.MM_BRIDGE_HIGH if getattr(bd, "high", False)
+                             else self.MM_BRIDGE, a, b, thick)
+
+    def _draw_minimap_uranium(self, surf, ox: float, oy: float, k: float) -> None:
+        """Section 46: seen uranium crates as blinking yellow-green dots and
+        the player's own uranium carriers ringed (the landmarks, railways and
+        radiation zones are part of the cached minimap base; held ones show
+        through the owner's building dot)."""
+        world = self.game.world
+        pid = self.game.pid
+        on = int(self.time * 3) % 2 == 0
+        for c in getattr(world, "uranium_drops", None) or ():
+            try:
+                if not world.tile_visible(pid, int(c["x"] // TILE), int(c["y"] // TILE)):
+                    continue
+            except (AttributeError, IndexError, TypeError):
+                continue
+            x, y = int(ox + c["x"] * k), int(oy + c["y"] * k)
+            surf.fill((10, 10, 8), (x - 2, y - 2, 5, 5))
+            surf.fill((236, 206, 46) if on else (170, 255, 70), (x - 1, y - 1, 3, 3))
+        for u in world.units_of(pid) if hasattr(world, "units_of") else ():
+            if getattr(u, "uranium", 0):
+                pygame.draw.circle(surf, (190, 230, 60), (int(ox + u.x * k), int(oy + u.y * k)),
+                                   4, 1)
 
     def _draw_minimap_fire_and_missiles(self, surf, ox: float, oy: float, k: float) -> None:
         """Visible burning fields, the player's missiles in flight and the
@@ -3581,6 +3804,9 @@ class Sidebar:
         low = p.low_power
         flash = low and int(self.time * 3) % 2 == 0
         surf.blit(self._bolt, (r.x + 10, r.y + 5))
+        if int(getattr(p, "energy_bonus", 0) or 0) > 0:
+            # section 46: a small trefoil next to the bolt - delivered uranium
+            _draw_glyph(surf, "uranium_badge", (r.x + 30, r.y + 29), Theme.GOOD)
         txt_col = Theme.BAD if low else Theme.TEXT
         num = blit_text(surf, f"{co} / {pr}", (r.right - 10, r.y + 3), 13, txt_col, bold=True,
                         anchor="topright", shadow=False)
@@ -4208,6 +4434,20 @@ class Sidebar:
                 lines.append(("They shoot out with their own weapons. EVACUATE (Q) lets "
                               "them out; if the building falls they get out hurt.",
                               Theme.TEXT_DIM))
+            info = (world.landmark_info(b.id) if hasattr(world, "landmark_info")
+                    and b.role.startswith("garrison_") else None)
+            if info is not None:
+                # an old-world landmark (section 46): its holder bonus and stock
+                if info.get("bonus"):
+                    lines.append((("Bonus: " if own else "Holder bonus: ") + info["bonus"],
+                                  Theme.GOOD if own else Theme.TEXT_DIM))
+                if info.get("uranium") is not None:
+                    left = int(info["uranium"])
+                    lines.append((f"Uranium: {left} of {int(data.URANIUM_PER_SITE)} loads left"
+                                  + (" - send a bulldozer" if left and own else ""),
+                                  Theme.AMBER if left else Theme.TEXT_DIM))
+                if info.get("loot"):
+                    lines.append((f"Loot cache: {int(info['loot'])} oil", Theme.AMBER))
         if getattr(d, "provides_radar", False):
             if own:
                 on = world.has_radar(b.owner)

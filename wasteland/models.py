@@ -36,7 +36,8 @@ from .settings import TILE
 
 __all__ = ["UnitModel", "BuildingModel", "unit_model", "building_model", "model_key",
            "palette", "wall_model", "wall_mask", "WALL_DIRS", "WALL_EW", "CATAPULT_POSES",
-           "LAUNCHER_STAGES", "launcher_stage", "bridge_model", "BRIDGE_STATES"]
+           "LAUNCHER_STAGES", "launcher_stage", "bridge_model", "BRIDGE_STATES",
+           "OLD_WORLD", "landmark_scenery", "landmark_emitters"]
 
 
 # ---------------------------------------------------------------------------
@@ -2849,27 +2850,55 @@ _BR_HAZARD = (196, 160, 52)
 #: drawn on the ground stand on it
 _BR_WL = -7.0
 BRIDGE_WATER_Z = _BR_WL
-_bridge_cache: Dict[Tuple[int, int, str, int, bool], Model] = {}
+#: section 48: the water line under a standing HIGH bridge (ships pass
+#: under it): far below the deck, so the deck stands on tall pillars and
+#: arches and casts its shadow well off to the side
+_BR_WL_HIGH = -34.0
+BRIDGE_WATER_Z_HIGH = _BR_WL_HIGH
+_BR_PONTOON = (88, 74, 60)
+_BR_ARCH = (150, 62, 40)
+_BR_PONTOON_TOP = (124, 104, 80)
+_bridge_cache: Dict[Tuple[int, int, str, int, bool, bool], Model] = {}
+
+
+def bridge_high_look(high: bool, state: str) -> bool:
+    """Does a bridge of height ``high`` in ``state`` use the high look?  Only a
+    standing deck (intact / damaged): a fallen deck and the rebuild stages
+    look the same for both heights (section 48)."""
+    return bool(high) and state in ("intact", "damaged")
+
+
+def bridge_water_z(high: bool = False, state: str = "intact") -> float:
+    """z of the water line under the deck of a bridge model (deck top z = 0)."""
+    return _BR_WL_HIGH if bridge_high_look(high, state) else _BR_WL
 
 
 def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed: int = 0,
-                 horizontal: bool = True) -> Model:
+                 horizontal: bool = True, high: bool = False) -> Model:
     """3D model of a bridge across ``n_water`` water tiles, ``width_tiles``
     (1 or 2) lanes wide, in ``state`` (:data:`BRIDGE_STATES`; damaged:
     sagging charred middle and railing gaps, destroyed: stubs on both banks,
     pier stumps and rubble, ``rebuildK``: the stubs grown back K/4 of the
     way over scaffolding).
 
+    ``high`` (section 48, ships pass under): the standing deck rides high
+    over the water (z = :data:`BRIDGE_WATER_Z_HIGH`) on tall paired pillars
+    with steel arches between them; a low bridge sits just above the water
+    (z = :data:`BRIDGE_WATER_Z`) on squat pontoon piers.  The fallen and
+    rebuild looks are the same for both.
+
     Footprint coordinates: one abutment tile per bank is included, the
     origin is the top-left corner of the box ``(n_water + 2) x width_tiles``
     tiles (E-W, ``horizontal``) or ``width_tiles x (n_water + 2)`` (N-S).
     The deck top is z = 0, everything under it is below ground (water at
-    z = -7).  Cached."""
+    z = :data:`BRIDGE_WATER_Z` = -7, or :data:`BRIDGE_WATER_Z_HIGH` = -34
+    under a high deck).  Cached."""
     n = max(1, int(n_water))
     wt = 2 if int(width_tiles) >= 2 else 1
     if state not in BRIDGE_STATES:
         state = "intact"
-    key = (n, wt, state, int(seed) & 7, bool(horizontal))
+    high = bridge_high_look(high, state)
+    key = (n, wt, state, int(seed) & 7, bool(horizontal), high)
     m = _bridge_cache.get(key)
     if m is not None:
         return m
@@ -2877,7 +2906,7 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
     L = (n + 2) * T
     ws, we = T, L - T                       # the water span
     D = wt * T / 2.0 - 3.0                  # half deck width
-    WL = _BR_WL
+    WL = _BR_WL_HIGH if high else _BR_WL
     parts: List[Part] = []
 
     def deck(x0, x1, sag=0.0, broken=False):
@@ -2914,7 +2943,77 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
                 parts.append(box_at(a, y - 0.6, 3.8, b, y + 0.6, 4.6, _BR_RUST))
 
     def girders(x0, x1):
+        if high:                            # a deep steel box girder
+            parts.append(box_at(x0, -D + 2, -9.0, x1, D - 2, -3.0, _BR_STEEL, layer=-1))
+            return
         parts.append(box_at(x0, -D + 3, -6.0, x1, D - 3, -3.0, _BR_STEEL))
+
+    foam = (190, 196, 176)
+
+    def tall_pier(x):
+        """High bridge (section 48): a cap beam under the deck sticking out
+        past both edges on two tall columns standing in the water."""
+        parts.append(box_at(x - 3, -D - 5, -12.0, x + 3, D + 5, -8.0, _BR_CONC2, layer=-1))
+        for y in (-D - 2.5, D + 2.5):
+            parts.append(box_at(x - 2.5, y - 2.5, WL - 2, x + 2.5, y + 2.5, -11.5, _BR_CONC,
+                                layer=-1))
+            parts.append(box_at(x - 3.5, y - 3.5, WL - 2, x + 3.5, y + 3.5, WL + 2.5,
+                                mix(_BR_CONC2, (60, 80, 70), 0.5), layer=-1))
+            parts.append(box_at(x - 5, y - 5, WL - 0.2, x + 5, y + 5, WL + 0.1, foam,
+                                layer=-2))
+
+    def arches(supports):
+        """High bridge: a steel arch under each side of the deck between
+        neighbouring supports (the water shows through under it)."""
+        top = -9.0
+        for a, b in zip(supports, supports[1:]):
+            foot = WL + 3.0
+            segs = 6
+            for y in (-D + 3.0, D - 3.0):
+                pts = [(a + (b - a) * i / segs, y,
+                        foot + (top - foot) * math.sin(math.pi * i / segs))
+                       for i in range(segs + 1)]
+                for p0, p1 in zip(pts, pts[1:]):
+                    parts.append(beam(p0, p1, 2.4, 2.4, _BR_RUST, layer=-1))
+                for i in (1, segs - 1):         # spandrel posts up to the girder
+                    x, _y, z = pts[i]
+                    parts.append(box_at(x - 0.7, y - 0.7, z, x + 0.7, y + 0.7, -9.0,
+                                        _BR_STEEL, layer=-1))
+
+    def through_arch(x0, x1, gap=None):
+        """High bridge: a rust-red steel arch over each side of the deck from
+        shore to shore, hangers down to the curbs (``gap``: a broken stretch
+        of a damaged deck, its arch pieces fallen)."""
+        peak = 13.0 + min(9.0, (x1 - x0) / T * 2.0)
+        segs = max(6, int((x1 - x0) / 9))
+        crown = [(x0 + (x1 - x0) * i / segs, 1.0 + (peak - 1.0) * math.sin(math.pi * i / segs))
+                 for i in range(1, segs)]
+        for i, (x, z) in enumerate(crown):
+            # wind bracing across the deck near the crown (reads from any side)
+            if z > 0.72 * peak and i % 2 == (len(crown) // 2) % 2 \
+                    and not (gap is not None and gap[0] < x < gap[1]):
+                parts.append(beam((x, -D + 1.0, z), (x, D - 1.0, z), 1.8, 1.8, _BR_ARCH,
+                                  layer=1))
+        for y in (-D + 1.0, D - 1.0):
+            pts = [(x0 + (x1 - x0) * i / segs, y,
+                    1.0 + (peak - 1.0) * math.sin(math.pi * i / segs)) for i in range(segs + 1)]
+            for p0, p1 in zip(pts, pts[1:]):
+                if gap is not None and gap[0] < (p0[0] + p1[0]) / 2 < gap[1]:
+                    continue
+                parts.append(beam(p0, p1, 2.6, 2.6, _BR_ARCH, layer=1))
+            for x, _y, z in pts[1:-1]:
+                if gap is not None and gap[0] < x < gap[1]:
+                    continue
+                parts.append(box_at(x - 0.5, y - 0.5, 1.6, x + 0.5, y + 0.5, z, _BR_STEEL,
+                                    layer=1))
+
+    def pontoon(x):
+        """Low bridge (section 48): a squat float just under the deck."""
+        parts.append(box_at(x - 6, -D - 2, WL - 1.5, x + 6, D + 2, WL + 2.0, _BR_PONTOON))
+        parts.append(box_at(x - 5, -D - 1, WL + 2.0, x + 5, D + 1, WL + 2.6,
+                            _BR_PONTOON_TOP))
+        parts.append(box_at(x - 7.5, -D - 3.5, WL - 0.2, x + 7.5, D + 3.5, WL + 0.1, foam,
+                            layer=-1))
 
     def pier(x, broken=False):
         if broken:      # two shattered column stumps just out of the water
@@ -2953,14 +3052,34 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
 
     piers = [ws + T * k for k in range(1, n)]
     # abutments on both banks (also hide the road curb / wet band)
-    parts.append(box_at(0, -D - 2, WL, ws + 4, D + 2, -2.5, _BR_CONC))
-    parts.append(box_at(we - 4, -D - 2, WL, L, D + 2, -2.5, _BR_CONC))
+    if high:
+        # the banks stay low; a tall wall drops to the water at each shore
+        # (no wider than the deck, so a N-S deck hides the far one)
+        parts.append(box_at(0, -D - 2, _BR_WL, ws - 2, D + 2, -2.5, _BR_CONC))
+        parts.append(box_at(we + 2, -D - 2, _BR_WL, L, D + 2, -2.5, _BR_CONC))
+        parts.append(box_at(ws - 2, -D, WL, ws + 4, D, -2.5, _BR_CONC, layer=-1))
+        parts.append(box_at(we - 4, -D, WL, we + 2, D, -2.5, _BR_CONC, layer=-1))
+    else:
+        parts.append(box_at(0, -D - 2, WL, ws + 4, D + 2, -2.5, _BR_CONC))
+        parts.append(box_at(we - 4, -D - 2, WL, L, D + 2, -2.5, _BR_CONC))
+
+    gap = None
+
+    def standing_supports():
+        if high:
+            arches([ws + 2] + piers + [we - 2])
+            through_arch(ws - 4, we + 4, gap)
+            for p in piers:
+                tall_pier(p)
+        else:
+            for p in piers:
+                pontoon(p)
+
     if state == "intact":
         deck(0, L)
         girders(ws - 2, we + 2)
         rail(0, L)
-        for p in piers:
-            pier(p)
+        standing_supports()
     elif state == "damaged":
         mid = (ws + we) / 2 + rng.uniform(-0.25, 0.25) * max(0, n - 2) * T
         hw = min(9.0, (we - ws) / 2 - 2)
@@ -2970,8 +3089,8 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
         girders(ws - 2, we + 2)
         g2 = ws + rng.uniform(0.15, 0.7) * (we - ws)
         rail(0, L, gaps=((mid - hw - 5, mid + hw + 1), (g2, g2 + 7)))
-        for p in piers:
-            pier(p)
+        gap = (mid - hw - 3, mid + hw + 3)
+        standing_supports()
         for _ in range(3 + n):              # scorched, broken asphalt
             x = rng.uniform(ws + 4, we - 4)
             y = rng.uniform(-D + 4, D - 4)
@@ -3341,11 +3460,13 @@ def _norm_building(res):
     return res
 
 
-def _garrison(floors: int):
+def _garrison(floors: int, size: Optional[Tuple[int, int]] = None):
     """A fortified ruin that infantry can occupy (neutral sites, section 22):
-    concrete shell with firing slits, sandbags, a parapet and a team banner."""
+    concrete shell with firing slits, sandbags, a parapet and a team banner.
+    ``size``: footprint (default by ``floors``; placeholder looks of the
+    old-world landmarks, section 46, until they get their own models)."""
     def build(f, P):
-        w, h = {1: (2, 2), 2: (3, 2), 3: (3, 3)}[floors]
+        w, h = size or {1: (2, 2), 2: (3, 2), 3: (3, 3)}[floors]
         W, H = 32.0 * w, 32.0 * h
         wall = mix(P.concrete, P.dark, 0.3)
         m = Model()
@@ -3402,6 +3523,404 @@ def _garrison(floors: int):
     return build
 
 
+# ---------------------------------------------------------------------------
+# old-world landmarks (ARCHITECTURE.md section 46): the garrison cores and the
+# baked scenery of each compound
+# ---------------------------------------------------------------------------
+
+#: pre-war materials: both factions see the same old-world buildings (only the
+#: banner shows the holder's colour)
+OLD_WORLD = SimpleNamespace(
+    concrete=(158, 152, 140), concrete2=(128, 123, 114), concrete3=(98, 94, 88),
+    cream=(196, 184, 156), brick=(150, 92, 70), brick2=(120, 74, 58),
+    roof=(110, 104, 96), tar=(56, 54, 52), glass=(54, 78, 86), glass2=(86, 118, 126),
+    metal=(110, 112, 110), metal2=(140, 140, 134), rust=(132, 80, 52), rust2=(104, 64, 44),
+    olive=(92, 98, 64), olive2=(70, 76, 50), khaki=(160, 146, 104), sand=(170, 154, 112),
+    white=(214, 210, 198), red=(168, 44, 36), yellow=(214, 176, 40), black=(30, 30, 30),
+    dark=(20, 18, 17), light=(255, 240, 190), wood=(120, 92, 62))
+_OW = OLD_WORLD
+
+
+def _ow_slits(m: Model, x0: float, x1: float, y: float, z0: float, z1: float, n: int) -> None:
+    for i in range(n):
+        x = x0 + (i + 0.5) * (x1 - x0) / n
+        m.add(box_at(x - 2, y - 0.4, z0, x + 2, y + 0.4, z1, _OW.dark))
+
+
+def _ow_windows(m: Model, x0: float, x1: float, y: float, z: float, floors: int, fh: float,
+                col, broken: float, rng: random.Random) -> None:
+    for f in range(floors):
+        zz = z + f * fh + fh * 0.35
+        x = x0 + 3
+        while x + 4 < x1 - 2:
+            c = col if rng.random() > broken else (12, 10, 10)
+            m.add(box_at(x, y - 0.35, zz, x + 3.6, y + 0.35, zz + fh * 0.4, c))
+            x += 6.5
+
+
+def _ow_rubble(m: Model, x0: float, y0: float, x1: float, y1: float, n: int, seed: int,
+               col=None) -> None:
+    rng = random.Random(seed)
+    col = col or _OW.concrete3
+    for _ in range(n):
+        x = rng.uniform(x0, x1)
+        y = rng.uniform(y0, y1)
+        s = rng.uniform(1.2, 2.8)
+        pts = [(x + rng.uniform(-s, s), y + rng.uniform(-s, s), 0.0) for _ in range(4)]
+        pts.append((x, y, s))
+        m.add(hull(pts, mix(col, _OW.dark, rng.uniform(0, 0.4))))
+
+
+def _ow_banner(m: Model, x: float, y: float, z: float, P=None) -> None:
+    """The holder's banner (team colour; neutral grey while free) on a pole
+    with a cloth streamer in the holder faction's colours (``P``)."""
+    m.add(beam((x, y, z), (x, y, z + 16), 0.7, 0.7, _OW.metal))
+    m.add(box_at(x, y, z + 10, x + 9, y + 0.5, z + 15.4, (0, 0, 0), team=True))
+    if P is not None:
+        m.add(box_at(x, y, z + 7.4, x + 5, y + 0.5, z + 9.6, P.cloth))
+        m.add(box_at(x - 0.9, y - 0.9, z + 16, x + 0.9, y + 0.9, z + 17.2, P.main))
+
+
+def _lm_military(f, P):
+    """3x3 command bunker: sloped blast walls, sandbagged roof, radar, a
+    camouflage net and the gun position of the base (section 46)."""
+    W = H = 3 * T
+    m = Model()
+    m.add(box_at(1, 1, 0, W - 1, H - 1, 1.2, _OW.concrete3))
+    m.add(tapered_box(W - 12, H - 12, W - 24, H - 24, 18, _OW.olive2, x=W / 2, y=H / 2, z=1.2))
+    m.add(box_at(14, 14, 19.2, W - 14, H - 14, 26, _OW.concrete2, tag="roof"))
+    m.add(box_at(16, 16, 26, W - 16, H - 16, 27, _OW.concrete, tag="roof"))
+    _ow_slits(m, 22, W - 22, H - 14.2, 21, 24, 4)
+    # blast door in the south face under a hazard lintel
+    m.add(box_at(W / 2 - 9, H - 8, 1.2, W / 2 + 9, H - 5, 13, _OW.metal))
+    m.add(box_at(W / 2 - 7, H - 8.4, 1.2, W / 2 + 7, H - 7.8, 11, _OW.rust2))
+    m.add(box_at(W / 2 - 9, H - 9, 13, W / 2 + 9, H - 3, 15, _OW.yellow))
+    # radar mast and dish
+    m.add(cylinder(1.2, 14, 6, _OW.metal, x=W - 24, y=24, z=27))
+    m.add(frustum(7, 2, 3, 10, _OW.metal2, x=W - 24, y=24, z=40, fragile=True))
+    # sandbags along the roof edge
+    for i in range(6):
+        m.add(box_at(15 + i * 11, 15, 27, 23 + i * 11, 19, 30, _OW.khaki))
+    # the mounted gun (base_mg): a twin barrel on a ring mount
+    m.add(cylinder(5, 3, 8, _OW.metal, x=W / 2 + 8, y=H / 2 + 8, z=27))
+    for dy in (-1.6, 1.6):
+        m.add(beam((W / 2 + 8, H / 2 + 8 + dy, 31.5), (W / 2 + 8, H / 2 + 22 + dy, 31.5),
+                   1.1, 1.1, _OW.dark))
+    # camouflage net draped over the west wall
+    m.add(prism_y([(8, 1.2), (8, 22), (40, 28)], 10, 50, _OW.olive, double=True, fragile=True))
+    _ow_banner(m, 18, 22, 27, P)
+    return m, None, None, [], 46.0, {}
+
+
+def _lm_hospital(f, P):
+    """4x3 three-storey clinic: cream concrete, rows of windows, a red cross
+    and a helipad on the roof, an ambulance canopy, one collapsed corner."""
+    W, H = 4 * T, 3 * T
+    rng = random.Random(7)
+    m = Model()
+    m.add(box_at(1, 1, 0, W - 1, H - 1, 1.0, _OW.concrete2))
+    fh = 11.0
+    m.add(box_at(6, 6, 1, W - 6, H - 16, 1 + 3 * fh, _OW.cream))
+    m.add(box_at(5, 5, 1 + 3 * fh, W - 5, H - 15, 3 + 3 * fh, _OW.concrete2, tag="roof"))
+    _ow_windows(m, 6, W - 6, H - 16, 1, 3, fh, _OW.glass, 0.3, rng)
+    for fl in range(1, 3):                                 # floor bands
+        m.add(box_at(6, H - 16.4, 1 + fl * fh, W - 6, H - 15.8, 2 + fl * fh, _OW.white))
+    z = 3 + 3 * fh
+    cx, cy = W * 0.32, (H - 16) / 2 + 3
+    m.add(box_at(cx - 9, cy - 3, z, cx + 9, cy + 3, z + 0.4, _OW.white))
+    m.add(box_at(cx - 3, cy - 9, z, cx + 3, cy + 9, z + 0.4, _OW.white))
+    m.add(box_at(cx - 7.5, cy - 1.8, z + 0.4, cx + 7.5, cy + 1.8, z + 0.8, _OW.red))
+    m.add(box_at(cx - 1.8, cy - 7.5, z + 0.4, cx + 1.8, cy + 7.5, z + 0.8, _OW.red))
+    hx, hy = W * 0.72, (H - 16) / 2 + 3
+    m.add(cylinder(12, 0.5, 12, _OW.tar, x=hx, y=hy, z=z))
+    m.add(box_at(hx - 4.5, hy - 6, z + 0.5, hx - 2.5, hy + 6, z + 0.9, _OW.yellow))
+    m.add(box_at(hx + 2.5, hy - 6, z + 0.5, hx + 4.5, hy + 6, z + 0.9, _OW.yellow))
+    m.add(box_at(hx - 2.5, hy - 1, z + 0.5, hx + 2.5, hy + 1, z + 0.9, _OW.yellow))
+    # entrance canopy with a red band
+    m.add(box_at(W / 2 - 18, H - 16, 12, W / 2 + 18, H - 4, 14, _OW.white))
+    m.add(box_at(W / 2 - 18, H - 4.6, 12.5, W / 2 + 18, H - 4, 13.8, _OW.red))
+    for x in (W / 2 - 16, W / 2 + 16):
+        m.add(beam((x, H - 5, 1), (x, H - 5, 12), 1.2, 1.2, _OW.metal))
+    m.add(box_at(W / 2 - 8, H - 16.5, 1, W / 2 + 8, H - 15.8, 10, _OW.glass2, shine=0.4))
+    # collapsed corner and rubble (it is an old-world ruin)
+    m.add(hull([(W - 20, H - 16, 1), (W - 6, H - 16, 1), (W - 6, H - 30, 1), (W - 6, H - 16, 14),
+                (W - 14, H - 16, 6)], _OW.concrete3))
+    _ow_rubble(m, W - 22, H - 15, W - 4, H - 3, 6, 3)
+    _ow_banner(m, 10, 10, z, P)
+    return m, None, None, [], z + 16, {}
+
+
+def _lm_airport(f, P):
+    """4x2 airport terminal: a long glass front under a curved roof, a broken
+    jet bridge and a faded sign."""
+    W, H = 4 * T, 2 * T
+    m = Model()
+    m.add(box_at(1, 1, 0, W - 1, H - 1, 1, _OW.concrete2))
+    m.add(box_at(5, 8, 1, W - 5, H - 8, 18, _OW.concrete))
+    m.add(box_at(5, H - 8.6, 3, W - 5, H - 8, 16, _OW.glass, shine=0.6))
+    for x in range(8, int(W - 5), 10):
+        m.add(box_at(x, H - 9, 3, x + 1.2, H - 7.6, 16, _OW.metal2))
+    prof = [(4, 18), (10, 22), (20, 24.5), (32, 25.5), (44, 24.5), (54, 22), (60, 18)]
+    m.add(prism_x(prof, 3, W - 3, _OW.metal2, tag="roof"))
+    m.add(box_at(W - 30, H - 8, 9, W - 22, H + 3, 15, _OW.metal, fragile=True))
+    m.add(box_at(W - 24, H + 1, 1, W - 22, H + 3, 9, _OW.metal))
+    m.add(box_at(W / 2 - 20, H - 8.8, 18.5, W / 2 + 20, H - 8.2, 22, _OW.white))
+    m.add(box_at(W / 2 - 17, H - 9.0, 19.3, W / 2 - 2, H - 8.7, 21.2, (60, 82, 120)))
+    _ow_banner(m, 10, 12, 25.5, P)
+    return m, None, None, [], 42.0, {}
+
+
+def _lm_station(f, P):
+    """4x2 brick station hall: gabled roof, a clock tower and the platform
+    canopy over the track side."""
+    W, H = 4 * T, 2 * T
+    rng = random.Random(4)
+    m = Model()
+    m.add(box_at(1, 1, 0, W - 1, H - 1, 1, _OW.concrete2))
+    m.add(box_at(6, 8, 1, W - 6, H - 6, 16, _OW.brick))
+    _ow_windows(m, 6, W - 6, H - 6, 1, 1, 15, _OW.dark, 0.2, rng)
+    m.add(prism_x([(6, 16), (H / 2 + 1, 26), (H - 4, 16)], 4, W - 4, (132, 72, 54), tag="roof"))
+    m.add(box_at(4, H / 2, 25.4, W - 4, H / 2 + 2, 26.4, _OW.roof))              # ridge
+    tx = W / 2
+    m.add(box_at(tx - 8, 10, 1, tx + 8, 26, 40, _OW.brick2))
+    m.add(box_at(tx - 8.5, 9.5, 36, tx + 8.5, 26.5, 40, _OW.cream))
+    m.add(box_at(tx - 4.5, 26, 30, tx + 4.5, 26.6, 37, _OW.white))          # clock face
+    m.add(box_at(tx - 0.4, 26.6, 33, tx + 0.4, 26.9, 36.5, _OW.black))
+    m.add(tapered_box(18, 18, 2, 2, 10, _OW.roof, x=tx, y=18, z=40))
+    # platform canopy along the south side (over the platform tiles)
+    m.add(box_at(4, H - 6, 13, W - 4, H + 3, 14.4, _OW.metal2))
+    for x in range(10, int(W - 4), 26):
+        m.add(beam((x, H + 1.5, 1), (x, H + 1.5, 13), 1.0, 1.0, _OW.metal))
+    _ow_banner(m, 12, 12, 26, P)
+    return m, None, None, [], 56.0, {}
+
+
+def _lm_nuclear(f, P):
+    """3x3 reactor containment: a concrete drum under a cracked dome
+    (``dome`` with n <= 12: a finer one costs a quarter second to build), a
+    hazard band, an annex with a trefoil door sign."""
+    W = H = 3 * T
+    m = Model()
+    m.add(box_at(1, 1, 0, W - 1, H - 1, 1.2, _OW.concrete3))
+    cx, cy = W / 2, H / 2
+    m.add(cylinder(36, 26, 12, _OW.concrete, x=cx, y=cy, z=1.2))
+    m.add(cylinder(36.4, 2, 12, _OW.yellow, x=cx, y=cy, z=6))
+    m.add(dome(36, 18, 12, 3, _OW.concrete2, x=cx, y=cy, z=27.2, tag="roof"))
+    m.add(box_at(cx - 14, cy - 8, 39, cx - 2, cy + 4, 44.5, _OW.dark))      # breach
+    m.add(box_at(cx - 14, H - 10, 1.2, cx + 14, H - 2, 14, _OW.concrete2))
+    m.add(box_at(cx - 6, H - 2.4, 1.2, cx + 6, H - 1.8, 10, _OW.metal))
+    m.add(box_at(cx - 4, H - 1.8, 10.5, cx + 4, H - 1.4, 13.8, _OW.yellow))
+    m.add(box_at(cx - 1.2, H - 1.4, 11.4, cx + 1.2, H - 1.2, 13, _OW.black))
+    _ow_banner(m, 10, 10, 1.2, P)
+    return m, None, None, [], 46.0, {}
+
+
+#: where the cracked dome of the reactor vents (footprint px, z)
+REACTOR_BREACH = (40.0, 46.0, 45.0)
+
+
+# -- scenery (one combined model per compound, baked into the terrain) ---------
+
+def _ow_cooling_tower(tiles: int, cracked: bool = True) -> Model:
+    s = tiles * T
+    m = Model()
+    c = s / 2
+    r0 = s / 2 - 2
+    hk = tiles / 3.0
+    rings = [(0, r0), (14, r0 * 0.82), (26, r0 * 0.68), (36, r0 * 0.62), (44, r0 * 0.63),
+             (52, r0 * 0.69)]
+    rings = [(z * (0.55 + 0.45 * hk), r) for z, r in rings]
+    for i in range(len(rings) - 1):
+        z0, a = rings[i]
+        z1, b = rings[i + 1]
+        m.add(frustum(a, b, z1 - z0, 12, _OW.concrete if i != 4 else _OW.concrete2,
+                      x=c, y=c, z=z0))
+    zt, rt = rings[-1]
+    m.add(cylinder(rt - 1.6, 0.3, 12, (70, 66, 60), x=c, y=c, z=zt))
+    m.add(cylinder(rt - 4, 0.4, 12, (40, 38, 36), x=c, y=c, z=zt))
+    if cracked:
+        m.add(box_at(c - 6, c + r0 * 0.6, zt * 0.38, c + 2, c + r0 * 0.66, zt * 0.76, _OW.dark))
+    return m
+
+
+def _ow_turbine_hall(w: int, h: int) -> Model:
+    W, H = w * T, h * T
+    m = Model()
+    top = 14 + 4 * h
+    m.add(box_at(3, 3, 0, W - 3, H - 3, top, _OW.concrete2))
+    m.add(prism_x([(2, top), (H / 2, top + 5), (H - 2, top)], 2, W - 2, _OW.metal, tag="roof"))
+    for x in range(10, int(W - 6), 14):
+        m.add(box_at(x, H - 3.4, 4, x + 6, H - 2.8, top - 6, _OW.dark))
+    m.add(cylinder(3, top + 10, 8, _OW.concrete3, x=W - 12, y=H / 2, z=0))
+    m.add(cylinder(3.4, 3, 8, _OW.red, x=W - 12, y=H / 2, z=top + 6))
+    return m
+
+
+def _ow_hangar(w: int, h: int, seed: int) -> Model:
+    """Quonset hangar, door facing south."""
+    W, H = w * T, h * T
+    m = Model()
+    rise = min(30.0, W * 0.32)
+    prof = [(W / 2 - math.cos(math.pi * k / 8) * (W / 2 - 3), math.sin(math.pi * k / 8) * rise)
+            for k in range(9)]
+    m.add(prism_y(prof, 4, H - 4, _OW.metal2, tag="roof"))
+    for k in range(1, int(H // 12)):
+        m.add(prism_y([(x, z + 0.4) for x, z in prof], 4 + k * 12 - 0.6, 4 + k * 12 + 0.6,
+                      _OW.metal))
+    m.add(box_at(14, H - 4.4, 0, W - 14, H - 3.6, rise * 0.65, _OW.dark))      # open door
+    if seed % 2:
+        m.add(box_at(W - 22, H - 6, 0, W - 10, H + 2, 3, _OW.rust))           # fallen panel
+    return m
+
+
+def _ow_control_tower() -> Model:
+    m = Model()
+    m.add(box_at(8, 8, 0, 24, 24, 58, _OW.concrete))
+    m.add(tapered_box(26, 26, 30, 30, 9, _OW.glass, x=16, y=16, z=58, shine=0.6))
+    m.add(box_at(0, 0, 67, 32, 32, 69, _OW.metal))
+    m.add(beam((16, 16, 69), (16, 16, 80), 0.6, 0.6, _OW.metal2))
+    return m
+
+
+def _ow_airliner(seed: int) -> Model:
+    """A broken airliner (fuselage, one wing, the tail), 3x2 tiles."""
+    m = Model()
+    m.add(cyl_between((6, 30, 6), (58, 30, 6), 6, 10, _OW.white))
+    m.add(cyl_between((63, 32, 5), (90, 35, 5), 6, 10, _OW.white))
+    m.add(cone(6, 6, 10, _OW.white, x=90, y=35, z=5).rot_y(math.pi / 2, cx=90, cz=5))
+    m.add(hull([(30, 30, 4), (44, 30, 4), (36, 2, 1.5), (30, 2, 1.5),
+                (30, 30, 5), (44, 30, 5), (36, 2, 2.3), (30, 2, 2.3)], _OW.metal2))
+    m.add(box_at(4, 28.5, 6, 9, 31.5, 22, _OW.red))                              # tail fin
+    m.add(box_at(14, 35.8, 8, 56, 36.2, 9.5, _OW.dark))                          # windows
+    m.add(box_at(6, 35.9, 4.5, 58, 36.3, 5.5, (60, 82, 120)))                    # cheat line
+    _ow_rubble(m, 54, 24, 66, 46, 7, 9 + seed % 3, _OW.metal)
+    return m
+
+
+def _ow_wall(horizontal: bool, broken: bool, seed: int) -> Model:
+    """One tile of pre-war blast wall (four T-wall panels), or its rubble."""
+    rng = random.Random(seed)
+    m = Model()
+    if broken:
+        _ow_rubble(m, 4, 8, T - 4, T - 8, 4, seed)
+    else:
+        for j in range(4):
+            x0 = j * 8 + 0.6
+            hgt = 17 - (rng.uniform(0, 7) if rng.random() < 0.2 else 0)
+            m.add(box_at(x0, 11, 0, x0 + 7.2, 21, 2.5, _OW.concrete2))
+            m.add(box_at(x0, 14, 2.5, x0 + 7.2, 18, hgt, _OW.concrete))
+    if not horizontal:
+        m = m.rot_z(math.pi / 2, cx=T / 2, cy=T / 2)
+    return m
+
+
+def _ow_watchtower() -> Model:
+    m = Model()
+    for x, y in ((6, 6), (26, 6), (6, 26), (26, 26)):
+        m.add(beam((x, y, 0), (x, y, 32), 1.4, 1.4, _OW.metal))
+    m.add(box_at(3, 3, 32, 29, 29, 34, _OW.wood))
+    m.add(box_at(3, 3, 34, 29, 5, 39, _OW.khaki), box_at(3, 27, 34, 29, 29, 39, _OW.khaki))
+    m.add(tapered_box(26, 26, 8, 8, 5, _OW.rust2, x=16, y=16, z=39))
+    return m
+
+
+def _ow_wagon(length: float, col, tipped: bool = False) -> Model:
+    """A rusty goods wagon ``length`` px long along x (one tile wide)."""
+    W = length
+    m = Model()
+    m.add(box_at(3, 9, 2, W - 3, T - 9, 4, _OW.dark))
+    for x in (8, W - 8):
+        m.add(cyl_between((x, 9, 2.5), (x, T - 9, 2.5), 2.5, 8, _OW.black))
+    m.add(box_at(2, 7, 4, W - 2, T - 7, 18, col))
+    m.add(box_at(2, 6.6, 18, W - 2, T - 6.6, 19.4, mix(col, _OW.metal, 0.35)))
+    m.add(box_at(4, T / 2 - 1, 19.4, W - 4, T / 2 + 1, 20.2, mix(col, _OW.dark, 0.4)))
+    for x in range(6, int(W - 4), 8):
+        m.add(box_at(x, T - 7.2, 4, x + 1, T - 6.8, 18, mix(col, _OW.dark, 0.3)))
+    if tipped:
+        m = m.rot_x(0.3, cy=T - 7, cz=0)
+    return m
+
+
+def _place(dst: Model, src: Model, x0: float, y0: float, w: float, h: float,
+           turn: int = 0) -> None:
+    """Add ``src`` (built in a ``w`` x ``h`` px box at the origin) at
+    (x0, y0), turned ``turn`` half turns about its box centre."""
+    if turn % 2:
+        src = src.rot_z(math.pi, cx=w / 2, cy=h / 2)
+    dst.add(*src.move(x0, y0).parts)
+
+
+def landmark_scenery(kind: str, w: int, h: int, blocks, orient: int = 0,
+                     style: int = 0) -> Model:
+    """One combined model of a landmark compound's scenery (everything but
+    the core, which is the garrison building ``"garrison_" + kind``): blast
+    walls and watchtowers, hangars, the control tower, an airliner wreck,
+    goods wagons, the cooling tower and turbine hall.  ``blocks`` are the
+    compound's impassable scenery rects in compound-local tiles (``w`` x
+    ``h``, see :func:`mapgen.landmark_layout`); the model uses compound-local
+    px (origin: the compound's north-west corner).  Baked into the terrain
+    chunks with its shadow (``TerrainRenderer._landmark_sprite``)."""
+    m = Model()
+    rng = random.Random(style * 7919 + 13)
+    half = orient % 4 == 2
+    for (bx, by, bw, bh) in blocks:
+        X, Y, BW, BH = bx * T, by * T, bw * T, bh * T
+        if kind == "military":
+            if bw == 1 and bh == 1:
+                corner = bx in (0, w - 1) and by in (0, h - 1)
+                if corner:
+                    _place(m, _ow_watchtower(), X, Y, T, T)
+                else:
+                    horiz = by in (0, h - 1)
+                    _place(m, _ow_wall(horiz, rng.random() < 0.14, rng.randrange(1 << 16)),
+                           X, Y, T, T)
+            else:
+                _place(m, _ow_hangar(bw, bh, style), X, Y, BW, BH)
+        elif kind == "airport":
+            if bw == 1 and bh == 1:
+                _place(m, _ow_control_tower(), X, Y, T, T)
+            elif bw == bh:
+                _place(m, _ow_hangar(bw, bh, style), X, Y, BW, BH, 1 if half else 0)
+            else:
+                _place(m, _ow_airliner(style), X, Y, BW, BH, 1 if half else 0)
+        elif kind == "station":
+            n = max(bw, bh)
+            run = Model()
+            cols = (_OW.rust, _OW.olive2, _OW.rust2)
+            seg = n * T / 2.0
+            for k in range(2):
+                wg = _ow_wagon(seg - 2, cols[(style + k) % 3], tipped=(k == 1 and style % 3 == 0))
+                run.add(*wg.move(k * seg + 1, 0).parts)
+            if bh > bw:                        # a north-south siding
+                run = run.rot_z(math.pi / 2, cx=T / 2, cy=T / 2)
+            _place(m, run, X, Y, BW, BH)
+        elif kind == "nuclear":
+            if bw == bh:
+                _place(m, _ow_cooling_tower(bw), X, Y, BW, BH)
+            else:
+                _place(m, _ow_turbine_hall(bw, bh), X, Y, BW, BH)
+    return m
+
+
+def landmark_emitters(kind: str, w: int, h: int, blocks, site) -> List[Tuple[float, float, float, str]]:
+    """Ambient emitters of a landmark, compound-local px ``(x, y, z, kind)``:
+    thick steam (``"steam_big"``) over the nuclear plant's cooling tower and
+    a thin plume (``"steam"``) from the reactor's
+    cracked dome (``site``: the core rect in compound-local tiles)."""
+    out: List[Tuple[float, float, float, str]] = []
+    if kind != "nuclear":
+        return out
+    for (bx, by, bw, bh) in blocks:
+        if bw == bh:
+            hk = bw / 3.0
+            out.append(((bx + bw / 2) * T, (by + bh / 2) * T, 52 * (0.55 + 0.45 * hk),
+                        "steam_big"))
+    sx, sy = site[0], site[1]
+    out.append((sx * T + REACTOR_BREACH[0], sy * T + REACTOR_BREACH[1], REACTOR_BREACH[2],
+                "steam"))
+    return out
+
+
 _BUILDING_BUILDERS = {
     "main_building": _main_building,
     "power_plant": _power_plant,
@@ -3422,6 +3941,12 @@ _BUILDING_BUILDERS = {
     "garrison_low": _garrison(1),
     "garrison_mid": _garrison(2),
     "garrison_high": _garrison(3),
+    # old-world landmarks (section 46): pre-war palette, the same for both factions
+    "garrison_military": _lm_military,
+    "garrison_station": _lm_station,
+    "garrison_airport": _lm_airport,
+    "garrison_hospital": _lm_hospital,
+    "garrison_nuclear": _lm_nuclear,
 }
 
 

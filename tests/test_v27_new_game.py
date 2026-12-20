@@ -86,7 +86,7 @@ def test_layout_fits_the_window_without_overlaps(bank, home, res, size, players)
     for (w1, r1), (w2, r2) in itertools.combinations(rects, 2):
         assert not r1.colliderect(r2), (getattr(w1, "label", ""), r1, getattr(w2, "label", ""), r2)
     # the preview, its caption and the faction box are clear of every widget
-    for name in ("preview", "caption", "info"):
+    for name in ("preview", "caption", "water_cap", "info"):
         area = ng.L[name]
         assert c.contains(area), name
         assert area.h > 0
@@ -99,6 +99,14 @@ def test_layout_fits_the_window_without_overlaps(bank, home, res, size, players)
         if isinstance(w, Segmented):
             for cell, (_, lab) in zip(w._cells(), w.options):
                 assert font(16, True).size(lab)[0] <= cell.w, (lab, cell)
+    # section 47: the Water Dropdown's labels fit its box, its list stays on
+    # screen; the two caption lines do not overlap
+    dd = ng.water_dd
+    for _, lab in dd.options:
+        assert font(16).size(lab)[0] <= dd.box.w - 34, lab
+    assert app.screen.get_rect().contains(dd._list_rect())
+    assert not ng.L["caption"].colliderect(ng.L["water_cap"])
+    assert not ng.L["water_cap"].colliderect(ng.L["info"])
     # the old bug: BACK over the fog toggle at 1024x600
     back = next(w for w in ng.ui.widgets if getattr(w, "label", "") == "BACK")
     assert not back.rect.colliderect(ng.fog_toggle.rect)

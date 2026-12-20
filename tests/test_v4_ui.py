@@ -162,7 +162,26 @@ def visible_enemy(app, role="power_plant"):
     """An enemy building close to the player's base (inside its vision)."""
     w = app.top.world
     c = hq_tile(w)
-    e = place(w, role, (c[0] + 4, c[1] - 9), pid=1)
+    fw, fh = data.building_def(w.players[1].faction, role).footprint
+
+    def seen(tx, ty):
+        # the footprint and a one-tile margin are visible to player 0, so a
+        # minimap pixel (which rounds the point) still lands in vision
+        return all(w.can_target_missile(0, (x + 0.5) * TILE, (y + 0.5) * TILE)
+                   for x in range(tx - 1, tx + fw + 1) for y in range(ty - 1, ty + fh + 1))
+
+    e = None
+    cx, cy = c[0] + 4, c[1] - 9
+    for r in range(0, 12):
+        for ty in range(cy - r, cy + r + 1):
+            for tx in range(cx - r, cx + r + 1):
+                if e is None and max(abs(tx - cx), abs(ty - cy)) == r and seen(tx, ty) \
+                        and w.can_place(1, role, tx, ty) \
+                        and all(w.ground_passable(x, y) for x in range(tx - 1, tx + fw + 1)
+                                for y in range(ty - 1, ty + fh + 1) if w.map.in_bounds(x, y)):
+                    e = w.spawn_building(1, role, tx, ty)
+    if e is None:                    # no fully visible spot: the old behaviour
+        e = place(w, role, (cx, cy), pid=1)
     fast_forward(app, 0.3)
     assert w.can_target_missile(0, e.x, e.y)
     return e

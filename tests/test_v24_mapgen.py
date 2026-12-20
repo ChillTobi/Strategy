@@ -8,8 +8,9 @@ from collections import deque
 import pytest
 
 from wasteland import data
-from wasteland.mapgen import (_HOME_PATH_FACTOR, _HOME_PATH_SLACK, DIRT, MOUNTAIN, OIL,
-                              PASSABLE_TILES, SAND, WATER, GameMap, OilField, _Generator)
+from wasteland.mapgen import (_HOME_PATH_FACTOR, _HOME_PATH_SLACK, DIRT, GENERATOR_VERSION,
+                              MOUNTAIN, OIL, PASSABLE_TILES, SAND, WATER, GameMap, OilField,
+                              _Generator)
 from wasteland.preview import (OIL_DOT, PreviewCache, caption, make_key,
                                render_preview)
 from wasteland.settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, max_players
@@ -157,6 +158,9 @@ def _check_start_guarantees(m):
         assert all(m.tile(x, y) != OIL for y in range(sy, sy + 3) for x in range(sx, sx + 3))
     for f in m.oil_fields:
         assert f.rig_spots
+        if f.offshore:      # (section 48: in open water, for later naval units)
+            assert all(m.tiles[y * n + x] == WATER for x, y in f.tiles)
+            continue
         assert all(y * n + x in main for x, y in f.tiles), f"field {f.id} unreachable"
     for i, f in enumerate(m.oil_fields):
         assert f.id == i

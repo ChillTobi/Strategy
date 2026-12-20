@@ -11,6 +11,7 @@ Order of one tick (``update``)::
 
     spatial buckets -> power -> path requests (budgeted) -> buildings
     -> units -> crushing -> separation / push-out -> fires (burn pass every
+    FIRE_EVERY ticks) -> garrisons -> landmark bonuses -> radiation (every
     FIRE_EVERY ticks) -> reveals / marks -> trophy -> projectiles
     -> fog of war (every FOG_EVERY ticks) -> victory check
 """
@@ -22,7 +23,7 @@ import random
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
-from .entities import (FIRE_HOLD, FORTIFIED_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, angdiff, gap,
+from .entities import (FIRE_HOLD, FORTIFIED_REASON, NO_LAND_ROUTE_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, angdiff, gap,
                        point_rect_dist)
 from .bridges import BridgeMixin
 from .mapgen import GENERATOR_VERSION, MOUNTAIN, OIL, GameMap, OilField
@@ -79,7 +80,8 @@ MARK_RANGE_REASON = "Out of range - place between the rings and fortify"
 #: right-click actions shown with an existing cursor (``World.smart_action``)
 _SMART_ALIASES = {"park": "repair", "board": "pickup", "bombard": "attack", "ram": "attack",
                   "harvest_field": "harvest", "collect": "harvest", "remote": "sabotage",
-                  "garrison": "pickup"}
+                  "garrison": "pickup", "take_uranium": "collect",
+                  "deliver_uranium": "unload"}
 #: px added to a target's score (``World.target_score``) when the weapons
 #: do no damage to it at all (scaled by the missing effectiveness)
 TARGET_EFF_WEIGHT = 4 * TILE
@@ -87,9 +89,16 @@ TARGET_EFF_WEIGHT = 4 * TILE
 SHALLOW_FIELD_NOTE = "Shallow field - harvesters can collect directly (slow)"
 DEEP_FIELD_NOTE = "Deep field - needs an oil rig"
 SURFACE_DEPLETED_NOTE = "Surface oil depleted - build an oil rig"
+#: offshore oil fields (section 48, map generator 4): for the naval units that
+#: come later - no rig, harvester, tanker or AI plan uses them yet
+OFFSHORE_OIL_REASON = "Offshore oil - needs naval units"
+OFFSHORE_FIELD_NOTE = "Offshore oil field - needs naval units (coming later)"
 #: sniper designation refusals (section 14)
 DESIGNATE_RANGE_REASON = "Out of range"
 DESIGNATE_TARGET_REASON = "Designate an enemy vehicle or soldier"
+#: nothing can be built inside a nuclear plant's radiation zone (section 46)
+RADIATION_BUILD_REASON = "Radiation - cannot build here"
+URANIUM_CRATE_BUILD_REASON = "A uranium crate lies here"
 #: burning fields damage / slow what stands in them every this many ticks
 FIRE_EVERY = 6
 assert FIRE_EVERY * SIM_DT < FIRE_HOLD
@@ -133,6 +142,13 @@ BUILDING_RISE: Dict[Tuple[str, str], Tuple[float, float]] = {
     ("coalition", "garrison_low"): (18, 16), ("raiders", "garrison_low"): (18, 16),
     ("coalition", "garrison_mid"): (29, 21), ("raiders", "garrison_mid"): (29, 21),
     ("coalition", "garrison_high"): (40, 24), ("raiders", "garrison_high"): (40, 24),
+    # old-world landmarks (section 46; measured from the pre-war core models -
+    # the scenery around them is baked into the terrain and is not clickable)
+    ("coalition", "garrison_military"): (13, 20), ("raiders", "garrison_military"): (13, 20),
+    ("coalition", "garrison_station"): (21, 21), ("raiders", "garrison_station"): (21, 21),
+    ("coalition", "garrison_airport"): (20, 19), ("raiders", "garrison_airport"): (20, 19),
+    ("coalition", "garrison_hospital"): (30, 22), ("raiders", "garrison_hospital"): (30, 22),
+    ("coalition", "garrison_nuclear"): (10, 20), ("raiders", "garrison_nuclear"): (10, 20),
 }
 _MAX_RISE = max(max(v) for v in BUILDING_RISE.values())
 
@@ -164,7 +180,9 @@ def _rgb(v) -> Optional[Tuple[int, int, int]]:
 _DIFF_RANK = {d: i for i, d in enumerate(DIFFICULTIES)}
 
 STAT_KEYS = ("units_built", "units_lost", "units_killed", "buildings_built",
-             "buildings_lost", "buildings_killed", "oil_harvested", "bridges_destroyed")
+             "buildings_lost", "buildings_killed", "oil_harvested", "bridges_destroyed",
+             # old-world landmarks (section 46)
+             "uranium_delivered", "landmarks_taken", "loot_oil")
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +216,10 @@ class Player:
         self.had_radar = False
         #: researched upgrade ids, in the order they were completed
         self.upgrades: List[str] = []
+        #: uranium (section 46): permanent energy from delivered loads (stacks)
+        #: and the number of loads delivered
+        self.energy_bonus = 0
+        self.uranium_loads = 0
 
     @property
     def name(self) -> str:
@@ -235,7 +257,8 @@ class Player:
                 "defeated": self.defeated, "stats": dict(self.stats),
                 "was_low_power": self.was_low_power, "had_radar": self.had_radar,
                 "upgrades": list(self.upgrades),
-                "difficulty": self.difficulty, "color": list(self.color)}
+                "difficulty": self.difficulty, "color": list(self.color),
+                "energy_bonus": self.energy_bonus, "uranium_loads": self.uranium_loads}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Player":
@@ -254,6 +277,8 @@ class Player:
         p.stats.update(d.get("stats", {}))
         p.was_low_power = bool(d.get("was_low_power", False))
         p.had_radar = bool(d.get("had_radar", False))
+        p.energy_bonus = int(d.get("energy_bonus", 0))         # (section 46)
+        p.uranium_loads = int(d.get("uranium_loads", 0))
         # an upgrade the faction can no longer research (old Raiders saves:
         # the Trophy System, section 14) is dropped
         p.upgrades = [str(u) for u in d.get("upgrades", [])
@@ -270,6 +295,10 @@ class World(StormMixin, BridgeMixin):
     """Complete simulation state plus the command / query API (the
     sandstorm rules live in :class:`wasteland.weather.StormMixin`, the
     bridges in :class:`wasteland.bridges.BridgeMixin`)."""
+
+    #: (transient) set while :meth:`cmd_smart` dispatches: it gave the
+    #: "no land route" notice itself (section 47), :meth:`cmd_move` stays quiet
+    _route_notice_off = False
 
     def __init__(self, seed: int, map_size="medium", human_faction: str = "coalition",
                  difficulty: str = "normal", fog_of_war: bool = True, _empty: bool = False,
@@ -371,6 +400,16 @@ class World(StormMixin, BridgeMixin):
         #: building footprint, at the ruin's corner) and "bid" (the garrison
         #: building while somebody holds it, else None)
         self.sites: List[dict] = []
+        #: old-world landmarks (section 46): dropped uranium crates
+        #: ({"id", "x", "y"} px) and derived caches (``_index_landmarks``)
+        self.uranium_drops: List[dict] = []
+        self.next_drop_id = 1
+        self._lm_sites: List[dict] = []
+        self._station_sites: List[dict] = []
+        self._rad_zones: List[tuple] = []
+        self._rad_warn_t: Dict[int, float] = {}
+        self._rail_boost: List[bool] = []
+        self._rail_tick = -1
         if not _empty:
             self._make_sites()
         if not _empty:
@@ -395,11 +434,18 @@ class World(StormMixin, BridgeMixin):
         self._fire_cells: Dict[int, List[Tuple[int, int]]] = {}
         self.pf = PathFinder(W, H, m.ground_passable)
         # ground units never drive over an oil field (section 37): its tiles are blocked for
-        # path finding like a building (placement still uses the terrain layer)
-        for f in m.oil_fields:
+        # path finding like a building (placement still uses the terrain layer);
+        # offshore fields (section 48) are open water already
+        for f in m.land_fields():
             for (fx, fy) in f.tiles:
                 self.pf.set_blocked(fx, fy, True)
         self.pf.fire_cost = data.FIRE_PATH_COST
+        #: plateaus (section 45): per-tile combat level (``GameMap.combat_levels``:
+        #: a ramp counts as its lower level), None on flat maps - every
+        #: elevation rule is skipped then (exactly the old behaviour)
+        self.levels: Optional[bytearray] = None
+        self._read_levels()
+        self._index_landmarks()         # radiation zones, path costs (section 46)
         self._speed = [m.speed_mult(tx, ty) for ty in range(H) for tx in range(W)]
         self._ones = b"\x01" * W
         self._zero = bytes(W * H)
@@ -498,7 +544,7 @@ class World(StormMixin, BridgeMixin):
                 for x in range(max(0, int(cx - r)), min(W, int(cx + r) + 1)):
                     if (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r:
                         exp[y * W + x] = 1
-            for f in m.oil_fields:
+            for f in m.land_fields():
                 if math.hypot(f.cx + 0.5 - cx, f.cy + 0.5 - cy) > START_FIELD_TILES:
                     continue
                 for (fx, fy) in f.tiles:
@@ -557,6 +603,71 @@ class World(StormMixin, BridgeMixin):
         self.pf.reset_static(m.ground_passable)
         self._speed = [m.speed_mult(tx, ty) for ty in range(m.height) for tx in range(m.width)]
         self._refresh_docks()
+        self._read_levels()
+        for e in self._all_entities():
+            self._attach_terrain(e)
+
+    # -- plateaus / high ground (section 45) ----------------------------------
+    def _read_levels(self) -> None:
+        """(Re)read ``levels`` from the map: its combat levels, None on a flat
+        map (no levels, no raised tile, or no CLIFF / RAMP tile left - a test
+        arena painted flat over a generator 4 map plays flat)."""
+        from .mapgen import CLIFF, RAMP
+        m = self.map
+        f = getattr(m, "combat_levels", None)
+        lv = f() if f is not None else None
+        if lv is not None and (not any(lv) or (CLIFF not in m.tiles and RAMP not in m.tiles)):
+            lv = None
+        self.levels = lv
+
+    def _attach_terrain(self, e: Entity) -> None:
+        """Give entity ``e`` the map's levels (``Entity.terrain_level``);
+        every creation path calls it (via :meth:`apply_upgrades`)."""
+        if self.levels is not None:
+            e._lv, e._lvw = self.levels, self.map.width
+        elif e._lv is not None:
+            e._lv, e._lvw = None, 0
+
+    def _all_entities(self):
+        """Every entity, also those outside ``entities``: transport / jeep
+        passengers, slung vehicles (and their riders) and garrisons."""
+        for e in self.entities.values():
+            yield e
+            if e.kind == "unit":
+                if e.carried is not None:
+                    yield e.carried
+                    yield from e.carried.passengers
+            yield from e.passengers
+
+    def level_at(self, tx: int, ty: int) -> int:
+        """Combat level of tile (tx, ty) (0 on flat maps / off the map)."""
+        lv = self.levels
+        if lv is None:
+            return 0
+        W = self.map.width
+        if 0 <= tx < W and 0 <= ty < self.map.height:
+            return lv[ty * W + tx]
+        return 0
+
+    def level_px(self, x: float, y: float) -> int:
+        """Combat level of the ground point (x, y) px."""
+        if self.levels is None:
+            return 0
+        return self.level_at(int(x // TILE), int(y // TILE))
+
+    def _on_level(self, tx: int, ty: int, level: int) -> bool:
+        """Is tile (tx, ty) on ``level`` (a ramp: either of its two levels)?"""
+        lv = self.levels
+        if lv is None:
+            return True
+        m = self.map
+        if not (0 <= tx < m.width and 0 <= ty < m.height):
+            return level == 0
+        i = ty * m.width + tx
+        if lv[i] == level:
+            return True
+        ramps = getattr(m, "ramps", None)
+        return bool(ramps is not None and ramps[i] and lv[i] + 1 == level)
 
     # ------------------------------------------------------------------
     # events
@@ -616,13 +727,26 @@ class World(StormMixin, BridgeMixin):
         if not comp:
             return None
         hi = max(rng * 0.9, min(rng, min_rng + TILE))
-        reach = int(hi // TILE) + 1
+        levels = self.levels
+        if levels is not None:
+            # high ground (section 45): from a tile above the point the reach
+            # grows (``rng`` is the base range; the minimum range does not)
+            tl = self.level_px(x, y)
+            his = [max(r * 0.9, min(r, min_rng + TILE))
+                   for r in (rng * data.elev_range_mult(k, tl)
+                             for k in range(data.MAX_TERRAIN_LEVEL + 1))]
+            W = self.map.width
+            reach = int(his[-1] // TILE) + 1
+        else:
+            reach = int(hi // TILE) + 1
         cx, cy = int(x // TILE), int(y // TILE)
         best, bestd = None, 1e18
         for ty in range(max(0, cy - reach), min(self.map.height - 1, cy + reach) + 1):
             for tx in range(max(0, cx - reach), min(self.map.width - 1, cx + reach) + 1):
                 px, py = (tx + 0.5) * TILE, (ty + 0.5) * TILE
                 d = math.hypot(px - x, py - y)
+                if levels is not None:
+                    hi = his[min(levels[ty * W + tx], data.MAX_TERRAIN_LEVEL)]
                 if not min_rng <= d <= hi or pf.component(tx, ty) != comp:
                     continue
                 du = (px - u.x) ** 2 + (py - u.y) ** 2
@@ -630,11 +754,18 @@ class World(StormMixin, BridgeMixin):
                     best, bestd = (px, py), du
         return best
 
-    def speed_mult_at(self, x: float, y: float) -> float:
+    def speed_mult_at(self, x: float, y: float, pid: int = -1) -> float:
+        """Ground speed factor of the tile at (x, y) px; on a railway the
+        holder of a train station (``pid``) drives RAIL_HOLDER_MULT faster
+        (section 46)."""
         tx, ty = int(x // TILE), int(y // TILE)
         m = self.map
         if 0 <= tx < m.width and 0 <= ty < m.height:
-            return self._speed[ty * m.width + tx]
+            i = ty * m.width + tx
+            v = self._speed[i]
+            if pid >= 0 and self._station_sites and m.rail[i] and self.rail_boost(pid):
+                v *= data.RAIL_HOLDER_MULT
+            return v
         return 1.0
 
     def clamp_point(self, x: float, y: float) -> Tuple[float, float]:
@@ -709,15 +840,27 @@ class World(StormMixin, BridgeMixin):
 
     def entity_at(self, x: float, y: float, pid_filter: Optional[int] = None,
                   visible_to: Optional[int] = None) -> Optional[Entity]:
-        """Topmost entity at world point (x, y).
+        """Topmost entity at the ground point (x, y).
 
-        Aircraft are hit-tested at their drawn (raised) position, then ground
-        units, then buildings.  ``pid_filter`` restricts the result to that
-        owner; ``visible_to`` ignores entities that player cannot see.
+        Entities are hit-tested where they are drawn: aircraft raised by their
+        altitude, and on a plateau (section 45) everything lifted with its
+        ground - the point is projected (``GameMap.project``) and compared
+        with the drawn positions.  Aircraft first, then ground units, then
+        buildings.  ``pid_filter`` restricts the result to that owner;
+        ``visible_to`` ignores entities that player cannot see.
         """
+        m = self.map
+        lifted = m.has_levels
         best = None
         bestd = 1e18
-        cands = self._query(x, y, 3 * TILE)
+        if lifted:
+            from .mapgen import MAX_LIFT
+            vx, vy = m.project(x, y)
+            cands = self._query(x, y, 3 * TILE + MAX_LIFT)
+        else:
+            MAX_LIFT = 0.0
+            vx, vy = x, y
+            cands = self._query(x, y, 3 * TILE)
         for e in cands:
             if not e.alive or e.kind != "unit" or not e.is_air:
                 continue
@@ -725,7 +868,7 @@ class World(StormMixin, BridgeMixin):
                 continue
             if visible_to is not None and not self.is_visible_to(e, visible_to):
                 continue
-            d = math.hypot(e.x - x, e.y - e.z * HEIGHT_SCALE - y)
+            d = math.hypot(e.x - vx, e.y - self.drawn_z(e) * HEIGHT_SCALE - vy)
             if d <= e.selected_radius + 2 and d < bestd:
                 best, bestd = e, d
         if best is not None:
@@ -737,21 +880,22 @@ class World(StormMixin, BridgeMixin):
                 continue
             if visible_to is not None and not self.is_visible_to(e, visible_to):
                 continue
-            d = math.hypot(e.x - x, e.y - y)
+            ey = e.y - m.lift_px(e.x, e.y) if lifted else e.y
+            d = math.hypot(e.x - vx, ey - vy)
             if d <= e.selected_radius + 2 and d < bestd:
                 best, bestd = e, d
         if best is not None:
             return best
         # buildings: the footprint plus the part of the sprite that rises above
-        # it; where sprites overlap the southern (front-most, drawn last) wins
-        m = self.map
-        tx = int(x // TILE)
+        # it (both raised with a plateau); where sprites overlap the southern
+        # (front-most, drawn last) wins
+        tx = int(vx // TILE)
         if not 0 <= tx < m.width:
             return None
         W = m.width
         grid = self.building_grid
-        ty0 = max(0, int(y // TILE))
-        ty1 = min(m.height - 1, int((y + _MAX_RISE) // TILE))
+        ty0 = max(0, int(vy // TILE))
+        ty1 = min(m.height - 1, int((vy + _MAX_RISE + MAX_LIFT) // TILE))
         seen = set()
         for ty in range(ty0, ty1 + 1):
             b = self.entities.get(grid[ty * W + tx])
@@ -760,7 +904,8 @@ class World(StormMixin, BridgeMixin):
             seen.add(b.id)
             if not b.alive or (pid_filter is not None and b.owner != pid_filter):
                 continue
-            if y < b.ty * TILE - self.building_rise(b) or y >= (b.ty + b.h) * TILE:
+            lb = m.lift_px((b.tx + b.w * 0.5) * TILE, (b.ty + b.h * 0.5) * TILE) if lifted else 0
+            if vy < b.ty * TILE - self.building_rise(b) - lb or vy >= (b.ty + b.h) * TILE - lb:
                 continue
             if visible_to is not None and not self.is_visible_to(b, visible_to):
                 continue
@@ -790,13 +935,33 @@ class World(StormMixin, BridgeMixin):
             y0, h = y0 + h, -h
         x1, y1 = x0 + w, y0 + h
         out = []
+        m = self.map
+        lifted = m.has_levels
         for e in self.entities.values():
             if e.kind != "unit" or e.owner != pid or not e.alive or e.defn.is_object:
                 continue
-            ey = e.y - e.z * HEIGHT_SCALE
+            if not lifted:
+                ey = e.y - e.z * HEIGHT_SCALE
+            elif e.is_air:
+                ey = e.y - self.drawn_z(e) * HEIGHT_SCALE
+            else:
+                ey = e.y - e.z * HEIGHT_SCALE - m.lift_px(e.x, e.y)
             if x0 <= e.x <= x1 and y0 <= ey <= y1:
                 out.append(e)
         return out
+
+    def drawn_z(self, e: Entity) -> float:
+        """Height (world z above level 0) an aircraft is drawn at (section
+        33): its altitude plus its ground's plateau z, which fades out
+        towards cruising altitude so nothing jumps at a cliff - the same rule
+        as ``view.WorldRenderer._air_gz``.  Ground units: their ground z."""
+        m = self.map
+        if not m.has_levels:
+            return e.z
+        gz = m.ground_z(e.x, e.y)
+        if not e.is_air:
+            return e.z + gz
+        return e.z + gz * max(0.0, 1.0 - e.z / data.HELI_ALTITUDE)
 
     # ------------------------------------------------------------------
     # visibility
@@ -941,6 +1106,8 @@ class World(StormMixin, BridgeMixin):
                 self._reveal_circle(r["pid"], r["x"], r["y"], r["radius"])
         if self.bridges:
             self._remember_bridges()        # last-seen bridge looks (section 32)
+        if self.sites:
+            self._remember_sites()          # last-seen holders / stock (section 46)
 
     def _reveal_circle(self, pid: int, x: float, y: float, radius_px: float) -> None:
         """Mark a circle around world point (x, y) visible + explored for ``pid``."""
@@ -1031,6 +1198,8 @@ class World(StormMixin, BridgeMixin):
                     return "Out of bounds"
                 if explored is not None and not explored[y * W + x]:
                     return "Unexplored area"
+                if defn.requires_oil_field and m.offshore_at(x, y) is not None:
+                    return OFFSHORE_OIL_REASON          # (section 48)
                 bid = self.building_grid[y * W + x]
                 if bid:
                     other = self.entities.get(bid)
@@ -1049,6 +1218,17 @@ class World(StormMixin, BridgeMixin):
                     field = f
                 elif not m.buildable(x, y):
                     return "Cannot build here"
+        if self._rad_zones and any(self.radiation_at((x + 0.5) * TILE, (y + 0.5) * TILE, False) > 0.0
+                                   for y in range(ty, ty + h) for x in range(tx, tx + w)):
+            return RADIATION_BUILD_REASON           # (section 46)
+        for c in self.uranium_drops:
+            # a dropped uranium crate under (or right next to) the footprint
+            # could never be picked up again (section 46)
+            ctx, cty = int(c["x"] // TILE), int(c["y"] // TILE)
+            if tx - 1 <= ctx <= tx + w and ty - 1 <= cty <= ty + h:
+                if p.is_ai or self.tile_visible(pid, ctx, cty):
+                    return URANIUM_CRATE_BUILD_REASON
+                return "Cannot build here"          # (do not reveal it under the fog)
         if defn.requires_oil_field:
             if field.reserve <= 0:
                 return "Oil field is depleted"
@@ -1173,6 +1353,8 @@ class World(StormMixin, BridgeMixin):
         units = self._mobile(self._units(ids))
         if not units:
             return
+        if not self._route_notice_off:
+            self._no_land_route_notice(units, x, y)
         slots = self._formation(units, x, y, avoid)
         for u in units:
             sx, sy = slots[u.id]
@@ -1182,6 +1364,55 @@ class World(StormMixin, BridgeMixin):
             u.clear_orders(self)
             u.order = "move"
             u.set_goal(self, sx, sy)
+
+    def _own_land_goal(self, group: Sequence[Unit], near: Tuple[int, int]
+                       ) -> Optional[Tuple[int, int]]:
+        """Formation helper (section 47): when the goal tile ``near`` lies
+        on other terrain (water / a fallen bridge between) than every unit
+        of the ground ``group``, the tile of the units' own component
+        (the one most of them share, lowest label on a tie) nearest to the
+        goal - their shore; else None."""
+        pf = self.pf
+        goal_t = pf.terrain_component(*near)
+        if not goal_t:
+            return None
+        counts: Dict[int, int] = {}
+        for u in group:
+            utx, uty = int(u.x // TILE), int(u.y // TILE)
+            if pf.terrain_component(utx, uty) == goal_t:
+                return None
+            c = pf.component(utx, uty)
+            if c:
+                counts[c] = counts.get(c, 0) + 1
+        if not counts:
+            return None
+        comp = min(counts, key=lambda c: (-counts[c], c))
+        return (pf.nearest_passable(near[0], near[1], comp)
+                or pf.far_goal_tile(near[0], near[1], comp))
+
+    def _no_land_route_notice(self, units: Sequence[Unit], x: float, y: float) -> bool:
+        """Section 47: one ``cannot_move`` notice (``NO_LAND_ROUTE_REASON``)
+        when the ground units of ``units`` are ordered to other land - no
+        ground unit stands on the land (:meth:`potential_comp_at`: a fallen
+        bridge does not count, it can be rebuilt) of the goal (x, y).  They
+        still drive to the nearest shore.  True if the notice was given."""
+        ground = [u for u in units if not u.is_air and u.carried_by is None]
+        if not ground:
+            return False
+        goal = self.potential_comp_at(x, y)
+        if not goal:
+            return False
+        comps = set()
+        for u in ground:
+            comps.add(self.potential_comp_at(u.x, u.y))
+            if goal in comps:
+                return False
+        comps.discard(0)
+        if not comps:
+            return False
+        self.emit("cannot_move", pid=ground[0].owner, id=ground[0].id,
+                  ids=[u.id for u in ground], reason=NO_LAND_ROUTE_REASON, x=x, y=y)
+        return True
 
     def _formation(self, units: Sequence[Unit], x: float, y: float,
                    avoid: Optional[set] = None) -> Dict[int, Tuple[float, float]]:
@@ -1204,43 +1435,67 @@ class World(StormMixin, BridgeMixin):
             else:
                 spacing = max(16.0, min(36.0, max(u.radius for u in group) * 2 + 6))
             comp = 0
+            goal_lv = None
+            gx, gy = x, y
             if not air:
                 tx, ty = int(x // TILE), int(y // TILE)
                 near = self.pf.nearest_passable(tx, ty)
                 if near is not None:
+                    shore = self._own_land_goal(group, near)
+                    if shore is not None:
+                        # the goal is on other land (section 47): the slots
+                        # spread on the units' own land, around its nearest
+                        # point to the goal (they drive to the shore)
+                        near = shore
+                        gx, gy = (near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE
                     comp = self.pf.component(*near)
+                    if self.levels is not None:
+                        # plateaus (section 45): slots on the goal's level
+                        # first, so half the group does not end up at the
+                        # foot of the cliff
+                        goal_lv = self.level_at(*near)
             slots: List[Tuple[float, float]] = []
-            k = 0
-            while len(slots) < n and k < 30:
-                if k == 0:
-                    ring = [(x, y)]
-                else:
-                    ring = []
-                    for i in range(-k, k + 1):
-                        ring.append((x + i * spacing, y - k * spacing))
-                        ring.append((x + i * spacing, y + k * spacing))
-                    for j in range(-k + 1, k):
-                        ring.append((x - k * spacing, y + j * spacing))
-                        ring.append((x + k * spacing, y + j * spacing))
-                    ring.sort(key=lambda p: ((p[0] - x) ** 2 + (p[1] - y) ** 2,
-                                             math.atan2(p[1] - y, p[0] - x)))
-                for px, py in ring:
-                    if len(slots) >= n:
-                        break
-                    if not (0 < px < self.map.width * TILE and 0 < py < self.map.height * TILE):
-                        continue
-                    if not air:
-                        ptx, pty = int(px // TILE), int(py // TILE)
-                        if not self.pf.passable(ptx, pty):
+            taken = set()
+            passes = ((goal_lv, 9), (None, 30)) if goal_lv is not None else ((None, 30),)
+            for want_lv, kmax in passes:
+                k = 0
+                while len(slots) < n and k < kmax:
+                    if k == 0:
+                        ring = [(gx, gy)]
+                    else:
+                        ring = []
+                        for i in range(-k, k + 1):
+                            ring.append((gx + i * spacing, gy - k * spacing))
+                            ring.append((gx + i * spacing, gy + k * spacing))
+                        for j in range(-k + 1, k):
+                            ring.append((gx - k * spacing, gy + j * spacing))
+                            ring.append((gx + k * spacing, gy + j * spacing))
+                        ring.sort(key=lambda p: ((p[0] - gx) ** 2 + (p[1] - gy) ** 2,
+                                                 math.atan2(p[1] - gy, p[0] - gx)))
+                    for px, py in ring:
+                        if len(slots) >= n:
+                            break
+                        if not (0 < px < self.map.width * TILE
+                                and 0 < py < self.map.height * TILE):
                             continue
-                        if comp and self.pf.component(ptx, pty) != comp:
-                            continue
-                        if avoid and (ptx, pty) in avoid:
-                            continue
-                    slots.append((px, py))
-                k += 1
+                        if not air:
+                            ptx, pty = int(px // TILE), int(py // TILE)
+                            if not self.pf.passable(ptx, pty):
+                                continue
+                            if comp and self.pf.component(ptx, pty) != comp:
+                                continue
+                            if avoid and (ptx, pty) in avoid:
+                                continue
+                            if want_lv is not None and not self._on_level(ptx, pty, want_lv):
+                                continue
+                        if goal_lv is not None:
+                            if (px, py) in taken:
+                                continue
+                            taken.add((px, py))
+                        slots.append((px, py))
+                    k += 1
             while len(slots) < n:
-                slots.append((x, y))
+                slots.append((gx, gy))
             remaining = list(group)
             for sx, sy in slots:
                 best = min(remaining, key=lambda u: (u.x - sx) ** 2 + (u.y - sy) ** 2)
@@ -1384,7 +1639,7 @@ class World(StormMixin, BridgeMixin):
                 continue
             if u.immobile:
                 d = math.hypot(x - u.x, y - u.y)
-                if d > rng:
+                if d > rng * u.elev_mult_level(self.level_px(x, y)):
                     refused.append((u, FORTIFIED_REASON))
                     continue
                 if d < u.ground_min_range():
@@ -1562,7 +1817,7 @@ class World(StormMixin, BridgeMixin):
                 return FORTIFIED_REASON
             return MIN_RANGE_REASON if g < u.min_range_vs(target) else ""
         d = math.hypot(x - u.x, y - u.y)
-        if d > u.ground_range():
+        if d > u.ground_range() * u.elev_mult_level(u.point_level(x, y)):
             return FORTIFIED_REASON
         return MIN_RANGE_REASON if d < u.ground_min_range() else ""
 
@@ -1630,6 +1885,24 @@ class World(StormMixin, BridgeMixin):
         units = [u for u in units if u.owner == pid]
         target = self._smart_target(units, self.entity_at(x, y, visible_to=pid), x, y)
         plan = self._smart_plan(units, target, x, y)
+        # section 47: one "no land route" notice for the ground units that
+        # drive there (attackers already in range need no route)
+        drivers = list(plan.get("move", ())) + list(plan.get("ram", ()))
+        if target is not None:
+            drivers += [u for u in plan.get("attack", ())
+                        if gap(u, target) > u.range_vs(target)]
+        if drivers:
+            px, py = (target.x, target.y) if target is not None else (x, y)
+            self._no_land_route_notice(drivers, px, py)
+        self._route_notice_off = True
+        try:
+            self._smart_dispatch(units, target, plan, pid, x, y)
+        finally:
+            self._route_notice_off = False
+
+    def _smart_dispatch(self, units: List[Unit], target: Optional[Entity], plan: dict,
+                        pid: int, x: float, y: float) -> None:
+        """The orders of :meth:`cmd_smart`'s plan."""
 
         def ids_of(key: str) -> List[int]:
             return [u.id for u in plan.get(key, ())]
@@ -1686,6 +1959,19 @@ class World(StormMixin, BridgeMixin):
             b = self.barrel_at(x, y, pid)
             if b is not None:
                 self.cmd_collect_barrel(ids_of("collect"), b["id"])
+        if plan.get("take_uranium"):
+            src = self._uranium_source(pid, target, x, y)
+            if src is not None:
+                sid, drop = src
+                dz = ids_of("take_uranium")
+                if any(self.can_take_uranium(u, sid, drop)[0] for u in self._units(dz)):
+                    self.cmd_take_uranium(dz, sid, drop)
+                else:
+                    # the player's last look (under the fog) differs from the
+                    # live plant: the dozers just drive there and see for themselves
+                    self.cmd_move(dz, x, y)
+        if plan.get("deliver_uranium"):
+            self.cmd_deliver_uranium(ids_of("deliver_uranium"), target.id)
         if plan.get("build"):
             self.cmd_resume_build(ids_of("build"), target.id)
         if plan.get("heal"):
@@ -1697,6 +1983,9 @@ class World(StormMixin, BridgeMixin):
                   else self.site_at(x, y))
             if st is not None:
                 self.cmd_garrison(ids_of("garrison"), st["id"])
+            elif target is None:
+                # taken under the fog (the player saw it free): just go there
+                self.cmd_move(ids_of("garrison"), x, y)
         if plan.get("sabotage"):
             self.cmd_sabotage(ids_of("sabotage"), target.id)
         if plan.get("remote"):
@@ -1915,7 +2204,9 @@ class World(StormMixin, BridgeMixin):
         return any(role in u.roles and ability in u.unlocks for u in self._researched(pid))
 
     def apply_upgrades(self, e: Entity) -> None:
-        """Refresh the cached upgrade multipliers of one entity."""
+        """Refresh the cached upgrade multipliers of one entity (and attach
+        the map's levels, section 45)."""
+        self._attach_terrain(e)
         pid, role = e.owner, e.role
         e.upgrade_damage = self.upgrade_factor(pid, role, "damage_mult")
         e.upgrade_range = self.upgrade_factor(pid, role, "range_mult")
@@ -1939,16 +2230,10 @@ class World(StormMixin, BridgeMixin):
         e.upgrade_vs = vs
 
     def _apply_all_upgrades(self) -> None:
-        for e in self.entities.values():
+        # (a Patrol Jeep in an Atlas sling keeps its riders inside; a
+        # garrison's passengers sit in its building - also after a load)
+        for e in self._all_entities():
             self.apply_upgrades(e)
-            if e.kind == "unit":
-                if e.carried is not None:
-                    self.apply_upgrades(e.carried)
-                    # a Patrol Jeep in an Atlas sling keeps its riders inside
-                    for p in e.carried.passengers:
-                        self.apply_upgrades(p)
-                for p in e.passengers:
-                    self.apply_upgrades(p)
 
     def can_research(self, bid, uid: str, ignore_busy: bool = False) -> Tuple[bool, str]:
         """May building ``bid`` start researching ``uid`` now? (oil not checked).
@@ -2182,6 +2467,8 @@ class World(StormMixin, BridgeMixin):
         value = self.unit_sell_value(uid)
         self.players[u.owner].oil += value
         u.release_dock(self)
+        if u.uranium:
+            self._drop_uranium(u)               # (section 46)
         u.alive = False
         self.entities.pop(u.id, None)
         self._buckets_dirty = True
@@ -2984,10 +3271,13 @@ class World(StormMixin, BridgeMixin):
             return not heli.passengers
         ring = heli.radius + 0.6 * TILE
         first = None
+        # (plateaus, section 45: they step out on the transport's level)
+        lv = self.level_px(heli.x, heli.y) if self.levels is not None else None
         for i, p in enumerate(out):
             ang = heli.angle + math.pi + (i - (n - 1) / 2.0) * (2.0 * math.pi / max(n, 6))
             spot = self.drop_spot(heli.x + math.cos(ang) * ring, heli.y + math.sin(ang) * ring,
-                                  p, max_radius=3, avoid_decks=bool(heli.defn.flying))
+                                  p, max_radius=3, avoid_decks=bool(heli.defn.flying),
+                                  level=lv)
             if spot is None:
                 continue
             heli.passengers.remove(p)
@@ -3016,20 +3306,28 @@ class World(StormMixin, BridgeMixin):
         self._buckets_dirty = True
 
     def bail_spot(self, x: float, y: float, p: Unit,
-                  max_radius: int = BAIL_SEARCH_TILES) -> Optional[Tuple[float, float]]:
+                  max_radius: int = BAIL_SEARCH_TILES,
+                  level: Optional[int] = None) -> Optional[Tuple[float, float]]:
         """Nearest free walkable point at / around (x, y) for passenger ``p``
         bailing out of a destroyed ground carrier: passable, not burning, no
         ground unit there (section 15).  Falls back to the nearest passable
         tile that is not burning, then to any passable tile; None only when
-        there is no passable tile within ``max_radius``."""
+        there is no passable tile within ``max_radius``.  Plateaus (section
+        33): tiles on ``level`` (default: the level of (x, y)) first, so
+        nobody bails out at the foot of a cliff."""
         x, y = self.clamp_point(x, y)
         tx, ty = int(x // TILE), int(y // TILE)
         pf = self.pf
         crowded = burning = None        # fallbacks: occupied / burning walkable spots
+        want = None
+        if self.levels is not None:
+            want = self.level_at(tx, ty) if level is None else level
 
         def ok(rx: int, ry: int, cx: float, cy: float) -> bool:
             nonlocal crowded, burning
             if not pf.passable(rx, ry):
+                return False
+            if want is not None and not self._on_level(rx, ry, want):
                 return False
             if pf.burning(rx, ry) or self.is_burning(cx, cy):
                 if burning is None:
@@ -3041,20 +3339,24 @@ class World(StormMixin, BridgeMixin):
                 crowded = (cx, cy)
             return False
 
-        if ok(tx, ty, x, y):
-            return (x, y)
-        for r in range(1, max_radius + 1):
-            ring = []
-            for oy in range(-r, r + 1):
-                for ox in range(-r, r + 1):
-                    if max(abs(ox), abs(oy)) != r:
-                        continue
-                    cx, cy = (tx + ox + 0.5) * TILE, (ty + oy + 0.5) * TILE
-                    ring.append(((cx - x) ** 2 + (cy - y) ** 2, tx + ox, ty + oy, cx, cy))
-            ring.sort()
-            for _d, rx, ry, cx, cy in ring:
-                if ok(rx, ry, cx, cy):
-                    return (cx, cy)
+        while True:
+            if ok(tx, ty, x, y):
+                return (x, y)
+            for r in range(1, max_radius + 1):
+                ring = []
+                for oy in range(-r, r + 1):
+                    for ox in range(-r, r + 1):
+                        if max(abs(ox), abs(oy)) != r:
+                            continue
+                        cx, cy = (tx + ox + 0.5) * TILE, (ty + oy + 0.5) * TILE
+                        ring.append(((cx - x) ** 2 + (cy - y) ** 2, tx + ox, ty + oy, cx, cy))
+                ring.sort()
+                for _d, rx, ry, cx, cy in ring:
+                    if ok(rx, ry, cx, cy):
+                        return (cx, cy)
+            if want is None or crowded or burning:
+                break
+            want = None                 # nothing on that level: any level
         return crowded or burning
 
     def _bail_out(self, carrier: Unit, riders: List[Unit]) -> None:
@@ -3066,10 +3368,11 @@ class World(StormMixin, BridgeMixin):
         n = len(riders)
         ring = carrier.radius + 0.6 * TILE
         out = []
+        lv = self.level_px(carrier.x, carrier.y) if self.levels is not None else None
         for i, p in enumerate(riders):
             ang = carrier.angle + math.pi + (i - (n - 1) / 2.0) * (2.0 * math.pi / max(n, 6))
             spot = self.bail_spot(carrier.x + math.cos(ang) * ring,
-                                  carrier.y + math.sin(ang) * ring, p)
+                                  carrier.y + math.sin(ang) * ring, p, level=lv)
             if spot is None:
                 spot = self.bail_spot(carrier.x, carrier.y, p, max_radius=12)
             if spot is None:
@@ -3104,7 +3407,8 @@ class World(StormMixin, BridgeMixin):
                     before = len(u.passengers)
                     self.unload_cargo(u)
                     if len(u.passengers) == before:
-                        self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y)
+                        self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y,
+                                  reason=self.unload_fail_reason(u.x, u.y))
             units = self._airworthy([u for u in units if u not in down])
         for u in units:
             if not u.has_cargo:
@@ -3115,7 +3419,8 @@ class World(StormMixin, BridgeMixin):
                 continue
             spot = self.landing_spot(x, y, u)
             if spot is None:
-                self.emit("unload_failed", pid=u.owner, id=u.id, x=x, y=y)
+                self.emit("unload_failed", pid=u.owner, id=u.id, x=x, y=y,
+                          reason=self.unload_fail_reason(x, y))
                 continue
             u.clear_orders(self)
             u.order = "unload"
@@ -3139,7 +3444,8 @@ class World(StormMixin, BridgeMixin):
         self.unload_cargo(u)
         n = before - len(u.passengers)
         if n == 0:
-            self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y)
+            self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y,
+                      reason=self.unload_fail_reason(u.x, u.y, avoid_decks=False))
         return n
 
     def cmd_unload_here(self, ids) -> int:
@@ -3404,32 +3710,59 @@ class World(StormMixin, BridgeMixin):
 
     def drop_spot(self, x: float, y: float, u: Unit,
                   max_radius: int = UNLOAD_SEARCH_TILES,
-                  avoid_decks: bool = True) -> Optional[Tuple[float, float]]:
+                  avoid_decks: bool = True,
+                  level: Optional[int] = None) -> Optional[Tuple[float, float]]:
         """Free passable point at or near (x, y) to set vehicle ``u`` down on.
 
         ``avoid_decks``: skip bridge decks (section 32) - aircraft never land
         or set a vehicle down there.  Passengers stepping out of a ground
         troop carrier (``avoid_decks=False``) may: the carrier itself stands
-        on the deck."""
+        on the deck.  ``level`` (plateaus, section 45): points on that level
+        first (passengers stepping out stay on their transport's level)."""
         x, y = self.clamp_point(x, y)
         tx, ty = int(x // TILE), int(y // TILE)
         deck = self.bridge_on_tile if (self.bridges and avoid_decks) \
             else (lambda _x, _y: False)
-        if self.pf.passable(tx, ty) and not deck(tx, ty) and self._spot_free(x, y, u):
-            return (x, y)
-        for r in range(1, max_radius + 1):
-            ring = []
-            for oy in range(-r, r + 1):
-                for ox in range(-r, r + 1):
-                    if max(abs(ox), abs(oy)) != r:
-                        continue
-                    cx, cy = (tx + ox + 0.5) * TILE, (ty + oy + 0.5) * TILE
-                    ring.append(((cx - x) ** 2 + (cy - y) ** 2, tx + ox, ty + oy, cx, cy))
-            ring.sort()
-            for _d, rx, ry, cx, cy in ring:
-                if self.pf.passable(rx, ry) and not deck(rx, ry) and self._spot_free(cx, cy, u):
-                    return (cx, cy)
+        passes = (level, None) if (level is not None and self.levels is not None) else (None,)
+        for want in passes:
+            if (self.pf.passable(tx, ty) and not deck(tx, ty)
+                    and (want is None or self._on_level(tx, ty, want))
+                    and self._spot_free(x, y, u)):
+                return (x, y)
+            for r in range(1, max_radius + 1):
+                ring = []
+                for oy in range(-r, r + 1):
+                    for ox in range(-r, r + 1):
+                        if max(abs(ox), abs(oy)) != r:
+                            continue
+                        cx, cy = (tx + ox + 0.5) * TILE, (ty + oy + 0.5) * TILE
+                        ring.append(((cx - x) ** 2 + (cy - y) ** 2, tx + ox, ty + oy, cx, cy))
+                ring.sort()
+                for _d, rx, ry, cx, cy in ring:
+                    if (self.pf.passable(rx, ry) and not deck(rx, ry)
+                            and (want is None or self._on_level(rx, ry, want))
+                            and self._spot_free(cx, cy, u)):
+                        return (cx, cy)
         return None
+
+    def unload_fail_reason(self, x: float, y: float,
+                           max_radius: int = UNLOAD_SEARCH_TILES,
+                           avoid_decks: bool = True) -> str:
+        """Reason of an ``unload_failed`` at (x, y) (section 47): ``"no_land"``
+        when no land tile at all (terrain passable, buildings ignored; no
+        bridge deck with ``avoid_decks``) lies within ``max_radius`` tiles -
+        out over open water - else ``"no_room"`` (land, but taken)."""
+        x, y = self.clamp_point(x, y)
+        tx, ty = int(x // TILE), int(y // TILE)
+        pf = self.pf
+        decks = bool(self.bridges) and avoid_decks
+        m = self.map
+        for oy in range(-max_radius, max_radius + 1):
+            for ox in range(-max_radius, max_radius + 1):
+                rx, ry = tx + ox, ty + oy
+                if pf.terrain_passable(rx, ry) and not (decks and m.bridge_at(rx, ry) is not None):
+                    return "no_room"
+        return "no_land"
 
     def carrier_of(self, unit_id: int) -> Optional[Unit]:
         """The transport currently carrying unit ``unit_id`` (a helicopter's
@@ -3617,6 +3950,8 @@ class World(StormMixin, BridgeMixin):
             return
         u.alive = False
         u.release_dock(self)
+        if u.uranium:
+            self._drop_uranium(u)               # (section 46)
         self.entities.pop(u.id, None)
         self._buckets_dirty = True
         self.emit("expired", pid=u.owner, id=u.id, role=u.role, x=u.x, y=u.y)
@@ -3811,10 +4146,13 @@ class World(StormMixin, BridgeMixin):
         return len(self.marks) != n
 
     # sniper: laser designation for the cruise missile (section 14) -----------------
-    def designate_range(self, u: Unit) -> float:
+    def designate_range(self, u: Unit, t: Optional[Entity] = None) -> float:
         """How far (px, gap) sniper ``u`` designates: ``DESIGNATE_RANGE_MULT``
-        x its weapon range."""
+        x its weapon range (x the high-ground factor against target ``t``,
+        section 45)."""
         r = u.ground_range() * data.DESIGNATE_RANGE_MULT
+        if t is not None and self.levels is not None:
+            r *= u.elev_mult(t)
         if self.storm_hinders(u):
             r *= data.STORM_MARK_RANGE_MULT     # sandstorm (section 27)
         return r
@@ -3843,7 +4181,7 @@ class World(StormMixin, BridgeMixin):
             return False, problem
         if not self.is_visible_to(t, u.owner):
             return False, "Target not visible"
-        if gap(u, t) > self.designate_range(u):
+        if gap(u, t) > self.designate_range(u, t):
             return False, DESIGNATE_RANGE_REASON
         return True, ""
 
@@ -4063,7 +4401,7 @@ class World(StormMixin, BridgeMixin):
         type, e.g. a faction without one)."""
         pid = mark["pid"]
         if not 0 <= pid < len(self.players):
-            return {"inner": 0.0, "outer": 0.0}
+            return {"inner": 0.0, "outer": 0.0, "outer_levels": [0.0, 0.0]}
         faction = self.players[pid].faction
         best = (0.0, 0.0)
         for role in data.faction_units(faction):
@@ -4076,7 +4414,10 @@ class World(StormMixin, BridgeMixin):
                 long_shell=(role == "cannon_truck" and self.has_upgrade(pid, "advanced_shells")))
             if rings[1] > best[1]:
                 best = rings
-        return {"inner": best[0], "outer": best[1]}
+        # plateaus (section 45): the outer ring for an artillery standing 1 /
+        # 2 levels above the mark (the UI may draw them faintly)
+        return {"inner": best[0], "outer": best[1],
+                "outer_levels": [best[1] * k for k in data.ELEV_RANGE_MULT[1:]]}
 
     def artillery_can_fire_at_mark(self, uid, mark_id=None) -> Tuple[bool, str]:
         """May artillery ``uid`` bombard mark ``mark_id`` (None: the nearest
@@ -4110,6 +4451,10 @@ class World(StormMixin, BridgeMixin):
         bestd = 1e18
         for m in marks:
             inner, outer = self._artillery_rings(u.owner, u.defn, m["radius"], u.shell_long)
+            if self.levels is not None:
+                # high ground (section 45): the outer ring reaches further
+                # down; the inner one (dead zone) stays
+                outer *= u.elev_mult_level(self.level_px(m["x"], m["y"]))
             d = math.hypot(m["x"] - u.x, m["y"] - u.y)
             if inner <= d <= outer and d < bestd:
                 best, bestd = m, d
@@ -4159,6 +4504,8 @@ class World(StormMixin, BridgeMixin):
         if mark is not None:
             f = shooter.defn.fortify
             reach = shooter.mark_range(weapon) or 1.0
+            if self.levels is not None:
+                reach *= shooter.elev_mult_level(self.level_px(x, y))     # section 45
             d = math.hypot(x - shooter.x, y - shooter.y)
             spread = (mark["radius"] * (1.0 + f.mark_scatter * min(1.0, d / reach))
                       * f.mark_precision)       # section 14: 25 % more precise
@@ -4342,6 +4689,11 @@ class World(StormMixin, BridgeMixin):
                 fw, fh = foot[kind]
                 self.sites.append({"id": len(self.sites) + 1, "kind": kind, "tx": r.tx,
                                    "ty": r.ty, "w": fw, "h": fh, "bid": None})
+        # old-world landmarks (generator 4+, section 46): after the ruins,
+        # without touching their random stream
+        self._make_landmark_sites()
+        if getattr(self, "pf", None) is not None:
+            self._index_landmarks()
 
     def _hq_site(self, b) -> dict:
         return {"id": -b.id, "kind": "hq", "tx": b.tx, "ty": b.ty, "w": b.w, "h": b.h,
@@ -4367,14 +4719,106 @@ class World(StormMixin, BridgeMixin):
                 return st
         return None
 
-    def site_at(self, x: float, y: float) -> Optional[dict]:
-        """The FREE (unoccupied) site whose footprint covers the px point."""
+    def site_at(self, x: float, y: float, pid: Optional[int] = None) -> Optional[dict]:
+        """The FREE (unoccupied) site whose footprint covers the px point;
+        with ``pid``: free as that player knows it (:meth:`site_known`: a
+        capture / evacuation under the fog does not show)."""
         tx, ty = int(x // TILE), int(y // TILE)
         for st in self.sites:
-            if (st["bid"] is None and st["tx"] <= tx < st["tx"] + st["w"]
-                    and st["ty"] <= ty < st["ty"] + st["h"]):
+            if not (st["tx"] <= tx < st["tx"] + st["w"] and st["ty"] <= ty < st["ty"] + st["h"]):
+                continue
+            if pid is None or st["kind"] == "hq":
+                if st["bid"] is None:
+                    return st
+            elif self.site_known(st, pid)["holder"] is None:
                 return st
         return None
+
+    # -- what each player knows of the sites (fog of war, section 46) ----------------
+    def _site_mems(self) -> List[dict]:
+        """:attr:`site_memory`, one dict per player (grown as needed)."""
+        mems = getattr(self, "site_memory", None)
+        if mems is None:
+            mems = self.site_memory = []
+        while len(mems) < len(self.players):
+            mems.append({})
+        return mems
+
+    def _site_seen(self, st: dict, vis) -> bool:
+        """Is any tile of site ``st`` in the visibility mask ``vis`` (like a
+        building: then its garrison building is seen too)?"""
+        W = self.map.width
+        for y in range(st["ty"], st["ty"] + st["h"]):
+            row = y * W
+            for x in range(st["tx"], st["tx"] + st["w"]):
+                if vis[row + x]:
+                    return True
+        return False
+
+    def _site_state(self, st: dict) -> dict:
+        """The live ``holder`` (pid or None), ``uranium`` and ``loot`` of ``st``."""
+        b = self.entities.get(st["bid"]) if st["bid"] is not None else None
+        return {"holder": b.owner if b is not None else None,
+                "uranium": int(st.get("uranium", 0) or 0), "loot": int(st.get("loot", 0) or 0)}
+
+    def _remember_sites(self) -> None:
+        """After the fog pass: every player's memory of the sites they see."""
+        if not self.sites or not self.fog_of_war:
+            return
+        mems = self._site_mems()
+        for pid, p in enumerate(self.players):
+            vis = p.visible
+            mem = mems[pid]
+            for st in self.sites:
+                if st["kind"] != "hq" and self._site_seen(st, vis):
+                    mem[st["id"]] = self._site_state(st)
+
+    def site_known(self, st: dict, pid: Optional[int]) -> dict:
+        """Site ``st`` as player ``pid`` knows it: ``holder`` (pid or None),
+        ``uranium`` (loads, nuclear) and ``loot`` (oil, military) - live while
+        the player sees it (or the fog is off / ``pid`` is None), else
+        as last seen (never seen: free with the initial stock).  Every UI
+        decision about a site (model, label, hover plate, cursor, right-click
+        plan) goes through this.  Do not modify the returned dict."""
+        if (pid is None or not self.fog_of_war or st["kind"] == "hq"
+                or not 0 <= pid < len(self.players)):
+            return self._site_state(st)
+        if self._site_seen(st, self.players[pid].visible):
+            return self._site_state(st)
+        mems = getattr(self, "site_memory", None) or ()
+        snap = mems[pid].get(st["id"]) if pid < len(mems) else None
+        if snap is None:
+            snap = {"holder": None,
+                    "uranium": int(data.URANIUM_PER_SITE) if st["kind"] == "nuclear" else 0,
+                    "loot": int(data.MILITARY_LOOT) if st["kind"] == "military" else 0}
+        return snap
+
+    def _site_memory_to_dict(self) -> List[list]:
+        """Per player: ``[site id, holder, uranium, loot]`` rows (JSON-safe)."""
+        if not self.sites:
+            return []
+        return [[[int(sid), k["holder"], int(k["uranium"]), int(k["loot"])]
+                 for sid, k in sorted(mem.items())] for mem in self._site_mems()]
+
+    def _site_memory_from_dict(self, d: dict) -> None:
+        """Restore :attr:`site_memory` (``d["site_memory"]``; old saves: none,
+        every unseen site then shows as generated)."""
+        n = len(self.players)
+        self.site_memory = [{} for _ in range(n)]
+        saved = d.get("site_memory")
+        if not isinstance(saved, list):
+            return
+        for pid, rows in enumerate(saved[:n]):
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                try:
+                    sid, holder, ur, loot = row
+                    self.site_memory[pid][int(sid)] = {
+                        "holder": int(holder) if holder is not None else None,
+                        "uranium": int(ur), "loot": int(loot)}
+                except (TypeError, ValueError):
+                    continue
 
     @staticmethod
     def site_rect_px(st: dict) -> Tuple[float, float, float, float]:
@@ -4470,7 +4914,25 @@ class World(StormMixin, BridgeMixin):
         if b is None:
             b = self.spawn_building(u.owner, "garrison_" + st["kind"], st["tx"], st["ty"])
             st["bid"] = b.id
-            self.emit("garrison_taken", pid=u.owner, id=b.id, role=b.role, x=b.x, y=b.y)
+            if st.get("landmark") is not None:
+                # an old-world landmark (section 46): its holder gets the bonus
+                p = self.players[u.owner]
+                p.stats["landmarks_taken"] = p.stats.get("landmarks_taken", 0) + 1
+                self.emit("garrison_taken", pid=u.owner, id=b.id, role=b.role, x=b.x, y=b.y,
+                          landmark=st["kind"])
+                loot = int(st.get("loot", 0))
+                if loot > 0:
+                    # the military base's cache: once, to the first taker
+                    # (like refunds, not capped by the oil storage)
+                    st["loot"] = 0
+                    p.oil += loot
+                    p.stats["loot_oil"] = p.stats.get("loot_oil", 0) + loot
+                    self.emit("loot_cache", pid=u.owner, id=b.id, x=b.x, y=b.y, oil=loot,
+                              site=st["id"])
+            else:
+                self.emit("garrison_taken", pid=u.owner, id=b.id, role=b.role, x=b.x, y=b.y)
+        elif st["kind"] == "hq" and getattr(u, "uranium", 0) and b.complete:
+            self.deliver_uranium(u, b)          # a carrier hides in its main building
         u.clear_orders(self)
         u.release_dock(self)
         self.entities.pop(u.id, None)
@@ -4488,6 +4950,12 @@ class World(StormMixin, BridgeMixin):
         if st is not None:
             st["bid"] = None
 
+    def _garrison_level(self, b: Building) -> Optional[int]:
+        """Level the garrison of ``b`` gets out on (plateaus, section 45: a
+        ruin on a hill does not let it out at the foot of the cliff); None
+        on flat maps."""
+        return self.level_px(b.x, b.y) if self.levels is not None else None
+
     def _garrison_exit_spots(self, b: Building, n: int):
         ring = max(b.w, b.h) * TILE / 2.0 + 0.9 * TILE
         for i in range(n):
@@ -4503,8 +4971,9 @@ class World(StormMixin, BridgeMixin):
         riders, b.passengers = b.passengers, []
         n = len(riders)
         out = 0
+        lv = self._garrison_level(b)
         for p, (ang, (sx, sy)) in zip(riders, self._garrison_exit_spots(b, n)):
-            spot = self.bail_spot(sx, sy, p, max_radius=8) or (sx, sy)
+            spot = self.bail_spot(sx, sy, p, max_radius=8, level=lv) or (sx, sy)
             self._place_passenger(p, spot, ang)
             out += 1
         if out:
@@ -4530,8 +4999,9 @@ class World(StormMixin, BridgeMixin):
         (like a destroyed Patrol Jeep's riders) and the ruin is neutral again."""
         self._release_site(b)
         n = len(riders)
+        lv = self._garrison_level(b)
         for p, (ang, (sx, sy)) in zip(riders, self._garrison_exit_spots(b, n)):
-            spot = self.bail_spot(sx, sy, p, max_radius=10) or (sx, sy)
+            spot = self.bail_spot(sx, sy, p, max_radius=10, level=lv) or (sx, sy)
             p.hp = max(1.0, p.hp * (1.0 - data.BAIL_OUT_HP_LOSS))
             self._place_passenger(p, spot, ang)
         if riders:
@@ -4571,6 +5041,622 @@ class World(StormMixin, BridgeMixin):
             if t is not None:
                 p.angle = math.atan2(t.y - p.y, t.x - p.x)
             p.update_weapons(self, dt, can_fire=True)
+
+    # -- old-world landmarks (ARCHITECTURE.md section 46) -----------------------------
+    def _make_landmark_sites(self) -> None:
+        """One garrison site per map landmark (generator 4+), appended after
+        the ruin sites (never touches their random stream): kind = the
+        landmark's kind (building role ``"garrison_" + kind``), footprint =
+        its core.  Nuclear plants hold ``"uranium"`` loads, military bases a
+        one-time ``"loot"`` cache."""
+        for lm in getattr(self.map, "landmarks", ()):
+            sx, sy, sw, sh = lm.site
+            assert (sw, sh) == tuple(data.LANDMARK_FOOTPRINT[lm.kind]), lm
+            st = {"id": len(self.sites) + 1, "kind": lm.kind, "tx": sx, "ty": sy,
+                  "w": sw, "h": sh, "bid": None, "landmark": lm.id}
+            if lm.kind == "nuclear":
+                st["uranium"] = int(lm.uranium or data.URANIUM_PER_SITE)
+            elif lm.kind == "military":
+                st["loot"] = int(data.MILITARY_LOOT)
+            self.sites.append(st)
+
+    def _index_landmarks(self) -> None:
+        """Rebuild the derived (unsaved) landmark caches from ``sites``: the
+        landmark sites, the radiation zones of the nuclear plants and their
+        static A* cost (``PathFinder.add_static_cost``).  Called after the
+        sites are made / restored."""
+        self._lm_sites = [st for st in self.sites if st.get("landmark") is not None]
+        self._station_sites = [st for st in self._lm_sites if st["kind"] == "station"]
+        self._rail_tick = -1
+        self._rail_boost = []
+        zones = []
+        lms = getattr(self.map, "landmarks", ())
+        for st in self._lm_sites:
+            if st["kind"] != "nuclear":
+                continue
+            lid = st["landmark"]
+            lm = lms[lid] if isinstance(lid, int) and 0 <= lid < len(lms) else None
+            r = float(lm.radius) if lm is not None and lm.radius > 0 else \
+                data.RAD_RADIUS.get(self.map.width) or data.RAD_RADIUS[
+                    min(data.RAD_RADIUS, key=lambda s: (abs(s - self.map.width), s))]
+            cx, cy = (st["tx"] + st["w"] / 2.0) * TILE, (st["ty"] + st["h"] / 2.0) * TILE
+            zones.append((st["id"], cx, cy, r * TILE, r * TILE * data.RAD_CORE))
+        self._rad_zones = zones
+        pf = getattr(self, "pf", None)
+        if pf is None:
+            return
+        pf.clear_static_cost()
+        m = self.map
+        for (_sid, cx, cy, r, core) in zones:
+            n = int(r // TILE) + 1
+            ctx, cty = int(cx // TILE), int(cy // TILE)
+            for ty in range(cty - n, cty + n + 1):
+                for tx in range(ctx - n, ctx + n + 1):
+                    if not m.in_bounds(tx, ty):
+                        continue
+                    d = math.hypot((tx + 0.5) * TILE - cx, (ty + 0.5) * TILE - cy)
+                    if d <= r:
+                        pf.add_static_cost(tx, ty, data.RAD_PATH_COST * (2.0 if d <= core else 1.0))
+
+    def landmark_sites(self) -> List[dict]:
+        """The garrison sites made from the map's landmarks (section 46)."""
+        return [st for st in self.sites if st.get("landmark") is not None]
+
+    def _landmark_site(self, bid_or_sid, sid=None) -> Optional[dict]:
+        """The landmark site held by building ``bid_or_sid``, else the
+        landmark site with that id (None if neither); ``sid``: by site id
+        only (site and entity ids overlap early in a game)."""
+        if sid is not None:
+            for st in self.sites:
+                if st["id"] == sid and st.get("landmark") is not None:
+                    return st
+            return None
+        if bid_or_sid is None:
+            return None
+        e = self.entities.get(bid_or_sid)
+        if e is not None and e.kind == "building":
+            for st in self.sites:
+                if st["bid"] == e.id:
+                    return st if st.get("landmark") is not None else None
+        for st in self.sites:
+            if st["id"] == bid_or_sid and st.get("landmark") is not None:
+                return st
+        return None
+
+    #: the holder's bonus per landmark kind (HUD / hover text)
+    LANDMARK_BONUS = {
+        "military": "Mounted autocannon while held; loot cache for the first taker",
+        "station": "Holder's ground units +25% speed on railways",
+        "airport": "Holder's helicopters rearm here and are repaired for free",
+        "hospital": "Heals the holder's infantry within 6 tiles and inside",
+        "nuclear": "Radiation hurts every ground unit nearby; uranium: +200 energy per load",
+    }
+
+    def landmark_info(self, bid_or_sid=None, sid=None) -> Optional[dict]:
+        """HUD / hover data of a landmark (by its garrison building id or its
+        site id; ``sid=``: by site id only): ``kind``, ``name``, ``bonus``
+        (text), ``uranium`` (loads left, nuclear only), ``loot`` (oil,
+        military only), ``radius_px`` (radiation, nuclear only), ``holder``
+        (pid or None), ``site`` (id), ``capacity``; None if it is no
+        landmark.  (Live values: the UI under the fog uses :meth:`site_known`.)"""
+        st = self._landmark_site(bid_or_sid, sid)
+        if st is None:
+            return None
+        kind = st["kind"]
+        b = self.entities.get(st["bid"]) if st["bid"] is not None else None
+        defn = data.building_def(self.players[0].faction, "garrison_" + kind)
+        radius = None
+        for (sid, _x, _y, r, _c) in getattr(self, "_rad_zones", ()):
+            if sid == st["id"]:
+                radius = r
+        return {"kind": kind, "name": defn.name, "bonus": self.LANDMARK_BONUS.get(kind, ""),
+                "uranium": int(st.get("uranium", 0)) if kind == "nuclear" else None,
+                "loot": int(st.get("loot", 0)) if kind == "military" else None,
+                "radius_px": radius, "holder": b.owner if b is not None else None,
+                "site": st["id"], "capacity": defn.garrison}
+
+    def _landmark_tick(self, dt: float) -> None:
+        """Holder bonuses of the landmarks (section 46): hospitals heal own
+        infantry around and inside every ``HOSPITAL_EVERY`` s, airports repair
+        own landed aircraft.  (Rail boost: :meth:`speed_mult_at`; radiation:
+        :meth:`_update_radiation`.)"""
+        every = max(1, int(round(data.HOSPITAL_EVERY / SIM_DT)))
+        heal_now = self.tick % every == 0
+        pulse = max(1, int(round(data.HOSPITAL_PULSE / SIM_DT)))
+        for st in self._lm_sites:
+            kind = st["kind"]
+            if st["bid"] is None or kind not in ("hospital", "airport"):
+                continue
+            b = self.entities.get(st["bid"])
+            if b is None or not b.alive:
+                continue
+            if kind == "hospital":
+                if heal_now:
+                    self._hospital_heal(b, every * dt, self.tick % pulse < every)
+            else:
+                a = self.entities.get(b.docked_id) if b.docked_id is not None else None
+                if (a is not None and a.kind == "unit" and a.alive and a.owner == b.owner
+                        and a.dock_id == b.id and a.hp < a.max_hp
+                        and a.z <= a.target_altitude() + 0.5):
+                    a.hp = min(a.max_hp, a.hp + a.max_hp * data.AIRPORT_REPAIR * dt)
+                    if a.hp >= a.max_hp - 1e-6:
+                        a.hp = a.max_hp
+                        self.emit("repair_finished", pid=a.owner, id=a.id, station=b.id,
+                                  x=a.x, y=a.y, airport=True)
+
+    def airport_repairs(self, pad: Optional[Entity], u: Unit) -> bool:
+        """Does held airport ``pad`` still repair aircraft ``u`` landed on it?
+        (it then stays on the pad until it is whole)"""
+        return (pad is not None and pad.kind == "building" and pad.role == "garrison_airport"
+                and pad.alive and pad.owner == u.owner and u.hp < u.max_hp - 1e-6)
+
+    def _hospital_heal(self, b: Building, dt: float, pulse: bool) -> None:
+        """Hospital ``b`` heals its holder's infantry within HOSPITAL_RADIUS
+        of the footprint and its garrison inside."""
+        healed = []
+        amount = data.HOSPITAL_HEAL * dt
+        for p in b.passengers:
+            if p.is_infantry and p.hp < p.max_hp:
+                p.hp = min(p.max_hp, p.hp + data.HOSPITAL_HEAL_INSIDE * dt)
+        r = data.HOSPITAL_RADIUS * TILE
+        rect = b.rect_px()
+        for e in self._query(b.x, b.y, r + max(b.w, b.h) * TILE):
+            if (e.kind != "unit" or not e.alive or e.owner != b.owner or not e.is_infantry
+                    or e.defn.is_object or e.carried_by is not None or e.hp >= e.max_hp):
+                continue
+            if point_rect_dist(e.x, e.y, *rect) > r:
+                continue
+            e.hp = min(e.max_hp, e.hp + amount)
+            healed.append(e.id)
+        if healed and pulse:
+            self.emit("hospital_heal", pid=b.owner, id=b.id, targets=healed, x=b.x, y=b.y)
+
+    def _update_rail_boost(self) -> None:
+        """Which players hold a train station (rail boost), once per tick."""
+        boost = [False] * len(self.players)
+        for st in self._station_sites:
+            b = self.entities.get(st["bid"]) if st["bid"] is not None else None
+            if b is not None and b.alive and 0 <= b.owner < len(boost):
+                boost[b.owner] = True
+        self._rail_boost = boost
+        self._rail_tick = self.tick
+
+    def rail_boost(self, pid: int) -> bool:
+        """Does ``pid`` hold a train station (its ground units drive
+        ``RAIL_HOLDER_MULT`` faster on railways)?"""
+        if not self._station_sites:
+            return False
+        if self._rail_tick != self.tick:
+            self._update_rail_boost()
+        return 0 <= pid < len(self._rail_boost) and self._rail_boost[pid]
+
+    # -- radiation ------------------------------------------------------------------
+    @staticmethod
+    def _rad_strength(d: float, r: float, core: float) -> float:
+        """Radiation strength at distance ``d`` from a source of radius ``r``
+        (full inside ``core``, linear to 0 at the edge)."""
+        if d <= core:
+            return 1.0
+        if d >= r:
+            return 0.0
+        return (r - d) / max(1e-6, r - core)
+
+    def _crate_zone(self, c: dict) -> Tuple[float, float, float, float]:
+        r = data.CRATE_RAD_RADIUS * TILE
+        return c["x"], c["y"], r, r * data.RAD_CORE
+
+    def radiation_at(self, x: float, y: float, crates: bool = True) -> float:
+        """Radiation strength 0..1 at world point (x, y): the nuclear plants'
+        zones and (``crates``) dropped uranium crates at half strength
+        (the strongest source wins)."""
+        best = 0.0
+        for (_sid, cx, cy, r, core) in self._rad_zones:
+            d = math.hypot(x - cx, y - cy)
+            if d < r:
+                best = max(best, self._rad_strength(d, r, core))
+        for c in (self.uranium_drops if crates else ()):
+            cx, cy, r, core = self._crate_zone(c)
+            d = math.hypot(x - cx, y - cy)
+            if d < r:
+                best = max(best, 0.5 * self._rad_strength(d, r, core))
+        return best
+
+    def radiation_zones(self) -> List[dict]:
+        """The nuclear plants' radiation zones: ``sid``, ``x``, ``y``,
+        ``radius`` and ``core`` (px).  Dropped crates: ``uranium_drops``
+        with ``data.CRATE_RAD_RADIUS``."""
+        return [{"sid": sid, "x": cx, "y": cy, "radius": r, "core": core}
+                for (sid, cx, cy, r, core) in self._rad_zones]
+
+    def in_radiation(self, u: Entity) -> bool:
+        """Was ``u`` hurt by radiation in the last pass?"""
+        return u.kind == "unit" and self.time - getattr(u, "rad_t", -1e9) <= FIRE_HOLD
+
+    def _rad_immune(self, e: Entity) -> bool:
+        return (e.kind != "unit" or not e.alive or e.defn.flying or e.defn.is_object
+                or e.carried_by is not None or "radiation" in e.defn.immune_warheads)
+
+    def _update_radiation(self, dt: float) -> None:
+        """Radiation damage (every FIRE_EVERY ticks): ground units inside a
+        nuclear plant's zone or near a dropped crate (x0.5) take
+        ``RAD_DPS[armor]`` x strength, own units too; aircraft, Sand Mutants,
+        passengers / garrisons and buildings are immune.  Idle units step
+        out; one throttled ``radiation`` warning per player."""
+        hit: Dict[int, list] = {}
+        srcs = [(cx, cy, r, core, 1.0) for (_s, cx, cy, r, core) in self._rad_zones]
+        srcs += [self._crate_zone(c) + (0.5,) for c in self.uranium_drops]
+        for (cx, cy, r, core, k) in srcs:
+            for e in self._query(cx, cy, r + TILE):
+                if self._rad_immune(e):
+                    continue
+                d = max(0.0, math.hypot(e.x - cx, e.y - cy) - e.radius * 0.5)
+                if d >= r:
+                    continue
+                f = k * self._rad_strength(d, r, core)
+                h = hit.get(e.id)
+                if h is None:
+                    hit[e.id] = [f, e]
+                elif f > h[0]:
+                    h[0] = f
+        if not hit:
+            return
+        warn: Dict[int, list] = {}
+        for f, e in hit.values():
+            if not e.alive or f <= 0.0:
+                continue
+            e.rad_t = self.time
+            dmg = data.RAD_DPS.get(e.armor, 0.0) * f * dt
+            if dmg > 0.0:
+                self.damage(e, dmg, None)
+            if not e.alive:
+                continue
+            warn.setdefault(e.owner, []).append(e.id)
+            self._flee_radiation(e)
+        wt = self._rad_warn_t
+        for pid, ids in warn.items():
+            if self.time - wt.get(pid, -1e9) >= data.RAD_EVENT_GAP:
+                wt[pid] = self.time
+                u = self.entities.get(ids[0])
+                self.emit("radiation", pid=pid, ids=ids, x=u.x if u else 0.0,
+                          y=u.y if u else 0.0)
+
+    def _flee_radiation(self, u: Unit) -> None:
+        """An idle ground unit in radiation steps out of it (like fire)."""
+        if (u.order != "idle" or u.moving or u.path_pending or u.immobile
+                or u.defn.is_object or u.dock_id is not None or u.defn.speed <= 0):
+            return
+        spot = self.radiation_escape(u)
+        if spot is not None:
+            u.clear_orders(self)
+            u.order = "move"
+            u.set_goal(self, *spot)
+
+    def radiation_escape(self, u: Entity) -> Optional[Tuple[float, float]]:
+        """Centre of a reachable passable tile without radiation near ``u``:
+        first around the point radially out of the zone it stands in, then
+        around ``u`` (None if there is none)."""
+        pf = self.pf
+        utx, uty = int(u.x // TILE), int(u.y // TILE)
+        comp = pf.component(utx, uty)
+        starts = []
+        best_src = None
+        for (_sid, cx, cy, r, _core) in self._rad_zones:
+            d = math.hypot(u.x - cx, u.y - cy)
+            if d < r and (best_src is None or d / r < best_src[0]):
+                best_src = (d / r, cx, cy, r, d)
+        for c in self.uranium_drops:
+            cx, cy, r, _core = self._crate_zone(c)
+            d = math.hypot(u.x - cx, u.y - cy)
+            if d < r and best_src is None:
+                best_src = (d / r, cx, cy, r, d)
+        if best_src is not None:
+            _f, cx, cy, r, d = best_src
+            if d < 1.0:
+                ux, uy = 1.0, 0.0
+            else:
+                ux, uy = (u.x - cx) / d, (u.y - cy) / d
+            out = r + TILE
+            starts.append((int((cx + ux * out) // TILE), int((cy + uy * out) // TILE), 4))
+        starts.append((utx, uty, int(max((z[3] for z in self._rad_zones), default=TILE)
+                                         // TILE) + 4))
+        for (sx, sy, rmax) in starts:
+            for rr in range(0, rmax + 1):
+                best, bestd = None, 1e18
+                for ty in range(sy - rr, sy + rr + 1):
+                    edge = ty in (sy - rr, sy + rr)
+                    for tx in (range(sx - rr, sx + rr + 1) if edge else (sx - rr, sx + rr)):
+                        if not pf.passable(tx, ty) or (comp and pf.component(tx, ty) != comp):
+                            continue
+                        px, py = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+                        if self.radiation_at(px, py) > 0.0:
+                            continue
+                        dd = (px - u.x) ** 2 + (py - u.y) ** 2
+                        if dd < bestd:
+                            best, bestd = (px, py), dd
+                if best is not None:
+                    return best
+        return None
+
+    # -- uranium ----------------------------------------------------------------------
+    def uranium_at(self, x: float, y: float, pid: Optional[int] = None,
+                   r: float = 30.0) -> Optional[dict]:
+        """The dropped uranium crate within ``r`` px of (x, y) that ``pid``
+        sees now (crates come and go: a visible tile, like the renderer and
+        the minimap; fog off: any), nearest first."""
+        best, bd = None, r
+        for c in self.uranium_drops:
+            d = math.hypot(c["x"] - x, c["y"] - y)
+            if d <= bd and (pid is None or self.tile_visible(
+                    pid, int(c["x"] // TILE), int(c["y"] // TILE))):
+                best, bd = c, d
+        return best
+
+    def uranium_drop(self, cid) -> Optional[dict]:
+        for c in self.uranium_drops:
+            if c["id"] == cid:
+                return c
+        return None
+
+    def _uranium_loading(self, sid=None, drop=None, but: Optional[Unit] = None,
+                         pid: Optional[int] = None) -> int:
+        """Bulldozers (of ``pid``) on their way to / loading at site ``sid``
+        (crate ``drop``).  The reservations of :meth:`can_take_uranium` count
+        only the own ones: an enemy merely ordered there (perhaps under the
+        fog) must not block a dozer nor reveal its intent; races between
+        players are settled by who finishes loading first (each loader
+        re-checks the stock / crate every tick)."""
+        n = 0
+        for e in self.entities.values():
+            if (e.kind == "unit" and e is not but and e.alive and e.order == "take_uranium"
+                    and (pid is None or e.owner == pid)
+                    and ((sid is not None and e.uranium_site == sid)
+                         or (drop is not None and e.uranium_drop == drop))):
+                n += 1
+        return n
+
+    def can_take_uranium(self, u: Optional[Unit], sid=None, drop=None,
+                         known: bool = False) -> Tuple[bool, str]:
+        """May bulldozer ``u`` take a uranium load from nuclear site ``sid``
+        (free or held by its owner) or pick up crate ``drop``?  (ok, reason)
+        ``known``: judge the site as ``u``'s owner knows it (cursor and
+        right-click plan; :meth:`site_known`), not by its live state."""
+        if u is None or u.kind != "unit" or u.role != "bulldozer":
+            return False, "Only bulldozers can carry uranium"
+        if u.tanker:
+            return False, "Switch to build mode first"
+        if u.uranium:
+            return False, "Already carrying uranium"
+        if u.carried_by is not None:
+            return False, "Not while inside"
+        if drop is not None:
+            c = self.uranium_drop(drop)
+            if c is None:
+                return False, "The uranium is gone"
+            if self._uranium_loading(drop=drop, but=u, pid=u.owner) > 0:
+                return False, "Another bulldozer is getting it"
+            return True, ""
+        st = self.site(sid) if sid is not None else None
+        if st is None or st.get("landmark") is None or st["kind"] != "nuclear":
+            return False, "No uranium here"
+        if known:
+            k = self.site_known(st, u.owner)
+            holder, left = k["holder"], k["uranium"]
+            left -= self._uranium_loading(sid=sid, but=u, pid=u.owner)
+        else:
+            b = self.entities.get(st["bid"]) if st["bid"] is not None else None
+            holder = b.owner if b is not None else None
+            left = int(st.get("uranium", 0)) - self._uranium_loading(sid=sid, but=u,
+                                                                     pid=u.owner)
+        if holder is not None and holder != u.owner:
+            return False, "The enemy holds it - destroy it first"
+        if left <= 0:
+            return False, "No uranium left"
+        return True, ""
+
+    def cmd_take_uranium(self, ids, sid=None, drop_id=None) -> int:
+        """Send the nearest suitable bulldozer of ``ids`` to load uranium at
+        nuclear site ``sid`` (or pick up crate ``drop_id``); the others drive
+        next to it.  Order ``take_uranium``; once loaded it delivers by
+        itself.  Returns the number sent (0 or 1)."""
+        units = [u for u in self._units(ids) if u.role == "bulldozer"]
+        if not units:
+            return 0
+        if drop_id is not None:
+            c = self.uranium_drop(drop_id)
+            tx, ty = (c["x"], c["y"]) if c is not None else (units[0].x, units[0].y)
+        else:
+            st = self.site(sid) if sid is not None else None
+            if st is None:
+                return 0
+            tx, ty = (st["tx"] + st["w"] / 2.0) * TILE, (st["ty"] + st["h"] / 2.0) * TILE
+        units.sort(key=lambda u: (math.hypot(u.x - tx, u.y - ty), u.id))
+        reason = ""
+        chosen = None
+        for u in units:
+            ok, why = self.can_take_uranium(u, sid if drop_id is None else None, drop_id)
+            if ok:
+                chosen = u
+                break
+            reason = reason or why
+        if chosen is None:
+            self.emit("cannot_build", pid=units[0].owner, reason=reason or "No uranium here")
+            return 0
+        u = chosen
+        u.clear_orders(self)
+        if u.dig_state == "dug":
+            u.dig_state = ""
+        u.order = "take_uranium"
+        u.uranium_site = sid if drop_id is None else None
+        u.uranium_drop = drop_id
+        u.uranium_t = 0.0
+        u.tries = 0
+        others = [o for o in units if o is not u]
+        if others:
+            # next to it: just outside its radiation (never into the core)
+            zone = None
+            if drop_id is not None:
+                c = self.uranium_drop(drop_id)
+                zone = self._crate_zone(c) if c is not None else None
+            else:
+                zone = next(((cx, cy, r, core) for (zs, cx, cy, r, core) in self._rad_zones
+                             if zs == sid), None)
+            if zone is not None:
+                cx, cy, r, _core = zone
+                gx = sum(o.x for o in others) / len(others)
+                gy = sum(o.y for o in others) / len(others)
+                d = math.hypot(gx - cx, gy - cy)
+                ux, uy = ((gx - cx) / d, (gy - cy) / d) if d >= 1.0 else (1.0, 0.0)
+                out = r + TILE
+                m = self.map
+                tx = min(max(cx + ux * out, TILE * 0.5), (m.width - 0.5) * TILE)
+                ty = min(max(cy + uy * out, TILE * 0.5), (m.height - 0.5) * TILE)
+            self.cmd_move([o.id for o in others], tx, ty)
+        return 1
+
+    def uranium_reach(self, u: Unit) -> bool:
+        """Is ``u`` close enough to load at its site / crate?"""
+        if u.uranium_drop is not None:
+            c = self.uranium_drop(u.uranium_drop)
+            return c is not None and math.hypot(c["x"] - u.x, c["y"] - u.y) <= \
+                data.BARREL_PICKUP + u.radius * 0.5 + 6.0
+        st = self.site(u.uranium_site) if u.uranium_site is not None else None
+        return st is not None and point_rect_dist(u.x, u.y, *self.site_rect_px(st)) <= \
+            data.URANIUM_REACH * TILE
+
+    def uranium_spot(self, u: Unit) -> Optional[Tuple[float, float]]:
+        """Where ``u`` drives to load: the crate, or the plant's loading
+        spot (``Landmark.spots["uranium"]``) when it is free, else a tile
+        next to the site."""
+        if u.uranium_drop is not None:
+            c = self.uranium_drop(u.uranium_drop)
+            return (c["x"], c["y"]) if c is not None else None
+        st = self.site(u.uranium_site) if u.uranium_site is not None else None
+        if st is None:
+            return None
+        lms = getattr(self.map, "landmarks", ())
+        lid = st.get("landmark")
+        lm = lms[lid] if isinstance(lid, int) and 0 <= lid < len(lms) else None
+        spot = lm.spots.get("uranium") if lm is not None else None
+        if spot is not None and u.tries % 2 == 0:
+            tx, ty = spot
+            px, py = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+            if (self.pf.passable(tx, ty) and point_rect_dist(px, py, *self.site_rect_px(st))
+                    <= data.URANIUM_REACH * TILE - 4.0
+                    and self.pf.component(tx, ty) == self.pf.component(*u.tile())):
+                return px, py
+        return self.site_spot(st, u)
+
+    def load_uranium(self, u: Unit) -> None:
+        """``u`` finished loading: the site has one load less (or the crate
+        is gone), ``u`` carries it and drives it home by itself."""
+        pid = u.owner
+        st = self.site(u.uranium_site) if u.uranium_drop is None and u.uranium_site is not None \
+            else None
+        c = self.uranium_drop(u.uranium_drop) if u.uranium_drop is not None else None
+        if c is None and (st is None or int(st.get("uranium", 0)) <= 0):
+            # (another player's dozer got it first)
+            self.emit("cannot_move", pid=pid, ids=[u.id],
+                      reason="The uranium is gone" if u.uranium_drop is not None
+                      else "No uranium left")
+            u.uranium_site = u.uranium_drop = None
+            u.uranium_t = 0.0
+            u.stop_moving()
+            u.become_idle()
+            return
+        if u.uranium_drop is not None:
+            self.uranium_drops.remove(c)
+            self.emit("uranium_loaded", pid=pid, id=u.id, site=None, drop=u.uranium_drop,
+                      left=None, x=u.x, y=u.y)
+        else:
+            st["uranium"] = int(st.get("uranium", 0)) - 1
+            left = st["uranium"]
+            self.emit("uranium_loaded", pid=pid, id=u.id, site=u.uranium_site, drop=None,
+                      left=left, x=u.x, y=u.y)
+        u.uranium = 1
+        u.uranium_site = u.uranium_drop = None
+        u.uranium_t = 0.0
+        u.stop_moving()
+        u.become_idle()
+        self.cmd_deliver_uranium([u.id])
+
+    def uranium_target_ok(self, b: Optional[Entity], pid: int) -> bool:
+        return (b is not None and b.kind == "building" and b.alive and b.complete
+                and b.owner == pid and b.role in data.URANIUM_TARGET_ROLES)
+
+    def uranium_target(self, u: Unit) -> Optional[Building]:
+        """The own finished main building / power plant nearest to ``u``."""
+        best, bd = None, 1e18
+        for e in self.entities.values():
+            if self.uranium_target_ok(e, u.owner):
+                d = math.hypot(e.x - u.x, e.y - u.y)
+                if d < bd:
+                    best, bd = e, d
+        return best
+
+    def cmd_deliver_uranium(self, ids, bid=None) -> int:
+        """Carriers of ``ids`` bring their uranium to building ``bid`` (an own
+        finished main building / power plant; None: the nearest).  Order
+        ``deliver_uranium``.  Returns the number sent."""
+        n = 0
+        refused = ""
+        pid = None
+        for u in self._units(ids):
+            pid = u.owner
+            if not u.uranium:
+                refused = refused or "Not carrying uranium"
+                continue
+            b = self.get(bid) if bid is not None else None
+            if not self.uranium_target_ok(b, u.owner):
+                b = self.uranium_target(u)
+            if b is None:
+                refused = "Needs a main building or power plant"
+                continue
+            u.clear_orders(self)
+            u.order = "deliver_uranium"
+            u.uranium_bid = b.id
+            u.tries = 0
+            n += 1
+        if refused and pid is not None and not n:
+            self.emit("cannot_build", pid=pid, reason=refused)
+        return n
+
+    def deliver_uranium(self, u: Unit, b: Building) -> None:
+        """``u`` hands its load over at ``b``: +URANIUM_ENERGY permanent energy."""
+        if not u.uranium:
+            return
+        p = self.players[u.owner]
+        u.uranium = 0
+        u.uranium_bid = None
+        p.energy_bonus += int(data.URANIUM_ENERGY)
+        p.uranium_loads += 1
+        p.stats["uranium_delivered"] = p.stats.get("uranium_delivered", 0) + 1
+        self.emit("uranium_delivered", pid=u.owner, id=u.id, bid=b.id, role=b.role,
+                  energy=int(data.URANIUM_ENERGY), total=p.energy_bonus, x=b.x, y=b.y)
+
+    def _drop_uranium(self, u: Unit) -> None:
+        """Carrier ``u`` is lost: its load falls where it is as a crate any
+        bulldozer can pick up (lost in the water)."""
+        if not getattr(u, "uranium", 0):
+            return
+        u.uranium = 0
+        from .mapgen import WATER
+        m = self.map
+        tx, ty = int(u.x // TILE), int(u.y // TILE)
+        spot = None
+        if m.in_bounds(tx, ty) and m.tile(tx, ty) != WATER:
+            if self.pf.terrain_passable(tx, ty):
+                spot = (u.x, u.y)
+            else:
+                near = self.pf.nearest_passable(tx, ty, max_radius=3)
+                if near is not None:
+                    spot = ((near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE)
+        if spot is None:
+            self.emit("uranium_lost", pid=u.owner, id=u.id, x=u.x, y=u.y)
+            return
+        c = {"id": self.next_drop_id, "x": float(spot[0]), "y": float(spot[1])}
+        self.next_drop_id += 1
+        self.uranium_drops.append(c)
+        self.emit("uranium_dropped", pid=u.owner, id=u.id, x=c["x"], y=c["y"], drop=c["id"])
 
 
     def plant_charge(self, u: Unit, b: Building) -> None:
@@ -5287,6 +6373,16 @@ class World(StormMixin, BridgeMixin):
         if u.ammo_max > 0:
             out["ammo"] = {"ammo": u.ammo, "max": u.ammo_max, "reload": u.reload,
                            "state": u.rearm_state}
+        if u.role == "bulldozer" and (u.uranium or u.order == "take_uranium"):
+            # uranium (section 46): carrying / loading progress / delivery target
+            loading = None
+            if u.order == "take_uranium" and u.uranium_t > 0.0:
+                need = data.URANIUM_PICKUP_TIME if u.uranium_drop is not None \
+                    else data.URANIUM_LOAD_TIME
+                loading = min(1.0, u.uranium_t / need)
+            out["uranium"] = {"carrying": bool(u.uranium), "loading": loading,
+                              "target": u.uranium_bid if u.order == "deliver_uranium" else None,
+                              "site": u.uranium_site, "drop": u.uranium_drop}
         if "land" in d.abilities:
             pad = self.get(u.rearm_id)
             qpos = None
@@ -5756,6 +6852,10 @@ class World(StormMixin, BridgeMixin):
             ok, reason = self.can_detect(b.id)
             out["detect"] = {"ready": ok, "cooldown": b.recon_cd, "total": dd.cooldown,
                              "radius": dd.radius_px, "duration": dd.duration, "reason": reason}
+        if b.role.startswith("garrison_") and self._lm_sites:
+            info = self.landmark_info(b.id)         # (section 46)
+            if info is not None:
+                out["landmark"] = info
         if b.defn.garrison and b.role == "main_building":
             out["garrison"] = {"count": sum(1 for p in b.passengers if p.is_infantry),
                                "cap": b.defn.garrison,
@@ -5797,7 +6897,9 @@ class World(StormMixin, BridgeMixin):
         target = self._smart_target(units, self.entity_at(x, y, visible_to=pid), x, y)
         plan = self._smart_plan(units, target, x, y)
         for kind in ("bomb", "pickup", "board", "unload", "repair", "park", "land", "harvest",
-                     "rebuild_bridge", "repair_bridge", "collect", "harvest_field", "build", "repair_building", "heal", "field_repair", "sabotage",
+                     "rebuild_bridge", "repair_bridge", "collect", "deliver_uranium",
+                     "take_uranium", "harvest_field", "build", "repair_building", "heal",
+                     "field_repair", "sabotage",
                      "garrison", "remote", "bombard", "ram", "attack"):
             if plan.get(kind):
                 return _SMART_ALIASES.get(kind, kind)
@@ -5824,6 +6926,37 @@ class World(StormMixin, BridgeMixin):
                     and self.repair_usable(st, u)):
                 return st
         return target
+
+    def _uranium_source(self, pid: int, target: Optional[Entity], x: Optional[float],
+                        y: Optional[float]) -> Optional[Tuple[Optional[int], Optional[int]]]:
+        """(site id, crate id) a right-click of ``pid`` takes uranium from:
+        an own nuclear plant (``target``), a free one at (x, y) or a seen
+        crate there (section 46); None if there is none."""
+        if target is not None:
+            if target.kind == "building" and target.role == "garrison_nuclear" \
+                    and target.owner == pid:
+                st = self.site_of_building(target.id)
+                if st is not None:
+                    return (st["id"], None)
+            return None
+        if x is None or y is None:
+            return None
+        st = self.site_at(x, y, pid)
+        if st is not None and st.get("landmark") is not None and st["kind"] == "nuclear":
+            return (st["id"], None)
+        if self.uranium_drops:
+            c = self.uranium_at(x, y, pid)
+            if c is not None:
+                return (None, c["id"])
+        return None
+
+    def _uranium_takers(self, units: List[Unit], src) -> List[Unit]:
+        """The bulldozers of ``units`` that may take uranium from ``src``."""
+        if src is None:
+            return []
+        sid, drop = src
+        return [u for u in units if u.role == "bulldozer" and not u.tanker
+                and self.can_take_uranium(u, sid, drop, known=True)[0]]
 
     def _smart_plan(self, units: List[Unit], target: Optional[Entity],
                     x: Optional[float] = None, y: Optional[float] = None) -> Dict[str, list]:
@@ -5895,8 +7028,14 @@ class World(StormMixin, BridgeMixin):
                 rest.append(u)
         if target is None:
             if x is not None and y is not None:
+                # bulldozers on a free nuclear plant / a seen uranium crate:
+                # take the uranium (section 46)
+                dz = self._uranium_takers(rest, self._uranium_source(pid, None, x, y))
+                if dz:
+                    plan["take_uranium"] = dz
+                    rest = [u for u in rest if u not in dz]
                 inf = [u for u in rest if u.is_infantry and not u.defn.is_object]
-                if inf and self.site_at(x, y) is not None:
+                if inf and self.site_at(x, y, pid) is not None:
                     plan["garrison"] = inf              # a free fortified ruin (section 22)
                     rest = [u for u in rest if u not in inf]
                 # harvesters on a shallow oil field: scoop it (section 14)
@@ -5933,6 +7072,18 @@ class World(StormMixin, BridgeMixin):
             plan["move"] = [u for u in rest if not u.can_attack(target)]
             return plan
         if target.kind == "building":
+            # uranium (section 46): carriers deliver at an own main building /
+            # power plant, bulldozers load at an own nuclear plant
+            if self.uranium_target_ok(target, pid):
+                car = [u for u in rest if u.uranium]
+                if car:
+                    plan["deliver_uranium"] = car
+                    rest = [u for u in rest if u not in car]
+            elif target.role == "garrison_nuclear":
+                dz = self._uranium_takers(rest, self._uranium_source(pid, target, x, y))
+                if dz:
+                    plan["take_uranium"] = dz
+                    rest = [u for u in rest if u not in dz]
             if target.defn.garrison > 0:
                 inf = [u for u in rest if u.is_infantry and not u.defn.is_object]
                 if inf and target.garrison_room > 0:
@@ -6217,7 +7368,7 @@ class World(StormMixin, BridgeMixin):
         """
         if getattr(ent, "hold_fire", False) or not getattr(ent, "fire_on_sight", True):
             return None
-        rmax = radius if radius is not None else ent.max_range()
+        rmax = radius if radius is not None else ent.max_range() * ent.elev_top_mult()
         if rmax <= 0:
             return None
         best = None
@@ -6751,6 +7902,8 @@ class World(StormMixin, BridgeMixin):
                         self.kill(p, by_pid, by_id, blast=False)
             if e.defn.mark is not None and self.marks:
                 self.marks = [m for m in self.marks if m["sniper"] != e.id]
+            if e.uranium:
+                self._drop_uranium(e)           # the load falls as a crate (section 46)
         shooter = self.get(by_id)
         if shooter is not None and shooter.alive and killer is not None:
             shooter.kills += 1
@@ -6882,6 +8035,11 @@ class World(StormMixin, BridgeMixin):
         b.queue.pop(0)
         u = self.spawn_unit(b.owner, item["role"], pos[0], pos[1])
         u.paid = float(item.get("cost", udef.cost))
+        if self.water == "islands" and udef.can_transport and udef.can_bomb:
+            # Islands (section 47): the only way across - it comes out as a
+            # transport (switch to bomber on a heliport pad as usual)
+            u.heli_mode = "transport"
+            u.bombs = 0
         p.stats["units_built"] += 1
         self.emit("unit_ready", pid=b.owner, id=u.id, role=u.role)
         if b.rally is not None:
@@ -7057,6 +8215,8 @@ class World(StormMixin, BridgeMixin):
             return False, "Already in this mode"
         if not on and u.cargo > 1e-6:
             return False, "Unload the oil at a refinery first"
+        if on and u.uranium:
+            return False, "Deliver the uranium first"       # (section 46)
         return True, ""
 
     def nearest_main_building(self, u: Unit):
@@ -7114,6 +8274,8 @@ class World(StormMixin, BridgeMixin):
         f = self.oil_field(field_id)
         if f is None:
             return "No oil field"
+        if getattr(f, "offshore", False):
+            return OFFSHORE_OIL_REASON          # (section 48: naval units later)
         if f.reserve <= 0:
             return "Oil field is depleted"
         if u is not None and u.tanker:
@@ -7143,10 +8305,12 @@ class World(StormMixin, BridgeMixin):
         return self.field_problem(field_id, u) == ""
 
     def oil_field_note(self, field_id) -> str:
-        """Tooltip line of an oil field (section 14)."""
+        """Tooltip line of an oil field (section 14; offshore: section 48)."""
         f = self.oil_field(field_id)
         if f is None:
             return ""
+        if getattr(f, "offshore", False):
+            return OFFSHORE_FIELD_NOTE
         if f.reserve <= 0:
             return "Oil field is depleted"
         if f.deep:
@@ -7161,7 +8325,8 @@ class World(StormMixin, BridgeMixin):
         if f is None:
             return {}
         rig = self.field_rig(f.id)
-        return {"id": f.id, "deep": f.deep, "reserve": f.reserve, "capacity": f.capacity,
+        return {"id": f.id, "deep": f.deep, "offshore": bool(getattr(f, "offshore", False)),
+                "reserve": f.reserve, "capacity": f.capacity,
                 "surface_left": f.surface_oil, "scoopable": self.field_scoopable(f.id),
                 "rig": rig.id if rig is not None else None, "note": self.oil_field_note(f.id),
                 "harvesters": sum(1 for e in self.entities.values()
@@ -7172,12 +8337,16 @@ class World(StormMixin, BridgeMixin):
         """The oil field under world point (x, y) (or None)."""
         return self.map.field_at(int(x // TILE), int(y // TILE))
 
+    def offshore_at_px(self, x: float, y: float):
+        """The offshore oil field (section 48) under world point (x, y) (or None)."""
+        return self.map.offshore_at(int(x // TILE), int(y // TILE))
+
     def field_for(self, u: Unit, exclude: Optional[int] = None):
         """Nearest shallow field harvester ``u`` can scoop (fields already
         worked by other harvesters count as a little further away)."""
         best = None
         bests = 1e18
-        for f in self.map.oil_fields:
+        for f in self.map.land_fields():      # (offshore fields: section 48)
             if f.id == exclude or not self.field_scoopable(f.id):
                 continue
             n = sum(1 for e in self.entities.values()
@@ -7344,7 +8513,9 @@ class World(StormMixin, BridgeMixin):
                 else:
                     cons[e.owner] -= pw
         for p in self.players:
-            p.power_produced = prod[p.id]
+            # delivered uranium (section 46): permanent energy, also without
+            # a power plant (nothing for a defeated player)
+            p.power_produced = prod[p.id] + (p.energy_bonus if not p.defeated else 0)
             p.power_consumed = cons[p.id]
             low = p.low_power
             if low and not p.was_low_power:
@@ -7411,6 +8582,10 @@ class World(StormMixin, BridgeMixin):
                 gb = self.entities.get(st["bid"]) if st["bid"] is not None else None
                 if gb is not None and gb.passengers:
                     self._garrison_tick(gb, dt)
+        if self._lm_sites:
+            self._landmark_tick(dt)         # holder bonuses (section 46)
+        if (self._rad_zones or self.uranium_drops) and self.tick % FIRE_EVERY == 0:
+            self._update_radiation(FIRE_EVERY * dt)
         for pl in self.players:
             for hb in self.buildings_of(pl.id):
                 if hb.defn.garrison and hb.role == "main_building" and hb.passengers:
@@ -7842,14 +9017,20 @@ class World(StormMixin, BridgeMixin):
             "projectiles": [p.to_dict() for p in self.projectiles],
             "path_queue": self._pending_path_ids(),
             "under_attack_t": list(self.under_attack_t),
+            # calls for help still cooling down (the rest no longer matter)
+            "help_t": [[int(i), t] for i, t in sorted(self._help_t.items())
+                       if t > self.time - HELP_COOLDOWN],
             "depleted_fields": list(self.depleted_fields),
             "reveals": [dict(r) for r in self.reveals],
             "marks": [dict(m) for m in self.marks],
             "barrels": [dict(b) for b in self.barrels],
             "charges": [dict(c) for c in self.charges],
             "sites": [dict(s) for s in self.sites],
+            "uranium_drops": [dict(c) for c in self.uranium_drops],     # (section 46)
+            "next_drop_id": self.next_drop_id,
             "bridges": self._bridges_to_dict(),
             "bridge_memory": self._bridge_memory_to_dict(),
+            "site_memory": self._site_memory_to_dict(),         # (section 46)
             "next_barrel_id": self.next_barrel_id,
             "next_mark_id": self.next_mark_id,
             "fires": [dict(f) for f in self.fires],
@@ -7900,6 +9081,7 @@ class World(StormMixin, BridgeMixin):
         w.path_queue = [int(i) for i in d.get("path_queue", [])]
         w.under_attack_t = [float(t) for t in d.get("under_attack_t", [])][:len(w.players)]
         w.under_attack_t += [-1e9] * (len(w.players) - len(w.under_attack_t))
+        w._help_t = {int(i): float(t) for i, t in d.get("help_t", [])}   # (old saves: none)
         w.depleted_fields = [int(i) for i in d.get("depleted_fields", [])]
         w.reveals = [dict(r) for r in d.get("reveals", [])]
         w.marks = [dict(m) for m in d.get("marks", [])]
@@ -7907,8 +9089,18 @@ class World(StormMixin, BridgeMixin):
         w.charges = [dict(c) for c in d.get("charges", [])]       # (old saves: none)
         if "sites" in d:
             w.sites = [dict(s) for s in d["sites"]]
+            if "uranium_drops" not in d:
+                # a save from before the landmark sites (section 46)
+                w.sites = [s for s in w.sites if s.get("landmark") is None]
+                w._make_landmark_sites()
         else:
             w._make_sites()                                         # (old saves: fresh ruins)
+        # old-world landmarks (section 46): crates, then the derived caches
+        w.uranium_drops = [dict(c) for c in d.get("uranium_drops", [])]
+        w.next_drop_id = int(d.get("next_drop_id", 1 + max((c["id"] for c in w.uranium_drops),
+                                                             default=0)))
+        w._index_landmarks()
+        w._site_memory_from_dict(d)
         w._bridges_from_dict(d)                                     # (section 32)
         w.next_barrel_id = int(d.get("next_barrel_id", 1 + max((b["id"] for b in w.barrels),
                                                                default=0)))

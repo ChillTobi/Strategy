@@ -26,8 +26,9 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import pygame
 
-from .mapgen import (BRIDGE, DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
+from .mapgen import (BRIDGE, CLIFF, RAMP, DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
                      GameMap, Ruin)
+from .mapgen import (LEVEL_LIFT, LEVEL_Z, MAX_LEVEL, RAMP_E, RAMP_N, RAMP_S, RAMP_W)
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
 CHUNK = 512                 # chunk size in px (multiple of TILE)
@@ -40,6 +41,10 @@ SHADOW_LEN = 0.55           # cast shadow length per px of height
 SHADOW_ALPHA = 105
 #: world z of the mountain terrace levels (first = the base cliff)
 MOUNTAIN_LEVELS = (0.0, 26.0, 38.0, 50.0, 62.0, 74.0)
+#: screen lift (px) of each plateau level (section 45): GameMap.lift_px of a top
+PLATEAU_LIFT = tuple(int(round(k * LEVEL_LIFT)) for k in range(MAX_LEVEL + 1))
+#: colour added to a plateau top per level (higher ground catches more sun)
+PLATEAU_TOP_ADD = ((0, 0, 0), (14, 12, 7), (26, 22, 13))
 
 _L = math.sqrt(sum(c * c for c in LIGHT_DIR))
 LX, LY, LZ = (c / _L for c in LIGHT_DIR)
@@ -52,6 +57,7 @@ MINIMAP_COLORS = {
     ROAD: (64, 63, 62), RUBBLE: (112, 105, 96), WATER: (52, 92, 104),
     MOUNTAIN: (98, 86, 74), RUIN: (78, 74, 72), OIL: (22, 20, 20),
     BRIDGE: (52, 92, 104),  # the deck is drawn as a sprite over the water
+    CLIFF: (92, 80, 66), RAMP: (140, 118, 88),
 }
 
 #: tiles drawn as water: a bridge deck (standing or fallen) is a dynamic
@@ -199,6 +205,27 @@ def _edge_band(half: pygame.Surface, d: int) -> pygame.Surface:
     return band
 
 
+def _facing_bands(half: pygame.Surface, d: int) -> Tuple[pygame.Surface, pygame.Surface]:
+    """The rim of a mask split by the way it faces: (north-west facing,
+    south-east facing) bands ``d`` px deep (every channel = the band)."""
+    out = []
+    for sgn in (1, -1):
+        eroded = half.copy()
+        for k in range(1, d + 1):
+            eroded.blit(half, (sgn * k, sgn * k), special_flags=pygame.BLEND_RGBA_MIN)
+        if sgn == 1:        # the blit leaves the top / left strip: nothing NW
+            eroded.fill((0, 0, 0, 0), (0, 0, half.get_width(), d))
+            eroded.fill((0, 0, 0, 0), (0, 0, d, half.get_height()))
+        else:
+            w, h = half.get_size()
+            eroded.fill((0, 0, 0, 0), (0, h - d, w, d))
+            eroded.fill((0, 0, 0, 0), (w - d, 0, d, h))
+        band = half.copy()
+        band.blit(eroded, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+        out.append(band)
+    return out[0], out[1]
+
+
 def _range_table(lo: int, hi: int) -> bytes:
     """Translation table mapping 0..255 linearly onto lo..hi."""
     return bytes(int(lo + (hi - lo) * i / 255.0 + 0.5) for i in range(256))
@@ -283,6 +310,17 @@ def _extrude_up(mask: pygame.Surface, d: int) -> pygame.Surface:
         out.blit(out.copy(), (0, -step), special_flags=pygame.BLEND_RGBA_MAX)
         covered += step
     return out
+
+
+def plateau_shade(k: float, tt: int, lv, i: int, w: int, h: int) -> float:
+    """Minimap / preview brightness factor of plateau tile ``i`` (level > 0)
+    from its flat factor ``k`` (section 45): tops brighter per level, a cliff
+    rim dark where it faces south (the visible wall), light elsewhere."""
+    L = lv[i]
+    if tt == CLIFF:
+        below = lv[i + w] if i + w < w * h else 0
+        return 0.55 if below < L else 1.05 + 0.1 * L
+    return k * (1.0 + 0.10 * L)
 
 
 def _scale_color(c, k: float) -> Color:
@@ -456,8 +494,12 @@ class TerrainRenderer:
         self._fog_surf: Optional[pygame.Surface] = None
         # (tx0, ty0, tw, th, alpha) the fog surface was last rendered from
         self._fog_prev: Optional[Tuple[int, int, int, int, bytes]] = None
+        #: plateaus: map row -> columns whose southern neighbour is higher
+        self._lip_rows: Optional[Dict[int, List[int]]] = None
         self._ruin_cache: Dict[int, Tuple[pygame.Surface, Tuple[int, int]]] = {}
         self._depleted = {f.id for f in game_map.oil_fields if f.reserve <= 0}
+        #: section 48: offshore oil fields (generator 4): a slick on the water
+        self._offshore = [f for f in game_map.oil_fields if getattr(f, "offshore", False)]
         rng = random.Random((game_map.seed * 7919 + 17) & 0xFFFFFFFF)
         self._rng_seed = rng.randrange(1 << 30)
         self._tile_rand = rng.randbytes(self.w * self.h)
@@ -466,6 +508,7 @@ class TerrainRenderer:
         self._build_stamps(rng)
         self._compute_shading(rng)
         self._compute_water_depth()
+        self._init_landmarks()
         self._place_decals(random.Random(self._rng_seed))
 
     # ------------------------------------------------------------------
@@ -549,7 +592,10 @@ class TerrainRenderer:
         key = (tx0, ty0, tw, th, codes)
         if key != self._fog_key:
             self._fog_key = key
-            blurred = _blur121(codes.translate(_FOG_TABLE), ew, eh)
+            src = codes
+            if getattr(self.map, "has_levels", False):
+                src = self._fog_lips(codes, tx0 - 1, ty0 - 1, ew, eh)
+            blurred = _blur121(src.translate(_FOG_TABLE), ew, eh)
             gw = tw + 1
             alpha = b"".join(blurred[j * ew + 1:j * ew + 1 + gw] for j in range(1, th + 2))
             self._update_fog_surface(tx0, ty0, tw, th, alpha)
@@ -560,6 +606,35 @@ class TerrainRenderer:
         surf.blit(self._fog_surf, (view_rect.x + tx0 * TILE + TILE // 2 - int(math.floor(cam_x)),
                                    view_rect.y + ty0 * TILE + TILE // 2 - int(math.floor(cam_y))))
         surf.set_clip(old_clip)
+
+    def _fog_lips(self, codes: bytes, wx: int, wy: int, ew: int, eh: int) -> bytes:
+        """Plateaus (section 45): the raised top of a tile is drawn up to
+        MAX_LIFT px over the tile north of it, so where the southern
+        neighbour is higher, a cell takes the lesser fog of the two (codes
+        are explored + 2 * visible: higher = less fog)."""
+        rows = self._lip_rows
+        if rows is None:
+            rows = self._lip_rows = {}
+            lv, w = self.map.levels, self.w
+            for y in range(self.h - 1):
+                xs = [x for x in range(w) if lv[(y + 1) * w + x] > lv[y * w + x]]
+                if xs:
+                    rows[y] = xs
+        out = None
+        for j in range(eh - 1):
+            xs = rows.get(wy + j)
+            if not xs:
+                continue
+            base = j * ew
+            for x in xs:
+                c = x - wx
+                if 0 <= c < ew:
+                    v = codes[base + ew + c]
+                    if v > codes[base + c]:
+                        if out is None:
+                            out = bytearray(codes)
+                        out[base + c] = v
+        return bytes(out) if out is not None else codes
 
     def _update_fog_surface(self, tx0: int, ty0: int, tw: int, th: int, alpha: bytes) -> None:
         """Bring the persistent full-resolution fog surface up to date.
@@ -1130,11 +1205,23 @@ class TerrainRenderer:
                         return True
             return False
 
+        # plateaus (section 45): no decal on a rim / ramp or next to a level
+        # change, where it would be split by the raised edge
+        edge = self._level_edges() if getattr(m, "has_levels", False) else None
+        # old-world landmarks (section 46): no decal on a compound (and its
+        # ring) or a railway; plants die in a radiation zone
+        lm_keep, rail = self._lm_keep, self._rail
+        hot = [(lm.centre(), lm.radius) for lm in self._lms if lm.radius > 0]
         decals = []  # (kind, variant, world_x, world_y)
         for y in range(h):
             for x in range(w):
                 tt = m.tiles[y * w + x]
                 if tt in (WATER, BRIDGE, MOUNTAIN, RUIN, OIL) or near_start(x, y):
+                    continue
+                if edge is not None and (tt in (CLIFF, RAMP) or edge[y * w + x]):
+                    continue
+                if (lm_keep is not None and lm_keep[y * w + x]) or (rail is not None
+                                                                   and rail[y * w + x]):
                     continue
                 if near(x, y, (OIL,), 1):
                     if rng.random() < 0.05:
@@ -1176,8 +1263,32 @@ class TerrainRenderer:
                     decals.append(("bones", rng.randrange(4), px, py))
                 elif r < 0.036:
                     decals.append(("wreck", rng.randrange(8), px, py))
+        if hot:
+            for k, (kind, var, x, y) in enumerate(decals):
+                if kind in ("tree", "bush") and any(
+                        (x / TILE - c[0]) ** 2 + (y / TILE - c[1]) ** 2 < r * r for c, r in hot):
+                    decals[k] = ("bones", var % 4, x, y)
         decals.sort(key=lambda d: d[3])
         self._decals = decals
+
+    def _level_edges(self) -> bytearray:
+        """1 for every tile with an 8-neighbour of another plateau level."""
+        m = self.map
+        w, h = self.w, self.h
+        lv = m.levels
+        out = bytearray(w * h)
+        for y in range(h):
+            for x in range(w):
+                v = lv[y * w + x]
+                for dy in (-1, 0, 1):
+                    yy = y + dy
+                    if not 0 <= yy < h:
+                        continue
+                    row = lv[yy * w + max(0, x - 1):yy * w + min(w, x + 2)]
+                    if row.count(v) != len(row):
+                        out[y * w + x] = 1
+                        break
+        return out
 
     # ------------------------------------------------------------------
     # chunk composition
@@ -1328,10 +1439,67 @@ class TerrainRenderer:
         """Blend a texture (or (r, g, b[, a]) colour) through a half-res mask."""
         dst.blit(self._texturize(src, self._full(half), px, py), (px - X0, py - Y0))
 
+    def _chunk_raised(self, tx0: int, ty0: int, tw: int, th: int) -> bool:
+        """Does a plateau (generator 4) touch the chunk's tiles, the 2 tiles
+        north / west of it (cast shadows) or the 2 rows south of it (raised
+        tops rise into the chunk)?"""
+        m = self.map
+        if not getattr(m, "has_levels", False):
+            return False
+        lv = m.levels
+        w = self.w
+        x0, x1 = max(0, tx0 - 2), min(w, tx0 + tw + 2)
+        for y in range(max(0, ty0 - 2), min(self.h, ty0 + th + 2)):
+            if any(lv[y * w + x0:y * w + x1]):
+                return True
+        return False
+
     def _build_chunk(self, cx: int, cy: int) -> pygame.Surface:
         X0, Y0 = cx * CHUNK, cy * CHUNK
         cw = min(CHUNK, self.px_w - X0)
         chh = min(CHUNK, self.px_h - Y0)
+        tx0, ty0 = X0 // TILE, Y0 // TILE
+        tiles_w, tiles_h = cw // TILE, chh // TILE
+        # plateaus (section 45): the raised top of chunk row r shows the
+        # ground of row r + lift (lift <= MAX_LIFT <= one tile), so the ground
+        # is composed one tile row taller and the plateau pass copies it up
+        raised = self._chunk_raised(tx0, ty0, tiles_w, tiles_h)
+        ext = min(TILE, self.px_h - Y0 - chh) if raised else 0
+        ground = self._compose_ground(X0, Y0, cw, chh + ext)
+        surf = ground.subsurface((0, 0, cw, chh)).copy() if ext else ground
+        if raised:
+            self._draw_plateaus(surf, ground, X0, Y0, cw, chh)
+
+        # 6. cast shadows, mountains and ruins (things that stick up)
+        ex, ey = tx0 - SHADOW_MARGIN, ty0 - SHADOW_MARGIN
+        ew, eh = tiles_w + SHADOW_MARGIN + 1, tiles_h + SHADOW_MARGIN + EXTRUDE_MARGIN
+        ruins = [r for r in self.map.ruins
+                 if r.tx + r.w > ex and r.tx < ex + ew and r.ty + r.h > ey and r.ty < ey + eh]
+        lms = [lm for lm in self._lms
+               if lm.tx + lm.w > ex and lm.tx < ex + ew and lm.ty + lm.h > ey and lm.ty < ey + eh]
+        mountains = self._mountain_layers(ex, ey, ew, eh)
+        self._draw_shadows(surf, ruins, mountains, X0, Y0, cw, chh, lms)
+        self._draw_mountains(surf, mountains, X0, Y0)
+        if lms:
+            # landmark scenery (section 46) in the ruins' south-edge order
+            items = [(r.ty + r.h, 0, i, r) for i, r in enumerate(ruins)]
+            items += [(lm.ty + lm.h, 1, i, lm) for i, lm in enumerate(lms)]
+            items.sort(key=lambda it: it[:3])
+        else:
+            items = [(0, 0, i, r) for i, r in enumerate(ruins)]
+        for _y, kind, _i, r in items:
+            if kind:
+                spr, (ax, ay), _sh, _sa = self._landmark_sprite(r)
+                if spr is not None:
+                    surf.blit(spr, (r.tx * TILE + ax - X0, r.ty * TILE + ay - Y0))
+                continue
+            spr, (ax, ay) = self._ruin_sprite(r)
+            surf.blit(spr, (r.tx * TILE + ax - X0, r.ty * TILE + ay - Y0))
+        return surf
+
+    def _compose_ground(self, X0: int, Y0: int, cw: int, chh: int) -> pygame.Surface:
+        """Steps 1-5 of a chunk: the flat ground (textures, hill shading, oil,
+        details, decals, water) of the ``cw`` x ``chh`` px window at (X0, Y0)."""
         surf = pygame.Surface((cw, chh))
         tx0, ty0 = X0 // TILE, Y0 // TILE
         tiles_w, tiles_h = cw // TILE, chh // TILE
@@ -1343,11 +1511,12 @@ class TerrainRenderer:
             ks = set(kinds)
             return lambda x, y, i: 255 if tiles[i] in ks else 0
 
-        # 1. ground textures, soft-blended (sand is the base everywhere)
+        # 1. ground textures, soft-blended (sand is the base everywhere);
+        # a plateau's cliff rim reads as rock, a ramp as packed dirt
         surf.blit(_tiled(self.tex[SAND], X0, Y0, cw, chh), (0, 0))
         for kinds, tex, thr, amp, sharp, blur in (
-                ((DIRT, OIL), self.tex[DIRT], 112, 110, 2, True),
-                ((ROCK, MOUNTAIN), self.tex[ROCK], 112, 120, 2, True),
+                ((DIRT, OIL, RAMP), self.tex[DIRT], 112, 110, 2, True),
+                ((ROCK, MOUNTAIN, CLIFF), self.tex[ROCK], 112, 120, 2, True),
                 ((RUBBLE, RUIN), self.tex[RUBBLE], 112, 100, 2, True),
                 ((ROAD,), self.tex[ROAD], 122, 24, 4, False),
                 ((OIL,), self.tex[OIL], 40, 120, 1, False)):
@@ -1388,23 +1557,170 @@ class TerrainRenderer:
         # 3. crude oil pools, per-tile detail stamps, road markings
         self._draw_oil(surf, gx, gy, gw, gh, X0, Y0)
         self._draw_details(surf, tx0, ty0, tiles_w, tiles_h, X0, Y0)
+        # 3b. old-world landmarks (section 46): crisp concrete pads, runway /
+        # helipad / platform markings, railways
+        if self._lms or self._rail_lines:
+            self._draw_landmark_ground(surf, X0, Y0, cw, chh)
         # 4. decals (craters, wrecks, trees, ...)
         self._draw_decals(surf, X0, Y0, cw, chh)
         # 5. lakes
         self._draw_water(surf, gx, gy, gw, gh, X0, Y0)
-
-        # 6. cast shadows, mountains and ruins (things that stick up)
-        ex, ey = tx0 - SHADOW_MARGIN, ty0 - SHADOW_MARGIN
-        ew, eh = tiles_w + SHADOW_MARGIN + 1, tiles_h + SHADOW_MARGIN + EXTRUDE_MARGIN
-        ruins = [r for r in self.map.ruins
-                 if r.tx + r.w > ex and r.tx < ex + ew and r.ty + r.h > ey and r.ty < ey + eh]
-        mountains = self._mountain_layers(ex, ey, ew, eh)
-        self._draw_shadows(surf, ruins, mountains, X0, Y0, cw, chh)
-        self._draw_mountains(surf, mountains, X0, Y0)
-        for r in ruins:
-            spr, (ax, ay) = self._ruin_sprite(r)
-            surf.blit(spr, (r.tx * TILE + ax - X0, r.ty * TILE + ay - Y0))
+        # 5a. offshore oil fields (section 48): an oil slick and a buoy
+        if self._offshore:
+            self._draw_offshore(surf, gx, gy, gw, gh, X0, Y0)
+        # 5b. the dead, yellow-green ground of a radiation zone (baked into the
+        # ground, so a raised plateau top inside a zone carries its tint up)
+        if self._lms:
+            self._draw_radiation_tint(surf, X0, Y0, cw, chh)
         return surf
+
+    # -- plateaus (generator 4, ARCHITECTURE.md section 45) ----------------
+    def _draw_plateaus(self, surf, ground, X0, Y0, cw, chh) -> None:
+        """Bake the plateaus of the chunk: per level a soft cast shadow on the
+        level below, the extruded strata wall, the raised top (the composed
+        ``ground`` itself, copied up by the level's lift) with a sun-lit lip
+        and a dark rim, and the ramps (sliced / stretched ground)."""
+        m = self.map
+        lv, rp = m.levels, m.ramps
+        w = self.w
+        tx0, ty0 = X0 // TILE, Y0 // TILE
+        tw, th = cw // TILE, chh // TILE
+        # 2 tiles west / north (shadows), 2 rows south (raised tops rise)
+        ex, ey, ew, eh = tx0 - 2, ty0 - 2, tw + 4, th + 4
+        face = self.tex["mface"]
+        strata = self._strata()
+        for L in range(1, MAX_LEVEL + 1):
+            l0, l1 = PLATEAU_LIFT[L - 1], PLATEAU_LIFT[L]
+            vals, on = self._window_vals(
+                ex, ey, ew, eh,
+                lambda x, y, i, L=L: 255 if lv[i] >= L and not (rp[i] and lv[i] == L) else 0)
+            if not on:
+                break
+            half, px, py = self._mask(vals, ex, ey, ew, eh, 124, 46, 3)
+            if half is None:
+                break
+            full = self._full(half)
+            # (a) cast shadow on the level below (the top hides most of it)
+            sh = full.copy()
+            sh.fill((0, 0, 0, SHADOW_ALPHA), special_flags=pygame.BLEND_RGBA_MULT)
+            dz = LEVEL_Z
+            surf.blit(sh, (px - X0 + int(dz * SHADOW_DX), py - Y0 - l0 + int(dz * SHADOW_DY)))
+            # (b) the cliff wall: the mask extruded up from level L-1 to L,
+            # in shade, with sandstone strata
+            d2 = (l1 - l0) // 2
+            wall = self._texturize(face, self._full(_extrude_up(half, d2)), px, py - 2 * d2)
+            wall.fill((176, 160, 140, 255), special_flags=pygame.BLEND_RGBA_MULT)
+            self._texturize(strata, wall, px, py - l0 - 2 * d2)
+            surf.blit(wall, (px - X0, py - Y0 - l0 - 2 * d2))
+            ramps = [(x, y, rp[y * w + x]) for y in range(max(0, ey), min(self.h, ey + eh))
+                     for x in range(max(0, ex), min(w, ex + ew))
+                     if rp[y * w + x] and lv[y * w + x] == L]
+            # (c) east / west ramps first: the rim tile south of a run hides its foot
+            for x, y, d in ramps:
+                if d in (RAMP_E, RAMP_W):
+                    self._draw_ramp(surf, ground, x, y, d, l0, l1, X0, Y0)
+            # (d) the raised top: the composed ground lifted, a sun-lit lip
+            top = full.copy()
+            top.blit(ground, (X0 - px, Y0 - py), special_flags=pygame.BLEND_RGBA_MULT)
+            # higher ground catches more sun (like the mountain terraces)
+            top.fill(PLATEAU_TOP_ADD[L] + (0,), special_flags=pygame.BLEND_RGBA_ADD)
+            # bevelled rim: sun-lit where the edge faces the light (north-
+            # west), shaded where it faces away, so every side reads
+            lit, dark = _facing_bands(half, 2)
+            lit.fill((92, 80, 54, 255), special_flags=pygame.BLEND_RGBA_MULT)
+            top.blit(_upscale(lit, 2), (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+            dark.fill((74, 70, 64, 255), special_flags=pygame.BLEND_RGBA_MULT)
+            top.blit(_upscale(dark, 2), (0, 0), special_flags=pygame.BLEND_RGB_SUB)
+            surf.blit(top, (px - X0, py - Y0 - l1))
+            # a dark outline along the edge so the step reads at a glance
+            edge = self._full(_edge_band(half, 1))
+            edge.fill((30, 24, 18, 120), special_flags=pygame.BLEND_RGBA_MULT)
+            surf.blit(edge, (px - X0 + 1, py - Y0 - l1 + 1))
+            # (e) north / south ramps over the top's ragged edge
+            for x, y, d in ramps:
+                if d in (RAMP_N, RAMP_S):
+                    self._draw_ramp(surf, ground, x, y, d, l0, l1, X0, Y0)
+
+    def _strata(self) -> pygame.Surface:
+        """Tileable sandstone strata of the plateau walls (a darker row every
+        6 px, a lighter one 3 px later), for a multiply."""
+        s = getattr(self, "_strata_tex", None)
+        if s is None:
+            s = pygame.Surface((64, 6), pygame.SRCALPHA)
+            s.fill((255, 255, 255, 255))
+            s.fill((150, 140, 128, 255), (0, 0, 64, 1))
+            s.fill((225, 218, 205, 255), (0, 3, 64, 1))
+            self._strata_tex = s
+        return s
+
+    def _draw_ramp(self, surf, ground, x, y, d, l0, l1, X0, Y0) -> None:
+        """One ramp tile: the ground of the tile with tread lines and a
+        gradient, stretched (north), squashed (south) or sheared (east /
+        west) from lift ``l0`` at its foot to ``l1`` at its top."""
+        gx, gy = x * TILE - X0, y * TILE - Y0
+        gw, gh = ground.get_size()
+        if not (0 <= gx and gx + TILE <= gw and 0 <= gy and gy + TILE <= gh):
+            return      # its destination lies outside this chunk as well
+        src = ground.subsurface((gx, gy, TILE, TILE)).copy()
+        m = self.map
+        rp, w = m.ramps, self.w
+        dl = l1 - l0
+        # graded track: darker tread lines across the slope
+        for k in range(4, TILE, 7):
+            r = (0, k, TILE, 2) if d in (RAMP_N, RAMP_S) else (k, 0, 2, TILE)
+            src.fill((236, 228, 216), r, special_flags=pygame.BLEND_RGB_MULT)
+        src.blit(self._ramp_gradient(d), (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+        edge = (58, 48, 38)
+
+        def ramp_at(xx, yy):
+            return 0 <= xx < w and 0 <= yy < self.h and rp[yy * w + xx]
+        if d == RAMP_N:
+            surf.blit(pygame.transform.smoothscale(src, (TILE, TILE + dl)), (gx, gy - l1))
+            for side, dx in ((-1, 0), (1, TILE - 1)):
+                if not ramp_at(x + side, y):
+                    pygame.draw.line(surf, edge, (gx + dx, gy - l1), (gx + dx, gy + TILE - l0 - 1), 2)
+        elif d == RAMP_S:
+            surf.blit(pygame.transform.smoothscale(src, (TILE, TILE - dl)), (gx, gy - l0))
+            for side, dx in ((-1, 0), (1, TILE - 1)):
+                if not ramp_at(x + side, y):
+                    pygame.draw.line(surf, edge, (gx + dx, gy - l0), (gx + dx, gy + TILE - l1 - 1), 2)
+        else:
+            pts = []
+            for c in range(0, TILE, 2):
+                f = (c + 1) / TILE
+                if d == RAMP_W:
+                    f = 1.0 - f
+                lift = int(round(l0 + dl * f))
+                surf.blit(src, (gx + c, gy - lift), pygame.Rect(c, 0, 2, TILE))
+                pts.append((gx + c, gy - lift))
+            # top edge line where the wall of the rim tile north meets the slope
+            if not ramp_at(x, y - 1):
+                pygame.draw.lines(surf, edge, False, pts, 1)
+
+    def _ramp_gradient(self, d: int) -> pygame.Surface:
+        """Per-direction light gradient of a ramp tile (multiply): darker
+        towards the foot of a north ramp, sun-lit south slopes, light east,
+        dark west."""
+        cache = self.__dict__.setdefault("_ramp_grads", {})
+        g = cache.get(d)
+        if g is None:
+            g = pygame.Surface((TILE, TILE))
+            for k in range(TILE):
+                f = k / (TILE - 1)
+                if d == RAMP_N:
+                    v = int(250 - 50 * f)
+                    g.fill((v, v, v), (0, k, TILE, 1))
+                elif d == RAMP_S:
+                    v = int(215 + 40 * f)
+                    g.fill((min(255, v + 10), v, v - 5), (0, k, TILE, 1))
+                elif d == RAMP_E:
+                    v = int(225 + 30 * f)
+                    g.fill((v, v, v), (k, 0, 1, TILE))
+                else:
+                    v = int(235 - 50 * f)
+                    g.fill((v, v, v), (k, 0, 1, TILE))
+            cache[d] = g
+        return g
 
     # -- details ---------------------------------------------------------
     def _draw_details(self, surf, tx0, ty0, tw, th, X0, Y0) -> None:
@@ -1413,10 +1729,14 @@ class TerrainRenderer:
         tr = self._tile_rand
         st = self.stamps
         kinds = {SAND: ("sand", 70), DIRT: ("dirt", 150), ROCK: ("rock", 110),
-                 RUBBLE: ("rubble", 255), RUIN: ("rubble", 255), ROAD: ("road", 120)}
+                 RUBBLE: ("rubble", 255), RUIN: ("rubble", 255), ROAD: ("road", 120),
+                 CLIFF: ("rock", 110), RAMP: ("dirt", 150)}
+        lm_mask = self._lm_mask
         for ty in range(max(0, ty0 - 1), min(self.h, ty0 + th + 1)):
             for tx in range(max(0, tx0 - 1), min(w, tx0 + tw + 1)):
                 i = ty * w + tx
+                if lm_mask is not None and lm_mask[i]:
+                    continue                    # painted by _draw_landmark_ground
                 tt = m.tiles[i]
                 r = tr[i]
                 bx, by = tx * TILE - X0, ty * TILE - Y0
@@ -1492,6 +1812,60 @@ class TerrainRenderer:
             film.fill((255, 255, 255, 110), special_flags=pygame.BLEND_RGBA_MULT)
             self._paint(surf, self.tex["crude"], pool, px, py, X0, Y0)
             self._paint(surf, self.tex["irid"], film, px, py, X0, Y0)
+
+    #: offshore oil field (section 48): the marker buoy's rusty hull, its
+    #: dark band and its lamp
+    BUOY_RUST = (168, 78, 36)
+    BUOY_BAND = (40, 34, 30)
+    BUOY_LAMP = (250, 214, 90)
+
+    def offshore_buoy(self, f) -> Tuple[float, float]:
+        """World px of the marker buoy of offshore field ``f``: off the
+        slick's north-east corner (deterministic per field)."""
+        xs = [x for x, _ in f.tiles]
+        ys = [y for _, y in f.tiles]
+        return (max(xs) + 1.25) * TILE, (min(ys) - 0.1) * TILE
+
+    def _draw_offshore(self, surf, gx, gy, gw, gh, X0, Y0) -> None:
+        """Offshore oil fields: a dark crude slick over the 2x2 on the water,
+        a rainbow sheen spreading around it and a rusty marker buoy."""
+        W = self.w
+        near = [f for f in self._offshore
+                if any(gx - 2 <= x < gx + gw + 2 and gy - 2 <= y < gy + gh + 2
+                       for x, y in f.tiles)]
+        if not near:
+            return
+        core = {}
+        for f in near:
+            for x, y in f.tiles:
+                core[y * W + x] = 255
+        vals, on = self._window_vals(gx, gy, gw, gh, lambda x, y, i: core.get(i, 0))
+        if on:
+            # the sheen: a wide, ragged rainbow film on the water
+            film, px, py = self._mask(vals, gx, gy, gw, gh, 40, 120, 2)
+            if film is not None:
+                film.fill((255, 255, 255, 80), special_flags=pygame.BLEND_RGBA_MULT)
+                self._paint(surf, self.tex["irid"], film, px, py, X0, Y0)
+            pool, px, py = self._mask(vals, gx, gy, gw, gh, 120, 110, 3)
+            if pool is not None:
+                pool.fill((255, 255, 255, 225), special_flags=pygame.BLEND_RGBA_MULT)
+                self._paint(surf, self.tex["crude"], pool, px, py, X0, Y0)
+                band = _edge_band(pool, 2)
+                band.fill((255, 255, 255, 150), special_flags=pygame.BLEND_RGBA_MULT)
+                self._paint(surf, self.tex["irid"], band, px, py, X0, Y0)
+        for f in near:
+            bx, by = self.offshore_buoy(f)
+            x, y = int(bx - X0), int(by - Y0)
+            if not (-12 <= x < surf.get_width() + 12 and -12 <= y < surf.get_height() + 12):
+                continue
+            # ripple ring and shadow on the water, then the hull and lamp
+            pygame.draw.ellipse(surf, (150, 160, 150), (x - 8, y - 2, 16, 9), 1)
+            pygame.draw.ellipse(surf, (22, 30, 30), (x - 3, y + 1, 12, 6))
+            pygame.draw.ellipse(surf, (34, 22, 16), (x - 6, y - 4, 12, 9))
+            pygame.draw.ellipse(surf, self.BUOY_RUST, (x - 5, y - 4, 10, 7))
+            pygame.draw.rect(surf, self.BUOY_BAND, (x - 3, y - 7, 6, 3))
+            pygame.draw.rect(surf, self.BUOY_RUST, (x - 2, y - 11, 4, 5))
+            pygame.draw.rect(surf, self.BUOY_LAMP, (x - 1, y - 13, 2, 2))
 
     # -- water -----------------------------------------------------------
     def _draw_water(self, surf, gx, gy, gw, gh, X0, Y0) -> None:
@@ -1652,10 +2026,11 @@ class TerrainRenderer:
             surf.blit(top, (sx, sy))
 
     # -- shadows ---------------------------------------------------------
-    def _draw_shadows(self, surf, ruins, mountains, X0, Y0, cw, chh) -> None:
-        """Soft cast shadows of mountains and ruins (union, then one blend)."""
+    def _draw_shadows(self, surf, ruins, mountains, X0, Y0, cw, chh, lms=()) -> None:
+        """Soft cast shadows of mountains, ruins and landmark scenery (union,
+        then one blend)."""
         layers = mountains[0]
-        if not ruins and not layers:
+        if not ruins and not layers and not lms:
             return
         sh = pygame.Surface((cw, chh), pygame.SRCALPHA)
         for (h0, h1, half, full, px, py) in layers:
@@ -1669,6 +2044,11 @@ class TerrainRenderer:
                 dx, dy = hz * SHADOW_DX, hz * SHADOW_DY
                 hull = _convex_hull(pts + [(x + dx, y + dy) for x, y in pts])
                 pygame.draw.polygon(sh, (255, 255, 255, 255), hull)
+        for lm in lms:
+            _s, _a, mask, (sx, sy) = self._landmark_sprite(lm)
+            if mask is not None:
+                sh.blit(mask, (lm.tx * TILE + sx - X0, lm.ty * TILE + sy - Y0),
+                        special_flags=pygame.BLEND_RGBA_MAX)
         sh.fill((0, 0, 0, SHADOW_ALPHA), special_flags=pygame.BLEND_RGBA_MULT)
         surf.blit(sh, (0, 0))
 
@@ -1868,6 +2248,355 @@ class TerrainRenderer:
         return result
 
     # ------------------------------------------------------------------
+    # old-world landmarks and railways (generator 4, ARCHITECTURE.md section 46)
+    # ------------------------------------------------------------------
+    #: painted landmark ground: slab seams, slab rim, white / yellow paint
+    LM_SEAM = (92, 88, 82)
+    LM_EDGE = (176, 170, 158)
+    LM_PAINT = (226, 222, 204)
+    LM_YELLOW = (220, 180, 44)
+    LM_RED = (176, 48, 38)
+    #: railway: ballast bed (edge, fill), sleepers, steel, the steel's shadow
+    RAIL_EDGE = (86, 78, 68)
+    RAIL_BED = (122, 112, 98)
+    RAIL_TIE = (76, 58, 44)
+    RAIL_STEEL = (186, 186, 180)
+    RAIL_DARK = (50, 48, 46)
+    #: radiation tint at a plant's centre (multiplied: a dead yellow-green)
+    RAD_TINT = (214, 236, 150)
+
+    def _init_landmarks(self) -> None:
+        """Masks and caches of the map's landmarks and railways: ``_lm_mask``
+        (1 inside a compound rect), ``_lm_keep`` (rect + its ring: no
+        decals), ``_rail`` (the railway mask, None without rails) and the
+        smoothed railway polylines ``_rail_lines``."""
+        m = self.map
+        w, h = self.w, self.h
+        self._lms = list(getattr(m, "landmarks", None) or ())
+        self._lm_sprites: Dict[tuple, tuple] = {}
+        self._rad_tints: Dict[int, pygame.Surface] = {}
+        self._slab_tex: Optional[pygame.Surface] = None
+        self._lm_mask: Optional[bytearray] = None
+        self._lm_keep: Optional[bytearray] = None
+        if self._lms:
+            mask = bytearray(w * h)
+            keep = bytearray(w * h)
+            for lm in self._lms:
+                for y in range(lm.ty, lm.ty + lm.h):
+                    mask[y * w + lm.tx:y * w + lm.tx + lm.w] = b"\x01" * lm.w
+                x0, x1 = max(0, lm.tx - 1), min(w, lm.tx + lm.w + 1)
+                for y in range(max(0, lm.ty - 1), min(h, lm.ty + lm.h + 1)):
+                    keep[y * w + x0:y * w + x1] = b"\x01" * (x1 - x0)
+            self._lm_mask, self._lm_keep = mask, keep
+        rail = getattr(m, "rail", None)
+        self._rail = rail if rail is not None and rail.find(1) >= 0 else None
+        self._rail_lines = []
+        if self._rail is not None:
+            for run in getattr(m, "rails", None) or ():
+                if len(run) >= 2:
+                    self._rail_lines.append(self._rail_line(run))
+
+    @staticmethod
+    def _rail_line(run) -> tuple:
+        """A railway run (4-connected tiles) as a smooth px polyline: a
+        moving average over 5 tiles turns the staircase of a diagonal track
+        into a straight line (the ends stay on their tiles).  Returns
+        ``(points, bbox)``."""
+        pts = [((x + 0.5) * TILE, (y + 0.5) * TILE) for x, y in run]
+        n = len(pts)
+        out = []
+        for i in range(n):
+            k = min(i, n - 1 - i, 2)
+            seg = pts[i - k:i + k + 1]
+            out.append((sum(p[0] for p in seg) / len(seg), sum(p[1] for p in seg) / len(seg)))
+        xs = [p[0] for p in out]
+        ys = [p[1] for p in out]
+        bbox = pygame.Rect(int(min(xs)) - TILE, int(min(ys)) - TILE,
+                           int(max(xs) - min(xs)) + 2 * TILE, int(max(ys) - min(ys)) + 2 * TILE)
+        return out, bbox
+
+    def _slab_texture(self) -> pygame.Surface:
+        """The asphalt texture lightened into weathered concrete."""
+        if self._slab_tex is None:
+            s = self.tex[ROAD].copy()
+            s.fill((30, 29, 26), special_flags=pygame.BLEND_RGB_ADD)
+            self._slab_tex = s
+        return self._slab_tex
+
+    def _lm_slab(self, surf, r, X0: int, Y0: int, tex=None, seams: int = TILE) -> pygame.Rect:
+        """A crisp concrete slab over tile rect ``r`` (seams every ``seams`` px
+        on the world grid, a light rim).  Returns its chunk-local px rect."""
+        x, y, w, h = r
+        rect = pygame.Rect(x * TILE - X0, y * TILE - Y0, w * TILE, h * TILE)
+        if not rect.colliderect(surf.get_rect()):
+            return rect
+        surf.blit(_tiled(tex or self._slab_texture(), x * TILE, y * TILE, w * TILE, h * TILE),
+                  rect.topleft)
+        if seams:
+            for k in range(seams, w * TILE, seams):
+                pygame.draw.line(surf, self.LM_SEAM, (rect.x + k, rect.y), (rect.x + k, rect.bottom - 1))
+            for k in range(seams, h * TILE, seams):
+                pygame.draw.line(surf, self.LM_SEAM, (rect.x, rect.y + k), (rect.right - 1, rect.y + k))
+        pygame.draw.rect(surf, self.LM_EDGE, rect, 1)
+        return rect
+
+    def _draw_landmark_ground(self, surf, X0: int, Y0: int, cw: int, chh: int) -> None:
+        """Paint the landmarks' ground: concrete slabs under the core, the
+        scenery and the pads, then the markings (runway, helipad, parking
+        bays, platform edge, hazard stripes, the plant's fence), then the
+        railways over everything (level crossings)."""
+        win = pygame.Rect(X0 - TILE, Y0 - TILE, cw + 2 * TILE, chh + 2 * TILE)
+        for lm in self._lms:
+            if not win.colliderect((lm.tx * TILE, lm.ty * TILE, lm.w * TILE, lm.h * TILE)):
+                continue
+            kind = lm.kind
+            runway = max(lm.pads, key=lambda r: r[2] * r[3]) if kind == "airport" else None
+            for r in [lm.site] + [b for b in lm.blocks if not (kind == "military" and b[2] == b[3] == 1)]:
+                self._lm_slab(surf, r, X0, Y0)
+            for r in lm.pads:
+                if r is runway:
+                    self._lm_slab(surf, r, X0, Y0, tex=self.tex[ROAD], seams=0)
+                    self._runway_marks(surf, r, X0, Y0)
+                else:
+                    self._lm_slab(surf, r, X0, Y0, seams=2 * TILE if kind == "airport" else TILE)
+            getattr(self, "_marks_" + kind, lambda *a: None)(surf, lm, X0, Y0)
+        self._draw_rails(surf, X0, Y0, cw, chh)
+
+    def _runway_marks(self, surf, r, X0: int, Y0: int) -> None:
+        x, y, w, h = r
+        px, py, pw, ph = x * TILE - X0, y * TILE - Y0, w * TILE, h * TILE
+        paint = self.LM_PAINT
+        if pw >= ph:
+            cy = py + ph // 2
+            for k in range(px + 3 * TILE, px + pw - 3 * TILE, 30):
+                pygame.draw.rect(surf, paint, (k, cy - 1, 16, 3))
+            for end in (px + 6, px + pw - 26):
+                for j in range(5, ph - 8, 9):
+                    pygame.draw.rect(surf, paint, (end, py + j, 20, 4))
+            pygame.draw.line(surf, paint, (px + 2, py + 3), (px + pw - 3, py + 3))
+            pygame.draw.line(surf, paint, (px + 2, py + ph - 4), (px + pw - 3, py + ph - 4))
+        else:
+            cx = px + pw // 2
+            for k in range(py + 3 * TILE, py + ph - 3 * TILE, 30):
+                pygame.draw.rect(surf, paint, (cx - 1, k, 3, 16))
+            for end in (py + 6, py + ph - 26):
+                for j in range(5, pw - 8, 9):
+                    pygame.draw.rect(surf, paint, (px + j, end, 4, 20))
+            pygame.draw.line(surf, paint, (px + 3, py + 2), (px + 3, py + ph - 3))
+            pygame.draw.line(surf, paint, (px + pw - 4, py + 2), (px + pw - 4, py + ph - 3))
+
+    def _marks_airport(self, surf, lm, X0: int, Y0: int) -> None:
+        """Yellow taxi line along the apron and a parking cross at its spot."""
+        runway = max(lm.pads, key=lambda r: r[2] * r[3])
+        for (x, y, w, h) in lm.pads:
+            if (x, y, w, h) == runway:
+                continue
+            if w >= h:
+                ly = (y + h / 2.0) * TILE - Y0
+                for k in range(int(x * TILE - X0) + 6, int((x + w) * TILE - X0) - 6, 14):
+                    pygame.draw.line(surf, self.LM_YELLOW, (k, ly), (k + 8, ly), 2)
+        sp = lm.spots.get("apron")
+        if sp is not None:
+            cx, cy = sp[0] * TILE + 16 - X0, sp[1] * TILE + 16 - Y0
+            pygame.draw.rect(surf, self.LM_YELLOW, (cx - 15, cy - 15, 30, 30), 2)
+
+    def _helipad(self, surf, cx: int, cy: int, r: int) -> None:
+        pygame.draw.circle(surf, self.LM_PAINT, (cx, cy), r, 2)
+        pygame.draw.line(surf, self.LM_PAINT, (cx - 5, cy - 6), (cx - 5, cy + 6), 2)
+        pygame.draw.line(surf, self.LM_PAINT, (cx + 4, cy - 6), (cx + 4, cy + 6), 2)
+        pygame.draw.line(surf, self.LM_PAINT, (cx - 5, cy), (cx + 4, cy), 2)
+
+    def _marks_military(self, surf, lm, X0: int, Y0: int) -> None:
+        sp = lm.spots.get("helipad")
+        if sp is not None:
+            self._helipad(surf, sp[0] * TILE + 16 - X0, sp[1] * TILE + 16 - Y0, 14)
+        # parade-ground stripes along the motor pool
+        for (x, y, w, h) in lm.pads:
+            if w >= 3 and h >= 3:
+                for k in range(1, w):
+                    bx = (x + k) * TILE - X0
+                    pygame.draw.line(surf, self.LM_YELLOW, (bx, y * TILE - Y0 + 4),
+                                     (bx, y * TILE - Y0 + 14), 2)
+
+    def _marks_hospital(self, surf, lm, X0: int, Y0: int) -> None:
+        for (x, y, w, h) in lm.pads:
+            top = y * TILE - Y0
+            for k in range(0, w * 2 + 1):
+                bx = x * TILE - X0 + 4 + k * 15
+                if bx > (x + w) * TILE - X0 - 3:
+                    break
+                pygame.draw.line(surf, self.LM_PAINT, (bx, top + 3), (bx, top + 24), 2)
+        sp = lm.spots.get("bay")
+        if sp is not None:
+            cx, cy = sp[0] * TILE + 16 - X0, sp[1] * TILE + 16 - Y0
+            pygame.draw.rect(surf, self.LM_YELLOW, (cx - 13, cy - 11, 26, 22), 2)
+            pygame.draw.rect(surf, self.LM_RED, (cx - 6, cy - 2, 12, 4))
+            pygame.draw.rect(surf, self.LM_RED, (cx - 2, cy - 6, 4, 12))
+
+    def _marks_station(self, surf, lm, X0: int, Y0: int) -> None:
+        """Yellow safety line along the platform's track side."""
+        rail = self._rail
+        n = self.w
+        for (x, y, w, h) in lm.pads:
+            if w >= h:          # a platform along an east-west track
+                for side, yy in ((1, y + h), (-1, y - 1)):
+                    if 0 <= yy < self.h and rail is not None and rail[yy * n + x + w // 2]:
+                        ly = ((y + h) * TILE - 5 if side > 0 else y * TILE + 4) - Y0
+                        pygame.draw.line(surf, self.LM_YELLOW, (x * TILE - X0 + 2, ly),
+                                         ((x + w) * TILE - X0 - 3, ly), 3)
+            else:
+                for side, xx in ((1, x + w), (-1, x - 1)):
+                    if 0 <= xx < n and rail is not None and rail[(y + h // 2) * n + xx]:
+                        lx = ((x + w) * TILE - 5 if side > 0 else x * TILE + 4) - X0
+                        pygame.draw.line(surf, self.LM_YELLOW, (lx, y * TILE - Y0 + 2),
+                                         (lx, (y + h) * TILE - Y0 - 3), 3)
+
+    def _marks_nuclear(self, surf, lm, X0: int, Y0: int) -> None:
+        """Hazard stripes round the fuel store (the uranium spot) and a
+        broken chain-link fence round the compound."""
+        sp = lm.spots.get("uranium")
+        for (x, y, w, h) in lm.pads:
+            if sp is None or not (x <= sp[0] < x + w and y <= sp[1] < y + h):
+                continue
+            r = pygame.Rect(x * TILE - X0, y * TILE - Y0, w * TILE, h * TILE)
+            old = surf.get_clip()
+            for band in (pygame.Rect(r.x, r.y, r.w, 6), pygame.Rect(r.x, r.bottom - 6, r.w, 6),
+                         pygame.Rect(r.x, r.y, 6, r.h), pygame.Rect(r.right - 6, r.y, 6, r.h)):
+                surf.set_clip(band.clip(old) if old else band)
+                surf.fill(self.LM_YELLOW, band)
+                for k in range(-r.h, r.w + r.h, 12):
+                    pygame.draw.line(surf, (30, 28, 24), (r.x + k, r.y), (r.x + k + r.h, r.bottom), 4)
+            surf.set_clip(old)
+        rng = random.Random(lm.style)
+        x0, y0 = lm.tx * TILE - X0 + 3, lm.ty * TILE - Y0 + 3
+        x1, y1 = (lm.tx + lm.w) * TILE - X0 - 4, (lm.ty + lm.h) * TILE - Y0 - 4
+        for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)),
+                     ((x0, y1), (x0, y0))):
+            L = max(1.0, math.hypot(b[0] - a[0], b[1] - a[1]))
+            ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+            d = 0.0
+            while d < L:
+                seg = min(L, d + 16.0)
+                if rng.random() > 0.18:          # a torn-down stretch now and then
+                    p = (a[0] + ux * d, a[1] + uy * d)
+                    q = (a[0] + ux * seg, a[1] + uy * seg)
+                    pygame.draw.line(surf, (70, 70, 66), (p[0] + 1, p[1] + 1), (q[0] + 1, q[1] + 1), 1)
+                    pygame.draw.line(surf, (150, 150, 144), p, q, 1)
+                    pygame.draw.circle(surf, (60, 58, 54), (int(p[0]), int(p[1])), 2)
+                d = seg
+
+    def _draw_rails(self, surf, X0: int, Y0: int, cw: int, chh: int) -> None:
+        """Railways (``GameMap.rails``) over the ground: a ballast bed,
+        sleepers every 6.5 px and two steel rails with a dark offset; a buffer
+        stop where a run ends."""
+        if not self._rail_lines:
+            return
+        win = pygame.Rect(X0 - TILE, Y0 - TILE, cw + 2 * TILE, chh + 2 * TILE)
+        lwin = win.move(-X0, -Y0)
+        for pts, bbox in self._rail_lines:
+            if not win.colliderect(bbox):
+                continue
+            loc = [(x - X0, y - Y0) for x, y in pts]
+            for col, wd in ((self.RAIL_EDGE, 22), (self.RAIL_BED, 17)):
+                pygame.draw.lines(surf, col, False, loc, wd)
+                for p in loc:
+                    pygame.draw.circle(surf, col, (int(p[0]), int(p[1])), wd // 2)
+            # sleepers along the line
+            acc = 0.0
+            normals = []
+            n = len(loc)
+            for i in range(n):
+                a, b = loc[max(0, i - 1)], loc[min(n - 1, i + 1)]
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                d = math.hypot(dx, dy) or 1.0
+                normals.append((-dy / d, dx / d))
+            for i in range(n - 1):
+                a, b = loc[i], loc[i + 1]
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                L = math.hypot(dx, dy)
+                if L <= 0:
+                    continue
+                if not lwin.collidepoint(a) and not lwin.collidepoint(b):
+                    acc = (acc + L) % 6.5
+                    continue
+                ux, uy = dx / L, dy / L
+                nx, ny = -uy, ux
+                t = (6.5 - acc) % 6.5
+                while t < L:
+                    cx, cy = a[0] + ux * t, a[1] + uy * t
+                    pygame.draw.line(surf, self.RAIL_TIE, (cx - nx * 8, cy - ny * 8),
+                                     (cx + nx * 8, cy + ny * 8), 3)
+                    t += 6.5
+                acc = (acc + L) % 6.5
+            for off in (-4.5, 4.5):
+                line = [(p[0] + nn[0] * off, p[1] + nn[1] * off) for p, nn in zip(loc, normals)]
+                pygame.draw.lines(surf, self.RAIL_DARK, False, [(x + 1, y + 1) for x, y in line], 2)
+                pygame.draw.lines(surf, self.RAIL_STEEL, False, line, 2)
+            # buffer stops at both ends
+            for i, j in ((0, 1), (n - 1, n - 2)):
+                p, q = loc[i], loc[j]
+                dx, dy = p[0] - q[0], p[1] - q[1]
+                d = math.hypot(dx, dy) or 1.0
+                ux, uy = dx / d, dy / d
+                nx, ny = -uy, ux
+                c = (p[0] + ux * 6, p[1] + uy * 6)
+                pygame.draw.line(surf, (30, 26, 22), (c[0] - nx * 8 + 1, c[1] - ny * 8 + 1),
+                                 (c[0] + nx * 8 + 1, c[1] + ny * 8 + 1), 5)
+                pygame.draw.line(surf, self.LM_RED, (c[0] - nx * 8, c[1] - ny * 8),
+                                 (c[0] + nx * 8, c[1] + ny * 8), 4)
+                pygame.draw.line(surf, self.LM_PAINT, (c[0] - nx * 2, c[1] - ny * 2),
+                                 (c[0] + nx * 2, c[1] + ny * 2), 4)
+
+    def _rad_tint(self, R: int) -> pygame.Surface:
+        """Cached radial multiply surface of radius ``R`` px: white at the
+        rim, ``RAD_TINT`` at the centre."""
+        s = self._rad_tints.get(R)
+        if s is None:
+            s = pygame.Surface((2 * R + 2, 2 * R + 2))
+            s.fill((255, 255, 255))
+            tr, tg, tb = self.RAD_TINT
+            for rr in range(R, 0, -2):
+                k = (1.0 - rr / R) ** 0.55
+                pygame.draw.circle(s, (int(255 - (255 - tr) * k), int(255 - (255 - tg) * k),
+                                       int(255 - (255 - tb) * k)), (R + 1, R + 1), rr)
+            self._rad_tints[R] = s
+        return s
+
+    def _draw_radiation_tint(self, surf, X0: int, Y0: int, cw: int, chh: int) -> None:
+        for lm in self._lms:
+            if lm.radius <= 0:
+                continue
+            cx, cy = lm.centre_px()
+            R = int(lm.radius * TILE)
+            if (cx + R < X0 or cx - R > X0 + cw or cy + R < Y0 or cy - R > Y0 + chh):
+                continue
+            surf.blit(self._rad_tint(R), (int(cx) - R - 1 - X0, int(cy) - R - 1 - Y0),
+                      special_flags=pygame.BLEND_RGB_MULT)
+
+    def _landmark_sprite(self, lm) -> tuple:
+        """Pre-rendered scenery of a compound (``models.landmark_scenery``):
+        ``(sprite, anchor, shadow_mask, shadow_anchor)`` relative to the
+        compound's top-left corner (sprite None: no scenery).  The shadow mask
+        is white with the shadow's alpha (merged into the chunk's shadow
+        layer).  Cached by kind, size, orientation and style."""
+        key = (lm.kind, lm.w, lm.h, lm.orient, lm.style % 4)
+        hit = self._lm_sprites.get(key)
+        if hit is None:
+            from . import models
+            from .render3d import render, render_shadow
+            blocks = [(x - lm.tx, y - lm.ty, w, h) for (x, y, w, h) in lm.blocks]
+            mdl = models.landmark_scenery(lm.kind, lm.w, lm.h, blocks, lm.orient, lm.style % 4)
+            if not mdl.parts:
+                hit = (None, (0, 0), None, (0, 0))
+            else:
+                spr, anc = render(mdl, 0.0, None)
+                mask, sanc = render_shadow(mdl, 0.0, alpha=255)
+                mask.fill((255, 255, 255), special_flags=pygame.BLEND_RGB_ADD)
+                hit = (spr, anc, mask, sanc)
+            self._lm_sprites[key] = hit
+        return hit
+
+    # ------------------------------------------------------------------
     # minimap
     # ------------------------------------------------------------------
     def _build_minimap(self, size: int) -> pygame.Surface:
@@ -1875,6 +2604,7 @@ class TerrainRenderer:
         t = self.map.tiles
         heights = self.map.heights
         sm = self._shade_mult
+        lv = self.map.levels if getattr(self.map, "has_levels", False) else None
         r = bytearray(w * h)
         g = bytearray(w * h)
         b = bytearray(w * h)
@@ -1886,6 +2616,8 @@ class TerrainRenderer:
                 k = 0.75 + heights[i] / 64.0 * 0.55
             elif tt == WATER or tt == BRIDGE:
                 k = 1.0 - min(4, self._water_depth[i]) * 0.07
+            if lv is not None and lv[i]:
+                k = plateau_shade(k, tt, lv, i, w, h)
             r[i] = max(0, min(255, int(c[0] * k)))
             g[i] = max(0, min(255, int(c[1] * k)))
             b[i] = max(0, min(255, int(c[2] * k)))
@@ -1898,8 +2630,16 @@ class TerrainRenderer:
             x = (sum(p[0] for p in f.tiles) / len(f.tiles) + 0.5) * sc
             y = (sum(p[1] for p in f.tiles) / len(f.tiles) + 0.5) * sc
             rad = max(2, int(round(sc * 1.6)))
+            if getattr(f, "offshore", False):
+                # section 48: a dark oil square with a rusty rim on the water
+                from .preview import draw_offshore_field
+                draw_offshore_field(mm, (x, y), rad)
+                continue
             pygame.draw.circle(mm, (210, 180, 90), (x, y), rad + 1)
             pygame.draw.circle(mm, (10, 10, 10), (x, y), rad)
+        if self._lms or self._rail_lines:
+            from .preview import draw_landmarks     # (preview imports this module)
+            draw_landmarks(mm, self.map, sc)
         return mm
 
 

@@ -20,7 +20,7 @@ import pygame
 from . import data, saveload
 from .settings import (DIFFICULTIES, GAME_TITLE, MAP_SIZES, MAP_TYPE_NAMES, MAP_TYPES,
                        MAX_PLAYERS, RESOLUTIONS, RESOURCE_LEVELS, WATER_LEVELS, WATER_NAMES,
-                       WEATHER_NAMES, WEATHERS,
+                       WATER_SUMMARY, WEATHER_NAMES, WEATHERS,
                        max_players)
 from .ui_widgets import (Button, Dropdown, Scene, Segmented, Slider, TextInput, Theme, Toggle,
                          WidgetGroup, blit_text, dim_overlay, draw_tooltip, draw_window, fit_text,
@@ -757,10 +757,19 @@ def weather_tip() -> str:
 WEATHER_TIP = weather_tip()
 MAP_TYPE_TIP = ("Open land: very few mountains, wide open desert. Mountain: about a quarter "
                 "of the map is ridges, crossed by passes. Mixed: the classic map.")
-WATER_TIP = ("Normal: lakes as usual; some roads cross them on bridges. High: rivers "
-             "and linked lakes cut the map into land masses joined by bridges (room for "
-             "boats later). Bridges can be destroyed with explosives and rebuilt by "
-             "bulldozers; your base always reaches its own oil fields by land.")
+WATER_TIP = ("Normal: lakes as usual, a few bridges. High: rivers and bridges cut the map "
+             "(the river layout changes with the seed). Lakes: great lakes too wide to "
+             "shoot across, and rivers with bridges; every base is still reachable by "
+             "land, even with every bridge down. Islands: "
+             "everybody on an own island - ground units only cross in transport "
+             "helicopters.")
+#: one notification at the start of a new game on these water levels
+WATER_HINTS = {
+    "lakes": "Lakes: too wide to shoot across - armies march round the shores and "
+             "over the river bridges",
+    "islands": "Islands: no land route to the enemy - airlift ground units in transport "
+               "helicopters (Heliport)",
+}
 PLAYERS_TIP = ("Free-for-all: you and up to five computer players, everybody against "
                "everybody. Small maps are duels, medium maps take 4 players.")
 
@@ -962,12 +971,15 @@ class NewGameScene(OverlayMenu):
         btn_h = 40
         bottom = c.bottom - btn_h - 12
         H = bottom - c.y
-        # right column: square preview, caption, faction info
-        P = max(160, min(int(c.w * 0.38), H - 26 - 112))
+        # right column: square preview, two caption lines (size, type and
+        # players; the water layout - always reserved so the preview never
+        # jumps), faction info
+        P = max(160, min(int(c.w * 0.38), H - 26 - 18 - 112))
         rx = c.right - P
         L["preview"] = pygame.Rect(rx, c.y, P, P)
-        L["caption"] = pygame.Rect(rx, c.y + P + 2, P, 22)
-        L["info"] = pygame.Rect(rx, c.y + P + 26, P, bottom - (c.y + P + 26))
+        L["caption"] = pygame.Rect(rx, c.y + P + 2, P, 18)
+        L["water_cap"] = pygame.Rect(rx, c.y + P + 21, P, 18)
+        L["info"] = pygame.Rect(rx, c.y + P + 44, P, bottom - (c.y + P + 44))
         # left column: players table, then the map options
         x = c.x
         lw = rx - 24 - x
@@ -1025,18 +1037,17 @@ class NewGameScene(OverlayMenu):
             self.map_size, self._set_size, label_w=100))
         y += opt_h
         # "Map type" and "Water" share a row (a fifth option row does not fit
-        # at 1024 x 600)
+        # at 1024 x 600; four water levels need a Dropdown in the 212 px slot)
         wa_w = 212
         mt = Segmented((x, y, lw - wa_w - 16, wh), "Map type",
                        [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
                        self.map_type, self._set_map_type, label_w=90)
         mt.tooltip = MAP_TYPE_TIP
         self.type_seg = self.ui.add(mt)
-        wa = Segmented((x + lw - wa_w, y, wa_w, wh), "Water",
-                       [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], self.water,
-                       self._set_water, label_w=64)
-        wa.tooltip = WATER_TIP
-        self.water_seg = self.ui.add(wa)
+        wa = Dropdown((x + lw - wa_w, y, wa_w, wh), "Water",
+                      [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], self.water,
+                      self._set_water, tooltip=WATER_TIP, label_w=64)
+        self.water_dd = self.ui.add(wa)
         y += opt_h
         half = (lw - 20) // 2
         x2 = x + half + 20
@@ -1076,7 +1087,7 @@ class NewGameScene(OverlayMenu):
         self.num_players = max(2, min(self.num_players, mp))
         for name, v in (("size_seg", self.map_size), ("type_seg", self.map_type),
                         ("res_seg", self.resources), ("weather_seg", self.weather),
-                        ("water_seg", self.water)):
+                        ("water_dd", self.water)):
             w = getattr(self, name, None)
             if w is not None:
                 w.value = v
@@ -1279,8 +1290,8 @@ class NewGameScene(OverlayMenu):
         st = L["status"]
         n_ai = self.num_players - 1
         parts = [f"You against {n_ai} AI{'s' if n_ai > 1 else ''}"]
-        if self.water == "high":
-            parts.append("rivers and bridges")
+        if self.water in WATER_SUMMARY:
+            parts.append(WATER_SUMMARY[self.water])
         if self.weather == "sandstorm":
             parts.append("sandstorms")
         if not self.fog:
@@ -1328,8 +1339,27 @@ class NewGameScene(OverlayMenu):
                 blit_text(surf, "Generating" + "." * (1 + int(self.t * 3) % 3), (cx - 46, cy + 18),
                           16, Theme.AMBER, bold=True, anchor="midleft")
         cap = self.L["caption"]
-        blit_text(surf, fit_text(caption(self.map_size, self.map_type, self.num_players), cap.w, 14),
-                  cap.center, 14, Theme.TEXT, anchor="center")
+        text1 = caption(self.map_size, self.map_type, self.num_players)
+        size1 = 14 if font(14).size(text1)[0] <= cap.w else 13
+        blit_text(surf, fit_text(text1, cap.w, size1), cap.center, size1, Theme.TEXT,
+                  anchor="center")
+        wc = self.L.get("water_cap")
+        if wc is not None:
+            text2, col = self.water_caption_text(state, val)
+            if text2:
+                blit_text(surf, fit_text(text2, wc.w, 14), wc.center, 14, col, anchor="center")
+
+    def water_caption_text(self, state=None, val=None) -> Tuple[str, Tuple[int, int, int]]:
+        """Caption line 2 and its colour: the layout the seed picked in water
+        blue once the preview is ready, else the level alone, dimmed; ""
+        for normal water."""
+        from .preview import WATER_CAPTION, water_caption
+        if state is None:
+            state, val = self.preview_state()
+        if state == "ready":
+            return (water_caption(getattr(val, "water", self.water),
+                                  getattr(val, "water_layout", "")), WATER_CAPTION)
+        return water_caption(self.water, ""), Theme.TEXT_DIM
 
     def _draw_info(self, surf) -> None:
         r = self.L["info"]

@@ -85,9 +85,11 @@ def test_new_commands_have_keys_cursors_and_free_grid_keys():
     assert ABILITY_KEYS["stop_fire"] == pygame.K_w and ABILITY_KEY_NAMES["stop_fire"] == "W"
     assert ABILITY_KEYS["designate"] == pygame.K_d and ABILITY_KEY_NAMES["designate"] == "D"
     assert ABILITY_KEY_NAMES["launch_designated"] == "E"
-    # one key per unit command (F is shared by salvo / fortify only)
+    # one key per unit command (F is shared by salvo / fortify only; DELIVER URANIUM
+    # shares H with DETONATE: no bulldozer plants charges - section 46)
     unit_cmds = [a for a in ABILITY_ORDER
-                 if a not in ("recon", "power", "sell", "fortify", "detect", "tanker")]
+                 if a not in ("recon", "power", "sell", "fortify", "detect", "tanker",
+                              "deliver_uranium")]
     keys = [ABILITY_KEYS[a] for a in unit_cmds]
     assert len(keys) == len(set(keys))
     # every construction menu has a grid key per entry; the bulldozer's own
