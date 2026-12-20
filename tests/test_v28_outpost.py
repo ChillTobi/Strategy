@@ -198,3 +198,50 @@ def test_event_and_costs_and_order():
     assert p.index("ifv") == p.index("patrol_jeep") + 1
     assert not data.upgrade_available("raiders", "cannon_150mm")
     assert data.upgrade_available("coalition", "cannon_150mm")
+
+
+def test_a_fortified_outpost_designates_targets_and_keeps_its_spot():
+    w = arena()
+    j = outpost(w)
+    foe = w.spawn_unit(1, "heavy", T(20), T(32))
+    foe.weapons, foe.cooldowns = [], []
+    ok, why = w.can_designate(j.id, foe.id)
+    assert not ok and "Fortify" in why
+    assert not w.designator(j)
+    fortify(w, j)
+    assert w.designator(j)
+    # further than a sniper on foot reaches, within the outpost's mark range
+    sn = w.spawn_unit(0, "sniper", T(5), T(5))
+    assert w.designate_range(j) >= j.defn.outpost.mark_range_px
+    assert w.designate_range(j) >= w.designate_range(sn)
+    assert w.can_designate(j.id, foe.id)[0]
+    assert w.cmd_designate(j.id, foe.id)
+    assert w.is_designated(foe.id, 0)
+    assert "designate" in w.ability_state(j.id)
+    x0, y0 = j.x, j.y
+    run(w, 2)
+    assert w.is_designated(foe.id, 0) and (j.x, j.y) == (x0, y0)
+    # the target drives out of range: the dug-in outpost lets go instead of following
+    foe.x = foe.y = T(58)
+    run(w, 0.5)
+    assert not w.is_designated(foe.id, 0) and (j.x, j.y) == (x0, y0)
+    # folded up: no designation
+    foe.x, foe.y = T(20), T(32)
+    assert w.cmd_designate(j.id, foe.id)
+    w.cmd_fortify([j.id], False)   # folded up
+    run(w, j.defn.outpost.deploy_time + 0.5)
+    assert not w.designator(j) and not w.is_designated(foe.id, 0)
+
+
+
+def test_designate_mode_works_with_the_fortified_outpost_selected():
+    from wasteland.input import InputController
+    w = arena()
+    j = outpost(w)
+    import types
+    ic = object.__new__(InputController)
+    ic.game = types.SimpleNamespace(world=w, pid=0)
+    ic.own_units = lambda: [j]
+    assert ic.target_actors("designate") == []         # mobile: not yet
+    fortify(w, j)
+    assert ic.target_actors("designate") == [j]

@@ -337,7 +337,7 @@ class GameScene(Scene):
         drop = set()
         if any(getattr(u.defn, "can_hold_fire", False) for u in units):
             drop.add(pygame.K_w)
-        if any(getattr(u.defn, "can_designate", False) for u in units):
+        if any(self.world.designator(u) for u in units):
             drop.add(pygame.K_d)
         return [k for k in keys if k not in drop] if drop else keys
 

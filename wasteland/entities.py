@@ -2102,6 +2102,11 @@ class Unit(Entity):
         self.target_id = None
         rng = world.designate_range(self, t)
         dist = gap(self, t)
+        if self.defn.outpost is not None and not self.defn.can_designate:
+            # a fortified Recon Outpost is dug in: it never drives after the target
+            if dist > rng:
+                world.end_designation(self, "lost")
+            return
         following = self.goal is not None or self.path_pending
         if dist > rng or (following and dist > rng * data.DESIGNATE_FOLLOW_STOP):
             self._chase(world, t, rng, dt)

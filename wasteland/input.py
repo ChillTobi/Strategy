@@ -1023,7 +1023,8 @@ class InputController:
             b = self.own_command_building("missile")
             return [b] if b is not None else []
         if mode == "designate":
-            return [u for u in units if getattr(u.defn, "can_designate", False)
+            # snipers, and fortified Recon Outposts (section 34)
+            return [u for u in units if self.world.designator(u)
                     and getattr(u, "carried_by", None) is None]
         if mode == "patrol":
             return [u for u in units if self.can_patrol(u)]

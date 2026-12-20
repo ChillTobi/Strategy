@@ -1746,7 +1746,8 @@ class Sidebar:
                 out.add("stance")
             if getattr(d, "can_hold_fire", False):
                 out.add("stop_fire")
-            if getattr(d, "can_designate", False):
+            if getattr(d, "can_designate", False) or (d.outpost is not None
+                                                      and u.outpost_ready):
                 out.add("designate")
             if getattr(d, "can_fire_on_sight", False) and (d.outpost is None
                                                             or u.outpost_active):
@@ -1875,7 +1876,8 @@ class Sidebar:
         if ability == "stop_fire":
             return [u for u in units if getattr(u.defn, "can_hold_fire", False)]
         if ability == "designate":
-            return [u for u in units if getattr(u.defn, "can_designate", False)]
+            return [u for u in units if getattr(u.defn, "can_designate", False)
+                    or (u.defn.outpost is not None and u.outpost_ready)]
         if ability == "fire_on_sight":
             return [u for u in units if getattr(u.defn, "can_fire_on_sight", False)
                     and (u.defn.outpost is None or u.outpost_active)]
