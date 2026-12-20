@@ -3225,6 +3225,14 @@ The Sand Mutant (`UnitDef.storm_immune`) is exempt from every unit-level effect 
 4. **Sight halved.** `world.sight_tiles_of(e)` / `sight_px_of(e)` (x `STORM_SIGHT_MULT`) for every unit
    and building; `_update_fog` uses it (and runs at once at storm start and end), as do the medic /
    engineer target searches and the AI's sight-based siege maths. With the fog off sight changes nothing.
+   **Weapon range halved too** (nobody shoots further than the dust lets them see):
+   `World._storm_box` (one list for the whole game, 1.0 or `STORM_RANGE_MULT` = 0.5 while the storm
+   rages, restored on load) is handed to every non-`storm_immune` entity in `_attach_terrain`
+   (`Entity._storm`); `range_mult` multiplies it in, so `weapon_range`, `range_vs`, `max_range`,
+   range rings and the AI's reach maths all shrink. `sight_tiles` divides it back out of its
+   range-based floor, so sight is halved once. `designate_range` keeps its 50 % of the clear-weather
+   reach; artillery fire into sniper marks keeps its own reach (the marks already shrink and
+   scatter).
 5. **Aircraft.** At storm start every aircraft in the air (not sitting on a pad - also one already
    over the pad it holds - not a transport touched down in the field, and not one still at ground
    height: `_at_ground_height`, z at most `STORM_GROUND_EPS` = 1 px above `LANDED_ALTITUDE` /
@@ -4328,3 +4336,19 @@ the sea oil rig (`data.construction_menu(faction, naval=True)`).
 
 **Not done on purpose:** no warships and no naval AI (the AI keeps its refineries on land and
 ignores sea fields). Tests: `tests/test_v45_naval.py`.
+
+## 50. Longbow range and designated damage, cheap range rings
+
+**Longbow Rocket Tank** (Coalition `rocket_truck`): both rockets reach 9.6 tiles (+20 %:
+`tank_rocket` mobile, `tank_rocket_aa` fortified, which with `range_mult` 1.5 now reaches 14.4
+tiles). Against a sniper-designated target the rocket does `data.LONGBOW_DESIGNATED_DAMAGE`
+(1.25) - the Hawk's tank-destroyer rockets keep `TD_DESIGNATED_DAMAGE` (1.2); the designated
+range bonus (`TD_DESIGNATED_RANGE`, 1.5) is shared. `mark_range_mult` went from 1.8 to 1.5 so
+that the sniper-mark reach stays at 14.4 tiles.
+
+**Range rings** (`input._dashed_circle`): the translucent layer covers only the visible part of
+the ring (its box clipped to the screen) and off-screen dashes are skipped; opaque rings draw
+straight onto the screen. The mark preview's rings - the artillery's outer ring and its larger
+high-ground rings (section 45) - used to allocate and blend a layer the size of the whole ring
+every frame (25 ms for one ring 1800 px wide, about 1 ms now). Tests:
+`tests/test_v50_longbow_mark_fps.py`.

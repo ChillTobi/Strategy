@@ -914,6 +914,8 @@ class WorldRenderer:
         fs = getattr(u, "fortify_state", "")
         if fs:
             variant = self._fortify_stage(u)
+        if getattr(u, "td", False):
+            variant = "td"              # tank rockets instead of the chin gun (section 33)
         extras = []
         if getattr(u.defn, "trophy", None) is not None and self._trophy_fitted(u):
             extras.append("trophy")

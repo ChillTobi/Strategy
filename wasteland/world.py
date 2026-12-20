@@ -638,6 +638,9 @@ class World(StormMixin, BridgeMixin):
             e._lv, e._lvw = self.levels, self.map.width
         elif e._lv is not None:
             e._lv, e._lvw = None, 0
+        # sandstorm: the shared weapon range factor (the Sand Mutant sees and
+        # shoots through the dust)
+        e._storm = None if getattr(e.defn, "storm_immune", False) else self._storm_box
 
     def _all_entities(self):
         """Every entity, also those outside ``entities``: transport / jeep
@@ -2297,6 +2300,10 @@ class World(StormMixin, BridgeMixin):
             e.upgrade_heal = (self.upgrade_factor(pid, role, "heal_mult")
                               * self.upgrade_factor(pid, role, "heal_speed_mult"))
             e.upgrade_armor = self.upgrade_factor(pid, role, "armor_mult")
+            for u in self._researched(pid):         # per-role overrides (Scrap Plating on a Crawler)
+                for r, m in u.armor_by_role:
+                    if r == role and role in u.roles:
+                        e.upgrade_armor = e.upgrade_armor / u.armor_mult * m
             e.upgrade_ram = self.upgrade_factor(pid, role, "ram_mult")
             e.upgrade_front = self.upgrade_factor(pid, role, "front_mult")
         # section 35: damage by warhead (Uranium Ammunition) and vs armour classes (Hollow Point)
@@ -4228,20 +4235,50 @@ class World(StormMixin, BridgeMixin):
         return len(self.marks) != n
 
     # sniper: laser designation for the cruise missile (section 14) -----------------
+    @staticmethod
+    def designator(u: Optional[Entity]) -> bool:
+        """Can ``u`` laser-designate at all: a sniper, or a FORTIFIED Recon
+        Outpost (its two sniper crew do it from inside, section 34)."""
+        if u is None or u.kind != "unit":
+            return False
+        d = u.defn
+        return d.can_designate or (d.outpost is not None and u.outpost_ready)
+
     def designate_range(self, u: Unit, t: Optional[Entity] = None) -> float:
         """How far (px, gap) sniper ``u`` designates: ``DESIGNATE_RANGE_MULT``
         x its weapon range (x the high-ground factor against target ``t``,
-        section 45)."""
+        section 45).  A Recon Outpost: its mark range (``OutpostDef.mark_range``)
+        or its sniper crew's reach, whichever is longer."""
+        op = u.defn.outpost
+        if op is not None and not u.defn.can_designate:
+            r = op.mark_range_px
+            if t is not None and self.levels is not None:
+                r *= u.elev_mult(t)
+            if self.storm_hinders(u):
+                r *= data.STORM_MARK_RANGE_MULT
+            for p in u.passengers:
+                if p.alive and p.defn.can_designate:
+                    rc = p.ground_range() * data.DESIGNATE_RANGE_MULT
+                    if t is not None and self.levels is not None:
+                        rc *= u.elev_mult(t)
+                    if self.storm_hinders(p):
+                        rc *= data.STORM_MARK_RANGE_MULT / data.STORM_RANGE_MULT
+                    r = max(r, rc)
+            return r
         r = u.ground_range() * data.DESIGNATE_RANGE_MULT
         if t is not None and self.levels is not None:
             r *= u.elev_mult(t)
         if self.storm_hinders(u):
-            r *= data.STORM_MARK_RANGE_MULT     # sandstorm (section 27)
+            # sandstorm (section 27): STORM_MARK_RANGE_MULT of the clear-weather
+            # reach (ground_range already carries STORM_RANGE_MULT)
+            r *= data.STORM_MARK_RANGE_MULT / data.STORM_RANGE_MULT
         return r
 
     def _designatable(self, u: Unit, t: Optional[Entity]) -> str:
         """Why ``u`` cannot keep / get a designation on ``t`` ("" if it can;
         range and visibility not checked)."""
+        if u.defn.outpost is not None and not u.defn.can_designate and not u.outpost_ready:
+            return "Fortify the Recon Outpost first"
         if t is None or not t.alive or t.kind != "unit" or t.carried_by is not None:
             return DESIGNATE_TARGET_REASON
         if t.owner == u.owner or t.is_air or t.defn.is_object:
@@ -4255,8 +4292,11 @@ class World(StormMixin, BridgeMixin):
         enemy ground unit (no aircraft, no buildings) within
         :meth:`designate_range`."""
         u = self.get(sniper_id)
-        if u is None or u.kind != "unit" or not u.defn.can_designate:
+        if u is None or u.kind != "unit" or not (u.defn.can_designate
+                                                 or u.defn.outpost is not None):
             return False, "Cannot designate"
+        if not self.designator(u):
+            return False, "Fortify the Recon Outpost first"
         t = self.get(target_id) if target_id is not None else None
         problem = self._designatable(u, t)
         if problem:
@@ -6586,7 +6626,7 @@ class World(StormMixin, BridgeMixin):
                                        and (u.fortified or not d.trophy.needs_fortified))}
         if d.stealth is not None:
             out["stealth"] = {"hidden": u.hidden, "reveal": u.reveal_t}
-        if d.can_designate:
+        if d.can_designate or (d.outpost is not None and u.outpost_ready):
             ds = self.designation_of(u.id)
             out["designate"] = {"active": ds is not None,
                                 "target": ds["target"] if ds else None,
@@ -7676,7 +7716,9 @@ class World(StormMixin, BridgeMixin):
         tz = target.z + (4.0 if target.kind == "unit" else 10.0)
         dmg = weapon.damage * shooter.damage_for(weapon)
         if shooter.kind == "unit" and shooter.td_designated(self, target):
-            dmg *= data.TD_DESIGNATED_DAMAGE     # tank rockets at a designated target
+            # rockets at a designated target: the Longbow +25 %, the Hawk's +20 %
+            dmg *= (data.LONGBOW_DESIGNATED_DAMAGE if shooter.defn.designated_fire
+                    else data.TD_DESIGNATED_DAMAGE)
         tx, ty = target.x, target.y
         if (weapon.id == "tower_cannon" and target.kind == "unit"
                 and target.defn.category == "infantry"):
@@ -9239,6 +9281,10 @@ class World(StormMixin, BridgeMixin):
             return 0.0      # a unit on the repair pad holds its spot
         if u.fortify_state:
             return 0.0      # dug in: fortified / deploying units do not budge
+        if other.role == "bulldozer" and u.armor == "heavy" and not u.is_air:
+            return 0.0      # a bulldozer (blade or not, tanker too) cannot shove heavy armour
+        if u.role == "bulldozer" and other.armor == "heavy" and not other.is_air:
+            return 1.0      # ... it gives way itself
         if (u.order == "sabotage" and u.sabotage_t > 0.0) or (
                 u.order == "field_repair" and u.fix_state == "repairing"):
             return 0.0      # an engineer at work holds its spot

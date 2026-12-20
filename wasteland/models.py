@@ -1192,8 +1192,9 @@ def _light_heli(f, P) -> UnitModel:
         m.add(cyl_between((-21.6, 0.5, 10.6), (-21.6, 0.9, 10.6), 2.6, 10, P.metal2))
         m.add(cylinder(0.9, 2.0, 6, P.gun, x=1.0, z=10.2))
         m.add(cylinder(1.4, 1.0, 8, P.dark, x=1.0, z=12.2))
-        m.add(box_at(7.6, -1.0, 1.4, 10.0, 1.0, 2.8, P.gun))
-        m.add(cyl_between((10.0, 0, 2.0), (14.0, 0, 2.0), 0.4, 6, P.gun))
+        chin = Model()                   # the chin gun (gone in tank destroyer mode)
+        chin.add(box_at(7.6, -1.0, 1.4, 10.0, 1.0, 2.8, P.gun))
+        chin.add(cyl_between((10.0, 0, 2.0), (14.0, 0, 2.0), 0.4, 6, P.gun))
         for s in (-1, 1):
             m.add(beam((-5.0, s * 4.4, 0.4), (9.0, s * 4.4, 0.4), 0.7, 0.7, P.gun))
             m.add(beam((9.0, s * 4.4, 0.4), (10.2, s * 4.4, 1.2), 0.7, 0.7, P.gun))
@@ -1201,7 +1202,9 @@ def _light_heli(f, P) -> UnitModel:
                 m.add(beam((x, s * 4.4, 0.6), (x, s * 3.0, 2.6), 0.6, 0.6, P.gun))
             m.add(box_at(-1.0, s * 3.8 if s > 0 else -6.0, 5.0, 2.0,
                          6.0 if s > 0 else -3.8, 5.6, P.dark))           # stub wings
-        return UnitModel(body=m, rotor=(1.0, 0.0, 13.2, 16.0, 4), muzzle=(14.0, 2.0),
+        return UnitModel(body=Model([m, chin]), rotor=(1.0, 0.0, 13.2, 16.0, 4),
+                         muzzle=(14.0, 2.0),
+                         variants={"td": Model([m, _td_pods(P, 0.5, 7.2, 5.0)])},
                          extras={"scanner": _scanner_pod(P, True, 0.5, -5.2, 5.0)})
     # raiders "vulture": boxy welded cabin, open truss tail, spikes
     m.add(hull([(11.0, -2.0, 2.4), (11.0, 2.0, 2.4), (12.6, -1.6, zt), (12.6, 1.6, zt),
@@ -1223,16 +1226,33 @@ def _light_heli(f, P) -> UnitModel:
     m.add(cyl_between((-22.0, 0.5, 10.6), (-22.0, 0.9, 10.6), 2.6, 10, P.metal2))
     m.add(cylinder(0.9, 2.0, 6, P.gun, x=0.0, z=10.6))
     m.add(cylinder(1.4, 1.0, 8, P.dark, x=0.0, z=12.6))
-    m.add(box_at(8.4, -1.0, 1.0, 10.8, 1.0, 2.4, P.gun))
-    m.add(cyl_between((10.8, 0, 1.7), (14.6, 0, 1.7), 0.45, 6, P.gun))
+    chin = Model()                       # the chin gun (gone in tank destroyer mode)
+    chin.add(box_at(8.4, -1.0, 1.0, 10.8, 1.0, 2.4, P.gun))
+    chin.add(cyl_between((10.8, 0, 1.7), (14.6, 0, 1.7), 0.45, 6, P.gun))
     for y in (-1.2, 1.2):
         m.add(_spike((12.6, y, 4.4), (15.4, y, 4.4), 0.5, P.metal2))
     for s in (-1, 1):
         m.add(beam((-5.0, s * 4.6, 0.4), (9.0, s * 4.6, 0.4), 0.8, 0.8, P.metal))
         for x in (-3.0, 6.0):
             m.add(beam((x, s * 4.6, 0.6), (x, s * 3.4, 2.4), 0.6, 0.6, P.gun))
-    return UnitModel(body=m, rotor=(0.0, 0.0, 13.6, 15.5, 2), muzzle=(14.6, 1.7),
+    return UnitModel(body=Model([m, chin]), rotor=(0.0, 0.0, 13.6, 15.5, 2), muzzle=(14.6, 1.7),
                      extras={"scanner": _scanner_pod(P, False, 1.0, -5.6, 5.4)})
+
+
+def _td_pods(P, x: float, y: float, z: float) -> Model:
+    """The Hawk's tank rockets (tank destroyer mode, section 33): a
+    fat rocket pod on a pylon at each side, red-tipped rockets sticking out."""
+    m = Model()
+    for s in (-1, 1):
+        yy = s * y
+        m.add(box_at(x - 1.0, min(s * 3.6, yy), z + 0.6, x + 1.0, max(s * 3.6, yy), z + 1.2,
+                     P.dark))                                                       # pylon arm
+        m.add(cyl_between((x - 5.0, yy, z), (x + 5.0, yy, z), 1.9, 8, P.gun))         # pod
+        m.add(cyl_between((x - 5.4, yy, z), (x - 5.0, yy, z), 1.5, 8, P.dark))
+        for dy, dz in ((-0.8, 0.7), (0.8, 0.7), (-0.8, -0.7), (0.8, -0.7)):
+            m.add(cyl_between((x + 5.0, yy + dy, z + dz), (x + 7.0, yy + dy, z + dz),
+                              0.55, 6, (214, 58, 40)))                              # warheads
+    return m
 
 
 def _scanner_pod(P, coal: bool, x: float, y: float, z: float) -> Model:
