@@ -257,6 +257,9 @@ Otherwise → move. Air units ignore terrain.
 {"type":"player_defeated", "pid"}                        # section 26: a player is out (before game_over)
 {"type":"storm_warning", "eta", "start", "duration"}     # sandstorm games only (section 27), global
 {"type":"storm_start", "until", "duration"} / {"type":"storm_end", "index"}   # global
+{"type":"bridge_damaged", "id", "x","y", "hp", "max_hp", "by"}    # section 30; ~1/s per bridge, global
+{"type":"bridge_destroyed", "id", "x","y", "x0","y0","x1","y1", "horizontal", "by", "killed"}
+{"type":"bridge_rebuilt", "id", "x","y", "by"} / {"type":"bridge_repaired", "id", "x","y", "by"}
 ```
 
 ### Entities (`entities.py`)
@@ -3473,7 +3476,127 @@ launcher went back to 14 min, small hard was 10-11-11 / 4-6-6 (45 % pooled).
   own, orange for an enemy building that is visible to the viewer).
 
 
-## 32. Mountain line of fire, dozer blade, tank destroyer
+## 32. Water level and bridges
+
+User request: an option for maps with more water (naval units come later) and bridges that can be
+destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"high"`,
+`WATER_NAMES`, `UserSettings.water`), stored as `World.water` / `GameMap.water`. Tests:
+`tests/test_v30_water_map.py` (map), `tests/test_v30_bridges.py` (simulation),
+`tests/test_v30_bridge_ui.py` (graphics / UI).
+
+### 32.1 Map (`mapgen.py`)
+- New tile `BRIDGE` (9): passable, not buildable, `SPEED_MULT` 1.1; `WATER_SURFACE =
+  {WATER, BRIDGE}`. A standing deck is BRIDGE, a fallen one WATER; the `Bridge` objects persist
+  (`GameMap.bridges`, indexed by `id`: deck `tiles` sorted, `horizontal`, `width` 1 | 2, `ends`
+  (the two land tiles of the first lane, sorted), `kind` "river" | "highway" | "link", `span`,
+  `rect_tiles()`, `centre_px()`). `GameMap.bridge_at(tx, ty)`, `bridge_intact(bid)`,
+  `set_bridge_intact(bid, ok) -> changed tiles`, `index_bridges()`.
+- `GameMap.generator` (`GENERATOR_VERSION` = 2 for new games, default 1) and `water`;
+  `to_dict` writes both only when `generator != 1`, `from_dict` defaults to 1 / "normal", so old
+  saves and every generator-1 map regenerate byte-identically (no bridges; the CLASSIC pins of
+  `tests/test_v24_mapgen.py`). `GameMap.generate(..., water="normal", generator=1)`.
+- Generator 2 (`_Generator._run_v2`): "normal" is the generator-1 terrain plus bridges (fords and
+  highway gaps over water become bridges); "high" (about 10-15 % water) adds rivers (a ring around
+  the centre plus spokes, 3-3.8 tiles wide, mirrored / rotated like the starts, own string-seeded rng)
+  and lakes linked by channels, dries all water within `HOME_DRY` tiles of every start, places
+  planned river bridges all-or-nothing per symmetry group, highway bridges and "link" bridges from
+  the connectivity pass (span <= `BRIDGE_MAX_LEN` = 8; a ford only where no span fits).
+  Guarantees: every start reaches its two home fields without bridges; with all bridges up every
+  start reaches every other by ground; on "high" the largest 2x2-navigable water component holds
+  >= 90 % of the water. Heights: a deck sits at water height.
+
+### 32.2 Simulation (`bridges.py`, `BridgeMixin`, a base class of `World`)
+- `World(..., water="normal", generator=None)`: None = `GENERATOR_VERSION`. `world.bridges` is a
+  list of dicts indexed like `map.bridges`: `{"id", "hp", "max_hp" (BRIDGE_HP_PER_TILE x deck tiles),
+  "state": "intact" | "collapsing" | "destroyed", "t", "progress" (0..1 rebuild of a fallen deck),
+  "by"}`. Bridges are neutral: anybody damages, repairs or rebuilds them.
+- Queries: `bridge(bid)`, `bridge_at(x, y, pid=None)` (px; with `pid` only an explored deck tile),
+  `bridge_def(bid)`, `bridge_rect_px(bid)`, `bridge_centre(bid)`, `bridge_seen(b, pid)`,
+  `bridge_standing(b)`, `bridge_needs_work(b)`, `can_work_bridge(u)`, `bridge_rebuild_cost(bid)`.
+- Damage (`damage_bridges`): ground blasts only (shells, rockets, bombs, missiles, barrels, oil
+  fireballs, remote charges; `data.bridge_damage_multiplier`: 0 for bullets / flames); splash always,
+  the direct part only for point fire. At 0 hp the deck crumbles `BRIDGE_COLLAPSE_DELAY` s
+  ("collapsing") and falls (`_collapse_bridge`): tiles to WATER (map, path finder `set_terrain`, speed
+  table), ground units on it die, barrels sink, paths across are recomputed; stat
+  `bridges_destroyed`.
+- Orders: ATTACK mode on a seen standing bridge -> `attack_action` returns `"attack_bridge"`
+  (`cmd_attack_ground` sets `Unit.fire_bridge`; the units go idle once it is down). Bulldozers
+  (not tankers) right-clicking a seen fallen / damaged bridge -> `smart_action` `"rebuild_bridge"` /
+  `"repair_bridge"`, `cmd_rebuild_bridge(ids, bid)`, order `"rebuild_bridge"` (`Unit.bridge_id`,
+  `bridge_progress`, `fix_state` "to_site" | "rebuilding" | "repairing"), paid as the work goes on
+  (`BRIDGE_REBUILD_COST_PER_TILE` per deck tile, repair `BRIDGE_REPAIR_COST` of that per missing
+  fraction); "insufficient_oil" at 0 oil, `cannot_build` "Bridge unreachable".
+- AI: rebuilds fallen bridges that cut it off (`_rebuild_bridge`), waves end at unreachable
+  targets, `_pick_target` prefers reachable ones; it never destroys bridges on purpose.
+- Save: world `"bridges"` (the dicts; a fallen deck is re-applied to the regenerated map and the
+  path finder), unit fields `bridge_id`, `bridge_progress`, `fire_bridge`, AI counter
+  `bridge_rebuilds`; all read with defaults (old saves: generator 1, no bridges).
+
+### 32.3 Rendering
+- **Terrain** (`terrain.py`): BRIDGE is drawn exactly like WATER everywhere (`_WET`: hill-shade
+  height, `_compute_water_depth`, decal placement, the `_draw_water` mask, the minimap colour and
+  depth). Nothing of a bridge is baked into the chunks or the cached minimap, so a deck falling or
+  being rebuilt never invalidates them.
+- **Model** `models.bridge_model(n_water, width_tiles, state, seed, horizontal)` (cached,
+  `BRIDGE_STATES`: "intact", "damaged" (sagging charred middle, railing gaps, holes), "destroyed"
+  (deck stubs with jagged ends, shattered pier stumps, rubble), "rebuild1".."rebuild3" (the stubs
+  grown back over steel scaffolding with hazard rails)). Footprint coordinates with one abutment
+  tile per bank; the deck top is z = 0 (units drawn on the ground stand on it), girders / piers go
+  down to the water at `BRIDGE_WATER_Z` (-7). N-S bridges are the E-W model turned by 90 degrees.
+- **Sprites**: `SpriteBank.bridge(n_water, width, state, variant, horizontal)` and
+  `bridge_shadow(...)` (cast onto the water plane), cached with the wall sprites; the variant only
+  matters for "damaged" / "destroyed" (2 looks). `sprites.bridge_origin(bd)` = world px of the
+  sprite box's top-left (deck plus abutments). `warm_bridges(bridges)` pre-renders the intact and
+  destroyed looks in the `LoadingScene` (a few ms each).
+- **View** (`WorldRenderer`): `_draw_bridges` right after the terrain (before decals, units, effects
+  and the fog). Fog: `bridge_looks(pid)` -> `{bid: (sprite state, hp ratio, progress, live state)}`
+  of every explored bridge AS LAST SEEN (refreshed while any deck tile is visible; the live looks
+  with the fog off), so a bridge falling in the dark still shows standing. Look: hp below
+  `BRIDGE_DAMAGED_RATIO` (60 %) or collapsing -> "damaged" (a collapsing deck shudders), fallen ->
+  "destroyed" / "rebuildK" by progress. `_draw_bridge_bars` (overlay pass, above the fog): an hp bar
+  over a damaged visible bridge, a blue progress bar over one being rebuilt, both also while hovered
+  (`mouse_world`). Bulldozers at work throw welding sparks at the deck edge.
+- **Effects**: `bridge_destroyed` -> `Effects.bridge_collapse(x0, y0, x1, y1, bid)`: staggered
+  blasts along the span, concrete debris, spray columns and rings, a 0.6 s shake, the damaged deck
+  (water part only) sinking away (a `sinkers` entry with a 7th field: drop px) while the view
+  already draws the fallen look; scorch decals that lay on the deck are removed. `bridge_damaged` ->
+  `bridge_hit` (chips, grit), `bridge_rebuilt` -> dust along the deck + `repair_done`,
+  `bridge_repaired` -> `repair_done`. Water (`Effects._wet`: tile WATER, a standing deck is not wet):
+  scorches become a `water_splash`, wrecks sink in a splash, no persistent fires, bullets kick up
+  spray, explosion dust turns to spray.
+- **Sound**: `bridge_destroyed` -> "explosion_large" + "collapse" 0.25 s later; `bridge_damaged`
+  -> "crumble"; rebuilt / repaired -> "repaired"; a bulldozer rebuilding plays the construction
+  work sound (no new sound, `SYNTH_VERSION` unchanged).
+
+### 32.4 Input, HUD, menus
+- **Input**: "attack_bridge" shows `input.BRIDGE_ATTACK_CURSOR` ("force_attack", via `attack_cursor`); the ATTACK preview reads "ATTACK
+  BRIDGE" with its hp; the marker sits on the bridge centre. Smart actions map through
+  `input.BRIDGE_WORK_CURSORS` ("rebuild_bridge" -> "build", "repair_bridge" ->
+  "repair_building"); the REPAIR mode also works on a bridge (`_repair_plan(t, wx, wy)`, preview
+  "REBUILD BRIDGE" / "REPAIR BRIDGE" with the oil cost). Hover plate `_draw_bridge_label` (after the
+  barrel plate): "Bridge 540/1200" / "Destroyed bridge rebuilt 40%" / "Bridge collapsing!", the
+  bulldozer hint with the oil cost (`_bridge_cost_text`), "Explosives can destroy it (A + click)";
+  it shows the last-seen look (`_bridge_look`).
+- **HUD**: `_draw_minimap_bridges` (in `_draw_minimap_fire_and_missiles`): explored bridges as last
+  seen - a light deck line with a dark edge, a fallen one as two reddish stubs. Notifications
+  (`_bridge_event`) when the player caused it or sees the deck: "Bridge destroyed - 2 units went
+  down with it" (good) / "A bridge was destroyed" (warn + minimap ping), "Bridge rebuilt" /
+  "A bridge was rebuilt", "Bridge repaired".
+- **New Game** (`menus.py`): "Water" shares the "Map type" row (`water_seg`, 212 px, label 64;
+  the map type keeps the rest with label 90 - a fifth option row does not fit at 1024 x 600),
+  tooltip `WATER_TIP`; part of `map_key`, `_sync_rows`, `options()`, `start()` (saved in the
+  settings) and the status line ("rivers and bridges"). Changing it regenerates the preview.
+- **Preview** (`preview.py`): `make_key` / `PreviewCache.request` take `water="normal"` as the
+  last optional parameter; the key gets a sixth field only when the water is not "normal" (keys of
+  normal maps keep their five fields), `key_water(key)`. `_generate` uses
+  `generator=GENERATOR_VERSION` (what a new game plays on); `draw_bridges` draws the decks as
+  light lines; the caption is unchanged.
+- **App**: `new_game_options` validates `water`, `LoadingScene` passes it to `World` and warms the
+  bridge sprites, CLI `--water normal|high` (quickstart, default from the settings), save meta
+  `"water"` (`saveload.build_meta` setdefault; older saves "normal").
+
+
+## 33. Mountain line of fire, dozer blade, tank destroyer
 
 * **Mountains.** `World.mountain_between(x0, y0, x1, y1)` steps along the line (0.4 tile)
   and is True if a `MOUNTAIN` tile other than the shooter's / target's own lies on it.

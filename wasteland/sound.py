@@ -2344,6 +2344,15 @@ class SoundManager:
                 self.play("radar_on")
             elif t in ("storm_crash", "storm_damage") and event.get("pid") == self.human_pid:
                 self.play("explosion_medium" if t == "storm_crash" else "crumble", 1.0, x, y)
+            elif t == "bridge_destroyed":
+                # section 32: the deck blows apart and crashes into the water
+                self.play("explosion_large", 1.0, x, y)
+                self.schedule(0.25, "collapse", 1.0, x, y)
+            elif t == "bridge_damaged":
+                if float(event.get("hp", 1.0) or 0.0) > 0.0:
+                    self.play("crumble", 0.6, x, y)
+            elif t in ("bridge_rebuilt", "bridge_repaired"):
+                self.play("repaired", 1.0, x, y)
             elif event.get("pid") != self.human_pid:
                 return
             elif t == "repair_started":
@@ -2409,6 +2418,7 @@ class SoundManager:
                 self.play("placed")
             elif t in ("building_repaired", "field_repaired"):
                 self.play("repaired")
+
             elif t == "cannot_move":
                 self.play("error")
             elif t == "missile_warning":
@@ -2546,6 +2556,8 @@ class SoundManager:
                     work.setdefault("wrench", e)
                 elif d.can_build and e.order == "build" and e.build_id is not None \
                         and e.goal is None and not e.moving:
+                    work.setdefault("construct", e)
+                elif e.fix_state == "rebuilding":       # a bridge going back up
                     work.setdefault("construct", e)
         self._heli_landed = seen
         self._heli_goal = goals

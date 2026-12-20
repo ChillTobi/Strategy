@@ -26,7 +26,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import pygame
 
-from .mapgen import (DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
+from .mapgen import (BRIDGE, DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
                      GameMap, Ruin)
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
@@ -51,7 +51,13 @@ MINIMAP_COLORS = {
     SAND: (186, 156, 106), DIRT: (128, 104, 76), ROCK: (122, 114, 102),
     ROAD: (64, 63, 62), RUBBLE: (112, 105, 96), WATER: (52, 92, 104),
     MOUNTAIN: (98, 86, 74), RUIN: (78, 74, 72), OIL: (22, 20, 20),
+    BRIDGE: (52, 92, 104),  # the deck is drawn as a sprite over the water
 }
+
+#: tiles drawn as water: a bridge deck (standing or fallen) is a dynamic
+#: sprite of view.py over the water, so its fall / rebuild never touches the
+#: cached chunks or minimaps (ARCHITECTURE.md section 32)
+_WET = frozenset((WATER, BRIDGE))
 
 Color = Tuple[int, int, int]
 
@@ -1028,7 +1034,7 @@ class TerrainRenderer:
             tt = t[i]
             if tt == MOUNTAIN:
                 v = min(v, 14.0)
-            elif tt == WATER:
+            elif tt == WATER or tt == BRIDGE:   # a deck is a sprite (view.py)
                 v = 0.0
             hs.append(v)
         # macro variation: smooth random grid every 4 tiles
@@ -1086,11 +1092,11 @@ class TerrainRenderer:
         depth = [0] * (w * h)
         frontier = []
         for i in range(w * h):
-            if t[i] == WATER:
+            if t[i] in _WET:
                 x, y = i % w, i // w
                 for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     xx, yy = x + dx, y + dy
-                    if 0 <= xx < w and 0 <= yy < h and t[yy * w + xx] != WATER:
+                    if 0 <= xx < w and 0 <= yy < h and t[yy * w + xx] not in _WET:
                         depth[i] = 1
                         frontier.append(i)
                         break
@@ -1102,7 +1108,7 @@ class TerrainRenderer:
                     xx, yy = x + dx, y + dy
                     if 0 <= xx < w and 0 <= yy < h:
                         j = yy * w + xx
-                        if t[j] == WATER and depth[j] == 0:
+                        if t[j] in _WET and depth[j] == 0:
                             depth[j] = depth[i] + 1
                             nxt.append(j)
             frontier = nxt
@@ -1128,7 +1134,7 @@ class TerrainRenderer:
         for y in range(h):
             for x in range(w):
                 tt = m.tiles[y * w + x]
-                if tt in (WATER, MOUNTAIN, RUIN, OIL) or near_start(x, y):
+                if tt in (WATER, BRIDGE, MOUNTAIN, RUIN, OIL) or near_start(x, y):
                     continue
                 if near(x, y, (OIL,), 1):
                     if rng.random() < 0.05:
@@ -1156,7 +1162,7 @@ class TerrainRenderer:
                     elif r < 0.11:
                         decals.append(("scorch", rng.randrange(3), px, py))
                     continue
-                wet = near(x, y, (WATER,), 2)
+                wet = near(x, y, _WET, 2)
                 if tt in (SAND, DIRT) and wet and r < 0.12:
                     decals.append(("tree" if rng.random() < 0.6 else "bush",
                                    rng.randrange(6), px, py))
@@ -1491,7 +1497,7 @@ class TerrainRenderer:
     def _draw_water(self, surf, gx, gy, gw, gh, X0, Y0) -> None:
         tiles = self.map.tiles
         vals, any_on = self._window_vals(gx, gy, gw, gh,
-                                         lambda x, y, i: 255 if tiles[i] == WATER else 0)
+                                         lambda x, y, i: 255 if tiles[i] in _WET else 0)
         if not any_on:
             return
         tex = self.tex
@@ -1878,7 +1884,7 @@ class TerrainRenderer:
             k = sm[i] / 255.0 * 1.06
             if tt == MOUNTAIN:
                 k = 0.75 + heights[i] / 64.0 * 0.55
-            elif tt == WATER:
+            elif tt == WATER or tt == BRIDGE:
                 k = 1.0 - min(4, self._water_depth[i]) * 0.07
             r[i] = max(0, min(255, int(c[0] * k)))
             g[i] = max(0, min(255, int(c[1] * k)))

@@ -73,8 +73,9 @@ class PathFinder:
             for tx in range(width):
                 if terrain_passable(tx, ty):
                     static[row + tx] = 1
-        #: static terrain passability (padded), never changes
-        self.static = bytes(static)
+        #: static terrain passability (padded); changes only through
+        #: :meth:`set_terrain` (bridges) and :meth:`reset_static`
+        self.static = static
         #: current passability = terrain and no building (padded)
         self.grid = bytearray(static)
         self._blocked_count = bytearray(self.size)
@@ -88,6 +89,9 @@ class PathFinder:
         self._ys = [i // pw for i in range(self.size)]
         self._comp: List[int] = []
         self._comp_dirty = True
+        # components of the terrain alone (buildings ignored; bridges count)
+        self._tcomp: List[int] = []
+        self._tcomp_dirty = True
         # neighbour table: (offset, cost, ortho_a, ortho_b) - ortho 0 = straight move
         self._nbrs = (
             (1, 1.0, 0, 0), (-1, 1.0, 0, 0), (pw, 1.0, 0, 0), (-pw, 1.0, 0, 0),
@@ -145,6 +149,21 @@ class PathFinder:
             self.grid[i] = new
             self._comp_dirty = True
 
+    def set_terrain(self, tx: int, ty: int, passable: bool) -> None:
+        """Change the terrain passability of one tile (a bridge deck falling
+        or being rebuilt); building blocks on the tile stay counted."""
+        if not (0 <= tx < self.width and 0 <= ty < self.height):
+            return
+        i = (ty + 1) * self.pw + tx + 1
+        s = 1 if passable else 0
+        if self.static[i] != s:
+            self.static[i] = s
+            self._tcomp_dirty = True
+        new = 1 if (s and self._blocked_count[i] == 0) else 0
+        if new != self.grid[i]:
+            self.grid[i] = new
+            self._comp_dirty = True
+
     def add_fire(self, tx: int, ty: int, delta: int) -> None:
         """Add (``delta`` > 0) or remove (< 0) burning fields on a tile.
 
@@ -179,7 +198,8 @@ class PathFinder:
         return False
 
     def reset_static(self, terrain_passable: Callable[[int, int], bool]) -> None:
-        """Recompute the terrain layer (e.g. after editing map tiles in tests)."""
+        """Recompute the terrain layer for the whole map (after editing map
+        tiles, e.g. in tests; single tiles: :meth:`set_terrain`)."""
         pw = self.pw
         static = bytearray(self.size)
         for ty in range(self.height):
@@ -187,7 +207,8 @@ class PathFinder:
             for tx in range(self.width):
                 if terrain_passable(tx, ty):
                     static[row + tx] = 1
-        self.static = bytes(static)
+        self.static = static
+        self._tcomp_dirty = True
         for i in range(self.size):
             self.grid[i] = 1 if (static[i] and self._blocked_count[i] == 0) else 0
         self._comp_dirty = True
@@ -198,7 +219,23 @@ class PathFinder:
     def _components(self) -> List[int]:
         if not self._comp_dirty:
             return self._comp
-        grid = self.grid
+        self._comp = self._label(self.grid)
+        self._comp_dirty = False
+        return self._comp
+
+    def terrain_component(self, tx: int, ty: int) -> int:
+        """Component label of a tile on the terrain alone (buildings and
+        walls ignored; 0 = impassable terrain): which land a fallen bridge
+        cut off, whatever stands on it."""
+        if not (0 <= tx < self.width and 0 <= ty < self.height):
+            return 0
+        if self._tcomp_dirty:
+            self._tcomp = self._label(self.static)
+            self._tcomp_dirty = False
+        return self._tcomp[self.index(tx, ty)]
+
+    def _label(self, grid) -> List[int]:
+        """4-connected component labels of the cells set in ``grid``."""
         pw = self.pw
         comp = [0] * self.size
         label = 0
@@ -216,8 +253,6 @@ class PathFinder:
                     if grid[j] and not comp[j]:
                         comp[j] = label
                         push(j)
-        self._comp = comp
-        self._comp_dirty = False
         return comp
 
     def component(self, tx: int, ty: int) -> int:

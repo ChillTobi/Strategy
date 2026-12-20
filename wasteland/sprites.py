@@ -40,6 +40,16 @@ def _fin(sprite: Sprite) -> Sprite:
     return surf, anchor
 
 
+def bridge_origin(bd) -> Tuple[float, float]:
+    """World px of the top-left corner of the sprite box of bridge ``bd``
+    (:class:`wasteland.mapgen.Bridge`): its deck plus one abutment tile on
+    each bank (:func:`models.bridge_model` footprint coordinates)."""
+    tx, ty, _w, _h = bd.rect_tiles()
+    if bd.horizontal:
+        return (tx - 1) * TILE, ty * TILE
+    return tx * TILE, (ty - 1) * TILE
+
+
 def outlined(sprite: Sprite, alpha: int = 120) -> Sprite:
     """Add a soft 1 px dark outline around a sprite (readability on busy ground)."""
     surf, (ax, ay) = sprite
@@ -520,6 +530,56 @@ class SpriteBank:
             spr = _fin(render_shadow(models.wall_model(faction, mask, state), 0.0, alpha=100))
             self._wall_sprites[key] = spr
         return spr
+
+    # -- bridges (section 32) --------------------------------------------------
+    @staticmethod
+    def _bridge_key(n_water: int, width: int, state: str, variant: int,
+                    horizontal: bool) -> tuple:
+        if state not in models.BRIDGE_STATES:
+            state = "intact"
+        # intact / rebuild looks do not depend on the variant (fewer renders)
+        v = int(variant) & 1 if state in ("damaged", "destroyed") else 0
+        return (max(1, int(n_water)), 2 if int(width) >= 2 else 1, state, v, bool(horizontal))
+
+    def bridge(self, n_water: int, width: int = 1, state: str = "intact", variant: int = 0,
+               horizontal: bool = True) -> Sprite:
+        """Bridge deck sprite (:func:`models.bridge_model`); anchor relative
+        to the top-left corner of the box including one abutment tile per
+        bank."""
+        key = ("br",) + self._bridge_key(n_water, width, state, variant, horizontal)
+        spr = self._wall_sprites.get(key)
+        if spr is None:
+            spr = _fin(render(models.bridge_model(*key[1:]), 0.0))
+            self._wall_sprites[key] = spr
+        return spr
+
+    def bridge_shadow(self, n_water: int, width: int = 1, state: str = "intact",
+                      variant: int = 0, horizontal: bool = True) -> Sprite:
+        key = ("brs",) + self._bridge_key(n_water, width, state, variant, horizontal)
+        spr = self._wall_sprites.get(key)
+        if spr is None:
+            # cast onto the water surface (z = models.BRIDGE_WATER_Z), not
+            # onto the deck's own ground plane
+            wl = models.BRIDGE_WATER_Z
+            mdl = models.bridge_model(*key[1:]).move(0, 0, -wl)
+            surf, (ax, ay) = render_shadow(mdl, 0.0, alpha=110)
+            spr = _fin((surf, (ax, ay + int(round(-wl * HEIGHT_SCALE)))))
+            self._wall_sprites[key] = spr
+        return spr
+
+    def warm_bridges(self, bridges, states: Iterable[str] = ("intact", "destroyed")) -> int:
+        """Pre-render the sprites of the map's ``bridges`` (mapgen.Bridge)
+        in ``states``; returns the number of distinct looks."""
+        seen = set()
+        for bd in bridges:
+            for st in states:
+                k = self._bridge_key(bd.span, bd.width, st, bd.id, bd.horizontal)
+                if k in seen:
+                    continue
+                seen.add(k)
+                self.bridge(bd.span, bd.width, st, bd.id, bd.horizontal)
+                self.bridge_shadow(bd.span, bd.width, st, bd.id, bd.horizontal)
+        return len(seen)
 
     def wall_ghost(self, faction: str, mask: int) -> Sprite:
         """Translucent wall segment for the drag-placement preview."""

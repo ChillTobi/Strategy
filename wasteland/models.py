@@ -36,7 +36,7 @@ from .settings import TILE
 
 __all__ = ["UnitModel", "BuildingModel", "unit_model", "building_model", "model_key",
            "palette", "wall_model", "wall_mask", "WALL_DIRS", "WALL_EW", "CATAPULT_POSES",
-           "LAUNCHER_STAGES", "launcher_stage"]
+           "LAUNCHER_STAGES", "launcher_stage", "bridge_model", "BRIDGE_STATES"]
 
 
 # ---------------------------------------------------------------------------
@@ -2755,6 +2755,204 @@ def wall_model(faction: str, mask: int, state: str = "complete") -> Model:
             out.add(hull(pts, mix(P.concrete3, _CHAR, 0.3)))
         m = out
     _wall_cache[key] = m
+    return m
+
+
+# ---------------------------------------------------------------------------
+# bridges (ARCHITECTURE.md section 32)
+# ---------------------------------------------------------------------------
+
+#: looks of a bridge sprite: standing, damaged (sagging, charred), fallen
+#: (stubs, pier stumps, rubble) and three stages of a rebuild (scaffolding)
+BRIDGE_STATES = ("intact", "damaged", "destroyed", "rebuild1", "rebuild2", "rebuild3")
+_BR_CONC = (172, 166, 152)
+_BR_CONC2 = (128, 122, 110)
+_BR_ASPH = (78, 76, 72)
+_BR_STEEL = (92, 84, 76)
+_BR_RUST = (120, 70, 44)
+_BR_CHAR = (40, 36, 32)
+_BR_LANE = (196, 186, 150)
+_BR_HAZARD = (196, 160, 52)
+#: water line below the deck top (px of z); the deck top is z = 0 so units
+#: drawn on the ground stand on it
+_BR_WL = -7.0
+BRIDGE_WATER_Z = _BR_WL
+_bridge_cache: Dict[Tuple[int, int, str, int, bool], Model] = {}
+
+
+def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed: int = 0,
+                 horizontal: bool = True) -> Model:
+    """3D model of a bridge across ``n_water`` water tiles, ``width_tiles``
+    (1 or 2) lanes wide, in ``state`` (:data:`BRIDGE_STATES`; damaged:
+    sagging charred middle and railing gaps, destroyed: stubs on both banks,
+    pier stumps and rubble, ``rebuildK``: the stubs grown back K/4 of the
+    way over scaffolding).
+
+    Footprint coordinates: one abutment tile per bank is included, the
+    origin is the top-left corner of the box ``(n_water + 2) x width_tiles``
+    tiles (E-W, ``horizontal``) or ``width_tiles x (n_water + 2)`` (N-S).
+    The deck top is z = 0, everything under it is below ground (water at
+    z = -7).  Cached."""
+    n = max(1, int(n_water))
+    wt = 2 if int(width_tiles) >= 2 else 1
+    if state not in BRIDGE_STATES:
+        state = "intact"
+    key = (n, wt, state, int(seed) & 7, bool(horizontal))
+    m = _bridge_cache.get(key)
+    if m is not None:
+        return m
+    rng = random.Random(n * 131 + wt * 17 + (int(seed) & 7) * 7 + BRIDGE_STATES.index(state))
+    L = (n + 2) * T
+    ws, we = T, L - T                       # the water span
+    D = wt * T / 2.0 - 3.0                  # half deck width
+    WL = _BR_WL
+    parts: List[Part] = []
+
+    def deck(x0, x1, sag=0.0, broken=False):
+        if x1 - x0 < 0.5:
+            return
+        col = mix(_BR_ASPH, _BR_CHAR, 0.4) if broken else _BR_ASPH
+        parts.append(box_at(x0, -D, -3.0 - sag, x1, D, 0.0 - sag, _BR_CONC2))
+        parts.append(box_at(x0, -D + 2, -0.1 - sag, x1, D - 2, 0.25 - sag, col))
+        if not broken:                      # dashed centre line
+            x = x0 + 4
+            while x < x1 - 6:
+                parts.append(box_at(x, -0.5, 0.25 - sag, x + 5, 0.5, 0.32 - sag, _BR_LANE))
+                x += 12
+        for sgn in (-1, 1):                 # curbs
+            y0, y1 = (-D, -D + 2) if sgn < 0 else (D - 2, D)
+            parts.append(box_at(x0, y0, -0.1 - sag, x1, y1, 1.6 - sag, _BR_CONC))
+
+    def rail(x0, x1, gaps=()):
+        if x1 - x0 < 3:
+            return
+        for sgn in (-1, 1):
+            y = sgn * (D - 1.0)
+            x = x0 + 2
+            while x < x1 - 1:
+                if not any(a <= x <= b for a, b in gaps):
+                    parts.append(box_at(x - 0.5, y - 0.5, 1.6, x + 0.5, y + 0.5, 4.4, _BR_STEEL))
+                x += 7
+            segs = [(x0, x1)]
+            for a, b in gaps:
+                segs = [s2 for s1 in segs
+                        for s2 in ((s1[0], min(s1[1], a)), (max(s1[0], b), s1[1]))
+                        if s2[1] - s2[0] > 2]
+            for a, b in segs:
+                parts.append(box_at(a, y - 0.6, 3.8, b, y + 0.6, 4.6, _BR_RUST))
+
+    def girders(x0, x1):
+        parts.append(box_at(x0, -D + 3, -6.0, x1, D - 3, -3.0, _BR_STEEL))
+
+    def pier(x, broken=False):
+        if broken:      # two shattered column stumps just out of the water
+            for y in (-D + 4, D - 4):
+                if rng.random() < 0.25:
+                    continue
+                top = WL + rng.uniform(0.8, 2.6)
+                parts.append(hull([(x - 2.5, y - 2.5, WL - 2), (x + 2.5, y - 2.5, WL - 2),
+                                   (x + 2.5, y + 2.5, WL - 2), (x - 2.5, y + 2.5, WL - 2),
+                                   (x + rng.uniform(-2, 2), y + rng.uniform(-2, 2), top),
+                                   (x + rng.uniform(-2, 2), y + rng.uniform(-2, 2), top - 0.8)],
+                                  mix(_BR_CONC2, _BR_CHAR, 0.45)))
+                parts.append(box_at(x - 4, y - 4, WL - 0.2, x + 4, y + 4, WL + 0.1,
+                                    (190, 196, 176), layer=-1))
+            return
+        parts.append(box_at(x - 3, -D + 1, WL - 3, x + 3, D - 1, -6.0, _BR_CONC2))
+        parts.append(box_at(x - 4, -D, WL - 3, x + 4, D, WL + 0.5,
+                            mix(_BR_CONC2, (60, 80, 70), 0.4)))
+        parts.append(box_at(x - 5, -D - 1, WL - 0.2, x + 5, D + 1, WL + 0.1, (190, 196, 176),
+                            layer=-1))
+
+    def rubble(x0, x1):
+        for _ in range(max(2, int((x1 - x0) / 5))):
+            x, y = rng.uniform(x0, x1), rng.uniform(-D - 4, D + 4)
+            sz = rng.uniform(2.5, 5.5)
+            pts = [(x + rng.uniform(-sz, sz), y + rng.uniform(-sz, sz), WL - 1) for _ in range(4)]
+            pts.append((x + rng.uniform(-1, 1), y + rng.uniform(-1, 1), WL + rng.uniform(0.5, 3.0)))
+            parts.append(hull(pts, mix(_BR_CONC2, _BR_CHAR, rng.uniform(0.1, 0.5))))
+
+    def stub_end(x, sgn):
+        """Jagged broken end of a deck stub at x, pointing along sgn."""
+        parts.append(hull([(x, -D, -3), (x, D, -3), (x, -D, 0), (x, D, 0),
+                           (x + sgn * rng.uniform(4, 7), rng.uniform(-D + 2, -2), -6),
+                           (x + sgn * rng.uniform(3, 6), rng.uniform(2, D - 2), -5)],
+                          _BR_CONC2))
+
+    piers = [ws + T * k for k in range(1, n)]
+    # abutments on both banks (also hide the road curb / wet band)
+    parts.append(box_at(0, -D - 2, WL, ws + 4, D + 2, -2.5, _BR_CONC))
+    parts.append(box_at(we - 4, -D - 2, WL, L, D + 2, -2.5, _BR_CONC))
+    if state == "intact":
+        deck(0, L)
+        girders(ws - 2, we + 2)
+        rail(0, L)
+        for p in piers:
+            pier(p)
+    elif state == "damaged":
+        mid = (ws + we) / 2 + rng.uniform(-0.25, 0.25) * max(0, n - 2) * T
+        hw = min(9.0, (we - ws) / 2 - 2)
+        deck(0, mid - hw)
+        deck(mid + hw, L)
+        deck(mid - hw, mid + hw, sag=2.4, broken=True)
+        girders(ws - 2, we + 2)
+        g2 = ws + rng.uniform(0.15, 0.7) * (we - ws)
+        rail(0, L, gaps=((mid - hw - 5, mid + hw + 1), (g2, g2 + 7)))
+        for p in piers:
+            pier(p)
+        for _ in range(3 + n):              # scorched, broken asphalt
+            x = rng.uniform(ws + 4, we - 4)
+            y = rng.uniform(-D + 4, D - 4)
+            r = rng.uniform(2.5, 4.5)
+            parts.append(box_at(x - r, y - r * 0.9, 0.26, x + r, y + r * 0.9, 0.3,
+                                mix(_BR_CHAR, _BR_ASPH, rng.uniform(0.0, 0.3))))
+        for _ in range(2):                  # chunks knocked off onto the deck
+            x = rng.uniform(ws + 4, we - 4)
+            y = rng.uniform(-D + 4, D - 4)
+            parts.append(hull([(x - 2, y - 2, 0.3), (x + 2, y - 1, 0.3), (x, y + 2, 0.3),
+                               (x, y, 2.2)], _BR_CONC2))
+    else:   # destroyed and the rebuild stages: stubs on both banks
+        k = 0 if state == "destroyed" else int(state[-1])
+        a0, b0 = ws + 9, we - 9
+        if a0 > b0:
+            a0 = b0 = (ws + we) / 2
+        half = (b0 - a0) / 2.0
+        a, b = a0 + half * k / 4.0, b0 - half * k / 4.0
+        deck(0, a0)
+        deck(b0, L)
+        rail(0, a0 - 3)
+        rail(b0 + 3, L)
+        if k:
+            # new deck (bare concrete, no lanes yet) on steel scaffolding
+            for x0, x1 in ((a0, a), (b, b0)):
+                if x1 - x0 < 0.5:
+                    continue
+                parts.append(box_at(x0, -D, -3.0, x1, D, -0.2, mix(_BR_CONC, _BR_CONC2, 0.3)))
+                x = x0 + 3
+                while x < x1 - 1:
+                    for y in (-D + 2, D - 2):
+                        parts.append(box_at(x - 0.6, y - 0.6, WL - 1, x + 0.6, y + 0.6, -3.0,
+                                            _BR_STEEL))
+                    parts.append(box_at(x - 0.5, -D + 2, -5.0, x + 0.5, D - 2, -4.0, _BR_STEEL))
+                    x += 8
+                # hazard rails along the open edges
+                for y in (-D + 1, D - 1):
+                    parts.append(box_at(x0, y - 0.5, 2.5, x1, y + 0.5, 3.3, _BR_HAZARD))
+            for x in (a, b):
+                parts.append(box_at(x - 1, -D, -3.0, x + 1, D, 0.2, _BR_HAZARD))
+        else:
+            stub_end(a, 1)
+            stub_end(b, -1)
+        for p in piers:
+            pier(p, broken=not (a0 <= p <= a or b <= p <= b0) or k == 0)
+        if k < 3:
+            rubble(ws + 4, we - 4)
+    m = Model(parts)
+    if horizontal:
+        m = m.move(0, wt * T / 2.0)
+    else:
+        m = m.rot_z(math.pi / 2).move(wt * T / 2.0, 0)
+    _bridge_cache[key] = m
     return m
 
 

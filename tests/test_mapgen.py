@@ -37,7 +37,7 @@ def _flood(m, start):
 
 def test_tile_ids_and_names():
     assert (SAND, DIRT, ROCK, ROAD, RUBBLE, WATER, MOUNTAIN, RUIN, OIL) == tuple(range(9))
-    assert set(TILE_NAMES) == set(range(9))
+    assert set(TILE_NAMES) == set(range(10))
     assert OIL not in BUILDABLE_TILES and OIL in PASSABLE_TILES
     assert WATER not in PASSABLE_TILES and MOUNTAIN not in PASSABLE_TILES and RUIN not in PASSABLE_TILES
 
