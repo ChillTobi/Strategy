@@ -3771,3 +3771,7 @@ the scene costs about 5 ms per frame at 1100x650.
 - **Packaging:** `install.pyinstaller_command` adds `--add-data <root>/wasteland/assets/voices<pathsep>wasteland/assets/voices`; `VOICE_DIR` resolves next to `sound.py`, which is also where PyInstaller unpacks it.
 - **Construction:** `construct` (3 variants, ~2.2 s, played every 2.2 s near a working builder) shuffles a rivet-gun burst, an arc welder with spark pops, a heavy steel plate thud with a long clang and a chain rattle. `placed` is a foundation thud with settling gravel and a hydraulic sigh. The new `build_complete` (bolts clunk home, hydraulic hiss, a rising power hum, then a short chime) replaces the plain `complete` chime for finished buildings; `complete` stays for the other UI uses.
 - `SYNTH_VERSION` 12 (stale sound caches are rebuilt).
+
+## 44. Oil rig placement ghost
+
+`InputController._tile_ok` (the per-tile green / red of the placement ghost) used `ground_passable`, which has been false for every oil tile since oil fields were closed to driving units (section 37), so the oil rig's ghost was red on a field where `World.placement_problem` accepted it. For the rig the ghost now checks the static terrain (`pf.terrain_passable`) and the OIL tile, exactly like `placement_problem`; every other building still needs walkable ground.

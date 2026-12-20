@@ -130,3 +130,20 @@ def test_other_buildings_do_not_need_a_depot_contact():
     w = _flat()
     w.spawn_building(0, "refinery", 20, 20)
     assert "Must touch" not in w.placement_problem(0, "power_plant", 40, 40)
+
+
+def test_oil_rig_ghost_tiles_are_green_on_a_free_oil_field():
+    """The placement ghost marked every oil tile red (oil is blocked for walkers)
+    although the rig could be placed: its tiles must agree with ``can_place``."""
+    from wasteland.input import InputController
+    w = World(7, "small", human_faction="coalition", fog_of_war=False)
+    f = w.map.oil_fields[0]
+    ox, oy = min(map(tuple, f.tiles))
+    assert w.can_place(0, "oil_rig", ox, oy)
+    import types
+    ic = types.SimpleNamespace(world=w)
+    ok = lambda x, y: InputController._tile_ok(ic, "oil_rig", x, y)
+    assert all(ok(ox + i, oy + j) for j in range(2) for i in range(2))   # green on the field
+    assert not ok(ox - 3, oy - 3)                                         # red beside it
+    # other buildings still need walkable ground
+    assert not InputController._tile_ok(ic, "power_plant", ox, oy)
