@@ -51,25 +51,45 @@ SAND, DIRT, ROCK, ROAD, RUBBLE, WATER, MOUNTAIN, RUIN, OIL = range(9)
 #: tiles are plain WATER again; the :class:`Bridge` object stays.  Everything
 #: that draws or floats on water treats BRIDGE as water (``WATER_SURFACE``).
 BRIDGE = 9
+#: plateau rim (generator 3+): impassable, unbuildable, drawn as the raised
+#: edge and its wall.  ``GameMap.levels`` holds the plateau's level.
+CLIFF = 10
+#: slope from level L-1 up to level L (generator 3+): passable, unbuildable.
+#: ``GameMap.levels`` holds L (the upper level); ``GameMap.ramps`` the
+#: direction one climbs (RAMP_N / RAMP_E / RAMP_S / RAMP_W).
+RAMP = 11
 
 TILE_NAMES: Dict[int, str] = {
     SAND: "sand", DIRT: "dirt", ROCK: "rock", ROAD: "road", RUBBLE: "rubble",
     WATER: "water", MOUNTAIN: "mountain", RUIN: "ruin", OIL: "oil", BRIDGE: "bridge",
+    CLIFF: "cliff", RAMP: "ramp",
 }
 
 #: tiles a ground unit can drive / walk on
-PASSABLE_TILES = frozenset((SAND, DIRT, ROCK, ROAD, RUBBLE, OIL, BRIDGE))
+PASSABLE_TILES = frozenset((SAND, DIRT, ROCK, ROAD, RUBBLE, OIL, BRIDGE, RAMP))
 #: tiles a (non oil rig) building may be placed on
 BUILDABLE_TILES = frozenset((SAND, DIRT, ROCK, ROAD, RUBBLE))
 #: water surface: drawn as water, navigable for (future) boats
 WATER_SURFACE = frozenset((WATER, BRIDGE))
 #: ground speed multiplier per tile type
-SPEED_MULT: Dict[int, float] = {ROAD: 1.15, SAND: 0.9, RUBBLE: 0.75, BRIDGE: 1.1}
+SPEED_MULT: Dict[int, float] = {ROAD: 1.15, SAND: 0.9, RUBBLE: 0.75, BRIDGE: 1.1,
+                                RAMP: 0.85}
+#: ground speed on a railway tile (``GameMap.rail``, generator 3+), whatever
+#: the tile below; the holder of a train station gets data.RAIL_HOLDER_MULT more
+RAIL_SPEED_MULT = 1.2
+
+#: plateaus (generator 3+): world z per level; a level-L top is drawn
+#: LEVEL_Z * L * HEIGHT_SCALE px higher on screen.  Keep LEVEL_Z * MAX_LEVEL *
+#: HEIGHT_SCALE <= one tile (the chunk renderer and picking rely on it).
+LEVEL_Z = 20.0
+MAX_LEVEL = 2
+RAMP_N, RAMP_E, RAMP_S, RAMP_W = 1, 2, 3, 4     # direction one climbs a ramp
 
 #: current map generator.  New games use it; saves without a "generator" key
 #: are generator 1 (the maps before water levels and bridges) and regenerate
-#: exactly as they were.
-GENERATOR_VERSION = 2
+#: exactly as they were.  2: water levels and bridges; 3: plateaus (levels,
+#: cliffs, ramps), old-world landmarks and railways.
+GENERATOR_VERSION = 3
 #: longest bridge span (water tiles)
 BRIDGE_MAX_LEN = 8
 
@@ -127,6 +147,54 @@ class OilField:
 
     def __repr__(self) -> str:
         return f"OilField(id={self.id}, c=({self.cx},{self.cy}), n={len(self.tiles)}, reserve={self.reserve:.0f})"
+
+
+class Landmark:
+    """An old-world compound (generator 3+): military base, train station,
+    airport, hospital or nuclear plant.
+
+    ``tx, ty, w, h``: the compound rect (tiles; a passable 1-tile ring lies
+    around it).  ``site``: the core footprint ``(tx, ty, w, h)``, which the
+    world turns into a garrison site of kind ``kind`` (building role
+    ``"garrison_" + kind``, footprint ``data.LANDMARK_FOOTPRINT[kind]``).
+    ``blocks``: impassable scenery rects (RUIN tiles, baked into the terrain);
+    ``pads``: concrete / runway / platform rects (ROAD tiles); ``spots``:
+    named points ``{"uranium", "apron", "helipad", "cache", "platform", "bay"}``
+    -> (tx, ty); ``orient``: quarter turns of the layout; ``radius``: nuclear
+    plant radiation radius in tiles from the site centre (else 0);
+    ``uranium``: initial loads (nuclear: data.URANIUM_PER_SITE, else 0);
+    ``group``: symmetry group (copies share it); ``style``: visual seed."""
+
+    def __init__(self, lid: int, kind: str, tx: int, ty: int, w: int, h: int,
+                 site: Tuple[int, int, int, int], orient: int = 0,
+                 blocks: Optional[List[Tuple[int, int, int, int]]] = None,
+                 pads: Optional[List[Tuple[int, int, int, int]]] = None,
+                 spots: Optional[Dict[str, Tuple[int, int]]] = None,
+                 radius: float = 0.0, uranium: int = 0, group: int = 0, style: int = 0):
+        self.id = lid
+        self.kind = kind
+        self.tx, self.ty, self.w, self.h = tx, ty, w, h
+        self.site = tuple(site)
+        self.orient = orient
+        self.blocks = list(blocks or [])
+        self.pads = list(pads or [])
+        self.spots = dict(spots or {})
+        self.radius = float(radius)
+        self.uranium = int(uranium)
+        self.group = group
+        self.style = style
+
+    def centre(self) -> Tuple[float, float]:
+        """Centre of the core site, in tiles (fractional)."""
+        sx, sy, sw, sh = self.site
+        return sx + sw / 2.0, sy + sh / 2.0
+
+    def centre_px(self) -> Tuple[float, float]:
+        cx, cy = self.centre()
+        return cx * data.TILE, cy * data.TILE
+
+    def __repr__(self) -> str:
+        return f"Landmark(id={self.id}, {self.kind}, rect=({self.tx},{self.ty},{self.w},{self.h}), site={self.site})"
 
 
 class Bridge:
@@ -312,6 +380,17 @@ class GameMap:
         self.generator = 1              # see GENERATOR_VERSION
         self.bridges: List[Bridge] = []
         self._bridge_of = [-1] * (width * height)
+        #: plateaus (generator 3+): level per tile (0..MAX_LEVEL; CLIFF: the
+        #: plateau it rims; RAMP: the upper level), climb direction per ramp
+        #: tile (0 = no ramp); ``has_levels`` False = flat map (fast paths)
+        self.levels = bytearray(width * height)
+        self.ramps = bytearray(width * height)
+        self.has_levels = False
+        #: old-world landmarks and railways (generator 3+)
+        self.landmarks: List[Landmark] = []
+        self.rail = bytearray(width * height)          # 1 = railway track
+        self.rails: List[List[Tuple[int, int]]] = []   # track runs (drawing)
+        self._landmark_of = [-1] * (width * height)    # compound rect -> id
 
     # -- queries -----------------------------------------------------------
     def in_bounds(self, tx: int, ty: int) -> bool:
@@ -336,7 +415,43 @@ class GameMap:
         return False
 
     def speed_mult(self, tx: int, ty: int) -> float:
+        if 0 <= tx < self.width and 0 <= ty < self.height and self.rail[ty * self.width + tx]:
+            return RAIL_SPEED_MULT
         return SPEED_MULT.get(self.tile(tx, ty), 1.0)
+
+    def level_at(self, tx: int, ty: int) -> int:
+        """Plateau level of a tile (0 outside the map / on flat maps); a RAMP
+        tile gives its upper level, see :meth:`combat_level`."""
+        if 0 <= tx < self.width and 0 <= ty < self.height:
+            return self.levels[ty * self.width + tx]
+        return 0
+
+    def combat_level(self, tx: int, ty: int) -> int:
+        """Level used for the high-ground range bonus: a ramp counts as its
+        lower level."""
+        if 0 <= tx < self.width and 0 <= ty < self.height:
+            i = ty * self.width + tx
+            lv = self.levels[i]
+            return lv - 1 if (lv and self.ramps[i]) else lv
+        return 0
+
+    def combat_levels(self) -> Optional[bytearray]:
+        """Per-tile :meth:`combat_level` (None on flat maps)."""
+        if not self.has_levels:
+            return None
+        out = bytearray(self.levels)
+        for i, r in enumerate(self.ramps):
+            if r and out[i]:
+                out[i] -= 1
+        return out
+
+    def landmark_at(self, tx: int, ty: int) -> Optional[Landmark]:
+        """The landmark whose compound rect covers tile (tx, ty)."""
+        if 0 <= tx < self.width and 0 <= ty < self.height:
+            lid = self._landmark_of[ty * self.width + tx]
+            if lid >= 0:
+                return self.landmarks[lid]
+        return None
 
     def field_at(self, tx: int, ty: int) -> Optional[OilField]:
         """The oil field owning the OIL tile at (tx, ty), else None."""

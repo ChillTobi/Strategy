@@ -110,7 +110,7 @@ def _water_share(m):
 # ---------------------------------------------------------------------------
 
 def test_generator_1_is_the_default_and_has_no_bridges():
-    assert GENERATOR_VERSION == 2
+    assert GENERATOR_VERSION >= 2
     m = GameMap.generate(4, "medium", 2)
     assert m.generator == 1 and m.water == "normal" and m.bridges == []
     assert BRIDGE not in m.tiles

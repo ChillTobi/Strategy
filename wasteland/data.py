@@ -1393,6 +1393,52 @@ BARREL_BLAST_MIN_RADIUS = 1.1    # tiles for the smallest one
 BARREL_BLAST_DAMAGE = 230.0      # at the centre of a full barrel; linear falloff
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
 
+# -- plateaus / high ground (generator 3 maps, ARCHITECTURE.md section 33) ----
+MAX_TERRAIN_LEVEL = 2
+ELEV_RANGE_BONUS = 0.15     # +range per level the shooter stands above a ground target
+ELEV_SIGHT_BONUS = 0.15     # +sight per level the viewer stands on
+ELEV_RANGE_MULT = tuple(1.0 + ELEV_RANGE_BONUS * k for k in range(MAX_TERRAIN_LEVEL + 1))
+ELEV_SIGHT_MULT = tuple(1.0 + ELEV_SIGHT_BONUS * k for k in range(MAX_TERRAIN_LEVEL + 1))
+
+
+def elev_range_mult(shooter_level: int, target_level: int) -> float:
+    """Range factor of a shooter on ``shooter_level`` against a ground target
+    on ``target_level`` (levels < 0: air layer, no bonus)."""
+    d = shooter_level - target_level
+    if d <= 0 or target_level < 0 or shooter_level < 0:
+        return 1.0
+    return ELEV_RANGE_MULT[min(d, MAX_TERRAIN_LEVEL)]
+
+
+# -- old-world landmarks (generator 3 maps, ARCHITECTURE.md section 34) --------
+LANDMARK_KINDS = ("military", "station", "airport", "hospital", "nuclear")
+#: core footprint (garrison site, building role "garrison_<kind>") per kind
+LANDMARK_FOOTPRINT: Dict[str, Tuple[int, int]] = {
+    "military": (3, 3), "station": (4, 2), "airport": (4, 2), "hospital": (4, 3),
+    "nuclear": (3, 3)}
+MILITARY_LOOT = 1500            # oil, once, to the first player that takes the base
+HOSPITAL_RADIUS = 6.0           # tiles from the footprint edge
+HOSPITAL_HEAL = 4.0             # hp/s, own infantry nearby
+HOSPITAL_HEAL_INSIDE = 8.0      # hp/s, the garrison
+HOSPITAL_EVERY = 0.5            # s between heal passes
+HOSPITAL_PULSE = 1.0            # s between "hospital_heal" events
+AIRPORT_REPAIR = 0.02           # share of max hp per s for own aircraft landed on it
+RAIL_HOLDER_MULT = 1.25         # station holder's ground units on railway tiles
+RAD_RADIUS: Dict[int, float] = {64: 4.5, 96: 5.0, 128: 6.0, 160: 6.0, 196: 6.0}
+RAD_CORE = 0.4                  # full strength inside RAD_CORE * radius
+RAD_DPS: Dict[str, float] = {"infantry": 8.0, "light": 6.0, "medium": 5.0, "heavy": 3.0}
+RAD_PATH_COST = 3.0             # extra A* cost per tile inside the zone (core x2)
+RAD_EVENT_GAP = 10.0            # s between "radiation" warnings per player
+CRATE_RAD_RADIUS = 1.5          # tiles around a dropped uranium crate (DPS x 0.5)
+URANIUM_PER_SITE = 3
+URANIUM_LOAD_TIME = 8.0         # s at the site
+URANIUM_PICKUP_TIME = 2.0       # s for a dropped crate
+URANIUM_ENERGY = 200            # permanent energy per delivered load (stacks)
+URANIUM_SPEED_MULT = 0.8        # a loaded bulldozer drives slower
+URANIUM_REACH = 2.0             # tiles from the delivery building
+URANIUM_TARGET_ROLES = ("main_building", "power_plant")
+
+
 # -- bridges (generator 2 maps, ARCHITECTURE.md section 32) -------------------
 #: neutral: anybody's explosives wear them down, anybody's bulldozer rebuilds
 BRIDGE_HP_PER_TILE = 200.0       # max hp of a bridge = this x its deck tiles

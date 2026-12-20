@@ -26,7 +26,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import pygame
 
-from .mapgen import (BRIDGE, DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
+from .mapgen import (BRIDGE, CLIFF, RAMP, DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
                      GameMap, Ruin)
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
@@ -52,6 +52,7 @@ MINIMAP_COLORS = {
     ROAD: (64, 63, 62), RUBBLE: (112, 105, 96), WATER: (52, 92, 104),
     MOUNTAIN: (98, 86, 74), RUIN: (78, 74, 72), OIL: (22, 20, 20),
     BRIDGE: (52, 92, 104),  # the deck is drawn as a sprite over the water
+    CLIFF: (92, 80, 66), RAMP: (140, 118, 88),
 }
 
 #: tiles drawn as water: a bridge deck (standing or fallen) is a dynamic
