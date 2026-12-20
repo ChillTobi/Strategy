@@ -31,7 +31,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
 from .entities import point_rect_dist
-from .mapgen import OIL
+from .mapgen import OIL, WATER
 from .mapgen import RAMP as _RAMP
 from .settings import SIM_DT, TILE
 
@@ -132,6 +132,9 @@ PROFILES: Dict[str, dict] = {
         lift_reinforce=False,   # units left at the pickup zone keep coming
         lift_evacuate=False,    # a few survivors of a failed landing are flown home
         lift_commando=False,    # engineers dropped next to an exposed building
+        # -- section 53 (Islands): sealifts by transport boat (landing craft)
+        boats=1,                # landing craft kept at the AI's harbor
+        harbor_after=840.0,     # earliest harbor (saved for from +120 s)
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
                      rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
@@ -160,6 +163,7 @@ PROFILES: Dict[str, dict] = {
         transports=2, airlift_after=420.0, lift_assault_share=0.6, lift_hold_s=90.0,
         lift_flank=False, lift_escort=True, lift_sead=True, lift_pack_ifv=True,
         lift_reinforce=True, lift_evacuate=False, lift_commando=False,
+        boats=2, harbor_after=480.0,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
         ifv_share=14, army_spill=True,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
@@ -195,6 +199,7 @@ PROFILES: Dict[str, dict] = {
         transports=3, airlift_after=300.0, lift_assault_share=0.7, lift_hold_s=75.0,
         lift_flank=True, lift_escort=True, lift_sead=True, lift_pack_ifv=True,
         lift_reinforce=True, lift_evacuate=True, lift_commando=True,
+        boats=3, harbor_after=360.0,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
                      rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
@@ -413,6 +418,27 @@ LIFT_STATES = ("assemble", "lift", "hold", "assault")
 #: island-mode ground army: ``6 x transports + 4`` (about two lift rounds)
 ISLAND_ARMY_PER_LIFTER = 6
 ISLAND_ARMY_BASE = 4
+# -- section 53: Islands - sealifts by landing craft ---------------------------
+#: ground units a landing craft adds to the island army cap (a mixed load)
+ISLAND_ARMY_PER_BOAT = 6
+#: the harbor is searched on the shore within this many tiles of the main building
+HARBOR_SITE_TILES = 34
+#: sea route cache: shores of the enemy land per water body (s of game time)
+SEA_REACH_TTL = 20.0
+#: the pier is the shore tile nearest the harbor within this many tiles
+SEA_PIER_TILES = 12
+#: tiles round the wave target scanned for a landing shore
+SEA_LZ_TILES = 46
+#: free land tiles (radius 2) a landing shore needs to put a load down
+SEA_SHORE_ROOM = 6
+#: units this near the pier (tiles) are loaded; the others keep gathering
+SEA_LOAD_TILES = 14
+#: a loaded boat that could not start its unload order this often ends the sealift
+SEA_UNLOAD_TRIES = 3
+#: a boat at most this many tiles from its harbor counts as parked
+SEA_PARK_TILES = 6
+#: an empty boat with less hp than this share goes back to the harbor to be repaired
+SEA_REPAIR_HP = 0.5
 #: a ground scout is not ordered again within this long (island mode)
 SCOUT_REORDER_S = 5.0
 #: a failed wave route is not planned again within this long (Lakes / Islands)
@@ -956,6 +982,18 @@ class AIController:
         self._island_key = None                      # cache of _island_mode
         self._island_val = False
         self._dfields: Dict[tuple, object] = {}      # ground distance fields (Lakes / Islands)
+        # --- section 53: Islands (sealifts by landing craft) ---
+        #: landing craft the AI owns (ids; a lost one is noticed and replaced later)
+        self.boats: set = set()
+        self.boat_next_t = 0.0                       # earliest replacement boat order
+        self.sealifts = 0                            # counters (statistics / tests)
+        self.sea_trips = 0
+        self.sea_stalls = 0
+        self.boat_losses = 0
+        self.harbors = 0
+        self._sea_cache = None                       # (key, {water body: shore tiles})
+        self.sea_fail_t = -1e9                       # last sealift without a landing shore
+        self._sea_unexplored = False                 # the last landing shore search met fog
 
     # ------------------------------------------------------------------
     # main entry
@@ -1323,7 +1361,8 @@ class AIController:
                 dozers.append(u)
             elif d.can_harvest:
                 harvesters.append(u)
-            elif (u.weapons or d.can_heal) and not d.is_object:
+            elif (u.weapons or d.can_heal) and not d.is_object and not d.naval:
+                # (ships - the landing craft of section 53 - are no army)
                 combat.append(u)
         return dozers, harvesters, combat
 
@@ -1797,6 +1836,11 @@ class AIController:
         elif island and c["heliport"] == 1 and self.difficulty == "hard" and self.lift_trips:
             # one pad lands one helicopter at a time (mode switch, rearming)
             want.append(("heliport", False))
+        if island and c["harbor"] == 0 and c["vehicle_factory"] and t >= p["harbor_after"] \
+                and self._sea_route():
+            # section 53: landing craft carry the wave over the water (saved
+            # for from 2 minutes later, once two rigs pump)
+            want.append(("harbor", t >= p["harbor_after"] + 120 and rigs >= 2))
         # radar, flak towers and rocket trucks come with the com station; it is
         # saved for once the economy runs (or right away when enemy air shows up)
         air_threat = t - self.air_seen_t < 240.0
@@ -2040,6 +2084,8 @@ class AIController:
         ok = bool(w.cmd_build(dozer.id, role, spot[0], spot[1]))
         if ok and role == "oil_reservoir":
             self.reservoirs += 1
+        elif ok and role == "harbor":
+            self.harbors += 1
         return ok
 
     # -- oil fields ----------------------------------------------------
@@ -2261,6 +2307,8 @@ class AIController:
         radius around the main building.
         """
         w = self.world
+        if role == "harbor":
+            return self._harbor_spot(own_b)         # (section 53: on the shore)
         bw, bh = data.building_def(self.faction, role).footprint
         ax, ay, radius = self._anchor(role, own_b)
         hq = self._hq()
@@ -2508,6 +2556,9 @@ class AIController:
                     and not (defending or (harvesters and self._military_urgent())):
                 # save up for the missing harvester before buying more army
                 reserve = max(reserve, data.unit_def(self.faction, "harvester").cost)
+        # --- landing craft (Islands, section 53) ---
+        if self._train_boats(reserve, defending, queued, free_producer):
+            return
         # --- heavy helicopters (bombers / transports) from spare oil ---
         if self._train_heavy_heli(reserve, defending, queued, free_producer):
             return
@@ -2530,7 +2581,8 @@ class AIController:
             # section 47: about two lift rounds of ground units; the oil
             # beyond goes to aircraft (light helicopters, bombers), flak, missiles
             lifts = max(len(self.lifters), int(self.prof.get("transports", 1)))
-            gcap = min(cap, ISLAND_ARMY_PER_LIFTER * lifts + ISLAND_ARMY_BASE)
+            gcap = min(cap, ISLAND_ARMY_PER_LIFTER * lifts + ISLAND_ARMY_BASE
+                       + ISLAND_ARMY_PER_BOAT * len(self.boats))
             n_ground = sum(1 for u in combat if not u.is_air) + sum(
                 queued(r) for r in ARMY_ROLES if r not in FLYING_ROLES)
             self._ground_full = n_ground >= gcap
@@ -2663,7 +2715,7 @@ class AIController:
             self.staging = self._compute_staging()
         sx, sy = self.staging
         for i, b in enumerate(producers):
-            if b.role == "main_building":
+            if b.role == "main_building" or b.defn.water_mode == "shore":
                 continue            # dozers / harvesters go to work, not to the front
             ox = ((i % 3) - 1) * TILE
             want = (sx + ox, sy)
@@ -2878,6 +2930,7 @@ class AIController:
             # section 47: wave units flown by an own transport (they are off
             # the battlefield meanwhile) stay in the wave
             self._sync_lifters()
+            self._sync_boats()
             alive |= self._airborne_ids()
             self.beachhead = [i for i in self.beachhead if i in alive and i not in self.wave]
         if self.wave and not any(i in alive for i in self.wave):
@@ -2968,6 +3021,8 @@ class AIController:
         self._manage_salvos(combat)
         if self.lifters:
             self._park_lifters()
+        if self.boats:
+            self._park_boats()
         if not self._island_mode():
             self._manage_ferry()        # (island mode: the airlift replaces it)
         self._manage_bombers(threatened)
@@ -4156,7 +4211,7 @@ class AIController:
         tx, ty = self.wave_target[0], self.wave_target[1]
         if self._island_mode() and not self._ground_reachable(units, tx, ty):
             # section 47: never walk to the shore - fly, or call it off
-            if self.airlift is None and self._start_airlift(units):
+            if self.airlift is None and self._start_lift(units):
                 return
             self._end_wave(units, self.prof["attack_interval"] * 0.5)
             return
@@ -5364,7 +5419,7 @@ class AIController:
             return True
         tx, ty = self.wave_target[0], self.wave_target[1]
         cut = [u for u in units if not u.is_air and self._needs_air(u.x, u.y, tx, ty)]
-        if not cut or self._start_airlift(units):
+        if not cut or self._start_lift(units):
             return True
         air = [u.id for u in units if u.is_air]
         if len(air) >= 4:
@@ -5405,6 +5460,8 @@ class AIController:
         Returns True when the think was used."""
         w = self.world
         a = self.airlift
+        if a.get("sea"):
+            return self._drive_sealift()        # (section 53: by landing craft)
         now = self.time
         p = self.prof
         storm = self._storm_state()
@@ -5641,11 +5698,13 @@ class AIController:
     def _finish_airlift(self, units, stalled: bool) -> bool:
         """End the airlift (and its wave): landed units hold as a beachhead,
         the rest rejoins the home army; hard flies a few survivors home."""
+        sea = self.airlift is not None and self.airlift.get("sea")
         self.airlift = None
         if stalled:
             self._wave_failed()
         self._end_wave(units, self.prof["attack_interval"] * 0.5)
-        if self.prof.get("lift_evacuate", False) and 0 < len(self.beachhead) <= LIFT_EVAC_MAX:
+        if self.prof.get("lift_evacuate", False) and 0 < len(self.beachhead) <= LIFT_EVAC_MAX \
+                and not sea:        # (only helicopters fly survivors home)
             self.beach_evac = True
         return True
 
@@ -5719,6 +5778,511 @@ class AIController:
             if far:
                 gx, gy = self._snap(px, py, comp=comp)
                 self._move(far, gx, gy)
+
+    # ==================================================================
+    # SEALIFTS (ARCHITECTURE.md section 53): landing craft on Islands maps
+    # ==================================================================
+    def _harbor(self):
+        """The AI's finished harbor (None: it has none)."""
+        for b in self.world.buildings_of(self.pid):
+            if b.role == "harbor" and b.complete and b.alive:
+                return b
+        return None
+
+    def _boat_units(self) -> list:
+        w = self.world
+        return [b for b in (w.get(i) for i in sorted(self.boats))
+                if b is not None and b.alive]
+
+    def _sync_boats(self) -> None:
+        """Forget lost landing craft (counted; a replacement waits ``heavy_gap``,
+        the corridor of a sealift is remembered like a lost lifter's) and adopt
+        the new ones."""
+        w = self.world
+        if not self.boats and not self._island_mode():
+            return
+        for i in sorted(self.boats):
+            b = w.get(i)
+            if b is None or not b.alive:
+                self.boats.discard(i)
+                self.boat_losses += 1
+                self.boat_next_t = self.time + self.prof["heavy_gap"]
+                a = self.airlift
+                if a is not None and a.get("sea"):
+                    self.lift_lost.append([(a["lz"][0] + a["pz"][0]) / 2.0,
+                                           (a["lz"][1] + a["pz"][1]) / 2.0, self.time])
+                    self.lift_lost = self.lift_lost[-8:]
+        for u in w.units_of(self.pid):
+            if u.alive and u.defn.boat_transport and u.id not in self.boats:
+                self.boats.add(u.id)
+
+    def _ready_boats(self) -> list:
+        """Landing craft that can take a load now: empty, not busy with a pickup
+        or an unload, at least ``SEA_REPAIR_HP`` of their hp."""
+        return [b for b in self._boat_units()
+                if not b.has_cargo and b.order not in ("pickup", "unload")
+                and b.hp >= SEA_REPAIR_HP * b.max_hp]
+
+    # -- the sea route ------------------------------------------------------
+    def _sea_reach(self) -> Dict[int, list]:
+        """``{water body: [land tiles of the enemy land next to it]}`` (npf
+        components, open water only): where a landing craft can put an army
+        ashore.  Cached on the terrain / water components."""
+        w = self.world
+        pf = self._pf()
+        npf = getattr(w, "npf", None)
+        if pf is None or npf is None:
+            return {}
+        home = self._home_comp()
+        ecomps = set()
+        for x, y in self._enemy_starts():
+            c = self._ground_comp(x, y)
+            if c and c != home:
+                ecomps.add(c)
+        if not ecomps:
+            return {}
+        lst = npf._components()
+        key = (pf.tcomp_version, tuple(sorted(ecomps)))
+        c = self._sea_cache
+        if c is not None and c[0] is lst and c[1] == key:
+            return c[2]
+        m = w.map
+        out: Dict[int, list] = {}
+        for ty in range(m.height):
+            for tx in range(m.width):
+                if pf.terrain_component(tx, ty) not in ecomps:
+                    continue
+                seen = set()
+                for oy in (-1, 0, 1):
+                    for ox in (-1, 0, 1):
+                        nx, ny = tx + ox, ty + oy
+                        if (ox or oy) and npf.passable(nx, ny) and m.bridge_at(nx, ny) is None:
+                            wc = npf.component(nx, ny)
+                            if wc and wc not in seen:
+                                seen.add(wc)
+                                out.setdefault(wc, []).append((tx, ty))
+        self._sea_cache = (lst, key, out)
+        return out
+
+    def _sea_route(self) -> bool:
+        """Does open water reach a shore of some enemy land (island mode)?"""
+        return self._island_mode() and bool(self._sea_reach())
+
+    def _harbor_spot(self, own_b) -> Optional[Tuple[int, int]]:
+        """Top-left tile for the harbor: on the shore of the AI's own land
+        (water and land tiles, a free water ring tile), on the water body that
+        reaches the enemy shore nearest to the enemy base, as close to the
+        main building as the water allows."""
+        w = self.world
+        m = w.map
+        npf = w.npf
+        pf = w.pf
+        reach = self._sea_reach()
+        hq = self._hq()
+        if not reach or hq is None:
+            return None
+        ex, ey = self._enemy_base()
+        goal = {}
+        for c, tiles in reach.items():
+            goal[c] = min(tiles, key=lambda t: (_dist((t[0] + 0.5) * TILE, (t[1] + 0.5) * TILE,
+                                                       ex, ey), t))
+        bw, bh = data.building_def(self.faction, "harbor").footprint
+        reserved = self._reserved_tiles(own_b)
+        home = self._home_comp()
+        hx, hy = hq.x, hq.y
+        cx0, cy0 = int(hx // TILE), int(hy // TILE)
+        r = HARBOR_SITE_TILES
+        cands = []
+        for ty in range(max(1, cy0 - r), min(m.height - bh - 1, cy0 + r)):
+            for tx in range(max(1, cx0 - r), min(m.width - bw - 1, cx0 + r)):
+                n_w = sum(1 for y in range(ty, ty + bh) for x in range(tx, tx + bw)
+                          if m.tile(x, y) == WATER)
+                if n_w == 0 or n_w == bw * bh:
+                    continue
+                if any((x, y) in reserved for y in range(ty, ty + bh) for x in range(tx, tx + bw)):
+                    continue
+                comp = 0
+                land = 0
+                for rx, ry in w._ring_rect(tx, ty, bw, bh):
+                    if not comp and npf.passable(rx, ry) and npf.component(rx, ry) in goal:
+                        comp = npf.component(rx, ry)
+                    if pf.passable(rx, ry) and (not home or pf.terrain_component(rx, ry) == home):
+                        land += 1
+                if not comp or land < 3:
+                    continue
+                gx, gy = goal[comp]
+                cx, cy = (tx + bw / 2.0) * TILE, (ty + bh / 2.0) * TILE
+                score = _dist(cx, cy, (gx + 0.5) * TILE, (gy + 0.5) * TILE) + \
+                    0.5 * _dist(cx, cy, hx, hy)
+                cands.append((score, ty, tx))
+        cands.sort()
+        for _s, ty, tx in cands[:40]:
+            if w.can_place(self.pid, "harbor", tx, ty):
+                return (tx, ty)
+        return None
+
+    def _pier(self, harbor, boat):
+        """``(berth, shore)`` of the harbor's pier: the shore tile of the home
+        land nearest the harbor with open water (the boat's own) next to it,
+        where the army boards.  None: no such shore."""
+        got = self.world.boat_berth(boat, harbor.x, harbor.y, SEA_PIER_TILES)
+        if got is None:
+            return None
+        home = self._home_comp()
+        if home and self._ground_comp(*got[1]) != home:
+            return None
+        return got
+
+    def _sea_landing_zone(self, tx: float, ty: float, pier, boat):
+        """``(shore, berth)`` (px) where a sealift to the target at (tx, ty)
+        puts its army ashore: a land tile of the target's land with open water
+        of the boat's own water body next to it (the world's berth search for
+        UNLOAD AT confirms it), explored, no bridge deck, not burning nor
+        irradiated, with room for a load.  Lowest known defence first, then a
+        short sail and a short walk; hard prefers the flanks / rear.  None:
+        no water route (or no explored shore; ``_sea_unexplored`` says which)."""
+        w = self.world
+        m = w.map
+        pf = self._pf()
+        npf = w.npf
+        comp = self._ground_comp(tx, ty)
+        self._sea_unexplored = False
+        if pf is None or not comp:
+            return None
+        btx, bty = boat.tile()
+        bcomp = npf.component(btx, bty)
+        if not bcomp:
+            near = npf.nearest_passable(btx, bty, max_radius=3)
+            bcomp = npf.component(*near) if near is not None else 0
+        if not bcomp:
+            return None
+        W, H = m.width, m.height
+        exp = w.players[self.pid].explored
+        fog = w.fog_of_war
+        px, py = pier
+        flank = self.prof.get("lift_flank", False)
+        fx, fy = px - tx, py - ty
+        rads = getattr(w, "_rad_zones", None)
+        now = self.time
+        lost = [e for e in self.lift_lost if now - e[2] < max(240.0, self.prof["approach_memory"])]
+        cx0, cy0 = int(tx // TILE), int(ty // TILE)
+        cands = []
+        for iy in range(max(0, cy0 - SEA_LZ_TILES), min(H, cy0 + SEA_LZ_TILES + 1)):
+            for ix in range(max(0, cx0 - SEA_LZ_TILES), min(W, cx0 + SEA_LZ_TILES + 1)):
+                if pf.terrain_component(ix, iy) != comp or not pf.passable(ix, iy) or \
+                        m.bridge_at(ix, iy) is not None:
+                    continue
+                if not any(npf.passable(ix + ox, iy + oy) and npf.component(ix + ox, iy + oy) == bcomp
+                           and m.bridge_at(ix + ox, iy + oy) is None
+                           for oy in (-1, 0, 1) for ox in (-1, 0, 1) if ox or oy):
+                    continue
+                if fog and not exp[iy * W + ix]:
+                    self._sea_unexplored = True
+                    continue
+                if pf.fire_tiles and pf.burning(ix, iy):
+                    continue
+                x, y = (ix + 0.5) * TILE, (iy + 0.5) * TILE
+                if rads and w.radiation_at(x, y, False) > 0.0:
+                    continue
+                room = sum(1 for yy in range(iy - 2, iy + 3) for xx in range(ix - 2, ix + 3)
+                           if pf.passable(xx, yy) and pf.terrain_component(xx, yy) == comp
+                           and m.bridge_at(xx, yy) is None)
+                if room < SEA_SHORE_ROOM:
+                    continue
+                danger = self._danger_at(x, y)
+                if self.difficulty == "easy":
+                    s = (1.0e6 + 50.0 * danger if danger > 0.0 else 0.0) + _dist(px, py, x, y)
+                else:
+                    s = 50.0 * danger + 0.3 * _dist(px, py, x, y) + \
+                        0.5 * _dist(tx, ty, x, y)
+                    for e in lost:
+                        if _seg_dist(e[0], e[1], px, py, x, y) < 8 * TILE:
+                            s += 20.0 * LIFT_LOST_PEN
+                    if flank and fx * fx + fy * fy > 1.0:
+                        cx, cy = x - tx, y - ty
+                        n = math.hypot(cx, cy) * math.hypot(fx, fy)
+                        if n > 0.0:
+                            deg = math.degrees(math.acos(max(-1.0, min(1.0, (cx * fx + cy * fy) / n))))
+                            if FLANK_BAND[0] <= deg <= FLANK_BAND[1] or deg >= REAR_BAND[0]:
+                                s -= 4 * TILE
+                cands.append((s, iy, ix))
+        cands.sort()
+        for _s, iy, ix in cands[:6]:
+            got = w.boat_berth(boat, (ix + 0.5) * TILE, (iy + 0.5) * TILE, data.BOAT_UNLOAD_SEARCH)
+            if got is not None and self._ground_comp(*got[1]) == comp:
+                return got[1], got[0]
+        return None
+
+    def _start_lift(self, units) -> bool:
+        """A wave must cross the water: by landing craft where a sea route
+        exists (more room, vehicles too), else by transport helicopter."""
+        return self._start_sealift(units) or self._start_airlift(units)
+
+    def _start_sealift(self, units) -> bool:
+        """Set up the sealift of the wave to its target (island mode): False
+        before ``airlift_after``, without a harbor, a ready boat, a pier or a
+        landing shore (then a recon is asked for when the shores are unexplored)."""
+        if self.wave_target is None or self.time < self.prof["airlift_after"] or \
+                self.time - self.sea_fail_t < 10.0:
+            return False
+        harbor = self._harbor()
+        if harbor is None:
+            return False
+        bx, by = self._base_centre()
+        ground = [u for u in units if not u.is_air]
+        if not ground or not any(not self._needs_air(u.x, u.y, bx, by) for u in ground):
+            return False
+        boats = self._ready_boats()
+        if not boats:
+            return False
+        tx, ty = self.wave_target[0], self.wave_target[1]
+        pier = self._pier(harbor, boats[0])
+        z = self._sea_landing_zone(tx, ty, pier[0], boats[0]) if pier is not None else None
+        if z is None:
+            self.sea_fail_t = self.time
+            if pier is not None and self._sea_unexplored:
+                self._lift_recon(tx, ty)
+            return False
+        (lx, ly), (bzx, bzy) = z
+        (pbx, pby), (pzx, pzy) = pier
+        self.airlift = {"tid": self.wave_target[2], "lz": [lx, ly], "pz": [pzx, pzy],
+                        "state": "assemble", "t": self.time, "prog_t": self.time,
+                        "first_drop_t": None, "last_t": self.time, "n_there": 0, "sent": [],
+                        "esc_t": None, "lz_t": self.time,
+                        "sea": True, "bz": [bzx, bzy], "pb": [pbx, pby], "tries": 0}
+        self.sealifts += 1
+        return True
+
+    def _boat_batch(self, boat, free) -> list:
+        """The units of ``free`` that ``boat`` takes next, by the slot rule:
+        vehicles first (``LIFT_ORDER``; at most 3 while infantry waits, so a
+        load mixes), then infantry (medics and engineers last), then the
+        vehicles that still fit."""
+        w = self.world
+        veh = [u for u in free if not u.is_infantry and w.boat_can_load(boat, u)]
+        inf = [u for u in free if u.is_infantry and w.boat_can_load(boat, u)]
+        veh.sort(key=lambda u: (LIFT_ORDER.index(u.role) if u.role in LIFT_ORDER
+                                else len(LIFT_ORDER), _dist(u.x, u.y, boat.x, boat.y), u.id))
+        inf.sort(key=lambda u: (self._is_support(u), _dist(u.x, u.y, boat.x, boat.y), u.id))
+        room = boat.cargo_room
+        vroom = boat.vehicle_room
+        out = []
+        left = []
+        vcap = min(vroom, 3) if inf else vroom
+        for v in veh:
+            need = boat.slot_of(v)
+            if vcap > 0 and room >= need:
+                out.append(v)
+                room -= need
+                vcap -= 1
+                vroom -= 1
+            else:
+                left.append(v)
+        for u in inf:
+            if room <= 0:
+                break
+            out.append(u)
+            room -= 1
+        for v in left:
+            need = boat.slot_of(v)
+            if vroom > 0 and room >= need:
+                out.append(v)
+                room -= need
+                vroom -= 1
+        return out
+
+    def _assign_boats(self, here, pz, boats) -> int:
+        """Ready boats take the next load from the units gathered at the pier
+        (``cmd_load``: the boat sails to the shore by them, they board).
+        Returns the number of loads ordered."""
+        w = self.world
+        taken = self._cargo_claims(boats)
+        free = [u for u in here if u.id not in taken and u.carried_by is None
+                and u.order != "board" and not u.immobile
+                and _dist(u.x, u.y, pz[0], pz[1]) < SEA_LOAD_TILES * TILE]
+        n = 0
+        for b in self._ready_boats():
+            batch = self._boat_batch(b, free)
+            if batch and w.cmd_load([b.id], [u.id for u in batch]):
+                ids = {u.id for u in batch}
+                free = [u for u in free if u.id not in ids]
+                n += 1
+        return n
+
+    def _abort_sealift(self, units) -> bool:
+        """End a sealift that cannot deliver its load (boats that cannot reach
+        the shore, the loss counts as a stall); loaded boats come home."""
+        self.sea_stalls += 1
+        self.sea_fail_t = self.time
+        return self._finish_airlift(units, stalled=True)
+
+    def _drive_sealift(self) -> bool:
+        """Run the sealift of the current wave (section 53).  The states are
+        the airlift's: ``assemble`` (units gather at the pier), ``lift`` (the
+        boats take loads over, ``cmd_load`` / ``cmd_unload``), ``hold`` (the
+        landed units hold the shore while more come) and ``assault`` (through
+        :meth:`_airlift_assault`).  Watchdogs end a stalled or overlong
+        sealift; a sandstorm needs no rule (it does not touch ships).
+        Returns True when the think was used."""
+        w = self.world
+        a = self.airlift
+        now = self.time
+        p = self.prof
+        a["last_t"] = now
+        lz = (a["lz"][0], a["lz"][1])
+        pz = (a["pz"][0], a["pz"][1])
+        lz_comp = self._ground_comp(*lz)
+        flying = self._airborne_ids()
+        units = self._wave_units()
+        ground = [u for u in units if not u.is_air]
+        air = [u for u in units if u.is_air]
+        there = [u for u in ground if self._ground_comp(u.x, u.y) == lz_comp]
+        there_ids = {u.id for u in there}
+        here = [u for u in ground if u.id not in there_ids]
+        aboard = [i for i in self.wave if i in flying]
+        self._sync_boats()
+        boats = self._boat_units()
+        loaded = [b for b in boats if b.has_cargo]
+        if not ground and not aboard:
+            self.airlift = None
+            return False                # (air units only: the plain wave goes on)
+        if not boats and not aboard and (here or not there):
+            return self._abort_sealift(units)
+        if a["state"] != "assault":
+            if now - a["t"] > LIFT_TIMEOUT:
+                if not there:
+                    return self._abort_sealift(units)
+                a["state"] = "assault"
+            elif self.wave_target is None or self._target_gone():
+                if not there:
+                    return self._finish_airlift(units, stalled=False)
+                a["state"] = "assault"
+        if len(there) > a["n_there"] or aboard or loaded or \
+                any(b.order == "pickup" for b in boats):
+            a["prog_t"] = now
+        if there and a["first_drop_t"] is None:
+            a["first_drop_t"] = now
+        a["n_there"] = len(there)
+        if a["state"] != "assault" and now - a["prog_t"] > LIFT_STALL_S:
+            return self._abort_sealift(units)
+        # the landing shore is re-chosen while nobody sails and it turned hot
+        lz_hot = self._enemy_armed_near(lz[0], lz[1], LIFT_LZ_THREAT_TILES * TILE)
+        if lz_hot and not there and now - a["lz_t"] > 10.0 and self.wave_target is not None \
+                and not any(b.order == "unload" for b in loaded):
+            ready = self._ready_boats() or boats
+            if ready:
+                a["lz_t"] = now
+                z = self._sea_landing_zone(self.wave_target[0], self.wave_target[1], pz, ready[0])
+                if z is not None:
+                    a["lz"] = [z[0][0], z[0][1]]
+                    a["bz"] = [z[1][0], z[1][1]]
+                    lz = z[0]
+        if a["state"] == "assemble":
+            at = sum(1 for u in here if _dist(u.x, u.y, pz[0], pz[1]) < LIFT_PZ_TILES * TILE)
+            if at >= LIFT_ASSEMBLE_SHARE * max(1, len(here)) or now - a["t"] > LIFT_ASSEMBLE_S:
+                a["state"] = "lift"
+        if a["state"] == "lift" and there:
+            a["state"] = "hold"
+        total = len(ground) + len(aboard)
+        if a["state"] in ("lift", "hold") and there and (
+                len(there) >= p["lift_assault_share"] * total
+                or (not here and not aboard and not loaded)
+                or (a["first_drop_t"] is not None and now - a["first_drop_t"] > p["lift_hold_s"])):
+            a["state"] = "assault"
+        # loaded boats sail to the landing shore and put the load ashore
+        sent = [i for i in a["sent"] if any(b.id == i and b.has_cargo for b in boats)]
+        for b in loaded:
+            if b.order in ("pickup", "unload"):
+                if b.order == "unload" and b.id not in sent:
+                    sent.append(b.id)
+                continue
+            if b.id in sent:
+                a["tries"] += 1            # it came back with its cargo
+            if a["tries"] >= SEA_UNLOAD_TRIES:
+                a["sent"] = sorted(sent)
+                return self._abort_sealift(units)
+            w.cmd_unload([b.id], lz[0], lz[1])
+            if b.order == "unload":
+                if b.id not in sent:
+                    sent.append(b.id)
+                    self.sea_trips += 1
+            else:
+                a["tries"] += 1
+        a["sent"] = sorted(sent)
+        # new loads (after the assault only as reinforcements)
+        lifting = a["state"] in ("lift", "hold") or (
+            a["state"] == "assault" and p.get("lift_reinforce", False))
+        if lifting:
+            self._assign_boats(here, pz, boats)
+        # units waiting for a boat gather at the pier
+        taken = self._cargo_claims(boats)
+        wait = [u.id for u in here if u.id not in taken and u.order == "idle" and not u.moving
+                and _dist(u.x, u.y, pz[0], pz[1]) > LIFT_PZ_TILES * TILE]
+        if wait and (lifting or a["state"] == "assemble"):
+            self._move(wait, pz[0], pz[1])
+        if a["state"] == "assault" and there:
+            return self._airlift_assault(there, air, here, aboard)
+        if a["state"] == "assault":
+            a["state"] = "hold"         # the landed units fell: lift on
+        if there:
+            self._hold_lz(there, lz)
+        return True
+
+    def _park_boats(self) -> None:
+        """Boats that are not on a job go to the harbor and wait there (it
+        repairs them); a boat with a load and no sealift to send it puts the
+        load ashore at the pier."""
+        w = self.world
+        boats = self._boat_units()
+        if not boats:
+            return
+        a = self.airlift
+        sea = a is not None and a.get("sea")
+        harbor = self._harbor()
+        if harbor is None:
+            return
+        for b in boats:
+            if b.order in ("pickup", "unload"):
+                continue
+            if b.has_cargo:
+                if not sea and b.order in ("idle", "guard") and not b.moving:
+                    pier = self._pier(harbor, b)
+                    if pier is not None:
+                        w.cmd_unload([b.id], pier[1][0], pier[1][1])
+                continue
+            if b.order in ("idle", "guard") and not b.moving and \
+                    _dist(b.x, b.y, harbor.x, harbor.y) > SEA_PARK_TILES * TILE:
+                spot = w.ship_berth(harbor, b)
+                if spot is not None:
+                    w.cmd_move([b.id], spot[0], spot[1])
+
+    def _train_boats(self, reserve, defending, queued, free_producer) -> bool:
+        """Island mode with a harbor: keep ``boats`` landing craft.  The first
+        one is saved for; more come from spare oil; a lost one is replaced
+        after ``heavy_gap``.  True when the army should wait for the oil."""
+        w = self.world
+        if defending or not self._island_mode():
+            return False
+        self._sync_boats()
+        if self._harbor() is None:
+            return False
+        have = len(self.boats)
+        q = queued("landing_craft")
+        if have + q >= int(self.prof.get("boats", 1)) or self.time < self.boat_next_t:
+            return False
+        if not self._sea_route():
+            return False
+        b = free_producer("landing_craft")
+        if b is None:
+            return False
+        cost = data.unit_def(self.faction, "landing_craft").cost
+        spare = w.players[self.pid].oil - reserve
+        if have + q == 0:
+            if spare < cost:
+                return True             # save up for the first boat
+        elif spare < cost + 500.0:
+            return False
+        return bool(w.cmd_train(b.id, "landing_craft"))
 
     # ==================================================================
     # FEATURE UPDATE 3 (ARCHITECTURE.md section 10): upgrades, power,
@@ -7275,7 +7839,7 @@ class AIController:
             if not engs:
                 return
             if v.id in fixing or v.order == "repair" or v.hp >= 0.85 * v.max_hp or \
-                    not w.field_repairable(v) or \
+                    v.defn.naval or not w.field_repairable(v) or \
                     _dist(v.x, v.y, bx, by) > DEFENSE_ZONE_TILES * TILE:
                 continue
             e = min(engs, key=lambda e: _dist(e.x, e.y, v.x, v.y))
@@ -8358,6 +8922,10 @@ class AIController:
             "route_fail_t": self._route_fail_t,
             "scout_t": self._scout_t,
             "lift_recon_t": self.lift_recon_t,
+            # Islands sealifts (section 53; older saves have none)
+            "boats": sorted(int(i) for i in self.boats),
+            "boat_next_t": self.boat_next_t,
+            "sea_fail_t": self.sea_fail_t,
         }
 
     @classmethod
@@ -8549,9 +9117,15 @@ def _load_airlift(a) -> Optional[dict]:
                "first_drop_t": opt(a.get("first_drop_t")), "last_t": float(a.get("last_t", t)),
                "n_there": int(a.get("n_there", 0)), "sent": _ids(a.get("sent", [])),
                "esc_t": opt(a.get("esc_t")), "lz_t": float(a.get("lz_t", t))}
+        if a.get("sea"):
+            # a sealift (section 53): the landing berth, the pier berth, failed unloads
+            out.update({"sea": True, "bz": [float(a["bz"][0]), float(a["bz"][1])],
+                        "pb": [float(a["pb"][0]), float(a["pb"][1])],
+                        "tries": int(a.get("tries", 0))})
     except (KeyError, TypeError, ValueError, IndexError):
         return None
-    if not all(_num(v) for v in lz + pz + [out["t"], out["prog_t"], out["last_t"]]):
+    extra = out["bz"] + out["pb"] if out.get("sea") else []
+    if not all(_num(v) for v in lz + pz + extra + [out["t"], out["prog_t"], out["last_t"]]):
         return None
     return out
 
@@ -8576,6 +9150,12 @@ def _load_islands(ai: "AIController", d: dict) -> None:
         if isinstance(e, (list, tuple)) and len(e) == 3 and all(_num(x) for x in e):
             lost.append([float(e[0]), float(e[1]), float(e[2])])
     ai.lift_lost = lost[-8:]
+    # sealifts (section 53): landing craft, their replacement time, the failed-search pause
+    ai.boats = set(_ids(d.get("boats")))
+    v = d.get("boat_next_t")
+    ai.boat_next_t = float(v) if _num(v) else 0.0
+    v = d.get("sea_fail_t")
+    ai.sea_fail_t = float(v) if _num(v) else -1e9
 
 
 def _num(v) -> bool:
@@ -8638,7 +9218,9 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             "loot_grabs", "uranium_aborts",
             # Lakes / Islands airlifts (section 47)
             "lift_trips", "lift_losses", "lift_stalls", "airlifts", "lift_recons",
-            "lift_evacs", "lift_commandos")
+            "lift_evacs", "lift_commandos",
+            # Islands sealifts (section 53)
+            "sealifts", "sea_trips", "sea_stalls", "boat_losses", "harbors")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:

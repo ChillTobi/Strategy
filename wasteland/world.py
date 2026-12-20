@@ -1251,8 +1251,10 @@ class World(StormMixin, BridgeMixin):
                         return "Blocked by a building"
                     return "Cannot build here"      # do not reveal hidden buildings
                 if wm and m.tile(x, y) == WATER:
-                    if p.is_ai and wm != "sea":
-                        return "Terrain is blocked"     # the computer player builds on land only
+                    if p.is_ai and wm not in ("sea", "shore"):
+                        # the computer player builds on land only (section 53:
+                        # but harbors on the shore, and sea rigs on the field)
+                        return "Terrain is blocked"
                     n_water += 1
                     if wm == "sea":
                         f = m.offshore_at(x, y)
@@ -1481,7 +1483,8 @@ class World(StormMixin, BridgeMixin):
         ground unit stands on the land (:meth:`potential_comp_at`: a fallen
         bridge does not count, it can be rebuilt) of the goal (x, y).  They
         still drive to the nearest shore.  True if the notice was given."""
-        ground = [u for u in units if not u.is_air and u.carried_by is None]
+        ground = [u for u in units if not u.is_air and u.carried_by is None
+                  and not u.defn.naval]       # (ships sail: section 53)
         if not ground:
             return False
         goal = self.potential_comp_at(x, y)

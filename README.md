@@ -34,7 +34,9 @@ mountains are extruded, and everything casts shadows.
   too wide to shoot across and never bridged, plus narrow rivers with
   bridges; every base is still reachable by land, even with every bridge
   down) and **Islands** (everybody on an own island; ground units cross
-  only in transport helicopters). Bridges can be blown up and rebuilt by
+  only in transport helicopters or in Landing Craft from a Harbor - the
+  computer players do both: they airlift their first waves, build a Harbor
+  and sail the later ones over). Bridges can be blown up and rebuilt by
   bulldozers. Some bridges are high (a tall steel arch on pillars: ships
   will pass under them), others low (a flat deck just above the water: it
   blocks ships until it is blown up). The preview names the layout the seed
