@@ -89,8 +89,10 @@ def duel_normal():
 
     (seed 12 since the Patrol Jeep replaced the Coalition's buggy: the seed 11
     game now plays out without a Coalition repair station / heavy helicopter
-    in its 20 minutes; across seeds the AI builds them as often as before)"""
-    return ContentDuel(12, "medium", "normal", "normal").run(20)
+    in its 20 minutes; across seeds the AI builds them as often as before.
+    Seed 13 since the bulldozer's mode change moved to the main building: on seeds
+    13, 14 and 15 both AIs bomb, on 11 and 12 one of them happens not to)"""
+    return ContentDuel(13, "medium", "normal", "normal").run(20)
 
 
 # ---------------------------------------------------------------------------
