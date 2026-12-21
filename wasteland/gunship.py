@@ -39,12 +39,16 @@ GROUND = (PARKED, TAXI_OUT, ROLL, ROLLIN, TAXI_IN, REFUEL)
 #: states that use the runway (nobody else takes off or lands meanwhile)
 RUNWAY_STATES = (TAXI_OUT, ROLL, ROLLIN, FINAL)
 #: states in which a unit holds one of the parking slots
+#: A gunship is a classic (fixed-wing) aircraft: it parks on three neighbouring apron spots.
+BAY_SPOTS = 3
 SLOT_STATES = (PARKED, TAXI_OUT, REFUEL, TAXI_IN, ROLLIN, FINAL)
 
 CLIMB = 24.0                 # px/s of height after lift-off
 LIFT_Z = 14.0                # height reached at the end of the take-off roll
 FINAL_SPEED = 0.8            # speed factor on the final approach
 APPROACH_TILES = 4.0         # the approach point lies this far west of the runway start
+#: it counts as "in the battle zone" within this many orbit radii of the circle's centre
+ENGAGE_FACTOR = 1.5
 HOLD_RADIUS = 2.0            # tiles: the waiting circle (its north point is the approach point)
 ORBIT_STEP = 0.55            # rad ahead on the circle the unit aims at
 
@@ -80,10 +84,10 @@ def spot_xy(b, i: int) -> Tuple[float, float]:
 
 
 def slot_xy(b, s: int) -> Tuple[float, float]:
-    """A gunship's bay ``s``: it takes the two spots ``s`` and ``s + 1``."""
-    s = max(0, min(len(data.AIRFIELD_SPOTS) - 2, s))
-    (x0, y0), (x1, y1) = spot_xy(b, s), spot_xy(b, s + 1)
-    return ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    """A gunship's bay ``s``: it takes the ``BAY_SPOTS`` spots ``s`` .. ``s + 2``; it parks on
+    the middle one."""
+    s = max(0, min(len(data.AIRFIELD_SPOTS) - BAY_SPOTS, s))
+    return spot_xy(b, s + BAY_SPOTS // 2)
 
 
 def approach_point(b) -> Tuple[float, float]:
@@ -108,25 +112,25 @@ def runway_busy(world, b, me) -> bool:
 
 
 def spots_used(world, b, me=None) -> set:
-    """Parking spots of airfield ``b`` that are taken: two for every gunship on (or coming
-    to) the apron, one for every helicopter that has landed there to reload."""
+    """Parking spots of airfield ``b`` that are taken: three for every gunship on (or
+    coming to) the apron, one for every helicopter that has landed there to reload."""
     used = set()
     for u in world.entities.values():
         if u.kind != "unit" or not u.alive or u is me:
             continue
         if u.defn.gunship is not None:
             if u.gs_home == b.id and u.gs_state in SLOT_STATES and u.gs_slot >= 0:
-                used.update((u.gs_slot, u.gs_slot + 1))
+                used.update(range(u.gs_slot, u.gs_slot + BAY_SPOTS))
         elif u.dock_id == b.id and u.dock_spot >= 0:
             used.add(u.dock_spot)
     return used
 
 
 def free_slot(world, b, me=None) -> Optional[int]:
-    """The first bay (two free spots side by side) for a gunship, or None."""
+    """The first bay (three free spots side by side) for a gunship, or None."""
     used = spots_used(world, b, me)
-    for s in range(len(data.AIRFIELD_SPOTS) - 1):
-        if s not in used and s + 1 not in used:
+    for s in range(len(data.AIRFIELD_SPOTS) - BAY_SPOTS + 1):
+        if not any(i in used for i in range(s, s + BAY_SPOTS)):
             return s
     return None
 
@@ -196,6 +200,7 @@ def cmd_orbit(world, u, x: float, y: float, follow: Optional[int] = None) -> Non
     u.gs_orbit = (x, y)
     u.gs_follow = follow
     u.target_id = None
+    u.gs_engaged = False                    # auto attack comes on again in the battle zone
     st = u.gs_state
     if st == PARKED:
         u.gs_go = True
@@ -218,6 +223,7 @@ def cmd_stop(world, u) -> None:
     u.target_id = None
     if u.gs_state in (AIR, ):
         u.gs_orbit = (u.x, u.y)
+        u.gs_engaged = True                 # it circles right here
 
 
 def cmd_land(world, u, back: bool = False) -> bool:
@@ -365,6 +371,7 @@ def _update_roll(u, world, home, d, dt: float) -> None:
         u.x, u.y = b
         u.z = LIFT_Z
         u.gs_state = AIR
+        u.gs_engaged = False                # auto attack waits for the battle zone
         if u.gs_orbit is None:
             u.gs_orbit = world.clamp_point(b[0] + 6 * TILE, b[1])
         world.emit("gunship_liftoff", pid=u.owner, id=u.id, x=u.x, y=u.y)
@@ -473,7 +480,9 @@ def _update_air(u, world, home, d, dt: float, scan: bool) -> None:
     cx, cy = u.gs_orbit
     tx, ty = _circle_point(u, cx, cy, d.orbit_px)
     _steer(u, world, tx, ty, dt)
-    _aim(u, world, scan, fol)
+    if not u.gs_engaged and math.hypot(cx - u.x, cy - u.y) <= ENGAGE_FACTOR * d.orbit_px:
+        u.gs_engaged = True                 # the battle zone: auto attack is on from here
+    _aim(u, world, scan, u.gs_engaged or u.gs_auto, fol)
     if home is not None and (_must_return(u, world) or _fuel_short(u, home, d)):
         u.gs_back = u.gs_orbit              # refuel, then back out to the circle
         u.gs_state = RETURN
@@ -495,7 +504,7 @@ def _update_return(u, world, home, d, dt: float, scan: bool) -> None:
         return
     ax, ay = approach_point(home)
     _steer(u, world, ax, ay, dt)
-    _aim(u, world, scan, None)
+    _aim(u, world, scan, u.gs_auto, None)
     if math.hypot(ax - u.x, ay - u.y) <= 3.0 * TILE:
         u.gs_state = HOLD
 
@@ -518,7 +527,7 @@ def _update_hold(u, world, home, d, dt: float, scan: bool) -> None:
             return
     tx, ty = _circle_point(u, ax, ay + r, r)
     _steer(u, world, tx, ty, dt)
-    _aim(u, world, scan, None)
+    _aim(u, world, scan, u.gs_auto, None)
 
 
 def _update_final(u, world, home, d, dt: float) -> None:
@@ -544,8 +553,15 @@ def _update_final(u, world, home, d, dt: float) -> None:
         u.gs_follow = None
 
 
-def _aim(u, world, scan: bool, follow) -> None:
-    """Pick what to shoot: the followed target when it can be hit, else the best enemy in reach."""
+def _aim(u, world, scan: bool, allowed: bool, follow) -> None:
+    """Pick what to shoot: the followed target when it can be hit, else the best enemy in
+    reach - the latter only when ``allowed`` (auto attack: in the battle zone, or AUTO ATTACK
+    on its way) and on a ``scan`` tick; without it a gunship holds its fire unless it was
+    told what to attack."""
+    if not allowed and (follow is None or not follow.alive):
+        t0 = world.get(u.target_id) if u.target_id is not None else None
+        if t0 is None or u.auto_target:
+            u.target_id = None
     t = world.get(u.target_id) if u.target_id is not None else None
     if t is not None and (not t.alive or not u.can_attack(t)
                           or not world.is_visible_to(t, u.owner)):
@@ -555,7 +571,7 @@ def _aim(u, world, scan: bool, follow) -> None:
         u.target_id = follow.id
         u.auto_target = False
         return
-    if t is None and scan:
+    if t is None and scan and allowed:
         found = world.find_target(u)
         if found is not None:
             u.target_id = found.id

@@ -4531,6 +4531,20 @@ class World(StormMixin, BridgeMixin):
         u.designate_auto = True
         return True
 
+    def cmd_gunship_auto(self, ids, on: Optional[bool] = None) -> int:
+        """AUTO ATTACK toggle of gunships: with it on, a gunship also shoots at what it meets
+        on its way out and back; off, it only starts shooting once it has reached the battle
+        zone (the circle around the point it was sent to).  Returns how many changed."""
+        n = 0
+        for u in self._units(ids):
+            if u.defn.gunship is None:
+                continue
+            want = (not u.gs_auto) if on is None else bool(on)
+            if want != u.gs_auto:
+                u.gs_auto = want
+                n += 1
+        return n
+
     def cmd_fire_on_sight(self, ids, on: Optional[bool] = None) -> int:
         """FIRE ON SIGHT toggle of units with ``UnitDef.can_fire_on_sight`` (the
         sniper): ``on`` False = the unit never fires by itself (an automatic
@@ -6921,6 +6935,7 @@ class World(StormMixin, BridgeMixin):
             gd = u.defn.gunship
             out["gunship"] = {"state": u.gs_state, "fuel": u.gs_fuel, "fuel_max": gd.fuel,
                               "flares": u.gs_flares, "flares_max": gd.flares,
+                                "auto": u.gs_auto, "engaged": u.gs_engaged,
                               "flare_left": u.gs_flare_t if u.gs_flares < gd.flares else 0.0,
                               "wait": u.gs_wait, "cost": gd.refuel_cost,
                               "refuel": min(1.0, u.gs_t / gd.refuel_time)

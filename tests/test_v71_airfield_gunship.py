@@ -74,12 +74,12 @@ def test_the_airfield_builds_gunships_and_waits_for_room():
     assert g.gs_state == gunship.PARKED and g.gs_home == af.id and g.gs_slot == 0
     assert not g.air_layer and g.z <= data.LANDED_ALTITUDE + 0.1       # a ground target
     assert abs(g.x - gunship.slot_xy(af, 0)[0]) < 1 and abs(g.y - gunship.slot_xy(af, 0)[1]) < 1
-    # the apron holds two gunships: a third finished one waits in the queue
-    for _ in range(2):
-        assert w.cmd_train(af.id, "gunship")
-    run(w, 2 * data.unit_def("raiders", "gunship").build_time + 10)
+    # a gunship is a big plane and takes three of the five spots: the next finished one
+    # waits in the queue
+    assert w.cmd_train(af.id, "gunship")
+    run(w, data.unit_def("raiders", "gunship").build_time + 10)
     gs = [u for u in w.entities.values() if u.kind == "unit" and u.role == "gunship"]
-    assert len(gs) == 2 and len(af.queue) == 1 and af.queue[0].get("wait") == "room"
+    assert len(gs) == 1 and len(af.queue) == 1 and af.queue[0].get("wait") == "room"
 
 
 # ---------------------------------------------------------------------------
@@ -109,12 +109,12 @@ def test_it_circles_the_point_and_shoots_ground_and_ships_but_never_aircraft():
     plane = w.spawn_unit(0, "light_heli", T(28), T(14))
     plane.weapons, plane.cooldowns = [], []
     w.cmd_move([g.id], T(28), T(13))
-    run(w, 25)
+    run(w, 40)
     assert not foe.alive                                 # the ground vehicle is dead
     assert plane.alive and plane.hp == plane.max_hp      # the aircraft was left alone
     cx, cy = g.gs_orbit
     r = math.hypot(g.x - cx, g.y - cy)
-    assert r < 5 * TILE                                  # circling, not flying away
+    assert r < 14 * TILE                                 # circling (radius 12), not flying away
     assert g.gs_fuel < 90.0 - 15
 
 
@@ -124,9 +124,9 @@ def test_attack_order_circles_the_target():
     foe = w.spawn_unit(0, "heavy", T(30), T(30))
     foe.weapons, foe.cooldowns = [], []
     w.cmd_attack([g.id], foe.id)
-    run(w, 14)
+    run(w, 25)
     assert g.gs_follow == foe.id and g.gs_state == gunship.AIR
-    assert math.hypot(g.x - foe.x, g.y - foe.y) < 6 * TILE
+    assert math.hypot(g.x - foe.x, g.y - foe.y) < 14 * TILE
     assert foe.hp < foe.max_hp
 
 
@@ -234,7 +234,7 @@ def test_runway_and_bays_are_shared_between_gunships():
     af, g1 = field(w)
     g2 = w.spawn_unit(1, "gunship", af.x, af.y)
     gunship.on_spawn(w, g2, af)
-    assert (g1.gs_slot, g2.gs_slot) == (0, 2)
+    assert g1.gs_slot == 0 and gunship.free_slot(w, af) is None    # one plane fills the apron
     w.cmd_move([g1.id, g2.id], T(28), T(12))
     run(w, 0.2)
     states = {g1.gs_state, g2.gs_state}
@@ -354,14 +354,14 @@ def test_helicopters_on_the_apron_block_the_gunship_bays():
     w.spawn_building(0, "power_plant", 50, 50)
     af = w.spawn_building(1, "airfield", 10, 10)
     assert gunship.free_slot(w, af) == 0
-    hs = heli_on(w, af, 3)
+    hs = heli_on(w, af, 2)
     assert run_until(w, lambda: all(h.dock_id == af.id for h in hs), 40)
-    assert sorted(h.dock_spot for h in hs) == [2, 3, 4]           # from the far end
-    assert gunship.free_slot(w, af) == 0                          # spots 0 and 1 are free
+    assert sorted(h.dock_spot for h in hs) == [3, 4]              # from the far end
+    assert gunship.free_slot(w, af) == 0                          # spots 0, 1 and 2 are free
     more = heli_on(w, af, 1)
     assert run_until(w, lambda: more[0].dock_id == af.id, 40)
-    assert more[0].dock_spot == 1
-    assert gunship.free_slot(w, af) is None                       # only spot 0: no bay left
+    assert more[0].dock_spot == 2
+    assert gunship.free_slot(w, af) is None                       # no three spots in a row left
     # a gunship that wants to land waits in the air; production waits for room
     w.players[1].oil = 20000
     w.spawn_building(1, "barracks", 2, 2)
@@ -370,14 +370,12 @@ def test_helicopters_on_the_apron_block_the_gunship_bays():
     assert w.cmd_train(af.id, "gunship")
     run(w, data.unit_def("raiders", "gunship").build_time + 3)
     assert af.queue and af.queue[0].get("wait") == "room"
-    # two helicopters leave (spots 4 and 3 side by side): room again for a gunship
-    leave = [h for h in hs if h.dock_spot in (3, 4)]
-    assert len(leave) == 2
-    w.cmd_move([h.id for h in leave], T(30), T(30))
+    # the helicopter on spot 2 leaves: spots 0 - 2 are free again, room for a gunship
+    w.cmd_move([more[0].id], T(30), T(30))
     run(w, 10)
     assert not af.queue                                           # the finished gunship came out
     gs = [u for u in w.entities.values() if u.kind == "unit" and u.role == "gunship"]
-    assert len(gs) == 1 and gs[0].gs_state == gunship.PARKED and gs[0].gs_slot == 3
+    assert len(gs) == 1 and gs[0].gs_state == gunship.PARKED and gs[0].gs_slot == 0
 
 
 def test_a_returning_gunship_circles_until_a_helicopter_clears_a_bay():
@@ -390,9 +388,11 @@ def test_a_returning_gunship_circles_until_a_helicopter_clears_a_bay():
     w.cmd_land([g.id])
     run(w, 30)
     assert g.gs_state in (gunship.HOLD, gunship.RETURN) and g.alive    # no room: it circles
-    w.cmd_move([hs[0].id, hs[1].id], T(34), T(34))
+    two = [h for h in hs if h.dock_spot in (0, 1, 2)]
+    assert len(two) == 3
+    w.cmd_move([h.id for h in two], T(34), T(34))
     state_at(w, g, gunship.PARKED, 60)
-    assert g.gs_slot == 3                                         # the two freed spots
+    assert g.gs_slot == 0                                         # the three freed spots
 
 
 # ---------------------------------------------------------------------------
@@ -429,3 +429,75 @@ def test_save_and_load_keep_helicopters_on_the_airfield():
         assert (h2.dock_id, h2.dock_spot) == (h.dock_id, h.dock_spot)
     af2 = w2.entities[af.id]
     assert gunship.free_slot(w2, af2) == gunship.free_slot(w, af)
+
+
+def test_the_gunship_is_a_classic_plane_with_three_bay_spots_and_no_rotor():
+    from wasteland import models
+    for fac in data.FACTION_IDS:
+        um = models.unit_model(fac, "gunship")
+        assert um.rotor is None and um.extra_rotors == []          # no vertical lifter
+    assert gunship.BAY_SPOTS == 3
+    w = arena()
+    af, g = field(w)
+    assert gunship.spots_used(w, af) == {0, 1, 2}
+
+
+# ---------------------------------------------------------------------------
+# range = fortified artillery, auto attack in the battle zone
+# ---------------------------------------------------------------------------
+def test_the_guns_reach_as_far_as_a_fortified_artillery_and_it_circles_at_that_range():
+    art = data.unit_def("coalition", "cannon_truck")
+    fort = art.fortify.range_mult * data.WEAPONS[art.weapons[0]].range_px
+    for wid in ("gunship_cannon", "gunship_gatling"):
+        assert abs(data.WEAPONS[wid].range_px - fort) < 1.0
+    gd = data.unit_def("raiders", "gunship").gunship
+    assert fort * 0.9 < gd.orbit_px <= fort                       # the centre stays in reach
+
+
+def _enemy_on_route(w, g, af):
+    """A Coalition buggy straight below the take-off route, far from the circle."""
+    return w.spawn_unit(0, "buggy", af.x + 7 * TILE, af.y - 1 * TILE)
+
+
+def test_a_gunship_holds_fire_on_the_way_and_opens_up_in_the_battle_zone():
+    w = arena()
+    af, g = field(w)
+    foe = _enemy_on_route(w, g, af)
+    foe.hold_fire = True
+    foe.hp = foe.max_hp = 10 ** 6                      # a punch bag that never dies
+    far = (af.x + 40 * TILE, af.y)
+    w.cmd_move([g.id], *far)
+    state_at(w, g, gunship.AIR, 20)
+    run(w, 2.0)
+    assert not g.gs_engaged and not g.gs_auto
+    assert g.target_id is None and foe.hp == foe.max_hp        # nothing shot on the way
+    # in the battle zone it is engaged and fires at whatever is in reach
+    victim = w.spawn_unit(0, "buggy", far[0] + 2 * TILE, far[1])
+    victim.hold_fire = True
+    run_until(w, lambda: g.gs_engaged, 60)
+    assert g.gs_engaged
+    assert run_until(w, lambda: victim.hp < victim.max_hp or not victim.alive, 40)
+
+
+def test_auto_attack_lets_it_shoot_on_its_way_too():
+    w = arena()
+    af, g = field(w)
+    foe = _enemy_on_route(w, g, af)
+    foe.hold_fire = True
+    foe.hp = foe.max_hp = 10 ** 6
+    assert w.cmd_gunship_auto([g.id], True) == 1 and g.gs_auto
+    w.cmd_move([g.id], af.x + 40 * TILE, af.y)
+    assert run_until(w, lambda: foe.hp < foe.max_hp, 40)          # fired before the zone
+    assert not g.gs_engaged
+    assert w.cmd_gunship_auto([g.id]) == 1 and not g.gs_auto      # None toggles
+
+
+def test_auto_attack_state_is_saved_and_in_the_status():
+    w = arena()
+    af, g = field(w)
+    w.cmd_gunship_auto([g.id], True)
+    g.gs_engaged = True
+    w2 = World.from_dict(json.loads(json.dumps(w.to_dict())))
+    g2 = w2.entities[g.id]
+    assert g2.gs_auto is True and g2.gs_engaged is True
+    st = w2.unit_status(g2) if hasattr(w2, "unit_status") else None

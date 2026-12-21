@@ -229,6 +229,9 @@ SHELL_BLAST_SPLASH = 1.15
 TOWER_CANNON_INFANTRY_DAMAGE = 0.9
 TOWER_CANNON_INFANTRY_MISS = 0.3
 
+#: The Gunship's guns reach as far as a fortified Artillery (field cannon 6.0 x 2.1 = 12.6 tiles).
+GUNSHIP_GUN_RANGE = 6.0 * 2.1
+
 WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("rifle", "Assault Rifle", 8, 4.5, 0.7, "mg", "bullet", 900),
     WeaponDef("rocket_launcher", "Rocket Launcher", 45, 6.0, 2.2, "rocket", "rocket", 320,
@@ -250,9 +253,9 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
     WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
     # Gunship (section 71): side-mounted cannon and gatling, ground and ships only
-    WeaponDef("gunship_cannon", "Side Cannon", 60, 8.0, 1.8, "cannon", "shell", 520,
+    WeaponDef("gunship_cannon", "Side Cannon", 60, GUNSHIP_GUN_RANGE, 1.8, "cannon", "shell", 520,
               splash=26, turret=True, homing=False, splash_falloff=0.8),
-    WeaponDef("gunship_gatling", "Gatling", 8, 6.5, 0.14, "autocannon", "bullet", 1000,
+    WeaponDef("gunship_gatling", "Gatling", 8, GUNSHIP_GUN_RANGE, 0.14, "autocannon", "bullet", 1000,
               turret=True),
     WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 10.125, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
@@ -604,7 +607,7 @@ class GunshipDef:
     fuel: float = 90.0              # s of flight
     refuel_cost: int = 800          # oil per landing refuel
     refuel_time: float = 8.0        # s on the apron
-    orbit_radius: float = 3.4       # tiles
+    orbit_radius: float = 12.0      # tiles (just inside the gun range: the centre is always in reach)
     taxi_time: float = 3.0          # s: apron -> runway
     roll_time: float = 3.0          # s: runway -> lift-off (and the landing roll)
     flares: int = 2                 # charges
@@ -1161,7 +1164,7 @@ _UNIT_BASE = {
                     weapons=("gunship_cannon", "gunship_gatling"), radius=22, flying=True,
                     ammo=420, ammo_reload=8.0, abilities=("land", "flares"),
                     gunship=GunshipDef(), factions=("raiders",),
-                    description="Heavy four-prop aircraft with a side cannon and a gatling "
+                    description="Heavy four-engine propeller aircraft (a classic plane, no vertical take-off) with a side cannon and a gatling "
                                 "gun. Ordered to a point it circles it and shoots every "
                                 "ground unit and ship in reach (no aircraft). 90 s of fuel "
                                 "and limited ammunition: it lands on its airfield and "
@@ -1596,7 +1599,7 @@ _BUILDING_BASE = {
                                  "take-off roll, and land here to refuel for 800 oil. "
                                  "Helicopters can land on its apron to reload too (up to "
                                  "5 at once) but they take up the room the Gunships need "
-                                 "(a Gunship takes two of the five spots, a helicopter "
+                                 "(a Gunship takes three of the five spots, a helicopter "
                                  "one). Requires {barracks}."),
     # -- content update ------------------------------------------------------
     "com_station": dict(footprint=(2, 2), hp=900, cost=800, build_time=16, power=-40, sight=10,

@@ -5526,7 +5526,7 @@ still follow. A sniper holding a mark never auto-designates. The button shows
 ## 74. Airfield and Gunship (Rust Raiders)
 
 Request: a Raiders-only *airfield* (5 x the size of a heliport, 3000 oil) that houses a new
-heavy aircraft, the *Gunship* (4000 oil; both prices flat, no Raiders discount): four props, a
+heavy aircraft, the *Gunship* (4000 oil; both prices flat, no Raiders discount): four propeller engines (a classic aircraft, no vertical take-off), a
 cannon and a gatling; limited flight time (90 s) and ammunition; circles a point and attacks
 every unit or ship; medium armour; 2 flares against rockets (20 s reload each); can be
 designated; 3 s taxi + 3 s roll before lift-off. Follow-up: helicopters may land on the airfield
@@ -5565,13 +5565,15 @@ to reload (at most 5) - and they block the Gunships' parking.
   charge used (`flare` event: effect + sound); charges come back one at a time (`gs_flare_t`).
 * **Designation**: `_designatable` already accepted any visible enemy unit, so a Coalition
   sniper can designate a flying gunship (test).
-* **Parking and helicopters**: the apron has five spots; `gunship.spots_used` counts two per
-  gunship in `SLOT_STATES` (its bay `gs_slot` = the left spot) and one per helicopter whose
+* **Parking and helicopters**: the apron has five spots; a gunship is a big plane and takes `gunship.BAY_SPOTS` = 3
+  neighbouring ones (it parks on the middle one), so an airfield holds one gunship plus two
+  helicopters; `gunship.spots_used` counts three per
+  gunship in `SLOT_STATES` (its bay `gs_slot` = the left of its three spots) and one per helicopter whose
   `dock_id` is the airfield (`Unit.dock_spot`). `BuildingDef.heli_spots` marks a multi-spot
   landing field: `World.dock_free` / `claim_pad` / `refresh_dock` / `nearest_rearm_pad`,
   `Building.pad_point_for` and `Unit._land_on` / `release_dock` are spot aware (a heliport
   keeps its single pad). Helicopters take the far-end spot first; the sixth waits in the
-  normal pad queue. Production of a gunship waits (`item["wait"] = "room"`) while no two
+  normal pad queue. Production of a gunship waits (`item["wait"] = "room"`) while no three
   neighbouring spots are free, and a returning gunship circles in `hold` until a bay is free.
 * **UI**: the sidebar shows the state, a fuel bar, the flares and what it waits for
   (`world.ability_state` -> `"gunship"`, `hud._gunship_lines`); LAND / RELOAD work (RELOAD
@@ -5581,3 +5583,15 @@ to reload (at most 5) - and they block the Gunships' parking.
 * The AI does not build or fly gunships (it builds no airfield); its helicopters may land on an
   airfield like on a heliport.
 * Tests: `tests/test_v71_airfield_gunship.py` (the file name predates the section number).
+* Model: `_gunship` is a straight-winged propeller plane - fuselage with nose glazing, high
+  wing with four engines and forward propeller blades (static, no rotor), T-tail, tricycle gear;
+  it has no `rotor` (tests: `ROTOR_ROLES` only lists the helicopters).
+* Guns and battle zone: both guns reach `data.GUNSHIP_GUN_RANGE` = 6.0 x 2.1 = 12.6 tiles (the
+  fortified Artillery's range) and the orbit radius is 12 tiles (`GunshipDef.orbit_radius`), so
+  the point it circles is always in reach. AUTO ATTACK (`World.cmd_gunship_auto`, button / key
+  P, `Unit.gs_auto`, saved): off, the aircraft only fires once it has entered the battle zone
+  (`gs_engaged`, within `ENGAGE_FACTOR` = 1.5 x the radius of the circle centre; reset on every
+  new order and after a refuel); on, it shoots on the way out and back as well. The sidebar
+  says which: "Guns cold until the battle zone", "In the battle zone - guns hot",
+  "Auto attack: shoots all the way".
+

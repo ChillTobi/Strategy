@@ -24,7 +24,7 @@ def bank():
 
 TURRET_ROLES = {"buggy", "cannon_truck", "aa_jeep", "heavy", "rocket_truck", "catapult_truck",
                 "patrol_jeep", "ifv", "flame_tank", "corvette", "landing_craft"}
-ROTOR_ROLES = {"light_heli", "heavy_heli", "gunship"}
+ROTOR_ROLES = {"light_heli", "heavy_heli"}   # the gunship is a classic plane: no rotor
 TURRET_BUILDINGS = {"main_building", "light_tower", "cannon_tower", "flak_tower", "harbor"}
 
 

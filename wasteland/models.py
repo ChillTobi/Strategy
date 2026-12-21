@@ -1503,8 +1503,9 @@ def _heavy_heli(f, P) -> UnitModel:
 
 
 def _gunship(f, P) -> UnitModel:
-    """Gunship (section 71): a heavy four-prop aircraft - broad wing, four lift props on
-    nacelles, a side cannon and a gatling on the flank, nose glazing, tail fins."""
+    """Gunship (section 74): a classic heavy propeller aircraft (no vertical take-off):
+    long fuselage with nose glazing, a straight high wing carrying four engines with
+    forward propellers, a T-tail, side cannon and gatling and a tricycle landing gear."""
     coal = f == "coalition"
     m = Model()
     hull_c = P.main if coal else P.rust
@@ -1521,29 +1522,23 @@ def _gunship(f, P) -> UnitModel:
     m.add(hull([(12.0, -3.0, 12.0), (12.0, 3.0, 12.0), (20.0, -1.6, 9.0), (20.0, 1.6, 9.0),
                 (13.0, -2.4, 13.6), (13.0, 2.4, 13.6), (17.0, -1.4, 11.6), (17.0, 1.4, 11.6)],
                P.glass, shine=1.0))
-    # tail: boom, twin fins and a stabiliser
+    # tail: tapering boom, one tall fin with a tailplane on top (T-tail)
     m.add(hull([(-20.0, -3.0, 5.0), (-20.0, 3.0, 5.0), (-20.0, -2.4, 10.0), (-20.0, 2.4, 10.0),
-                (-31.0, -1.0, 7.0), (-31.0, 1.0, 7.0), (-31.0, -0.8, 9.0), (-31.0, 0.8, 9.0)],
+                (-33.0, -1.0, 7.0), (-33.0, 1.0, 7.0), (-33.0, -0.8, 9.5), (-33.0, 0.8, 9.5)],
                hull_c))
-    for sgn in (-1, 1):
-        m.add(box_at(-33.0, sgn * 5.0 - 0.5, 5.0, -26.0, sgn * 5.0 + 0.5, 15.0, hull_c2))
-    m.add(box_at(-33.0, -6.0, 8.6, -26.0, 6.0, 9.6, P.dark))
-    m.add(box_at(-32.4, -5.6, 14.0, -27.0, -4.4, 15.1, (0, 0, 0), team=True))
-    m.add(box_at(-32.4, 4.4, 14.0, -27.0, 5.6, 15.1, (0, 0, 0), team=True))
-    # the broad wing with the engine nacelles, struts and the four lift props
-    m.add(box_at(-8.0, -23.0, 8.0, 8.0, 23.0, 9.6, hull_c2))
-    m.add(box_at(-7.0, -23.2, 8.1, -3.0, -17.0, 9.7, (0, 0, 0), team=True))
-    m.add(box_at(-7.0, 17.0, 8.1, -3.0, 23.2, 9.7, (0, 0, 0), team=True))
-    hubs = [(8.0, -15.5), (8.0, 15.5), (-10.0, -15.5), (-10.0, 15.5)]
-    rotors = []
-    for i, (hx, hy) in enumerate(hubs):
-        m.add(cyl_between((hx - 4.0, hy, 11.2), (hx + 4.0, hy, 11.2), 2.4, 8, P.metal))
-        m.add(cyl_between((hx + 4.0, hy, 11.2), (hx + 5.2, hy, 11.2), 1.6, 8, P.black))
-        m.add(cylinder(1.0, 2.0, 6, P.gun, x=hx, y=hy, z=12.8))
-        m.add(beam((hx, hy, 9.4), (hx, hy, 11.4), 1.6, 1.6, P.dark))
-        rotors.append((hx, hy, 15.4, 8.6, 3 if i % 2 == 0 else -3))
-    m.add(beam((-6.0, -4.0, 9.0), (-6.0, -15.5, 9.6), 2.0, 1.2, P.metal))
-    m.add(beam((-6.0, 4.0, 9.0), (-6.0, 15.5, 9.6), 2.0, 1.2, P.metal))
+    m.add(box_at(-35.0, -0.6, 8.0, -24.0, 0.6, 19.0, hull_c2))
+    m.add(box_at(-34.0, -0.7, 15.0, -27.5, 0.7, 17.6, (0, 0, 0), team=True))
+    m.add(box_at(-35.0, -9.0, 18.4, -27.0, 9.0, 19.6, hull_c2))
+    # the straight high wing with four engine nacelles and forward propellers
+    m.add(box_at(-9.0, -24.0, 10.2, 7.0, 24.0, 11.8, hull_c2))
+    m.add(box_at(-8.0, -24.2, 10.3, -3.5, -17.5, 11.9, (0, 0, 0), team=True))
+    m.add(box_at(-8.0, 17.5, 10.3, -3.5, 24.2, 11.9, (0, 0, 0), team=True))
+    for hy in (-18.0, -9.5, 9.5, 18.0):
+        m.add(cyl_between((-6.0, hy, 9.0), (7.5, hy, 9.0), 2.1, 8, P.metal))
+        m.add(cyl_between((7.5, hy, 9.0), (9.4, hy, 9.0), 1.4, 8, P.black))
+        m.add(box_at(9.0, hy - 0.45, 9.0 - 4.4, 9.5, hy + 0.45, 9.0 + 4.4, P.black))
+        m.add(box_at(9.0, hy - 4.4, 9.0 - 0.45, 9.5, hy + 4.4, 9.0 + 0.45, P.black))
+        m.add(box_at(8.9, hy - 3.0, 9.0 + 3.1, 9.1, hy + 3.0, 9.0 + 3.7, P.hazard))
     # armament on the flanks: the side cannon (left) and the gatling cluster (right)
     m.add(box_at(-6.0, 4.4, 5.0, 8.0, 7.0, 8.4, P.dark))
     m.add(cyl_between((8.0, 5.8, 6.7), (19.5, 5.8, 6.7), 1.1, 8, P.gun))
@@ -1553,19 +1548,19 @@ def _gunship(f, P) -> UnitModel:
         m.add(cyl_between((6.0, -5.8 + dy, 6.0 + dz), (15.5, -5.8 + dy, 6.0 + dz), 0.45, 5,
                           P.gun))
     m.add(cyl_between((15.5, -5.8, 7.0), (16.4, -5.8, 7.0), 1.3, 8, P.black))
-    # ammunition boxes, belly turret fairing and landing gear
+    # ammunition boxes, belly sensor fairing and the tricycle landing gear
     m.add(box_at(-14.0, -5.6, 5.0, -8.0, -4.4, 7.4, P.hazard))
     m.add(box_at(-14.0, 4.4, 5.0, -8.0, 5.6, 7.4, P.hazard))
     m.add(box_at(12.0, -2.0, 2.4, 17.0, 2.0, 4.4, P.metal2))
-    for x, y in ((-10.0, -6.5), (-10.0, 6.5), (10.0, 0.0)):
+    for x, y in ((-6.0, -6.5), (-6.0, 6.5), (10.0, 0.0)):
         m.add(beam((x, y, 4.0), (x, y, 1.6), 1.0, 1.0, P.gun))
         m.add(_wheel(x, y * 1.12, 1.6, 1.4, P, 6, hub=False))
     if not coal:                                                  # welded patch plates
         for x0, y0, x1, y1 in ((-16.0, -4.7, -12.0, 4.7), (0.0, -4.7, 5.0, 4.7)):
             m.add(box_at(x0, y0, 10.4, x1, y1, 12.2, P.plate))
-        m.add(box_at(-2.0, -22.6, 9.6, 6.0, -19.0, 10.4, P.rust3))
-        m.add(box_at(-2.0, 19.0, 9.6, 6.0, 22.6, 10.4, P.rust3))
-    return UnitModel(body=m, rotor=rotors[0], extra_rotors=rotors[1:], muzzle=(21.0, 6.7))
+        m.add(box_at(-2.0, -22.6, 11.8, 6.0, -19.0, 12.5, P.rust3))
+        m.add(box_at(-2.0, 19.0, 11.8, 6.0, 22.6, 12.5, P.rust3))
+    return UnitModel(body=m, muzzle=(21.0, 6.7))
 
 
 def _recon_scanner(f, P) -> UnitModel:
