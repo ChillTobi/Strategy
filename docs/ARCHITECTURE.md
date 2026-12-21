@@ -5345,7 +5345,7 @@ the Trophy System also protects ships. Role ids stay (`oil_tanker`, `corvette`, 
   (`_train_sea_tankers`) trains its first support ship as soon as the naval refinery is placed,
   saves for it and checks it before landing craft and warships. Islands game (seed 5, hard vs
   hard, 900 s): ships at 621 / 651 s, rigs 679 / 723 s, first deliveries 704 / 749 s. AI
-  corvettes stay in Mining; the AI does not load decks.
+  corvettes stay in Mining; the AI does not load decks (since section 71 it does).
 * **Support Ship** (`oil_tanker`, names "Support Ship" / "Support Barge"). `tank_mode` values stay
   `"transport"` (Tanker) and `"mixed"` (Constructor); `cmd_tank_mode` also takes `"tanker"` /
   `"constructor"`. `mixed_capacity` is 0: Constructor loads no oil (`cmd_tank_haul` refuses,
@@ -5424,3 +5424,51 @@ Artillery". All in `wasteland/ai.py`; nothing in the simulation changed.
   (old saves load without them).
 * Tests: `tests/test_v69_ai_fleet_outpost.py`; `test_v57_ai_warships.py` and
   `test_v54_ai_boats.py` adapted to the new numbers.
+
+## 71. AI corvette modules
+
+Request: "Let the AI use the corvette auxiliary mode" (later: "even on easy it equips a few").
+Coalition AI only (`_manage_aux`, called from `_manage_fleet` after the repair split; U-Boats
+have no `"module"` ability). One job at a time, `aux_job` (saved under `"navy"` / `"aux"`).
+
+* **Reasons** (`_aux_wanted`, by priority): a **Longbow** (`rocket_truck`) while enemy aircraft
+  were seen within `AUX_AIR_TILES` (14) of an own ship / support ship / sea rig / the harbor, or
+  a known enemy heliport plus `AUX_AIR_FLEET` (3) enemy aircraft seen in the last 150 s
+  (`aux_air_t`, kept `AUX_AIR_S` = 180 s); a **Bastion** (`heavy`) while a fleet raid aims at a
+  building or a sealift escort meets armed shore buildings (`aux_shore_t`, `AUX_SHORE_S` = 300 s),
+  and on hard (`aux_spare`) on a spare corvette once it has 3+. Otherwise Mining.
+* **How many** (`_aux_cap`): `min(aux_corvettes, max(1, corvettes // 2))`, 0 before `aux_after`:
+  easy 1 from 1200 s and never trains a vehicle for it; normal 1; hard 2 (so with 2+ corvettes
+  at least one stays Mining). Deck vehicles over the cap or without a reason are surplus.
+* **Job** (`_aux_start` / `_aux_drive`; only ready ships on no raid / escort, not during a
+  sealift): `"unload"` (surplus deck: `corvette_unload` at the shore nearest the harbor, the
+  vehicle rejoins home defence) -> `"dock"` (sail to `ship_berth`, `cmd_ship_module` at the Main
+  Dock) -> `"berth"` (wait for the vehicle, sail to `boat_berth(harbor, AUX_BERTH_TILES,
+  ground_from=[vehicle])`) -> `"board"` (`cmd_deck_board`, the human's smart "deck" plan). An
+  empty Auxiliary corvette without use goes back to Mining (`aux_resets`). The job's ship leaves
+  the fleet's ready list; repairs still come first.
+* **Vehicle** (`_aux_vehicles`, military think, before defence / escorts / waves): an own Longbow /
+  Bastion from `home` (no wave, escort, raid ...) within `AUX_VEH_TILES` (40) of the harbor on
+  its land; under attack only one that is not fighting. It leaves `home` (and the repair / salvo
+  managers) and drives to the boarding shore. None at home: production (`_train_aux_vehicle`,
+  after the warships) trains one from spare oil (`AUX_SPARE` 500 over the price, not while
+  defending, once per job; normal / hard only), else the job gives up after `AUX_TRAIN_WAIT`
+  (30 s). Any job gives up after `AUX_JOB_S` (90 s); the next waits `AUX_RETRY_S` (120 s).
+* **Fleet**: auxiliary corvettes raid / escort / guard as before; convoy escorts prefer a Longbow
+  corvette while aircraft are about and take a Bastion one last (`_aux_escort_rank`); only Mining
+  corvettes lay mines (so no reload is paid for the others).
+* **Losses**: `aux_decks` (ship -> deck role at the last look) counts a corvette lost with a
+  vehicle aboard (`aux_losses`); a lost job ship ends the job.
+* Counters in `navy`: `aux_equips`, `aux_unloads`, `aux_fails`, `aux_losses`, `aux_trains`,
+  `aux_resets`, `aux_t` (first boarding).
+* Islands game (seed 4, hard vs hard, 900 s, `test_v57` whole game): the Coalition's corvettes
+  come at 720 s; one Longbow job (enemy aircraft over the harbor) started at 722 s and gave up at
+  752 s - no Longbow at home and production defended the base - so no auxiliary corvette that
+  game; the game, its save / load check and the other counters are unchanged.
+* Tests: `tests/test_v64_ai_aux.py`.
+
+Under attack the production trains no deck vehicle, except a Longbow for an
+anti-aircraft job (it defends the base on its way to the dock).
+
+Main's anti-air posts (section 70) fortify up to `aa_posts` home Longbows first: a
+deck Longbow is only taken when one more than that stands at home.

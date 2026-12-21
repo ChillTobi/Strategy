@@ -41,7 +41,10 @@ mountains are extruded, and everything casts shadows.
   computer players do both: they airlift their first waves, build a Main Dock
   and sail the later ones over, and they add warships: Corvettes for the
   Coalition, U-Boats for the Raiders, which guard the dock, escort the
-  crossings and raid the enemy's ships, dock and shore). On the other
+  crossings and raid the enemy's ships, dock and shore; a Coalition computer
+  player switches a Corvette to Auxiliary and puts a Longbow on it when enemy
+  aircraft show up over its waters, or a Bastion for shore raids, and back to
+  Mining once that is over - easy ones only late and with one corvette). On the other
   layouts a computer player builds a Main Dock and warships only when the water
   is worth it: enemy ships showed up on the water next to its base, or (normal
   and hard) that water reaches the enemy base. Bridges can be blown up and rebuilt by
