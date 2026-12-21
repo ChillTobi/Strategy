@@ -7478,8 +7478,10 @@ class AIController:
 
     def _aux_can_train(self, kind: str) -> bool:
         w = self.world
+        # under attack production trains nothing for the deck - except a Longbow
+        # against aircraft, which defends the base on its way to the dock too
         if not self.prof.get("aux_train", False) or not w.can_produce(self.pid, kind)[0] \
-                or self.time - self.threat_t < 8.0:     # (production trains none then)
+                or (self.time - self.threat_t < 8.0 and kind != "rocket_truck"):
             return False
         cost = data.unit_def(self.faction, kind).cost
         return w.players[self.pid].oil >= cost + AUX_SPARE
@@ -7565,7 +7567,8 @@ class AIController:
         """Production: the equip job found no deck vehicle at home - train one
         (``aux_train`` profiles only, from spare oil, once per job)."""
         j = self.aux_job
-        if j is None or not j["kind"] or not j["need"] or j["trained"] or defending:
+        if j is None or not j["kind"] or not j["need"] or j["trained"] or (
+                defending and j["kind"] != "rocket_truck"):
             return False
         kind = j["kind"]
         if queued(kind):

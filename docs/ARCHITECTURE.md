@@ -5426,3 +5426,6 @@ have no `"module"` ability). One job at a time, `aux_job` (saved under `"navy"` 
   752 s - no Longbow at home and production defended the base - so no auxiliary corvette that
   game; the game, its save / load check and the other counters are unchanged.
 * Tests: `tests/test_v64_ai_aux.py`.
+
+Under attack the production trains no deck vehicle, except a Longbow for an
+anti-aircraft job (it defends the base on its way to the dock).
