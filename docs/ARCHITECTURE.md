@@ -5315,3 +5315,43 @@ center. The map in general does not need symmetric appearance".
   players, small to huge): one water body and every base reachable by ground on all; 8 maps still
   needed a short ford.
 - Tests: `tests/test_v68_lake_channels.py`; section 67's tests now pin generator 6.
+
+## 69. AI: fleet patrols, marks from the sea, Recon Outpost, Longbow anti-air posts
+Requests: "check the AI use of Ships, still not the best", "let AI use Sniper and
+Recon Outposts with Artillery strikes", "deploy the Longbow as Anti-Air. Also deploy
+Artillery". All in `wasteland/ai.py`; nothing in the simulation changed.
+
+* **Profiles** (`PROFILES`): `navy_sweep` (normal / hard), `outposts` (0 / 1 / 1),
+  `aa_posts` (0 / 1 / 2), `artillery` 0 / 2 / 3 (was 0 / 1 / 2), `warships` 1 / 3 / 5
+  (was 1 / 2 / 4), `navy_after` 960 / 420 / 300 s (was 960 / 540 / 420).
+* **Patrols** (`fleet["kind"] == "sweep"`): `_fleet_start_raid` finds no target ->
+  `_fleet_start_sweep`: `_sweep_points` picks up to `FLEET_SWEEP_POINTS` water spots of
+  the ships' water body on the enemy's side (grid of `FLEET_SWEEP_STEP` tiles, the one
+  nearest to the enemy base first, then far apart), `_fleet_drive_sweep` attack-moves
+  leg by leg (`FLEET_SWEEP_ARRIVE`, `FLEET_SWEEP_LEG`); a target from `_fleet_target`
+  turns the patrol into a raid.  One ship stays home when three or more are ready;
+  ships finished meanwhile join on the first leg.  `FLEET_SWEEP_PAUSE` between patrols.
+  Counter `navy["sweeps"]`; the fleet dict saves `pts`, `i`, `wt`.
+* **Sea mines**: wanted from the first Corvette (was the second), score 4.5, and they do
+  not use up the `upgrades` budget (`_manage_research`).  On Islands a missing landing
+  craft is replaced before more warships are bought (`_train_warships`).
+* **Marks from the sea**: `_manage_snipers` adds ships with `mark_ready` to the mark
+  artillery, `_arty_mark_range` gives their reach, `_bombard_marks` checks `mark_ready`
+  (not `fortified`); `_manage_fleet` leaves a ship with order `bombard` alone.
+* **Recon Outpost** (`self.outpost`, `_manage_outpost`, states `board` -> `move` ->
+  `post` -> `back`): needs `_outpost_possible` (profile, Patrol Jeep with an
+  `OutpostDef`, the upgrade on offer), Recon Drop researched (score 5.6 once home
+  artillery or a Corvette exists), home artillery, `OUTPOST_AFTER`.  Two extra snipers
+  are trained (`_outpost_crew_wanted`).  `_outpost_spot`: `OUTPOST_TILES` ahead of the
+  home artillery, `OUTPOST_SIDE` off the way, out of known danger - what it marks is in
+  the artillery's rings.  At its post `_mark_for(jeep, arty)` runs every think.  Below
+  `OUTPOST_RETREAT_HP` it folds up and drives home; `OUTPOST_RETRY` before the next.
+* **Longbow anti-air posts** (`self.aa_posts`, `_manage_aa_posts`): while
+  `air_seen_t` is younger than `AA_POST_KEEP`, up to `aa_posts` home Longbows
+  (`_is_aa_tank`) fortify next to the base core; afterwards they undeploy.
+  `_is_artillery_truck` no longer counts units with `mark_when == "mobile"` (a Longbow
+  was taken as home artillery and fortified into its air-only mode at the front).
+* Saves: `outpost`, `outpost_next_t`, `outposts_formed`, `aa_posts`, `sweep_next_t`
+  (old saves load without them).
+* Tests: `tests/test_v69_ai_fleet_outpost.py`; `test_v57_ai_warships.py` and
+  `test_v54_ai_boats.py` adapted to the new numbers.

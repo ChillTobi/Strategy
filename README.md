@@ -1031,6 +1031,27 @@ the slow AI-vs-AI match matrix, set `WASTELAND_SLOW_TESTS=1`.
 
 GNU Affero General Public License v3.0, see [LICENSE](LICENSE).
 
+## Computer opponent: fleet patrols, Recon Outpost, anti-air Longbows
+
+On normal and hard the computer opponent now:
+
+* **patrols with its ships.** When no target at the water is known, its ready
+  warships sail a patrol over the enemy's side of their water and attack
+  what they find (ships, sea rigs, docks, buildings at the shore). One ship
+  stays at the dock when three or more sail. Navies come earlier and are one
+  ship bigger; Sea Mines are researched from the first Corvette on.
+* **shells marks from the sea.** Corvettes fire at sniper and outpost marks
+  in their reach.
+* **keeps a Recon Outpost** (Coalition, after Recon Drop): two snipers board
+  a Patrol Jeep, it hides a little ahead of the home artillery, fortifies and
+  marks targets for artillery strikes. Badly damaged it drives home.
+* **deploys Longbows as anti-air.** While enemy aircraft are about, one
+  (normal) or two (hard) Longbows fortify next to the base; they fold up
+  again a few minutes after the last aircraft was seen.
+* **deploys more artillery** at the front of its base (normal 2, hard 3).
+
+The easy opponent does none of this.
+
 ## Mountains, dozer blade and tank destroyer
 
 * **Artillery behind mountains.** Lobbed weapons (artillery, rocket truck, Barrel Slinger) can't fire over a `MOUNTAIN` tile: units don't pick
