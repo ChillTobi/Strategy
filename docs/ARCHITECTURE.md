@@ -5472,3 +5472,40 @@ anti-aircraft job (it defends the base on its way to the dock).
 
 Main's anti-air posts (section 70) fortify up to `aa_posts` home Longbows first: a
 deck Longbow is only taken when one more than that stands at home.
+
+## 72. Crane builds Main Dock, Refinery and Oil Depot
+
+Request: "A construction ship can also build a Main Dock, Refinery and Depot. The Depot can also
+be placed in the water". The "construction ship" is the Support Ship (`oil_tanker`) in
+Constructor mode (section 69); the Main Dock is `harbor`, the Depot `oil_reservoir`.
+
+* **Menu**: `data.construction_menu(faction, naval=True)` lists every building that has a
+  `water_mode`, in `data.CRANE_MENU_ORDER`: Sea Oil Rig, Main Dock, Refinery, Oil Reservoir,
+  Cannon Tower, Sea Wall. The bulldozer menu is unchanged. `Hud._crane_price` shows the water
+  price of the "dual" cannon tower (1000); the dock, refinery and depot show their plain price
+  (a refinery partly in the water costs `naval_cost` 2500, `World.build_cost`). The tooltip adds
+  a "Crane: ..." line.
+* **Dock / Refinery by a crane** (`World.placement_problem`): the footprint rules of
+  `"shore"` / `"partial"` are those of the bulldozer; a naval builder now only has to reach open
+  water next to the site (`npf` component of the ship, work range as for all crane jobs,
+  `ship_build_spot`). A site whose ring has no open water (refinery on dry land) is refused with
+  `CRANE_NO_WATER_REASON` ("No open water next to it for the ship"); a ship in another water
+  body gets "The support ship cannot reach this place". A crane refuses buildings with no water
+  mode (`CRANE_NOT_THIS_REASON`). `cmd_build` with a ship in Tanker mode emits
+  `CRANE_NEEDED_REASON`.
+* **Oil Reservoir** (`water_mode "dual"`, price 300 in both places: `_NO_WATER_SURCHARGE` keeps
+  the cannon tower's surcharge off it): a crane builds it on all-water tiles (same rules as the
+  cannon tower: no bridge, no land tile), a bulldozer on land; without a builder the tile
+  decides. The contact rule (`_depot_contact`: an own refinery, also one with a water dock, or an
+  own reservoir, on land or in the water) is unchanged. It is a normal building: `oil_store` 1000
+  counts for `oil_capacity` once complete, `explodes_with_oil`, sellable, repairable, targetable;
+  it blocks `npf` like any building in the water (and is no dock: tankers unload only at a
+  refinery standing in the water, harvester paths use `pf` and are untouched).
+* **AI**: unchanged; a computer player's reservoir and refinery placement still uses bulldozers
+  and land tiles (an AI is refused water tiles of a "dual" building without `wet=True`).
+* **Input / look**: `InputHandler._builders_for` picks ships for sea buildings and for "dual"
+  ones on a water tile, bulldozers otherwise; `placement_info` judges the ghost with that builder
+  (green / red tiles in the water for the cannon tower and depot too). The depot in the water
+  stands on the same concrete caisson as the water cannon tower (`sprites.waterfront_decal`,
+  `WorldRenderer.WATERFRONT_ROLES`); the Main Dock and Refinery models are unchanged.
+* Tests: `tests/test_v65_crane_depot.py` (and the menu lines of `tests/test_v63_naval3.py`).
