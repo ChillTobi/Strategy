@@ -278,10 +278,30 @@ def test_designate_refusal_and_right_click_clear(app):
     assert g.input.target_mode == "designate"
     click(app, screen_of(g, foe))
     assert w.designation_of(sn.id) is not None
-    # right-click on the button clears it
+    # the button now reads LASER OFF: a left click clears the designation
     b = abil(g, "designate")
-    click(app, b.rect.center, button=3)
+    assert b.name == "LASER OFF"
+    click(app, b.rect.center)
     assert w.designation_of(sn.id) is None
+
+
+def test_right_click_on_designate_toggles_auto_designate(app):
+    g = app.top
+    w = g.world
+    sn, foe = sniper_and_target(app, dist=8)
+    select(app, [sn])
+    b = abil(g, "designate")
+    assert b.status == "READY" and not sn.auto_designate
+    click(app, b.rect.center, button=3)
+    assert sn.auto_designate
+    assert abil(g, "designate").status == "AUTO READY"
+    for _ in range(60):
+        app.step(1 / 60)
+    assert w.designation_of(sn.id) is not None            # it picked the enemy by itself
+    assert abil(g, "designate").status.startswith("AUTO ")
+    click(app, abil(g, "designate").rect.center, button=3)
+    assert not sn.auto_designate
+    assert w.designation_of(sn.id) is None                # its own designation ends with it
 
 
 def test_enemy_designation_warns_the_target_owner(app):

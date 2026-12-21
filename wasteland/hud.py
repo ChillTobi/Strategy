@@ -2121,11 +2121,15 @@ class Sidebar:
                             for u in live)
             b.status = "FOLLOWING" if following else "ON TARGET"
             b.status_col = Theme.AMBER_GLOW if following else Theme.BAD
+            if units and all(u.auto_designate for u in units):
+                b.status = "AUTO " + b.status
         else:
             b.name = "DESIGNATE"
             b.active = targeting
             if live:
                 b.status, b.status_col = f"{len(live)}/{len(units)} ON", Theme.AMBER
+            elif units and all(u.auto_designate for u in units):
+                b.status, b.status_col = "AUTO READY", Theme.GOOD
             else:
                 b.status, b.status_col = "READY", Theme.GOOD
 
@@ -2620,11 +2624,16 @@ class Sidebar:
         self._refresh_ability(b)
         if button == 3:
             if b.role == "designate":
-                # right-click: cancel the target mode and clear the designations
+                # right-click: cancel the target mode and switch AUTO DESIGNATE (a
+                # sniper / Recon Outpost designates enemies in reach by itself) on / off
                 if inp.target_mode == b.role:
                     inp.cancel_target_mode()
-                for u in self._designating(units):
-                    world.cmd_clear_designation(u.id)
+                if units:
+                    on = not all(u.auto_designate for u in units)
+                    world.cmd_auto_designate([u.id for u in units], on)
+                    self.notify("Auto designate " + ("ON" if on else "OFF"), "info")
+                    if snd:
+                        snd.play("click", 0.6)
             elif b.role in TARGET_ABILITIES and inp.target_mode == b.role:
                 inp.cancel_target_mode()
             elif b.role in ("sell", "sell_unit"):
@@ -3356,6 +3365,9 @@ class Sidebar:
                           + "The sniper holds its fire and follows the target when it gets "
                           "out of range (moving can reveal it). It ends when you clear it, "
                           "give a new order, either dies or a missile hits.", D))
+            lines.append(("Right-click switches AUTO DESIGNATE: an idle sniper or fortified "
+                          "Recon Outpost picks the most valuable enemy in reach by itself "
+                          "(it never chases).", D))
             if b.name == "LASER OFF":
                 lines.append((f"{key}clears the designation.", D))
             else:
