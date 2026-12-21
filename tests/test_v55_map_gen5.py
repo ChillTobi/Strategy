@@ -34,8 +34,8 @@ def maps():
 
 
 def test_new_games_use_generator_5():
-    assert GENERATOR_VERSION == 5
-    m = _gen(3, "medium", 2, generator=GENERATOR_VERSION)
+    assert GENERATOR_VERSION >= 5           # (6: connected lakes, section 67)
+    m = _gen(3, "medium", 2, generator=5)
     assert m.generator == 5 and m.to_dict()["generator"] == 5
 
 
@@ -328,7 +328,7 @@ def test_generator_5_game_save_and_load(tmp_path, monkeypatch):
     monkeypatch.setenv("WASTELAND_HOME", str(tmp_path))
     from wasteland import saveload
     from wasteland.world import World
-    w = World(4, "small", fog_of_war=False, water="high")
+    w = World(4, "small", fog_of_war=False, water="high", generator=5)
     assert w.map.generator == 5
     path = saveload.save_game(str(tmp_path / "gen5.json"), w)
     w2, _ais, _meta = saveload.load_game(path)

@@ -5273,3 +5273,23 @@ Request: "The cannon boat has to go back to reload the seamines".
 - HUD: the RELOAD button shows `MINES have/cap` or `LOADING`; LAY MINE shows the stock. The AI only lays mines
   with `s.mines > 0`. `mines`/`mine_rl` are saved; old saves load with a full stock.
 - Tests: `tests/test_v66_mine_reload.py`.
+
+
+## 67. Connected water on "lakes" maps
+Request: "When the map is with lakes, all the water shall still be connected".
+- `GENERATOR_VERSION` 6. Older saves keep their generator and regenerate as before; only water "lakes"
+  changes, and its terrain tiles stay identical to generator 5.
+- `_Generator.join_lake_water` (last step of `_run_v2`): every bridge on the map is high (ships pass
+  under), then each separate water body (a sea, a river cut by its dry gap, a pond) is joined to the
+  largest one by the cheapest ford over land, three tiles wide. Ford tiles are `GameMap.shallow`
+  (derived, never saved): land for ground units, water for ships (`ship_blocked` is False), never
+  buildable (`buildable`, `is_shallow`). So the "every start joined by land with every bridge down"
+  rule of section 48 still holds.
+- Fords keep off oil fields, landmarks and ruins (with a margin, as tall scenery reaches north), and
+  stay `SHALLOW_START_KEEP` (9) tiles from the starts. Tiers: railways, plateaus and ramps only if
+  nothing else reaches the body, then down to `SHALLOW_START_NEAR` (4.5) tiles from a start. A body
+  no ford can reach would dry up; that never happened in the sweeps (96 maps, 2-4 players,
+  small to huge).
+- Terrain (`terrain.py`): `_draw_shallows` paints thin water with soft banks and ripples over the
+  ground, no decals on fords; the minimap tints them towards water.
+- Tests: `tests/test_v67_connected_lakes.py`.

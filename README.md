@@ -33,7 +33,8 @@ mountains are extruded, and everything casts shadows.
   central lake or diagonal bands), **Lakes** (great lakes or inland seas
   too wide to shoot across and never bridged, plus narrow rivers with
   bridges; every base is still reachable by land, even with every bridge
-  down) and **Islands** (everybody on an own island; ground units cross
+  down; all the water is joined for ships: bridges are high and shallow
+  fords - land for ground units, water for ships - link the lakes and rivers) and **Islands** (everybody on an own island; ground units cross
   only in transport helicopters or in Landing Craft from a Main Dock - the
   computer players do both: they airlift their first waves, build a Main Dock
   and sail the later ones over, and they add warships: Corvettes for the
