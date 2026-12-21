@@ -361,7 +361,8 @@ def weapon_text(d, weapon_ids=None) -> str:
     the weapons a unit carries right now when they differ from the definition's
     (a Hawk with its tank rockets loaded, a fortified Rocket Tank)."""
     ids = tuple(d.weapons) if weapon_ids is None else tuple(weapon_ids)
-    parts = [data.WEAPONS[w].name + _target_kinds((w,)) + _min_range_text(w)
+    parts = [data.WEAPONS[w].name + (" (designated targets)" if data.WEAPONS[w].designated_only
+                                     else _target_kinds((w,)) + _min_range_text(w))
              for w in ids]
     if ids != tuple(d.weapons):
         return ", ".join(parts) or "Unarmed"
@@ -392,7 +393,7 @@ def _fire_traits(weapon_ids) -> List[str]:
 
 def _target_kinds(weapon_ids) -> str:
     """" (air only)" / " (ground only)" for single-domain weapons, else ""."""
-    ws = [data.WEAPONS[w] for w in weapon_ids]
+    ws = [data.WEAPONS[w] for w in weapon_ids if not data.WEAPONS[w].designated_only]
     if ws and not any(w.targets_ground for w in ws):
         return " (air only)"
     if ws and not any(w.targets_air for w in ws):
@@ -3273,7 +3274,7 @@ class Sidebar:
             units = self._ability_units("designate")
             rng = self.game.world.ability_state(units[0].id).get("designate", {}).get(
                 "range", 0.0) if units else 0.0
-            lines.append(("Laser-designate one enemy vehicle or soldier (not aircraft or "
+            lines.append(("Laser-designate one enemy vehicle, soldier or aircraft (not "
                           "buildings) for your cruise missile: a red dot marks it - its owner "
                           "sees it too - and it stays visible to you. LAUNCH at it (or "
                           "TARGET DESIGNATED at the launcher) for a homing missile.", T))

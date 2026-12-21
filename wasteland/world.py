@@ -98,7 +98,7 @@ OFFSHORE_OIL_REASON = "Offshore oil - needs a Sea Oil Rig"
 OFFSHORE_FIELD_NOTE = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Oil Tanker)"
 #: sniper designation refusals (section 14)
 DESIGNATE_RANGE_REASON = "Out of range"
-DESIGNATE_TARGET_REASON = "Designate an enemy vehicle or soldier"
+DESIGNATE_TARGET_REASON = "Designate an enemy vehicle, soldier or aircraft"
 #: nothing can be built inside a nuclear plant's radiation zone (section 46)
 RADIATION_BUILD_REASON = "Radiation - cannot build here"
 URANIUM_CRATE_BUILD_REASON = "A uranium crate lies here"
@@ -650,6 +650,7 @@ class World(StormMixin, BridgeMixin):
         # sandstorm: the shared weapon range factor (the Sand Mutant sees and
         # shoots through the dust)
         e._storm = None if getattr(e.defn, "storm_immune", False) else self._storm_box
+        e._dzw = self                 # designated-only weapons ask the world (Longbow)
 
     def _all_entities(self):
         """Every entity, also those outside ``entities``: transport / jeep
@@ -4566,7 +4567,7 @@ class World(StormMixin, BridgeMixin):
             return "Fortify the Recon Outpost first"
         if t is None or not t.alive or t.kind != "unit" or t.carried_by is not None:
             return DESIGNATE_TARGET_REASON
-        if t.owner == u.owner or t.is_air or t.defn.is_object:
+        if t.owner == u.owner or t.defn.is_object:
             return DESIGNATE_TARGET_REASON
         if t.hidden:
             return "Target not visible"
@@ -4768,7 +4769,7 @@ class World(StormMixin, BridgeMixin):
             return False
         f = u.defn.fortify
         return f is not None and f.mark_range_mult > 0.0 and any(
-            w.targets_ground for w in u.weapons)
+            w.targets_ground and not w.designated_only for w in u.weapons)
 
     def _artillery_rings(self, pid: int, defn: data.UnitDef,
                          radius: float = 0.0, long_shell: bool = False) -> Tuple[float, float]:
@@ -4787,7 +4788,8 @@ class World(StormMixin, BridgeMixin):
         upg = self.upgrade_factor(pid, defn.role, "range_mult")
         outer = rng * upg * f.mark_range_mult
         if long_shell:
-            outer *= data.SHELL_LONG_MARK_RANGE     # long-range shells (section 35)
+            outer *= (data.SHIP_LONG_MARK_RANGE if defn.naval      # ships: only +50 %
+                      else data.SHELL_LONG_MARK_RANGE)  # long-range shells (section 35)
         inner = max([f.min_range_px] + [w.min_range_px for w in weapons if w.targets_ground])
         if f.mark_inner_ref > 0.0:
             ref, spread = rng * upg * f.mark_inner_ref, radius

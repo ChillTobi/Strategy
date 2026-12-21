@@ -36,13 +36,13 @@ def test_coalition_rocket_tank_data():
     h = data.unit_def("coalition", "heavy")
     assert d.name == "Longbow Rocket Tank" and d.armor == "medium"
     assert d.speed == h.speed and d.salvo is None and not d.can_salvo
-    assert d.weapons == ("tank_rocket",) and "com_station" in d.prereqs and d.cost == 800
+    assert d.weapons == ("tank_rocket", "tank_rocket_dz_air") and "com_station" in d.prereqs and d.cost == 800
     w = data.WEAPONS["tank_rocket"]
     assert w.targets_ground and not w.targets_air
     assert w.damage > data.WEAPONS["guided_rocket"].damage
     assert w.cooldown > data.WEAPONS["guided_rocket"].cooldown       # a higher reload time
     f = d.fortify
-    assert f.range_mult == 1.5 and f.fortified_weapons == ("tank_rocket_aa",)
+    assert f.range_mult == 1.5 and f.fortified_weapons == ("tank_rocket_aa", "tank_rocket_dz_ground")
     aa = data.WEAPONS["tank_rocket_aa"]
     assert aa.targets_air and not aa.targets_ground
     r = data.unit_def("raiders", "rocket_truck")
@@ -52,10 +52,10 @@ def test_coalition_rocket_tank_data():
 def test_fortified_rocket_tank_shoots_only_air_with_more_range():
     w = arena()
     t = w.spawn_unit(0, "rocket_truck", T(20), T(20))
-    assert [x.id for x in t.weapons] == ["tank_rocket"]
+    assert [x.id for x in t.weapons] == ["tank_rocket", "tank_rocket_dz_air"]
     w.cmd_fortify([t.id], True)
     run(w, 3.5)
-    assert t.fortified and [x.id for x in t.weapons] == ["tank_rocket_aa"]
+    assert t.fortified and [x.id for x in t.weapons] == ["tank_rocket_aa", "tank_rocket_dz_ground"]
     assert t.range_mult == pytest.approx(1.5)
     foe = w.spawn_unit(1, "soldier", t.x + 5 * TILE, t.y)
     foe.hold_fire = True
@@ -64,7 +64,7 @@ def test_fortified_rocket_tank_shoots_only_air_with_more_range():
     assert foe.hp == hp                                   # no ground fire while fortified
     w.cmd_fortify([t.id], False)
     run(w, 3.5)
-    assert t.fortify_state == "" and [x.id for x in t.weapons] == ["tank_rocket"]
+    assert t.fortify_state == "" and [x.id for x in t.weapons] == ["tank_rocket", "tank_rocket_dz_air"]
 
 
 def test_rocket_tank_fires_at_a_ground_target_slowly():
@@ -237,7 +237,7 @@ def test_save_load_keeps_shell_fortified_tank_and_upgrades():
     w2 = World.from_dict(json.loads(json.dumps(w.to_dict())))
     a2, t2 = w2.get(a.id), w2.get(t.id)
     assert a2.shell == "long" and a2.shell_long
-    assert t2.fortified and [x.id for x in t2.weapons] == ["tank_rocket_aa"]
+    assert t2.fortified and [x.id for x in t2.weapons] == ["tank_rocket_aa", "tank_rocket_dz_ground"]
 
 
 # ------------------------------------------------- rig under construction

@@ -2966,7 +2966,8 @@ class AIController:
             n += 1
             if role in FIRE_ROLES:
                 mix["fire"] += 1        # (also counted in its class below)
-            if not d.flying and any(data.WEAPONS[wid].targets_air for wid in d.weapons):
+            if not d.flying and any(data.WEAPONS[wid].targets_air and not data.WEAPONS[wid].designated_only
+                                          for wid in d.weapons):
                 mix["aa"] += 1          # ground anti-air (also counted below)
             if d.flying:
                 mix["air"] += 1
@@ -2994,7 +2995,8 @@ class AIController:
         if air_raid:
             # aircraft over the base: only units that can shoot back
             anti_air = [r for r in avail if any(
-                data.WEAPONS[wid].targets_air for wid in data.unit_def(self.faction, r).weapons)]
+                data.WEAPONS[wid].targets_air and not data.WEAPONS[wid].designated_only
+                for wid in data.unit_def(self.faction, r).weapons)]
             if anti_air:
                 if self.next_unit not in anti_air:
                     self.next_unit = None
@@ -4390,8 +4392,10 @@ class AIController:
         enemies = set(self._enemy_pids())
         # only what the wave can actually shoot at (helicopters cannot hit
         # aircraft: two heli waves must not freeze facing each other)
-        hits_air = any(wp.targets_air for u in units for wp in u.weapons)
-        hits_ground = any(wp.targets_ground for u in units for wp in u.weapons)
+        hits_air = any(wp.targets_air and not wp.designated_only
+                       for u in units for wp in u.weapons)
+        hits_ground = any(wp.targets_ground and not wp.designated_only
+                          for u in units for wp in u.weapons)
         near = [e for e in w.entities_in_radius(cx, cy, radius)
                 if e.owner in enemies and e.alive and (hits_air if e.is_air else hits_ground)
                 and w.is_visible_to(e, self.pid)]

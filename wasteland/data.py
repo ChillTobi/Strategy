@@ -195,6 +195,8 @@ class WeaponDef:
     indirect: bool = False       # lobbed over walls (artillery, rocket truck, catapult,
                                  # bombs, missiles); every other weapon is blocked by walls
     naval_only: bool = False     # torpedoes: only ships and buildings standing in the water
+    #: fires only at a target an own sniper designates (the Longbow's extra rockets)
+    designated_only: bool = False
 
     @property
     def range_px(self) -> float:
@@ -218,6 +220,8 @@ LONGBOW_DESIGNATED_DAMAGE = 1.25
 SHELL_LONG_RANGE = 1.5
 SHELL_LONG_DAMAGE = 0.85
 SHELL_LONG_MARK_RANGE = 3.0
+#: ships (Corvette) with long shells: only +50 % of the mark reach (Artillery: x3)
+SHIP_LONG_MARK_RANGE = 1.5
 SHELL_LONG_PRECISION = 0.6
 SHELL_BLAST_SPLASH = 1.15
 # defence cannons (the cannon tower) are poor against infantry: 10 % less damage and
@@ -298,6 +302,14 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               targets_air=False, turret=True, splash=22, indirect=True),
     WeaponDef("tank_rocket_aa", "AA Rocket", 130, 9.6, 3.2, "rocket", "rocket", 380,
               targets_ground=False, targets_air=True, turret=True, indirect=True),
+    # the same rocket at a sniper-DESIGNATED target of the other layer: mobile it also hits a
+    # designated aircraft, fortified it also hits a designated ground unit
+    WeaponDef("tank_rocket_dz_air", "Designated Rocket", 130, 9.6, 4.5, "rocket", "rocket", 340,
+              targets_ground=False, targets_air=True, turret=True, indirect=True,
+              designated_only=True),
+    WeaponDef("tank_rocket_dz_ground", "Designated Rocket", 130, 9.6, 4.5, "rocket", "rocket",
+              340, targets_ground=True, targets_air=False, turret=True, splash=22,
+              indirect=True, designated_only=True),
     # not auto-fired: used by the salvo ability (SalvoDef) and the bomb load (BombDef)
     WeaponDef("salvo_rocket", "Salvo Rocket", 75, 12.0, 0.0, "he", "rocket", 420,
               splash=28, arc=90.0, indirect=True),
@@ -1229,18 +1241,19 @@ _RAIDER_IMMUNE = {"flamethrower": ("flame",)}
 #: the Coalition "Longbow Rocket Tank" (section 35): medium armour, ONE heavy rocket that
 #: reloads slowly, no salvo; mobile it fires at ground targets (a sniper-designated one from
 #: 1.5x as far, +25 % damage) and bombards sniper marks, fortified (3 s) it shoots air targets
-#: only, 1.5x as far; both rockets reach 9.6 tiles (+20 %, the mark reach stays ~14.4 tiles)
+#: only (and designated ground ones), 1.5x as far; both rockets reach 9.6 tiles (+20 %, the mark reach stays ~14.4 tiles)
 _COALITION_ROCKET_TANK = dict(
-    hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket",), salvo=None,
+    hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
     abilities=("fortify", "hold_fire"), crushes=True, designated_fire=True,
-    fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa",),
+    fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa", "tank_rocket_dz_ground"),
                        mark_range_mult=1.5, mark_when="mobile", mark_precision=0.5,
                        mark_splash=26.0, mark_scatter=0.2),
     description="Medium rocket tank (as fast as the Bastion Tank). One heavy rocket, slow to "
                 "reload: ground targets, sniper-designated ones from 1.5x as far for 25% more "
                 "damage, and sniper "
-                "marks (FIRE AT MARK). Fortified (3 s) it shoots only air targets, 1.5x as "
-                "far. Requires {com_station}.",
+                "marks (FIRE AT MARK). Fortified (3 s) it shoots air targets, 1.5x as "
+                "far. Sniper-designated targets are hit in both modes - aircraft too, and "
+                "fortified also ground units. Requires {com_station}.",
 )
 
 
@@ -2035,7 +2048,7 @@ _UPGRADE_BASE = {
                             description="The Artillery can switch its shells (SHELL button). "
                                         "Blast shells: +15 % blast damage. Long-range shells: "
                                         "+50 % range, 15 % less damage, no blast, more precise "
-                                        "at a sniper mark and 3x the mark reach."),
+                                        "at a sniper mark and 3x the mark reach (ships: 1.5x)."),
 }
 
 #: upgrade ids in menu order

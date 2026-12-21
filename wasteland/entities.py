@@ -195,6 +195,7 @@ class Entity:
     _lvw = 0
     #: sandstorm weapon range factor box (``World._storm_box``; None: not hindered)
     _storm = None
+    _dzw = None               # the world, for designated-only weapons (Longbow)
 
     def __init__(self, eid: int, owner: int, faction: str, role: str, defn, x: float, y: float):
         self.id = eid
@@ -384,9 +385,18 @@ class Entity:
             return bool(target.defn.naval)
         return bool(getattr(target, "in_water", False))
 
+    def _dz_ok(self, w: data.WeaponDef, target: "Entity") -> bool:
+        """A designated-only weapon needs a target an own sniper designates."""
+        if not w.designated_only:
+            return True
+        world = self._dzw
+        return world is not None and world.is_designated(target.id, self.owner)
+
     def weapon_hits(self, w: data.WeaponDef, target: "Entity") -> bool:
         """Can weapon ``w`` hit ``target`` (air/ground layer)?"""
         if w.naval_only and not self._wet(target):
+            return False
+        if w.designated_only and not self._dz_ok(w, target):
             return False
         return w.targets_air if target.air_layer else w.targets_ground
 
@@ -396,7 +406,7 @@ class Entity:
         for w in self.weapons:
             if w.naval_only and not self._wet(target):
                 continue
-            if (w.targets_air if air else w.targets_ground):
+            if (w.targets_air if air else w.targets_ground) and self._dz_ok(w, target):
                 return True
         return False
 
@@ -407,7 +417,8 @@ class Entity:
         for w in self.weapons:
             if w.naval_only and not self._wet(target):
                 continue
-            if (w.targets_air if air else w.targets_ground) and w.range_px > best:
+            if ((w.targets_air if air else w.targets_ground) and w.range_px > best
+                    and self._dz_ok(w, target)):
                 best = w.range_px
         if self._lv is not None:
             return best * self.range_mult * self.elev_mult(target)
@@ -418,13 +429,15 @@ class Entity:
 
     def ground_range(self) -> float:
         """Longest range (px) of the weapons that hit the ground (0: none)."""
-        return max((w.range_px for w in self.weapons if w.targets_ground),
+        return max((w.range_px for w in self.weapons
+                    if w.targets_ground and not w.designated_only),
                    default=0.0) * self.range_mult
 
     def can_hurt_bridges(self) -> bool:
         """Has a ground weapon that damages a bridge deck (section 32; machine
         guns, flamers and sniper rifles do not)?"""
-        return any(w.targets_ground and data.bridge_damage_multiplier(w.warhead) > 0.0
+        return any(w.targets_ground and not w.designated_only
+                   and data.bridge_damage_multiplier(w.warhead) > 0.0
                    for w in self.weapons)
 
     def weapon_min_range(self, w: data.WeaponDef, air: bool = False) -> float:
@@ -449,7 +462,8 @@ class Entity:
         """Minimum range (px) of the ground weapons (0: none)."""
         if not self.has_min_range:
             return 0.0
-        return min((self.weapon_min_range(w) for w in self.weapons if w.targets_ground),
+        return min((self.weapon_min_range(w) for w in self.weapons
+                    if w.targets_ground and not w.designated_only),
                    default=0.0)
 
     def weapon_reach(self, world, w: data.WeaponDef, target: "Entity") -> float:
@@ -534,7 +548,7 @@ class Entity:
                         or dist > self.weapon_reach(world, w, target)
                         or dist < self.weapon_min_range(w, target.air_layer)):
                     continue
-            elif (not w.targets_ground or dist < self.weapon_min_range(w)
+            elif (not w.targets_ground or w.designated_only or dist < self.weapon_min_range(w)
                   or dist > (self.mark_range(w) if point[2] is not None
                              else self.weapon_range(w)) * pmult):
                 continue
@@ -1281,13 +1295,17 @@ class Unit(Entity):
         of its NORMAL (unfortified) range, upgrades included."""
         f = self.defn.fortify
         r = w.range_px * self.upgrade_range * (f.mark_range_mult if f is not None else 0.0)
-        return r * (data.SHELL_LONG_MARK_RANGE if self.shell_long else 1.0)
+        if not self.shell_long:
+            return r
+        return r * (data.SHIP_LONG_MARK_RANGE if self.defn.naval
+                    else data.SHELL_LONG_MARK_RANGE)
 
     def max_mark_range(self) -> float:
         """Longest artillery reach (px) of the ground weapons (0: none)."""
         if not self.marks_artillery:
             return 0.0
-        return max((self.mark_range(w) for w in self.weapons if w.targets_ground), default=0.0)
+        return max((self.mark_range(w) for w in self.weapons
+                    if w.targets_ground and not w.designated_only), default=0.0)
 
     # (section 13: the artillery no longer fires automatically into marks;
     # it bombards a mark on order - ``World.cmd_fire_at_mark`` - so its reach
