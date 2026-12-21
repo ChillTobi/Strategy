@@ -1485,6 +1485,19 @@ class Sidebar:
                 return compact, cols, gap
         return True, 3, 2           # 16 entries (oil reservoir): narrow gaps in tiny windows
 
+    def _crane_menu(self) -> bool:
+        """Is the build menu a support ship's crane menu?"""
+        builders = self.game.input.selected_dozers()
+        return bool(builders) and all(b.defn.naval for b in builders)
+
+    def _crane_price(self, d) -> int:
+        """Oil ``d`` costs from the menu in view: the crane builds the cannon tower in the
+        water for its water price (the dock, refinery and depot show the plain price;
+        a refinery in the water costs ``naval_cost``, section 72)."""
+        if self._crane_menu() and d.water_mode == "dual" and d.naval_cost:
+            return d.naval_cost
+        return d.cost
+
     def _construction_menu(self) -> Tuple[str, ...]:
         """The bulldozer's build menu of the player's faction (the global
         ``CONSTRUCTION_MENU`` holds both factions' buildings)."""
@@ -1734,9 +1747,10 @@ class Sidebar:
         for b in self.buttons:
             if b.kind == "build":
                 d = data.building_def(b.faction, b.role)
-                b.name, b.cost = _short_name(d.name, b.rect.w - 8), d.cost
+                price = self._crane_price(d)
+                b.name, b.cost = _short_name(d.name, b.rect.w - 8), price
                 b.enabled, b.reason = world.can_build_role(pid, b.role)
-                b.affordable = player.oil >= d.cost
+                b.affordable = player.oil >= price
                 b.active = self.game.input.placement_role == b.role
                 b.count, b.progress = 0, None
             elif b.kind == "train":
@@ -3087,9 +3101,16 @@ class Sidebar:
             lines: List[Tuple[str, tuple]] = []
             if b.kind == "build":
                 d = data.building_def(b.faction, b.role)
-                cost = f"Cost: {d.cost} oil" + (" per segment" if getattr(d, "wall", False)
+                cost = f"Cost: {b.cost} oil" + (" per segment" if getattr(d, "wall", False)
                                                  else "")
                 lines.append((cost, Theme.AMBER if b.affordable else Theme.BAD))
+                if self._crane_menu() and d.water_mode in ("shore", "partial", "dual"):
+                    # section 72: what the support ship's crane does with it
+                    note = {"shore": "Crane: built from the water next to the shore",
+                            "partial": f"Crane: from the water next to it; {d.naval_cost} oil "
+                                       "partly in the water",
+                            "dual": "Crane: built in the water"}[d.water_mode]
+                    lines.append((note, Theme.TEXT_DIM))
                 pw = f"+{d.power}" if d.power > 0 else str(d.power)
                 lines.append((f"Energy: {pw}  |  Size: {d.footprint[0]}x{d.footprint[1]}", Theme.TEXT_DIM))
                 lines.append((d.description, Theme.TEXT))

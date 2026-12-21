@@ -3315,7 +3315,8 @@ class WorldRenderer:
         surf.blit(s, (sx + ax, sy + ay))
 
     #: building roles that may stand in the water (section 57 waterfront decals)
-    WATERFRONT_ROLES = ("harbor", "refinery", "sea_oil_rig", "cannon_tower", "sea_wall")
+    WATERFRONT_ROLES = ("harbor", "refinery", "sea_oil_rig", "cannon_tower", "sea_wall",
+                       "oil_reservoir")
 
     def _draw_waterfronts(self, surf, buildings, ox, oy) -> None:
         """Foam, wet shade and sand spill where buildings standing in the water

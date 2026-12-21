@@ -301,6 +301,9 @@ class Player:
 TANK_MODE_HARBOR_REASON = "Change the support ship's mode at a Main Dock"
 SHIP_MODULE_HARBOR_REASON = "Change the corvette's module at a Main Dock"
 CRANE_NEEDED_REASON = "Needs a support ship in Constructor mode (crane)"
+#: section 72: a crane builds only what has a water mode (dock, refinery, depot, ...)
+CRANE_NOT_THIS_REASON = "A support ship cannot build that"
+CRANE_NO_WATER_REASON = "No open water next to it for the ship"
 
 class World(StormMixin, BridgeMixin):
     """Complete simulation state plus the command / query API (the
@@ -1251,6 +1254,8 @@ class World(StormMixin, BridgeMixin):
         explored = p.explored if (self.fog_of_war and not p.is_ai) else None
         field = None
         wm = defn.water_mode
+        if builder is not None and builder.defn.naval and not wm:
+            return CRANE_NOT_THIS_REASON            # (section 72)
         if wm == "dual":
             # section 69 (the cannon tower): a support ship's crane builds it in the
             # water, a bulldozer on land (no builder: the tile decides)
@@ -1355,6 +1360,8 @@ class World(StormMixin, BridgeMixin):
             if not ships:
                 return CRANE_NEEDED_REASON
             npf = self.npf
+            if wm in ("shore", "partial") and not any(npf.passable(rx, ry) for rx, ry in ring):
+                return CRANE_NO_WATER_REASON        # (section 72: a refinery on dry land)
             comps = set()
             for u in ships:
                 utx, uty = u.tile()
@@ -2145,6 +2152,10 @@ class World(StormMixin, BridgeMixin):
         ``wet``: see :meth:`placement_problem` (the AI's naval refinery).
         """
         dozer = self.get(dozer_id)
+        if (dozer is not None and dozer.kind == "unit" and dozer.defn.naval
+                and dozer.defn.crane and not dozer.builds):
+            self.emit("cannot_build", pid=dozer.owner, reason=CRANE_NEEDED_REASON)
+            return False                # a support ship in Tanker mode (section 72)
         if dozer is None or dozer.kind != "unit" or not dozer.builds:
             return False
         pid = dozer.owner
