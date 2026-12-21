@@ -50,7 +50,7 @@ def test_airfield_and_gunship_definitions():
     assert all(not data.WEAPONS[w].targets_air and data.WEAPONS[w].targets_ground
                for w in g.weapons)
     d = g.gunship
-    assert (d.fuel, d.refuel_cost, d.flares, d.flare_reload) == (90.0, 800, 2, 20.0)
+    assert (d.fuel, d.refuel_cost, d.flares, d.flare_reload) == (120.0, 800, 2, 20.0)
     assert (d.taxi_time, d.roll_time) == (3.0, 3.0)
     assert g.ammo > 0
     assert "gunship" in data.construction_menu("raiders") or \
@@ -115,7 +115,7 @@ def test_it_circles_the_point_and_shoots_ground_and_ships_but_never_aircraft():
     cx, cy = g.gs_orbit
     r = math.hypot(g.x - cx, g.y - cy)
     assert r < 14 * TILE                                 # circling (radius 12), not flying away
-    assert g.gs_fuel < 90.0 - 15
+    assert g.gs_fuel < 120.0 - 15
 
 
 def test_attack_order_circles_the_target():
@@ -157,7 +157,7 @@ def test_low_fuel_sends_it_home_to_refuel_for_800_oil_and_back_out():
     run(w, 1.0)
     assert w.players[1].oil == oil0 - 800
     state_at(w, g, gunship.PARKED, 20)
-    assert g.gs_fuel == 90.0 and g.ammo == g.ammo_max
+    assert g.gs_fuel == 120.0 and g.ammo == g.ammo_max
     state_at(w, g, gunship.TAXI_OUT, 5)                  # and out again to its circle
     state_at(w, g, gunship.AIR, 12)
     assert g.gs_orbit == pytest.approx((T(26), T(12)), abs=2.0)
@@ -173,7 +173,7 @@ def test_it_waits_on_the_apron_without_oil_and_resumes_when_paid():
     assert g.gs_state == gunship.REFUEL and g.gs_wait == "oil" and g.gs_fuel == 5.0
     w.players[1].oil = 900
     state_at(w, g, gunship.PARKED, 12)
-    assert g.gs_fuel == 90.0 and w.players[1].oil == 100
+    assert g.gs_fuel == 120.0 and w.players[1].oil == 100
 
 
 def test_land_button_parks_it_and_reload_flies_it_back_out():

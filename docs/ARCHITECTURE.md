@@ -5527,12 +5527,12 @@ still follow. A sniper holding a mark never auto-designates. The button shows
 
 Request: a Raiders-only *airfield* (5 x the size of a heliport, 3000 oil) that houses a new
 heavy aircraft, the *Gunship* (4000 oil; both prices flat, no Raiders discount): four propeller engines (a classic aircraft, no vertical take-off), a
-cannon and a gatling; limited flight time (90 s) and ammunition; circles a point and attacks
+cannon and a gatling; limited flight time (120 s, first 90 s, raised on request) and ammunition; circles a point and attacks
 every unit or ship; medium armour; 2 flares against rockets (20 s reload each); can be
 designated; 3 s taxi + 3 s roll before lift-off. Follow-up: helicopters may land on the airfield
 to reload (at most 5) - and they block the Gunships' parking.
 
-* **Data** (`data.py`): `GunshipDef` (`fuel` 90, `refuel_cost` 800, `refuel_time` 8, `orbit_radius`
+* **Data** (`data.py`): `GunshipDef` (`fuel` 120, `refuel_cost` 800, `refuel_time` 8, `orbit_radius`
   3.4 tiles, `taxi_time` 3, `roll_time` 3, `flares` 2, `flare_reload` 20, `flare_range` 5 tiles,
   `bingo` 22 s) on `UnitDef.gunship`; weapons `gunship_cannon` (60 dmg, 8 tiles, 1.8 s, blast)
   and `gunship_gatling` (8 dmg, 6.5 tiles, 0.14 s, autocannon), both `targets_air=False`;

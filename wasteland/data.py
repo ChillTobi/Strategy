@@ -604,7 +604,7 @@ class GunshipDef:
     ground unit and ship in reach.  It burns ``fuel`` s of flight, then must land on its
     airfield, which refuels and reloads it for ``refuel_cost`` oil.  ``flares`` charges
     decoy incoming rockets; each reloads in ``flare_reload`` s."""
-    fuel: float = 90.0              # s of flight
+    fuel: float = 120.0             # s of flight
     refuel_cost: int = 800          # oil per landing refuel
     refuel_time: float = 8.0        # s on the apron
     orbit_radius: float = 12.0      # tiles (just inside the gun range: the centre is always in reach)
@@ -1166,7 +1166,7 @@ _UNIT_BASE = {
                     gunship=GunshipDef(), factions=("raiders",),
                     description="Heavy four-engine propeller aircraft (a classic plane, no vertical take-off) with a side cannon and a gatling "
                                 "gun. Ordered to a point it circles it and shoots every "
-                                "ground unit and ship in reach (no aircraft). 90 s of fuel "
+                                "ground unit and ship in reach (no aircraft). 120 s of fuel "
                                 "and limited ammunition: it lands on its airfield and "
                                 "refuels for 800 oil. Medium armour; 2 flares (20 s reload "
                                 "each) decoy incoming rockets. Rocket and flak fire hurts it."),
