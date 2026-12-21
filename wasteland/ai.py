@@ -2775,14 +2775,15 @@ class AIController:
                     and not (defending or (harvesters and self._military_urgent())):
                 # save up for the missing harvester before buying more army
                 reserve = max(reserve, data.unit_def(self.faction, "harvester").cost)
+        # --- support ships for the sea rigs (section 61; before the boats and
+        # warships since section 69: the naval refinery brings no free one) ---
+        if self._train_sea_tankers(reserve, defending, queued, free_producer):
+            return
         # --- landing craft (Islands, section 54) ---
         if self._train_boats(reserve, defending, queued, free_producer):
             return
         # --- warships (section 60) ---
         if self._train_warships(reserve, defending, queued, free_producer):
-            return
-        # --- oil tankers for the sea rigs (section 61) ---
-        if self._train_sea_tankers(reserve, defending, queued, free_producer):
             return
         # --- heavy helicopters (bombers / transports) from spare oil ---
         if self._train_heavy_heli(reserve, defending, queued, free_producer):
@@ -7701,15 +7702,16 @@ class AIController:
         return n
 
     def _train_sea_tankers(self, reserve, defending, queued, free_producer) -> bool:
-        """Replace / add oil tankers at the harbor (``_sea_tankers_wanted``).
-        Only once the naval refinery stands (it brings the first one); the one
-        a rig waits for is saved for, more come from spare oil (+
+        """Replace / add support ships at the harbor (``_sea_tankers_wanted``).
+        Once the naval refinery is placed (section 69: it no longer brings a
+        free one; the first ship builds the rig meanwhile); the first one (it builds the rig, then hauls) and the one a
+        pumping rig waits for are saved for, more come from spare oil (+
         ``SEA_TANKER_SPARE``).  True when the army should wait for the oil."""
         if defending or not self.sea_fids:
             return False
         w = self.world
         own_b = w.buildings_of(self.pid)
-        if self._harbor() is None or not self._naval_refs(own_b, complete=True):
+        if self._harbor() is None or not self._naval_refs(own_b):
             return False
         self._sync_sea_tankers()
         have = len(self.sea_tankers) + queued("oil_tanker")
@@ -7720,9 +7722,9 @@ class AIController:
             return False
         cost = data.unit_def(self.faction, "oil_tanker").cost
         spare = w.players[self.pid].oil - reserve
-        if have == 0 and self._sea_live_rigs(own_b):
+        if have == 0:
             if spare < cost:
-                return True             # a rig pumps and no tanker hauls: save up
+                return True             # no ship to build or haul: save up
         elif spare < cost + SEA_TANKER_SPARE:
             return False
         if w.cmd_train(b.id, "oil_tanker"):

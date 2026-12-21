@@ -1913,14 +1913,20 @@ def _oil_tanker(f, P) -> UnitModel:
             m.add(cyl_between((cx - 2.2, cy, dz + r), (cx + 2.2, cy, dz + r), r, 8, col))
         m.add(_barrel(-7.2, 5.6, dz, P, P.olive, r=1.1, h=2.4))
         m.add(_barrel(-7.0, 3.4, dz, P, r=1.1, h=2.4))
-    # deck crane at the manifold (the tanker's crane)
+    # deck crane at the manifold: only in Constructor mode (variant "crane", section
+    # 69); in Tanker mode a low, stowed crane pedestal with a hatch cover
     craneb = P.hazard if coal else P.rust3
-    m.add(cylinder(1.2, 5.0, 8, craneb, x=6.0, y=-5.0, z=dz))
-    m.add(box_at(5.0, -6.0, dz + 5.0, 7.4, -4.0, dz + 6.4, P.dark if coal else P.rust2))
-    m.add(beam((6.4, -5.0, dz + 6.2), (13.0, -2.0, dz + 9.0), 0.9, 0.9, craneb))
-    m.add(cyl_between((13.0, -2.0, dz + 9.0), (13.0, -2.0, dz + 3.0), 0.12, 4, P.black,
-                      outline=False))
-    m.add(box_at(12.4, -2.6, dz + 2.2, 13.6, -1.4, dz + 3.0, P.hazard))
+    crane = Model()
+    crane.add(cylinder(1.2, 5.0, 8, craneb, x=6.0, y=-5.0, z=dz))
+    crane.add(box_at(5.0, -6.0, dz + 5.0, 7.4, -4.0, dz + 6.4, P.dark if coal else P.rust2))
+    crane.add(beam((6.4, -5.0, dz + 6.2), (13.0, -2.0, dz + 9.0), 0.9, 0.9, craneb))
+    crane.add(cyl_between((13.0, -2.0, dz + 9.0), (13.0, -2.0, dz + 3.0), 0.12, 4, P.black,
+                          outline=False))
+    crane.add(box_at(12.4, -2.6, dz + 2.2, 13.6, -1.4, dz + 3.0, P.hazard))
+    # (Constructor) welding gear and a spare-parts rack beside the crane
+    crane.add(box_at(3.0, -6.8, dz, 5.0, -5.4, dz + 1.6, P.dark))
+    crane.add(cylinder(0.5, 1.8, 6, P.red if coal else P.hazard, x=4.4, y=-6.2, z=dz))
+    m.add(cylinder(1.3, 1.0, 8, P.dark if coal else P.rust2, x=6.0, y=-5.0, z=dz))
     # accommodation block + bridge
     sup = P.white if coal else P.rust3
     sup2 = mix(sup, P.concrete, 0.4) if coal else P.plate
@@ -1961,7 +1967,9 @@ def _oil_tanker(f, P) -> UnitModel:
     for s in (-1, 1):
         m.add(cylinder(0.55, 1.0, 6, P.dark, x=-17.4, y=s * 4.0, z=dz))
         H.rail(-8.0, 9.6, s, dz, P.metal2 if coal else P.rust3, posts=3)
-    return UnitModel(body=m, muzzle=(20.0, 6.0), waterline=H.outline)
+    return UnitModel(body=m, muzzle=(20.0, 6.0), waterline=H.outline,
+                     variants={"crane": Model([m, crane])},
+                     extras={"trophy": _trophy(P, coal, -12.8, -3.2, dz + 11.25)})
 
 
 #: the Corvette's hull is 20% longer than first drawn
@@ -2012,14 +2020,37 @@ def _corvette(f, P) -> UnitModel:
                               _NV_RAFT, fragile=True))
         H.rail(-14.0, -10.0, s, dz, _NV_GREY2, posts=2)
         H.rail(5.5, 14.0, s, H.fz, _NV_GREY2, posts=2, y=4.8)
-    m.add(box_at(-13.0, -3.0, dz, -11.6, 3.0, dz + 1.6, sup))
-    m.add(cylinder(1.0, 1.0, 6, P.gun, x=-12.3, y=0, z=dz + 1.6))
-    m.add(cyl_between((-12.3, 0, dz + 2.2), (-15.0, 0, dz + 2.4), 0.2, 4, P.gun))
-    # mine rails at the stern
+    # the stern (section 69): the small aft gun and the mines on their rails in the
+    # Mining module; a vertical launcher (Longbow aboard) or a second turret
+    # (Bastion aboard) in the Auxiliary module
+    aft = Model()
+    aft.add(box_at(-13.0, -3.0, dz, -11.6, 3.0, dz + 1.6, sup))
+    aft.add(cylinder(1.0, 1.0, 6, P.gun, x=-12.3, y=0, z=dz + 1.6))
+    aft.add(cyl_between((-12.3, 0, dz + 2.2), (-15.0, 0, dz + 2.4), 0.2, 4, P.gun))
     for s in (-1, 1):
         m.add(beam((-14.4, s * 3.8, dz + 0.3), (-10.0, s * 3.8, dz + 0.3), 0.5, 0.3, P.dark,
                    outline=False))
-        m.add(dome(0.8, 0.8, 6, 2, P.black, x=-12.6, y=s * 3.8, z=dz + 0.4))
+        aft.add(dome(0.8, 0.8, 6, 2, P.black, x=-12.6, y=s * 3.8, z=dz + 0.4))
+    # vertical launcher: an armoured box with 2 x 4 cell hatches and blast vents
+    vls = Model()
+    vls.add(box_at(-14.2, -3.4, dz, -10.2, 3.4, dz + 2.6, _NV_GREY3))
+    vls.add(box_at(-14.0, -3.2, dz + 2.6, -10.4, 3.2, dz + 2.9, sup))
+    for i in range(4):
+        for j in range(2):
+            x0, y0 = -13.8 + i * 0.85, -2.9 + j * 3.0
+            vls.add(box_at(x0, y0, dz + 2.9, x0 + 0.7, y0 + 2.8, dz + 3.1,
+                           (64, 68, 70) if (i + j) % 2 else (78, 82, 84), outline=False))
+    vls.add(box_at(-14.3, -3.5, dz + 1.0, -14.1, 3.5, dz + 1.8, P.hazard, outline=False))
+    vls.add(box_at(-10.4, -1.0, dz + 2.9, -10.0, 1.0, dz + 3.3, (0, 0, 0), team=True))
+    # second gun turret (the Bastion's cannon), facing aft
+    t2 = Model()
+    t2.add(cylinder(2.4, 1.2, 10, _NV_GREY3, x=-12.2, y=0.0, z=dz))
+    t2.add(hull([(-14.4, -2.2, dz + 1.2), (-14.4, 2.2, dz + 1.2), (-10.2, -1.8, dz + 1.2),
+                 (-10.2, 1.8, dz + 1.2), (-14.0, -1.8, dz + 3.6), (-14.0, 1.8, dz + 3.6),
+                 (-10.8, -1.4, dz + 3.4), (-10.8, 1.4, dz + 3.4)], _NV_GREY2))
+    t2.add(box_at(-11.4, -1.0, dz + 3.4, -10.6, 1.0, dz + 3.7, (0, 0, 0), team=True))
+    t2.add(cyl_between((-14.2, 0, dz + 2.4), (-19.2, 0, dz + 2.7), 0.5, 6, P.gun))
+    t2.add(cyl_between((-18.6, 0, dz + 2.65), (-19.6, 0, dz + 2.75), 0.7, 6, P.gun))
     # windlass on the forecastle
     for s in (-1, 1):
         m.add(cylinder(0.6, 0.7, 6, P.dark, x=14.2, y=s * 1.6, z=H.fz))
@@ -2038,9 +2069,14 @@ def _corvette(f, P) -> UnitModel:
     # 20% longer hull (user request): stretch the body and its outline along the ship's axis
     # only; the turret keeps its size, mount and muzzle move with the hull
     L = CORVETTE_LENGTH
-    return UnitModel(body=m.scale(L, 1.0, 1.0), turret=t, turret_mount=(11.0 * L, 0.0),
+    trophy = _trophy(P, coal, -6.2 * L, 3.4, dz + 6.6)
+    return UnitModel(body=Model([m, aft]).scale(L, 1.0, 1.0), turret=t,
+                     turret_mount=(11.0 * L, 0.0),
                      muzzle=(20.4 * L, tz + 2.35),
-                     waterline=[(x * L, y) for x, y in H.outline])
+                     waterline=[(x * L, y) for x, y in H.outline],
+                     variants={"vls": Model([m, vls]).scale(L, 1.0, 1.0),
+                               "turret2": Model([m, t2]).scale(L, 1.0, 1.0)},
+                     extras={"trophy": trophy})
 
 
 def _u_boat(f, P) -> UnitModel:
@@ -2141,7 +2177,8 @@ def _landing_craft(f, P) -> UnitModel:
     """Transport boat (sections 52, 57): a flat-bottomed hull with high, ribbed
     side walls round an open well deck (anti-skid grid, tie-downs), a raised
     bow ramp with hazard chevrons and chains, a stern wheelhouse with windows,
-    mast and exhausts, and the twin flak gun on its roof.  Raiders: rust,
+    mast and exhausts, a searchlight and radar on its roof (unarmed since section
+    69).  Raiders: rust,
     patch plates and tyre fenders.  Extras ``load1`` .. ``load3``: tarped
     vehicles, crates and troops on deck."""
     coal = f == "coalition"
@@ -2220,8 +2257,12 @@ def _landing_craft(f, P) -> UnitModel:
     if coal:
         for s in (-1, 1):
             m.add(cyl_between((-12.6, s * 5.6, 12.9), (-12.6, s * 5.6, 13.6), 0.45, 6, _NV_RAFT))
-    # gun ring on the wheelhouse roof
-    m.add(cylinder(3.2, 0.8, 10, P.metal2 if coal else P.rust2, x=-15.6, y=0.0, z=12.8))
+    # searchlight and a radar dome on the wheelhouse roof (unarmed since section 69)
+    m.add(cylinder(2.0, 0.6, 10, P.metal2 if coal else P.rust2, x=-15.6, y=0.0, z=12.8))
+    m.add(cylinder(0.9, 1.4, 8, P.dark, x=-14.6, y=-0.8, z=13.4))
+    m.add(box_at(-13.9, -1.5, 14.0, -13.6, -0.1, 14.6, P.light if coal else P.glass,
+                 emissive=True, fragile=True))
+    m.add(dome(1.2, 1.2, 8, 2, P.white if coal else P.metal, x=-16.4, y=1.0, z=13.4))
     # kedge anchor winch at the stern
     m.add(cylinder(0.9, 1.0, 6, P.dark, x=-19.0, y=-7.6, z=dz))
     # deck cargo (extras): tarped vehicles, crates, troops
@@ -2252,19 +2293,9 @@ def _landing_craft(f, P) -> UnitModel:
                      box_at(-1.0, -5.6, dz, 2.6, -2.4, dz + 2.4, P.khaki if coal else P.plate)])
     load3 = Model([load2] + tarped(-6.4, 0.6, 2.6, 5.8, 3.8, tarp)
                   + troops(-11.4, -4.6, 6) + troops(-11.4, 1.8, 3))
-    # twin flak gun (turret)
-    t = Model()
-    tc = P.main2 if coal else P.rust3
-    t.add(cylinder(2.8, 0.9, 10, P.gun, z=13.6))
-    t.add(box_at(-2.2, -2.0, 14.5, 1.8, 2.0, 17.0, tc))
-    t.add(box_at(1.6, -2.2, 14.5, 2.0, 2.2, 17.6, mix(tc, (20, 20, 20), 0.2)))       # shield
-    for s_ in (-1, 1):
-        t.add(cylinder(1.1, 2.0, 8, P.dark, x=-0.6, y=s_ * 3.0, z=14.8))         # ammo drums
-        t.add(cyl_between((1.8, s_ * 1.0, 16.0), (9.0, s_ * 1.0, 19.0), 0.45, 6, P.gun))
-        t.add(cyl_between((9.0, s_ * 1.0, 19.0), (9.8, s_ * 1.0, 19.4), 0.65, 6, P.gun))
-    t.add(box_at(-2.0, -2.1, 17.0, 0.6, 2.1, 17.6, (0, 0, 0), team=True))
-    return UnitModel(body=m, turret=t, turret_mount=(-15.6, 0.0), muzzle=(9.8, 19.4),
-                     extras={"load1": load1, "load2": load2, "load3": load3},
+    return UnitModel(body=m, muzzle=(16.0, 10.0),
+                     extras={"load1": load1, "load2": load2, "load3": load3,
+                             "trophy": _trophy(P, coal, -17.4, -4.2, 12.8)},
                      waterline=H.outline)
 
 
@@ -3701,10 +3732,76 @@ def _wall_post(P, coal: bool, state: str) -> List[Part]:
 
 
 _CHAR_MIX = 0.38
-_wall_cache: Dict[Tuple[str, int, str], Model] = {}
+_wall_cache: Dict[Tuple, Model] = {}
+
+#: the Concrete Sea Wall (section 69): weathered blocks, wet dark foot, algae
+_SEA_CONC = (150, 146, 134)
+_SEA_CONC2 = (118, 114, 104)
+_SEA_WET = (70, 74, 70)
+_SEA_ALGAE = (74, 96, 70)
 
 
-def wall_model(faction: str, mask: int, state: str = "complete") -> Model:
+def _sea_wall_arm(P, coal: bool, ln: float, state: str, idx: int) -> List[Part]:
+    """One half-join of a sea wall segment along +x: a rubble foot of tumbled
+    concrete blocks in the water, stacked blocks above it and a capping beam
+    with the team stripe (Raiders: scrap plates bolted on)."""
+    rng = random.Random(idx * 7 + (11 if coal else 5) + len(state))
+    parts: List[Part] = []
+    # rubble foot (wet, wider than the wall)
+    parts.append(box_at(0, -6.2, 0, ln, 6.2, 1.2, _SEA_WET, outline=False))
+    n = max(2, int(ln / 4.5))
+    for i in range(n):
+        x = (i + 0.5) * ln / n
+        for side in (-1, 1):
+            sz = rng.uniform(1.4, 2.2)
+            y = side * rng.uniform(4.0, 5.4)
+            parts.append(box_at(x - sz, y - sz * 0.8, 0.0, x + sz, y + sz * 0.8,
+                                1.0 + sz, mix(_SEA_CONC2, _SEA_WET, rng.uniform(0.2, 0.6)))
+                         .rot_z(rng.uniform(-0.5, 0.5), x, y))
+    if state == "construct":
+        parts.append(box_at(0, -3.6, 1.2, ln * 0.7, 3.6, 4.2, _SEA_CONC2))
+        parts.append(box_at(ln * 0.3, -1.0, 4.2, ln * 0.5, 1.0, 9.0, P.hazard))
+        return parts
+    broken = state == "damaged"
+    top = 6.2 if broken else 9.4
+    # two courses of blocks with joints
+    for k, (z0, z1) in enumerate(((1.2, 5.0), (5.0, top))):
+        off = 0.0 if k == 0 else ln / (2 * n)
+        xs = [0.0] + [min(ln, off + j * ln / n) for j in range(1, n + 1)]
+        for a, b in zip(xs, xs[1:]):
+            if b - a < 0.6:
+                continue
+            col = mix(_SEA_CONC, _SEA_CONC2, rng.uniform(0.0, 0.6))
+            parts.append(box_at(a + 0.15, -3.6 + 0.2 * k, z0, b - 0.15, 3.6 - 0.2 * k, z1, col))
+    parts.append(box_at(0, -3.75, 1.2, ln, 3.75, 2.6, _SEA_ALGAE, outline=False))   # algae line
+    if not broken:
+        parts.append(box_at(0, -3.8, top, ln, 3.8, top + 1.0, _SEA_CONC, tag="roof"))
+        parts.append(box_at(0, -0.8, top + 1.0, ln, 0.8, top + 1.3, (0, 0, 0), team=True))
+    if not coal:
+        c = (P.rust2, P.plate, P.rust3)[idx % 3]
+        parts.append(box_at(ln * 0.2, 3.5, 2.6, ln * 0.7, 3.9, top - 0.6, c))
+        parts.append(box_at(ln * 0.35, -3.9, 3.0, ln * 0.9, -3.5, top - 1.0, P.rust))
+    return parts
+
+
+def _sea_wall_post(P, coal: bool, state: str) -> List[Part]:
+    """Block pier at the centre of a sea wall segment (ends, corners, junctions)."""
+    out = [box(13.0, 13.0, 1.2, _SEA_WET, outline=False)]
+    if state == "construct":
+        out.append(box(9.0, 9.0, 4.0, _SEA_CONC2, z=1.2))
+        return out
+    h = 7.0 if state == "damaged" else 11.4
+    out += [box(9.6, 9.6, h, _SEA_CONC2, z=1.2),
+            box(10.4, 10.4, 1.4, _SEA_ALGAE, z=1.2, outline=False),
+            box(10.6, 10.6, 1.0, _SEA_CONC, z=1.2 + h, tag="roof"),
+            box(3.6, 3.6, 0.3, (0, 0, 0), z=2.2 + h, team=True)]
+    if coal and state != "damaged":
+        out.append(box(1.0, 1.0, 0.8, P.light, x=3.4, y=3.4, z=2.2 + h, emissive=True,
+                       fragile=True))
+    return out
+
+
+def wall_model(faction: str, mask: int, state: str = "complete", sea: bool = False) -> Model:
     """3D model of one concrete-wall segment (footprint coordinates, 1x1)
     joined toward the neighbours in ``mask`` (see :func:`wall_mask`).
 
@@ -3715,7 +3812,7 @@ def wall_model(faction: str, mask: int, state: str = "complete") -> Model:
     if state not in ("complete", "construct", "damaged"):
         state = "complete"
     mask = int(mask) & 0xFF
-    key = (faction, mask, state)
+    key = (faction, mask, state, sea) if sea else (faction, mask, state)
     m = _wall_cache.get(key)
     if m is not None:
         return m
@@ -3726,11 +3823,12 @@ def wall_model(faction: str, mask: int, state: str = "complete") -> Model:
     arms = [(i, T / 2 * (math.sqrt(2.0) if i % 2 else 1.0)) for i in dirs]
     if not arms:
         arms = [(0, 9.0), (4, 9.0)]          # a lone segment: a short block
+    arm_fn, post_fn = (_sea_wall_arm, _sea_wall_post) if sea else (_wall_arm, _wall_post)
     m = Model()
     for i, ln in arms:
-        m.add(Model(_wall_arm(P, coal, ln, state, i)).rot_z(i * math.pi / 4).move(T / 2, T / 2))
+        m.add(Model(arm_fn(P, coal, ln, state, i)).rot_z(i * math.pi / 4).move(T / 2, T / 2))
     if not straight or not dirs:
-        m.add(Model(_wall_post(P, coal, state)).move(T / 2, T / 2))
+        m.add(Model(post_fn(P, coal, state)).move(T / 2, T / 2))
     if state == "damaged":
         rng = random.Random(mask * 31 + (7 if coal else 3))
         out = Model()
@@ -4360,6 +4458,14 @@ def _concrete_wall(f, P):
     extra = dict(construct=wall_model(f, WALL_EW, "construct"),
                  damaged=wall_model(f, WALL_EW, "damaged"))
     return m, None, None, [], 15.0, extra
+
+
+def _sea_wall(f, P):
+    """Concrete Sea Wall (section 69): concrete blocks on a rubble foot in the water."""
+    m = wall_model(f, WALL_EW, "complete", sea=True)
+    extra = dict(construct=wall_model(f, WALL_EW, "construct", sea=True),
+                 damaged=wall_model(f, WALL_EW, "damaged", sea=True))
+    return m, None, None, [], 12.0, extra
 
 
 def _oil_reservoir(f, P):
@@ -5145,6 +5251,7 @@ _BUILDING_BUILDERS = {
     "cannon_tower": _cannon_tower,
     "flak_tower": _flak_tower,
     "concrete_wall": _concrete_wall,
+    "sea_wall": _sea_wall,
     "science_center": _science_center,
     "oil_reservoir": _oil_reservoir,
     "missile_launcher": _missile_launcher,

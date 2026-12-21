@@ -4323,8 +4323,8 @@ stands in the water) and `"sea"` (sea oil rig: all four tiles on one offshore fi
 only way to use it; a land rig is still refused there). AI players are refused every water tile
 except for `"sea"` roles and the `"shore"` harbor (section 53: the AI sails landing craft), and
 for a `"partial"` refinery that it asks to put into the water (`wet=True`, section 61). `Building.in_water` is set by `spawn_building`
-and saved. `water_free_unit` (refinery: `oil_tanker`) is spawned on the water by
-`complete_building` when `in_water`. `ship_repair` (harbor) heals own ships within 7 tiles for
+and saved. `water_free_unit` (once refinery: `oil_tanker`) is spawned on the water by
+`complete_building` when `in_water`; since section 69 no building sets it. `ship_repair` (harbor) heals own ships within 7 tiles for
 `repair_cost` of their price while powered.
 
 **Oil tanker.** `UnitDef.naval`, `cargo_capacity` 1500, `mixed_capacity` 600, `crane`.
@@ -5332,4 +5332,56 @@ center. The map in general does not need symmetric appearance".
   weapons are ignored by ground range, mark, point-fire and AI anti-air counts.
 * **Ships**: Advanced Artillery Shells' long shells multiply a Corvette's mark
   reach by `SHIP_LONG_MARK_RANGE` (1.5) instead of `SHELL_LONG_MARK_RANGE` (3).
+
+
+## 69. Naval update 3
+
+Request: the water refinery gives no ship, the Oil Tanker becomes the Support Ship (Tanker /
+Constructor), Cannon Towers and Concrete Sea Walls in the water, unarmed transports, a modular
+Corvette (Mining / Auxiliary with a Longbow or Bastion on the stern), Support Ships repair ships,
+the Trophy System also protects ships. Role ids stay (`oil_tanker`, `corvette`, `landing_craft`).
+
+* **Refinery**: `water_free_unit` dropped; a water refinery brings the land harvester only. The AI
+  (`_train_sea_tankers`) trains its first support ship as soon as the naval refinery is placed,
+  saves for it and checks it before landing craft and warships. Islands game (seed 5, hard vs
+  hard, 900 s): ships at 621 / 651 s, rigs 679 / 723 s, first deliveries 704 / 749 s. AI
+  corvettes stay in Mining; the AI does not load decks.
+* **Support Ship** (`oil_tanker`, names "Support Ship" / "Support Barge"). `tank_mode` values stay
+  `"transport"` (Tanker) and `"mixed"` (Constructor); `cmd_tank_mode` also takes `"tanker"` /
+  `"constructor"`. `mixed_capacity` is 0: Constructor loads no oil (`cmd_tank_haul` refuses,
+  `_update_tank` only unloads leftovers from old "mixed" saves and idles), and the switch to it is
+  refused with oil aboard ("Unload the oil first"). Mode change only at an own Main Dock
+  (`TANK_MODE_HARBOR_REASON`). `UnitDef.crane_ship_repair` (15 hp/s): `World.crane_ship_repair`
+  heals own damaged ships (not itself) within `CRANE_SHIP_REPAIR_RANGE` (3 tiles) for
+  `CRANE_SHIP_REPAIR_COST` of the harbor repair price; `Unit.crane_fix_ids` drives the view's
+  welding beams (`_draw_ship_crane_repairs`).
+* **Cannon Tower in the water**: `BuildingDef.water_mode = "dual"`: a naval builder (the crane)
+  places it on all-water tiles like `"sea"`, a bulldozer on land as before. `naval_cost` = cost +
+  `WATER_TOWER_EXTRA` (300) per faction. Placement refuses a land builder on water
+  (`CRANE_NEEDED_REASON`); AI players need `wet=True`. The sprite stands on a concrete caisson
+  (`sprites.waterfront_decal`).
+* **Concrete Sea Wall** (`SEA_WALL_ROLE` = `"sea_wall"`): a wall building (`wall=True`, 70 flat
+  cost in `_FLAT_COST_BUILDINGS`, 700 hp, `water_mode "sea"`). `wall_plan` / `cmd_build_wall` take
+  the role (sea wall when all builders are naval); the npf blocks it like any building in the
+  water. Model `_sea_wall` (`wall_model(..., sea=True)`: concrete blocks over a dark plinth with
+  blue marker lights), sprites `bank.wall(..., sea=True)`; sound treats it like a wall.
+* **Landing Craft**: `weapons` empty (the `boat_flak` def stays for old content); turret replaced by
+  a searchlight mast.
+* **Corvette**: cost 1800, ability `"module"`; `Unit.ship_module` `"mining"` / `"aux"` (saved),
+  `cmd_ship_module` only at an own Main Dock, back to Mining only with an empty deck. Mines are laid
+  and reloaded only in Mining; each reloaded mine pays `MINE_RELOAD_COST` (500), the reload waits
+  without oil. In Auxiliary `Unit.deck` holds one vehicle (`DECK_WEAPONS` roles: `rocket_truck`,
+  `heavy`), kept out of `world.entities` and saved nested (`"deck"`; `saveload._check_passengers`
+  validates it). Loading: `cmd_deck_board` (smart plan `"deck"`) sends the vehicle and the ship to
+  a shore (`board_deck` order), `deck_load` stores it; `deck_unload` / `corvette_unload` (UNLOAD,
+  Alt+right-click) put it ashore (`deck_unload` order). `sync_weapons` appends the deck weapons:
+  Longbow = `tank_rocket_aa` + `tank_rocket_dz_ground` (designated only, `designated_bonus`),
+  Bastion = `heavy_cannon`. The vehicle keeps hp / veterancy and dies with the ship (`kill`).
+  Model variants `"vls"` (vertical launcher block) and `"turret2"` (second gun aft); the Support
+  Ship's crane is the `"crane"` variant (Constructor only).
+* **Trophy System**: cost 3000; `TrophyDef(needs_fortified=False)` on corvette, support ship and
+  landing craft; the models show the launcher cups as a trophy extra.
+* **HUD**: MODULE button (`G`, MINING / AUXILIARY), TANKER MODE shows TANKER / CONSTRUCTOR, info
+  lines Module / Mode, crane build menu: Sea Oil Rig, Cannon Tower, Concrete Sea Wall.
+* Tests: `tests/test_v63_naval3.py`.
 

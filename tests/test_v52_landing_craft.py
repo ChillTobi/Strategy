@@ -75,9 +75,7 @@ def test_data_price_capacity_gun_speed_and_harbor(fac):
     assert d.troop_capacity == d.vehicle_capacity * data.BOAT_VEHICLE_SLOTS
     assert d.produced_at == ("harbor",)
     assert "landing_craft" in data.building_def(fac, "harbor").produces
-    wpn = [data.WEAPONS[i] for i in d.weapons]
-    assert len(wpn) == 1 and wpn[0].targets_air and not wpn[0].targets_ground
-    assert wpn[0].range >= 7.5
+    assert d.weapons == ()                      # (section 69: no deck flak any more)
     for r in ("harvester", "bulldozer"):
         assert d.speed < data.unit_def(fac, r).speed
     assert "5 vehicles" in d.description and "20 infantry" in d.description
@@ -330,7 +328,8 @@ def test_model_renders_with_cargo_on_deck(bank):  # noqa: F811
     sb = bank
     for f in data.FACTION_IDS:
         um = models.unit_model(f, "landing_craft")
-        assert um.turret is not None and {"load1", "load2", "load3"} <= set(um.extras)
+        # unarmed since section 69: no turret
+        assert um.turret is None and {"load1", "load2", "load3"} <= set(um.extras)
     empty = sb.unit_body("coalition", "landing_craft", 0.6)[0]
     full = sb.unit_body("coalition", "landing_craft", 0.6, 0, "+load3")[0]
     raid = sb.unit_body("raiders", "landing_craft", 0.6)[0]

@@ -344,6 +344,13 @@ def _check_passengers(e, bad) -> None:
         if not boat or pas.defn.naval or pas.defn.flying or not pas.defn.carryable:
             raise bad("passengers")
         _check_passengers(pas, bad)
+    dk = getattr(e, "deck", None)
+    if dk is not None:
+        # section 69: the Longbow / Bastion on a Corvette's stern
+        if (dk.role not in data.DECK_WEAPONS or dk.defn is None or dk.defn.naval
+                or not all(_finite(v) for v in (dk.hp, dk.max_hp))):
+            raise bad("deck")
+        _check_passengers(dk, bad)
 
 
 def list_saves(include_quicksave: bool = True) -> List[dict]:

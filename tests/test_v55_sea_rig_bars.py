@@ -48,7 +48,7 @@ def test_corvette_hull_is_20_percent_longer():
 
 def test_tanker_holds_1000_and_is_slower_when_loaded():
     tk = data.unit_def("coalition", "oil_tanker")
-    assert tk.cargo_capacity == 1000 and tk.mixed_capacity == 600
+    assert tk.cargo_capacity == 1000 and tk.mixed_capacity == 0     # (section 69)
     assert data.TANKER_FULL_SLOWDOWN == 0.20
 
 

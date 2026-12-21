@@ -667,6 +667,18 @@ def waterfront_decal(m, tx: int, ty: int, w: int, h: int, role: str,
     surf.blit(sand, (0, 0))
     if role == "harbor":
         _harbor_pier(surf, edges, tx, ty, pad, rng)
+    if role == "cannon_tower":
+        # section 69: the tower in the water stands on a square concrete caisson
+        r = pygame.Rect(pad - 5, pad - 5, w * TILE + 10, h * TILE + 10)
+        pygame.draw.rect(surf, _FOAM + (120,), r.inflate(6, 6), 2, border_radius=4)
+        pygame.draw.rect(surf, (40, 44, 44, 230), r.inflate(2, 2), border_radius=3)
+        pygame.draw.rect(surf, (132, 128, 118, 255), r, border_radius=3)
+        pygame.draw.rect(surf, (104, 100, 92, 255), r, 2, border_radius=3)
+        for px, py in ((r.left + 3, r.top + 3), (r.right - 4, r.top + 3),
+                       (r.left + 3, r.bottom - 4), (r.right - 4, r.bottom - 4)):
+            pygame.draw.circle(surf, (60, 56, 50, 255), (px, py), 2)        # bollards
+        pygame.draw.line(surf, (70, 96, 70, 200), (r.left + 2, r.bottom - 2),
+                         (r.right - 3, r.bottom - 2), 2)                    # algae line
     return surf, (tx * TILE - pad, ty * TILE - pad)
 
 
@@ -1240,26 +1252,31 @@ class SpriteBank:
         return models.building_model(faction, role).height
 
     # -- concrete walls (one look per set of joins) ---------------------------
-    def wall(self, faction: str, mask: int, state: str = "complete", color=None) -> Sprite:
+    def wall(self, faction: str, mask: int, state: str = "complete", color=None,
+             sea: bool = False) -> Sprite:
         """Wall segment joined toward the neighbours of ``mask``
-        (``models.wall_mask``); anchor relative to the tile's top-left."""
+        (``models.wall_mask``); anchor relative to the tile's top-left.  ``sea``:
+        the Concrete Sea Wall (section 69, rendered on first use)."""
         if state not in BUILDING_STATES:
             state = "complete"
-        key = self._tk(("w", faction, int(mask) & 0xFF, state), faction, color)
+        key = self._tk(("w", faction, int(mask) & 0xFF, state) + (("sea",) if sea else ()),
+                       faction, color)
         spr = self._wall_sprites.get(key)
         if spr is None:
-            spr = _fin(render(models.wall_model(faction, mask, state), 0.0,
+            spr = _fin(render(models.wall_model(faction, mask, state, sea=sea), 0.0,
                               self.team_color(faction, color)))
             self._wall_sprites[key] = spr
         return spr
 
-    def wall_shadow(self, faction: str, mask: int, state: str = "complete") -> Sprite:
+    def wall_shadow(self, faction: str, mask: int, state: str = "complete",
+                    sea: bool = False) -> Sprite:
         if state not in BUILDING_STATES:
             state = "complete"
-        key = ("ws", faction, int(mask) & 0xFF, state)
+        key = ("ws", faction, int(mask) & 0xFF, state) + (("sea",) if sea else ())
         spr = self._wall_sprites.get(key)
         if spr is None:
-            spr = _fin(render_shadow(models.wall_model(faction, mask, state), 0.0, alpha=100))
+            spr = _fin(render_shadow(models.wall_model(faction, mask, state, sea=sea), 0.0,
+                                     alpha=100))
             self._wall_sprites[key] = spr
         return spr
 
@@ -1343,9 +1360,9 @@ class SpriteBank:
                 self.bridge_shadow(bd.span, bd.width, st, bd.id, bd.horizontal, hi)
         return len(seen)
 
-    def wall_ghost(self, faction: str, mask: int) -> Sprite:
+    def wall_ghost(self, faction: str, mask: int, sea: bool = False) -> Sprite:
         """Translucent wall segment for the drag-placement preview."""
-        return self.translucent(self.wall(faction, mask, "complete"), 150)
+        return self.translucent(self.wall(faction, mask, "complete", sea=sea), 150)
 
     # -- filtered copies (disabled buildings, hidden snipers) ------------------
     def _filtered_copy(self, surf: pygame.Surface, key: tuple, rgba) -> pygame.Surface:

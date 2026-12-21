@@ -130,7 +130,7 @@ BRIDGE_HIGH_TEXT = "High bridge - ships pass under"
 BRIDGE_LOW_TEXT = "Low bridge - blocks ships"
 BRIDGE_LOW_DOWN_TEXT = "Low bridge - fallen, ships can pass"
 #: section 48: the hover plate of an offshore oil field
-OFFSHORE_FIELD_TEXT = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Oil Tanker)"
+OFFSHORE_FIELD_TEXT = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Support Ship)"
 
 
 # ---------------------------------------------------------------------------
@@ -1739,7 +1739,8 @@ class InputController:
         w = self.world
         p = w.players[self.pid]
         dozers = self.selected_dozers()
-        segs = w.wall_plan(self.pid, self.wall_cells(), dozers[0] if dozers else None)
+        segs = w.wall_plan(self.pid, self.wall_cells(), dozers[0] if dozers else None,
+                           self.placement_role)
         cost = data.building_def(p.faction, self.placement_role).cost
         valid = sum(1 for s in segs if not s[2])
         afford = int(p.oil // cost) if cost > 0 else valid
@@ -1768,7 +1769,8 @@ class InputController:
             return 0
         queue = ctrl or self._wall_ctrl
         self._wall_ctrl = False
-        n = self.world.cmd_build_wall([u.id for u in dozers], cells, queue=queue)
+        n = self.world.cmd_build_wall([u.id for u in dozers], cells, queue=queue,
+                                      role=self.placement_role)
         if n:
             mx, my = cells[len(cells) // 2]
             self._add_marker((mx + 0.5) * TILE, (my + 0.5) * TILE, "build")
@@ -2275,9 +2277,11 @@ class InputController:
         """The selection when it is only flying transports with cargo (the
         Alt + right-click UNLOAD AT order, section 47), else []."""
         units = self.own_units()
-        if units and all(((u.defn.flying and u.defn.can_transport)
-                          or getattr(u.defn, "boat_transport", False))   # section 52
-                         and u.has_cargo for u in units):
+        if units and all((((u.defn.flying and u.defn.can_transport)
+                           or getattr(u.defn, "boat_transport", False))   # section 52
+                          and u.has_cargo)
+                         or getattr(u, "deck", None) is not None          # section 69
+                         for u in units):
             return units
         return []
 
@@ -2543,7 +2547,16 @@ class InputController:
         if w.smart_action([u.id for u in units], wx, wy) != "pickup":
             return
         col = _MARK_COLORS["pickup"]
-        if getattr(target.defn, "boat_transport", False):
+        if "module" in getattr(target.defn, "abilities", ()):
+            # section 69: a Longbow / Bastion onto a Corvette's stern
+            why = w.deck_reason(target, units[0]) if hasattr(w, "deck_reason") else "-"
+            ok = [u for u in units if hasattr(w, "deck_reason") and not w.deck_reason(target, u)]
+            if ok and w.boat_shore(target) is None:
+                why = "Move the corvette to a shore first"
+            lines = [("BOARD", 13, col, True),
+                     ((f"{ok[0].defn.name} drives onto the stern" if not why else why), 11,
+                      Theme.TEXT_DIM if not why else Theme.WARN, False)]
+        elif getattr(target.defn, "boat_transport", False):
             # transport boat (section 52): ground units board at the shore
             can = getattr(w, "boat_can_load", None)
             on = [u for u in units if can is not None and can(target, u)]

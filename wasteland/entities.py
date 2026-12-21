@@ -671,7 +671,17 @@ class Unit(Entity):
         # oil tanker ship (section 45): hauling state, rig / refinery and mode
         self.tank_state = ""
         self.tank_rig: Optional[int] = None
-        self.tank_mode = "transport"        # "transport" (1500 oil) | "mixed" (600 + crane)
+        #: "transport" = Tanker mode (1000 oil) | "mixed" = Constructor mode (crane, no
+        #: oil; section 69 - the internal values are kept for old saves and the AI)
+        self.tank_mode = "transport"
+        #: Corvette module (section 69): "mining" (sea mines) | "aux" (a tank on deck)
+        self.ship_module = "mining"
+        #: the Longbow / Bastion a Corvette in Auxiliary mode carries (hidden, not in
+        #: ``world.entities``; saved inside the ship)
+        self.deck: Optional["Unit"] = None
+        #: a Constructor support ship's repair of ships this tick (view only, not saved)
+        self.crane_fix_ids: Tuple[int, ...] = ()
+        self.crane_fix_t = -100.0
         #: AI tankers only (section 63): water routes of the haul legs set by
         #: ``World.cmd_tank_route`` - ``{"rig": [...], "ref": [...]}`` waypoints (px),
         #: the last one the berth; empty (every player tanker): the plain
@@ -884,6 +894,8 @@ class Unit(Entity):
                "td",
                # oil tanker ship (section 45)
                "tank_state", "tank_rig", "tank_mode",
+               # naval update 3 (section 69)
+               "ship_module",
                # Recon Outpost (section 34)
                "outpost_active",
                # artillery shell type (section 35)
@@ -906,6 +918,8 @@ class Unit(Entity):
         # are saved inside us
         d["carried"] = self.carried.to_dict() if self.carried is not None else None
         d["passengers"] = [p.to_dict() for p in self.passengers]
+        if self.deck is not None:
+            d["deck"] = self.deck.to_dict()     # (section 69: the Corvette's tank)
         if self.tank_routes:
             # (section 63: only AI tankers have them; older saves have none)
             d["tank_routes"] = {k: [list(p) for p in v]
@@ -918,6 +932,11 @@ class Unit(Entity):
         u._load_fields(d)
         if u.tanker:
             u.defn = data.tanker_def(u.faction)
+        if u.ship_module not in data.SHIP_MODULES:
+            u.ship_module = "mining"
+        if d.get("deck") and u.defn.naval and "module" in u.defn.abilities:
+            u.deck = cls.from_dict(d["deck"])
+            u.deck.carried_by = u.id
         if u.td:
             u.apply_td(True)            # weapons are not saved: swap them back
         else:
@@ -1111,7 +1130,8 @@ class Unit(Entity):
 
     @property
     def builds(self) -> bool:
-        """Can construct buildings: a bulldozer, or a tanker ship with its crane up."""
+        """Can construct buildings: a bulldozer, or a support ship with its crane up
+        (Constructor mode)."""
         return self.defn.can_build or (self.defn.crane and self.tank_mode == "mixed")
 
     @property
@@ -1184,6 +1204,9 @@ class Unit(Entity):
             ids = f.fortified_weapons
         else:
             ids = self.defn.weapons
+        if self.deck is not None:
+            # section 69: the tank on a Corvette's stern lends its weapons
+            ids = tuple(ids) + data.DECK_WEAPONS.get(self.deck.role, ())
         cur = tuple(w.id for w in self.weapons)
         if cur == tuple(ids):
             return
@@ -1206,12 +1229,29 @@ class Unit(Entity):
 
     def td_designated(self, world, target: "Entity") -> bool:
         """Is ``target`` marked by an own sniper (rockets: +20 % damage, +50 % range)?"""
-        return ((self.td or self.defn.designated_fire) and target is not None
-                and world.is_designated(target.id, self.owner))
+        return ((self.td or self.defn.designated_fire or self.deck_longbow)
+                and target is not None and world.is_designated(target.id, self.owner))
+
+    @property
+    def deck_longbow(self) -> bool:
+        """A Corvette carrying a Longbow on its stern (section 69)."""
+        return self.deck is not None and self.deck.role == "rocket_truck"
+
+    def deck_weapon(self, w: data.WeaponDef) -> bool:
+        """Is ``w`` lent by the tank on this Corvette's stern (section 69)?"""
+        return self.deck is not None and w.id in data.DECK_WEAPONS.get(self.deck.role, ())
+
+    def designated_bonus(self, world, w: data.WeaponDef, target: "Entity") -> bool:
+        """Does weapon ``w`` get the designated range / damage bonus at ``target``?
+        (A Corvette's own cannon does not, only the Longbow's rockets on its deck.)"""
+        if not self.td_designated(world, target):
+            return False
+        return not (self.deck_longbow and not self.defn.designated_fire and not self.td
+                    and not self.deck_weapon(w))
 
     def weapon_reach(self, world, w: data.WeaponDef, target: "Entity") -> float:
         r = Entity.weapon_reach(self, world, w, target)     # (high ground included)
-        if self.td_designated(world, target):
+        if self.designated_bonus(world, w, target):
             r *= data.TD_DESIGNATED_RANGE
         return r
 
@@ -1293,6 +1333,8 @@ class Unit(Entity):
     def mark_range(self, w: data.WeaponDef) -> float:
         """Artillery reach (px) of weapon ``w`` into a sniper mark: a multiple
         of its NORMAL (unfortified) range, upgrades included."""
+        if self.deck is not None and self.deck_weapon(w):
+            return 0.0              # (section 69: the deck tank does not bombard marks)
         f = self.defn.fortify
         r = w.range_px * self.upgrade_range * (f.mark_range_mult if f is not None else 0.0)
         if not self.shell_long:
@@ -1621,16 +1663,26 @@ class Unit(Entity):
         if self.mine_cd > 0.0:
             self.mine_cd = max(0.0, self.mine_cd - dt)
         if self.defn.naval and "mine" in self.defn.abilities:
-            if self.mines < data.MINE_STOCK and world.at_harbor(self):
-                # at the Main Dock the crew loads a new mine every MINE_RELOAD_TIME s
-                self.mine_rl += dt
+            if (self.ship_module == "mining" and self.mines < data.MINE_STOCK
+                    and world.at_harbor(self)):
+                # at the Main Dock the crew loads a new mine every MINE_RELOAD_TIME s,
+                # for MINE_RELOAD_COST oil each (section 69: it waits without the oil)
+                self.mine_rl = min(data.MINE_RELOAD_TIME, self.mine_rl + dt)
                 if self.mine_rl >= data.MINE_RELOAD_TIME:
-                    self.mine_rl = 0.0
-                    self.mines += 1
-                    world.emit("reloaded", pid=self.owner, id=self.id, ability="mines",
-                               x=self.x, y=self.y)
+                    p = world.players[self.owner]
+                    if p.oil >= data.MINE_RELOAD_COST:
+                        p.oil -= data.MINE_RELOAD_COST
+                        self.mine_rl = 0.0
+                        self.mines += 1
+                        world.emit("reloaded", pid=self.owner, id=self.id, ability="mines",
+                                   x=self.x, y=self.y)
             else:
                 self.mine_rl = 0.0
+        if d.crane_ship_repair > 0.0 and self.tank_mode == "mixed":
+            world.crane_ship_repair(self, dt)       # (section 69)
+        if self.deck is not None:
+            dk = self.deck                          # (section 69: riding on the stern)
+            dk.x, dk.y = self.x, self.y
         if self.storm_grounded and self._storm_hold(world, dt):
             self.anim += dt
             self.last_pos = (self.x, self.y)
@@ -1699,6 +1751,10 @@ class Unit(Entity):
             self._update_ram(world, dt)
         elif order == "board":
             self._update_board(world, dt)
+        elif order == "board_deck":
+            self._update_board_deck(world, dt)
+        elif order == "deck_unload":
+            self._update_deck_unload(world, dt)
         elif order == "designate":
             self._update_designate(world, dt)
         else:
@@ -2342,6 +2398,68 @@ class Unit(Entity):
         if self.goal is not None:
             self.step_move(world, dt)
 
+    # -- section 69: a tank boards a Corvette's stern --------------------------------
+    def _update_board_deck(self, world, dt: float) -> None:
+        """Order ``board_deck``: drive to the shore point the Corvette lies at and
+        get on its stern once within ``BOAT_BOARD_REACH`` tiles of its edge."""
+        c = world.get(self.board_id) if self.board_id is not None else None
+        shore = world.boat_shore(c) if c is not None and c.kind == "unit" else None
+        if not world.deck_can_load(c, self) or shore is None:
+            if c is not None and shore is None and c.alive:
+                world.emit("cannot_build", pid=self.owner,
+                           reason="The corvette left the shore")
+            self.board_id = None
+            self.stop_moving()
+            self.become_idle()
+            return
+        if math.hypot(c.x - self.x, c.y - self.y) <= (
+                c.radius + self.radius + data.BOAT_BOARD_REACH * TILE):
+            world.deck_load(c, self)
+            return
+        tx, ty = shore
+        self.chase_t -= dt
+        g = self.goal
+        if (g is None and not self.path_pending) or (
+                self.chase_t <= 0.0 and g is not None
+                and math.hypot(g[0] - tx, g[1] - ty) > TILE):
+            if g is None and not self.path_pending and math.hypot(
+                    tx - self.x, ty - self.y) <= self.radius + TILE:
+                self.tries += 1
+                if self.tries > 3:
+                    world.emit("cannot_build", pid=self.owner,
+                               reason="Cannot reach the corvette")
+                    self.board_id = None
+                    self.become_idle()
+                    return
+            self.chase_t = CHASE_REPATH * 2
+            self.set_goal(world, tx, ty)
+        if self.goal is not None:
+            self.step_move(world, dt)
+
+    def _update_deck_unload(self, world, dt: float) -> None:
+        """Order ``deck_unload`` (Alt + right-click): sail to the berth
+        ``unload_pos`` and put the tank ashore at ``shore_pos``."""
+        if self.deck is None or self.unload_pos is None:
+            self.stop_moving()
+            self.become_idle()
+            return
+        bx, by = self.unload_pos
+        if math.hypot(bx - self.x, by - self.y) <= TILE * 0.8 or (
+                self.goal is None and not self.path_pending and self.tries >= 3):
+            self.stop_moving()
+            shore = world.boat_shore(self) or self.shore_pos
+            if shore is None or not world.deck_unload(self, shore):
+                world.emit("unload_failed", pid=self.owner, id=self.id, x=self.x, y=self.y,
+                           reason="no_room" if shore is not None
+                           else "Move the corvette to a shore")
+            self.unload_pos = None
+            self.become_idle()
+            return
+        if self.goal is None and not self.path_pending:
+            self.tries += 1
+            self.set_goal(world, bx, by)
+        self.step_move(world, dt)
+
     def _update_board_boat(self, world, dt: float, h: "Unit") -> None:
         """Order ``board`` toward a transport boat (section 52): go to the land
         point next to its berth (``shore_pos``) and get in once the boat lies
@@ -2438,6 +2556,17 @@ class Unit(Entity):
                   and rig.role == "sea_oil_rig" and rig.owner == self.owner and rig.complete
                   and (rig.stored_oil > 1e-6 or not world.field_dry(rig)))
         st = self.tank_state
+        if st in ("", "to_rig", "loading") and cap <= 0:
+            # section 69: a Constructor loads no oil (an old save's load is unloaded)
+            if self.cargo > 1e-6:
+                self.tank_state = "to_ref"
+                self.stop_moving()
+                return
+            self.tank_state = ""
+            self.tank_rig = None
+            self.stop_moving()
+            self.become_idle()
+            return
         if st in ("", "to_rig", "loading"):
             if not rig_ok:
                 if self.cargo > 1e-6:
@@ -4343,8 +4472,10 @@ class Unit(Entity):
         if self.order == "unload":
             return {"landing": "Landing", "unloading": "Unloading"}.get(
                 self.carry_state, "Flying to drop zone")
-        if self.order == "board":
+        if self.order in ("board", "board_deck"):
             return "Boarding"
+        if self.order == "deck_unload":
+            return "Sailing to unload"
         if self.order == "attack_ground":
             return "Firing at the bridge" if self.fire_bridge is not None else \
                 "Firing at the ground"

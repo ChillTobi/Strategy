@@ -51,6 +51,10 @@ def _scene(fac="coalition"):
     for _d, tx, ty in cands:
         r = w.spawn_building(0, "refinery", tx, ty, complete=False)
         w.complete_building(r)
+        # (section 69: no free ship from the naval refinery - one is put there)
+        spot = w.spawn_spot(r, True)
+        if spot is not None:
+            w.spawn_unit(0, "oil_tanker", spot[0], spot[1])
         ships = [e for e in w.entities.values() if e.kind == "unit" and e.defn.naval]
         if ships and w.ship_berth(rig, ships[0]) is not None:
             ref, tanker = r, ships[0]
@@ -84,7 +88,8 @@ def test_prices_and_numbers(fac):
     assert harbor.cost == 3500 and rig.cost == 1200
     assert ref.cost == 2000 and ref.naval_cost == 2500 and ref.water_mode == "partial"
     assert rig.pump_rate == 50.0 and rig.water_mode == "sea"
-    assert tk.cargo_capacity == 1000 and tk.mixed_capacity == 600 and tk.crane
+    # (section 69: Constructor mode carries no oil)
+    assert tk.cargo_capacity == 1000 and tk.mixed_capacity == 0 and tk.crane
     assert tk.speed < data.unit_def(fac, "harvester").speed
     assert tk.speed < data.unit_def(fac, "buggy" if fac == "raiders" else "patrol_jeep").speed
     assert harbor.weapons and harbor.weapons[0] == "harbor_cannon"
@@ -147,7 +152,7 @@ def test_tanker_hauls_sea_oil_and_mixed_mode_caps_at_600():
     assert tanker.tank_capacity == 1000
     _to_harbor(w, hb, tanker)
     assert w.cmd_tank_mode([tanker.id], "mixed") is True
-    assert tanker.tank_capacity == 600
+    assert tanker.tank_capacity == 0            # (section 69: Constructor: no oil)
     w.cmd_tank_mode([tanker.id], "transport")
     rig.stored_oil = 1200.0
     w.players[0].oil = 100.0
@@ -176,7 +181,8 @@ def test_the_tanker_changes_its_mode_only_at_a_harbor():
     w.drain_events()
     assert w.cmd_tank_mode([tanker.id], "mixed") is False
     assert tanker.tank_mode == "transport"
-    assert any(e.get("reason") == "Change the tanker mode at a harbor" for e in w.drain_events())
+    assert any(e.get("reason") == "Change the support ship's mode at a Main Dock"
+               for e in w.drain_events())
     _to_harbor(w, hb, tanker)
     assert w.cmd_tank_mode([tanker.id], "mixed") is True
     assert tanker.tank_mode == "mixed"
@@ -236,7 +242,7 @@ def test_naval_scene_survives_save_and_load():
     w2 = World.from_dict(json.loads(json.dumps(w.to_dict())))
     ships = [e for e in w2.entities.values() if e.kind == "unit" and e.defn.naval]
     assert len(ships) == 1
-    assert ships[0].tank_mode == "mixed" and ships[0].tank_capacity == 600
+    assert ships[0].tank_mode == "mixed" and ships[0].tank_capacity == 0
     wet = {e.role for e in w2.entities.values() if e.kind == "building" and e.in_water}
     assert {"harbor", "sea_oil_rig", "refinery"} <= wet
     assert len(w2.map.sea_fields) == len(w.map.sea_fields)
