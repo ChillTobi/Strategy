@@ -5218,3 +5218,17 @@ No avoidance for the crane tanker on its way to build a rig or for the landing c
 from enemy ships in the plan (escorts), one water route per rig (a second tanker of the same rig
 sails the same way and takes the next free berth), a remembered unit is not followed when it
 moves (the next hit notes its new position).
+
+## 64. Upgrade icons
+
+`wasteland/upgrade_icons.py` draws the research buttons' pictures. Each symbol
+is painted four times too large with shaded `pygame.draw` shapes (outlines,
+highlights, glows) and scaled down with `smoothscale`, so edges are soft.
+`hud.upgrade_icon(uid, faction, size)` caches the result. Every upgrade has its
+own glyph (`GLYPHS`): the 150 mm cannon is a firing gun barrel, Advanced
+Artillery Shells are three differently coloured shells, Uranium Ammo is a dart
+round with a radiation trefoil, Dozer Blade is a tracked dozer, Scrap/Heavy
+Armour is a riveted plate, Tank Destroyer and Hollow Point have a rocket and a
+mushrooming round, Sea Mines a spiked mine. The plate is lightly tinted by the
+faction colour. Purely visual; no effect on the simulation or saves.
+
