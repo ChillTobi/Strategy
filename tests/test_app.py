@@ -407,3 +407,42 @@ def test_synth_pcm():
     from wasteland.sound import to_pcm16
     pcm = to_pcm16([0.0, 1.0, -1.0], channels=2)
     assert len(pcm) == 3 * 2 * 2
+
+
+def test_shift_double_click_adds_same_type_to_the_selection(app):
+    g = app.top
+    w = g.world
+    mb = own(w, "main_building")[0]
+    g.camera.center_on(mb.x, mb.y)
+    buggies = [spawn(w, "buggy", mb.x - 60 + i * 40, mb.y + 90) for i in range(3)]
+    soldiers = [spawn(w, "soldier", mb.x - 60 + i * 40, mb.y + 140) for i in range(2)]
+    g.input.select_ids([soldiers[0].id])
+    pos = g.camera.world_to_screen(buggies[0].x, buggies[0].y)
+    app.keys_down.add(pygame.K_LSHIFT)
+    click(app, pos)
+    click(app, pos)
+    app.keys_down.discard(pygame.K_LSHIFT)
+    sel = g.input.selection
+    assert {u.id for u in buggies} <= sel and soldiers[0].id in sel
+    assert soldiers[1].id not in sel
+    # without Shift the double click still replaces the selection
+    click(app, pos)
+    click(app, pos)
+    assert g.input.selection == {u.id for u in buggies}
+
+
+def test_ctrl_shift_number_adds_to_a_group_and_units_can_be_in_two(app):
+    g = app.top
+    w = g.world
+    mb = own(w, "main_building")[0]
+    a, b, c = (spawn(w, "soldier", mb.x + 40 * i, mb.y + 90) for i in range(3))
+    g.input.select_ids([a.id, b.id])
+    g.input.store_group(1)
+    g.input.select_ids([b.id, c.id])
+    g.input.store_group(2)
+    assert g.input.groups[1] == [a.id, b.id] and g.input.groups[2] == [b.id, c.id]
+    g.input.select_ids([c.id])
+    g.input.store_group(1, add=True)
+    assert g.input.groups[1] == [a.id, b.id, c.id]
+    g.input.store_group(1)                       # plain Ctrl+n still replaces
+    assert g.input.groups[1] == [c.id]

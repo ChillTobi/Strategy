@@ -78,7 +78,7 @@ NO_BRIDGE_DAMAGE_REASON = "Cannot damage bridges"
 FORTIFY_FIRST_REASON = "Fortify first"
 MARK_RANGE_REASON = "Out of range - place between the rings and fortify"
 #: right-click actions shown with an existing cursor (``World.smart_action``)
-_SMART_ALIASES = {"park": "repair", "board": "pickup", "bombard": "attack", "ram": "attack",
+_SMART_ALIASES = {"park": "repair", "board": "pickup", "deck": "pickup", "bombard": "attack", "ram": "attack",
                   "harvest_field": "harvest", "collect": "harvest", "remote": "sabotage",
                   "garrison": "pickup", "take_uranium": "collect",
                   "deliver_uranium": "unload", "haul": "harvest", "tank_unload": "harvest"}
@@ -95,10 +95,10 @@ SURFACE_DEPLETED_NOTE = "Surface oil depleted - build an oil rig"
 #: offshore oil fields (section 48, map generator 4): for the naval units that
 #: come later - no rig, harvester, tanker or AI plan uses them yet
 OFFSHORE_OIL_REASON = "Offshore oil - needs a Sea Oil Rig"
-OFFSHORE_FIELD_NOTE = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Oil Tanker)"
+OFFSHORE_FIELD_NOTE = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Support Ship)"
 #: sniper designation refusals (section 14)
 DESIGNATE_RANGE_REASON = "Out of range"
-DESIGNATE_TARGET_REASON = "Designate an enemy vehicle or soldier"
+DESIGNATE_TARGET_REASON = "Designate an enemy vehicle, soldier or aircraft"
 #: nothing can be built inside a nuclear plant's radiation zone (section 46)
 RADIATION_BUILD_REASON = "Radiation - cannot build here"
 URANIUM_CRATE_BUILD_REASON = "A uranium crate lies here"
@@ -298,7 +298,9 @@ class Player:
 # ---------------------------------------------------------------------------
 
 #: an oil tanker changes its mode only at an own harbor
-TANK_MODE_HARBOR_REASON = "Change the tanker mode at a harbor"
+TANK_MODE_HARBOR_REASON = "Change the support ship's mode at a Main Dock"
+SHIP_MODULE_HARBOR_REASON = "Change the corvette's module at a Main Dock"
+CRANE_NEEDED_REASON = "Needs a support ship in Constructor mode (crane)"
 
 class World(StormMixin, BridgeMixin):
     """Complete simulation state plus the command / query API (the
@@ -650,6 +652,7 @@ class World(StormMixin, BridgeMixin):
         # sandstorm: the shared weapon range factor (the Sand Mutant sees and
         # shoots through the dust)
         e._storm = None if getattr(e.defn, "storm_immune", False) else self._storm_box
+        e._dzw = self                 # designated-only weapons ask the world (Longbow)
 
     def _all_entities(self):
         """Every entity, also those outside ``entities``: transport / jeep
@@ -665,6 +668,9 @@ class World(StormMixin, BridgeMixin):
         if e.kind == "unit" and e.carried is not None:
             yield e.carried
             yield from cls._inner_entities(e.carried)
+        if e.kind == "unit" and e.deck is not None:
+            yield e.deck                    # (section 69: a Corvette's tank)
+            yield from cls._inner_entities(e.deck)
         for p in e.passengers:
             yield p
             yield from cls._inner_entities(p)
@@ -1245,6 +1251,18 @@ class World(StormMixin, BridgeMixin):
         explored = p.explored if (self.fog_of_war and not p.is_ai) else None
         field = None
         wm = defn.water_mode
+        if wm == "dual":
+            # section 69 (the cannon tower): a support ship's crane builds it in the
+            # water, a bulldozer on land (no builder: the tile decides)
+            if builder is not None:
+                wet_build = bool(builder.defn.naval)
+            else:
+                wet_build = m.in_bounds(tx, ty) and m.tile(tx, ty) == WATER
+            wm = "sea" if wet_build else ""
+            if wm and p.is_ai and not wet:
+                return "Terrain is blocked"
+        if wm == "sea" and builder is not None and not builder.defn.naval:
+            return CRANE_NEEDED_REASON
         n_water = n_land = 0
         for y in range(ty, ty + h):
             for x in range(tx, tx + w):
@@ -1268,7 +1286,10 @@ class World(StormMixin, BridgeMixin):
                         # section 61: a naval refinery when it asks for one)
                         return "Terrain is blocked"
                     n_water += 1
-                    if wm == "sea":
+                    if wm == "sea" and not defn.requires_oil_field:
+                        if m.bridge_at(x, y) is not None:
+                            return "Cannot build under a bridge"
+                    elif wm == "sea":
                         f = m.offshore_at(x, y)
                         if f is None or (field is not None and f is not field):
                             return "Must be placed on an offshore oil field"
@@ -1332,7 +1353,7 @@ class World(StormMixin, BridgeMixin):
                 u for u in self.entities.values()
                 if u.kind == "unit" and u.owner == pid and u.alive and u.builds and u.defn.naval]
             if not ships:
-                return "Needs an oil tanker in mixed mode (crane)"
+                return CRANE_NEEDED_REASON
             npf = self.npf
             comps = set()
             for u in ships:
@@ -1345,7 +1366,7 @@ class World(StormMixin, BridgeMixin):
                     comps.add(c)
             if comps and not any(npf.passable(rx, ry) and npf.component(rx, ry) in comps
                                  for rx, ry in ring):
-                return "The tanker cannot reach this place"
+                return "The support ship cannot reach this place"
             return ""
         comps = self._builder_components(pid, builder)
         if comps and not any(self.pf.passable(rx, ry) and self.pf.component(rx, ry) in comps
@@ -2032,6 +2053,8 @@ class World(StormMixin, BridgeMixin):
                 self.cmd_move(others, x, y)
         if plan.get("board"):
             self.cmd_board(ids_of("board"), target.id)
+        if plan.get("deck"):
+            self.cmd_deck_board(ids_of("deck"), target.id)
         if plan.get("ram"):
             self.cmd_attack(ids_of("ram"), target.id)
         if plan.get("bomb"):
@@ -2685,10 +2708,13 @@ class World(StormMixin, BridgeMixin):
         n = max(0, min(max_len - 1, n))
         return [(int(tx0) + ux * i, int(ty0) + uy * i) for i in range(n + 1)]
 
-    def wall_plan(self, pid: int, cells, builder: Optional[Unit] = None
-                  ) -> List[Tuple[int, int, str]]:
+    def wall_plan(self, pid: int, cells, builder: Optional[Unit] = None,
+                  role: Optional[str] = None) -> List[Tuple[int, int, str]]:
         """Placement ghost of a wall line: ``(tx, ty, problem)`` per segment
-        (``problem`` "" = valid); duplicates dropped, at most WALL_MAX_SEGMENTS."""
+        (``problem`` "" = valid); duplicates dropped, at most WALL_MAX_SEGMENTS.
+        ``role``: the wall role (default: the concrete wall; the support ship's
+        Concrete Sea Wall, section 69)."""
+        role = role or data.WALL_ROLE
         out = []
         seen = set()
         for tx, ty in list(cells):
@@ -2698,24 +2724,32 @@ class World(StormMixin, BridgeMixin):
             seen.add((tx, ty))
             if len(out) >= data.WALL_MAX_SEGMENTS:
                 break
-            out.append((tx, ty, self.placement_problem(pid, data.WALL_ROLE, tx, ty, builder)))
+            out.append((tx, ty, self.placement_problem(pid, role, tx, ty, builder)))
         return out
 
-    def cmd_build_wall(self, dozer_ids, cells, queue: bool = False) -> int:
+    def cmd_build_wall(self, dozer_ids, cells, queue: bool = False,
+                       role: Optional[str] = None) -> int:
         """Place a line of wall segments (paid each) for the bulldozers to build.
 
         Invalid segments are skipped; placement stops when the oil runs out.
         The bulldozers then build the segments one after another (a group
         spreads over the line).  ``queue`` (Ctrl + drag): bulldozers that are
         constructing append the line to their build queue instead.  Returns
-        the number of segments placed.
+        the number of segments placed.  ``role``: the wall role (default: the
+        concrete wall for bulldozers; support ships with their crane up build
+        the Concrete Sea Wall, section 69).
         """
-        dozers = [u for u in self._units(dozer_ids) if u.defn.can_build]
+        builders = [u for u in self._units(dozer_ids) if u.builds]
+        if role is None:
+            role = (data.SEA_WALL_ROLE if builders and all(u.defn.naval for u in builders)
+                    else data.WALL_ROLE)
+        sea = data.building_def(builders[0].faction, role).water_mode == "sea" \
+            if builders else False
+        dozers = [u for u in builders if bool(u.defn.naval) == sea]
         if not dozers:
             return 0
         pid = dozers[0].owner
         dozers = [u for u in dozers if u.owner == pid]
-        role = data.WALL_ROLE
         ok, reason = self.can_build_role(pid, role)
         if not ok:
             self.emit("cannot_build", pid=pid, reason=reason)
@@ -2725,7 +2759,7 @@ class World(StormMixin, BridgeMixin):
         placed: List[Building] = []
         problem = ""
         short = False
-        for tx, ty, prob in self.wall_plan(pid, cells, dozers[0]):
+        for tx, ty, prob in self.wall_plan(pid, cells, dozers[0], role):
             if prob:
                 problem = problem or prob
                 continue
@@ -3636,6 +3670,9 @@ class World(StormMixin, BridgeMixin):
                                   reason=self.unload_fail_reason(u.x, u.y))
             units = self._airworthy([u for u in units if u not in down])
         for u in units:
+            if u.deck is not None:
+                self.corvette_unload(u, x, y)       # (section 69)
+                continue
             if not u.has_cargo:
                 continue
             if u.defn.boat_transport:
@@ -3693,6 +3730,9 @@ class World(StormMixin, BridgeMixin):
         ``cmd_unload(ids, u.x, u.y)``).  Returns the carriers ordered."""
         n = 0
         for u in self._units(ids):
+            if u.deck is not None:
+                n += 1 if self.corvette_unload(u) else 0     # (section 69)
+                continue
             if not u.has_cargo:
                 continue
             if u.defn.boat_transport:
@@ -4566,7 +4606,7 @@ class World(StormMixin, BridgeMixin):
             return "Fortify the Recon Outpost first"
         if t is None or not t.alive or t.kind != "unit" or t.carried_by is not None:
             return DESIGNATE_TARGET_REASON
-        if t.owner == u.owner or t.is_air or t.defn.is_object:
+        if t.owner == u.owner or t.defn.is_object:
             return DESIGNATE_TARGET_REASON
         if t.hidden:
             return "Target not visible"
@@ -4768,7 +4808,7 @@ class World(StormMixin, BridgeMixin):
             return False
         f = u.defn.fortify
         return f is not None and f.mark_range_mult > 0.0 and any(
-            w.targets_ground for w in u.weapons)
+            w.targets_ground and not w.designated_only for w in u.weapons)
 
     def _artillery_rings(self, pid: int, defn: data.UnitDef,
                          radius: float = 0.0, long_shell: bool = False) -> Tuple[float, float]:
@@ -4787,7 +4827,8 @@ class World(StormMixin, BridgeMixin):
         upg = self.upgrade_factor(pid, defn.role, "range_mult")
         outer = rng * upg * f.mark_range_mult
         if long_shell:
-            outer *= data.SHELL_LONG_MARK_RANGE     # long-range shells (section 35)
+            outer *= (data.SHIP_LONG_MARK_RANGE if defn.naval      # ships: only +50 %
+                      else data.SHELL_LONG_MARK_RANGE)  # long-range shells (section 35)
         inner = max([f.min_range_px] + [w.min_range_px for w in weapons if w.targets_ground])
         if f.mark_inner_ref > 0.0:
             ref, spread = rng * upg * f.mark_inner_ref, radius
@@ -7313,7 +7354,7 @@ class World(StormMixin, BridgeMixin):
         units = [u for u in units if u.owner == pid]
         target = self._smart_target(units, self.entity_at(x, y, visible_to=pid), x, y)
         plan = self._smart_plan(units, target, x, y)
-        for kind in ("bomb", "pickup", "board", "unload", "repair", "park", "land", "harvest",
+        for kind in ("bomb", "pickup", "board", "deck", "unload", "repair", "park", "land", "harvest",
                      "haul", "tank_unload",
                      "rebuild_bridge", "repair_bridge", "collect", "deliver_uranium",
                      "take_uranium", "harvest_field", "build", "repair_building", "heal",
@@ -7544,6 +7585,12 @@ class World(StormMixin, BridgeMixin):
                 if dz:
                     plan["repair_building"] = dz
                     rest = [u for u in rest if u not in dz]
+        elif (target.kind == "unit" and "module" in target.defn.abilities
+              and any(self.deck_reason(target, u) != "-" for u in rest)):
+            # a Longbow / Bastion right-clicking an own Corvette: onto its stern (section 69)
+            on = [u for u in rest if self.deck_reason(target, u) != "-"]
+            plan["deck"] = on
+            rest = [u for u in rest if u not in on]
         elif (target.kind == "unit" and target.defn.boat_transport
               and any(self.boat_can_load(target, u) for u in rest)):
             # ground units right-clicking an own transport boat: board it (section 52)
@@ -8421,6 +8468,12 @@ class World(StormMixin, BridgeMixin):
                 cargo.x, cargo.y = e.x, e.y
                 cargo.z = max(0.0, e.z - data.CARRY_HANG_Z)
                 self.kill(cargo, by_pid, by_id, blast=False)
+            if e.deck is not None:
+                # section 69: the tank on a sinking Corvette's stern goes down with it
+                dk, e.deck = e.deck, None
+                dk.carried_by = None
+                dk.x, dk.y = e.x, e.y
+                self.kill(dk, by_pid, by_id, blast=False)
             if e.passengers:
                 riders, e.passengers = e.passengers, []
                 if e.defn.ground_transport and blast and not e.defn.boat_transport:
@@ -8750,6 +8803,32 @@ class World(StormMixin, BridgeMixin):
                 return True
         return False
 
+    def crane_ship_repair(self, u: Unit, dt: float) -> None:
+        """A support ship in Constructor mode mends the own ships within
+        ``CRANE_SHIP_REPAIR_RANGE`` tiles of its edge (``crane_ship_repair`` hp / s
+        each, for oil like the Main Dock; not itself, section 69)."""
+        rate = u.defn.crane_ship_repair
+        if rate <= 0.0 or u.carried_by is not None:
+            return
+        p = self.players[u.owner]
+        rng = data.CRANE_SHIP_REPAIR_RANGE * TILE
+        fixed = []
+        for e in self._query(u.x, u.y, rng + 2 * TILE):
+            if (e.kind != "unit" or e is u or e.owner != u.owner or not e.alive
+                    or not e.defn.naval or e.carried_by is not None
+                    or e.hp >= e.max_hp - 1e-6 or gap(u, e) > rng):
+                continue
+            amt = min(rate * dt, e.max_hp - e.hp)
+            cost = amt * e.defn.cost / max(1.0, e.max_hp) * data.CRANE_SHIP_REPAIR_COST
+            if p.oil < cost:
+                continue
+            p.oil -= cost
+            e.hp += amt
+            fixed.append(e.id)
+        if fixed:
+            u.crane_fix_ids = tuple(fixed)
+            u.crane_fix_t = self.time
+
     def harbor_repair(self, b: Building, dt: float) -> None:
         """A working harbor repairs the own ships around it for a little oil."""
         if not b.powered:
@@ -8779,6 +8858,12 @@ class World(StormMixin, BridgeMixin):
             return
         for u in self._units(ids):
             if u.defn.naval and u.defn.cargo_capacity and u.owner == rig.owner:
+                if u.tank_capacity <= 0:
+                    # section 69: a Constructor loads no oil
+                    self.emit("cannot_build", pid=u.owner,
+                              reason="Constructor mode loads no oil - switch to Tanker "
+                                     "at a Main Dock")
+                    continue
                 if self.ship_berth(rig, u) is None:
                     self.emit("cannot_build", pid=u.owner,
                               reason="No sea route: the rig is in another body of water")
@@ -8862,6 +8947,8 @@ class World(StormMixin, BridgeMixin):
     def can_lay_mine(self, u: Unit) -> Tuple[bool, str]:
         if "mine" not in u.defn.abilities:
             return False, "This ship cannot lay mines"
+        if u.ship_module != "mining":
+            return False, "Auxiliary module: no mines - switch to Mining at a Main Dock"
         if not self.ability_unlocked(u.owner, u.role, "mine"):
             return False, "Needs the Sea Mines upgrade"
         if u.mines <= 0:
@@ -8899,6 +8986,7 @@ class World(StormMixin, BridgeMixin):
         n = 0
         for u in self._units(ids):
             if (not u.defn.naval or "mine" not in u.defn.abilities
+                    or u.ship_module != "mining"
                     or u.mines >= data.MINE_STOCK or self.at_harbor(u)):
                 continue
             best, bestd = None, 1e18
@@ -8960,10 +9048,151 @@ class World(StormMixin, BridgeMixin):
                 return True
         return False
 
+    # -- naval update 3: the Corvette's module and deck (ARCHITECTURE.md section 69) ----
+    def cmd_ship_module(self, ids, mode: str) -> bool:
+        """MODULE: switch Corvettes between ``"mining"`` (sea mines) and ``"aux"``
+        (a Longbow or Bastion on the stern) - only at an own Main Dock, and back
+        to Mining only with an empty deck."""
+        if mode not in data.SHIP_MODULES:
+            return False
+        done = False
+        for u in self._units(ids):
+            if "module" not in u.defn.abilities or u.ship_module == mode:
+                continue
+            if not self.at_harbor(u):
+                self.emit("cannot_build", pid=u.owner, reason=SHIP_MODULE_HARBOR_REASON)
+                continue
+            if mode == "mining" and u.deck is not None:
+                self.emit("cannot_build", pid=u.owner, reason="Unload the tank first")
+                continue
+            u.ship_module = mode
+            u.mine_rl = 0.0
+            self.emit("ship_module", pid=u.owner, id=u.id, mode=mode, x=u.x, y=u.y)
+            done = True
+        return done
+
+    @staticmethod
+    def deck_reason(c: Optional[Entity], v: Optional[Entity]) -> str:
+        """Why vehicle ``v`` cannot get onto Corvette ``c``'s stern now ("" = it
+        can; the shore is checked by the order)."""
+        if (c is None or v is None or c.kind != "unit" or v.kind != "unit"
+                or "module" not in c.defn.abilities or v.role not in data.DECK_WEAPONS
+                or v.owner != c.owner or v.defn.naval or v.is_air):
+            return "-"
+        if not c.alive or not v.alive or v.carried_by is not None:
+            return "-"
+        if c.ship_module != "aux":
+            return "Switch the corvette to the Auxiliary module at a Main Dock"
+        if c.deck is not None:
+            return "The corvette already carries a tank"
+        if v.immobile:
+            return FORTIFIED_REASON
+        return ""
+
+    def deck_can_load(self, c: Optional[Entity], v: Optional[Entity]) -> bool:
+        return self.deck_reason(c, v) == ""
+
+    def cmd_deck_board(self, ids, corvette_id: int) -> int:
+        """Right-click on an own Corvette with a Longbow / Bastion: the nearest
+        one drives to the shore point the Corvette lies at and gets on its
+        stern (order ``board_deck``).  The Corvette must lie at a shore (or the
+        Main Dock's quay).  Returns 1 when a tank was sent."""
+        c = self.get(corvette_id)
+        units = [u for u in self._units(ids) if self.deck_reason(c, u) != "-"]
+        if not units:
+            return 0
+        reason = self.deck_reason(c, units[0])
+        ok = [u for u in units if self.deck_can_load(c, u)]
+        if not ok:
+            self.emit("cannot_build", pid=units[0].owner, reason=reason or "Cannot board")
+            return 0
+        shore = self.boat_shore(c)
+        if shore is None:
+            self.emit("cannot_build", pid=c.owner,
+                      reason="Move the corvette to a shore first")
+            return 0
+        v = min(ok, key=lambda u: (math.hypot(u.x - shore[0], u.y - shore[1]), u.id))
+        v.clear_orders(self)
+        v.order = "board_deck"
+        v.board_id = c.id
+        v.tries = 0
+        v.set_goal(self, shore[0], shore[1])
+        return 1
+
+    def deck_load(self, c: Unit, v: Unit) -> None:
+        """Tank ``v`` gets onto Corvette ``c``'s stern: it leaves the battlefield
+        (hidden) and lends ``c`` its weapons (``DECK_WEAPONS``)."""
+        v.clear_orders(self)
+        v.release_dock(self)
+        self.entities.pop(v.id, None)
+        self._buckets_dirty = True
+        v.carried_by = c.id
+        v.x, v.y = c.x, c.y
+        c.deck = v
+        c.sync_weapons()
+        self.emit("pickup", pid=c.owner, id=c.id, unit=v.id, role=v.role, x=c.x, y=c.y,
+                  infantry=False, passengers=1, ground=True, boat=True, vehicle=True,
+                  deck=True)
+
+    def deck_unload(self, c: Unit, shore: Tuple[float, float]) -> bool:
+        """Corvette ``c`` puts the tank on its stern ashore near ``shore``
+        (unchanged: hp, veterancy, riders).  False when there is no room."""
+        v = c.deck
+        if v is None:
+            return True
+        sx, sy = shore
+        lv = self.level_px(sx, sy) if self.levels is not None else None
+        spot = self.drop_spot(sx, sy, v, max_radius=4, level=lv)
+        if spot is None:
+            return False
+        c.deck = None
+        c.sync_weapons()
+        self._place_passenger(v, spot, math.atan2(sy - c.y, sx - c.x))
+        for q in v.passengers:          # a Bastion's rider stays inside
+            q.x, q.y = v.x, v.y
+        self.emit("unload", pid=c.owner, id=c.id, unit=v.id, role=v.role, x=c.x, y=c.y,
+                  infantry=False, count=1, vehicles=1, ground=True, boat=True, deck=True)
+        return True
+
+    def corvette_unload(self, u: Unit, x: Optional[float] = None,
+                        y: Optional[float] = None) -> bool:
+        """UNLOAD for a Corvette's deck: where it lies at a shore (no point), or
+        Alt + right-click: sail to the shore nearest (x, y) and put it ashore
+        there (order ``deck_unload``)."""
+        if u.deck is None:
+            return False
+        if x is None or y is None:
+            shore = self.boat_shore(u)
+            if shore is None:
+                self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y,
+                          reason="Move the corvette to a shore")
+                return False
+            if not self.deck_unload(u, shore):
+                self.emit("unload_failed", pid=u.owner, id=u.id, x=u.x, y=u.y,
+                          reason="no_room")
+                return False
+            return True
+        berth = self.boat_berth(u, x, y, data.BOAT_UNLOAD_SEARCH)
+        if berth is None:
+            self.emit("unload_failed", pid=u.owner, id=u.id, x=x, y=y,
+                      reason="No shore the corvette can reach there")
+            return False
+        u.clear_orders(self)
+        u.order = "deck_unload"
+        u.unload_pos, u.shore_pos = berth
+        u.tries = 0
+        return True
+
+    #: section 69: the Support Ship's mode names (the stored values stay)
+    TANK_MODE_ALIASES = {"tanker": "transport", "constructor": "mixed"}
+
     def cmd_tank_mode(self, ids, mode: str) -> bool:
-        """Switch oil tanker ships between "transport" (1500 oil) and "mixed" (600 oil
-        and a crane that builds).  Refused while more oil is on board than fits, and
-        away from an own harbor (:meth:`at_harbor`)."""
+        """Switch support ships between Tanker mode (``"transport"``: 1000 oil) and
+        Constructor mode (``"mixed"``: no oil, a crane that builds and repairs;
+        ``"tanker"`` / ``"constructor"`` are accepted too).  Constructor mode is
+        refused while oil is on board; any switch away from an own Main Dock
+        (:meth:`at_harbor`)."""
+        mode = self.TANK_MODE_ALIASES.get(mode, mode)
         if mode not in ("transport", "mixed"):
             return False
         done = False
@@ -8975,7 +9204,7 @@ class World(StormMixin, BridgeMixin):
                 continue
             if mode == "mixed" and u.cargo > u.defn.mixed_capacity + 1e-6:
                 self.emit("cannot_build", pid=u.owner,
-                          reason="Too much oil on board for mixed mode (600 max)")
+                          reason="Unload the oil first (Constructor mode carries none)")
                 continue
             if u.tank_mode != mode:
                 u.tank_mode = mode

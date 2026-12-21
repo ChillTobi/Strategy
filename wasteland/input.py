@@ -130,7 +130,7 @@ BRIDGE_HIGH_TEXT = "High bridge - ships pass under"
 BRIDGE_LOW_TEXT = "Low bridge - blocks ships"
 BRIDGE_LOW_DOWN_TEXT = "Low bridge - fallen, ships can pass"
 #: section 48: the hover plate of an offshore oil field
-OFFSHORE_FIELD_TEXT = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Oil Tanker)"
+OFFSHORE_FIELD_TEXT = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Support Ship)"
 
 
 # ---------------------------------------------------------------------------
@@ -860,11 +860,20 @@ class InputController:
         else:
             self.selection = {e.id}
 
-    def select_same_type_on_screen(self, e) -> None:
-        """Double click: all own units of ``e``'s role inside the view."""
+    def select_same_type_on_screen(self, e, add: bool = False) -> None:
+        """Double click: all own units of ``e``'s role inside the view.
+
+        ``add`` (Shift + double click) keeps the current selection and adds
+        them to it - unless that selection holds a building or an enemy,
+        which is never merged with units.
+        """
         rect = self.camera.world_rect()
         units = self.world.units_in_rect(rect, self.pid)
-        self.selection = {u.id for u in units if u.role == e.role} | {e.id}
+        ids = {u.id for u in units if u.role == e.role} | {e.id}
+        if add and not self._mixed_selection():
+            self.selection |= ids
+        else:
+            self.selection = ids
 
     def box_select(self, screen_rect: pygame.Rect, shift: bool) -> None:
         """Box-select own units inside a rectangle given in screen pixels."""
@@ -1383,7 +1392,7 @@ class InputController:
         if not snipers:
             return None, "No sniper", []
         if t is None:
-            return None, "Click an enemy vehicle or soldier", []
+            return None, "Click an enemy vehicle, soldier or aircraft", []
         ok, reason = [], ""
         for u in snipers:
             can, why = w.can_designate(u.id, t.id)
@@ -1626,12 +1635,23 @@ class InputController:
     # ------------------------------------------------------------------
     # control groups
     # ------------------------------------------------------------------
-    def store_group(self, n: int) -> None:
+    def store_group(self, n: int, add: bool = False) -> None:
+        """Ctrl+n: the selection becomes control group ``n``; ``add``
+        (Ctrl+Shift+n) keeps the group's members and adds the selection.
+        A unit may be in several groups at once."""
         ids = self.own_unit_ids()
         if not ids:
             b = self.selected_building()
             ids = [b.id] if b is not None and b.owner == self.pid else []
         if ids:
+            if add:
+                w = self.world
+                old = [i for i in self.groups.get(n, [])
+                       if w.get(i) is not None or self._carried(i)]
+                ids = old + [i for i in ids if i not in old]
+                self.groups[n] = ids
+                self.game.notify(f"Group {n}: {len(ids)} units", "info")
+                return
             self.groups[n] = list(ids)
             self.game.notify(f"Group {n} assigned ({len(ids)})", "info")
 
@@ -1719,7 +1739,8 @@ class InputController:
         w = self.world
         p = w.players[self.pid]
         dozers = self.selected_dozers()
-        segs = w.wall_plan(self.pid, self.wall_cells(), dozers[0] if dozers else None)
+        segs = w.wall_plan(self.pid, self.wall_cells(), dozers[0] if dozers else None,
+                           self.placement_role)
         cost = data.building_def(p.faction, self.placement_role).cost
         valid = sum(1 for s in segs if not s[2])
         afford = int(p.oil // cost) if cost > 0 else valid
@@ -1748,7 +1769,8 @@ class InputController:
             return 0
         queue = ctrl or self._wall_ctrl
         self._wall_ctrl = False
-        n = self.world.cmd_build_wall([u.id for u in dozers], cells, queue=queue)
+        n = self.world.cmd_build_wall([u.id for u in dozers], cells, queue=queue,
+                                      role=self.placement_role)
         if n:
             mx, my = cells[len(cells) // 2]
             self._add_marker((mx + 0.5) * TILE, (my + 0.5) * TILE, "build")
@@ -2021,7 +2043,7 @@ class InputController:
         last_t, last_id = self._last_click
         if (e is not None and e.kind == "unit" and e.owner == self.pid and last_id == e.id
                 and self.time - last_t < DOUBLE_CLICK_TIME):
-            self.select_same_type_on_screen(e)
+            self.select_same_type_on_screen(e, add=shift)
             self._last_click = (-10.0, None)
             return
         self.click_select(e, shift)
@@ -2035,7 +2057,7 @@ class InputController:
         if pygame.K_1 <= k <= pygame.K_9:
             n = k - pygame.K_0
             if ctrl:
-                self.store_group(n)
+                self.store_group(n, add=shift)
             else:
                 self.recall_group(n, shift)
             return True
@@ -2255,9 +2277,11 @@ class InputController:
         """The selection when it is only flying transports with cargo (the
         Alt + right-click UNLOAD AT order, section 47), else []."""
         units = self.own_units()
-        if units and all(((u.defn.flying and u.defn.can_transport)
-                          or getattr(u.defn, "boat_transport", False))   # section 52
-                         and u.has_cargo for u in units):
+        if units and all((((u.defn.flying and u.defn.can_transport)
+                           or getattr(u.defn, "boat_transport", False))   # section 52
+                          and u.has_cargo)
+                         or getattr(u, "deck", None) is not None          # section 69
+                         for u in units):
             return units
         return []
 
@@ -2523,7 +2547,16 @@ class InputController:
         if w.smart_action([u.id for u in units], wx, wy) != "pickup":
             return
         col = _MARK_COLORS["pickup"]
-        if getattr(target.defn, "boat_transport", False):
+        if "module" in getattr(target.defn, "abilities", ()):
+            # section 69: a Longbow / Bastion onto a Corvette's stern
+            why = w.deck_reason(target, units[0]) if hasattr(w, "deck_reason") else "-"
+            ok = [u for u in units if hasattr(w, "deck_reason") and not w.deck_reason(target, u)]
+            if ok and w.boat_shore(target) is None:
+                why = "Move the corvette to a shore first"
+            lines = [("BOARD", 13, col, True),
+                     ((f"{ok[0].defn.name} drives onto the stern" if not why else why), 11,
+                      Theme.TEXT_DIM if not why else Theme.WARN, False)]
+        elif getattr(target.defn, "boat_transport", False):
             # transport boat (section 52): ground units board at the shore
             can = getattr(w, "boat_can_load", None)
             on = [u for u in units if can is not None and can(target, u)]

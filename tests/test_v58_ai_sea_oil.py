@@ -77,8 +77,8 @@ def dozer(w):
 
 
 def sea_scene(difficulty="hard"):
-    """Base, harbor and naval refinery (with its free tanker) built where the
-    AI places them for field 6."""
+    """Base, harbor and naval refinery (and a support ship at its dock) built
+    where the AI places them for field 6."""
     w, ai = world(difficulty)
     base(w, ai)
     ai.sea_fids = [FIELD]
@@ -95,7 +95,10 @@ def sea_scene(difficulty="hard"):
     w._update_power()
     ai.planned_wet = False
     w.players[PID].oil = 3000.0                 # (room in the storage for the sea oil)
-    tanker = next(u for u in w.units_of(PID) if u.role == "oil_tanker")
+    # section 69: the naval refinery brings no ship any more - the AI's first
+    # support ship (trained at the harbor) is put at the refinery's dock here
+    spot = w.spawn_spot(ref, True)
+    tanker = w.spawn_unit(PID, "oil_tanker", spot[0], spot[1])
     return w, ai, hb, ref, tanker
 
 
@@ -199,7 +202,7 @@ def test_the_ai_puts_a_refinery_into_the_water_only_on_purpose():
     f = w.map.field_by_id(FIELD)
     assert ai._ring_waters(ref.tx, ref.ty, ref.w, ref.h) & ai._field_waters(f)
     assert ai._ring_waters(hb.tx, hb.ty, hb.w, hb.h) & ai._field_waters(f)
-    # its free tanker floats on the field's water
+    # its support ship floats on the field's water
     assert w.npf.component(*tanker.tile()) in ai._field_waters(f)
     # the rule: an AI is refused water tiles of a refinery unless it asks for one
     w.kill(ref)
@@ -343,7 +346,7 @@ SEED, SIZE, WATER_LEVEL, MINUTES = 5, "small", "islands", 15
 
 def test_whole_islands_game_with_sea_oil():
     """Both hard AIs on a small Islands map (seed 5) build a harbor and a naval
-    refinery, raise the free tanker's crane, build a Sea Oil Rig and haul its
+    refinery, train a support ship, raise its crane, build a Sea Oil Rig and haul its
     oil home; the game neither crashes nor stalls.  Saved while a tanker
     hauls, a loaded copy plays on exactly as the original did."""
     AIController.strict = True
@@ -398,7 +401,9 @@ def test_whole_islands_game_with_sea_oil():
     assert all(a.errors == 0 for a in ais)
     for pid in (0, 1):
         assert marks["harbor%d" % pid] < marks["sea_oil_rig%d" % pid]
-        assert marks["naval_ref%d" % pid] <= marks["tanker%d" % pid] + 1e-6
+        # no free ship with the naval refinery any more (section 69): the dock trains it
+        assert marks["harbor%d" % pid] < marks["tanker%d" % pid]
+        assert "naval_ref%d" % pid in marks
         assert marks["tanker%d" % pid] < marks["sea_oil_rig%d" % pid] < marks["delivery%d" % pid]
         assert sea_oil[pid] >= 3000.0, "too little sea oil"
         assert ais[pid].sea["rigs_built"] >= 1 and ais[pid].sea["mode_switches"] >= 2

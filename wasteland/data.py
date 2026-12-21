@@ -195,6 +195,8 @@ class WeaponDef:
     indirect: bool = False       # lobbed over walls (artillery, rocket truck, catapult,
                                  # bombs, missiles); every other weapon is blocked by walls
     naval_only: bool = False     # torpedoes: only ships and buildings standing in the water
+    #: fires only at a target an own sniper designates (the Longbow's extra rockets)
+    designated_only: bool = False
 
     @property
     def range_px(self) -> float:
@@ -218,6 +220,8 @@ LONGBOW_DESIGNATED_DAMAGE = 1.25
 SHELL_LONG_RANGE = 1.5
 SHELL_LONG_DAMAGE = 0.85
 SHELL_LONG_MARK_RANGE = 3.0
+#: ships (Corvette) with long shells: only +50 % of the mark reach (Artillery: x3)
+SHIP_LONG_MARK_RANGE = 1.5
 SHELL_LONG_PRECISION = 0.6
 SHELL_BLAST_SPLASH = 1.15
 # defence cannons (the cannon tower) are poor against infantry: 10 % less damage and
@@ -281,7 +285,8 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=16, turret=True, homing=False),
     WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
               targets_ground=False, targets_air=True, splash=16, burst=2, turret=True),
-    # transport boat (section 52): a deck flak gun, air targets only
+    # transport boat (section 52): a deck flak gun, air targets only (no ship carries it
+    # since naval update 3, section 69; kept for old references)
     WeaponDef("boat_flak", "Deck Flak", 20, 8.0, 0.55, "flak", "flak", 680,
               targets_ground=False, targets_air=True, splash=14, turret=True),
     # Hawk / Vulture tank destroyer mode (needs the heliport upgrade): ground only,
@@ -298,6 +303,14 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               targets_air=False, turret=True, splash=22, indirect=True),
     WeaponDef("tank_rocket_aa", "AA Rocket", 130, 9.6, 3.2, "rocket", "rocket", 380,
               targets_ground=False, targets_air=True, turret=True, indirect=True),
+    # the same rocket at a sniper-DESIGNATED target of the other layer: mobile it also hits a
+    # designated aircraft, fortified it also hits a designated ground unit
+    WeaponDef("tank_rocket_dz_air", "Designated Rocket", 130, 9.6, 4.5, "rocket", "rocket", 340,
+              targets_ground=False, targets_air=True, turret=True, indirect=True,
+              designated_only=True),
+    WeaponDef("tank_rocket_dz_ground", "Designated Rocket", 130, 9.6, 4.5, "rocket", "rocket",
+              340, targets_ground=True, targets_air=False, turret=True, splash=22,
+              indirect=True, designated_only=True),
     # not auto-fired: used by the salvo ability (SalvoDef) and the bomb load (BombDef)
     WeaponDef("salvo_rocket", "Salvo Rocket", 75, 12.0, 0.0, "he", "rocket", 420,
               splash=28, arc=90.0, indirect=True),
@@ -653,6 +666,7 @@ HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
 #: bulldozer tanker mode (section 23): small tank, small fireball
 TANKER_CAPACITY = 100
 TANKER_FULL_SLOWDOWN = 0.20        # the oil tanker ship: speed lost when loaded to capacity
+WATER_TOWER_EXTRA = 300            # a cannon tower built in the water costs this much more (section 69)
 TANKER_FIELD_SHARE = 0.10          # of a field's capacity a tanker may take
 TANKER_BLAST = BlastDef(radius=1.8, damage=140.0, min_radius=0.7, fire=BLAST_FIRE, chain=1.5)
 #: oil reservoir (section 23): a full one bursts like this (scaled by its fill)
@@ -790,7 +804,10 @@ class UnitDef:
     knife: Optional[KnifeDef] = None        # knife rush
     remote_charge: Optional[RemoteChargeDef] = None  # remote charge on a vehicle
     building_repair_rate: float = 0.0  # hp / s on own buildings (bulldozer), x size factor
-    crane_repair_rate: float = 0.0     # the same for a tanker ship, only in mixed mode (crane up)
+    crane_repair_rate: float = 0.0     # the same for a support ship, only in Constructor mode (crane up)
+    #: hp / s a Constructor support ship restores to each own ship within
+    #: ``CRANE_SHIP_REPAIR_RANGE`` tiles (section 69)
+    crane_ship_repair: float = 0.0
     trophy: Optional[TrophyDef] = None      # rocket interception (needs its upgrade)
     scanner: Optional[ScannerDef] = None    # recon drop (needs its upgrade)
     lifetime: float = 0.0          # s until the unit expires by itself (0 = never)
@@ -808,8 +825,8 @@ class UnitDef:
     designated_fire: bool = False
     # -- naval update (ARCHITECTURE.md section 45) --------------------------------
     naval: bool = False            # a ship: moves on water only (own path finder)
-    mixed_capacity: int = 0        # oil it carries with its crane on (mixed mode)
-    crane: bool = False            # a crane (mixed mode) builds naval buildings
+    mixed_capacity: int = 0        # oil it carries with its crane on (Constructor mode: 0)
+    crane: bool = False            # a crane (Constructor mode) builds naval buildings
     submarine: bool = False        # dives (hidden, cannot be shot at) and surfaces (U-Boat)
     shells: bool = False           # fires shells that Advanced Artillery Shells can switch
                                    # (Artillery, Corvette)
@@ -936,31 +953,42 @@ _UNIT_BASE = {
                                   "for a little oil. No gun, but its blade demolishes "
                                   "enemy buildings when ordered to attack."),
     # naval update (section 45): ships are slower than vehicles
+    # naval update 3 (section 69): the oil tanker is the Support Ship - Tanker or
+    # Constructor mode (the role id stays "oil_tanker" for old saves)
     "oil_tanker": dict(category="vehicle", armor="medium", hp=800, speed=38, turn_rate=1.3,
                        sight=6, cost=1000, build_time=20, produced_at=("harbor",),
-                       radius=18, cargo_capacity=1000, mixed_capacity=600, crane=True,
-                       crane_repair_rate=20.0,
+                       radius=18, cargo_capacity=1000, mixed_capacity=0, crane=True,
+                       crane_repair_rate=20.0, crane_ship_repair=15.0,
                        naval=True, abilities=("tanker_mode",), blast=TANKER_BLAST,
-                       description="Ship. Carries up to 1000 oil from Sea Oil Rigs to a "
-                                   "refinery standing in the water. TANKER MODE: transport "
-                                   "only (1000 oil) or mixed (600 oil plus a crane that "
-                                   "builds and repairs buildings). Slower than any vehicle and up to "
-                                   "20% slower when full; "
-                                   "bursts when destroyed with oil on board. Built at the "
-                                   "{harbor}."),
+                       trophy=TrophyDef(needs_fortified=False),
+                       description="Ship with two modes, switched at the {harbor}. TANKER: "
+                                   "carries up to 1000 oil from Sea Oil Rigs to a refinery "
+                                   "standing in the water. CONSTRUCTOR: no oil, but a crane "
+                                   "that builds Sea Oil Rigs, Cannon Towers in the water and "
+                                   "Concrete Sea Walls, repairs own buildings and repairs own "
+                                   "ships near it. Slower than any vehicle and up to 20% "
+                                   "slower when full; bursts when destroyed with oil on "
+                                   "board. Built at the {harbor}."),
     # naval update 2 (section 51): the Coalition's Corvette and the Raiders' U-Boat
     "corvette": dict(category="vehicle", armor="medium", hp=650, speed=44, turn_rate=1.6,
-                     sight=8, cost=900, build_time=20, produced_at=("harbor",),
+                     sight=8, cost=1800, build_time=20, produced_at=("harbor",),
                      weapons=("corvette_cannon",), radius=16, naval=True, shells=True,
-                     abilities=("mine",), factions=("coalition",),
+                     abilities=("mine", "module"), factions=("coalition",),
+                     trophy=TrophyDef(needs_fortified=False),
                      fortify=FortifyDef(mark_when="mobile", mark_range_mult=2.5,
                                         mark_precision=0.75, min_range=3.0,
                                         mark_splash=28.0, mark_scatter=0.3),
                      description="Patrol ship with a normal shell cannon (ground targets; the "
                                  "150mm Cannon and Advanced Artillery Shells upgrades work on "
                                  "it) that also bombards sniper marks from 2.5x range while "
-                                 "sailing (FIRE AT MARK). With the Sea Mines upgrade it lays "
-                                 "up to 3 sea mines, one at a time. Slower than any vehicle. "
+                                 "sailing (FIRE AT MARK). MODULE (switched at the {harbor}): "
+                                 "MINING - with the Sea Mines upgrade it lays up to 3 sea "
+                                 "mines, one at a time (500 oil per mine to reload); "
+                                 "AUXILIARY - it takes a Longbow Rocket Tank (a vertical "
+                                 "launcher: AA rockets, and rockets at sniper-designated air "
+                                 "and ground targets) or a Bastion Tank (a second gun turret) "
+                                 "on the stern: right-click the corvette at a shore with the "
+                                 "tank, UNLOAD at a shore. Slower than any vehicle. "
                                  "Built at the {harbor}."),
     "u_boat": dict(category="vehicle", armor="medium", hp=550, speed=40, turn_rate=1.5,
                    sight=7, cost=1100, build_time=24, produced_at=("harbor",),
@@ -972,18 +1000,19 @@ _UNIT_BASE = {
                                "buildings. DIVE takes 2 s and stops the fire. Only a recon "
                                "scanner box or a sea mine finds it. Built at the {harbor}."),
     # transport boat (section 52): 5 vehicles or 20 infantry (a vehicle takes
-    # BOAT_VEHICLE_SLOTS of the 20 slots), a deck flak gun; slower than any vehicle
+    # BOAT_VEHICLE_SLOTS of the 20 slots); unarmed since naval update 3 (section 69)
     "landing_craft": dict(category="vehicle", armor="medium", hp=1000, speed=42,
                           turn_rate=1.4, sight=7, cost=1200, build_time=20,
                           produced_at=("harbor",), radius=18, naval=True,
-                          weapons=("boat_flak",), troop_capacity=20, vehicle_capacity=5,
+                          troop_capacity=20, vehicle_capacity=5,
+                          trophy=TrophyDef(needs_fortified=False),
                           description="Ship. Carries 5 vehicles or 20 infantry (a vehicle "
                                       "takes the room of 4 soldiers: e.g. 3 vehicles and 8 "
                                       "infantry). Loads and unloads at a shore: right-click "
                                       "it with ground units, UNLOAD at the shore or "
-                                      "Alt+right-click land to unload there. A deck flak "
-                                      "gun shoots at aircraft only. Everyone on board goes "
-                                      "down with it. Built at the {harbor}."),
+                                      "Alt+right-click land to unload there. Unarmed. "
+                                      "Everyone on board goes down with it. Built at the "
+                                      "{harbor}."),
     "harvester": dict(category="vehicle", armor="heavy", hp=900, speed=60, turn_rate=2.6,
                       sight=5, cost=1000, build_time=15,
                       produced_at=("vehicle_factory",),
@@ -1163,7 +1192,7 @@ _UNIT_NAMES = {
                       engineer="Combat Engineer", recon_scanner="Recon Scanner",
                       flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
                       patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant",
-                      flame_tank="Flame Tank", oil_tanker="Oil Tanker",
+                      flame_tank="Flame Tank", oil_tanker="Support Ship",
                       corvette="Corvette", u_boat="U-Boat",
                       landing_craft="Landing Craft"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
@@ -1174,7 +1203,7 @@ _UNIT_NAMES = {
                     heavy_heli="Scrap Condor", sniper="Deadeye", engineer="Wrecker",
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
                     catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
-                    sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Slop Barge",
+                    sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Support Barge",
                     corvette="Corvette", u_boat="Dredger Sub",
                     landing_craft="Scrap Ferry"),
 }
@@ -1189,7 +1218,7 @@ _FACTION_MODS = {
 # the oil economy costs the same for both factions (no faction discount)
 _FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank", "landing_craft")
 _FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir", "harbor",
-                        "sea_oil_rig")
+                        "sea_oil_rig", "sea_wall")
 
 # faction-unique heavy weapons
 _HEAVY_WEAPONS = {"coalition": ("heavy_cannon",), "raiders": ("rocket_pods",)}
@@ -1229,18 +1258,19 @@ _RAIDER_IMMUNE = {"flamethrower": ("flame",)}
 #: the Coalition "Longbow Rocket Tank" (section 35): medium armour, ONE heavy rocket that
 #: reloads slowly, no salvo; mobile it fires at ground targets (a sniper-designated one from
 #: 1.5x as far, +25 % damage) and bombards sniper marks, fortified (3 s) it shoots air targets
-#: only, 1.5x as far; both rockets reach 9.6 tiles (+20 %, the mark reach stays ~14.4 tiles)
+#: only (and designated ground ones), 1.5x as far; both rockets reach 9.6 tiles (+20 %, the mark reach stays ~14.4 tiles)
 _COALITION_ROCKET_TANK = dict(
-    hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket",), salvo=None,
+    hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
     abilities=("fortify", "hold_fire"), crushes=True, designated_fire=True,
-    fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa",),
+    fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa", "tank_rocket_dz_ground"),
                        mark_range_mult=1.5, mark_when="mobile", mark_precision=0.5,
                        mark_splash=26.0, mark_scatter=0.2),
     description="Medium rocket tank (as fast as the Bastion Tank). One heavy rocket, slow to "
                 "reload: ground targets, sniper-designated ones from 1.5x as far for 25% more "
                 "damage, and sniper "
-                "marks (FIRE AT MARK). Fortified (3 s) it shoots only air targets, 1.5x as "
-                "far. Requires {com_station}.",
+                "marks (FIRE AT MARK). Fortified (3 s) it shoots air targets, 1.5x as "
+                "far. Sniper-designated targets are hit in both modes - aircraft too, and "
+                "fortified also ground units. Requires {com_station}.",
 )
 
 
@@ -1379,9 +1409,12 @@ class BuildingDef:
     # -- naval update (section 45) ---------------------------------------------------
     #: "" land only; "shore" the footprint touches land AND water (harbor); "partial"
     #: land, or partly in the water (refinery: dock + free tanker); "sea" water only
+    #: "dual" (section 69, the cannon tower): all on land (bulldozer) or all in the
+    #: water (a support ship's crane, ``naval_cost``)
     water_mode: str = ""
-    naval_cost: int = 0            # price when built partly in the water (refinery)
-    water_free_unit: Optional[str] = None  # free unit when finished in the water
+    naval_cost: int = 0            # price when built (partly) in the water (refinery, tower)
+    #: (section 69: no building gives a free ship any more; kept for old data)
+    water_free_unit: Optional[str] = None
     ship_repair: float = 0.0       # hp / s restored to own ships near it (harbor)
 
     @property
@@ -1441,11 +1474,12 @@ _BUILDING_BASE = {
                         description="Generates energy for the base."),
     "refinery": dict(footprint=(3, 2), hp=1100, cost=2000, build_time=18, power=-30, sight=5,
                      free_unit="harvester", oil_store=2000, water_mode="partial",
-                     naval_cost=2500, water_free_unit="oil_tanker",
+                     naval_cost=2500,
                      description="Harvesters unload crude oil here. Comes with one harvester. "
                                  "May stand partly in the water (2500): it then gets a dock "
-                                 "for ships and one oil tanker instead of a harvester; "
-                                 "bulldozers still reach it from the land."),
+                                 "where support ships in Tanker mode unload (no free ship - "
+                                 "build them at the {harbor}); bulldozers still reach it "
+                                 "from the land."),
     "oil_rig": dict(footprint=(2, 2), hp=600, cost=500, build_time=12, power=-10, sight=5,
                     requires_oil_field=True, pump_rate=30.0, storage=1500,
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
@@ -1463,8 +1497,8 @@ _BUILDING_BASE = {
                         prereqs=("harbor",), requires_oil_field=True, pump_rate=50.0,
                         storage=1500, water_mode="sea",
                         description="Sea only: must be placed on an offshore oil field, built "
-                                    "by an oil tanker with its crane (mixed mode). Pumps 50 "
-                                    "oil/s for tankers. Requires {harbor}."),
+                                    "by a support ship in Constructor mode (crane). Pumps 50 "
+                                    "oil/s for support ships in Tanker mode. Requires {harbor}."),
     "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=0, sight=5,
                      produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer",
                                "flamethrower", "sand_mutant"),
@@ -1500,12 +1534,16 @@ _BUILDING_BASE = {
                            description="Repairs vehicles and helicopters on its pad for a "
                                        "little oil; units parked on the pad can be sold. "
                                        "Requires {vehicle_factory}."),
+    # section 69: also in the water (``water_mode`` "dual"), built there by a support
+    # ship's crane for ``WATER_TOWER_EXTRA`` more (``naval_cost``, set per faction below)
     "cannon_tower": dict(footprint=(1, 1), hp=900, cost=700, build_time=14, power=-25, sight=8,
                          prereqs=("vehicle_factory",), weapons=("tower_cannon",),
-                         needs_power_to_fire=True,
-                         description="Heavy cannon against ground targets, strong vs "
-                                     "vehicles. Cannot hit aircraft. Needs power. "
-                                     "Requires {vehicle_factory}."),
+                         needs_power_to_fire=True, water_mode="dual",
+                         description="Heavy cannon against ground and sea targets, strong vs "
+                                     "vehicles. Cannot hit aircraft. Needs power. Built on "
+                                     "land by bulldozers, or in the water on a concrete "
+                                     "caisson by a support ship in Constructor mode (300 "
+                                     "oil more). Requires {vehicle_factory}."),
     "flak_tower": dict(footprint=(1, 1), hp=600, cost=600, build_time=12, power=-20, sight=10,
                        prereqs=("com_station",), weapons=("tower_flak",),
                        needs_power_to_fire=True,
@@ -1516,6 +1554,12 @@ _BUILDING_BASE = {
                           wall=True, auto_target=False, counts_for_victory=False,
                           description="Wall segment that blocks ground units. Drag to "
                                       "place a line of segments."),
+    # section 69: the wall for water tiles, built by a support ship's crane; blocks ships
+    "sea_wall": dict(footprint=(1, 1), hp=700, cost=70, build_time=3.5, power=0, sight=1,
+                     wall=True, auto_target=False, counts_for_victory=False, water_mode="sea",
+                     description="Concrete blocks in the water that stop ships. Built by a "
+                                 "support ship in Constructor mode: drag to place a line of "
+                                 "segments."),
     # neutral fortified ruins infantry can occupy (section 22): created by the
     # world on a map site, never built; the garrison is its weapon
     "garrison_low": dict(footprint=(2, 2), hp=700, cost=0, build_time=0, power=0, sight=8,
@@ -1589,7 +1633,7 @@ _CONSTRUCTION_ORDER = ("power_plant", "refinery", "oil_rig", "barracks", "light_
                        "vehicle_factory", "heliport", "com_station", "repair_station",
                        "cannon_tower", "flak_tower", "science_center", "missile_launcher",
                        "main_building", "concrete_wall", "oil_reservoir", "harbor",
-                       "sea_oil_rig")
+                       "sea_oil_rig", "sea_wall")
 
 #: Roles whose 3D models / icons the GFX owner still has to add
 #: (``models.py``).  Such roles are fully defined (``unit_def`` /
@@ -1620,7 +1664,7 @@ _BUILDING_NAMES = {
                       flak_tower="Flak Tower", concrete_wall="Concrete Wall",
                       science_center="Science Center", oil_reservoir="Oil Reservoir",
                       missile_launcher="Cruise Missile Launcher", harbor="Main Dock",
-                      sea_oil_rig="Sea Oil Rig",
+                      sea_oil_rig="Sea Oil Rig", sea_wall="Concrete Sea Wall",
                       garrison_low="Watch Post", garrison_mid="Fortified House",
                       garrison_high="Bunker Tower", **_LANDMARK_NAMES),
     "raiders": dict(main_building="Stronghold", power_plant="Scrap Generator",
@@ -1631,7 +1675,7 @@ _BUILDING_NAMES = {
                     flak_tower="Sky Shredder", concrete_wall="Scrap Wall",
                     science_center="Tinker Lab", missile_launcher="Scrap Missile Rack",
                     oil_reservoir="Fuel Tank", harbor="Scrap Dock",
-                    sea_oil_rig="Sea Derrick",
+                    sea_oil_rig="Sea Derrick", sea_wall="Scrap Sea Wall",
                     garrison_low="Lookout Shack", garrison_mid="Scrap Fort",
                     garrison_high="Junk Citadel", **_LANDMARK_NAMES),
 }
@@ -1652,6 +1696,8 @@ def _build_buildings() -> Dict[Tuple[str, str], BuildingDef]:
             if role not in _FLAT_COST_BUILDINGS:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
             kw["repair_value"] = _round_cost(kw.get("repair_value", 0) * cost_m)
+            if kw.get("water_mode") == "dual":
+                kw["naval_cost"] = kw["cost"] + WATER_TOWER_EXTRA    # (section 69)
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             if fid == "raiders" and role == "light_tower":    # section 39: a flame cannon
                 kw["weapons"] = ("tower_flame",)
@@ -1702,6 +1748,17 @@ MINE_STOCK = 3                  # mines a Corvette carries; it reloads at an own
 MINE_MAX_PER_SHIP = MINE_STOCK  # (old name)
 MINE_RELOAD_TIME = 2.5          # s per mine while it lies at the Main Dock
 MINE_COOLDOWN = 3.0              # s between two mines of one corvette
+# -- naval update 3 (ARCHITECTURE.md section 69) ----------------------------------
+MINE_RELOAD_COST = 500           # oil per mine reloaded at the Main Dock (waits without oil)
+#: the Corvette's module (``Unit.ship_module``): "mining" (mines) or "aux" (a tank on deck)
+SHIP_MODULES = ("mining", "aux")
+#: vehicles a Corvette in Auxiliary mode carries on its stern, and the weapons each
+#: lends it: the Longbow's AA rocket and its designated-only ground rocket (designated
+#: aircraft are hit by the AA rocket, with the designated bonus), the Bastion's cannon
+DECK_WEAPONS = {"rocket_truck": ("tank_rocket_aa", "tank_rocket_dz_ground"),
+                "heavy": ("heavy_cannon",)}
+CRANE_SHIP_REPAIR_RANGE = 3.0    # tiles: a Constructor support ship repairs ships this near
+CRANE_SHIP_REPAIR_COST = 0.25    # oil per hp = ship price / ship max hp * this (as the dock)
 SUB_SURFACE_TIME = 2.0           # s to come up / to dive
 SUB_AUTO_DIVE = 7.0              # s without a target on the surface, then it dives again
 BARREL_HP = 35.0                 # a bullet burst, a shell or any blast sets it off
@@ -1838,6 +1895,7 @@ def start_units(faction: str) -> Tuple[str, ...]:
 
 
 WALL_ROLE = "concrete_wall"      # the building role cmd_build_wall places
+SEA_WALL_ROLE = "sea_wall"       # ... for a support ship's crane (section 69)
 SELL_RATIO = 0.8                 # buildings: refund of the price paid
 UNIT_SELL_RATIO = 0.8            # units sold on a repair station pad: refund of the price
 BUILDING_REPAIR_COST = 0.35      # a full 0 -> max hp bulldozer repair costs this
@@ -1976,10 +2034,13 @@ _UPGRADE_BASE = {
                            description="Medics heal 60 % more per tick and 40 % faster. "
                                        "Requires a {science_center}."),
     # Coalition only since the balance tweaks (section 14)
-    "trophy_system": dict(cost=1200, time=50.0, researched_at="science_center",
-                          roles=("heavy", "cannon_truck"), unlocks=("trophy",),
+    # section 69: 3000, and it also protects the ships (no fortify needed there)
+    "trophy_system": dict(cost=3000, time=50.0, researched_at="science_center",
+                          roles=("heavy", "cannon_truck", "corvette", "oil_tanker",
+                                 "landing_craft"), unlocks=("trophy",),
                           factions=("coalition",),
-                          description="Fortified heavy tanks and artillery shoot down "
+                          description="Fortified heavy tanks and artillery, and every "
+                                      "Corvette, Support Ship and Landing Craft, shoot down "
                                       "an incoming rocket, then reload for 3 s."),
     # -- faction update (Raiders only) ------------------------------------------
     "napalm": dict(cost=1200, time=45.0, researched_at="science_center",
@@ -2035,7 +2096,7 @@ _UPGRADE_BASE = {
                             description="The Artillery can switch its shells (SHELL button). "
                                         "Blast shells: +15 % blast damage. Long-range shells: "
                                         "+50 % range, 15 % less damage, no blast, more precise "
-                                        "at a sniper mark and 3x the mark reach."),
+                                        "at a sniper mark and 3x the mark reach (ships: 1.5x)."),
 }
 
 #: upgrade ids in menu order
@@ -2143,9 +2204,18 @@ def faction_buildings(faction: str) -> Tuple[str, ...]:
 
 def construction_menu(faction: str, naval: bool = False) -> Tuple[str, ...]:
     """The bulldozer's build menu of ``faction`` (``CONSTRUCTION_MENU`` order); with
-    ``naval`` the menu of an oil tanker's crane (only the sea-only buildings)."""
-    return tuple(r for r in CONSTRUCTION_MENU if BUILDINGS[(faction, r)].available
-                 and (BUILDINGS[(faction, r)].water_mode == "sea") == naval)
+    ``naval`` the menu of a support ship's crane (the sea-only buildings and the
+    "dual" ones it builds in the water: the cannon tower, section 69)."""
+    out = []
+    for r in CONSTRUCTION_MENU:
+        b = BUILDINGS[(faction, r)]
+        if not b.available:
+            continue
+        if b.water_mode == "dual" or (b.water_mode == "sea") == naval:
+            out.append(r)
+    if naval:       # the crane's menu: sea rig, water tower, sea wall
+        out.sort(key=lambda r: (r != "sea_oil_rig", r == "sea_wall"))
+    return tuple(out)
 
 
 def faction_upgrades(faction: str) -> Tuple[str, ...]:

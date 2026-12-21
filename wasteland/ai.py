@@ -2810,14 +2810,15 @@ class AIController:
                     and not (defending or (harvesters and self._military_urgent())):
                 # save up for the missing harvester before buying more army
                 reserve = max(reserve, data.unit_def(self.faction, "harvester").cost)
+        # --- support ships for the sea rigs (section 61; before the boats and
+        # warships since section 69: the naval refinery brings no free one) ---
+        if self._train_sea_tankers(reserve, defending, queued, free_producer):
+            return
         # --- landing craft (Islands, section 54) ---
         if self._train_boats(reserve, defending, queued, free_producer):
             return
         # --- warships (section 60) ---
         if self._train_warships(reserve, defending, queued, free_producer):
-            return
-        # --- oil tankers for the sea rigs (section 61) ---
-        if self._train_sea_tankers(reserve, defending, queued, free_producer):
             return
         # --- heavy helicopters (bombers / transports) from spare oil ---
         if self._train_heavy_heli(reserve, defending, queued, free_producer):
@@ -3001,7 +3002,8 @@ class AIController:
             n += 1
             if role in FIRE_ROLES:
                 mix["fire"] += 1        # (also counted in its class below)
-            if not d.flying and any(data.WEAPONS[wid].targets_air for wid in d.weapons):
+            if not d.flying and any(data.WEAPONS[wid].targets_air and not data.WEAPONS[wid].designated_only
+                                          for wid in d.weapons):
                 mix["aa"] += 1          # ground anti-air (also counted below)
             if d.flying:
                 mix["air"] += 1
@@ -3029,7 +3031,8 @@ class AIController:
         if air_raid:
             # aircraft over the base: only units that can shoot back
             anti_air = [r for r in avail if any(
-                data.WEAPONS[wid].targets_air for wid in data.unit_def(self.faction, r).weapons)]
+                data.WEAPONS[wid].targets_air and not data.WEAPONS[wid].designated_only
+                for wid in data.unit_def(self.faction, r).weapons)]
             if anti_air:
                 if self.next_unit not in anti_air:
                     self.next_unit = None
@@ -4437,8 +4440,10 @@ class AIController:
         enemies = set(self._enemy_pids())
         # only what the wave can actually shoot at (helicopters cannot hit
         # aircraft: two heli waves must not freeze facing each other)
-        hits_air = any(wp.targets_air for u in units for wp in u.weapons)
-        hits_ground = any(wp.targets_ground for u in units for wp in u.weapons)
+        hits_air = any(wp.targets_air and not wp.designated_only
+                       for u in units for wp in u.weapons)
+        hits_ground = any(wp.targets_ground and not wp.designated_only
+                          for u in units for wp in u.weapons)
         near = [e for e in w.entities_in_radius(cx, cy, radius)
                 if e.owner in enemies and e.alive and (hits_air if e.is_air else hits_ground)
                 and w.is_visible_to(e, self.pid)]
@@ -6770,6 +6775,10 @@ class AIController:
         if self._island_mode() and have >= 1 and self.time >= self.boat_next_t and \
                 len(self.boats) + queued("landing_craft") < int(self.prof.get("boats", 0)):
             return False                # (a missing landing craft before more warships)
+        if self.sea_fids and self._naval_refs(w.buildings_of(self.pid)):
+            self._sync_sea_tankers()
+            if not self.sea_tankers and not queued("oil_tanker") and self.time >= self.sea_next_t:
+                return False            # (the first support ship of the sea oil comes first)
         if have + q >= want or self.time < self.warship_next_t:
             return False
         b = free_producer(role)
@@ -7853,15 +7862,16 @@ class AIController:
         return n
 
     def _train_sea_tankers(self, reserve, defending, queued, free_producer) -> bool:
-        """Replace / add oil tankers at the harbor (``_sea_tankers_wanted``).
-        Only once the naval refinery stands (it brings the first one); the one
-        a rig waits for is saved for, more come from spare oil (+
+        """Replace / add support ships at the harbor (``_sea_tankers_wanted``).
+        Once the naval refinery is placed (section 69: it no longer brings a
+        free one; the first ship builds the rig meanwhile); the first one (it builds the rig, then hauls) and the one a
+        pumping rig waits for are saved for, more come from spare oil (+
         ``SEA_TANKER_SPARE``).  True when the army should wait for the oil."""
         if defending or not self.sea_fids:
             return False
         w = self.world
         own_b = w.buildings_of(self.pid)
-        if self._harbor() is None or not self._naval_refs(own_b, complete=True):
+        if self._harbor() is None or not self._naval_refs(own_b):
             return False
         self._sync_sea_tankers()
         have = len(self.sea_tankers) + queued("oil_tanker")
@@ -7872,9 +7882,9 @@ class AIController:
             return False
         cost = data.unit_def(self.faction, "oil_tanker").cost
         spare = w.players[self.pid].oil - reserve
-        if have == 0 and self._sea_live_rigs(own_b):
+        if have == 0:
             if spare < cost:
-                return True             # a rig pumps and no tanker hauls: save up
+                return True             # no ship to build or haul: save up
         elif spare < cost + SEA_TANKER_SPARE:
             return False
         if w.cmd_train(b.id, "oil_tanker"):

@@ -56,7 +56,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
 ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "shell", "mark", "clear_mark",
                  "designate", "fire_on_sight", "mode", "td", "unload", "rearm", "land", "scanner", "repair", "sabotage",
-                 "dig", "knife", "remote", "detonate", "tanker", "shipmode", "mine", "dive", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
+                 "dig", "knife", "remote", "detonate", "tanker", "shipmode", "module", "mine", "dive", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "td": pygame.K_PERIOD, "unload": pygame.K_u,
@@ -69,6 +69,7 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "shell": pygame.K_SLASH,
                 "fire_on_sight": pygame.K_v, "stance": pygame.K_COMMA, "dig": pygame.K_i, "knife": pygame.K_y,
                 "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g, "shipmode": pygame.K_g,
+                "module": pygame.K_g,
                 "mine": pygame.K_SEMICOLON, "dive": pygame.K_QUOTE,
                 "deliver_uranium": pygame.K_h,
                 "detect": pygame.K_c, "launch_designated": pygame.K_e}
@@ -78,7 +79,7 @@ ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
                      "clear_mark": "X", "shell": "/", "stop_fire": "W", "designate": "D", "fire_on_sight": "V", "stance": ",",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
-                     "evacuate": "Q", "detect": "C", "tanker": "G", "shipmode": "G", "mine": ";", "dive": "'", "deliver_uranium": "H",
+                     "evacuate": "Q", "detect": "C", "tanker": "G", "shipmode": "G", "module": "G", "mine": ";", "dive": "'", "deliver_uranium": "H",
                      "launch_designated": "E"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
@@ -361,7 +362,8 @@ def weapon_text(d, weapon_ids=None) -> str:
     the weapons a unit carries right now when they differ from the definition's
     (a Hawk with its tank rockets loaded, a fortified Rocket Tank)."""
     ids = tuple(d.weapons) if weapon_ids is None else tuple(weapon_ids)
-    parts = [data.WEAPONS[w].name + _target_kinds((w,)) + _min_range_text(w)
+    parts = [data.WEAPONS[w].name + (" (designated targets)" if data.WEAPONS[w].designated_only
+                                     else _target_kinds((w,)) + _min_range_text(w))
              for w in ids]
     if ids != tuple(d.weapons):
         return ", ".join(parts) or "Unarmed"
@@ -392,7 +394,7 @@ def _fire_traits(weapon_ids) -> List[str]:
 
 def _target_kinds(weapon_ids) -> str:
     """" (air only)" / " (ground only)" for single-domain weapons, else ""."""
-    ws = [data.WEAPONS[w] for w in weapon_ids]
+    ws = [data.WEAPONS[w] for w in weapon_ids if not data.WEAPONS[w].designated_only]
     if ws and not any(w.targets_ground for w in ws):
         return " (air only)"
     if ws and not any(w.targets_air for w in ws):
@@ -1286,6 +1288,9 @@ class Sidebar:
         elif t == "td_mode" and ev.get("pid") == pid:
             self.notify("Tank destroyer mode: 10 rockets" if ev.get("on") else "Chin gun mode",
                         "info")
+        elif t == "ship_module" and ev.get("pid") == pid:
+            self.notify("Auxiliary module: right-click it with a Longbow or Bastion at a shore"
+                        if ev.get("mode") == "aux" else "Mining module", "info")
         elif t == "tanker_mode" and ev.get("pid") == pid:
             self.notify("Tanker mode" if ev.get("on") else "Build mode", "info")
         elif t == "storage_full" and ev.get("pid") == pid:
@@ -1676,8 +1681,12 @@ class Sidebar:
                 out.add("tanker")
             if "tanker_mode" in d.abilities:
                 out.add("shipmode")
-            if "mine" in d.abilities:
+            if "module" in d.abilities:
+                out.add("module")               # section 69: Mining / Auxiliary
+            if "mine" in d.abilities and u.ship_module == "mining":
                 out.add("mine")
+            if getattr(u, "deck", None) is not None:
+                out.add("unload")               # the tank on a Corvette's stern
             if d.submarine:
                 out.add("dive")
             if getattr(u, "uranium", 0) or getattr(u, "order", "") == "take_uranium":
@@ -1701,7 +1710,8 @@ class Sidebar:
                and (u.ammo_max > 0 or u.defn.bomb_load is not None or u.defn.scanner is not None)
                for u in units):
             out.add("rearm")            # RELOAD: fly back to a heliport for ammunition
-        if any(u.defn.naval and "mine" in u.defn.abilities for u in units):
+        if any(u.defn.naval and "mine" in u.defn.abilities and u.ship_module == "mining"
+               for u in units):
             out.add("rearm")            # RELOAD: sail back to the Main Dock for mines
         if any(getattr(u.defn, "ground_transport", False) for u in units):
             out.add("unload")           # Patrol Jeep (section 15)
@@ -1798,7 +1808,8 @@ class Sidebar:
         if ability == "land":
             return [u for u in units if "land" in u.defn.abilities and u.is_air]
         if ability == "rearm":
-            return [u for u in units if (u.defn.naval and "mine" in u.defn.abilities) or
+            return [u for u in units if (u.defn.naval and "mine" in u.defn.abilities
+                                         and u.ship_module == "mining") or
                     u.is_air and "land" in u.defn.abilities
                     and u.heli_mode != "transport"
                     and (u.ammo_max > 0 or u.defn.bomb_load is not None
@@ -1823,7 +1834,9 @@ class Sidebar:
         if ability == "shipmode":
             return [u for u in units if u.defn.crane]
         if ability == "mine":
-            return [u for u in units if "mine" in u.defn.abilities]
+            return [u for u in units if "mine" in u.defn.abilities and u.ship_module == "mining"]
+        if ability == "module":
+            return [u for u in units if "module" in u.defn.abilities]
         if ability == "dive":
             return [u for u in units if u.defn.submarine]
         if ability == "deliver_uranium":
@@ -1837,7 +1850,8 @@ class Sidebar:
             return [u for u in units if u.defn.repairable and getattr(u, "parked", False)]
         if ability == "unload":
             return [u for u in units if u.defn.can_transport or u.defn.can_bomb
-                    or getattr(u.defn, "ground_transport", False)]
+                    or getattr(u.defn, "ground_transport", False)
+                    or getattr(u, "deck", None) is not None]
         return [u for u in units if u.defn.can_transport or u.defn.can_bomb]
 
     def _confirming(self, role: str, units) -> bool:
@@ -1863,7 +1877,7 @@ class Sidebar:
             return
         hs = [world.ability_state(u.id).get("heli", {}) for u in units]
         modes = {h.get("mode") for h in hs}
-        carrying = [u for u in units if u.has_cargo]
+        carrying = [u for u in units if u.has_cargo or getattr(u, "deck", None) is not None]
         if b.role == "mode":
             transport = modes == {"transport"}
             b.name = "TRANSPORT" if transport else ("BOMBER" if modes == {"bomber"} else "MIXED")
@@ -1906,6 +1920,15 @@ class Sidebar:
                 b.enabled = False
                 b.reason = "Fold up the outpost first - the snipers stay inside while deployed"
             troops = sum(len(u.passengers) for u in carrying)
+            decks = [u for u in carrying if getattr(u, "deck", None) is not None]
+            if decks and len(decks) == len(carrying):
+                # section 69: the tank on a Corvette's stern goes ashore at a shore
+                b.status = (decks[0].deck.defn.name.upper() if len(decks) == 1
+                            else f"{len(decks)} TANKS")
+                b.status_col = Theme.AMBER
+                if not any(world.boat_shore(u) is not None for u in decks):
+                    b.enabled, b.reason = False, "Move the corvette to a shore"
+                return
             if any(u.order == "unload" for u in units):
                 b.status, b.status_col = "LANDING", Theme.AMBER
             elif troops and not any(u.carried is not None for u in carrying):
@@ -1925,6 +1948,10 @@ class Sidebar:
             if docked:
                 b.status, b.status_col = "LOADING", Theme.AMBER
                 b.progress = max(u.mine_rl for u in docked) / data.MINE_RELOAD_TIME
+                if (world.players[self.game.pid].oil < data.MINE_RELOAD_COST
+                        and all(u.mine_rl >= data.MINE_RELOAD_TIME - 1e-6 for u in docked)):
+                    # section 69: a mine costs MINE_RELOAD_COST oil - waits without it
+                    b.status, b.status_col = "NO OIL", Theme.BAD
             b.enabled = bool(need)
             b.reason = "" if need else ("Loading mines at the Main Dock" if docked
                                          else "All mines on board")
@@ -2309,20 +2336,41 @@ class Sidebar:
             b.enabled, b.reason = False, "Wait for it to finish (2 s)"
 
     def _refresh_shipmode(self, b: ActionButton, units) -> None:
-        """TRANSPORT / MIXED toggle of the oil tanker ship (section 45)."""
+        """TANKER / CONSTRUCTOR toggle of the support ship (sections 45, 69)."""
         b.glyph = "transport"
         mixed = [u for u in units if u.tank_mode == "mixed"]
         b.active = bool(units) and len(mixed) == len(units)
-        b.name = "MIXED" if b.active else "TRANSPORT"
-        cap = sum(u.tank_capacity for u in units)
+        b.name = "CONSTRUCTOR" if b.active else "TANKER"
         oil = sum(u.cargo for u in units)
-        b.status = f"{int(oil)}/{int(cap)} OIL"
+        if b.active:
+            b.status = f"CRANE  {int(oil)} OIL" if oil > 1e-6 else "CRANE"
+        else:
+            b.status = f"{int(oil)}/{int(sum(u.tank_capacity for u in units))} OIL"
         b.status_col = Theme.AMBER if oil > 1e-6 else Theme.TEXT_DIM
         if units and not b.active and any(u.cargo > u.defn.mixed_capacity + 1e-6 for u in units):
-            b.enabled, b.reason = False, "Unload the oil first (mixed mode holds 600)"
+            b.enabled, b.reason = False, "Unload the oil first (Constructor mode carries none)"
         world = self.game.world
         if units and not any(world.at_harbor(u) for u in units):
-            b.enabled, b.reason = False, "Change the tanker mode at a harbor"
+            b.enabled, b.reason = False, "Change the mode at a Main Dock"
+
+    def _refresh_module(self, b: ActionButton, units) -> None:
+        """MINING / AUXILIARY module of the Corvette (section 69)."""
+        aux = [u for u in units if u.ship_module == "aux"]
+        b.active = bool(units) and len(aux) == len(units)
+        b.name = "AUXILIARY" if b.active else "MINING"
+        b.glyph = "transport" if b.active else "mine"
+        decks = [u.deck for u in units if u.deck is not None]
+        if b.active:
+            b.status = (decks[0].defn.name.upper() if len(decks) == 1 and len(units) == 1
+                        else f"{len(decks)}/{len(units)} TANKS" if decks else "DECK EMPTY")
+        else:
+            b.status = f"{sum(u.mines for u in units)} MINES"
+        b.status_col = Theme.AMBER if decks else Theme.TEXT_DIM
+        if b.active and decks:
+            b.enabled, b.reason = False, "Unload the tank first"
+        world = self.game.world
+        if units and not any(world.at_harbor(u) for u in units):
+            b.enabled, b.reason = False, "Change the module at a Main Dock"
     def _refresh_deliver_uranium(self, b: ActionButton, units) -> None:
         """DELIVER URANIUM (section 46): carriers bring their load to the
         nearest own main building / power plant; the loading progress of a
@@ -2616,6 +2664,8 @@ class Sidebar:
             if not carrying:
                 refuse(b.reason or "Nothing on board")
                 return
+            for u in [u for u in units if getattr(u, "deck", None) is not None]:
+                world.cmd_unload_here([u.id])       # a Corvette's tank (section 69)
             for u in carrying:
                 if getattr(u.defn, "boat_transport", False):
                     # a transport boat unloads only at a shore (section 52)
@@ -2656,6 +2706,10 @@ class Sidebar:
             mixed = all(u.tank_mode == "mixed" for u in units)
             if not world.cmd_tank_mode([u.id for u in units], "transport" if mixed else "mixed"):
                 refuse(b.reason or "Cannot change the mode now")
+        elif b.role == "module":
+            aux = all(u.ship_module == "aux" for u in units)
+            if not world.cmd_ship_module([u.id for u in units], "mining" if aux else "aux"):
+                refuse(b.reason or "Cannot change the module now")
         elif b.role == "deliver_uranium":
             ids = [u.id for u in units if getattr(u, "uranium", 0)]
             if not b.enabled or not ids or not world.cmd_deliver_uranium(ids):
@@ -3273,7 +3327,7 @@ class Sidebar:
             units = self._ability_units("designate")
             rng = self.game.world.ability_state(units[0].id).get("designate", {}).get(
                 "range", 0.0) if units else 0.0
-            lines.append(("Laser-designate one enemy vehicle or soldier (not aircraft or "
+            lines.append(("Laser-designate one enemy vehicle, soldier or aircraft (not "
                           "buildings) for your cruise missile: a red dot marks it - its owner "
                           "sees it too - and it stays visible to you. LAUNCH at it (or "
                           "TARGET DESIGNATED at the launcher) for a homing missile.", T))
@@ -3334,8 +3388,20 @@ class Sidebar:
                           "enemy ship that comes close (U-Boats too) and hurt every ship in "
                           "the blast. Radar detection (a Main Dock or main building detector) "
                           "shows enemy mines for a while.", T))
-            lines.append((f"{key}Needs the Sea Mines upgrade (Science Center).", D))
+            lines.append((f"{key}Needs the Sea Mines upgrade (Science Center) and the Mining "
+                          f"module. RELOAD at the Main Dock: {data.MINE_RELOAD_COST} oil per "
+                          "mine (it waits while the oil is short).", D))
             return "Lay mine"
+        if b.role == "module":
+            lines.append(("Corvette module. MINING: lays sea mines (reloaded at the Main Dock "
+                          f"for {data.MINE_RELOAD_COST} oil each). AUXILIARY: no mines, but it "
+                          "takes a Longbow Rocket Tank (vertical launcher: AA rockets, and "
+                          "rockets at sniper-designated air and ground targets) or a Bastion "
+                          "Tank (a second gun turret) on its stern. Right-click the corvette "
+                          "with the tank while it lies at a shore; UNLOAD at a shore or "
+                          "Alt+right-click land. The tank is lost if the corvette sinks.", T))
+            lines.append((f"{key}Switch at a Main Dock (back to Mining with an empty deck).", D))
+            return "Corvette module"
         if b.role == "dive":
             lines.append(("The U-Boat dives (2 s, no firing meanwhile) and stays down: hidden, "
                           "out of reach of ships, only a recon scanner box or a sea mine "
@@ -3344,12 +3410,13 @@ class Sidebar:
             lines.append((f"{key}Press again to surface.", D))
             return "Dive / surface"
         if b.role == "shipmode":
-            lines.append(("Oil tanker mode. TRANSPORT: carries up to 1500 oil and cannot "
-                          "build. MIXED: only 600 oil, but its crane builds naval buildings "
-                          "(the Sea Oil Rig) and the water side of harbors and refineries.", T))
-            lines.append((f"{key}Switch between the two modes (mixed needs 600 oil or less on "
-                          "board).", D))
-            return "Tanker mode"
+            lines.append(("Support ship mode. TANKER: carries up to 1000 oil from Sea Oil Rigs "
+                          "and cannot build. CONSTRUCTOR: no oil, but its crane builds Sea Oil "
+                          "Rigs, Cannon Towers in the water (+300 oil) and Concrete Sea Walls, "
+                          "repairs own buildings and repairs own ships near it for a little "
+                          "oil.", T))
+            lines.append((f"{key}Switch at a Main Dock (Constructor: unload the oil first).", D))
+            return "Support ship mode"
         if b.role == "deliver_uranium":
             lines.append((f"Bring the uranium to the nearest own main building or power plant: "
                           f"+{int(data.URANIUM_ENERGY)} energy for good (it stacks). A loaded "
@@ -3911,7 +3978,7 @@ class Sidebar:
             blit_text(surf, "NO SELECTION", (r.centerx, r.y + 22), 14, Theme.TEXT_DIM, bold=True,
                       anchor="center")
             lines = ["Left-click: select", "Drag: select units", "Right-click: move / attack",
-                     "Middle-drag / arrows: scroll", "Ctrl+1-9: groups   H: home"]
+                     "Middle-drag / arrows: scroll", "Ctrl+1-9: groups (+Shift: add)   H: home"]
             y = r.y + 46
             for ln in lines:
                 if y > r.bottom - 18:
@@ -4264,6 +4331,23 @@ class Sidebar:
         world = self.game.world
         st = world.ability_state(u.id) if hasattr(world, "ability_state") else {}
         lines: List[Tuple[str, object]] = []
+        d = u.defn
+        if "module" in getattr(d, "abilities", ()):
+            # section 69: the Corvette's module and the tank on its stern
+            dk = getattr(u, "deck", None)
+            txt = "Module: Auxiliary" if u.ship_module == "aux" else "Module: Mining"
+            if dk is not None:
+                txt += f" - {dk.defn.name} on the stern"
+            elif u.ship_module == "aux":
+                txt += " - deck empty"
+            lines.append((txt, Theme.AMBER))
+        if getattr(d, "crane", False) and getattr(d, "naval", False):
+            if u.tank_mode == "mixed":
+                lines.append(("Mode: Constructor - crane builds, repairs ships near it",
+                              Theme.AMBER))
+            else:
+                lines.append((f"Mode: Tanker - oil {int(u.cargo)} / {u.tank_capacity}",
+                              Theme.AMBER))
         if not u.is_air and getattr(u, "carried_by", None) is None and hasattr(u, "in_fire") \
                 and u.in_fire(world):
             slow = data.FIRE_SLOW.get(u.defn.armor)

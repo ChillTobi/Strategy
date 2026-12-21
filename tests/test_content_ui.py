@@ -228,7 +228,7 @@ def test_construction_menu_lists_new_buildings_with_lock_reasons(app):
     g.input.select_ids([dozer.id])
     g.hud.update(0.0)
     by_role = {b.role: b for b in g.hud.buttons}
-    assert set(by_role) == set(data.CONSTRUCTION_MENU) - {"sea_oil_rig"}   # the tanker builds that
+    assert set(by_role) == set(data.CONSTRUCTION_MENU) - {"sea_oil_rig", "sea_wall"}   # the support ship builds those
     for role in ("com_station", "repair_station", "cannon_tower", "flak_tower"):
         assert role in by_role
         b = by_role[role]

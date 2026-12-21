@@ -1,4 +1,4 @@
-"""Section 69: AI fleet patrols, ships shelling marks, the Recon Outpost, Longbow
+"""Section 70: AI fleet patrols, ships shelling marks, the Recon Outpost, Longbow
 anti-air posts and more home artillery."""
 import json
 
