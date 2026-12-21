@@ -930,7 +930,23 @@ class WorldRenderer:
             if spin is not None:
                 ts, (tax, tay) = sp.dimmed(spin, self.DISABLED_DIM) if off else spin
                 surf.blit(ts, (cx + tax, cy + tay))
+            if b.role == "airfield" and not off and getattr(b, "powered", True):
+                self._runway_lights(surf, bx, by)
         return rect
+
+    def _runway_lights(self, surf, bx, by) -> None:
+        """The airfield's edge lights (section 75): all glow softly, a bright pair runs
+        along the runway in the take-off direction."""
+        n = len(models.AIRFIELD_LIGHTS) // 2
+        run = int(self.anim_time * 7.0) % (n + 4)
+        fx = self.effects
+        for i, (x, y) in enumerate(models.AIRFIELD_LIGHTS):
+            px, py = int(bx + x), int(by + y - 2.4 * K)
+            hot = i // 2 == run
+            surf.fill((255, 250, 220) if hot else (240, 200, 110), (px - 1, py - 1, 2, 2))
+            if hot and fx is not None and hasattr(fx, "_glow"):
+                surf.blit(fx._glow(6, "white", 6), (px - 6, py - 6),
+                          special_flags=pygame.BLEND_RGB_ADD)
 
     #: brightness of a switched-off building (DISABLE button)
     DISABLED_DIM = 0.52
@@ -1089,6 +1105,13 @@ class WorldRenderer:
             rots = [rot] if rot is not None else []
         for rs, (rax, ray) in rots:
             surf.blit(rs, (sx + rax, sy + ray))
+        if hasattr(sp, "props"):
+            gs = getattr(u, "gs_state", "air")
+            for rs, (rax, ray) in sp.props(u.faction, u.role, u.angle, self.anim_time,
+                                           gs not in ("parked", "refuel")):
+                surf.blit(rs, (sx + rax, sy + ray))
+        if self.anim_time % 1.2 < 0.6 or flying:
+            self._nav_lights(surf, u, sx, sy)
         if getattr(u.defn, "category", "") == "object":
             self._draw_scanner_box(surf, u, sx, sy, falling)
         if getattr(u, "fortify_state", "") == "fortified" and self._trophy_ready(u):
@@ -1098,6 +1121,28 @@ class WorldRenderer:
         if getattr(u, "uranium", 0):
             self._draw_uranium_load(surf, u, sx, sy)
         return rect
+
+    def _nav_lights(self, surf, u, sx, sy) -> None:
+        """Navigation lights (section 75): red to port, green to starboard on ships and the
+        gunship; the gunship's fin also carries a white strobe."""
+        naval = getattr(u.defn, "naval", False)
+        plane = getattr(u.defn, "gunship", None) is not None
+        if not (naval or plane) or self._submerged(u) or getattr(u, "hidden", False):
+            return
+        if plane:
+            pts = [(1.0, -30.0, 14.0, (255, 70, 50)), (1.0, 30.0, 14.0, (80, 255, 110))]
+            if (self.anim_time + u.id * 0.37) % 1.1 < 0.12:
+                pts.append((-34.0, 0.0, 23.0, (255, 255, 255)))
+        else:
+            wl = models.unit_model(u.faction, u.role).waterline or [(8.0, 6.0)]
+            hb = max(abs(p[1]) for p in wl)
+            pts = [(2.0, -hb, 6.0, (255, 70, 50)), (2.0, hb, 6.0, (80, 255, 110))]
+        a = self.sprites.rot_index(u.angle) * 2 * math.pi / self.sprites.ROTATIONS
+        c, s_ = math.cos(a), math.sin(a)
+        for x, y, z, col in pts:
+            surf.fill(col, (int(sx + x * c - y * s_), int(sy + x * s_ + y * c - z * K), 1, 1)
+                      if col != (255, 255, 255) else
+                      (int(sx + x * c - y * s_) - 1, int(sy + x * s_ + y * c - z * K) - 1, 3, 3))
 
     #: MedVehicle light bar ends (body space x, y, z): red left, white right
     MED_LIGHTS = ((2.5, -1.8, 12.2, (255, 70, 60)), (2.5, 1.8, 12.2, (255, 250, 240)))

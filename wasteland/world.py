@@ -3319,7 +3319,7 @@ class World(StormMixin, BridgeMixin):
             return False        # a mortar team that is set up (or holds a rider) cannot get in
         if heli.defn.fortify_seat and (heli.fortify_state != "fortified"
                                        or e.defn.fortify_seat or e.passengers):
-            return False        # section 75: the seat of a Mortar Team: fortified, one soldier
+            return False        # section 76: the seat of a Mortar Team: fortified, one soldier
         return (heli.alive and e.alive and self.troop_carrier(heli)
                 and heli.cargo_room >= heli.slot_of(e)
                 and e.owner == heli.owner and e.carried_by is None and e is not heli
@@ -3515,7 +3515,7 @@ class World(StormMixin, BridgeMixin):
         room = h.cargo_room - len(pending)
         take.sort(key=lambda e: math.hypot(e.x - h.x, e.y - h.y))
         fit, used = [], 0
-        for e in take:                      # (a Mortar Team takes two seats, section 75)
+        for e in take:                      # (a Mortar Team takes two seats, section 76)
             if used + h.slot_of(e) <= max(0, room):
                 fit.append(e)
                 used += h.slot_of(e)
@@ -5103,7 +5103,7 @@ class World(StormMixin, BridgeMixin):
             x, y = self.clamp_point(x, y)
             splash = max(weapon.splash, f.mark_splash)
         if mark is None and weapon.scatter > 0.0:
-            x, y = self.scatter_point(x, y, weapon.scatter)         # (section 75: mortar)
+            x, y = self.scatter_point(x, y, weapon.scatter)         # (section 76: mortar)
         ang = math.atan2(y - shooter.y, x - shooter.x)
         if shooter.kind == "building":
             r0, z0 = _BUILDING_MUZZLE.get(shooter.role, (14.0, 40.0))
@@ -7209,7 +7209,7 @@ class World(StormMixin, BridgeMixin):
             u.hidden = False
 
     def mortar_jeep_check(self, u: Optional[Entity]) -> Tuple[bool, str]:
-        """Is ``u`` a Mortar Jeep right now (section 75): a Patrol Jeep with a Mortar Team on
+        """Is ``u`` a Mortar Jeep right now (section 76): a Patrol Jeep with a Mortar Team on
         board (it takes both seats) while its owner has a finished Repair Depot?
         Reasons: "Mortar Jeep: needs a Repair Depot" / "Not a Patrol Jeep"."""
         if u is None or u.kind != "unit" or u.defn.mortar_jeep is None or not u.alive:
@@ -7242,7 +7242,7 @@ class World(StormMixin, BridgeMixin):
         (``field_repair_rate`` hp/s, free), a medic does nothing, any other infantry shoots out
         of it with its own weapons (unless the tank holds fire).
 
-        The seat of a Mortar Team (section 75, ``UnitDef.fortify_seat``) exists while the team is
+        The seat of a Mortar Team (section 76, ``UnitDef.fortify_seat``) exists while the team is
         fortified: its rider gets out when the team folds up (:meth:`release_seat`); a medic
         heals the team and the own infantry next to it, an engineer repairs the team."""
         seat = u.defn.fortify_seat
@@ -8339,7 +8339,7 @@ class World(StormMixin, BridgeMixin):
     # -- combat ------------------------------------------------------------
     def scatter_point(self, x: float, y: float, radius: float) -> Tuple[float, float]:
         """A random point of the disc of ``radius`` px around (x, y), uniformly distributed
-        (the world's deterministic RNG; the Mortar Team's grenade, section 75)."""
+        (the world's deterministic RNG; the Mortar Team's grenade, section 76)."""
         a = self.rng.uniform(0.0, 2.0 * math.pi)
         r = radius * math.sqrt(self.rng.random())
         return self.clamp_point(x + math.cos(a) * r, y + math.sin(a) * r)
@@ -8370,7 +8370,7 @@ class World(StormMixin, BridgeMixin):
                 r = self.rng.uniform(1.5, 2.5) * TILE
                 tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)
         if weapon.scatter > 0.0 and not weapon.homing:
-            tx, ty = self.scatter_point(tx, ty, weapon.scatter)     # (section 75: mortar)
+            tx, ty = self.scatter_point(tx, ty, weapon.scatter)     # (section 76: mortar)
         shell_splash = None
         blast = 1.0
         if shooter.kind == "unit" and shooter.defn.shells and weapon.indirect:

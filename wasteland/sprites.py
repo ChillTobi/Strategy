@@ -1048,6 +1048,59 @@ class SpriteBank:
         um = models.unit_model(faction, role)
         return [self._rotor_sprite(faction, role, r, angle, phase) for r in um.rotors]
 
+    #: blade positions of a propeller's animation
+    PROP_FRAMES = 6
+
+    def prop(self, radius: float, angle: float, phase: float, spinning: bool = True) -> Sprite:
+        """A forward-facing propeller (section 75) seen at heading ``angle``: a translucent
+        blurred disc with a bright tip ring and three blades while ``spinning``, else just
+        the still blades.  Anchor relative to the propeller's hub on screen; cached."""
+        i = self.rot_index(angle)
+        fr = int(phase * 30.0) % self.PROP_FRAMES if spinning else 0
+        key = ("prop", radius, i, fr, bool(spinning))
+        spr = self._rotors.get(key)
+        if spr is None:
+            a = i * _TWO_PI / self.ROTATIONS
+            ss, r = 3, radius
+            half = int(math.ceil(r)) + 2
+            big = pygame.Surface((2 * half * ss, 2 * half * ss), pygame.SRCALPHA)
+
+            def pt(t: float, k: float = 1.0):
+                # the disc stands upright across the heading: body y and z
+                y, z = math.cos(t) * r * k, math.sin(t) * r * k
+                return ((half - y * math.sin(a)) * ss,
+                        (half + y * math.cos(a) - z * HEIGHT_SCALE) * ss)
+            hub = (half * ss, half * ss)
+            if spinning:
+                rim = [pt(k * _TWO_PI / 20) for k in range(20)]
+                pygame.draw.polygon(big, (24, 26, 28, 62), rim)
+                pygame.draw.polygon(big, (226, 212, 150, 70), rim, ss)
+            for b in range(3):
+                t = b * _TWO_PI / 3 + (fr / self.PROP_FRAMES) * _TWO_PI / 3 + 0.5
+                pygame.draw.line(big, (26, 26, 28, 150 if spinning else 255), hub, pt(t),
+                                 2 * ss - 1)
+                if not spinning:
+                    pygame.draw.line(big, (214, 170, 50, 255), pt(t, 0.82), pt(t), 2 * ss - 1)
+            spr = _fin((pygame.transform.smoothscale(big, (2 * half, 2 * half)),
+                        (-half, -half)))
+            self._rotors[key] = spr
+        return spr
+
+    def props(self, faction: str, role: str, angle: float, phase: float,
+              spinning: bool = True) -> List[Sprite]:
+        """Every propeller of an aircraft, anchored relative to its projected position."""
+        um = models.unit_model(faction, role)
+        if not um.props:
+            return []
+        a = self.rot_index(angle) * _TWO_PI / self.ROTATIONS
+        c, s = math.cos(a), math.sin(a)
+        out = []
+        for n, (x, y, z, r) in enumerate(um.props):
+            surf, (ax, ay) = self.prop(r, angle, phase + n * 0.07, spinning)
+            out.append((surf, (int(round(x * c - y * s)) + ax,
+                               int(round(x * s + y * c - z * HEIGHT_SCALE)) + ay)))
+        return out
+
     def _rotor_sprite(self, faction: str, role: str, rotor: tuple, angle: float,
                       phase: float) -> Sprite:
         rx, ry, rz, radius, blades = rotor
@@ -1423,6 +1476,11 @@ class SpriteBank:
                 mx, my = um.turret_mount
                 # a dedicated pose reads better in the small picture (catapult)
                 m.add(um.turret_variants.get("icon", um.turret).move(mx, my))
+            for x, y, z, r in um.props:             # still propeller blades (section 75)
+                for k in range(3):
+                    t = 0.5 + k * _TWO_PI / 3
+                    m.add(models.beam((x, y, z), (x, y + math.cos(t) * r, z + math.sin(t) * r),
+                                      1.0, 0.5, (40, 40, 42)))
             return m, yaw
         bdef = data.BUILDINGS.get((faction, role))
         if getattr(bdef, "wall", False):

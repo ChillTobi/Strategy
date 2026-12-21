@@ -153,7 +153,7 @@ PROFILES: Dict[str, dict] = {
         aux_after=1200.0,       # earliest auxiliary module (game time)
         aux_train=False,        # trains a Longbow / Bastion for the deck if it has none
         aux_spare=False,        # a Bastion on a spare corvette (3+) without a shore target
-        # -- section 76: Mortar Teams (Coalition), Mortar Jeep, Special Force Training
+        # -- section 77: Mortar Teams (Coalition), Mortar Jeep, Special Force Training
         mortar_teams=0,         # Mortar Teams kept at most (hard: +1 with 4+ combat vehicles)
         mortar_jeeps=0,         # Mortar Jeeps at most (normal: only with a spare team)
         mortar_attack=False,    # a team / jeep deploys at the enemy base when a wave stops there
@@ -756,7 +756,7 @@ REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
 SPARE_OIL = 4000.0
 SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "napalm", "medic_training", "recon_drop")
 SPECIAL_FORCES_EASY_S = 1200.0  # easy: Special Force Training after 20 min, when rich
-#: -- section 76: Mortar Teams, the Mortar Jeep, Special Force Training
+#: -- section 77: Mortar Teams, the Mortar Jeep, Special Force Training
 MORTAR_AFTER = 200.0            # earliest Mortar Team
 MORTAR_ARMY_MIN = 4             # combat units the AI owns before it trains one
 MORTAR_SPARE = 300.0            # oil kept beyond the price of a Mortar Team
@@ -1252,7 +1252,7 @@ class AIController:
         self.aux_next_t = 0.0
         self.aux_decks: Dict[int, str] = {}
         self._aux_avail: Dict[str, List[int]] = {}   # deck vehicles at home (each military think)
-        #: section 76: Mortar Teams {id: {"mode": "" | "def" | "atk", "ref": [x, y] | None,
+        #: section 77: Mortar Teams {id: {"mode": "" | "def" | "atk", "ref": [x, y] | None,
         #: "post": [x, y] | None, "tgt_t": last time it had a target, "seat_next": earliest
         #: next rider}}, the rider job {"team", "unit", "t"}, the Mortar Jeep job {"jeep", "team",
         #: "state": "board" | "post" | "back" | "repair" | "unload", "t", "spot", "ref"}
@@ -1654,7 +1654,7 @@ class AIController:
                 # (ships - the landing craft of section 54 - are no army)
                 if d.fortify_seat or (self.mortar_jeep is not None
                                       and u.id == self.mortar_jeep["jeep"]):
-                    continue            # section 76: teams and the Mortar Jeep go their own way
+                    continue            # section 77: teams and the Mortar Jeep go their own way
                 combat.append(u)
         return dozers, harvesters, combat
 
@@ -2902,7 +2902,7 @@ class AIController:
         # --- a Longbow / Bastion for a corvette's deck (section 71) ---
         if self._train_aux_vehicle(reserve, defending, queued, free_producer):
             return
-        # --- a Mortar Team (section 76) ---
+        # --- a Mortar Team (section 77) ---
         if self._train_mortar(combat, player.oil - reserve, defending, queued, free_producer):
             return
         # --- heavy helicopters (bombers / transports) from spare oil ---
@@ -9665,7 +9665,7 @@ class AIController:
         counted = sum(1 for u in p.upgrades if u not in ("sea_mines", "special_forces"))
         mines_due = "sea_mines" not in p.upgrades and self.prof.get("sea_mines", 0) > 0 \
             and any(u.role == "corvette" for u in w.units_of(self.pid))
-        sf_due = self._special_forces_due()     # (section 76: outside the upgrade budget)
+        sf_due = self._special_forces_due()     # (section 77: outside the upgrade budget)
         if not labs or (counted >= self.prof["upgrades"] and not mines_due and not sf_due):
             return
         running = sum(1 for b in labs if b.research)
@@ -12084,7 +12084,7 @@ class AIController:
                         "decks": [[int(k), v] for k, v in sorted(self.aux_decks.items())]},
                 "counters": dict(self.navy),
             },
-            # Mortar Teams (section 76; older saves have none)
+            # Mortar Teams (section 77; older saves have none)
             "mortar": {
                 "teams": [[int(k), v["mode"], None if v["ref"] is None else list(v["ref"]),
                            None if v["post"] is None else list(v["post"]),
@@ -12279,7 +12279,7 @@ class AIController:
 
 
 def _load_mortar(ai: "AIController", m) -> None:
-    """Mortar Team state (section 76); older or broken saves load the defaults."""
+    """Mortar Team state (section 77); older or broken saves load the defaults."""
     if not isinstance(m, dict):
         return
 
@@ -12637,7 +12637,7 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             "sealifts", "sea_trips", "sea_stalls", "boat_losses", "harbors")
 
 
-#: statistics of the Mortar Team code (section 76; saved under "mortar")
+#: statistics of the Mortar Team code (section 77; saved under "mortar")
 MORTAR_STATS = ("trains", "posts", "fortifies", "leaves", "seats", "seat_fails", "jeeps",
                 "jeep_retreats", "jeep_repairs", "reverts", "jeep_fails")
 

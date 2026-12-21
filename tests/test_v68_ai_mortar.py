@@ -1,5 +1,5 @@
 """The Coalition AI uses Mortar Teams, the Mortar Jeep and Special Force Training
-(ARCHITECTURE.md section 76).
+(ARCHITECTURE.md section 77).
 
 A flat land arena: the Coalition AI (player 0) at the south-west with a Factory, Barracks,
 Repair Depot and Science Center, the Raiders (player 1) far to the north-east.

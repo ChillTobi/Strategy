@@ -403,7 +403,7 @@ def weapon_text(d, weapon_ids=None) -> str:
     ids = tuple(d.weapons) if weapon_ids is None else tuple(weapon_ids)
     fd = getattr(d, "fortify", None)
     if not ids and not d.weapons and fd is not None and fd.fortified_weapons:
-        # a Mortar Team on the move: the weapon it sets up when fortified (section 75)
+        # a Mortar Team on the move: the weapon it sets up when fortified (section 76)
         return ", ".join(
             f"{data.WEAPONS[w].name} (fortified only{_target_kinds((w,)).replace(' (', ', ').rstrip(')')}"
             f"{_min_range_text(w).replace(' (', ', ').rstrip(')')})" for w in fd.fortified_weapons)
@@ -4388,7 +4388,7 @@ class Sidebar:
             seat = getattr(u.defn, "fortify_seat", False)
             roles = list(ps.get("roles", ()) or ())
             if seat:
-                # Mortar Team (section 75): one seat, only while fortified
+                # Mortar Team (section 76): one seat, only while fortified
                 try:
                     who = data.unit_def(u.faction, roles[0]).name if roles else "empty"
                 except (KeyError, IndexError):

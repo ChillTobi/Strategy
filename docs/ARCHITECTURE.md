@@ -4780,7 +4780,7 @@ Request: "The boats can't fortify - make the Cannon Boats bigger in the length b
 oiltanker can now only hold 1000 and is 20% slower when filled".
 - `UnitDef.can_fortify` is False for naval units: no FORTIFY button or hotkey. The Corvette keeps
   its `FortifyDef`, which only carries the mark-fire numbers (it still fires at sniper marks).
-- `models.CORVETTE_LENGTH = 1.2` stretches the Corvette's hull along its axis (the turret is not
+- `models.CORVETTE_LENGTH = 1.44` (1.2, later another 20%) stretches the Corvette's hull along its axis (the turret is not
   stretched; turret mount and muzzle move with it).
 - Oil Tanker: `cargo_capacity` 1500 -> 1000 (mixed mode stays 600). `step_move` multiplies a
   naval carrier's speed by `1 - TANKER_FULL_SLOWDOWN * cargo/capacity` (`TANKER_FULL_SLOWDOWN =
@@ -5595,7 +5595,21 @@ to reload (at most 5) - and they block the Gunships' parking.
   says which: "Guns cold until the battle zone", "In the battle zone - guns hot",
   "Auto attack: shoots all the way".
 
-## 75. Mortar Team and Special Force Training
+
+## 75. Naval, gunship and airfield graphics
+Request: "Improve the naval, gunship and airport graphics". Drawing only; no rule changed.
+- **Gunship:** new model (glazed nose with shark mouth, tapered wing, four nacelles, swept fin,
+  guns out of the starboard flank). `UnitModel.props` lists `(x, y, z, radius)` of forward-facing
+  propellers; `SpriteBank.props()` gives cached spinning or still sprites, and the view keeps them
+  still while the plane is parked or refuelling.
+- **Airfield:** markings, tyre marks, three round hangars, tower with a turning radar (`spinner`),
+  fuel dump. `models.AIRFIELD_LIGHTS` are the edge lights; `view._runway_lights` runs a bright pair
+  along the runway while the building is complete, enabled and powered.
+- **Ships and sea buildings:** more deck detail and lighter colours on the Oil Tanker, Corvette,
+  U-Boat, Landing Craft, Main Dock and Sea Oil Rig. `view._nav_lights` draws red (port) and green
+  (starboard) lights on ships and the gunship; never on a submerged or hidden boat.
+
+## 76. Mortar Team and Special Force Training
 
 * **Mortar Team** (`mortar_team`, Coalition only, barracks, needs a factory (`vehicle_factory`), 350 oil, 12 s, 120 hp, speed 28,
   radius 6). No weapon while mobile; `FortifyDef(deploy_time=3, range_mult=1, fortified_weapons=("mortar_grenade",))`,
@@ -5631,18 +5645,18 @@ to reload (at most 5) - and they block the Gunships' parking.
   `Unit.upgrade_mortar` (the Mortar Team role's range factor; the speed bonus is infantry only). View: sprite
   extra `mortar` (tube on the bed) and turret variant `mortar` (bare post instead of the pintle gun); HUD line
   "Mortar Jeep"; `display_name` "Mortar Jeep"; event `mortar_jeep`.
-* The AI uses mortar teams since section 76.
+* The AI uses mortar teams since section 77.
 * Tests: `tests/test_v67_mortar.py` (the file name predates the section number).
 
-### 75.x Medic is Coalition only
+### 76.x Medic is Coalition only
 
 The Medic (`medic`) and Advanced Medic Training (`medic_training`) are `factions=("coalition",)`. The Rust
 Raiders can neither train a Medic nor research the upgrade (tooltip "Not available to the Rust Raiders.").
 Raiders medics inside an older save keep working: the role stays defined, only production and research are gated.
 
-## 76. The Coalition AI uses Mortar Teams, the Mortar Jeep and Special Force Training
+## 77. The Coalition AI uses Mortar Teams, the Mortar Jeep and Special Force Training
 
-Code: `wasteland/ai.py` (section 76 block before "scouting"), tests `tests/test_v68_ai_mortar.py`. Coalition only
+Code: `wasteland/ai.py` (section 77 block before "scouting"), tests `tests/test_v68_ai_mortar.py`. Coalition only
 (`_mortar_on`); the Rust Raiders have no Mortar Team, so for them nothing here runs and the saved `mortar` block stays
 empty. Profile keys: `mortar_teams` (easy 0, normal 1, hard 2), `mortar_jeeps` (0, 1, 1), `mortar_attack` (hard),
 `special_forces` (easy 1 = only after 20 min when rich, normal / hard 2).
