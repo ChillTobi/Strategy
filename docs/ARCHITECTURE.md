@@ -4331,7 +4331,9 @@ water, `ship_build_spot`). `order == "tank"` runs `_update_tank` (`to_rig` -> `l
 `to_ref` -> `unloading`, at 3x the harvester rates, waits while the oil storage is full);
 `ship_berth` picks a water tile next to the target in the ship's own water body, and
 `cmd_tank_haul` / `cmd_tank_unload` refuse with a notice when there is none ("No sea route"). A
-refinery or harbor can split a water body: only reachable berths count. The bulldozer's build
+refinery or harbor can split a water body: only reachable berths count. An AI may give its
+tankers fixed water routes for the two haul legs (`Unit.tank_routes`, section 63); player
+tankers never have them and sail exactly as described here. The bulldozer's build
 menu has the harbor as its 17th entry (no positional hotkey); a mixed tanker's menu holds only
 the sea oil rig (`data.construction_menu(faction, naval=True)`).
 
@@ -5079,8 +5081,9 @@ the oil tankers of section 61. Everything is in `wasteland/ai.py` (`_fleet_convo
   fights what it meets) only when it is farther than `CONVOY_FAR_TILES` (4) from the tanker or its
   spot moved more than `CONVOY_MOVE_TILES` (2.5) (the tanker turned) - no new order every think.
 - **Mines**: own mines are not set off by own ships (`World._update_mines`), and section 60 lays
-  them 9 - 18 tiles out on the way to the enemy; nothing to avoid. The tanker's route is not
-  changed (an attacker out of reach is only an alert).
+  them 9 - 18 tiles out on the way to the enemy; nothing to avoid. The tanker's route itself
+  goes round known shore guns and those that hit it (section 63); the escort follows the tanker
+  wherever it sails.
 
 ### 62.3 Save and load
 Under `navy`: `convoy` ([ship id, tanker id] pairs), `convoy_alert_t`, `convoy_hp` ([id, hp] of
@@ -5105,10 +5108,135 @@ mid-escort continues identically (tested on the High water map).
   1.5 s (its two corvettes are lost or under repair most of the time); no tanker lost.
 
 ### 62.6 Not done on purpose
+No escort for the landing craft outside a sealift, escorts are not counted toward a raid's size
+while they escort. (A tanker under fire from the shore now changes its route: section 63.)
+
+## 63. AI tankers avoid shore fire
+
+User request: "Let the tankers avoid shore fire on their route". The oil tankers of an AI
+(section 61) now sail round the shore guns it knows of on the way between a sea rig and the naval
+refinery. The planning is in `wasteland/ai.py` (`_shore_*` next to `_drive_crane`, called from
+`_manage_sea_oil`); the simulation got one small, optional hook that only the AI sets. Tests:
+`tests/test_v60_tanker_route.py`.
+
+### 63.1 What the AI knows (`_shore_sources`, `_shore_watch`)
+- **Known shore guns**: every known enemy building (`known_buildings`: seen or remembered, the
+  usual fog rules) whose faction's building of that role has a ground weapon - towers, the harbor
+  cannon, the main building's machine cannon, garrisons; flak towers do not count. Reach:
+  the weapon range with every range upgrade the faction could have (the AI cannot see research;
+  `_shore_bld_reach`, cached per faction and role), times the high-ground factor on plateau maps,
+  plus `SHORE_MARGIN_TILES` (1.5), measured from the footprint (the simulation measures a
+  building's range from its footprint too).
+- **Remembered guns** (`shore`, id -> footprint, reach, time): the attacker of an own tanker hit
+  since the last look (less hp, or a new `last_attacker` - the harbor can mend the hp between two
+  looks), when it is an enemy building or land unit (ships and aircraft are the escorts' business,
+  section 62). Its position is taken from the shot even when it is not in sight (the game's muzzle
+  flash shows a far shooter to the victim, too). Also fortified / dug-in enemy units seen whose
+  reach touches the water of a tanker. A memory runs out after `SHORE_HIT_S` (240 s), or once its
+  spot is in sight with the gun gone; a gun that is also a known building counts once.
+- The picture is taken on every economy think while the AI has sea tankers (cheap: a sorted list
+  of a few discs). Its CRC (`sig`) tells when a route must be planned again.
+
+### 63.2 The route (`_shore_plan`, per pumping rig)
+- **Water body**: the one both the rig's and the refinery's berths touch (the refinery is
+  `World.nearest_naval_refinery` to the rig, as the tanker picks it at the rig). Each water tile
+  gets the number of guns that reach its centre (`_shore_cover`).
+- **Plain** when no berth of the rig or the refinery is in reach and the simulation's own path
+  between the berths nearest to each other touches no covered tile: the plan is empty and the
+  tankers sail as before (exactly: same berths, same path).
+- **Round the guns** otherwise: the berths with the fewest guns (then nearest to the other end),
+  an A* tile path over `World.npf` with `SHORE_GUN_COST` (14) extra per gun on each covered tile
+  (a private overlay, like the wave routes of section 24; a search that hits the expansion limit
+  or misses the berth falls back to the plain one), then string pulling that never cuts a corner
+  into more guns' reach than the tile path itself passes there (`_shore_smooth`, lines checked
+  with `npf.line_clear` and `SHORE_STEP_PX` samples). `ref_r` is that polyline (rig berth first,
+  refinery berth last), `rig_r` the same reversed. With no safe way the least dangerous one is
+  taken (escorts, section 62, still come along).
+- `risk` is the most guns reaching any point of the route. **Pause** when the rig's every berth is
+  in reach or `risk` >= `SHORE_HEAVY` (2 guns): `block` lists the known enemy buildings reaching
+  the route.
+- **Re-planning** (`_shore_routes`): when the refinery changes at once, when `sig` changes at most
+  every `SHORE_REPLAN_S` (2 s) per rig; a hit from a new gun therefore re-plans the leg within
+  a think or two. Plans of rigs gone (or with no hauling tanker) are dropped.
+
+### 63.3 How the tankers follow it (simulation hook, `wasteland/world.py` / `entities.py`)
+- `Unit.tank_routes` (`{"rig": [...], "ref": [...]}`, waypoints in px, the last one the berth)
+  is set only by `World.cmd_tank_route(ids, rig_route, ref_route)`, which the AI calls after its
+  haul order and whenever a plan changes; a tanker sailing a leg stops so that `_update_tank` sets
+  the goal again (the leg is re-planned at once). Every new order (`clear_orders`) drops the
+  routes, so they never outlive the haul they were made for.
+- `_update_tank` takes the berth from `Unit._tank_berth`: the route's end when it is an open water
+  tile next to the building in the tanker's water body (`World.route_berth`; another ship there:
+  the free berth nearest to it), else `ship_berth` as before.
+- `World._ship_path` for a tanker with routes on a `tank` leg whose goal lies within
+  `TANK_ROUTE_GOAL_PX` (3 tiles) of the leg route's end: from the route's waypoint nearest to the
+  tanker (the next one once it is past it) to the goal; a stretch it cannot sail straight (pushed
+  off the route, another berth) is searched with `npf.find_path`. Anything else: the plain path.
+- Player tankers never get routes: nothing changes for them. Saved: `tank_routes` is written into
+  a unit's save data only when set (older saves and every other unit stay byte-identical) and
+  validated on load (`_load_tank_routes`).
+
+### 63.4 Reaction and pausing (`_manage_sea_oil`)
+- A hit from the shore is noted on the next economy think, the rig is re-planned and the tanker's
+  current leg follows the new route from where it is (it leaves the guns' reach by the route's
+  nearest waypoint).
+- A paused rig gets no tankers: one on its way there or loading with oil on board sails home to
+  unload (`cmd_tank_unload`, still on the planned route), an empty one waits at the harbor;
+  hauling resumes when a new plan (the gun destroyed and seen gone, a memory run out) has no pause.
+- **The fleet** (section 60): a known enemy building in the `block` list of a paused rig is worth
+  `SHORE_RAID_BONUS` (3) more as a raid target (`_fleet_target`), so the warships go for the tower
+  that shuts the rig. The field penalty of `_pick_sea_field` (section 61) is unchanged.
+- **Escorts** (section 62) follow the tanker's position and its path goal, so they follow the new
+  route without change. Sea mines: own mines do not hurt own ships. The landing craft of the
+  sealifts (section 54) are not routed this way (their berth search is a different one).
+
+### 63.5 Save and load
+Under `seaoil`: `routes` ([rig id, plan] pairs: `ref`, `sig`, `t`, `rig_r`, `ref_r`, `risk`,
+`pause`, `block`), `shore` ([id, x0, y0, x1, y1, reach, time]), `shore_hp` ([tanker id, hp,
+attacker or -1]). New counters in `SEA_COUNTERS`: `route_plans`, `route_detours` (plans that leave
+the plain way), `route_hits` (own tankers hit from the shore), `route_pauses`. Old saves and
+malformed entries load the defaults (a rig is planned again, a gun forgotten). A game saved while a
+tanker sails a detour continues identically (tested).
+
+### 63.6 Checks
+- The test arena (High water, seed 3 small, the rig on field 6, the naval refinery on the far
+  shore of the south-west bay, a Coalition light tower on the bay's shore): about 185 damage per
+  300 s of hauling without the routes, none with them (same oil delivered); a tower seen mid-haul
+  re-plans the current leg at once; a tower the AI cannot see costs about 14 hits (110 damage,
+  inside its reach before the first hit and while leaving), the following trips none; a tower
+  next to the rig pauses the hauling until it is destroyed.
+- The 900 s hard / normal duels on Normal water (small seeds 3, 7, 9), medium seed 3 (hard, 600 s)
+  and the warship game of section 60 (Islands seed 4, `resources="high"`, 900 s) hash
+  byte-identical before and after (world and AI state, the `seaoil` key left out).
+- The whole sea oil game of section 61 (Islands seed 5, hard against hard, 15 minutes) and the
+  other maps tried (High seeds 3 and 7, Lakes seed 4, Islands seed 6) deliver the same sea oil as
+  before: no AI tanker there sails into shore fire (the one hit on Islands seed 6 is from a
+  helicopter), so the plans stay plain.
+
+### 63.7 Not done on purpose
+No avoidance for the crane tanker on its way to build a rig or for the landing craft, no danger
+from enemy ships in the plan (escorts), one water route per rig (a second tanker of the same rig
+sails the same way and takes the next free berth), a remembered unit is not followed when it
+moves (the next hit notes its new position).
+
+## 64. Upgrade icons
+
+`wasteland/upgrade_icons.py` draws the research buttons' pictures. Each symbol
+is painted four times too large with shaded `pygame.draw` shapes (outlines,
+highlights, glows) and scaled down with `smoothscale`, so edges are soft.
+`hud.upgrade_icon(uid, faction, size)` caches the result. Every upgrade has its
+own glyph (`GLYPHS`): the 150 mm cannon is a firing gun barrel, Advanced
+Artillery Shells are three differently coloured shells, Uranium Ammo is a dart
+round with a radiation trefoil, Dozer Blade is a tracked dozer, Scrap/Heavy
+Armour is a riveted plate, Tank Destroyer and Hollow Point have a rocket and a
+mushrooming round, Sea Mines a spiked mine. The plate is lightly tinted by the
+faction colour. Purely visual; no effect on the simulation or saves.
+
+
 No route change for a tanker under fire from the shore, no escort for the landing craft outside
 a sealift, escorts are not counted toward a raid's size while they escort.
 
-## 63. Explosion sounds
+## 65. Explosion sounds
 Request: "Improve the sound of explosions. Like when cannon bullets hit or rockets." Sound only;
 `SYNTH_VERSION` 14 -> 15 so the cached bank is rebuilt.
 - `sound._blast` has five new layers, all off by default (cannon shots and other users of
@@ -5119,9 +5247,9 @@ Request: "Improve the sound of explosions. Like when cannon bullets hit or rocke
 - Retuned recipes: `impact` (cannon shell hit: kick, crunch, dirt, fragments), `rocket_hit` (more
   fireball, fire crackle), `explosion_small/medium/large`, `bomb` and `missile_blast` (deeper kick,
   bigger body, fragments, burning tail; the large ones echo twice).
-Tests: `tests/test_v63_explosion_sounds.py`.
+Tests: `tests/test_v65_explosion_sounds.py`.
 
-### 63.2 Built like a recording
+### 65.1 Built like a recording
 Feedback: "Still sounds flat". Measured: the energy sat in one 80-250 Hz hump (small speakers
 barely play it), heavy saturation squashed the dynamics (crest 2.5) and the tails died within
 0.4 s. `sound._boom(rng, size, crunch, fire, fragments, debris, echoes)` now builds every hit and
@@ -5130,4 +5258,4 @@ fireball of brown-pink noise centred at 300-1500 Hz with a closing low-pass, a l
 2nd and 3rd harmonics (heard on laptop speakers too), a rolling rumble, discrete terrain echoes
 (later = darker and quieter) and a diffuse tail; `size` 0 (shell hit, ~1.2 s) .. 1 (cruise
 missile, ~4.6 s) scales them. `impact`, `rocket_hit`, `explosion_*`, `bomb` and `missile_blast`
-use it; `SYNTH_VERSION` 17. The `_blast` layers of 63 stay for other sounds.
+use it; `SYNTH_VERSION` 17. The `_blast` layers of 65 stay for other sounds.

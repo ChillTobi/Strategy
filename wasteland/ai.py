@@ -25,6 +25,7 @@ import os
 import random
 import sys
 import traceback
+import zlib
 from array import array
 from collections import Counter
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
@@ -33,6 +34,7 @@ from . import data
 from .entities import gap, point_rect_dist
 from .mapgen import OIL, WATER
 from .mapgen import RAMP as _RAMP
+from .pathfinding import MAX_EXPANSIONS
 from .settings import SIM_DT, TILE
 
 AI_SAVE_VERSION = 1
@@ -550,6 +552,29 @@ SEA_TANKER_SPARE = 300.0
 #: a rig farther than this from the naval refinery gets a second tanker
 SEA_HAUL_FAR_TILES = 10
 
+# -- section 63: AI tankers avoid shore fire ---------------------------------
+#: tiles kept off a shore gun's reach (its range, with every range upgrade and
+#: the high-ground factor, measured from its footprint) besides that reach
+SHORE_MARGIN_TILES = 1.5
+#: extra A* cost of a water tile per gun that covers it
+SHORE_GUN_COST = 14.0
+#: an enemy land unit / building that hit an own tanker, or a fortified /
+#: dug-in enemy unit seen near the water, is remembered this long (s)
+SHORE_HIT_S = 240.0
+#: least time between two route plans of one rig (s), unless its refinery changed
+SHORE_REPLAN_S = 2.0
+#: guns covering one tile of the best route that pause the hauling to a rig
+SHORE_HEAVY = 2.0
+#: line samples (px) when a route is checked against the guns' reach
+SHORE_STEP_PX = 8.0
+#: raid value (``FLEET_TARGET_VALUE``) added to a known enemy building that
+#: keeps the hauling to an own rig paused
+SHORE_RAID_BONUS = 3.0
+#: tiles ahead a route's string pulling looks for a straight stretch
+SHORE_SMOOTH_SPAN = 24
+#: (enemy faction, role) -> ground weapon range (tiles) with every range upgrade
+_SHORE_RANGE: Dict[Tuple[str, str], float] = {}
+
 SCOUT_REORDER_S = 5.0
 #: a failed wave route is not planned again within this long (Lakes / Islands)
 ROUTE_FAIL_PAUSE = 8.0
@@ -801,6 +826,11 @@ def _strict_default() -> bool:
 
 def _dist(ax: float, ay: float, bx: float, by: float) -> float:
     return math.hypot(ax - bx, ay - by)
+
+
+def _rect_d(x: float, y: float, x0: float, y0: float, x1: float, y1: float) -> float:
+    """Distance of point (x, y) from the rectangle (x0, y0)-(x1, y1) (0 inside)."""
+    return math.hypot(max(0.0, x0 - x, x - x1), max(0.0, y0 - y, y - y1))
 
 
 def _octile(ax: int, ay: int, bx: int, by: int) -> float:
@@ -1139,6 +1169,14 @@ class AIController:
         self.sea_crane: Optional[int] = None         # the tanker on the crane job
         self.sea_next_t = 0.0                        # earliest replacement tanker order
         self.planned_wet = False                     # ``planned`` refinery goes into the water
+        # --- section 63: tankers avoid shore fire ---
+        #: rig id -> route plan {"ref", "sig", "t", "rig_r", "ref_r", "risk",
+        #: "pause", "block"} (see ``_shore_plan``)
+        self.sea_routes: Dict[int, dict] = {}
+        #: remembered shore guns that are no known building: id -> [x0, y0, x1,
+        #: y1 (tiles), reach (tiles), time] (hits on own tankers, fortified units)
+        self.shore: Dict[int, list] = {}
+        self.shore_hp: Dict[int, list] = {}          # tanker id -> [hp, attacker | -1] at the last look
         #: counters (statistics / tests)
         self.sea = {k: (-1.0 if k.endswith("_t") else 0) for k in SEA_COUNTERS}
 
@@ -7092,11 +7130,14 @@ class AIController:
         harbor = self._harbor()
         hx, hy = (harbor.x, harbor.y) if harbor is not None else (ships[0].x, ships[0].y)
         best = None
+        blockers = self._shore_blockers() if self.sea_routes else ()
         for eid in sorted(cands):
             e = cands[eid]
             val = FLEET_TARGET_VALUE.get(e.role, 1.5)
             if e.kind == "building" and getattr(e, "in_water", False):
                 val += 1.5
+            if eid in blockers:
+                val += SHORE_RAID_BONUS     # (it keeps an own rig's hauling paused: 63)
             if _dist(e.x, e.y, hx, hy) > 120 * TILE:
                 continue
             for s in ships:
@@ -7729,6 +7770,11 @@ class AIController:
         else:
             self.sea_crane = crane = None
         live = self._sea_live_rigs(own_b)
+        # section 63: routes round the shore guns; a rig whose way is under
+        # heavy fire is not hauled from (its tankers wait at home)
+        paused = self._shore_routes(tankers, crane, live)
+        if paused:
+            live = [b for b in live if b.id not in paused]
         live_ids = {b.id for b in live}
         load = {b.id: 0 for b in live}
         for u in tankers:
@@ -7744,11 +7790,25 @@ class AIController:
                 else:
                     self._sea_to_harbor(u, harbor)
                 continue
+            if u.order == "tank" and u.tank_rig in paused and \
+                    u.tank_state not in ("to_ref", "unloading"):
+                # (paused: home with the oil on board, else wait at the harbor)
+                if u.cargo > 1e-6 and refs:
+                    w.cmd_tank_unload([u.id], refs[0].id)
+                    p = self.sea_routes.get(u.tank_rig)
+                    if p is not None:
+                        w.cmd_tank_route([u.id], p["rig_r"], p["ref_r"])
+                elif harbor is not None:
+                    self._sea_to_harbor(u, harbor)
+                continue
             if u.order == "tank" and (u.tank_rig in live_ids or u.tank_state in ("to_ref", "unloading")):
                 continue
             if refs and live:
                 rig = min(live, key=lambda b: (load[b.id], _dist(b.x, b.y, u.x, u.y), b.id))
                 w.cmd_tank_haul([u.id], rig.id)
+                p = self.sea_routes.get(rig.id)
+                if p is not None and u.order == "tank":
+                    w.cmd_tank_route([u.id], p["rig_r"], p["ref_r"])
                 if u.order == "tank":
                     load[rig.id] += 1
                     self.sea["hauls"] += 1
@@ -7800,6 +7860,308 @@ class AIController:
         # no way to build it from here now (blocked, out of reach): try again
         # after SEA_REBUILD_S, give the field up after SEA_FIELD_LOSSES tries
         self.sea_lost[f.id] = [self.time, self.sea_lost.get(f.id, [0.0, 0])[1] + 1]
+
+    # -- section 63: tankers avoid shore fire -------------------------------------
+    def _shore_bld_reach(self, role: str, faction: Optional[str]) -> float:
+        """Reach (tiles, from the footprint) of the ground weapons of an enemy
+        building of ``role`` with every range upgrade its faction could have
+        (the AI cannot see research); 0: it cannot shoot at a ship."""
+        foe = faction if faction in data.FACTIONS else data.other_faction(self.faction)
+        key = (foe, role)
+        r = _SHORE_RANGE.get(key)
+        if r is None:
+            r = 0.0
+            try:
+                bd = data.building_def(foe, role)
+                rng = max((data.WEAPONS[wid].range for wid in bd.weapons
+                           if data.WEAPONS[wid].targets_ground), default=0.0)
+                mult = 1.0
+                for (fid, _uid), up in data.UPGRADES.items():
+                    if fid == foe and up.available and role in up.roles:
+                        mult *= up.range_mult
+                r = rng * mult
+            except KeyError:
+                pass
+            _SHORE_RANGE[key] = r
+        return r
+
+    def _shore_note(self, e, comps=None) -> bool:
+        """Remember enemy ``e`` (a building or land unit) as a shore gun
+        (``shore``: footprint, reach + ``SHORE_MARGIN_TILES``, time).  With
+        ``comps`` only when its reach touches one of those water bodies.
+        True when noted."""
+        w = self.world
+        r = e.ground_range() / TILE
+        if r <= 0.0:
+            return False
+        if self._has_levels():
+            r *= data.elev_range_mult(w.level_px(e.x, e.y), 0)
+        R = r + SHORE_MARGIN_TILES
+        if e.kind == "building":
+            x0, y0, x1, y1 = float(e.tx), float(e.ty), float(e.tx + e.w), float(e.ty + e.h)
+        else:
+            x0 = x1 = e.x / TILE
+            y0 = y1 = e.y / TILE
+        if comps is not None:
+            npf = w.npf
+            touch = False
+            for ty in range(max(0, int(y0 - R)), min(w.map.height, int(y1 + R) + 1)):
+                for tx in range(max(0, int(x0 - R)), min(w.map.width, int(x1 + R) + 1)):
+                    if npf.passable(tx, ty) and npf.component(tx, ty) in comps and \
+                            _rect_d(tx + 0.5, ty + 0.5, x0, y0, x1, y1) <= R:
+                        touch = True
+                        break
+                if touch:
+                    break
+            if not touch:
+                return False
+        self.shore[e.id] = [x0, y0, x1, y1, R, self.time]
+        return True
+
+    def _shore_watch(self, tankers) -> None:
+        """Note shore guns: the attacker of an own tanker hit since the last
+        look (an enemy building or land unit; its position is known from the
+        shot even when it is not in sight) and fortified / dug-in enemy units
+        seen within reach of a tanker's water."""
+        w = self.world
+        enemies = set(self._enemy_pids())
+        hp = {}
+        for u in tankers:
+            att = -1 if u.last_attacker is None else int(u.last_attacker)
+            hp[u.id] = [u.hp, att]
+            prev = self.shore_hp.get(u.id)
+            # (a hit: less hp, or a new attacker - the harbor may have mended the hp)
+            if prev is None or att < 0 or (u.hp >= prev[0] - 1e-6 and att == prev[1]):
+                continue
+            e = w.get(u.last_attacker)
+            if e is None or not e.alive or e.owner not in enemies or \
+                    (e.kind == "unit" and (e.defn.naval or e.is_air)):
+                continue
+            self.sea["route_hits"] += 1
+            self._shore_note(e)
+        self.shore_hp = hp
+        comps = {self._water_comp(u.x, u.y) for u in tankers}
+        comps.discard(0)
+        if not comps:
+            return
+        for e in w.visible_enemies(self.pid):
+            if e.kind != "unit" or e.owner not in enemies or e.id in self.shore or \
+                    e.defn.naval or e.is_air:
+                continue
+            if e.fortify_state == "fortified" or e.dig_state == "dug":
+                self._shore_note(e, comps)
+
+    def _shore_sources(self) -> list:
+        """Shore guns the AI knows of: ``(id, x0, y0, x1, y1, reach)`` (tiles)
+        - known enemy buildings with a ground weapon (towers, harbor cannons,
+        main buildings, garrisons) and the remembered ``shore`` guns (expired
+        ones and those seen gone are dropped)."""
+        w = self.world
+        enemies = set(self._enemy_pids())
+        lv = self._has_levels()
+        out = []
+        for bid in sorted(self.known_buildings):
+            v = self.known_buildings[bid]
+            if self._kb_owner(bid, v) not in enemies:
+                continue
+            r = self._shore_bld_reach(v[0], self._kb_faction(bid, v))
+            if r <= 0.0:
+                continue
+            if lv:
+                r *= data.elev_range_mult(w.level_px(v[1], v[2]), 0)
+            out.append((int(bid), float(v[3]), float(v[4]), float(v[3] + v[5]),
+                        float(v[4] + v[6]), r + SHORE_MARGIN_TILES))
+        now = self.time
+        for k in sorted(self.shore):
+            m = self.shore[k]
+            e = w.get(k)
+            if now - m[5] > SHORE_HIT_S or \
+                    ((e is None or not e.alive) and self._tile_visible(int(m[0]), int(m[1]))):
+                del self.shore[k]               # (expired, or seen gone)
+            elif k not in self.known_buildings:
+                out.append((int(k), m[0], m[1], m[2], m[3], m[4]))
+        return out
+
+    def _shore_cover(self, sources, comp: int) -> Dict[int, float]:
+        """npf index -> number of ``sources`` that reach that water tile of
+        water body ``comp``."""
+        w = self.world
+        npf = w.npf
+        W, H = w.map.width, w.map.height
+        cov: Dict[int, float] = {}
+        for _k, x0, y0, x1, y1, R in sources:
+            for ty in range(max(0, int(y0 - R) - 1), min(H, int(y1 + R) + 2)):
+                for tx in range(max(0, int(x0 - R) - 1), min(W, int(x1 + R) + 2)):
+                    if _rect_d(tx + 0.5, ty + 0.5, x0, y0, x1, y1) > R or \
+                            not npf.passable(tx, ty) or npf.component(tx, ty) != comp:
+                        continue
+                    i = npf.index(tx, ty)
+                    cov[i] = cov.get(i, 0.0) + 1.0
+        return cov
+
+    def _shore_line(self, cov, x0: float, y0: float, x1: float, y1: float) -> float:
+        """Most guns covering a point of the straight line (x0, y0) -> (x1, y1) px."""
+        npf = self.world.npf
+        n = int(math.hypot(x1 - x0, y1 - y0) / SHORE_STEP_PX) + 1
+        m = 0.0
+        for s in range(n + 1):
+            f = s / n
+            c = cov.get(npf.index(int((x0 + (x1 - x0) * f) // TILE),
+                                  int((y0 + (y1 - y0) * f) // TILE)), 0.0)
+            if c > m:
+                m = c
+        return m
+
+    def _shore_poly(self, cov, pts) -> float:
+        """Most guns covering a point of the polyline ``pts`` (px)."""
+        if len(pts) == 1:
+            return self._shore_line(cov, pts[0][0], pts[0][1], pts[0][0], pts[0][1])
+        return max((self._shore_line(cov, a[0], a[1], b[0], b[1])
+                    for a, b in zip(pts, pts[1:])), default=0.0)
+
+    def _shore_smooth(self, tiles, cov, clr: float) -> List[Tuple[float, float]]:
+        """Waypoints (px, both ends included) of a water tile path: string
+        pulling that never cuts a corner into more guns' reach than the tile
+        path itself passes there."""
+        npf = self.world.npf
+        pts = [((tx + 0.5) * TILE, (ty + 0.5) * TILE) for tx, ty in tiles]
+        c = [cov.get(npf.index(tx, ty), 0.0) for tx, ty in tiles]
+        n = len(pts)
+        out = [pts[0]]
+        i = 0
+        while i < n - 1:
+            best = i + 1
+            mx = max(c[i], c[i + 1])
+            for k in range(i + 2, min(n, i + SHORE_SMOOTH_SPAN)):
+                mx = max(mx, c[k])
+                ax, ay = pts[i]
+                bx, by = pts[k]
+                if npf.line_clear(ax, ay, bx, by, clr) and \
+                        self._shore_line(cov, ax, ay, bx, by) <= mx + 1e-9:
+                    best = k
+            out.append(pts[best])
+            i = best
+        return out
+
+    def _shore_plan(self, rig, ref, sources, sig: int) -> Optional[dict]:
+        """Route plan of the haul between ``rig`` and naval refinery ``ref``:
+        ``rig_r`` / ``ref_r`` - waypoints (px) to the rig / to the refinery,
+        each ending at its berth (empty: the plain way, nothing in reach of
+        it), ``risk`` - most guns covering a point of the route, ``pause`` -
+        the rig's every berth is in reach or ``risk`` >= ``SHORE_HEAVY``,
+        ``block`` - known enemy buildings reaching the route of a paused rig.
+        None: the two are on no common water."""
+        w = self.world
+        npf = w.npf
+        rr = [t for t in w._ring_tiles(rig) if npf.passable(*t)]
+        fr = [t for t in w._ring_tiles(ref) if npf.passable(*t)]
+        comps = sorted({npf.component(*t) for t in rr} & {npf.component(*t) for t in fr})
+        if not comps:
+            return None
+        comp = comps[0]
+        rr = [t for t in rr if npf.component(*t) == comp]
+        fr = [t for t in fr if npf.component(*t) == comp]
+        plan = {"ref": int(ref.id), "sig": int(sig), "t": self.time, "rig_r": [], "ref_r": [],
+                "risk": 0.0, "pause": False, "block": []}
+        cov = self._shore_cover(sources, comp)
+        if not cov:
+            return plan
+
+        def cen(t):
+            return ((t[0] + 0.5) * TILE, (t[1] + 0.5) * TILE)
+
+        def ct(t):
+            return cov.get(npf.index(*t), 0.0)
+
+        clr = min(14.0, data.unit_def(self.faction, "oil_tanker").radius)
+        # the plain way (the berths nearest to the other end, the simulation's
+        # path; every berth out of reach)
+        pb = min(rr, key=lambda t: (_dist(*cen(t), ref.x, ref.y), t[1], t[0]))
+        pr = min(fr, key=lambda t: (_dist(*cen(t), rig.x, rig.y), t[1], t[0]))
+        a, b = cen(pb), cen(pr)
+        plain = [a] + npf.find_path(a[0], a[1], b[0], b[1], clearance=clr)
+        if all(ct(t) <= 0.0 for t in rr + fr) and self._shore_poly(cov, plain) <= 0.0:
+            return plan                 # (whatever berth the simulation takes)
+        # the way round: berths out of reach first, guns cost SHORE_GUN_COST a tile
+        rb = min(rr, key=lambda t: (ct(t), _dist(*cen(t), ref.x, ref.y), t[1], t[0]))
+        fb = min(fr, key=lambda t: (ct(t), _dist(*cen(t), rig.x, rig.y), t[1], t[0]))
+        ov = list(npf.extra)
+        for i, k in cov.items():
+            ov[i] += SHORE_GUN_COST * k
+        tiles = npf.find_tiles(rb[0], rb[1], fb[0], fb[1], extra=ov)
+        if npf.last_expansions >= MAX_EXPANSIONS or len(tiles) < 2 or tiles[-1] != fb:
+            tiles = npf.find_tiles(rb[0], rb[1], fb[0], fb[1])
+        if len(tiles) < 2 or tiles[-1] != fb:
+            return plan
+        pts = self._shore_smooth(tiles, cov, clr)
+        risk = self._shore_poly(cov, pts)
+        plan["ref_r"] = pts
+        plan["rig_r"] = list(reversed(pts))
+        plan["risk"] = risk
+        if ct(rb) > 0.0 or risk >= SHORE_HEAVY:
+            plan["pause"] = True
+            samples = []
+            for p, q in zip(pts, pts[1:]):
+                n = int(_dist(p[0], p[1], q[0], q[1]) / SHORE_STEP_PX) + 1
+                samples += [((p[0] + (q[0] - p[0]) * s / n) / TILE,
+                             (p[1] + (q[1] - p[1]) * s / n) / TILE) for s in range(n + 1)]
+            plan["block"] = sorted(
+                k for k, x0, y0, x1, y1, R in sources
+                if k in self.known_buildings
+                and any(_rect_d(x, y, x0, y0, x1, y1) <= R for x, y in samples))
+        return plan
+
+    def _shore_routes(self, tankers, crane, live) -> set:
+        """Plan the routes of the haul to every pumping rig round the known
+        shore guns (re-planned when they change, at most every
+        ``SHORE_REPLAN_S`` per rig) and give them to the hauling tankers
+        (``World.cmd_tank_route``).  Returns the rigs whose hauling pauses."""
+        w = self.world
+        self._shore_watch(tankers)
+        haulers = [u for u in tankers if u is not crane]
+        live_ids = {b.id for b in live}
+        for rid in sorted(self.sea_routes):
+            if rid not in live_ids or not haulers:
+                del self.sea_routes[rid]
+        paused = set()
+        if haulers and live:
+            sources = self._shore_sources()
+            sig = zlib.crc32(repr(sources).encode())
+            now = self.time
+            for rig in sorted(live, key=lambda b: b.id):
+                ref = w.nearest_naval_refinery(self.pid, rig.x, rig.y)
+                p = self.sea_routes.get(rig.id)
+                if ref is None:
+                    self.sea_routes.pop(rig.id, None)
+                    continue
+                if p is None or p["ref"] != ref.id or \
+                        (p["sig"] != sig and now - p["t"] >= SHORE_REPLAN_S):
+                    q = self._shore_plan(rig, ref, sources, sig)
+                    if q is None:
+                        self.sea_routes.pop(rig.id, None)
+                        continue
+                    self.sea["route_plans"] += 1
+                    if q["rig_r"] and (p is None or q["rig_r"] != p["rig_r"]):
+                        self.sea["route_detours"] += 1
+                    if q["pause"] and (p is None or not p["pause"]):
+                        self.sea["route_pauses"] += 1
+                    self.sea_routes[rig.id] = p = q
+                if p["pause"]:
+                    paused.add(rig.id)
+        for u in haulers:
+            if u.order != "tank":
+                continue
+            p = self.sea_routes.get(u.tank_rig)
+            w.cmd_tank_route([u.id], p["rig_r"] if p else [], p["ref_r"] if p else [])
+        return paused
+
+    def _shore_blockers(self) -> set:
+        """Known enemy buildings that keep the hauling to an own rig paused."""
+        out = set()
+        for p in self.sea_routes.values():
+            if p["pause"]:
+                out.update(p["block"])
+        return out
 
     # ==================================================================
     # FEATURE UPDATE 3 (ARCHITECTURE.md section 10): upgrades, power,
@@ -10483,6 +10845,16 @@ class AIController:
                 "next_t": self.sea_next_t,
                 "wet": self.planned_wet,
                 "counters": dict(self.sea),
+                # section 63 (older saves have none)
+                "routes": [[int(k), {"ref": p["ref"], "sig": p["sig"], "t": p["t"],
+                                     "rig_r": [list(q) for q in p["rig_r"]],
+                                     "ref_r": [list(q) for q in p["ref_r"]],
+                                     "risk": p["risk"], "pause": p["pause"],
+                                     "block": list(p["block"])}]
+                           for k, p in sorted(self.sea_routes.items())],
+                "shore": [[int(k)] + list(v) for k, v in sorted(self.shore.items())],
+                "shore_hp": [[int(k), float(v[0]), int(v[1])]
+                             for k, v in sorted(self.shore_hp.items())],
             },
         }
 
@@ -10822,6 +11194,50 @@ def _load_seaoil(ai: "AIController", n) -> None:
         for k in SEA_COUNTERS:
             if _num(c.get(k)):
                 ai.sea[k] = c[k]
+    _load_shore(ai, n)
+
+
+def _load_shore(ai: "AIController", n: dict) -> None:
+    """Route plans and remembered shore guns (section 63); older or broken
+    entries are left out (a rig is planned again, a gun forgotten)."""
+
+    def ints(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    def pts(v):
+        if not isinstance(v, list) or not all(
+                isinstance(q, (list, tuple)) and len(q) == 2 and _num(q[0]) and _num(q[1])
+                for q in v):
+            return None
+        return [(float(q[0]), float(q[1])) for q in v]
+
+    ai.sea_routes = {}
+    raw = n.get("routes")
+    for r in raw if isinstance(raw, list) else []:
+        if not (isinstance(r, list) and len(r) == 2 and ints(r[0]) and isinstance(r[1], dict)):
+            continue
+        p = r[1]
+        rig_r, ref_r = pts(p.get("rig_r")), pts(p.get("ref_r"))
+        blk = p.get("block")
+        if not (ints(p.get("ref")) and ints(p.get("sig")) and _num(p.get("t"))
+                and rig_r is not None and ref_r is not None and _num(p.get("risk"))
+                and isinstance(p.get("pause"), bool) and isinstance(blk, list)
+                and all(ints(i) for i in blk)):
+            continue
+        ai.sea_routes[int(r[0])] = {"ref": int(p["ref"]), "sig": int(p["sig"]),
+                                    "t": float(p["t"]), "rig_r": rig_r, "ref_r": ref_r,
+                                    "risk": float(p["risk"]), "pause": p["pause"],
+                                    "block": [int(i) for i in blk]}
+    ai.shore = {}
+    raw = n.get("shore")
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, list) and len(r) == 7 and ints(r[0]) and all(_num(v) for v in r[1:]):
+            ai.shore[int(r[0])] = [float(v) for v in r[1:]]
+    ai.shore_hp = {}
+    raw = n.get("shore_hp")
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, list) and len(r) == 3 and ints(r[0]) and _num(r[1]) and ints(r[2]):
+            ai.shore_hp[int(r[0])] = [float(r[1]), int(r[2])]
 
 
 def _num(v) -> bool:
@@ -10899,7 +11315,10 @@ NAVY_COUNTERS = ("warships_built", "warship_losses", "raids", "escorts", "attack
 #: section 61 counters (statistics / tests; ``*_t``: first time, -1 = not yet)
 SEA_COUNTERS = ("plan_t", "naval_refs", "tankers", "tanker_t", "tankers_ordered",
                 "tanker_losses", "rigs_ordered", "rigs_built", "rig_t", "rig_losses",
-                "mode_switches", "hauls", "haul_t")
+                "mode_switches", "hauls", "haul_t",
+                # section 63: route plans, plans that leave the plain way, own
+                # tankers hit from the shore, hauling paused (rig plans)
+                "route_plans", "route_detours", "route_hits", "route_pauses")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:

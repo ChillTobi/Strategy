@@ -1,4 +1,4 @@
-"""Section 63: punchier hit and explosion sounds (kick, body, crunch, shrapnel, fire)."""
+"""Section 65: punchier hit and explosion sounds (kick, body, crunch, shrapnel, fire)."""
 import os
 import random
 

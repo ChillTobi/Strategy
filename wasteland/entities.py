@@ -164,6 +164,21 @@ def _tup(v):
     return None if v is None else (float(v[0]), float(v[1]))
 
 
+def _load_tank_routes(raw) -> Dict[str, List[Tuple[float, float]]]:
+    """``Unit.tank_routes`` from save data (section 63); anything malformed: none."""
+    out: Dict[str, List[Tuple[float, float]]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k in ("rig", "ref"):
+        v = raw.get(k)
+        if isinstance(v, list) and v and all(
+                isinstance(p, (list, tuple)) and len(p) == 2
+                and all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                        and math.isfinite(c) for c in p) for p in v):
+            out[k] = [(float(p[0]), float(p[1])) for p in v]
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Entity
 # ---------------------------------------------------------------------------
@@ -643,6 +658,11 @@ class Unit(Entity):
         self.tank_state = ""
         self.tank_rig: Optional[int] = None
         self.tank_mode = "transport"        # "transport" (1500 oil) | "mixed" (600 + crane)
+        #: AI tankers only (section 63): water routes of the haul legs set by
+        #: ``World.cmd_tank_route`` - ``{"rig": [...], "ref": [...]}`` waypoints (px),
+        #: the last one the berth; empty (every player tanker): the plain
+        #: ``World._ship_path`` and ``ship_berth``.  Saved only when set.
+        self.tank_routes: Dict[str, List[Tuple[float, float]]] = {}
         self.wait_t = 0.0
         self.idle_t = 0.0
         self.delivered = 0.0
@@ -870,6 +890,10 @@ class Unit(Entity):
         # are saved inside us
         d["carried"] = self.carried.to_dict() if self.carried is not None else None
         d["passengers"] = [p.to_dict() for p in self.passengers]
+        if self.tank_routes:
+            # (section 63: only AI tankers have them; older saves have none)
+            d["tank_routes"] = {k: [list(p) for p in v]
+                                for k, v in sorted(self.tank_routes.items())}
         return d
 
     @classmethod
@@ -885,6 +909,7 @@ class Unit(Entity):
         u.path = [_tup(p) for p in u.path]
         u.move_queue = [_tup(p) for p in u.move_queue]
         u.patrol_pts = [_tup(p) for p in u.patrol_pts]
+        u.tank_routes = _load_tank_routes(d.get("tank_routes"))
         if u.help_home is not None:
             u.help_home = _tup(u.help_home)
         u.build_queue = [int(i) for i in u.build_queue]
@@ -1328,6 +1353,7 @@ class Unit(Entity):
         self.fire_pos = None
         self.mark_id = None
         self.board_id = None
+        self.tank_routes = {}           # (section 63: an AI sets them again after its order)
         self.attack_force = False
         self.left_post = False
         self.field_id = None
@@ -2362,6 +2388,17 @@ class Unit(Entity):
         self.step_move(world, dt)
 
     # -- oil tanker ship (section 45) ------------------------------------------------
+    def _tank_berth(self, world, b, leg: str):
+        """Berth of the haul leg ``leg`` ("rig" / "ref") at building ``b``: the
+        end of the AI's route for it when that is a free berth of ``b``
+        (section 63), else the plain ``World.ship_berth``."""
+        route = self.tank_routes.get(leg) if self.tank_routes else None
+        if route:
+            spot = world.route_berth(b, self, route[-1])
+            if spot is not None:
+                return spot
+        return world.ship_berth(b, self)
+
     def _update_tank(self, world, dt: float) -> None:
         """Haul oil: sea rig -> a refinery with a dock in the water, again and again."""
         cap = self.tank_capacity
@@ -2385,7 +2422,7 @@ class Unit(Entity):
                 self.tank_state = "to_ref"
                 self.stop_moving()
                 return
-            spot = world.ship_berth(rig, self)
+            spot = self._tank_berth(world, rig, "rig")
             if spot is None:
                 self.become_idle()
                 return
@@ -2408,7 +2445,7 @@ class Unit(Entity):
                 self.stop_moving()
                 self.tank_state = "to_ref"       # wait for a refinery with a dock
                 return
-            spot = world.ship_berth(ref, self)
+            spot = self._tank_berth(world, ref, "ref")
             if spot is None:
                 return
             if math.hypot(spot[0] - self.x, spot[1] - self.y) > TILE * 0.7:
