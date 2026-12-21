@@ -4999,7 +4999,8 @@ lowers the crane again and hauls the rig's oil to the naval refinery. Everything
   from the naval refinery; one while a rig is still to be built. The replacement a pumping rig
   waits for is saved for; more need spare oil (+ `SEA_TANKER_SPARE` 300). Never while defending.
 - **Guard**: the fleet of section 60 already guards the harbor and every own building in the
-  water (sea rig, naval refinery); warships are not needed for sea oil.
+  water (sea rig, naval refinery); warships are not needed for sea oil. Section 62 adds tanker
+  escorts.
 
 ### 61.5 Save and load
 New key `seaoil`: `fids`, `rigs` ([field, rig id, finished]), `lost` ([field, time, count]),
@@ -5028,6 +5029,81 @@ oil), Lakes small seed 4 (the Raiders), High small seed 7 (the Coalition). The w
 section 60 (Islands seed 4) has its offshore fields about 40 tiles from the bases and is unchanged.
 
 ### 61.8 Not done on purpose
-No second harbor or naval refinery for a field on another water body, no tanker escort by the
-fleet, no hauling in mixed mode (the crane tanker always lowers its crane first), no crane
+No second harbor or naval refinery for a field on another water body (tanker escorts: section
+62), no hauling in mixed mode (the crane tanker always lowers its crane first), no crane
 repairs of sea rigs by the AI (the harbor only repairs ships).
+
+## 62. AI tanker escorts
+
+User request: "Let the AI escort tankers with warships". The fleet of section 60 now sails with
+the oil tankers of section 61. Everything is in `wasteland/ai.py` (`_fleet_convoy` and the
+`_convoy_*` helpers next to `_manage_fleet`); no rule of the simulation changed. Tests:
+`tests/test_v59_ai_convoy.py` (including one whole headless Islands game, hard AI against hard AI).
+
+### 62.1 Who, when, how many
+- **Who**: ready warships (not sailing home for repairs) once the sealift escort of section 60
+  is not running - a sealift in `lift` / `hold` / `assault` takes every ready ship and clears the
+  escorts. `_fleet_convoy` runs right after it in `_manage_fleet`, before the raid, only while the
+  AI has sea tankers or escorts (`self.sea_tankers or self.convoy`): without sea oil nothing of
+  this section runs.
+- **Which tankers**: own oil tankers out on the water for their job (`_convoy_active`): order
+  `tank` in `to_rig` / `loading` / `to_ref` / `unloading`, or `build` with the crane.
+- **Reason** (`_convoy_reason`, per tanker):
+  `"alert"` - within `CONVOY_ALERT_S` (180 s) of an alert (`_convoy_watch`, every fleet think: an
+  armed enemy ship visible on the water body of an own tanker, an own tanker or sea rig with less
+  hp than at the last look, or one gone - a rig sold on a dry field counts too);
+  `"danger"` - known defences (`_sea_danger`) at the tanker, its destination, the midpoint or its
+  rig; `"always"` - `convoy_always` (hard). No reason, no escort: ships stay at their posts and raid
+  as before.
+- **How many**: at most `convoy_escorts`, and with 3+ warships one ready ship always stays home.
+  Tankers with a real reason come first; one escort per rig convoy (the tankers hauling from one
+  rig), then a second one (to the unescorted tanker, else the same one, behind it). The ship
+  nearest to the tanker on its water body is taken. With a real reason a ship may be taken off a
+  running raid (escorts come first; a normal AI with two ships then has no raid while it
+  escorts); for `"always"` only ships not on a raid.
+- **End**: the tanker idles (back at the harbor / done) or dies (`convoy_losses`), the ship drops
+  below `FLEET_REPAIR_HP` (it sails home; another ready ship takes over on the same think), the
+  reason lapses, or the ship and tanker are on different water.
+
+### 62.2 Escorting (`_convoy_drive`)
+- **Fight**: the tanker's attacker (`last_attacker`, an enemy, visible, attackable, within
+  `CONVOY_REACT_TILES` (14) of the tanker, while the tanker is damaged and the alert is less than
+  10 s old) first, then enemy ships and - for a Corvette - armed enemies (units, towers) visible
+  within `CONVOY_GUARD_TILES` (8) of the tanker, ships first. The escort fires from where it is
+  (`_ship_attack`), chases a ship (`_ship_go`), or shells a land target from a firing spot
+  (`_firing_spot`, so the Corvette's minimum range holds) no farther than 12 tiles from the tanker.
+  A U-Boat only takes ships and buildings in the water. Sea mines are never targeted.
+- **Follow**: else it sails `CONVOY_LEAD_TILES` (2.5) ahead of the tanker toward the tanker's
+  destination (its path goal, else its refinery / rig / building site; the second escort 2 tiles
+  behind), snapped to a water tile of the tanker's body. It is ordered again (attack-move, so it
+  fights what it meets) only when it is farther than `CONVOY_FAR_TILES` (4) from the tanker or its
+  spot moved more than `CONVOY_MOVE_TILES` (2.5) (the tanker turned) - no new order every think.
+- **Mines**: own mines are not set off by own ships (`World._update_mines`), and section 60 lays
+  them 9 - 18 tiles out on the way to the enemy; nothing to avoid. The tanker's route is not
+  changed (an attacker out of reach is only an alert).
+
+### 62.3 Save and load
+Under `navy`: `convoy` ([ship id, tanker id] pairs), `convoy_alert_t`, `convoy_hp` ([id, hp] of
+the tankers and sea rigs at the last look), `convoy_tick_t` (the last look, for `convoy_s`). New
+counters in `NAVY_COUNTERS`: `convoys` (assignments), `convoy_s` (escort seconds), `convoy_fights`
+(engage orders), `convoy_alerts`, `convoy_losses` (escorted tankers lost), `convoy_t` (first
+escort). Old saves and malformed values load the defaults (no escort, no alert). A game saved
+mid-escort continues identically (tested on the High water map).
+
+### 62.4 Profile numbers
+| | easy | normal | hard |
+|---|---|---|---|
+| `convoy_escorts` | 0 | 1 | 2 |
+| `convoy_always` | no | no | yes |
+
+### 62.5 Checks
+- The 900 s hard / normal duels on Normal water (small seeds 3, 7, 9; medium seed 3 hard for
+  600 s) and the warship game of section 60 (Islands seed 4, `resources="high"`, 900 s - no sea
+  tankers there) hash byte-identical before and after (world and AI state, the `navy` key left out).
+- The whole game (seed 5, small Islands, hard against hard, 15 minutes, about 27 s wall): the
+  Raiders escort their tanker about 251 s (4 escort assignments, 6 engage orders), the Coalition
+  1.5 s (its two corvettes are lost or under repair most of the time); no tanker lost.
+
+### 62.6 Not done on purpose
+No route change for a tanker under fire from the shore, no escort for the landing craft outside
+a sealift, escorts are not counted toward a raid's size while they escort.

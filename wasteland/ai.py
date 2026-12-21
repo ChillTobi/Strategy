@@ -141,6 +141,8 @@ PROFILES: Dict[str, dict] = {
         warship_gap=420.0,      # least time between losing a warship and replacing it
         navy_reach=False,       # a harbor for water near the enemy base (not only after ships)
         sea_mines=0,            # sea mines kept lying (Coalition, Sea Mines upgrade)
+        convoy_escorts=0,       # warships escorting the oil tankers at most (section 62)
+        convoy_always=False,    # escort the tankers with spare ships even without a threat
         # -- section 61: sea oil (only on maps with offshore fields it reaches by water)
         sea_rigs=1,             # sea oil rigs kept at most (0 = never)
         sea_oil_after=1200.0,   # earliest sea oil plan
@@ -177,6 +179,7 @@ PROFILES: Dict[str, dict] = {
         lift_reinforce=True, lift_evacuate=False, lift_commando=False,
         boats=2, harbor_after=480.0,
         warships=2, navy_after=540.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
+        convoy_escorts=1, convoy_always=False,
         sea_rigs=1, sea_oil_after=600.0, sea_land_rigs=3, sea_tankers=2, sea_early=True,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
         ifv_share=14, army_spill=True,
@@ -215,6 +218,7 @@ PROFILES: Dict[str, dict] = {
         lift_reinforce=True, lift_evacuate=True, lift_commando=True,
         boats=3, harbor_after=360.0,
         warships=4, navy_after=420.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
+        convoy_escorts=2, convoy_always=True,
         sea_rigs=2, sea_oil_after=420.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
@@ -497,6 +501,21 @@ MINE_FAR_TILES = 18.0
 MINE_GAP_TILES = 3.0
 #: s a corvette tries to reach a mine spot
 MINE_JOB_S = 60.0
+#: section 62 (tanker escorts): an alert (enemy warship on the tankers' water,
+#: a tanker / sea rig hit or lost) gives a reason for escorts this long (s)
+CONVOY_ALERT_S = 180.0
+#: tiles round an escorted tanker the escort engages enemies in
+CONVOY_GUARD_TILES = 8.0
+#: tiles round the tanker the escort converges on the tanker's attacker
+CONVOY_REACT_TILES = 14.0
+#: an escort sails this far (tiles) ahead of the tanker on its route ...
+CONVOY_LEAD_TILES = 2.5
+#: ... and is ordered again only farther than this from the tanker (tiles) ...
+CONVOY_FAR_TILES = 4.0
+#: ... or when its spot moved this far (tiles: the tanker turned)
+CONVOY_MOVE_TILES = 2.5
+#: tank states of a tanker on the move between rig and refinery
+CONVOY_STATES = ("to_rig", "loading", "to_ref", "unloading")
 #: value of naval raid targets (others: 1.5)
 FLEET_TARGET_VALUE = {"harbor": 6.0, "sea_oil_rig": 5.0, "oil_tanker": 4.0, "landing_craft": 4.0,
                       "corvette": 3.5, "u_boat": 3.5, "refinery": 3.5, "oil_rig": 3.0,
@@ -1101,6 +1120,14 @@ class AIController:
         self.mine_plan: List[list] = []              # [x, y] sea mine spots
         self.mine_h: Optional[int] = None            # the harbor the plan was made for
         self.mine_job: Optional[list] = None         # [corvette id, spot index, start time]
+        #: section 62: tanker escorts ``{warship id: oil tanker id}``, the last
+        #: alert (enemy warship on the tankers' water, tanker / sea rig hit or
+        #: lost), the hp of the tankers / sea rigs at the last look, the time of
+        #: that look
+        self.convoy: Dict[int, int] = {}
+        self.convoy_alert_t = -1e9
+        self.convoy_hp: Dict[int, float] = {}
+        self.convoy_tick_t = -1.0
         #: counters (statistics / tests)
         self.navy = {k: (-1.0 if k.endswith("_t") else 0) for k in NAVY_COUNTERS}
         self._hw_cache = None                        # (key, {water body: size})
@@ -6708,10 +6735,13 @@ class AIController:
                 self.fleet = {"kind": "escort", "tid": None, "spot": None, "t": now,
                               "ships": [s.id for s in ready]}
                 self.navy["escorts"] += 1
+            self.convoy = {}                # (the sealift comes first: section 62)
             self._fleet_escort(ready, a)
             return
         if self.fleet is not None and self.fleet.get("kind") == "escort":
             self.fleet = None
+        if self.convoy or self.sea_tankers:
+            ready = self._fleet_convoy(ships, ready)
         if self.fleet is None and len(ready) >= FLEET_RAID_MIN and now >= self.fleet_next_t \
                 and int(self.prof.get("warships", 0)) >= FLEET_RAID_MIN:
             self._fleet_start_raid(ready)
@@ -6721,6 +6751,226 @@ class AIController:
 
     def _ship_comp(self, s) -> int:
         return self._water_comp(s.x, s.y)
+
+    # -- tanker escorts (section 62) ---------------------------------------------
+    def _convoy_active(self, u) -> bool:
+        """Is oil tanker ``u`` out on the water for its job (hauling between rig
+        and refinery, or building a sea rig with its crane)?"""
+        if u.order == "tank":
+            return u.tank_state in CONVOY_STATES
+        return u.order == "build" and u.build_id is not None
+
+    def _convoy_dest(self, u) -> Tuple[float, float]:
+        """Where tanker ``u`` is heading (its path goal, else its rig /
+        refinery / building site)."""
+        if u.goal is not None:
+            return u.goal
+        w = self.world
+        if u.order == "build":
+            b = w.get(u.build_id)
+        elif u.tank_state in ("to_ref", "unloading"):
+            b = w.nearest_naval_refinery(self.pid, u.x, u.y)
+        else:
+            b = w.get(u.tank_rig) if u.tank_rig is not None else None
+        return (b.x, b.y) if b is not None else (u.x, u.y)
+
+    def _convoy_watch(self, tankers) -> None:
+        """Note alerts (``convoy_alert_t``): an armed enemy ship seen on the
+        water of an own tanker, an own tanker or sea rig hit (hp drop since
+        the last look) or a tanker lost."""
+        w = self.world
+        now = self.time
+        alert = False
+        hp = {}
+        for u in tankers:
+            hp[u.id] = u.hp
+        for b in w.buildings_of(self.pid):
+            if b.alive and b.role == "sea_oil_rig":
+                hp[b.id] = b.hp
+        for i in sorted(self.convoy_hp):
+            # a tanker / rig gone (a rig sold on a dry field counts too) or hit
+            if i not in hp or hp[i] < self.convoy_hp[i] - 1e-6:
+                alert = True
+        self.convoy_hp = hp
+        if not alert and tankers:
+            comps = {self._water_comp(u.x, u.y) for u in tankers}
+            comps.discard(0)
+            enemies = set(self._enemy_pids())
+            for e in w.visible_enemies(self.pid):
+                if e.owner in enemies and e.kind == "unit" and e.defn.naval and e.weapons \
+                        and self._water_comp(e.x, e.y) in comps:
+                    alert = True
+                    break
+        if alert:
+            if now - self.convoy_alert_t >= CONVOY_ALERT_S:
+                self.navy["convoy_alerts"] += 1
+            self.convoy_alert_t = now
+
+    def _convoy_reason(self, u) -> str:
+        """Why tanker ``u`` wants an escort now: "alert" (recent alert),
+        "danger" (known defences on its way), "always" (hard: spare ships)
+        or "" (none)."""
+        if self.time - self.convoy_alert_t < CONVOY_ALERT_S:
+            return "alert"
+        dx, dy = self._convoy_dest(u)
+        pts = [(u.x, u.y), (dx, dy), ((u.x + dx) / 2, (u.y + dy) / 2)]
+        rig = self.world.get(u.tank_rig) if u.order == "tank" and u.tank_rig is not None \
+            else None
+        if rig is not None:
+            pts.append((rig.x, rig.y))          # (it comes back there)
+        for x, y in pts:
+            if self._sea_danger(x, y) > 0:
+                return "danger"
+        if self.prof.get("convoy_always", False):
+            return "always"
+        return ""
+
+    def _fleet_convoy(self, ships, ready) -> list:
+        """Escort the oil tankers out on the water (section 62): up to
+        ``convoy_escorts`` ready warships, one per tanker / rig convoy while
+        there is a reason (``_convoy_reason``); with 3+ warships one stays for
+        the harbor.  An escort sails ahead of its tanker, fights enemies that
+        come near it and converges on its attacker.  Returns the ready ships
+        that are not escorting."""
+        w = self.world
+        now = self.time
+        tankers = self._sea_tanker_units()
+        if self.convoy_tick_t >= 0.0 and self.convoy:
+            self.navy["convoy_s"] += len(self.convoy) * max(0.0, now - self.convoy_tick_t)
+        self.convoy_tick_t = now
+        self._convoy_watch(tankers)
+        want = int(self.prof.get("convoy_escorts", 0))
+        ready_ids = {s.id for s in ready}
+        by_id = {u.id: u for u in tankers}
+        reasons = {u.id: self._convoy_reason(u) for u in tankers if self._convoy_active(u)}
+        # end escorts: the tanker idles / is gone, the ship repairs, no reason left
+        for sid in sorted(self.convoy):
+            tid = self.convoy[sid]
+            u = by_id.get(tid)
+            if u is None:
+                self.navy["convoy_losses"] += 1         # (the escorted tanker is lost)
+                del self.convoy[sid]
+            elif sid not in ready_ids or not reasons.get(tid) or want <= 0:
+                del self.convoy[sid]
+            else:
+                s = w.get(sid)
+                if self._water_comp(s.x, s.y) != self._water_comp(u.x, u.y):
+                    del self.convoy[sid]
+        keep = 1 if len(ships) >= 3 else 0
+        cap = min(want, max(0, len(ready) - keep))
+        for sid in sorted(self.convoy, reverse=True):
+            if len(self.convoy) > cap and reasons.get(self.convoy[sid]) == "always":
+                del self.convoy[sid]            # (a ship went home: keep one there)
+        if want > 0 and reasons:
+            raid = set(self.fleet["ships"]) if self.fleet is not None else set()
+            # tankers by need: a real threat first, then the ones without escort
+            todo = sorted((t for t in reasons if reasons[t]),
+                          key=lambda t: (reasons[t] == "always", t))
+            while len(self.convoy) < cap and todo:
+                guarded = Counter(self.convoy.values())
+                groups = Counter(self._convoy_group(by_id[t]) for t in guarded.elements())
+                # one escort per rig convoy first, then a second one
+                pick = None
+                for t in todo:
+                    k = (groups[self._convoy_group(by_id[t])], guarded[t],
+                         reasons[t] == "always", t)
+                    if pick is None or k < pick[0]:
+                        pick = (k, t)
+                t = pick[1]
+                u = by_id[t]
+                comp = self._water_comp(u.x, u.y)
+                cands = [s for s in ready if s.id not in self.convoy and
+                         (reasons[t] != "always" or s.id not in raid) and
+                         self._water_comp(s.x, s.y) == comp]
+                if not cands:
+                    todo.remove(t)
+                    continue
+                s = min(cands, key=lambda s: (s.id in raid, _dist(s.x, s.y, u.x, u.y), s.id))
+                self.convoy[s.id] = t
+                self.navy["convoys"] += 1
+                if self.navy["convoy_t"] < 0:
+                    self.navy["convoy_t"] = now
+                if s.id in raid:
+                    self.fleet["ships"] = [i for i in self.fleet["ships"] if i != s.id]
+        if not self.convoy:
+            return ready
+        rank: Dict[int, int] = {}
+        for sid in sorted(self.convoy):
+            s = w.get(sid)
+            u = by_id[self.convoy[sid]]
+            n = rank.get(u.id, 0)
+            rank[u.id] = n + 1
+            self._convoy_drive(s, u, n)
+        return [s for s in ready if s.id not in self.convoy]
+
+    def _convoy_group(self, u) -> Tuple[str, int]:
+        """The rig convoy of tanker ``u`` (tankers hauling from one rig)."""
+        if u.order == "tank" and u.tank_rig is not None:
+            return ("rig", u.tank_rig)
+        return ("tanker", u.id)
+
+    def _convoy_drive(self, s, u, n: int) -> None:
+        """Escort ``s`` of tanker ``u`` (``n``: the tanker's second escort
+        keeps behind it): fight the tanker's attacker and enemies near it,
+        else sail ahead of it on its route."""
+        w = self.world
+        enemies = set(self._enemy_pids())
+        foes = []
+        att = w.get(getattr(u, "last_attacker", None))
+        if att is not None and att.alive and att.owner in enemies and u.hp < u.max_hp and \
+                self.time - self.convoy_alert_t < 10.0 and \
+                _dist(att.x, att.y, u.x, u.y) <= CONVOY_REACT_TILES * TILE and \
+                w.is_visible_to(att, self.pid) and s.can_attack(att):
+            foes.append(att)                # (hit just now: converge on it)
+        near = [e for e in w.visible_enemies(self.pid, u.x, u.y, CONVOY_GUARD_TILES * TILE)
+                if e.owner in enemies and e.alive and s.can_attack(e) and
+                not (e.kind == "building" and e.defn.wall) and
+                ((e.kind == "unit" and e.defn.naval) or (s.defn.shells and e.weapons))]
+        near.sort(key=lambda e: (not (e.kind == "unit" and e.defn.naval), not e.weapons,
+                                 _dist(e.x, e.y, u.x, u.y), e.id))
+        foes.extend(e for e in near if e not in foes)
+        for e in foes[:4]:
+            before = (s.order, s.target_id, getattr(s, "attack_pos", None))
+            done = self._ship_attack(s, e)
+            if not done and e.kind == "unit" and e.defn.naval:
+                self._ship_go(s, e.x, e.y)
+                done = True
+            if not done:
+                spot = self._firing_spot(s, e)
+                if spot is not None and _dist(spot[0], spot[1], u.x, u.y) <= \
+                        (CONVOY_GUARD_TILES + 4) * TILE:
+                    self._ship_go(s, *spot)
+                    done = True
+            if done:
+                if (s.order, s.target_id, getattr(s, "attack_pos", None)) != before:
+                    self.navy["convoy_fights"] += 1     # (an engage order given)
+                return
+        # follow: ahead of the tanker on its way (the second escort behind it)
+        dx, dy = self._convoy_dest(u)
+        d = _dist(u.x, u.y, dx, dy)
+        lead = CONVOY_LEAD_TILES * TILE * (1.0 if n == 0 else -0.8)
+        if d > 1.0:
+            lead = min(lead, d) if lead > 0 else lead
+            x, y = u.x + (dx - u.x) / d * lead, u.y + (dy - u.y) / d * lead
+        else:
+            x, y = u.x, u.y
+        npf = w.npf
+        comp = self._water_comp(u.x, u.y)
+        tx, ty = int(x // TILE), int(y // TILE)
+        if not npf.passable(tx, ty) or npf.component(tx, ty) != comp:
+            near_t = npf.nearest_passable(tx, ty, comp, max_radius=3)
+            if near_t is not None:
+                x, y = (near_t[0] + 0.5) * TILE, (near_t[1] + 0.5) * TILE
+            else:
+                x, y = u.x, u.y
+        far = _dist(s.x, s.y, u.x, u.y) > CONVOY_FAR_TILES * TILE
+        ap = getattr(s, "attack_pos", None)
+        going = s.order == "attack_move" and ap is not None and s.moving
+        if going and not far and _dist(ap[0], ap[1], x, y) <= CONVOY_MOVE_TILES * TILE:
+            return
+        if not going and not far and _dist(s.x, s.y, x, y) <= CONVOY_MOVE_TILES * TILE:
+            return
+        self._ship_go(s, x, y)
 
     def _ship_go(self, s, x: float, y: float) -> None:
         """Attack-move ship ``s`` to (x, y) unless it is already on the way or there."""
@@ -10216,6 +10466,11 @@ class AIController:
                 "mine_plan": [list(p) for p in self.mine_plan],
                 "mine_h": self.mine_h,
                 "mine_job": None if self.mine_job is None else list(self.mine_job),
+                # section 62 (older saves have none)
+                "convoy": [[int(k), int(v)] for k, v in sorted(self.convoy.items())],
+                "convoy_alert_t": self.convoy_alert_t,
+                "convoy_hp": [[int(k), float(v)] for k, v in sorted(self.convoy_hp.items())],
+                "convoy_tick_t": self.convoy_tick_t,
                 "counters": dict(self.navy),
             },
             # sea oil (section 61; older saves have none)
@@ -10509,6 +10764,24 @@ def _load_navy(ai: "AIController", n) -> None:
     if isinstance(mj, (list, tuple)) and len(mj) == 3 and isinstance(mj[0], int) and \
             isinstance(mj[1], int) and 0 <= mj[1] < len(plan) and _num(mj[2]):
         ai.mine_job = [int(mj[0]), int(mj[1]), float(mj[2])]
+
+    def ints(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    ai.convoy = {}
+    raw = n.get("convoy")
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, (list, tuple)) and len(r) == 2 and ints(r[0]) and ints(r[1]):
+            ai.convoy[int(r[0])] = int(r[1])
+    v = n.get("convoy_alert_t")
+    ai.convoy_alert_t = float(v) if _num(v) else -1e9
+    ai.convoy_hp = {}
+    raw = n.get("convoy_hp")
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, (list, tuple)) and len(r) == 2 and ints(r[0]) and _num(r[1]):
+            ai.convoy_hp[int(r[0])] = float(r[1])
+    v = n.get("convoy_tick_t")
+    ai.convoy_tick_t = float(v) if _num(v) else -1.0
     c = n.get("counters")
     if isinstance(c, dict):
         for k in NAVY_COUNTERS:
@@ -10618,7 +10891,11 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
 
 #: statistics of the AI's navy (section 60; saved under "navy")
 NAVY_COUNTERS = ("warships_built", "warship_losses", "raids", "escorts", "attack_orders",
-                 "repairs", "mines_laid", "first_ship_t", "first_fire_t")
+                 "repairs", "mines_laid", "first_ship_t", "first_fire_t",
+                 # section 62: tanker escorts (assignments, escort seconds,
+                 # engage orders, alerts, escorted tankers lost, first escort)
+                 "convoys", "convoy_s", "convoy_fights", "convoy_alerts",
+                 "convoy_losses", "convoy_t")
 #: section 61 counters (statistics / tests; ``*_t``: first time, -1 = not yet)
 SEA_COUNTERS = ("plan_t", "naval_refs", "tankers", "tanker_t", "tankers_ordered",
                 "tanker_losses", "rigs_ordered", "rigs_built", "rig_t", "rig_losses",
