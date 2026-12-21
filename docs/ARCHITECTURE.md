@@ -5318,3 +5318,18 @@ center. The map in general does not need symmetric appearance".
   players, small to huge): one water body and every base reachable by ground on all; 8 maps still
   needed a short ford.
 - Tests: `tests/test_v68_lake_channels.py`; section 67's tests now pin generator 6.
+
+## 65. Designated air targets, Longbow designated fire, ship long shells
+
+* **Aircraft can be designated** by snipers and fortified Recon Outposts
+  (`World._designatable`); buildings and objects still cannot. Cruise missiles
+  do not hit aircraft, so the red dot mostly serves the Longbow and the Hawk.
+* **Longbow**: `WeaponDef.designated_only` weapons (`tank_rocket_dz_air` mobile,
+  `tank_rocket_dz_ground` fortified) fire only at a target an own sniper
+  designates (`Entity._dz_ok`, the entity holds the world in `_dzw`). So a mobile
+  Longbow also hits designated aircraft, a fortified one also designated ground
+  units (plus the usual 1.5x designated reach and +25 % damage). Designated-only
+  weapons are ignored by ground range, mark, point-fire and AI anti-air counts.
+* **Ships**: Advanced Artillery Shells' long shells multiply a Corvette's mark
+  reach by `SHIP_LONG_MARK_RANGE` (1.5) instead of `SHELL_LONG_MARK_RANGE` (3).
+

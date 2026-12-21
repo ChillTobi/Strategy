@@ -1392,7 +1392,7 @@ class InputController:
         if not snipers:
             return None, "No sniper", []
         if t is None:
-            return None, "Click an enemy vehicle or soldier", []
+            return None, "Click an enemy vehicle, soldier or aircraft", []
         ok, reason = [], ""
         for u in snipers:
             can, why = w.can_designate(u.id, t.id)
