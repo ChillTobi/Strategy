@@ -2881,7 +2881,7 @@ class SoundManager:
             elif t == "unit_ready":
                 self.play("unit_ready")
             elif t == "building_complete":
-                if event.get("role") != data.WALL_ROLE:     # wall segments stay quiet
+                if event.get("role") not in (data.WALL_ROLE, data.SEA_WALL_ROLE):   # walls stay quiet
                     self.play("build_complete")
             elif t in ("building_placed", "build_queued"):
                 self.play("placed")
@@ -2977,7 +2977,7 @@ class SoundManager:
                 self._pending = [p for p in self._pending
                                  if not (p[5] is not None and p[5] == (x, y))]
                 self.play("death", 1.0, x, y)
-        elif role == data.WALL_ROLE:
+        elif role in (data.WALL_ROLE, data.SEA_WALL_ROLE):
             self._pending = [p for p in self._pending if not (p[5] is not None and
                                                                 p[5] == (x, y))]
             self.play("crumble", 1.0, x, y)

@@ -687,7 +687,8 @@ class WorldRenderer:
         # ---- shadows ---------------------------------------------------
         for b in buildings + ghosts:
             if self._is_wall(b) and hasattr(sp, "wall_shadow"):
-                s, (ax, ay) = sp.wall_shadow(b.faction, self._wall_mask(b), self._bstate(b))
+                s, (ax, ay) = sp.wall_shadow(b.faction, self._wall_mask(b), self._bstate(b),
+                                             **self._sea_kw(b))
             else:
                 s, (ax, ay) = sp.building_shadow(b.faction, b.role, self._bstate(b))
             boy = oy - self._blift(b)
@@ -755,6 +756,7 @@ class WorldRenderer:
         # ---- repair arcs (rig tips -> unit on the pad) ---------------------
         self._draw_repairs(surf, buildings, ox, oy, amb_dt)
         self._draw_dock_repairs(surf, buildings, ox, oy, amb_dt)
+        self._draw_ship_crane_repairs(surf, ground, ox, oy, amb_dt)
         # ---- bulldozer / engineer work: repair sparks, sabotage charges -----
         self._draw_field_work(surf, ground, ox, oy, amb_dt)
         # ---- MedVehicles healing their patients (section 15) ------------------
@@ -847,6 +849,11 @@ class WorldRenderer:
             d = data.BUILDINGS.get((b.faction, b.role))
         return bool(getattr(d, "wall", False))
 
+    @staticmethod
+    def _sea_kw(b) -> dict:
+        """``{"sea": True}`` for a Concrete Sea Wall (section 69), else {}."""
+        return {"sea": True} if getattr(b, "role", "") == "sea_wall" else {}
+
     def _wall_mask(self, b) -> int:
         """Join mask of a wall segment toward its own neighbours (cached per frame)."""
         if isinstance(b, _Remembered):
@@ -865,7 +872,8 @@ class WorldRenderer:
     def _building_sprite(self, b, state: str):
         sp = self.sprites
         if self._is_wall(b) and hasattr(sp, "wall"):
-            return sp.wall(b.faction, self._wall_mask(b), state, **self._ckw(b))
+            return sp.wall(b.faction, self._wall_mask(b), state, **self._ckw(b),
+                           **self._sea_kw(b))
         return sp.building(b.faction, b.role, state, **self._ckw(b))
 
     @staticmethod
@@ -970,6 +978,13 @@ class WorldRenderer:
             variant = self._fortify_stage(u)
         if getattr(u, "td", False):
             variant = "td"              # tank rockets instead of the chin gun (section 33)
+        if (getattr(u.defn, "crane", False) and getattr(u.defn, "naval", False)
+                and getattr(u, "tank_mode", "") == "mixed"):
+            variant = "crane"           # the support ship's crane is up (section 69)
+        dk = getattr(u, "deck", None)
+        if dk is not None:
+            # section 69: the tank on a Corvette's stern shows as a launcher / turret
+            variant = "vls" if dk.role == "rocket_truck" else "turret2"
         extras = []
         if getattr(u.defn, "trophy", None) is not None and self._trophy_fitted(u):
             extras.append("trophy")
@@ -1587,6 +1602,36 @@ class WorldRenderer:
                                       special_flags=pygame.BLEND_RGB_ADD)
                         if dt > 0 and hasattr(fx, "repair_sparks") and rng.random() < dt * 14:
                             fx.repair_sparks(u.x + rng.uniform(-4.0, 4.0), u.y, uz)
+
+    def _draw_ship_crane_repairs(self, surf, ground, ox, oy, dt) -> None:
+        """A support ship in Constructor mode mending ships (section 69): its deck
+        crane swings over each ship it repaired in the last moments, welding arcs
+        and sparks at the hook."""
+        world = self.world
+        now = float(getattr(world, "time", 0.0))
+        ents = getattr(world, "entities", None)
+        if not ents:
+            return
+        fx = self.effects
+        rng = self._rng
+        for s_ in ground:
+            if (not getattr(s_, "crane_fix_ids", ())
+                    or now - getattr(s_, "crane_fix_t", -99.0) > self.REPAIR_FLASH):
+                continue
+            top = (s_.x + ox, s_.y + oy - 14.0 * K)
+            for uid in s_.crane_fix_ids:
+                u = ents.get(uid)
+                if u is None or not getattr(u, "alive", True):
+                    continue
+                sx, sy = u.x + ox, u.y + oy - 5.0 * K
+                hook = (sx + math.sin(self.anim_time * 2.0 + uid) * 3.0, sy - 6.0)
+                self._crane(surf, top, hook, 20.0)
+                if math.sin(self.anim_time * 9.0 + uid) > -0.35:
+                    e = (sx + rng.uniform(-4.0, 4.0), sy + rng.uniform(-3.0, 3.0))
+                    self._arc(surf, hook, e)
+                    if fx is not None and dt > 0 and hasattr(fx, "repair_sparks") \
+                            and rng.random() < dt * 10:
+                        fx.repair_sparks(u.x + rng.uniform(-4.0, 4.0), u.y, 5.0)
 
     # ------------------------------------------------------------------
     # bulldozers repairing buildings, engineers repairing / sabotaging
@@ -3270,7 +3315,7 @@ class WorldRenderer:
         surf.blit(s, (sx + ax, sy + ay))
 
     #: building roles that may stand in the water (section 57 waterfront decals)
-    WATERFRONT_ROLES = ("harbor", "refinery", "sea_oil_rig")
+    WATERFRONT_ROLES = ("harbor", "refinery", "sea_oil_rig", "cannon_tower", "sea_wall")
 
     def _draw_waterfronts(self, surf, buildings, ox, oy) -> None:
         """Foam, wet shade and sand spill where buildings standing in the water
@@ -3480,7 +3525,10 @@ class WorldRenderer:
             links = [(dx, dy) for dx, dy in models.WALL_DIRS if (x + dx, y + dy) in cells]
             mask = models.wall_mask(links)
             if hasattr(sp, "wall_ghost"):
-                gs, (gx, gy) = sp.wall_ghost(faction, mask)
+                if pl.get("role") == "sea_wall":
+                    gs, (gx, gy) = sp.wall_ghost(faction, mask, sea=True)
+                else:
+                    gs, (gx, gy) = sp.wall_ghost(faction, mask)
             else:
                 gs, (gx, gy) = sp.ghost(faction, pl.get("role", "concrete_wall"))
             surf.blit(gs, (x * TILE + ox + gx, y * TILE + oy + gy - self._tile_lift(x, y)))

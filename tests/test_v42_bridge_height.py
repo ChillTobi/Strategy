@@ -457,7 +457,7 @@ def test_hover_plates_in_a_lakes_game(bank, tmp_path, monkeypatch):
     assert not inp._draw_bridge_label(a.screen)
     inp._draw_field_label(a.screen)
     assert texts[0] == inp_mod.OFFSHORE_FIELD_TEXT == \
-        "Offshore oil field - needs a Sea Oil Rig (Main Dock + Oil Tanker)"
+        "Offshore oil field - needs a Sea Oil Rig (Main Dock + Support Ship)"   # (section 69)
     assert any(t.startswith("Reserve") for t in texts)
     # a land field keeps its own plate
     land = w.map.land_fields()[0]
