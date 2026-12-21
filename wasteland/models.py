@@ -2102,8 +2102,8 @@ def _oil_tanker(f, P) -> UnitModel:
                      extras={"trophy": _trophy(P, coal, -12.8, -3.2, dz + 11.25)})
 
 
-#: the Corvette's hull is 20% longer than first drawn
-CORVETTE_LENGTH = 1.2
+#: the Corvette's hull: twice stretched by 20% on request (1.2 * 1.2)
+CORVETTE_LENGTH = 1.44
 
 
 def _corvette(f, P) -> UnitModel:
@@ -2212,7 +2212,7 @@ def _corvette(f, P) -> UnitModel:
     t.add(box_at(-2.5, -1.2, tz + 3.3, -1.2, 1.2, tz + 3.6, (0, 0, 0), team=True))
     t.add(cyl_between((2.4, 0, tz + 1.9), (9.0, 0, tz + 2.3), 0.45, 6, P.gun))
     t.add(cyl_between((8.2, 0, tz + 2.25), (9.4, 0, tz + 2.35), 0.62, 6, P.gun))
-    # 20% longer hull (user request): stretch the body and its outline along the ship's axis
+    # longer hull (user requests): stretch the body and its outline along the ship's axis
     # only; the turret keeps its size, mount and muzzle move with the hull
     L = CORVETTE_LENGTH
     trophy = _trophy(P, coal, -6.2 * L, 3.4, dz + 6.6)

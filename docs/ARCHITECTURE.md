@@ -4780,7 +4780,7 @@ Request: "The boats can't fortify - make the Cannon Boats bigger in the length b
 oiltanker can now only hold 1000 and is 20% slower when filled".
 - `UnitDef.can_fortify` is False for naval units: no FORTIFY button or hotkey. The Corvette keeps
   its `FortifyDef`, which only carries the mark-fire numbers (it still fires at sniper marks).
-- `models.CORVETTE_LENGTH = 1.2` stretches the Corvette's hull along its axis (the turret is not
+- `models.CORVETTE_LENGTH = 1.44` (1.2, later another 20%) stretches the Corvette's hull along its axis (the turret is not
   stretched; turret mount and muzzle move with it).
 - Oil Tanker: `cargo_capacity` 1500 -> 1000 (mixed mode stays 600). `step_move` multiplies a
   naval carrier's speed by `1 - TANKER_FULL_SLOWDOWN * cargo/capacity` (`TANKER_FULL_SLOWDOWN =

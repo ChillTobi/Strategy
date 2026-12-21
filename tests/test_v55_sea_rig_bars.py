@@ -1,4 +1,5 @@
 """Sections 58-59: offshore fields hold 100% more oil; the Sea Oil Rig shows reserve and fill bars."""
+import pytest
 import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
@@ -40,10 +41,10 @@ def test_ships_cannot_fortify_but_the_corvette_still_fires_marks():
     assert cv.fortify is not None and not cv.can_fortify
 
 
-def test_corvette_hull_is_20_percent_longer():
+def test_corvette_hull_is_stretched_twice_by_20_percent():
     from wasteland import models
-    assert models.CORVETTE_LENGTH == 1.2
-    assert models.CORVETTE_LENGTH * 35.0 == 42.0
+    assert models.CORVETTE_LENGTH == 1.44
+    assert models.CORVETTE_LENGTH * 35.0 == pytest.approx(42.0 * 1.2)
 
 
 def test_tanker_holds_1000_and_is_slower_when_loaded():
