@@ -5259,3 +5259,17 @@ fireball of brown-pink noise centred at 300-1500 Hz with a closing low-pass, a l
 (later = darker and quieter) and a diffuse tail; `size` 0 (shell hit, ~1.2 s) .. 1 (cruise
 missile, ~4.6 s) scales them. `impact`, `rocket_hit`, `explosion_*`, `bomb` and `missile_blast`
 use it; `SYNTH_VERSION` 17. The `_blast` layers of 65 stay for other sounds.
+
+
+## 66. Corvette mine stock and reload
+Request: "The cannon boat has to go back to reload the seamines".
+- A Corvette (`"mine" in abilities`) carries `Unit.mines` = `data.MINE_STOCK` (3) mines. `cmd_lay_mine` takes one;
+  at 0 `can_lay_mine` refuses ("Out of mines - RELOAD at the Main Dock") and `mines_empty` is emitted.
+  The old "3 mines lying per ship" cap is gone: the stock is the limit.
+- `World.cmd_mine_reload(ids)` sails ships that need mines to the nearest own complete building with
+  `ship_repair > 0` (`ship_berth`); `cmd_rearm` calls it first, so the helicopter RELOAD button (`R`) also serves ships.
+- While `at_harbor(u)` the unit tick loads one mine per `MINE_RELOAD_TIME` (2.5 s, `Unit.mine_rl`) and emits
+  `reloaded` with `ability="mines"`.
+- HUD: the RELOAD button shows `MINES have/cap` or `LOADING`; LAY MINE shows the stock. The AI only lays mines
+  with `s.mines > 0`. `mines`/`mine_rl` are saved; old saves load with a full stock.
+- Tests: `tests/test_v66_mine_reload.py`.

@@ -2918,7 +2918,7 @@ class SoundManager:
             elif t == "fortify":
                 if event.get("state") in ("deploying", "undeploying"):
                     self.play("hydraulic", 1.0, x, y)
-            elif t == "ammo_empty":
+            elif t in ("ammo_empty", "mines_empty"):
                 self.play("dry_fire")
             elif t in ("heli_mode", "td_mode", "shell_mode"):
                 self.play("clunk")

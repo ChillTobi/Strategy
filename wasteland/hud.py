@@ -1209,7 +1209,8 @@ class Sidebar:
                 self.notify("Radar offline - low power" if low else "Radar offline", "warn")
         elif t == "reloaded":
             self.notify({"salvo": "Rocket salvo ready", "ammo": "Ammunition reloaded",
-                         "scanner": "Scanner box loaded"}.get(ev.get("ability"),
+                         "scanner": "Scanner box loaded",
+                         "mines": "Mine loaded"}.get(ev.get("ability"),
                                                               "Bombs reloaded"), "info")
         elif t == "repair_finished":
             u = world.get(ev.get("id"))
@@ -1271,6 +1272,10 @@ class Sidebar:
             self.notify(f"Upgrade complete: {name}", "good")
         elif t == "research_cancelled":
             self.notify(f"Research cancelled: +{int(ev.get('amount', 0))} oil", "info")
+        elif t == "mines_empty":
+            u = world.get(ev.get("id"))
+            name = u.defn.name if u is not None else "Corvette"
+            self.notify(f"{name} is out of mines - RELOAD sends it to the Main Dock", "warn")
         elif t == "ammo_empty":
             u = world.get(ev.get("id"))
             name = u.defn.name if u is not None else "Helicopter"
@@ -1696,6 +1701,8 @@ class Sidebar:
                and (u.ammo_max > 0 or u.defn.bomb_load is not None or u.defn.scanner is not None)
                for u in units):
             out.add("rearm")            # RELOAD: fly back to a heliport for ammunition
+        if any(u.defn.naval and "mine" in u.defn.abilities for u in units):
+            out.add("rearm")            # RELOAD: sail back to the Main Dock for mines
         if any(getattr(u.defn, "ground_transport", False) for u in units):
             out.add("unload")           # Patrol Jeep (section 15)
         return [a for a in ABILITY_ORDER if a in out]
@@ -1791,7 +1798,8 @@ class Sidebar:
         if ability == "land":
             return [u for u in units if "land" in u.defn.abilities and u.is_air]
         if ability == "rearm":
-            return [u for u in units if u.is_air and "land" in u.defn.abilities
+            return [u for u in units if (u.defn.naval and "mine" in u.defn.abilities) or
+                    u.is_air and "land" in u.defn.abilities
                     and u.heli_mode != "transport"
                     and (u.ammo_max > 0 or u.defn.bomb_load is not None
                          or u.defn.scanner is not None)]
@@ -1907,6 +1915,20 @@ class Sidebar:
             return
         # rearm
         b.name, b.glyph = "RELOAD", "rearm"
+        layers = [u for u in units if u.defn.naval and "mine" in u.defn.abilities]
+        if layers and len(layers) == len(units):
+            have, cap = sum(u.mines for u in layers), data.MINE_STOCK * len(layers)
+            b.status = f"MINES {have}/{cap}"
+            b.status_col = Theme.GOOD if have == cap else (Theme.AMBER if have else Theme.BAD)
+            docked = [u for u in layers if u.mines < data.MINE_STOCK and world.at_harbor(u)]
+            need = [u for u in layers if u.mines < data.MINE_STOCK and not world.at_harbor(u)]
+            if docked:
+                b.status, b.status_col = "LOADING", Theme.AMBER
+                b.progress = max(u.mine_rl for u in docked) / data.MINE_RELOAD_TIME
+            b.enabled = bool(need)
+            b.reason = "" if need else ("Loading mines at the Main Dock" if docked
+                                         else "All mines on board")
+            return
         fliers = [u for u in units if u.is_air and not u.has_cargo and not u.carried]
         reloading = [u for u in fliers if u.rearm_state == "reloading"]
         if reloading:
@@ -2258,9 +2280,9 @@ class Sidebar:
         """MINE (section 51): the Corvette lays a sea mine where it floats (3 per ship)."""
         world = self.game.world
         b.glyph, b.name = "mine", "LAY MINE"
-        laid = sum(world.mines_of(u.id) for u in units)
-        b.status = f"{laid}/{data.MINE_MAX_PER_SHIP * max(1, len(units))} LAID"
-        b.status_col = Theme.AMBER if laid else Theme.TEXT_DIM
+        have = sum(u.mines for u in units)
+        b.status = f"{have}/{data.MINE_STOCK * max(1, len(units))} MINES"
+        b.status_col = Theme.GOOD if have else Theme.BAD
         b.enabled, b.reason = False, "Needs the Sea Mines upgrade"
         for u in units:
             ok, reason = world.can_lay_mine(u)
@@ -2618,7 +2640,7 @@ class Sidebar:
             if not b.enabled:
                 refuse(b.reason or "Not available")
                 return
-            world.cmd_rearm([u.id for u in units], back=True)
+            world.cmd_rearm([u.id for u in units], back=True)    # (ships: cmd_mine_reload)
         elif b.role == "fortify":
             deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
             world.cmd_fortify([u.id for u in units], not deployed)
