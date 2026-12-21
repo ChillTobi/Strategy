@@ -513,7 +513,10 @@ to work when the sale is no longer needed.
 * **Mouse control**: left-click selects a single unit or a building (buildings
   are always selected individually; enemy entities can be selected to inspect
   but not commanded); left-drag box selects multiple own units (no buildings);
-  Shift adds; double-click selects all on-screen own units of that type.
+  Shift adds; double-click selects all on-screen own units of that type, and
+  Shift + double-click adds them to the current selection. Ctrl+n stores a
+  control group, Ctrl+Shift+n adds the selection to it; a unit can be in any
+  number of groups.
   Right-click: `cmd_smart` for selected own units; for a selected own
   producing building sets its rally point. In placement mode (after clicking a
   construction button with a dozer selected) a ghost follows the mouse snapped

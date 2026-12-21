@@ -524,6 +524,7 @@ The context panel shows:
 | A | Force attack target mode (armed units, bulldozers and towers) |
 | O | **Patrol** target mode (any mobile unit except bulldozers, also the PATROL button): click a point and the selected units walk there, wait 3 s, return to where they started and keep looping. Shift + click adds more points (up to 8): the route runs through them in order, with a 3 s wait at each point. A plain click, Enter or a right-click starts the patrol. Patrolling units fight enemies they meet, then carry on; any new order ends the patrol. Routes of selected units are drawn as numbered dashed loops |
 | H or Space | Jump to your main building |
+| Ctrl + Shift + 1..9 | Add the selection to a control group without clearing its other members (a unit can be in several groups) |
 | Ctrl + 1..9 | Store the selection as a control group; its number is shown as a small white number at the bottom right corner of the selection brackets of each selected unit or building of the group (nothing is shown while nothing is selected) |
 | 1..9 | Recall a control group (press twice to centre the camera on it) |
 | Shift + 1..9 | Add a control group to the selected units (a building group, or a selected building or enemy, is replaced instead: buildings are always selected on their own) |
