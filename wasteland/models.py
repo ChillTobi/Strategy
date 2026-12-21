@@ -410,7 +410,56 @@ def _humanoid(f, P, kind: str, stride: float = 0.0, kneel: bool = False) -> Mode
         m.add(beam((-0.6, 1.5, top - 2.0), (6.4, 1.2, top - 2.3), 1.0, 1.3, P.gun))
         m.add(box_at(1.0, 1.0, top - 3.6, 2.2, 1.7, top - 2.4, P.rust3))
         m.add(beam((1.0, -2.4, hip + 0.7), (2.6, -2.7, hip - 1.9), 0.5, 0.3, P.metal2))
+    elif kind == "mortar":
+        # the mortar carried on the move: tube slung over the shoulder, baseplate on the back
+        m.add(beam((-0.4, 1.5, top - 2.0), (4.6, 1.3, top - 2.2), 0.7, 0.9, P.gun))
+        m.add(cyl_between((-5.4, -1.0, hip - 0.4), (2.2, 0.4, top + 1.4), 1.2, 8, (168, 172, 166)))
+        m.add(cyl_between((2.0, 0.35, top + 1.3), (2.7, 0.5, top + 1.65), 1.25, 8, P.gun))
+        m.add(cylinder(2.3, 0.7, 10, P.gun, x=-3.6, y=0.0, z=hip + 1.0))
+        m.add(box_at(-4.0, -1.8, hip - 0.6, -2.8, 1.8, hip + 0.4, P.hazard if coal else P.rust3))
     return m
+
+
+def _mortar_deployed(f, P, crew: bool = True, sandbags: bool = True, raise_t: float = 1.0
+                     ) -> Model:
+    """The set-up mortar of a fortified Mortar Team (facing +x): sandbag horseshoe, baseplate,
+    bipod and the tube raised ``raise_t`` of the way, the kneeling loader behind it."""
+    coal = f == "coalition"
+    m = Model()
+    bag = (150, 132, 96) if coal else (128, 108, 78)
+    bag2 = mix(bag, (60, 52, 40), 0.35)
+    if sandbags:
+        for i, (x0, y0, x1, y1) in enumerate(((-6.6, -7.2, -4.4, 7.2), (-6.6, -7.2, 4.5, -5.0),
+                                              (-6.6, 5.0, 4.5, 7.2))):
+            m.add(box_at(x0, y0, 0.0, x1, y1, 2.2, bag if i % 2 else bag2))
+            m.add(box_at(x0 + 0.3, y0 + 0.3, 2.2, x1 - 0.3, y1 - 0.3, 3.4, bag2 if i % 2 else bag))
+    px = 4.2
+    steel = (168, 172, 166)
+    m.add(cylinder(3.0, 0.8, 10, (96, 100, 96), x=px, y=0.0, z=0.0))
+    m.add(cylinder(1.5, 0.5, 8, steel, x=px, y=0.0, z=0.8))
+    ang = math.radians(35.0 + 38.0 * raise_t)
+    ln = 7.6
+    top = (px + math.cos(ang) * ln, 0.0, 1.0 + math.sin(ang) * ln)
+    m.add(cyl_between((px, 0.0, 1.0), top, 1.25, 8, steel))
+    m.add(cyl_between((top[0] - math.cos(ang) * 0.9, 0.0, top[2] - math.sin(ang) * 0.9),
+                      (top[0] + math.cos(ang) * 0.25, 0.0, top[2] + math.sin(ang) * 0.25),
+                      1.55, 8, (70, 74, 70)))
+    mid = (px + math.cos(ang) * ln * 0.62, 0.0, 1.0 + math.sin(ang) * ln * 0.62)
+    for sg in (-1, 1):
+        m.add(beam(mid, (mid[0] + 2.4, sg * 3.1, 0.3), 0.8, 0.8, steel))
+    m.add(box_at(mid[0] - 0.5, 0.9, mid[2] - 0.2, mid[0] + 0.5, 1.9, mid[2] + 1.0, P.black))
+    if sandbags:
+        m.add(box_at(-5.0, -0.9, 3.4, -2.6, 1.9, 4.4, (0, 0, 0), team=True))
+        m.add(box_at(-3.2, 2.6, 0.0, -0.6, 4.6, 1.8, P.main2 if coal else P.rust3))
+        m.add(box_at(-3.0, 2.8, 1.8, -0.8, 4.4, 2.1, P.hazard if coal else P.rust))
+    if crew:
+        m.add(_humanoid(f, P, "mortar_crew", kneel=True).move(-1.4, -2.4, 0.0))
+    return m
+
+
+def _mortar_seat(f, P) -> Model:
+    """The soldier seated in a fortified Mortar Team: kneeling by the sandbags, rifle ready."""
+    return _humanoid(f, P, "soldier", kneel=True).move(-0.8, 3.6, 0.0)
 
 
 def _sidearm(m: Model, P, x: float, y: float, z: float) -> None:
@@ -524,6 +573,22 @@ def _infantry(f, P, kind) -> UnitModel:
               "engineer": (4.2, 7.9), "sniper": (8.1, 6.5), "flame": (7.0, 7.6),
               "mutant": (6.4, 7.6)}[kind]
     return UnitModel(body=body, walk=walk, muzzle=(mx * k, mz * k))
+
+
+def _mortar_team(f, P) -> UnitModel:
+    """Mortar Team (section 75): tube slung over the shoulder on the move; ``deploy`` while it
+    sets up, ``fortified`` with the mortar raised behind sandbags; the ``riders1`` extra is the
+    soldier seated beside the tube."""
+    k = _INFANTRY_SCALE
+    body = _humanoid(f, P, "mortar").scale(k)
+    walk = [_humanoid(f, P, "mortar", 0.45).scale(k), _humanoid(f, P, "mortar", -0.45).scale(k)]
+    deploy = Model([_mortar_deployed(f, P, crew=False, sandbags=False, raise_t=0.4),
+                    _humanoid(f, P, "mortar_crew").move(-3.0, -2.0, 0.0)]).scale(k)
+    fort = _mortar_deployed(f, P).scale(k)
+    return UnitModel(body=body, walk=walk, muzzle=(6.0 * k, 9.0 * k),
+                     variants={"deploy": deploy, "fortified": fort},
+                     extras={"riders1": _mortar_seat(f, P).scale(k)},
+                     lazy_variants=("deploy",))
 
 
 # ---------------------------------------------------------------------------
@@ -775,6 +840,31 @@ def _jeep_outpost(P) -> Model:
     return m
 
 
+def _jeep_mg_post(P) -> Model:
+    """The bare swivel post of the jeep's turret once the pintle gun is gone (Mortar Jeep)."""
+    t = Model()
+    t.add(cylinder(1.4, 0.7, 8, P.gun, z=11.0))
+    return t
+
+
+def _jeep_mortar(P, coal: bool) -> Model:
+    """Mortar Jeep add-on (section 75): a baseplate with the tube raised on the rear bed and
+    the mortar team's ammunition crate."""
+    steel = (168, 172, 166)
+    m = Model()
+    m.add(cylinder(3.2, 0.8, 10, (96, 100, 96), x=-6.0, y=0.0, z=5.6))
+    m.add(cylinder(1.6, 0.6, 8, steel, x=-6.0, y=0.0, z=6.4))
+    top = (-6.0 + math.cos(math.radians(68)) * 9.0, 0.0, 6.8 + math.sin(math.radians(68)) * 9.0)
+    m.add(cyl_between((-6.0, 0.0, 6.8), top, 1.9, 8, steel))
+    m.add(cyl_between((top[0] - 0.4, 0.0, top[2] - 1.0), (top[0] + 0.1, 0.0, top[2] + 0.3),
+                      2.5, 8, (60, 64, 60)))
+    for sg in (-1, 1):
+        m.add(beam((-4.0, 0.0, 12.5), (-1.6, sg * 3.4, 5.8), 0.8, 0.8, steel))
+    m.add(box_at(-9.8, 2.2, 5.6, -7.6, 4.2, 7.6, P.main2 if coal else P.rust3))
+    m.add(box_at(-9.6, 2.4, 7.6, -7.8, 4.0, 8.0, P.hazard if coal else P.rust))
+    return m
+
+
 def _patrol_jeep(f, P) -> UnitModel:
     """Patrol Jeep: an open, boxy military jeep (flat bonnet, flat fenders,
     fold-up windscreen, roll bar) with a pintle machine gun behind the
@@ -862,7 +952,10 @@ def _patrol_jeep(f, P) -> UnitModel:
                              "riders2": Model([_jeep_rider(P, coal, -7.0, -1.9),
                                                _jeep_rider(P, coal, -7.0, 1.9)]),
                              "medic": _jeep_medic(P),
-                             "outpost": _jeep_outpost(P)})
+                             "outpost": _jeep_outpost(P),
+                             "mortar": _jeep_mortar(P, coal)},
+                     turret_variants={"mortar": _jeep_mg_post(P)},
+                     lazy_variants=())
 
 
 def _cannon_truck(f, P) -> UnitModel:
@@ -2678,6 +2771,7 @@ _UNIT_BUILDERS = {
     "harvester": _harvester,
     "soldier": lambda f, P: _infantry(f, P, "soldier"),
     "rocket_soldier": lambda f, P: _infantry(f, P, "rocket"),
+    "mortar_team": _mortar_team,
     "medic": lambda f, P: _infantry(f, P, "medic"),
     "buggy": _buggy,
     "patrol_jeep": _patrol_jeep,

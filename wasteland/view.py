@@ -1000,7 +1000,9 @@ class WorldRenderer:
         elif getattr(u.defn, "ground_transport", False):
             # Patrol Jeep (section 15): soldiers on the rear bench, MedVehicle look
             n = len(getattr(u, "passengers", ()) or ())
-            if n:
+            if getattr(u, "mortar_active", False):
+                extras.append("mortar")         # the mortar on the bed (section 75)
+            elif n:
                 extras.append("riders2" if n >= 2 else "riders1")
             if getattr(u, "med_active", False):
                 extras.append("medic")
@@ -1151,6 +1153,8 @@ class WorldRenderer:
             um = models.unit_model(u.faction, u.role)
         except KeyError:
             return ""
+        if getattr(u, "mortar_active", False) and "mortar" in um.turret_variants:
+            return "mortar"             # the pintle gun is gone (section 75)
         if not um.turret_variants:
             return ""
         cds = getattr(u, "cooldowns", None)

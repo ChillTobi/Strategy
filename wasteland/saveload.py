@@ -335,6 +335,12 @@ def _check_passengers(e, bad) -> None:
     their carrier: infantry of a known role.  A transport boat (section 52)
     also carries ground vehicles, which keep their own (infantry) riders."""
     boat = bool(getattr(e.defn, "boat_transport", False))
+    if getattr(e.defn, "fortify_seat", False):
+        # section 75: a Mortar Team's seat holds one ordinary soldier, never another team
+        pl = list(getattr(e, "passengers", ()) or ())
+        if len(pl) > e.defn.troop_capacity or any(
+                getattr(p.defn, "fortify_seat", False) or p.carried_by != e.id for p in pl):
+            raise bad("passengers")
     for pas in getattr(e, "passengers", ()) or ():
         if (pas.role not in data.ALL_UNIT_ROLES or pas.defn is None
                 or not all(_finite(v) for v in (pas.hp, pas.max_hp))):

@@ -5595,3 +5595,41 @@ to reload (at most 5) - and they block the Gunships' parking.
   says which: "Guns cold until the battle zone", "In the battle zone - guns hot",
   "Auto attack: shoots all the way".
 
+## 75. Mortar Team and Special Force Training
+
+* **Mortar Team** (`mortar_team`, Coalition only, barracks, needs a factory (`vehicle_factory`), 350 oil, 12 s, 120 hp, speed 28,
+  radius 6). No weapon while mobile; `FortifyDef(deploy_time=3, range_mult=1, fortified_weapons=("mortar_grenade",))`,
+  so `Unit.sync_weapons` arms it once fortified (the default fortify damage resistance vs bullets also applies).
+  `UnitDef.can_attack_cmd` is also true for units with fortified weapons.
+* **`mortar_grenade`**: 45 damage, 3 - 9.5 tiles (`min_range` 3), cooldown 4 s, `indirect` (over walls), ground only,
+  unguided shell (`homing=False`, speed 260), splash 42 px (1.3 tiles, falloff 0.6), warhead `mortar` (infantry 1.0, light
+  0.6, medium 0.3, heavy 0.12, building 0.2, air 0). **Scatter**: new `WeaponDef.scatter` (px); `World.fire` /
+  `fire_at_point` move the aim point to a uniform random point of that disc with the world RNG
+  (`World.scatter_point`, `data.MORTAR_SCATTER_PX` = half a tile, independent of the distance), so it is deterministic.
+  A fortified infantry unit with a fortify seat turns its body towards the target (no turret).
+* **Seat** (`UnitDef.fortify_seat` + `crew_seat`, `troop_capacity = 1`): reuses the Bastion plumbing (`can_load`,
+  `cmd_board`, `update_crew_seat`, UNLOAD, passengers saved inside the carrier). `can_load` only accepts an ordinary
+  infantry unit while the team is `fortified` (no second mortar team, no unit that is itself deploying). The rider shoots
+  with its own weapons (not while the team holds fire); a **medic** heals (`World._seat_heal`: the team and up to 3 hurt
+  own infantry within its heal range); an **engineer** repairs the team. When the team leaves the fortified state
+  (`release_seat`) or dies (always bails out, like the jeep) the rider is put next to it. Saves validate the seat
+  (`saveload._check_passengers`).
+* **Special Force Training** (`special_forces`, Coalition only; the Rust Raiders get "Not available to the Rust Raiders."):
+  Science Center, 1500 oil, 60 s, `roles` = every `category == "infantry"` role, `range_mult` 1.10 and the new
+  `UpgradeDef.speed_mult` 1.10 (`Entity.upgrade_speed`, used in `Unit.step_move`; sight unchanged). Glyph `commando`
+  in `upgrade_icons`.
+* **UI / art / sound**: info panel "Seat: Soldier" / hints, weapon text "Mortar Grenade (fortified only, ground only, min
+  3 tiles)"; model `_mortar_team` (slung tube; `deploy` and `fortified` variants with sandbags; extra `riders1` = the
+  seated soldier); sound class `mortar` (thump, always with the shell whistle), `SYNTH_VERSION` 18.
+* **Mortar Jeep** (`UnitDef.mortar_jeep = MortarJeepDef()` on the Coalition Patrol Jeep; mirrors the Recon Outpost):
+  `World.mortar_jeep_check` / `update_mortar_jeep` (every tick) set `Unit.mortar_active` (saved) when a Mortar Team
+  is on board and the owner has a finished Repair Depot (`repair_station`); `sync_weapons` then swaps the machine
+  gun for `mortar_grenade` (same numbers and scatter as the team, no fortification). It fires only while standing
+  still (`Unit.update`: `can_fire` is off while `moving`), the body turns to the target. A Mortar Team takes two
+  seats (`Unit.slot_of` = 2; `can_load` / `cmd_board` count slots), so no second rider fits. Losing the depot turns
+  it back into a plain jeep carrying the team (UNLOAD works as always). Special Force Training reaches it through
+  `Unit.upgrade_mortar` (the Mortar Team role's range factor; the speed bonus is infantry only). View: sprite
+  extra `mortar` (tube on the bed) and turret variant `mortar` (bare post instead of the pintle gun); HUD line
+  "Mortar Jeep"; `display_name` "Mortar Jeep"; event `mortar_jeep`.
+* The AI does not train mortar teams (not in `ARMY_ROLES`).
+* Tests: `tests/test_v67_mortar.py` (the file name predates the section number).
