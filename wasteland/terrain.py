@@ -508,6 +508,8 @@ class TerrainRenderer:
         self._build_stamps(rng)
         self._compute_shading(rng)
         self._compute_water_depth()
+        #: section 67: shallow fords (generator 6 "lakes")
+        self._has_shallow = any(getattr(game_map, "shallow", b""))
         self._init_landmarks()
         self._place_decals(random.Random(self._rng_seed))
 
@@ -1215,7 +1217,8 @@ class TerrainRenderer:
         for y in range(h):
             for x in range(w):
                 tt = m.tiles[y * w + x]
-                if tt in (WATER, BRIDGE, MOUNTAIN, RUIN, OIL) or near_start(x, y):
+                if tt in (WATER, BRIDGE, MOUNTAIN, RUIN, OIL) or near_start(x, y) or (
+                        self._has_shallow and m.shallow[y * w + x]):
                     continue
                 if edge is not None and (tt in (CLIFF, RAMP) or edge[y * w + x]):
                     continue
@@ -1468,6 +1471,8 @@ class TerrainRenderer:
         surf = ground.subsurface((0, 0, cw, chh)).copy() if ext else ground
         if raised:
             self._draw_plateaus(surf, ground, X0, Y0, cw, chh)
+        if self._has_shallow:
+            self._draw_shallows(surf, tx0, ty0, tiles_w, tiles_h)
 
         # 6. cast shadows, mountains and ruins (things that stick up)
         ex, ey = tx0 - SHADOW_MARGIN, ty0 - SHADOW_MARGIN
@@ -1495,6 +1500,39 @@ class TerrainRenderer:
             spr, (ax, ay) = self._ruin_sprite(r)
             surf.blit(spr, (r.tx * TILE + ax - X0, r.ty * TILE + ay - Y0))
         return surf
+
+    def _draw_shallows(self, surf, tx0: int, ty0: int, tw: int, th: int) -> None:
+        """Section 67: a shallow ford - thin water over the ground with soft
+        banks and a few ripples (ground units and ships both pass)."""
+        sh = self.map.shallow
+        w, h = self.w, self.h
+        W2, H2 = tw + 2, th + 2
+        small = pygame.Surface((W2, H2), pygame.SRCALPHA)
+        small.fill((0, 0, 0, 0))
+        tiles = []
+        for yy in range(H2):
+            y = ty0 - 1 + yy
+            if not 0 <= y < h:
+                continue
+            for xx in range(W2):
+                x = tx0 - 1 + xx
+                if 0 <= x < w and sh[y * w + x]:
+                    small.set_at((xx, yy), (64, 104, 116, 175))
+                    if 1 <= xx <= tw and 1 <= yy <= th:
+                        tiles.append((x, y))
+        if not tiles and not any(small.get_at((xx, yy))[3] for yy in range(H2)
+                                 for xx in range(W2)):
+            return
+        big = pygame.transform.smoothscale(small, (W2 * TILE, H2 * TILE))
+        surf.blit(big, (-TILE, -TILE))
+        rnd = self._tile_rand
+        for x, y in tiles:
+            r = rnd[y * w + x]
+            px, py = (x - tx0) * TILE, (y - ty0) * TILE
+            for k in range(2):
+                yy = py + 8 + ((r >> (k * 3)) & 7) + k * 10
+                xx = px + 4 + ((r >> (k * 2 + 1)) & 7)
+                pygame.draw.line(surf, (150, 182, 186), (xx, yy), (xx + 9 + (r & 5), yy), 1)
 
     def _compose_ground(self, X0: int, Y0: int, cw: int, chh: int) -> pygame.Surface:
         """Steps 1-5 of a chunk: the flat ground (textures, hill shading, oil,
@@ -2615,6 +2653,9 @@ class TerrainRenderer:
                 k = 0.75 + heights[i] / 64.0 * 0.55
             elif tt == WATER or tt == BRIDGE:
                 k = 1.0 - min(4, self._water_depth[i]) * 0.07
+            if self._has_shallow and self.map.shallow[i]:
+                wc = MINIMAP_COLORS[WATER]      # section 67: a ford reads as water
+                c = ((c[0] + 2 * wc[0]) // 3, (c[1] + 2 * wc[1]) // 3, (c[2] + 2 * wc[2]) // 3)
             if lv is not None and lv[i]:
                 k = plateau_shade(k, tt, lv, i, w, h)
             r[i] = max(0, min(255, int(c[0] * k)))

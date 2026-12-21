@@ -98,8 +98,15 @@ assert MAX_LIFT <= TILE
 #: water layouts, "lakes" (with bridged rivers) and "islands", offshore oil
 #: fields (land fields never on an islet) and high / low bridges; 5: fewer
 #: landmarks, bridges only where they save a real detour, railways routed
-#: from end to end (plant, station, map edge; section 55).
-GENERATOR_VERSION = 5
+#: from end to end (plant, station, map edge; section 55); 6: water "lakes"
+#: keeps all its water joined for ships (high bridges, shallow fords; section 67).
+GENERATOR_VERSION = 6
+#: section 67: a shallow ford (generator 6 "lakes") is this many tiles wide
+#: (its path plus the land tiles either side); fords keep this far (tiles,
+#: Euclidean) from every start centre
+SHALLOW_START_KEEP = 9.0
+#: ... and only if no other way exists, down to this
+SHALLOW_START_NEAR = 4.5
 #: longest bridge span (water tiles)
 BRIDGE_MAX_LEN = 8
 
@@ -511,6 +518,10 @@ class GameMap:
         #: between its bridges; generator 4 only)
         self.water_layout = ""
         self.deep = bytearray(width * height)
+        #: section 67 (generator 6 "lakes", derived, never saved): 1 = a
+        #: shallow ford - land for ground units and water for ships, so every
+        #: water body of the map is one for ships
+        self.shallow = bytearray(width * height)
         #: "islands" only: island id per tile (-1 = water) and the islands
         self.island_of: Optional[List[int]] = None
         self.islands: List[Island] = []
@@ -532,9 +543,17 @@ class GameMap:
         return False
 
     def buildable(self, tx: int, ty: int) -> bool:
-        """True for SAND/DIRT/ROCK/ROAD/RUBBLE (OIL needs the oil-rig rule)."""
+        """True for SAND/DIRT/ROCK/ROAD/RUBBLE (OIL needs the oil-rig rule);
+        never on a shallow ford (a waterway, section 67)."""
         if 0 <= tx < self.width and 0 <= ty < self.height:
-            return _BUILDABLE_LUT[self.tiles[ty * self.width + tx]] == 1
+            i = ty * self.width + tx
+            return _BUILDABLE_LUT[self.tiles[i]] == 1 and not self.shallow[i]
+        return False
+
+    def is_shallow(self, tx: int, ty: int) -> bool:
+        """A shallow ford (section 67): ground units and ships both pass."""
+        if 0 <= tx < self.width and 0 <= ty < self.height:
+            return self.shallow[ty * self.width + tx] == 1
         return False
 
     def speed_mult(self, tx: int, ty: int) -> float:
@@ -708,7 +727,7 @@ class GameMap:
             return True
         i = ty * self.width + tx
         tt = self.tiles[i]
-        if tt == WATER:
+        if tt == WATER or self.shallow[i]:
             return False
         if tt == BRIDGE:
             bid = self._bridge_of[i]
@@ -2900,6 +2919,8 @@ class _Generator:
         if self.generator >= 4:
             self._store_gen3()
         self._store_water()
+        if self.generator >= 6 and self.water == "lakes":
+            self.join_lake_water()
 
     # -- rivers (high water) -------------------------------------------------
     def river_width(self) -> float:
@@ -3828,6 +3849,166 @@ class _Generator:
                 self.unreached += 1
             self.drop_broken_ruins()
             self._flood_reached(reached, path)
+
+    # -- section 67: one water body on "lakes" (generator 6) -----------------
+    def join_lake_water(self) -> None:
+        """Water "lakes": every water tile one body for ships.  Every bridge
+        is high (ships pass under), then each separate water body (a sea, a
+        river cut by its dry gap, a pond) is joined to the main one by the
+        cheapest shallow ford across the land: ``GameMap.shallow`` tiles stay
+        land for ground units (no land cut, no bridge to lose) and are water
+        for ships.  Fords never touch a start area, an oil field, a landmark,
+        a railway, a plateau or a ramp; a body no ford can reach (walled in
+        by mountains, not seen in the sweeps) dries up."""
+        import heapq
+        m, n = self.m, self.n
+        N = n * n
+        for b in m.bridges:
+            b.high = True
+        tiles = m.tiles
+        ship = bytearray(N)
+        for i in range(N):
+            tt = tiles[i]
+            if tt == WATER or (tt == BRIDGE and m._bridge_of[i] >= 0):
+                ship[i] = 1
+        comp = [0] * N
+        sizes = [0]
+        for s0 in range(N):
+            if not ship[s0] or comp[s0]:
+                continue
+            lab = len(sizes)
+            comp[s0] = lab
+            st = [s0]
+            cnt = 0
+            while st:
+                i = st.pop()
+                cnt += 1
+                x, y = i % n, i // n
+                for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, y > 0), (i + n, y < n - 1)):
+                    if ok and ship[j] and not comp[j]:
+                        comp[j] = lab
+                        st.append(j)
+            sizes.append(cnt)
+        # a deck over dry land (no water under it) is no water body
+        wet = set(comp[i] for i in range(N) if ship[i] and tiles[i] == WATER)
+        for i in range(N):
+            if ship[i] and comp[i] not in wet:
+                ship[i] = 0
+                comp[i] = 0
+        if len(wet) <= 1:
+            return
+        main = max(wet, key=lambda c: (sizes[c], -c))
+        starts = [self.start_centre(p) for p in range(self.np)]
+        okt = (SAND, DIRT, ROCK, ROAD, RUBBLE)
+        # ford cost per tile and tier: 0 = never.  Tier 0 keeps off railways,
+        # plateaus and ramps; tier 1 crosses them (dearer); tier 2 also comes
+        # closer to the starts
+        base = [0] * N
+        dear = [0] * N
+        near = [0] * N
+        keep_far, keep_near = SHALLOW_START_KEEP ** 2, SHALLOW_START_NEAR ** 2
+        blocked = bytearray(N)
+        # (and a margin: tall scenery reaches up to three tiles north)
+        for r in list(m.ruins) + list(m.landmarks):
+            for y in range(max(0, r.ty - 3), min(n, r.ty + r.h + 1)):
+                for x in range(max(0, r.tx - 1), min(n, r.tx + r.w + 1)):
+                    blocked[y * n + x] = 1
+        for i in range(N):
+            if (tiles[i] not in okt or blocked[i] or m._field_of[i] >= 0
+                    or m._landmark_of[i] >= 0):
+                continue
+            x, y = i % n + 0.5, i // n + 0.5
+            d2 = min((x - a) ** 2 + (y - b) ** 2 for a, b in starts)
+            if d2 <= keep_near:
+                continue
+            c = 3 if tiles[i] == ROAD else 2
+            rough = bool(m.rail[i] or m.levels[i] or m.ramps[i])
+            if d2 > keep_far and not rough:
+                base[i] = c
+            if d2 > keep_far:
+                dear[i] = c + (10 if rough else 0)
+            near[i] = c + (10 if rough else 0) + (0 if d2 > keep_far else 20)
+        tiers = (base, dear, near)
+        shallow = m.shallow
+
+        def neigh(i):
+            x, y = i % n, i // n
+            if x > 0:
+                yield i - 1
+            if x < n - 1:
+                yield i + 1
+            if y > 0:
+                yield i - n
+            if y < n - 1:
+                yield i + n
+
+        nbody = len(wet)
+        while True:
+            # the water ships reach from the main body (fords included)
+            reach = bytearray(N)
+            joined = set()
+            st = [i for i in range(N) if comp[i] == main]
+            for i in st:
+                reach[i] = 1
+            while st:
+                i = st.pop()
+                if ship[i]:
+                    joined.add(comp[i])
+                for j in neigh(i):
+                    if not reach[j] and (ship[j] or shallow[j]):
+                        reach[j] = 1
+                        st.append(j)
+            if len(joined) >= nbody:
+                break
+            # Dijkstra from there over allowed land to the first tile
+            # touching another body
+            seeds = [i for i in range(N) if reach[i]]
+            hit = None
+            for cost in tiers:
+                dist = {i: 0 for i in seeds}
+                prev = {}
+                pq = [(0, i) for i in seeds]
+                heapq.heapify(pq)
+                while pq:
+                    d, i = heapq.heappop(pq)
+                    if d > dist.get(i, 1 << 30):
+                        continue
+                    if d > 0:
+                        other = next((comp[j] for j in neigh(i)
+                                      if ship[j] and comp[j] not in joined), None)
+                        if other is not None:
+                            hit = (i, other)
+                            break
+                    for j in neigh(i):
+                        cj = cost[j]
+                        if not cj or reach[j]:
+                            continue
+                        nd = d + cj
+                        if nd < dist.get(j, 1 << 30):
+                            dist[j] = nd
+                            prev[j] = i
+                            heapq.heappush(pq, (nd, j))
+                if hit is not None:
+                    break
+            if hit is None:
+                # the rest cannot be reached: dry it up
+                for i in range(N):
+                    if ship[i] and comp[i] not in joined and tiles[i] == WATER:
+                        tiles[i] = DIRT
+                        m.deep[i] = 0
+                        ship[i] = 0
+                break
+            i = hit[0]
+            path = []
+            while i in prev:
+                path.append(i)
+                i = prev[i]
+            for i in path:
+                shallow[i] = 1
+            for i in path:                # widen: a ford three tiles wide
+                for j in neigh(i):
+                    if base[j] and not ship[j]:
+                        shallow[j] = 1
 
     def _store_water(self) -> None:
         """Copy the water layout results onto the map (derived data:
