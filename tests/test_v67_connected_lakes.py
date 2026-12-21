@@ -24,7 +24,7 @@ def _water(m):
     (1, "medium", 2), (6, "small", 2), (4, "medium", 2), (1, "large", 3),
     (2, "large", 4), (8, "huge", 4)])
 def test_lakes_water_is_one_body_and_nothing_dries(seed, size, players):
-    m = GameMap.generate(seed, size, players, water="lakes", generator=GENERATOR_VERSION)
+    m = GameMap.generate(seed, size, players, water="lakes", generator=6)
     assert GENERATOR_VERSION >= 6
     assert len(_wet_bodies(m)) == 1
     old = GameMap.generate(seed, size, players, water="lakes", generator=5)
@@ -34,7 +34,7 @@ def test_lakes_water_is_one_body_and_nothing_dries(seed, size, players):
 
 
 def test_fords_are_land_for_ground_units_and_water_for_ships():
-    m = GameMap.generate(4, "medium", 2, water="lakes", generator=GENERATOR_VERSION)
+    m = GameMap.generate(4, "medium", 2, water="lakes", generator=6)
     n = m.width
     fords = [(i % n, i // n) for i in range(n * n) if m.shallow[i]]
     assert fords
@@ -59,7 +59,7 @@ def test_other_water_levels_and_old_generators_have_no_fords():
 
 def test_a_ship_sails_through_a_ford_and_buildings_stay_off_it():
     from wasteland.world import World
-    w = World(4, "medium", "coalition", fog_of_war=False, water="lakes")
+    w = World(4, "medium", "coalition", fog_of_war=False, water="lakes", generator=6)
     m = w.map
     n = m.width
     fords = [(i % n, i // n) for i in range(n * n) if m.shallow[i]]

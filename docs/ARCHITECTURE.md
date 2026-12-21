@@ -5293,3 +5293,25 @@ Request: "When the map is with lakes, all the water shall still be connected".
 - Terrain (`terrain.py`): `_draw_shallows` paints thin water with soft banks and ripples over the
   ground, no decals on fords; the minimap tints them towards water.
 - Tests: `tests/test_v67_connected_lakes.py`.
+
+
+## 68. Lakes joined by water channels
+Request: "There are still two big lakes independent of each other and they are circled around the
+center. The map in general does not need symmetric appearance".
+- `GENERATOR_VERSION` 7 (generator 6 saves regenerate as before). Section 67's fords joined the
+  crescents of an "inland_ring" map, but only by a thin ford that hardly reads as water.
+- `_Generator._channel_lakes` (end of `add_lakes`): ponds under `LAKE_POND_MAX` (60) tiles that are
+  not lake / river network water dry up; then every other lake is joined to the largest by the
+  cheapest channel (discs of `LAKE_CHANNEL_R`, network water `keep_water`), at least
+  `LAKE_CHANNEL_START_KEEP` (18) tiles from every start and off the map edge. Not symmetric.
+- A channel must not cut the land (`_land_cut_key`: the land areas of 30+ tiles and every start in
+  one area, with all water a wall). If it would, up to `LAKE_CHANNEL_TRIES` other routes are tried
+  (the middle of the failed one is banned). If every route cuts (a ring of lakes whose rivers reach
+  the map edge), the shortest is dug anyway and a bridge is planned over its middle:
+  `place_channel_bridges` builds it with the other crossings (a "river" bridge, two lanes where
+  they fit, high as every "lakes" bridge). So the "every start joined with every bridge down" rule of
+  section 48 no longer holds on generator 7 lakes maps; bulldozers rebuild bridges.
+- Section 67's `join_lake_water` stays as the safety net after the later steps. Sweep (96 maps, 2-4
+  players, small to huge): one water body and every base reachable by ground on all; 8 maps still
+  needed a short ford.
+- Tests: `tests/test_v68_lake_channels.py`; section 67's tests now pin generator 6.
