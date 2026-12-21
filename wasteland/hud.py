@@ -3911,7 +3911,7 @@ class Sidebar:
             blit_text(surf, "NO SELECTION", (r.centerx, r.y + 22), 14, Theme.TEXT_DIM, bold=True,
                       anchor="center")
             lines = ["Left-click: select", "Drag: select units", "Right-click: move / attack",
-                     "Middle-drag / arrows: scroll", "Ctrl+1-9: groups   H: home"]
+                     "Middle-drag / arrows: scroll", "Ctrl+1-9: groups (+Shift: add)   H: home"]
             y = r.y + 46
             for ln in lines:
                 if y > r.bottom - 18:

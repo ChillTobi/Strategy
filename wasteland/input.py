@@ -860,11 +860,20 @@ class InputController:
         else:
             self.selection = {e.id}
 
-    def select_same_type_on_screen(self, e) -> None:
-        """Double click: all own units of ``e``'s role inside the view."""
+    def select_same_type_on_screen(self, e, add: bool = False) -> None:
+        """Double click: all own units of ``e``'s role inside the view.
+
+        ``add`` (Shift + double click) keeps the current selection and adds
+        them to it - unless that selection holds a building or an enemy,
+        which is never merged with units.
+        """
         rect = self.camera.world_rect()
         units = self.world.units_in_rect(rect, self.pid)
-        self.selection = {u.id for u in units if u.role == e.role} | {e.id}
+        ids = {u.id for u in units if u.role == e.role} | {e.id}
+        if add and not self._mixed_selection():
+            self.selection |= ids
+        else:
+            self.selection = ids
 
     def box_select(self, screen_rect: pygame.Rect, shift: bool) -> None:
         """Box-select own units inside a rectangle given in screen pixels."""
@@ -1626,12 +1635,23 @@ class InputController:
     # ------------------------------------------------------------------
     # control groups
     # ------------------------------------------------------------------
-    def store_group(self, n: int) -> None:
+    def store_group(self, n: int, add: bool = False) -> None:
+        """Ctrl+n: the selection becomes control group ``n``; ``add``
+        (Ctrl+Shift+n) keeps the group's members and adds the selection.
+        A unit may be in several groups at once."""
         ids = self.own_unit_ids()
         if not ids:
             b = self.selected_building()
             ids = [b.id] if b is not None and b.owner == self.pid else []
         if ids:
+            if add:
+                w = self.world
+                old = [i for i in self.groups.get(n, [])
+                       if w.get(i) is not None or self._carried(i)]
+                ids = old + [i for i in ids if i not in old]
+                self.groups[n] = ids
+                self.game.notify(f"Group {n}: {len(ids)} units", "info")
+                return
             self.groups[n] = list(ids)
             self.game.notify(f"Group {n} assigned ({len(ids)})", "info")
 
@@ -2021,7 +2041,7 @@ class InputController:
         last_t, last_id = self._last_click
         if (e is not None and e.kind == "unit" and e.owner == self.pid and last_id == e.id
                 and self.time - last_t < DOUBLE_CLICK_TIME):
-            self.select_same_type_on_screen(e)
+            self.select_same_type_on_screen(e, add=shift)
             self._last_click = (-10.0, None)
             return
         self.click_select(e, shift)
@@ -2035,7 +2055,7 @@ class InputController:
         if pygame.K_1 <= k <= pygame.K_9:
             n = k - pygame.K_0
             if ctrl:
-                self.store_group(n)
+                self.store_group(n, add=shift)
             else:
                 self.recall_group(n, shift)
             return True
