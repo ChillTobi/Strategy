@@ -1502,6 +1502,72 @@ def _heavy_heli(f, P) -> UnitModel:
                      variants={"empty": m}, hook=hook)
 
 
+def _gunship(f, P) -> UnitModel:
+    """Gunship (section 71): a heavy four-prop aircraft - broad wing, four lift props on
+    nacelles, a side cannon and a gatling on the flank, nose glazing, tail fins."""
+    coal = f == "coalition"
+    m = Model()
+    hull_c = P.main if coal else P.rust
+    hull_c2 = P.main2 if coal else P.rust2
+    # fuselage: long rounded body + nose + glazing
+    prof = [(-3.4, 4.0), (-4.6, 6.4), (-4.6, 10.0), (-3.0, 12.0), (3.0, 12.0), (4.6, 10.0),
+            (4.6, 6.4), (3.4, 4.0)]
+    m.add(prism_x(prof, -20.0, 12.0, hull_c))
+    m.add(prism_x([(y * 1.04, 4.0 + (z - 4.0) * 1.04) for y, z in prof], -10.0, -6.5,
+                  (0, 0, 0), team=True))
+    m.add(hull([(12.0, -4.6, 6.4), (12.0, 4.6, 6.4), (12.0, -3.0, 12.0), (12.0, 3.0, 12.0),
+                (12.0, -3.4, 4.0), (12.0, 3.4, 4.0), (21.0, -2.0, 6.0), (21.0, 2.0, 6.0),
+                (20.0, -1.6, 9.0), (20.0, 1.6, 9.0)], hull_c2))
+    m.add(hull([(12.0, -3.0, 12.0), (12.0, 3.0, 12.0), (20.0, -1.6, 9.0), (20.0, 1.6, 9.0),
+                (13.0, -2.4, 13.6), (13.0, 2.4, 13.6), (17.0, -1.4, 11.6), (17.0, 1.4, 11.6)],
+               P.glass, shine=1.0))
+    # tail: boom, twin fins and a stabiliser
+    m.add(hull([(-20.0, -3.0, 5.0), (-20.0, 3.0, 5.0), (-20.0, -2.4, 10.0), (-20.0, 2.4, 10.0),
+                (-31.0, -1.0, 7.0), (-31.0, 1.0, 7.0), (-31.0, -0.8, 9.0), (-31.0, 0.8, 9.0)],
+               hull_c))
+    for sgn in (-1, 1):
+        m.add(box_at(-33.0, sgn * 5.0 - 0.5, 5.0, -26.0, sgn * 5.0 + 0.5, 15.0, hull_c2))
+    m.add(box_at(-33.0, -6.0, 8.6, -26.0, 6.0, 9.6, P.dark))
+    m.add(box_at(-32.4, -5.6, 14.0, -27.0, -4.4, 15.1, (0, 0, 0), team=True))
+    m.add(box_at(-32.4, 4.4, 14.0, -27.0, 5.6, 15.1, (0, 0, 0), team=True))
+    # the broad wing with the engine nacelles, struts and the four lift props
+    m.add(box_at(-8.0, -23.0, 8.0, 8.0, 23.0, 9.6, hull_c2))
+    m.add(box_at(-7.0, -23.2, 8.1, -3.0, -17.0, 9.7, (0, 0, 0), team=True))
+    m.add(box_at(-7.0, 17.0, 8.1, -3.0, 23.2, 9.7, (0, 0, 0), team=True))
+    hubs = [(8.0, -15.5), (8.0, 15.5), (-10.0, -15.5), (-10.0, 15.5)]
+    rotors = []
+    for i, (hx, hy) in enumerate(hubs):
+        m.add(cyl_between((hx - 4.0, hy, 11.2), (hx + 4.0, hy, 11.2), 2.4, 8, P.metal))
+        m.add(cyl_between((hx + 4.0, hy, 11.2), (hx + 5.2, hy, 11.2), 1.6, 8, P.black))
+        m.add(cylinder(1.0, 2.0, 6, P.gun, x=hx, y=hy, z=12.8))
+        m.add(beam((hx, hy, 9.4), (hx, hy, 11.4), 1.6, 1.6, P.dark))
+        rotors.append((hx, hy, 15.4, 8.6, 3 if i % 2 == 0 else -3))
+    m.add(beam((-6.0, -4.0, 9.0), (-6.0, -15.5, 9.6), 2.0, 1.2, P.metal))
+    m.add(beam((-6.0, 4.0, 9.0), (-6.0, 15.5, 9.6), 2.0, 1.2, P.metal))
+    # armament on the flanks: the side cannon (left) and the gatling cluster (right)
+    m.add(box_at(-6.0, 4.4, 5.0, 8.0, 7.0, 8.4, P.dark))
+    m.add(cyl_between((8.0, 5.8, 6.7), (19.5, 5.8, 6.7), 1.1, 8, P.gun))
+    m.add(cyl_between((19.5, 5.8, 6.7), (21.5, 5.8, 6.7), 1.5, 8, P.black))
+    m.add(box_at(-4.0, -7.0, 4.6, 6.0, -4.4, 8.0, P.dark))
+    for dy, dz in ((0.0, 0.0), (1.1, 1.0), (-1.1, 1.0), (0.0, 2.0)):
+        m.add(cyl_between((6.0, -5.8 + dy, 6.0 + dz), (15.5, -5.8 + dy, 6.0 + dz), 0.45, 5,
+                          P.gun))
+    m.add(cyl_between((15.5, -5.8, 7.0), (16.4, -5.8, 7.0), 1.3, 8, P.black))
+    # ammunition boxes, belly turret fairing and landing gear
+    m.add(box_at(-14.0, -5.6, 5.0, -8.0, -4.4, 7.4, P.hazard))
+    m.add(box_at(-14.0, 4.4, 5.0, -8.0, 5.6, 7.4, P.hazard))
+    m.add(box_at(12.0, -2.0, 2.4, 17.0, 2.0, 4.4, P.metal2))
+    for x, y in ((-10.0, -6.5), (-10.0, 6.5), (10.0, 0.0)):
+        m.add(beam((x, y, 4.0), (x, y, 1.6), 1.0, 1.0, P.gun))
+        m.add(_wheel(x, y * 1.12, 1.6, 1.4, P, 6, hub=False))
+    if not coal:                                                  # welded patch plates
+        for x0, y0, x1, y1 in ((-16.0, -4.7, -12.0, 4.7), (0.0, -4.7, 5.0, 4.7)):
+            m.add(box_at(x0, y0, 10.4, x1, y1, 12.2, P.plate))
+        m.add(box_at(-2.0, -22.6, 9.6, 6.0, -19.0, 10.4, P.rust3))
+        m.add(box_at(-2.0, 19.0, 9.6, 6.0, 22.6, 10.4, P.rust3))
+    return UnitModel(body=m, rotor=rotors[0], extra_rotors=rotors[1:], muzzle=(21.0, 6.7))
+
+
 def _recon_scanner(f, P) -> UnitModel:
     """Dropped recon scanner box: a small crate with a sensor mast (the view
     adds the blinking beacon and the radar ring)."""
@@ -2627,6 +2693,7 @@ _UNIT_BUILDERS = {
     "light_heli": _light_heli,
     "rocket_truck": _rocket_truck,
     "heavy_heli": _heavy_heli,
+    "gunship": _gunship,
     "sniper": lambda f, P: _infantry(f, P, "sniper"),
     "engineer": lambda f, P: _infantry(f, P, "engineer"),
     "recon_scanner": _recon_scanner,
@@ -3199,6 +3266,57 @@ def _heliport(f, P):
 
 
 # -- content update: towers, com station, repair station ----------------------
+
+def _airfield(f, P):
+    """Airfield (section 71): a 5 x 4 tile apron with a runway along the top, taxi lanes, three
+    parking bays, a control tower and a hangar row.  Take-off rolls west -> east."""
+    m = Model()
+    coal = f == "coalition"
+    slab = P.concrete if coal else P.concrete3
+    # base slab, runway strip, taxi lane and apron
+    m.add(box_at(0, 0, 0, 160, 128, 1.4, P.concrete3))
+    m.add(box_at(6, 18, 1.4, 154, 46, 2.2, P.dark))                    # runway
+    m.add(box_at(10, 31, 2.2, 150, 33, 2.5, P.white))                  # centre line (dashed below)
+    for x in range(12, 148, 18):
+        m.add(box_at(x + 12, 30.6, 2.5, x + 17.6, 33.4, 2.7, P.dark))
+    for x0, x1 in ((8, 14), (146, 152)):                                # thresholds
+        for y in range(21, 44, 5):
+            m.add(box_at(x0, y, 2.2, x1, y + 2.4, 2.6, P.white))
+    m.add(box_at(6, 18, 2.2, 154, 19.4, 2.7, P.hazard))                 # edge lines
+    m.add(box_at(6, 44.6, 2.2, 154, 46, 2.7, P.hazard))
+    m.add(box_at(6, 56, 1.4, 154, 112, 2.0, slab))                      # apron
+    for i, cx in enumerate((20.8, 50.4, 80.0, 109.6, 139.2)):             # five parking spots
+        m.add(box_at(cx - 13, 72, 2.0, cx + 13, 73.4, 2.3, P.white))
+        m.add(box_at(cx - 13, 106, 2.0, cx + 13, 107.4, 2.3, P.white))
+        m.add(box_at(cx - 13, 72, 2.0, cx - 11.6, 107.4, 2.3, P.white))
+        if i == 4:
+            m.add(box_at(cx + 11.6, 72, 2.0, cx + 13, 107.4, 2.3, P.white))
+        m.add(box_at(cx - 2.4, 86, 2.3, cx + 2.4, 94, 2.6,
+                     (0, 0, 0) if i % 2 == 0 else P.hazard, team=(i % 2 == 0)))
+    for x in (18, 142):                                                 # taxi connectors
+        m.add(box_at(x - 6, 46, 1.4, x + 6, 58, 2.1, slab))
+    m.add(box_at(6, 50, 2.1, 154, 52, 2.4, P.hazard))                   # taxi centre line
+    # control tower with a glazed cab and a radar mast (top right)
+    m.add(box_at(122, 4, 1.4, 140, 16, 20, P.main2 if coal else P.rust2))
+    m.add(box_at(121, 3, 20, 141, 17, 22, P.dark, tag="roof"))
+    m.add(box_at(120, 2, 22, 142, 18, 30, P.glass, shine=0.9))
+    m.add(box_at(119, 1, 30, 143, 19, 32, P.main if coal else P.rust, tag="roof"))
+    m.add(box_at(122, 16.4, 8, 140, 17, 12, (0, 0, 0), team=True))
+    m.add(cylinder(0.7, 12, 4, P.metal2, x=131, y=10, z=32, fragile=True))
+    m.add(box_at(127, 9, 44, 135, 11, 44.8, P.metal, fragile=True))
+    # hangar row and fuel tanks along the bottom edge
+    m.add(box_at(8, 114, 1.4, 118, 128, 13, P.concrete2 if coal else P.rust3))
+    m.add(prism_y([(8, 13), (13, 16.4), (113, 16.4), (118, 13)], 114, 128,
+                  P.roof if coal else P.rust, tag="roof"))
+    for x in (22, 56, 90):
+        m.add(box_at(x, 113.6, 1.4, x + 24, 114.4, 11, P.dark))
+    m.add(box_at(8, 113.8, 11.4, 118, 114.6, 12.8, (0, 0, 0), team=True))
+    for x, y in ((130, 118), (144, 118), (137, 104)):
+        m.add(cylinder(5.2, 9, 10, P.metal if coal else P.rust3, x=x, y=y, z=1.4))
+        m.add(cylinder(5.4, 1.6, 10, P.hazard, x=x, y=y, z=5.4))
+    m.add(_barrel(150, 124, 1.4, P, P.hazard))
+    return m, None, None, [(131, 10, 46, "steam")], 46.0
+
 
 def _cannon_tower(f, P):
     m = Model()
@@ -5246,6 +5364,7 @@ _BUILDING_BUILDERS = {
     "light_tower": _light_tower,
     "vehicle_factory": _vehicle_factory,
     "heliport": _heliport,
+    "airfield": _airfield,
     "com_station": _com_station,
     "repair_station": _repair_station,
     "cannon_tower": _cannon_tower,

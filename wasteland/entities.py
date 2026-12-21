@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Tuple
 
-from . import data
+from . import data, gunship
 from .settings import SIM_DT, TILE
 
 TAU = 2.0 * math.pi
@@ -737,6 +737,24 @@ class Unit(Entity):
         self.fortify_state = ""     # "" | "deploying" | "fortified" | "undeploying"
         self.fortify_t = 0.0        # s left of the current deploy / undeploy
         self.trophy_cd = 0.0        # s until the trophy system can fire again
+        # airfield / gunship (section 71): own state machine (``gunship.py``)
+        gs = d.gunship
+        self.gs_state = gunship.AIR if gs is not None else ""   # spawned directly: in the air
+        self.gs_home: Optional[int] = None      # airfield id
+        self.gs_slot = -1                       # parking slot held (-1: none)
+        self.gs_t = 0.0                         # s in the current ground state
+        self.gs_fuel = gs.fuel if gs is not None else 0.0     # s of flight left
+        self.gs_orbit: Optional[Tuple[float, float]] = None   # centre it circles
+        self.gs_follow: Optional[int] = None    # target whose position it circles
+        self.gs_back: Optional[Tuple[float, float]] = None    # fly out here after refuelling
+        self.gs_go = False                      # parked: take off as soon as the runway is free
+        self.gs_wait = ""                       # "runway" | "storm" | "oil": why it waits
+        self.gs_paid = False                    # the refuel is paid
+        self.gs_flares = gs.flares if gs is not None else 0
+        self.gs_flare_t = 0.0                   # s until the next flare charge
+        self.dock_spot = -1                     # helicopter on an airfield: its parking spot
+        if gs is not None:
+            self.z = float(data.HELI_ALTITUDE)
         self.hidden = False         # stealth: currently hidden from enemies
         # naval update 2 (section 51): the U-Boat's dive state, the Corvette's mine reload
         self.sub_state = "sub" if self.defn.submarine else ""   # "sub"|"surfacing"|"surf"|"diving"
@@ -906,11 +924,15 @@ class Unit(Entity):
                "sub_state", "sub_t", "sub_idle", "mine_cd", "mines", "mine_rl",
 
                # transport boat (section 52)
-               "shore_pos")
+               "shore_pos",
+               # airfield / gunship (section 71)
+               "gs_state", "gs_home", "gs_slot", "gs_t", "gs_fuel", "gs_orbit", "gs_follow",
+               "gs_back", "gs_go", "gs_wait", "gs_paid", "gs_flares", "gs_flare_t", "dock_spot")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
-                     "scoop_pos", "designate_pos", "storm_spot", "shore_pos")
+                     "scoop_pos", "designate_pos", "storm_spot", "shore_pos", "gs_orbit",
+                     "gs_back")
 
     def to_dict(self) -> dict:
         d = super().to_dict()
@@ -997,6 +1019,8 @@ class Unit(Entity):
 
     @property
     def air_layer(self) -> bool:
+        if self.defn.gunship is not None:       # on the airfield it is a ground target
+            return self.gs_state in gunship.AIRBORNE
         return self.defn.flying and not self.touchdown and not self.storm_down
 
     @property
@@ -1277,6 +1301,10 @@ class Unit(Entity):
 
     def needs_rearm(self, world) -> bool:
         """Is anything to reload on a heliport (ammo, bombs, scanner box)?"""
+        gs = self.defn.gunship
+        if gs is not None:      # section 71: fuel or ammunition used, and not already home
+            return (self.gs_state in gunship.AIRBORNE
+                    and (self.gs_fuel < gs.fuel - 0.5 or self.ammo < self.ammo_max))
         if self.ammo_max > 0 and self.ammo < self.ammo_max:
             return True
         bl = self.defn.bomb_load
@@ -1357,6 +1385,8 @@ class Unit(Entity):
         """Height (world z) an aircraft climbs / sinks to in its current state."""
         if not self.is_air:
             return 0.0
+        if self.defn.gunship is not None:
+            return self.z                       # (section 71: gunship.py sets the height)
         if self.storm_grounded:
             # sandstorm (section 27): down on the pad / the ground until it
             # ends - nothing else (a stop, a lost pad) makes it climb
@@ -1470,6 +1500,9 @@ class Unit(Entity):
             if b is not None and getattr(b, "docked_id", None) == self.id:
                 b.docked_id = None
             self.dock_id = None
+            self.dock_spot = -1
+            if b is not None and b.kind == "building" and b.defn.heli_spots:
+                world.refresh_dock(b)       # (airfield: another helicopter may still sit there)
         if self.rearm_id is not None:
             b = world.get(self.rearm_id)
             if b is not None and b.kind == "building" and self.id in b.pad_queue:
@@ -1693,7 +1726,9 @@ class Unit(Entity):
             self.acquire_t += ACQUIRE_INTERVAL
             scan = True
         order = self.order
-        if order == "move":
+        if d.gunship is not None:
+            gunship.update(self, world, dt, scan)
+        elif order == "move":
             self._update_move(world, dt, scan)
         elif order == "attack":
             self._update_attack(world, dt)
@@ -3920,7 +3955,7 @@ class Unit(Entity):
         ``"waiting"`` while queued in ``pad.pad_queue`` (hovering beside the
         pad) and ``"moving"`` otherwise.
         """
-        px, py = pad.pad_point()
+        px, py = pad.pad_point_for(self)
         dist = math.hypot(px - self.x, py - self.y)
         if self.dock_id == pad.id:
             if dist <= DOCK_EPS:
@@ -3937,8 +3972,9 @@ class Unit(Entity):
             if world.dock_free(pad, self) and (not q or q[0] == self.id):
                 if self.id in q:
                     q.remove(self.id)
-                pad.docked_id = self.id
+                world.claim_pad(pad, self)
                 self.dock_id = pad.id
+                px, py = pad.pad_point_for(self)
                 self.set_goal(world, px, py)
                 return "moving"
             if self.id not in q:
@@ -4508,6 +4544,8 @@ class Unit(Entity):
             return "Hovering with cargo"
         if self.defn.stealth is not None:
             return "Idle - hidden" if self.hidden else "Idle - revealed"
+        if self.defn.gunship is not None:
+            return ""           # (section 71: the gunship's own lines in the sidebar say it)
         return "Idle"
 
 
@@ -4635,6 +4673,12 @@ class Building(Entity):
         """World px of the pad centre (repair station apron, heliport pad)."""
         ox, oy = self.defn.pad_offset
         return (self.tx * TILE + ox, self.ty * TILE + oy)
+
+    def pad_point_for(self, u=None) -> Tuple[float, float]:
+        """The spot ``u`` lands on: on an airfield its own parking spot, else the pad."""
+        if self.defn.heli_spots and u is not None and u.dock_spot >= 0:
+            return gunship.spot_xy(self, u.dock_spot)
+        return self.pad_point()
 
     @property
     def radar_active(self) -> bool:

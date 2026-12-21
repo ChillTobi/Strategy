@@ -130,6 +130,38 @@ def sidebar_metrics(window_h: int) -> Tuple[int, int]:
     return w, w - 2 * PAD
 
 
+_GUNSHIP_STATE_TEXT = {
+    "parked": "Parked on the apron", "taxi_out": "Taxiing to the runway",
+    "roll": "Take-off roll", "air": "On patrol", "return": "Returning to the airfield",
+    "hold": "Waiting for the runway", "final": "On final approach",
+    "rollin": "Landing roll", "taxi_in": "Taxiing to the apron", "refuel": "Refuelling",
+}
+
+
+def _gunship_lines(gs: dict) -> list:
+    """Sidebar lines of a gunship (section 71): state, fuel, flares, what it waits for."""
+    out = [(_GUNSHIP_STATE_TEXT.get(gs.get("state", ""), ""), Theme.AMBER)]
+    f, fm = gs.get("fuel", 0.0), max(1.0, gs.get("fuel_max", 1.0))
+    out.append((f"Fuel {int(math.ceil(f))} s", Theme.TEXT if f > 0.25 * fm else
+                (Theme.WARN if f > 0.1 * fm else Theme.BAD)))
+    out.append(("bar", f / fm))
+    n, nm = gs.get("flares", 0), gs.get("flares_max", 0)
+    txt = f"Flares {n}/{nm}"
+    if n < nm:
+        txt += f" - next in {int(math.ceil(gs.get('flare_left', 0.0)))} s"
+    out.append((txt, Theme.TEXT if n else Theme.WARN))
+    wt = gs.get("wait")
+    if wt == "oil":
+        out.append((f"Waiting for {gs.get('cost', 800)} oil to refuel", Theme.BAD))
+    elif wt == "runway":
+        out.append(("Waiting for the runway", Theme.WARN))
+    elif wt == "storm":
+        out.append(("Sandstorm - stays on the ground", Theme.WARN))
+    elif gs.get("refuel"):
+        out.append(("bar", gs["refuel"]))
+    return out
+
+
 def _mmss(t: float) -> str:
     """``m:ss`` (rounded up): the sandstorm countdowns."""
     t = max(0, int(math.ceil(t - 1e-6)))
@@ -1977,7 +2009,8 @@ class Sidebar:
             if not b.status:
                 b.status = "FULL" if fliers else "-"
         elif not b.status:
-            b.status, b.status_col = "TO HELIPORT", Theme.TEXT_DIM
+            gsh = any(u.defn.gunship is not None for u in fliers)
+            b.status, b.status_col = ("TO AIRFIELD" if gsh else "TO HELIPORT"), Theme.TEXT_DIM
 
     def _refresh_salvo(self, b: ActionButton, units) -> None:
         world = self.game.world
@@ -4364,6 +4397,9 @@ class Sidebar:
         if lt:
             lines.append((f"Scanning: {int(math.ceil(lt.get('left', 0.0)))} s left", Theme.AMBER))
             lines.append(("bar", lt.get("left", 0.0) / max(1.0, lt.get("total", 1.0))))
+        gs = st.get("gunship")
+        if gs:
+            lines.extend(_gunship_lines(gs))
         am = st.get("ammo")
         if am:
             a, m = am.get("ammo", 0), am.get("max", 0)

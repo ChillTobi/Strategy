@@ -249,6 +249,11 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               burst=2, turret=True),
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
     WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
+    # Gunship (section 71): side-mounted cannon and gatling, ground and ships only
+    WeaponDef("gunship_cannon", "Side Cannon", 60, 8.0, 1.8, "cannon", "shell", 520,
+              splash=26, turret=True, homing=False, splash_falloff=0.8),
+    WeaponDef("gunship_gatling", "Gatling", 8, 6.5, 0.14, "autocannon", "bullet", 1000,
+              turret=True),
     WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 10.125, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
     # balance pass: the IFV's own cannon - the main building's warhead, but
@@ -591,6 +596,45 @@ class ScannerDef:
 
 
 @dataclass(frozen=True)
+class GunshipDef:
+    """Gunship (Raiders, section 71): a heavy aircraft that circles a point, shooting every
+    ground unit and ship in reach.  It burns ``fuel`` s of flight, then must land on its
+    airfield, which refuels and reloads it for ``refuel_cost`` oil.  ``flares`` charges
+    decoy incoming rockets; each reloads in ``flare_reload`` s."""
+    fuel: float = 90.0              # s of flight
+    refuel_cost: int = 800          # oil per landing refuel
+    refuel_time: float = 8.0        # s on the apron
+    orbit_radius: float = 3.4       # tiles
+    taxi_time: float = 3.0          # s: apron -> runway
+    roll_time: float = 3.0          # s: runway -> lift-off (and the landing roll)
+    flares: int = 2                 # charges
+    flare_reload: float = 20.0      # s per charge
+    flare_range: float = 5.0        # tiles: a rocket this close is decoyed
+    bingo: float = 22.0             # s of fuel left (plus the way home) at which it turns back
+
+    @property
+    def orbit_px(self) -> float:
+        return self.orbit_radius * TILE
+
+    @property
+    def flare_px(self) -> float:
+        return self.flare_range * TILE
+
+
+# Airfield geometry (px relative to the footprint's top-left; the footprint is 5 x 4 tiles):
+# the runway runs west -> east along the second tile row, the apron (parking slots) below it
+AIRFIELD_FOOTPRINT = (5, 4)
+AIRFIELD_RUNWAY_Y = 1.0         # tiles from the top: the runway centre line
+AIRFIELD_RUNWAY_X0 = 0.6        # tiles from the left: where the take-off roll starts / the landing ends
+AIRFIELD_RUNWAY_X1 = 4.4        # tiles from the left: the end of the runway (lift-off)
+AIRFIELD_APRON_Y = 2.8          # tiles from the top: the parking row
+#: the five parking spots on the apron (tiles from the left): a helicopter that lands to
+#: reload takes one, a gunship two side by side - helicopters block the gunships' bays
+AIRFIELD_SPOTS = (0.65, 1.575, 2.5, 3.425, 4.35)
+AIRFIELD_HELI_SPOTS = 5         # helicopters that can sit on the apron at once
+
+
+@dataclass(frozen=True)
 class DetectorDef:
     """Main building ability: every hidden unit within ``radius`` tiles (75% of a
     sniper shot) is uncovered for ``duration`` s, then ``cooldown`` s to recharge."""
@@ -834,6 +878,8 @@ class UnitDef:
     #: ground vehicles a boat carries (each takes ``BOAT_VEHICLE_SLOTS`` of the
     #: ``troop_capacity`` slots, an infantry unit takes 1); 0 = no vehicles
     vehicle_capacity: int = 0
+    # -- airfield / gunship (ARCHITECTURE.md section 71) -------------------------------
+    gunship: Optional[GunshipDef] = None   # fuel, circling flight, flares
 
     @property
     def sight_px(self) -> float:
@@ -1109,6 +1155,18 @@ _UNIT_BASE = {
                                    "to 8 infantry (lands to load and unload). Bomber: drops "
                                    "6 bombs in a line, rearms at a heliport. The mode is "
                                    "switched on a heliport."),
+    # -- airfield (section 71) ---------------------------------------------
+    "gunship": dict(category="air", armor="medium", hp=1100, speed=92, turn_rate=1.1,
+                    sight=11, cost=4000, build_time=40, produced_at=("airfield",),
+                    weapons=("gunship_cannon", "gunship_gatling"), radius=22, flying=True,
+                    ammo=420, ammo_reload=8.0, abilities=("land", "flares"),
+                    gunship=GunshipDef(), factions=("raiders",),
+                    description="Heavy four-prop aircraft with a side cannon and a gatling "
+                                "gun. Ordered to a point it circles it and shoots every "
+                                "ground unit and ship in reach (no aircraft). 90 s of fuel "
+                                "and limited ammunition: it lands on its airfield and "
+                                "refuels for 800 oil. Medium armour; 2 flares (20 s reload "
+                                "each) decoy incoming rockets. Rocket and flak fire hurts it."),
     # -- feature update 3 ----------------------------------------------------
     "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
                    sight=14, cost=800, build_time=12, produced_at=("barracks",),
@@ -1188,7 +1246,7 @@ _UNIT_NAMES = {
                       buggy="Scout Buggy", cannon_truck="Artillery", ifv="IFV",
                       aa_jeep="Skyguard Jeep", heavy="Bastion Tank",
                       light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Tank",
-                      heavy_heli="Atlas Heavy Copter", sniper="Sniper",
+                      heavy_heli="Atlas Heavy Copter", gunship="Gunship", sniper="Sniper",
                       engineer="Combat Engineer", recon_scanner="Recon Scanner",
                       flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
                       patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant",
@@ -1200,7 +1258,7 @@ _UNIT_NAMES = {
                     buggy="Dune Buggy", cannon_truck="Boomstick Truck",
                     aa_jeep="Flak Jeep", heavy="Scrap Crawler",
                     light_heli="Vulture Copter", rocket_truck="Screamer Truck",
-                    heavy_heli="Scrap Condor", sniper="Deadeye", engineer="Wrecker",
+                    heavy_heli="Scrap Condor", gunship="Gunship", sniper="Deadeye", engineer="Wrecker",
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
                     catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
                     sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Support Barge",
@@ -1216,9 +1274,9 @@ _FACTION_MODS = {
     "raiders": (0.85, 1.12, 0.90, 0.92),
 }
 # the oil economy costs the same for both factions (no faction discount)
-_FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank", "landing_craft")
+_FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank", "landing_craft", "gunship")
 _FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir", "harbor",
-                        "sea_oil_rig", "sea_wall")
+                        "sea_oil_rig", "sea_wall", "airfield")
 
 # faction-unique heavy weapons
 _HEAVY_WEAPONS = {"coalition": ("heavy_cannon",), "raiders": ("rocket_pods",)}
@@ -1388,6 +1446,9 @@ class BuildingDef:
     pad_tiles: Tuple[Tuple[int, int], ...] = ()  # footprint tiles (dx, dy) ground units
                                    # can drive on (not blocked); the pad centre is their middle
     rearms_aircraft: bool = False  # heavy helicopters reload their bombs on it
+    #: > 0: a landing field with this many parking spots instead of one pad (the airfield,
+    #: section 71); every helicopter on it holds one spot
+    heli_spots: int = 0
     # -- feature update 3 ---------------------------------------------------
     wall: bool = False             # wall segment: drag-placed in lines, drawn connected
     auto_target: bool = True       # False: enemies never auto-acquire it (walls)
@@ -1519,6 +1580,17 @@ _BUILDING_BASE = {
                      researches=("tank_destroyer",), rearms_aircraft=True,
                      description="Builds helicopters; one helicopter at a time lands on its "
                                  "pad to rearm, reload or switch mode. Requires {barracks}."),
+    # -- airfield (section 71) -----------------------------------------------
+    "airfield": dict(footprint=AIRFIELD_FOOTPRINT, hp=1800, cost=3000, build_time=34, power=-50,
+                     sight=7, prereqs=("barracks",), produces=("gunship",),
+                     factions=("raiders",), rearms_aircraft=True, heli_spots=AIRFIELD_HELI_SPOTS,
+                     description="Runway and apron, five times the size of a heliport. Builds "
+                                 "and houses Gunships: they take off after a taxi and a "
+                                 "take-off roll, and land here to refuel for 800 oil. "
+                                 "Helicopters can land on its apron to reload too (up to "
+                                 "5 at once) but they take up the room the Gunships need "
+                                 "(a Gunship takes two of the five spots, a helicopter "
+                                 "one). Requires {barracks}."),
     # -- content update ------------------------------------------------------
     "com_station": dict(footprint=(2, 2), hp=900, cost=800, build_time=16, power=-40, sight=10,
                         prereqs=("barracks",), provides_radar=True,
@@ -1632,7 +1704,7 @@ ALL_BUILDING_ROLES = tuple(_BUILDING_BASE)
 _CONSTRUCTION_ORDER = ("power_plant", "refinery", "oil_rig", "barracks", "light_tower",
                        "vehicle_factory", "heliport", "com_station", "repair_station",
                        "cannon_tower", "flak_tower", "science_center", "missile_launcher",
-                       "main_building", "concrete_wall", "oil_reservoir", "harbor",
+                       "airfield", "main_building", "concrete_wall", "oil_reservoir", "harbor",
                        "sea_oil_rig", "sea_wall")
 
 #: Roles whose 3D models / icons the GFX owner still has to add
@@ -1664,6 +1736,7 @@ _BUILDING_NAMES = {
                       flak_tower="Flak Tower", concrete_wall="Concrete Wall",
                       science_center="Science Center", oil_reservoir="Oil Reservoir",
                       missile_launcher="Cruise Missile Launcher", harbor="Main Dock",
+                      airfield="Airfield",
                       sea_oil_rig="Sea Oil Rig", sea_wall="Concrete Sea Wall",
                       garrison_low="Watch Post", garrison_mid="Fortified House",
                       garrison_high="Bunker Tower", **_LANDMARK_NAMES),
@@ -1674,7 +1747,7 @@ _BUILDING_NAMES = {
                     repair_station="Grease Pit", cannon_tower="Thumper Tower",
                     flak_tower="Sky Shredder", concrete_wall="Scrap Wall",
                     science_center="Tinker Lab", missile_launcher="Scrap Missile Rack",
-                    oil_reservoir="Fuel Tank", harbor="Scrap Dock",
+                    oil_reservoir="Fuel Tank", harbor="Scrap Dock", airfield="Scrap Airfield",
                     sea_oil_rig="Sea Derrick", sea_wall="Scrap Sea Wall",
                     garrison_low="Lookout Shack", garrison_mid="Scrap Fort",
                     garrison_high="Junk Citadel", **_LANDMARK_NAMES),

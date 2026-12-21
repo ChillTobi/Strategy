@@ -5472,3 +5472,63 @@ anti-aircraft job (it defends the base on its way to the dock).
 
 Main's anti-air posts (section 70) fortify up to `aa_posts` home Longbows first: a
 deck Longbow is only taken when one more than that stands at home.
+
+
+## 72. Airfield and Gunship (Rust Raiders)
+
+Request: a Raiders-only *airfield* (5 x the size of a heliport, 3000 oil) that houses a new
+heavy aircraft, the *Gunship* (4000 oil; both prices flat, no Raiders discount): four props, a
+cannon and a gatling; limited flight time (90 s) and ammunition; circles a point and attacks
+every unit or ship; medium armour; 2 flares against rockets (20 s reload each); can be
+designated; 3 s taxi + 3 s roll before lift-off. Follow-up: helicopters may land on the airfield
+to reload (at most 5) - and they block the Gunships' parking.
+
+* **Data** (`data.py`): `GunshipDef` (`fuel` 90, `refuel_cost` 800, `refuel_time` 8, `orbit_radius`
+  3.4 tiles, `taxi_time` 3, `roll_time` 3, `flares` 2, `flare_reload` 20, `flare_range` 5 tiles,
+  `bingo` 22 s) on `UnitDef.gunship`; weapons `gunship_cannon` (60 dmg, 8 tiles, 1.8 s, blast)
+  and `gunship_gatling` (8 dmg, 6.5 tiles, 0.14 s, autocannon), both `targets_air=False`;
+  the unit `gunship` (`armor="medium"`, `flying`, `ammo` 420, `factions=("raiders",)`); the
+  building `airfield` (footprint `AIRFIELD_FOOTPRINT` 5 x 4, barracks, -50 power, `produces`
+  gunship, `rearms_aircraft`, `heli_spots` 5). Airfield geometry constants `AIRFIELD_RUNWAY_*`,
+  `AIRFIELD_APRON_Y`, `AIRFIELD_SPOTS` (five parking spots, tiles from the left).
+* **State machine** (`wasteland/gunship.py`, called from `Unit.update` instead of the order
+  dispatch; fields `gs_*` on `Unit`, saved): `parked -> taxi_out (3 s) -> roll (3 s, lift-off in
+  the last third) -> air`; `air -> return -> hold -> final -> rollin (3 s) -> taxi_in (3 s) ->
+  refuel -> parked`. Orders go through `World.split_gunships` at the top of `cmd_move`,
+  `cmd_attack`, `cmd_attack_move`, `cmd_stop`, `cmd_patrol` (ignored), `cmd_land`, `cmd_rearm`:
+  move / attack-move / attack set `gs_orbit` (attack: `gs_follow`, the circle follows the
+  target), a parked gunship takes off when the runway is free; LAND = home and stay; RELOAD =
+  home, refuel and out again (`gs_back`). `air_layer` is True only while airborne, so a parked
+  gunship is a ground target and flak / AA fire cannot hit it there.
+* **Flight**: the unit steers itself (turn rate limited) around `gs_orbit`, aiming at the point
+  `ORBIT_STEP` ahead on the circle; `_aim` picks the followed target or `find_target`. Fuel
+  runs down while airborne; at `bingo` + the flight time home (or an empty magazine) it turns
+  back (`gs_back` keeps its circle). `hold` circles clockwise around the approach point (its
+  north point is the approach point, flying east) until the runway and a bay are free, then
+  `final` glides straight to the runway start. Fuel 0 in the air: `gunship_crash` and `kill`.
+  No airfield left: it circles on until the fuel is out; parked / taxiing ones die with the
+  airfield. A sandstorm calls airborne gunships home (they ignore the forced-landing code) and
+  keeps them parked.
+* **Refuel**: on the apron `refuel` waits (`gs_wait == "oil"`) until the owner has 800 oil, pays
+  once, works `refuel_time` s, then fuel and magazine are full (`reloaded`, `gunship_refuel`).
+* **Flares**: `gunship.flare_defence` (every tick, from `World.update`): an enemy `rocket` /
+  `missile` projectile aimed at an airborne gunship within `flare_range` is destroyed, one
+  charge used (`flare` event: effect + sound); charges come back one at a time (`gs_flare_t`).
+* **Designation**: `_designatable` already accepted any visible enemy unit, so a Coalition
+  sniper can designate a flying gunship (test).
+* **Parking and helicopters**: the apron has five spots; `gunship.spots_used` counts two per
+  gunship in `SLOT_STATES` (its bay `gs_slot` = the left spot) and one per helicopter whose
+  `dock_id` is the airfield (`Unit.dock_spot`). `BuildingDef.heli_spots` marks a multi-spot
+  landing field: `World.dock_free` / `claim_pad` / `refresh_dock` / `nearest_rearm_pad`,
+  `Building.pad_point_for` and `Unit._land_on` / `release_dock` are spot aware (a heliport
+  keeps its single pad). Helicopters take the far-end spot first; the sixth waits in the
+  normal pad queue. Production of a gunship waits (`item["wait"] = "room"`) while no two
+  neighbouring spots are free, and a returning gunship circles in `hold` until a bay is free.
+* **UI**: the sidebar shows the state, a fuel bar, the flares and what it waits for
+  (`world.ability_state` -> `"gunship"`, `hud._gunship_lines`); LAND / RELOAD work (RELOAD
+  reads "TO AIRFIELD"); no PATROL button; a fuel bar and one pip per flare charge under the
+  unit; models `_gunship` (four lift props, side cannon, gatling) and `_airfield` (runway,
+  taxi lane, five apron spots, control tower, hangar); `flare`, `gunship_*` sounds / effects.
+* The AI does not build or fly gunships (it builds no airfield); its helicopters may land on an
+  airfield like on a heliport.
+* Tests: `tests/test_v71_airfield_gunship.py` (the file name predates the section number).

@@ -2773,6 +2773,12 @@ class SoundManager:
                 self.play("crush", 1.0, x, y)
             elif t == "intercept":
                 self.play("zap", 1.0, x, y)
+            elif t == "flare":
+                self.play("zap", 0.8, x, y)             # (section 71: a flare pops)
+            elif t in ("gunship_taxi", "gunship_liftoff", "gunship_landed"):
+                self.play("clunk", 0.6, x, y)
+            elif t == "gunship_refuel":
+                self.play("winch", 0.8, x, y)
             elif t == "barrel_impact":
                 self.play("barrel_impact", 1.0, x, y)
             elif t == "mine_laid":
