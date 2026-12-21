@@ -29,7 +29,7 @@ from typing import Dict, List, Optional, Tuple
 
 import pygame
 
-from . import data
+from . import data, upgrade_icons
 from .input import MINIMAP_TARGET_MODES
 from .settings import MINIMAP_SIZE, SIDEBAR_W, TILE
 from .ui_widgets import (Button, Theme, blit_text, draw_rivet, draw_tooltip, fit_text,
@@ -679,148 +679,17 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
         return
 
 
-#: (glyph, colour) of the research buttons' pictures
-_UPGRADE_GLYPHS = {"cannon_150mm": "shell", "drill_improvement": "drill",
-                   "recon_drop": "scanner", "medic_training": "medic",
-                   "trophy_system": "trophy", "napalm": "flame", "heavy_armor": "plates",
-                   "dozer_blade": "plates", "tank_destroyer": "rockets",
-                   "hollow_point": "rockets", "uranium_ammo": "shell",
-                   "advanced_shells": "shell"}
 _upgrade_icons: Dict[tuple, pygame.Surface] = {}
 
 
 def upgrade_icon(uid: str, faction: str, size: Tuple[int, int]) -> pygame.Surface:
-    """Picture of a research button: a gradient plate with a big symbol."""
+    """Picture of a research button (see :mod:`wasteland.upgrade_icons`)."""
     size = (int(size[0]), int(size[1]))
     key = (uid, faction, size)
     img = _upgrade_icons.get(key)
     if img is not None:
         return img
-    w, h = size
-    img = pygame.Surface(size, pygame.SRCALPHA)
-    fc = data.FACTIONS[faction].color if faction in data.FACTIONS else Theme.AMBER
-    for y in range(h):
-        t = y / max(1, h - 1)
-        c = tuple(int(a + (b - a) * t) for a, b in zip((62, 58, 50), (20, 19, 18)))
-        pygame.draw.line(img, c, (0, y), (w - 1, y))
-    cx, cy = w // 2, max(10, (h - 16) // 2 + 2)
-    k = max(0.7, min(1.6, (h - 18) / 30.0))
-    dark = (12, 10, 8)
-    col = (236, 196, 110)
-    kind = _UPGRADE_GLYPHS.get(uid, "")
-    pygame.draw.circle(img, (255, 236, 200, 28), (cx, cy), int(20 * k))
-    if kind == "shell":
-        body = pygame.Rect(0, 0, int(10 * k), int(26 * k))
-        body.center = (cx, cy + int(2 * k))
-        tip = [(body.x, body.y + int(6 * k)), (body.centerx, body.y - int(5 * k)),
-               (body.right, body.y + int(6 * k))]
-        pygame.draw.rect(img, dark, body.inflate(4, 4))
-        pygame.draw.polygon(img, dark, tip, 0)
-        pygame.draw.rect(img, (200, 160, 70), body)
-        pygame.draw.polygon(img, (230, 220, 200), tip)
-        pygame.draw.line(img, (120, 80, 30), (body.x, body.bottom - int(6 * k)),
-                         (body.right - 1, body.bottom - int(6 * k)), 2)
-        blit_text(img, "150", (cx, body.bottom + 1), max(9, int(9 * k)), col, bold=True,
-                  anchor="midtop", shadow=False)
-    elif kind == "drill":
-        top, bot = cy - int(13 * k), cy + int(12 * k)
-        for dx in (-1, 1):
-            pygame.draw.line(img, dark, (cx, top), (cx + dx * int(9 * k), bot), 4)
-            pygame.draw.line(img, col, (cx, top), (cx + dx * int(9 * k), bot), 2)
-        for i in range(1, 4):
-            yy = top + (bot - top) * i // 4
-            hw = int(9 * k) * i // 4
-            pygame.draw.line(img, col, (cx - hw, yy), (cx + hw, yy), 1)
-        pygame.draw.ellipse(img, (20, 16, 12), (cx - int(12 * k), bot, int(24 * k), int(6 * k)))
-        pygame.draw.polygon(img, (250, 200, 70), [(cx + int(10 * k), cy - int(4 * k)),
-                                                   (cx + int(16 * k), cy - int(10 * k)),
-                                                   (cx + int(16 * k), cy + int(2 * k))])
-    elif kind == "scanner":
-        box = pygame.Rect(0, 0, int(20 * k), int(14 * k))
-        box.center = (cx - int(2 * k), cy + int(5 * k))
-        pygame.draw.rect(img, dark, box.inflate(4, 4))
-        pygame.draw.rect(img, (150, 140, 110), box)
-        pygame.draw.line(img, (230, 230, 220), (box.right - 4, box.y),
-                         (box.right + int(4 * k), cy - int(13 * k)), 2)
-        pygame.draw.circle(img, (255, 80, 60), (box.right + int(4 * k), cy - int(13 * k)), 3)
-        for rr in (6, 10):
-            arc = pygame.Rect(0, 0, int(2 * rr * k), int(2 * rr * k))
-            arc.center = (box.right + int(4 * k), cy - int(13 * k))
-            pygame.draw.arc(img, (120, 230, 255), arc, math.radians(-40), math.radians(40), 2)
-    elif kind == "medic":
-        r = int(11 * k)
-        pygame.draw.circle(img, dark, (cx, cy), r + 2)
-        pygame.draw.circle(img, (70, 170, 90), (cx, cy), r)
-        bar = max(3, int(5 * k))
-        pygame.draw.rect(img, (240, 240, 240), (cx - bar // 2, cy - r + 3, bar, 2 * r - 6))
-        pygame.draw.rect(img, (240, 240, 240), (cx - r + 3, cy - bar // 2, 2 * r - 6, bar))
-        blit_text(img, "+", (cx + r + 3, cy - r), max(10, int(12 * k)), col, bold=True,
-                  shadow=False)
-    elif kind == "trophy":
-        pts = [(cx - int(11 * k), cy - int(10 * k)), (cx + int(11 * k), cy - int(10 * k)),
-               (cx + int(11 * k), cy), (cx, cy + int(13 * k)), (cx - int(11 * k), cy)]
-        pygame.draw.polygon(img, dark, [(x + 1, y + 2) for x, y in pts])
-        pygame.draw.polygon(img, (110, 120, 100), pts)
-        pygame.draw.polygon(img, col, pts, 2)
-        # an intercepted rocket above it
-        rx, ry = cx + int(10 * k), cy - int(15 * k)
-        pygame.draw.line(img, (230, 230, 220), (rx - int(8 * k), ry + int(5 * k)), (rx, ry), 2)
-        pygame.draw.circle(img, (255, 190, 60), (rx + 2, ry - 1), max(3, int(4 * k)))
-        pygame.draw.circle(img, (255, 240, 200), (rx + 2, ry - 1), 1)
-    elif kind == "flame":
-        # a burning barrel: sticky fire on a drum
-        drum = pygame.Rect(0, 0, int(16 * k), int(14 * k))
-        drum.midbottom = (cx, cy + int(14 * k))
-        pygame.draw.rect(img, dark, drum.inflate(4, 4), border_radius=3)
-        pygame.draw.rect(img, (150, 50, 30), drum, border_radius=2)
-        for yy in (drum.y + drum.h // 3, drum.y + 2 * drum.h // 3):
-            pygame.draw.line(img, (70, 20, 12), (drum.x, yy), (drum.right - 1, yy), 2)
-        fl = [(drum.x - int(2 * k), drum.y + 1), (drum.x, drum.y - int(9 * k)),
-              (cx - int(3 * k), drum.y - int(5 * k)), (cx, drum.y - int(19 * k)),
-              (cx + int(4 * k), drum.y - int(7 * k)), (drum.right, drum.y - int(12 * k)),
-              (drum.right + int(2 * k), drum.y + 1)]
-        pygame.draw.polygon(img, dark, [(x + 1, y + 1) for x, y in fl])
-        pygame.draw.polygon(img, (240, 110, 30), fl)
-        core = [(cx - int(5 * k), drum.y + 1), (cx - int(2 * k), drum.y - int(6 * k)),
-                (cx, drum.y - int(12 * k)), (cx + int(3 * k), drum.y - int(5 * k)),
-                (cx + int(5 * k), drum.y + 1)]
-        pygame.draw.polygon(img, (255, 220, 110), core)
-    elif kind == "plates":
-        # a bulldozer blade with riveted armour plates welded on
-        blade = pygame.Rect(0, 0, int(28 * k), int(12 * k))
-        blade.center = (cx, cy + int(7 * k))
-        pygame.draw.rect(img, dark, blade.inflate(4, 4), border_radius=3)
-        pygame.draw.rect(img, (206, 166, 60), blade, border_radius=2)
-        pygame.draw.line(img, (110, 84, 34), (blade.x + 2, blade.bottom - 3),
-                         (blade.right - 3, blade.bottom - 3), 2)
-        for i, dx in enumerate((-9, 0, 9)):
-            pl = pygame.Rect(0, 0, int(9 * k), int(11 * k))
-            pl.midbottom = (cx + int(dx * k), blade.y + int(2 * k))
-            pygame.draw.rect(img, dark, pl.inflate(3, 3))
-            pygame.draw.rect(img, (120, 118, 112) if i != 1 else (140, 136, 126), pl)
-            for rx, ry in ((pl.x + 2, pl.y + 2), (pl.right - 3, pl.y + 2)):
-                pygame.draw.circle(img, (210, 206, 196), (rx, ry), 1)
-        pygame.draw.polygon(img, (250, 200, 70), [(cx + int(13 * k), cy - int(14 * k)),
-                                                   (cx + int(17 * k), cy - int(8 * k)),
-                                                   (cx + int(9 * k), cy - int(8 * k))])
-    elif kind == "rockets":
-        # three tank rockets side by side
-        for dx in (-9, 0, 9):
-            body = pygame.Rect(0, 0, int(6 * k), int(22 * k))
-            body.center = (cx + int(dx * k), cy + int(3 * k))
-            tip = [(body.x, body.y), (body.centerx, body.y - int(7 * k)), (body.right, body.y)]
-            pygame.draw.rect(img, dark, body.inflate(3, 3))
-            pygame.draw.polygon(img, dark, [(x, y + (-1 if y < body.y else 0)) for x, y in tip])
-            pygame.draw.rect(img, (170, 168, 160), body)
-            pygame.draw.polygon(img, (226, 90, 60), tip)
-            pygame.draw.polygon(img, (255, 200, 80), [(body.x + 1, body.bottom),
-                                                      (body.centerx, body.bottom + int(7 * k)),
-                                                      (body.right - 1, body.bottom)])
-    pygame.draw.line(img, (96, 90, 80), (0, 0), (w - 1, 0))
-    pygame.draw.line(img, (96, 90, 80), (0, 0), (0, h - 1))
-    pygame.draw.line(img, (10, 10, 10), (0, h - 1), (w - 1, h - 1))
-    pygame.draw.line(img, (10, 10, 10), (w - 1, 0), (w - 1, h - 1))
-    pygame.draw.line(img, fc, (1, h - 2), (w // 4, h - 2))
+    img = upgrade_icons.render(uid, faction, size)
     if len(_upgrade_icons) > 96:
         _upgrade_icons.clear()
     _upgrade_icons[key] = img
