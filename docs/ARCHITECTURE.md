@@ -5595,3 +5595,16 @@ to reload (at most 5) - and they block the Gunships' parking.
   says which: "Guns cold until the battle zone", "In the battle zone - guns hot",
   "Auto attack: shoots all the way".
 
+
+## 75. Naval, gunship and airfield graphics
+Request: "Improve the naval, gunship and airport graphics". Drawing only; no rule changed.
+- **Gunship:** new model (glazed nose with shark mouth, tapered wing, four nacelles, swept fin,
+  guns out of the starboard flank). `UnitModel.props` lists `(x, y, z, radius)` of forward-facing
+  propellers; `SpriteBank.props()` gives cached spinning or still sprites, and the view keeps them
+  still while the plane is parked or refuelling.
+- **Airfield:** markings, tyre marks, three round hangars, tower with a turning radar (`spinner`),
+  fuel dump. `models.AIRFIELD_LIGHTS` are the edge lights; `view._runway_lights` runs a bright pair
+  along the runway while the building is complete, enabled and powered.
+- **Ships and sea buildings:** more deck detail and lighter colours on the Oil Tanker, Corvette,
+  U-Boat, Landing Craft, Main Dock and Sea Oil Rig. `view._nav_lights` draws red (port) and green
+  (starboard) lights on ships and the gunship; never on a submerged or hidden boat.
