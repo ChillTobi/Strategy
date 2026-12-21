@@ -5232,3 +5232,30 @@ Armour is a riveted plate, Tank Destroyer and Hollow Point have a rocket and a
 mushrooming round, Sea Mines a spiked mine. The plate is lightly tinted by the
 faction colour. Purely visual; no effect on the simulation or saves.
 
+
+No route change for a tanker under fire from the shore, no escort for the landing craft outside
+a sealift, escorts are not counted toward a raid's size while they escort.
+
+## 65. Explosion sounds
+Request: "Improve the sound of explosions. Like when cannon bullets hit or rockets." Sound only;
+`SYNTH_VERSION` 14 -> 15 so the cached bank is rebuilt.
+- `sound._blast` has five new layers, all off by default (cannon shots and other users of
+  `_blast` sound as before): `kick` (one and a half cycles of a low sine: the pressure wave),
+  `body` (band-passed noise with a few ms attack: the fireball's "whoomp"), `crunch` (gravel and
+  metal torn up at the point of impact), `shrapnel` (short falling whistles of fragments) and
+  `fire` (a low roar plus crackle pops as the fireball burns out).
+- Retuned recipes: `impact` (cannon shell hit: kick, crunch, dirt, fragments), `rocket_hit` (more
+  fireball, fire crackle), `explosion_small/medium/large`, `bomb` and `missile_blast` (deeper kick,
+  bigger body, fragments, burning tail; the large ones echo twice).
+Tests: `tests/test_v65_explosion_sounds.py`.
+
+### 65.1 Built like a recording
+Feedback: "Still sounds flat". Measured: the energy sat in one 80-250 Hz hump (small speakers
+barely play it), heavy saturation squashed the dynamics (crest 2.5) and the tails died within
+0.4 s. `sound._boom(rng, size, crunch, fire, fragments, debris, echoes)` now builds every hit and
+explosion: an N-wave shock front that sets the peak (the rest sits below it, crest 3-5), a
+fireball of brown-pink noise centred at 300-1500 Hz with a closing low-pass, a low boom with its
+2nd and 3rd harmonics (heard on laptop speakers too), a rolling rumble, discrete terrain echoes
+(later = darker and quieter) and a diffuse tail; `size` 0 (shell hit, ~1.2 s) .. 1 (cruise
+missile, ~4.6 s) scales them. `impact`, `rocket_hit`, `explosion_*`, `bomb` and `missile_blast`
+use it; `SYNTH_VERSION` 17. The `_blast` layers of 65 stay for other sounds.
