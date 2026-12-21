@@ -1845,6 +1845,15 @@ class InputController:
             return m.tile(x, y) == WATER and m.offshore_at(x, y) is not None
         if wm in ("shore", "partial") and m.tile(x, y) == WATER:
             return w.npf.terrain_passable(x, y)         # harbor / refinery may stand in the water
+        if wm == "dual":
+            # section 72: a crane puts the cannon tower / oil depot on water tiles, a
+            # bulldozer on land tiles
+            b = self._placement_builder(role)
+            wet = b is not None and bool(b.defn.naval)
+            if (m.tile(x, y) == WATER) != wet:
+                return False
+            if wet:
+                return w.npf.terrain_passable(x, y) and m.bridge_at(x, y) is None
         if role == "oil_rig":
             # oil tiles are closed to driving units (section 37), but a rig is built
             # right on them: judge the terrain, not the walking block
@@ -1852,6 +1861,27 @@ class InputController:
         if not w.ground_passable(x, y):
             return False
         return m.buildable(x, y)
+
+    def _builders_for(self, role: str, tx: Optional[int] = None,
+                      ty: Optional[int] = None) -> list:
+        """The selected builders that construct ``role`` at (tx, ty): support ships for a
+        sea building, or (the cannon tower / oil depot, "dual") where the tile is water;
+        bulldozers for the rest; all selected ones when none of the kind is there (the
+        placement check then names the reason)."""
+        ds = self.selected_dozers()
+        wm = data.building_def(self.world.players[self.pid].faction, role).water_mode
+        if wm == "dual" and tx is not None:
+            sea = self.world.map.in_bounds(tx, ty) and self.world.map.tile(tx, ty) == WATER
+        else:
+            sea = wm == "sea"
+        return [u for u in ds if bool(u.defn.naval) == sea] or ds
+
+    def _placement_builder(self, role: str):
+        """The selected builder that would construct ``role`` at the ghost (None:
+        nobody selected)."""
+        tx, ty = self.placement_tile if self.placement_tile is not None else (None, None)
+        ds = self._builders_for(role, tx, ty)
+        return ds[0] if ds else None
 
     def placement_info(self) -> Optional[dict]:
         """Ghost description for ``WorldRenderer.draw(placement=...)`` (None for
@@ -1862,19 +1892,20 @@ class InputController:
         tx, ty = self.placement_tile
         faction = self.world.players[self.pid].faction
         fw, fh = self._footprint(role)
-        valid = self.world.can_place(self.pid, role, tx, ty)
+        valid = self.world.can_place(self.pid, role, tx, ty,
+                                     builder=self._placement_builder(role))
         tiles = [(tx + i, ty + j, self._tile_ok(role, tx + i, ty + j))
                  for j in range(fh) for i in range(fw)]
         return {"faction": faction, "role": role, "tx": tx, "ty": ty, "valid": valid,
                 "tiles": tiles}
 
-    def queue_dozer(self, cx: float, cy: float):
+    def queue_dozer(self, cx: float, cy: float, dozers=None):
         """Selected bulldozer a Ctrl + click at world (cx, cy) queues for: the
         one with the shortest build plan, then the one whose plan (or itself)
         ends nearest."""
         w = self.world
         best, best_key = None, None
-        for u in self.selected_dozers():
+        for u in (self.selected_dozers() if dozers is None else dozers):
             plan = w.build_plan(u.id)
             last = w.get(plan[-1]) if plan else u
             key = (len(plan), (last.x - cx) ** 2 + (last.y - cy) ** 2)
@@ -1894,14 +1925,12 @@ class InputController:
         if not dozers:
             self.cancel_placement()
             return False
-        sea = data.building_def(self.world.players[self.pid].faction,
-                                self.placement_role).water_mode == "sea"
-        dozers = [u for u in dozers if u.defn.naval == sea] or dozers
         tx, ty = self.placement_tile
+        dozers = self._builders_for(self.placement_role, tx, ty)
         fw, fh = self._footprint(self.placement_role)
         cx, cy = (tx + fw / 2.0) * TILE, (ty + fh / 2.0) * TILE
         if queue:
-            dozer = self.queue_dozer(cx, cy)
+            dozer = self.queue_dozer(cx, cy, dozers)
         else:
             dozer = min(dozers, key=lambda u: (u.x - cx) ** 2 + (u.y - cy) ** 2)
         ok = self.world.cmd_build(dozer.id, self.placement_role, tx, ty, queue=queue)

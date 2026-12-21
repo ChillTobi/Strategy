@@ -1527,10 +1527,14 @@ _BUILDING_BASE = {
     # section 23: half a power plant, no energy, light armour, holds 1000 oil
     "oil_reservoir": dict(footprint=(2, 1), hp=450, cost=300, build_time=8, power=0, sight=3,
                           armor="light", oil_store=1000, explodes_with_oil=True,
+                          water_mode="dual",
                           description="Stores up to 1000 oil, which raises the oil limit "
                                       "of the base. Needs no energy but has only light "
                                       "armour and explodes in a fireball when destroyed "
-                                      "while filled with oil."),
+                                      "while filled with oil. Must touch a {refinery} or "
+                                      "another one. Built on land by bulldozers, or in "
+                                      "the water on a concrete caisson by a support ship "
+                                      "in Constructor mode (same price)."),
     "power_plant": dict(footprint=(2, 2), hp=700, cost=300, build_time=10, power=100, sight=5,
                         description="Generates energy for the base."),
     "refinery": dict(footprint=(3, 2), hp=1100, cost=2000, build_time=18, power=-30, sight=5,
@@ -1540,7 +1544,8 @@ _BUILDING_BASE = {
                                  "May stand partly in the water (2500): it then gets a dock "
                                  "where support ships in Tanker mode unload (no free ship - "
                                  "build them at the {harbor}); bulldozers still reach it "
-                                 "from the land."),
+                                 "from the land. A support ship in Constructor mode "
+                                 "builds it too, from the water next to it."),
     "oil_rig": dict(footprint=(2, 2), hp=600, cost=500, build_time=12, power=-10, sight=5,
                     requires_oil_field=True, pump_rate=30.0, storage=1500,
                     description="Must be placed on an oil field. Pumps oil for harvesters."),
@@ -1553,7 +1558,9 @@ _BUILDING_BASE = {
                    description="Naval base: build it on the shore, partly in the water. "
                                "Builds ships, repairs own ships near it for a little oil, "
                                "has a cannon against ground and sea targets and a DETECTOR "
-                               "that uncovers hidden units. Requires {vehicle_factory}."),
+                               "that uncovers hidden units. Bulldozers build it from the "
+                               "shore, support ships in Constructor mode from the water. "
+                               "Requires {vehicle_factory}."),
     "sea_oil_rig": dict(footprint=(2, 2), hp=700, cost=1200, build_time=16, power=-20, sight=6,
                         prereqs=("harbor",), requires_oil_field=True, pump_rate=50.0,
                         storage=1500, water_mode="sea",
@@ -1753,6 +1760,9 @@ _BUILDING_NAMES = {
                     garrison_high="Junk Citadel", **_LANDMARK_NAMES),
 }
 
+#: "dual" buildings that cost the same in the water (section 72: the oil depot)
+_NO_WATER_SURCHARGE = ("oil_reservoir",)
+
 _BUILDING_MODS = {  # (hp mult, cost mult)
     "coalition": (1.00, 1.00),
     "raiders": (0.90, 0.90),
@@ -1769,7 +1779,7 @@ def _build_buildings() -> Dict[Tuple[str, str], BuildingDef]:
             if role not in _FLAT_COST_BUILDINGS:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
             kw["repair_value"] = _round_cost(kw.get("repair_value", 0) * cost_m)
-            if kw.get("water_mode") == "dual":
+            if kw.get("water_mode") == "dual" and role not in _NO_WATER_SURCHARGE:
                 kw["naval_cost"] = kw["cost"] + WATER_TOWER_EXTRA    # (section 69)
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             if fid == "raiders" and role == "light_tower":    # section 39: a flame cannon
@@ -2277,18 +2287,24 @@ def faction_buildings(faction: str) -> Tuple[str, ...]:
 
 def construction_menu(faction: str, naval: bool = False) -> Tuple[str, ...]:
     """The bulldozer's build menu of ``faction`` (``CONSTRUCTION_MENU`` order); with
-    ``naval`` the menu of a support ship's crane (the sea-only buildings and the
-    "dual" ones it builds in the water: the cannon tower, section 69)."""
+    ``naval`` the menu of a support ship's crane: every building with a water mode (the
+    sea rig, the "dual" cannon tower and oil depot, the Main Dock and the Refinery
+    from the water next to them, section 72) and the sea wall."""
     out = []
     for r in CONSTRUCTION_MENU:
         b = BUILDINGS[(faction, r)]
         if not b.available:
             continue
-        if b.water_mode == "dual" or (b.water_mode == "sea") == naval:
+        if (b.water_mode != "") if naval else (b.water_mode != "sea"):
             out.append(r)
-    if naval:       # the crane's menu: sea rig, water tower, sea wall
-        out.sort(key=lambda r: (r != "sea_oil_rig", r == "sea_wall"))
+    if naval:       # the crane's menu: sea rig, dock, refinery, depot, water tower, sea wall
+        out.sort(key=lambda r: CRANE_MENU_ORDER.index(r) if r in CRANE_MENU_ORDER else 99)
     return tuple(out)
+
+
+#: order of the support ship's crane menu (section 72)
+CRANE_MENU_ORDER = ("sea_oil_rig", "harbor", "refinery", "oil_reservoir", "cannon_tower",
+                    "sea_wall")
 
 
 def faction_upgrades(faction: str) -> Tuple[str, ...]:

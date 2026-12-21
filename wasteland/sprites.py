@@ -667,8 +667,9 @@ def waterfront_decal(m, tx: int, ty: int, w: int, h: int, role: str,
     surf.blit(sand, (0, 0))
     if role == "harbor":
         _harbor_pier(surf, edges, tx, ty, pad, rng)
-    if role == "cannon_tower":
-        # section 69: the tower in the water stands on a square concrete caisson
+    if role in ("cannon_tower", "oil_reservoir"):
+        # section 69 / 72: the tower or the oil depot in the water stands on a concrete
+        # caisson
         r = pygame.Rect(pad - 5, pad - 5, w * TILE + 10, h * TILE + 10)
         pygame.draw.rect(surf, _FOAM + (120,), r.inflate(6, 6), 2, border_radius=4)
         pygame.draw.rect(surf, (40, 44, 44, 230), r.inflate(2, 2), border_radius=3)

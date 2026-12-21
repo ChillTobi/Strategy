@@ -92,7 +92,7 @@ def test_data_names_prices_and_menus(fac):
     sw = data.building_def(fac, "sea_wall")
     assert sw.cost == 70 and sw.wall and sw.water_mode == "sea"
     assert data.building_def(fac, "concrete_wall").cost == 30
-    assert data.construction_menu(fac, naval=True) == ("sea_oil_rig", "cannon_tower", "sea_wall")
+    assert data.construction_menu(fac, naval=True) == data.CRANE_MENU_ORDER
     land = data.construction_menu(fac)
     assert "cannon_tower" in land and "sea_wall" not in land and "sea_oil_rig" not in land
     assert data.unit_def(fac, "landing_craft").weapons == ()
@@ -445,7 +445,7 @@ def test_hud_mode_buttons_crane_menu_and_variants(app):  # noqa: F811
     select(app, [tk])
     assert abil(g, "shipmode").name == "CONSTRUCTOR"
     assert g.renderer._body_variant(tk).startswith("crane")
-    assert g.hud._construction_menu() == ("sea_oil_rig", "cannon_tower", "sea_wall")
+    assert g.hud._construction_menu() == data.CRANE_MENU_ORDER
     cv = w.spawn_unit(0, "corvette", hq.x + 2 * TILE, hq.y + 6 * TILE)
     select(app, [cv])
     m = abil(g, "module")

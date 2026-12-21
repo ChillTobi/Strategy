@@ -1517,6 +1517,19 @@ class Sidebar:
                 return compact, cols, gap
         return True, 3, 2           # 16 entries (oil reservoir): narrow gaps in tiny windows
 
+    def _crane_menu(self) -> bool:
+        """Is the build menu a support ship's crane menu?"""
+        builders = self.game.input.selected_dozers()
+        return bool(builders) and all(b.defn.naval for b in builders)
+
+    def _crane_price(self, d) -> int:
+        """Oil ``d`` costs from the menu in view: the crane builds the cannon tower in the
+        water for its water price (the dock, refinery and depot show the plain price;
+        a refinery in the water costs ``naval_cost``, section 72)."""
+        if self._crane_menu() and d.water_mode == "dual" and d.naval_cost:
+            return d.naval_cost
+        return d.cost
+
     def _construction_menu(self) -> Tuple[str, ...]:
         """The bulldozer's build menu of the player's faction (the global
         ``CONSTRUCTION_MENU`` holds both factions' buildings)."""
@@ -1766,9 +1779,10 @@ class Sidebar:
         for b in self.buttons:
             if b.kind == "build":
                 d = data.building_def(b.faction, b.role)
-                b.name, b.cost = _short_name(d.name, b.rect.w - 8), d.cost
+                price = self._crane_price(d)
+                b.name, b.cost = _short_name(d.name, b.rect.w - 8), price
                 b.enabled, b.reason = world.can_build_role(pid, b.role)
-                b.affordable = player.oil >= d.cost
+                b.affordable = player.oil >= price
                 b.active = self.game.input.placement_role == b.role
                 b.count, b.progress = 0, None
             elif b.kind == "train":
@@ -2140,11 +2154,15 @@ class Sidebar:
                             for u in live)
             b.status = "FOLLOWING" if following else "ON TARGET"
             b.status_col = Theme.AMBER_GLOW if following else Theme.BAD
+            if units and all(u.auto_designate for u in units):
+                b.status = "AUTO " + b.status
         else:
             b.name = "DESIGNATE"
             b.active = targeting
             if live:
                 b.status, b.status_col = f"{len(live)}/{len(units)} ON", Theme.AMBER
+            elif units and all(u.auto_designate for u in units):
+                b.status, b.status_col = "AUTO READY", Theme.GOOD
             else:
                 b.status, b.status_col = "READY", Theme.GOOD
 
@@ -2639,11 +2657,16 @@ class Sidebar:
         self._refresh_ability(b)
         if button == 3:
             if b.role == "designate":
-                # right-click: cancel the target mode and clear the designations
+                # right-click: cancel the target mode and switch AUTO DESIGNATE (a
+                # sniper / Recon Outpost designates enemies in reach by itself) on / off
                 if inp.target_mode == b.role:
                     inp.cancel_target_mode()
-                for u in self._designating(units):
-                    world.cmd_clear_designation(u.id)
+                if units:
+                    on = not all(u.auto_designate for u in units)
+                    world.cmd_auto_designate([u.id for u in units], on)
+                    self.notify("Auto designate " + ("ON" if on else "OFF"), "info")
+                    if snd:
+                        snd.play("click", 0.6)
             elif b.role in TARGET_ABILITIES and inp.target_mode == b.role:
                 inp.cancel_target_mode()
             elif b.role in ("sell", "sell_unit"):
@@ -3120,9 +3143,16 @@ class Sidebar:
             lines: List[Tuple[str, tuple]] = []
             if b.kind == "build":
                 d = data.building_def(b.faction, b.role)
-                cost = f"Cost: {d.cost} oil" + (" per segment" if getattr(d, "wall", False)
+                cost = f"Cost: {b.cost} oil" + (" per segment" if getattr(d, "wall", False)
                                                  else "")
                 lines.append((cost, Theme.AMBER if b.affordable else Theme.BAD))
+                if self._crane_menu() and d.water_mode in ("shore", "partial", "dual"):
+                    # section 72: what the support ship's crane does with it
+                    note = {"shore": "Crane: built from the water next to the shore",
+                            "partial": f"Crane: from the water next to it; {d.naval_cost} oil "
+                                       "partly in the water",
+                            "dual": "Crane: built in the water"}[d.water_mode]
+                    lines.append((note, Theme.TEXT_DIM))
                 pw = f"+{d.power}" if d.power > 0 else str(d.power)
                 lines.append((f"Energy: {pw}  |  Size: {d.footprint[0]}x{d.footprint[1]}", Theme.TEXT_DIM))
                 lines.append((d.description, Theme.TEXT))
@@ -3368,6 +3398,9 @@ class Sidebar:
                           + "The sniper holds its fire and follows the target when it gets "
                           "out of range (moving can reveal it). It ends when you clear it, "
                           "give a new order, either dies or a missile hits.", D))
+            lines.append(("Right-click switches AUTO DESIGNATE: an idle sniper or fortified "
+                          "Recon Outpost picks the most valuable enemy in reach by itself "
+                          "(it never chases).", D))
             if b.name == "LASER OFF":
                 lines.append((f"{key}clears the designation.", D))
             else:

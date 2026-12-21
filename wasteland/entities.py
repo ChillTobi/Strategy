@@ -815,6 +815,11 @@ class Unit(Entity):
         #: FIRE ON SIGHT toggle (the sniper): False = never fires on its own (no auto
         #: targets, no retaliation); ordered attacks still fire
         self.fire_on_sight = True
+        #: AUTO DESIGNATE toggle (sniper, fortified Recon Outpost): an idle designator picks
+        #: a visible enemy in reach by itself; ``designate_auto`` marks such a designation
+        #: (it is dropped, not followed, when the target leaves the reach)
+        self.auto_designate = False
+        self.designate_auto = False
         #: an idle unit moved away from its guard post to fight: it walks back
         #: once nothing is left to shoot
         self.left_post = False
@@ -898,7 +903,7 @@ class Unit(Entity):
                "paid", "lift_reach",
                # balance tweaks (section 14)
                "hold_fire", "fire_on_sight", "left_post", "help_home", "help_until", "field_id", "scoop_pos", "field_auto",
-               "designate_id", "designate_pos",
+               "designate_id", "designate_pos", "auto_designate", "designate_auto",
                # Sand Mutant (section 21)
                "dig_state", "dig_t", "knife_cd", "knife_left", "knife_id", "remote_id",
                "remote_target", "remote_t", "garrison_site", "mode_bid", "mode_want", "stance",
@@ -1977,6 +1982,8 @@ class Unit(Entity):
         if self.guard_pos is None:
             self.guard_pos = (self.x, self.y)
         d = self.defn
+        if scan and self.auto_designate and world.try_auto_designate(self):
+            return
         if d.can_heal and scan:
             # medics heal first and only shoot (sidearm) when nobody needs them
             t = world.find_heal_target(self)
@@ -2382,8 +2389,9 @@ class Unit(Entity):
         self.target_id = None
         rng = world.designate_range(self, t)
         dist = gap(self, t)
-        if self.defn.outpost is not None and not self.defn.can_designate:
-            # a fortified Recon Outpost is dug in: it never drives after the target
+        if (self.defn.outpost is not None and not self.defn.can_designate) or self.designate_auto:
+            # a fortified Recon Outpost is dug in (and an automatic designation is not
+            # worth a chase): it never drives after the target
             if dist > rng:
                 world.end_designation(self, "lost")
             return

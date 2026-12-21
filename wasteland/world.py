@@ -301,6 +301,9 @@ class Player:
 TANK_MODE_HARBOR_REASON = "Change the support ship's mode at a Main Dock"
 SHIP_MODULE_HARBOR_REASON = "Change the corvette's module at a Main Dock"
 CRANE_NEEDED_REASON = "Needs a support ship in Constructor mode (crane)"
+#: section 72: a crane builds only what has a water mode (dock, refinery, depot, ...)
+CRANE_NOT_THIS_REASON = "A support ship cannot build that"
+CRANE_NO_WATER_REASON = "No open water next to it for the ship"
 
 class World(StormMixin, BridgeMixin):
     """Complete simulation state plus the command / query API (the
@@ -1251,6 +1254,8 @@ class World(StormMixin, BridgeMixin):
         explored = p.explored if (self.fog_of_war and not p.is_ai) else None
         field = None
         wm = defn.water_mode
+        if builder is not None and builder.defn.naval and not wm:
+            return CRANE_NOT_THIS_REASON            # (section 72)
         if wm == "dual":
             # section 69 (the cannon tower): a support ship's crane builds it in the
             # water, a bulldozer on land (no builder: the tile decides)
@@ -1355,6 +1360,8 @@ class World(StormMixin, BridgeMixin):
             if not ships:
                 return CRANE_NEEDED_REASON
             npf = self.npf
+            if wm in ("shore", "partial") and not any(npf.passable(rx, ry) for rx, ry in ring):
+                return CRANE_NO_WATER_REASON        # (section 72: a refinery on dry land)
             comps = set()
             for u in ships:
                 utx, uty = u.tile()
@@ -2173,6 +2180,10 @@ class World(StormMixin, BridgeMixin):
         ``wet``: see :meth:`placement_problem` (the AI's naval refinery).
         """
         dozer = self.get(dozer_id)
+        if (dozer is not None and dozer.kind == "unit" and dozer.defn.naval
+                and dozer.defn.crane and not dozer.builds):
+            self.emit("cannot_build", pid=dozer.owner, reason=CRANE_NEEDED_REASON)
+            return False                # a support ship in Tanker mode (section 72)
         if dozer is None or dozer.kind != "unit" or not dozer.builds:
             return False
         pid = dozer.owner
@@ -4479,6 +4490,47 @@ class World(StormMixin, BridgeMixin):
             n += 1
         return n
 
+    def cmd_auto_designate(self, ids, on: Optional[bool] = None) -> int:
+        """AUTO DESIGNATE toggle of the designators (snipers, Recon Outposts): ``on`` True =
+        an idle one laser-designates a visible enemy in reach by itself (the most
+        expensive first, then the nearest), False = only on order, ``None`` toggles each.
+        Returns the number switched."""
+        n = 0
+        for u in self._units(ids):
+            if not (u.defn.can_designate or u.defn.outpost is not None):
+                continue
+            want = (not u.auto_designate) if on is None else bool(on)
+            if want == u.auto_designate:
+                continue
+            u.auto_designate = want
+            n += 1
+            if not want and u.order == "designate" and u.designate_auto:
+                self.end_designation(u, "cleared")
+                u.designate_auto = False
+        return n
+
+    def try_auto_designate(self, u: Unit) -> bool:
+        """(entities) An idle auto-designating ``u`` picks a target; True when it started
+        one.  Never while it holds a sniper mark (a sniper marks or designates)."""
+        if (u.carried_by is not None or not self.designator(u) or self.mark_of(u.id) is not None
+                or u.fortify_state in ("deploying", "undeploying")):
+            return False
+        reach = self.designate_range(u)
+        best = None
+        for e in self.entities_in_radius(u.x, u.y, reach + 3 * TILE):
+            if e.kind != "unit" or not e.alive or e.owner == u.owner:
+                continue
+            if not self.can_designate(u.id, e.id)[0]:
+                continue
+            key = (self.is_designated(e.id, u.owner), -e.defn.cost,
+                   (e.x - u.x) ** 2 + (e.y - u.y) ** 2, e.id)
+            if best is None or key < best[0]:
+                best = (key, e)
+        if best is None or not self.cmd_designate(u.id, best[1].id):
+            return False
+        u.designate_auto = True
+        return True
+
     def cmd_fire_on_sight(self, ids, on: Optional[bool] = None) -> int:
         """FIRE ON SIGHT toggle of units with ``UnitDef.can_fire_on_sight`` (the
         sniper): ``on`` False = the unit never fires by itself (an automatic
@@ -4695,6 +4747,7 @@ class World(StormMixin, BridgeMixin):
         self.cmd_clear_mark(u.id)
         u.clear_orders(self)
         u.order = "designate"
+        u.designate_auto = False                    # (try_auto_designate sets it after)
         u.designate_id = t.id
         u.designate_pos = (t.x, t.y)
         self._desig_tick = -1
@@ -7014,7 +7067,7 @@ class World(StormMixin, BridgeMixin):
             out["stealth"] = {"hidden": u.hidden, "reveal": u.reveal_t}
         if d.can_designate or (d.outpost is not None and u.outpost_ready):
             ds = self.designation_of(u.id)
-            out["designate"] = {"active": ds is not None,
+            out["designate"] = {"active": ds is not None, "auto": u.auto_designate,
                                 "target": ds["target"] if ds else None,
                                 "x": ds["x"] if ds else None, "y": ds["y"] if ds else None,
                                 "following": bool(ds) and (u.goal is not None
