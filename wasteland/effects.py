@@ -994,6 +994,22 @@ class Effects:
                           spread=8)
         self.shake(x, y, 6.0, 0.8)
 
+    def flares(self, x: float, y: float, z: float) -> None:
+        """A gunship fires its decoy flares: two bright, hot streaks fall away to both sides
+        and trail white smoke (the rocket follows one and burns out)."""
+        rng = self.rng
+        for sgn in (-1, 1):
+            p = Particle("tracer", x, y, z, 0.0, 0.9, "spark", L_GLOW)
+            p.vx, p.vy, p.vz = (sgn * rng.uniform(40, 70), rng.uniform(-30, 30),
+                                -rng.uniform(25, 45))
+            p.ex, p.ey, p.ez = x, y, z
+            self._add(p)
+            self._add(Particle("glow", x + sgn * 4, y, z, 0.7, 10, "white", L_GLOW,
+                               vx=sgn * 50, vz=-30))
+            self._add(Particle("puff", x + sgn * 3, y, z, 1.6, 2.4, "smoke", L_SMOKE,
+                               vx=sgn * 38, vz=-20, grow=3.0, drag=1.0, alpha=0.45))
+        self._add(Particle("glow", x, y, z, 0.2, 14, "fire", L_GLOW))
+
     def intercept(self, x: float, y: float, z: float, src=None) -> None:
         """Trophy system kill: a white flash and shrapnel where the rocket
         dies, and the interceptor's streak from the launcher."""
@@ -1322,6 +1338,13 @@ class Effects:
             u = self._entity(ev.get("id"))
             src = (u.x, u.y, getattr(u, "z", 0.0) + 12.0) if u is not None else None
             self.intercept(float(ev["x"]), float(ev["y"]), float(ev.get("z", 8.0)), src)
+        elif t == "flare":
+            u = self._entity(ev.get("id"))
+            ux, uy, uz = ((u.x, u.y, getattr(u, "z", 40.0)) if u is not None
+                          else (float(ev["x"]), float(ev["y"]), float(ev.get("z", 40.0))))
+            self.flares(ux, uy, uz)
+        elif t == "gunship_crash":
+            self.explosion(float(ev["x"]), float(ev["y"]), "large", float(ev.get("z", 0.0)))
         elif t == "scanner_drop":
             u = self._entity(ev.get("id"))
             z = getattr(u, "z", data.HELI_ALTITUDE) if u is not None else data.HELI_ALTITUDE

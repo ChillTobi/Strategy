@@ -57,7 +57,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "shell", "mark", "clear_mark",
                  "designate", "fire_on_sight", "mode", "td", "unload", "rearm", "land", "scanner", "repair", "sabotage",
                  "dig", "knife", "remote", "detonate", "tanker", "shipmode", "module", "mine", "dive", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
-                 "evacuate", "sell")
+                 "evacuate", "sell", "auto_attack")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "td": pygame.K_PERIOD, "unload": pygame.K_u,
                 "rearm": pygame.K_r, "land": pygame.K_l, "scanner": pygame.K_c,
@@ -67,7 +67,7 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "fire_mark": pygame.K_t, "clear_mark": pygame.K_x,
                 "stop_fire": pygame.K_w, "designate": pygame.K_d,
                 "shell": pygame.K_SLASH,
-                "fire_on_sight": pygame.K_v, "stance": pygame.K_COMMA, "dig": pygame.K_i, "knife": pygame.K_y,
+                "auto_attack": pygame.K_p, "fire_on_sight": pygame.K_v, "stance": pygame.K_COMMA, "dig": pygame.K_i, "knife": pygame.K_y,
                 "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g, "shipmode": pygame.K_g,
                 "module": pygame.K_g,
                 "mine": pygame.K_SEMICOLON, "dive": pygame.K_QUOTE,
@@ -77,7 +77,7 @@ ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
-                     "clear_mark": "X", "shell": "/", "stop_fire": "W", "designate": "D", "fire_on_sight": "V", "stance": ",",
+                     "clear_mark": "X", "shell": "/", "stop_fire": "W", "designate": "D", "auto_attack": "P", "fire_on_sight": "V", "stance": ",",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
                      "evacuate": "Q", "detect": "C", "tanker": "G", "shipmode": "G", "module": "G", "mine": ";", "dive": "'", "deliver_uranium": "H",
                      "launch_designated": "E"}
@@ -128,6 +128,45 @@ def sidebar_metrics(window_h: int) -> Tuple[int, int]:
     t = max(0.0, min(1.0, t))
     w = int(round(SIDEBAR_W + t * (SIDEBAR_W_MAX - SIDEBAR_W)))
     return w, w - 2 * PAD
+
+
+_GUNSHIP_STATE_TEXT = {
+    "parked": "Parked on the apron", "taxi_out": "Taxiing to the runway",
+    "roll": "Take-off roll", "air": "On patrol", "return": "Returning to the airfield",
+    "hold": "Waiting for the runway", "final": "On final approach",
+    "rollin": "Landing roll", "taxi_in": "Taxiing to the apron", "refuel": "Refuelling",
+}
+
+
+def _gunship_lines(gs: dict) -> list:
+    """Sidebar lines of a gunship (section 71): state, fuel, flares, what it waits for."""
+    out = [(_GUNSHIP_STATE_TEXT.get(gs.get("state", ""), ""), Theme.AMBER)]
+    f, fm = gs.get("fuel", 0.0), max(1.0, gs.get("fuel_max", 1.0))
+    out.append((f"Fuel {int(math.ceil(f))} s", Theme.TEXT if f > 0.25 * fm else
+                (Theme.WARN if f > 0.1 * fm else Theme.BAD)))
+    out.append(("bar", f / fm))
+    n, nm = gs.get("flares", 0), gs.get("flares_max", 0)
+    txt = f"Flares {n}/{nm}"
+    if n < nm:
+        txt += f" - next in {int(math.ceil(gs.get('flare_left', 0.0)))} s"
+    out.append((txt, Theme.TEXT if n else Theme.WARN))
+    if gs.get("state") in ("air", "return", "hold"):
+        if gs.get("auto"):
+            out.append(("Auto attack: shoots all the way", Theme.GOOD))
+        elif gs.get("engaged"):
+            out.append(("In the battle zone - guns hot", Theme.GOOD))
+        else:
+            out.append(("Guns cold until the battle zone", Theme.TEXT_DIM))
+    wt = gs.get("wait")
+    if wt == "oil":
+        out.append((f"Waiting for {gs.get('cost', 800)} oil to refuel", Theme.BAD))
+    elif wt == "runway":
+        out.append(("Waiting for the runway", Theme.WARN))
+    elif wt == "storm":
+        out.append(("Sandstorm - stays on the ground", Theme.WARN))
+    elif gs.get("refuel"):
+        out.append(("bar", gs["refuel"]))
+    return out
 
 
 def _mmss(t: float) -> str:
@@ -1669,6 +1708,8 @@ class Sidebar:
             if getattr(d, "can_fire_on_sight", False) and (d.outpost is None
                                                             or u.outpost_active):
                 out.add("fire_on_sight")
+            if d.gunship is not None:
+                out.add("auto_attack")
             if d.can_mark and (d.outpost is None or u.outpost_ready):
                 out.add("mark")
                 if world.mark_of(u.id) is not None:
@@ -1809,6 +1850,8 @@ class Sidebar:
         if ability == "designate":
             return [u for u in units if getattr(u.defn, "can_designate", False)
                     or (u.defn.outpost is not None and u.outpost_ready)]
+        if ability == "auto_attack":
+            return [u for u in units if u.defn.gunship is not None]
         if ability == "fire_on_sight":
             return [u for u in units if getattr(u.defn, "can_fire_on_sight", False)
                     and (u.defn.outpost is None or u.outpost_active)]
@@ -1991,7 +2034,8 @@ class Sidebar:
             if not b.status:
                 b.status = "FULL" if fliers else "-"
         elif not b.status:
-            b.status, b.status_col = "TO HELIPORT", Theme.TEXT_DIM
+            gsh = any(u.defn.gunship is not None for u in fliers)
+            b.status, b.status_col = ("TO AIRFIELD" if gsh else "TO HELIPORT"), Theme.TEXT_DIM
 
     def _refresh_salvo(self, b: ActionButton, units) -> None:
         world = self.game.world
@@ -2088,6 +2132,18 @@ class Sidebar:
         else:
             b.active = True
             b.status, b.status_col = "MIXED", Theme.AMBER
+
+    def _refresh_auto_attack(self, b: ActionButton, units) -> None:
+        """AUTO ATTACK toggle of the gunship: lit while it also shoots on its way out."""
+        b.name, b.glyph = "AUTO ATTACK", "attack"
+        on = [u for u in units if u.gs_auto]
+        b.active = bool(units) and len(on) == len(units)
+        if b.active:
+            b.status, b.status_col = "ON", Theme.GOOD
+        elif on:
+            b.status, b.status_col = f"{len(on)}/{len(units)} ON", Theme.AMBER
+        else:
+            b.status, b.status_col = "IN ZONE ONLY", Theme.WARN
 
     def _refresh_fire_on_sight(self, b: ActionButton, units) -> None:
         """FIRE ON SIGHT toggle of the sniper: lit while it fires on its own."""
@@ -2764,6 +2820,11 @@ class Sidebar:
             self.notify({"offense": "Offense: units chase enemies far longer",
                          "defense": "Defense: units hold their post",
                          "normal": "Normal stance"}.get(new.pop() if len(new) == 1 else "normal", ""))
+        elif b.role == "auto_attack":
+            on = not all(u.gs_auto for u in units)
+            world.cmd_gunship_auto([u.id for u in units], on)
+            self.notify("Auto attack: it also shoots on its way out" if on else
+                        "Auto attack off: it opens fire in the battle zone", "info")
         elif b.role == "fire_on_sight":
             on = not all(u.fire_on_sight for u in units)
             world.cmd_fire_on_sight([u.id for u in units], on)
@@ -4397,6 +4458,9 @@ class Sidebar:
         if lt:
             lines.append((f"Scanning: {int(math.ceil(lt.get('left', 0.0)))} s left", Theme.AMBER))
             lines.append(("bar", lt.get("left", 0.0) / max(1.0, lt.get("total", 1.0))))
+        gs = st.get("gunship")
+        if gs:
+            lines.extend(_gunship_lines(gs))
         am = st.get("ammo")
         if am:
             a, m = am.get("ammo", 0), am.get("max", 0)

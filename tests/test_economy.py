@@ -131,6 +131,8 @@ def test_nothing_buildable_without_main_building(world):
         if role == "main_building":
             assert ok       # v8 (section 14): a new one can always be built
             continue
+        if role == "airfield":
+            continue        # Raiders only (section 74): the Coalition cannot build it at all
         assert not ok and "Command Center" in reason
     oil = world.players[0].oil
     assert not world.cmd_build(dozer_of(world).id, "power_plant", *s)

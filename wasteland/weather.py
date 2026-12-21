@@ -238,7 +238,8 @@ class StormMixin:
         caught = []
         for e in list(self.entities.values()):
             if (e.kind != "unit" or not e.alive or not e.is_air or e.carried_by is not None
-                    or e.defn.is_object or getattr(e.defn, "storm_immune", False)):
+                    or e.defn.is_object or getattr(e.defn, "storm_immune", False)
+                    or e.defn.gunship is not None):         # (section 71: it flies home)
                 continue
             if self._aircraft_on_ground(e):
                 if e.dock_id is not None and not self._over_own_pad(e):
@@ -302,7 +303,7 @@ class StormMixin:
         pad = self.get(u.dock_id) if u.dock_id is not None else None
         if pad is None or not pad.alive or pad.kind != "building":
             return False
-        px, py = pad.pad_point()
+        px, py = pad.pad_point_for(u)
         return math.hypot(px - u.x, py - u.y) <= 2.0
 
     @staticmethod

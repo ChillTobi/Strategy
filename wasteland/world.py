@@ -22,7 +22,7 @@ import math
 import random
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from . import data
+from . import data, gunship
 from .entities import (FIRE_HOLD, FORTIFIED_REASON, NO_LAND_ROUTE_REASON, MODE_CHANGE_REACH, PATROL_MAX_POINTS, STANCES, Building, Entity, Projectile, Unit, angdiff, gap,
                        point_rect_dist)
 from .bridges import BridgeMixin
@@ -1470,13 +1470,29 @@ class World(StormMixin, BridgeMixin):
                   ids=[u.id for u in stuck], reason=FORTIFIED_REASON)
         return [u for u in units if not u.immobile]
 
+    def split_gunships(self, ids) -> Tuple[List[Unit], list]:
+        """(section 71) Gunships among ``ids`` (they follow their own orders: circle a point,
+        return to the airfield) and the other ids."""
+        guns: List[Unit] = []
+        rest = []
+        for i in ids:
+            e = self.entities.get(i)
+            if e is not None and e.kind == "unit" and e.alive and e.defn.gunship is not None:
+                guns.append(e)
+            else:
+                rest.append(i)
+        return guns, rest
+
     def cmd_move(self, ids, x: float, y: float, queue: bool = False,
                  avoid: Optional[set] = None) -> None:
         """Move units to (x, y); groups spread into a formation around it.
 
         ``avoid``: tiles no ground unit's formation slot may lie on (e.g. a
-        repair pad).
+        repair pad).  A gunship circles the point instead (section 71).
         """
+        guns, ids = self.split_gunships(ids)
+        for g in guns:
+            gunship.cmd_orbit(self, g, x, y)
         units = self._mobile(self._units(ids))
         if not units:
             return
@@ -1655,6 +1671,11 @@ class World(StormMixin, BridgeMixin):
         if target is None:
             return 0
         n = 0
+        guns, ids = self.split_gunships(ids)
+        for g in guns:                  # section 71: it circles the target and shoots it
+            gunship.cmd_orbit(self, g, target.x, target.y,
+                              target.id if target.owner != g.owner or force else None)
+            n += 1
         for i in ids:
             b = self.entities.get(i)
             if (b is not None and b.kind == "building" and b.alive and b.weapons
@@ -1795,6 +1816,9 @@ class World(StormMixin, BridgeMixin):
 
     def cmd_stop(self, ids) -> None:
         """Stop: drop orders and stand still."""
+        guns, ids = self.split_gunships(ids)
+        for g in guns:
+            gunship.cmd_stop(self, g)
         for u in self._units(ids):
             u.clear_orders(self)
 
@@ -1807,6 +1831,7 @@ class World(StormMixin, BridgeMixin):
         (order ``"patrol"``).  Bomber-mode heavy helicopters and immobile
         units are not sent.  Returns the number of units on patrol."""
         pts = [self.clamp_point(float(x), float(y)) for x, y in points][:PATROL_MAX_POINTS - 1]
+        ids = self.split_gunships(ids)[1]          # (a gunship circles instead)
         units = self._mobile(self._units(ids))
         units = [u for u in units if not self._bomber_ready(u, need_bombs=False)]
         if not units or not pts:
@@ -1831,6 +1856,9 @@ class World(StormMixin, BridgeMixin):
         (empty ones rearm), unarmed units (and transports) simply move there,
         immobile (fortified) units ignore it.
         """
+        guns, ids = self.split_gunships(ids)
+        for g in guns:
+            gunship.cmd_orbit(self, g, x, y)
         units = self._mobile(self._units(ids))
         if not units:
             return
@@ -3052,7 +3080,7 @@ class World(StormMixin, BridgeMixin):
             if (b.kind != "building" or b.owner != u.owner
                     or not self.rearm_pad_usable(b, u.owner)):
                 continue
-            if b.docked_id is not None and b.docked_id != u.id:
+            if not self.dock_free(b, u):
                 continue
             px, py = b.pad_point()
             if math.hypot(px - u.x, py - u.y) <= reach:
@@ -3099,6 +3127,11 @@ class World(StormMixin, BridgeMixin):
 
         ``back`` (the RELOAD button): they fly back to where they were when
         ordered; without it they leave the pad and stay beside it."""
+        guns, ids = self.split_gunships(ids)
+        for g in guns:                  # section 71: to the airfield, refuel, out again
+            if not gunship.cmd_land(self, g, back=True):
+                self.emit("cannot_move", pid=g.owner, id=g.id, ids=[g.id],
+                          reason="No airfield to land on")
         self.cmd_mine_reload([u.id for u in self._units(ids) if u.defn.naval])
         for u in self._airworthy([u for u in self._units(ids) if not u.landed and u.is_air]):
             if u.landed or u.order == "rearm" or u.has_cargo or not u.needs_rearm(self):
@@ -3125,6 +3158,13 @@ class World(StormMixin, BridgeMixin):
         """
         pad = self.get(pad_id) if pad_id is not None else None
         n = 0
+        guns, ids = self.split_gunships(ids)
+        for g in guns:                  # section 71: back to the airfield and stay
+            if gunship.cmd_land(self, g, back=False):
+                n += 1
+            else:
+                self.emit("cannot_move", pid=g.owner, id=g.id, ids=[g.id],
+                          reason="No airfield to land on")
         units = self._units(ids)
         # section 27: in a sandstorm only helicopters already on a pad may
         # take the order (they stay there)
@@ -4034,6 +4074,8 @@ class World(StormMixin, BridgeMixin):
         for e in pads:
             d = math.hypot(e.x - x, e.y - y)
             occ = self.get(e.docked_id)
+            if e.defn.heli_spots:           # an airfield: busy only when every spot is taken
+                occ = None if gunship.free_heli_spot(self, e, u) is not None else occ
             if occ is not None and occ is not u:
                 d += 8 * TILE
             d += 6 * TILE * heading.get(e.id, 0)
@@ -4488,6 +4530,20 @@ class World(StormMixin, BridgeMixin):
             return False
         u.designate_auto = True
         return True
+
+    def cmd_gunship_auto(self, ids, on: Optional[bool] = None) -> int:
+        """AUTO ATTACK toggle of gunships: with it on, a gunship also shoots at what it meets
+        on its way out and back; off, it only starts shooting once it has reached the battle
+        zone (the circle around the point it was sent to).  Returns how many changed."""
+        n = 0
+        for u in self._units(ids):
+            if u.defn.gunship is None:
+                continue
+            want = (not u.gs_auto) if on is None else bool(on)
+            if want != u.gs_auto:
+                u.gs_auto = want
+                n += 1
+        return n
 
     def cmd_fire_on_sight(self, ids, on: Optional[bool] = None) -> int:
         """FIRE ON SIGHT toggle of units with ``UnitDef.can_fire_on_sight`` (the
@@ -6875,6 +6931,15 @@ class World(StormMixin, BridgeMixin):
         if u.ammo_max > 0:
             out["ammo"] = {"ammo": u.ammo, "max": u.ammo_max, "reload": u.reload,
                            "state": u.rearm_state}
+        if u.defn.gunship is not None:      # section 71
+            gd = u.defn.gunship
+            out["gunship"] = {"state": u.gs_state, "fuel": u.gs_fuel, "fuel_max": gd.fuel,
+                              "flares": u.gs_flares, "flares_max": gd.flares,
+                                "auto": u.gs_auto, "engaged": u.gs_engaged,
+                              "flare_left": u.gs_flare_t if u.gs_flares < gd.flares else 0.0,
+                              "wait": u.gs_wait, "cost": gd.refuel_cost,
+                              "refuel": min(1.0, u.gs_t / gd.refuel_time)
+                              if u.gs_state == "refuel" and u.gs_paid else 0.0}
         if u.role == "bulldozer" and (u.uranium or u.order == "take_uranium"):
             # uranium (section 46): carrying / loading progress / delivery target
             loading = None
@@ -8580,6 +8645,11 @@ class World(StormMixin, BridgeMixin):
         occ = self.get(e.docked_id)
         if occ is not None and occ.kind == "unit":
             occ.dock_id = None
+        if e.defn.heli_spots:               # every helicopter on the apron
+            for u in self.entities.values():
+                if u.kind == "unit" and u.dock_id == e.id:
+                    u.dock_id = None
+                    u.dock_spot = -1
         e.docked_id = None
         if e.role == "main_building":
             self._hq_tick = -1
@@ -8674,7 +8744,12 @@ class World(StormMixin, BridgeMixin):
             item["wait"] = "storm"      # section 27: it waits for the storm to pass
             return
         item.pop("wait", None)
-        if udef.flying:
+        if udef.gunship is not None:
+            if not gunship.room(self, b):
+                item["wait"] = "room"       # (section 71) every parking slot is taken
+                return
+            pos = (b.x, b.y)
+        elif udef.flying:
             pos = (b.x, b.y)
             occ = self.get(b.docked_id) if b.defn.rearms_aircraft else None
             if occ is not None and occ.kind == "unit" and occ.dock_id == b.id:
@@ -8693,6 +8768,11 @@ class World(StormMixin, BridgeMixin):
             u.bombs = 0
         p.stats["units_built"] += 1
         self.emit("unit_ready", pid=b.owner, id=u.id, role=u.role)
+        if udef.gunship is not None:
+            gunship.on_spawn(self, u, b)    # parked on the apron, fuelled and armed
+            if b.rally is not None:
+                gunship.cmd_orbit(self, u, *b.rally)
+            return
         if b.rally is not None:
             u.order = "move"
             u.set_goal(self, *b.rally)
@@ -8748,7 +8828,33 @@ class World(StormMixin, BridgeMixin):
                 and rig.role == "oil_rig" and rig.owner == pid and rig.complete
                 and (rig.stored_oil > 1e-6 or not self.field_dry(rig)))
 
+    def claim_pad(self, pad: Building, u: Unit) -> None:
+        """Helicopter ``u`` takes a landing place on ``pad`` (an airfield: one parking
+        spot of its apron; a heliport: its single pad)."""
+        if pad.defn.heli_spots:
+            i = gunship.free_heli_spot(self, pad, u)
+            u.dock_spot = i if i is not None else 0
+            occ = self.get(pad.docked_id)
+            if occ is None or not occ.alive or occ.dock_id != pad.id:
+                pad.docked_id = u.id
+        else:
+            pad.docked_id = u.id
+
+    def refresh_dock(self, b: Building) -> None:
+        """Airfield: ``docked_id`` names one of the helicopters sitting on it (or None)."""
+        occ = self.get(b.docked_id)
+        if occ is not None and occ.alive and occ.dock_id == b.id:
+            return
+        b.docked_id = None
+        for u in self.entities.values():
+            if u.kind == "unit" and u.alive and u.dock_id == b.id and u.dock_spot >= 0:
+                b.docked_id = u.id
+                return
+
     def dock_free(self, b: Building, unit: Unit) -> bool:
+        if b.defn.heli_spots:               # airfield (section 71): any free parking spot
+            return (unit is not None and unit.dock_id == b.id) or \
+                gunship.free_heli_spot(self, b, unit) is not None
         occ = self.get(b.docked_id)
         return (occ is None or occ is unit or not occ.alive
                 or getattr(occ, "dock_id", None) != b.id)
@@ -9683,12 +9789,15 @@ class World(StormMixin, BridgeMixin):
         ships: List[Unit] = []
         crushers: List[Tuple[Unit, float, float]] = []
         trophies: List[Unit] = []
+        gunships: List[Unit] = []
         for e in ents:
             if e.alive and e.kind == "unit":
                 d = e.defn
                 x0, y0 = e.x, e.y
                 e.update(self, dt)
                 if e.alive:
+                    if d.gunship is not None:
+                        gunships.append(e)
                     (air if e.is_air else ships if d.naval else ground).append(e)
                     if d.crushes and not e.is_air and (e.x != x0 or e.y != y0):
                         crushers.append((e, e.x - x0, e.y - y0))
@@ -9725,6 +9834,8 @@ class World(StormMixin, BridgeMixin):
             self.marks = [m for m in self.marks if m["until"] > self.time]
         if trophies and self.projectiles:
             self._trophy_defence(trophies)
+        if gunships and self.projectiles:
+            gunship.flare_defence(self, gunships)
         if self.projectiles:
             for p in list(self.projectiles):
                 if p.alive:

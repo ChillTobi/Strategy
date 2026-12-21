@@ -1060,6 +1060,7 @@ class InputController:
         """Mobile units patrol; bulldozers (builders), scanner boxes and
         cargo do not."""
         return (not u.immobile and not u.defn.is_object and not u.defn.can_build
+                and u.defn.gunship is None          # (a gunship circles a point instead)
                 and getattr(u, "carried_by", None) is None)
 
     def begin_target(self, mode: str) -> bool:
