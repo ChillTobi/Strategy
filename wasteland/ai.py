@@ -145,6 +145,11 @@ PROFILES: Dict[str, dict] = {
         sea_mines=0,            # sea mines kept lying (Coalition, Sea Mines upgrade)
         convoy_escorts=0,       # warships escorting the oil tankers at most (section 62)
         convoy_always=False,    # escort the tankers with spare ships even without a threat
+        # -- section 70: the Corvette's Auxiliary module (Longbow / Bastion on deck)
+        aux_corvettes=1,        # auxiliary corvettes at most (also <= half of them, min 1)
+        aux_after=1200.0,       # earliest auxiliary module (game time)
+        aux_train=False,        # trains a Longbow / Bastion for the deck if it has none
+        aux_spare=False,        # a Bastion on a spare corvette (3+) without a shore target
         # -- section 61: sea oil (only on maps with offshore fields it reaches by water)
         sea_rigs=1,             # sea oil rigs kept at most (0 = never)
         sea_oil_after=1200.0,   # earliest sea oil plan
@@ -182,6 +187,7 @@ PROFILES: Dict[str, dict] = {
         boats=2, harbor_after=480.0,
         warships=2, navy_after=540.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
         convoy_escorts=1, convoy_always=False,
+        aux_corvettes=1, aux_after=0.0, aux_train=True, aux_spare=False,
         sea_rigs=1, sea_oil_after=600.0, sea_land_rigs=3, sea_tankers=2, sea_early=True,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
         ifv_share=14, army_spill=True,
@@ -221,6 +227,7 @@ PROFILES: Dict[str, dict] = {
         boats=3, harbor_after=360.0,
         warships=4, navy_after=420.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
         convoy_escorts=2, convoy_always=True,
+        aux_corvettes=2, aux_after=0.0, aux_train=True, aux_spare=True,
         sea_rigs=2, sea_oil_after=420.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
@@ -518,6 +525,30 @@ CONVOY_FAR_TILES = 4.0
 CONVOY_MOVE_TILES = 2.5
 #: tank states of a tanker on the move between rig and refinery
 CONVOY_STATES = ("to_rig", "loading", "to_ref", "unloading")
+# -- section 70: the Corvette's Auxiliary module (Longbow / Bastion on its stern)
+#: enemy aircraft this close (tiles) to an own ship / sea rig / harbor are an
+#: air threat at sea ...
+AUX_AIR_TILES = 14.0
+#: ... which wants a Longbow corvette this long (s) after the last sighting
+AUX_AIR_S = 180.0
+#: enemy aircraft seen (anywhere, last 150 s) with a known enemy heliport that
+#: also count as an air threat
+AUX_AIR_FLEET = 3
+#: a raid / sealift escort against shore targets wants a Bastion corvette this long (s)
+AUX_SHORE_S = 300.0
+#: an equip / unload job gives up after this long (s) ...
+AUX_JOB_S = 90.0
+#: ... and the next job waits this long (s)
+AUX_RETRY_S = 120.0
+#: a deck vehicle is taken only this close (tiles) to the harbor
+AUX_VEH_TILES = 40.0
+#: shore tiles round the harbor the corvette looks for a boarding berth in
+AUX_BERTH_TILES = 12
+#: oil kept besides a vehicle's price when the AI trains one for the deck
+AUX_SPARE = 500.0
+#: a job without a vehicle at home gives up when production has not ordered
+#: one this long (s) after the job started
+AUX_TRAIN_WAIT = 30.0
 #: value of naval raid targets (others: 1.5)
 FLEET_TARGET_VALUE = {"harbor": 6.0, "sea_oil_rig": 5.0, "oil_tanker": 4.0, "landing_craft": 4.0,
                       "corvette": 3.5, "u_boat": 3.5, "refinery": 3.5, "oil_rig": 3.0,
@@ -1158,6 +1189,17 @@ class AIController:
         self.convoy_alert_t = -1e9
         self.convoy_hp: Dict[int, float] = {}
         self.convoy_tick_t = -1.0
+        #: section 70: the Corvette's Auxiliary module - the running equip /
+        #: unload job {"ship", "kind" (deck role, "" = back to Mining), "veh",
+        #: "state" ("dock" / "berth" / "board" / "unload"), "t", "berth",
+        #: "shore", "trained"}, the last air threat at sea / shore target, the
+        #: earliest next job, the deck roles at the last look {ship id: role}
+        self.aux_job: Optional[dict] = None
+        self.aux_air_t = -1e9
+        self.aux_shore_t = -1e9
+        self.aux_next_t = 0.0
+        self.aux_decks: Dict[int, str] = {}
+        self._aux_avail: Dict[str, List[int]] = {}   # deck vehicles at home (each military think)
         #: counters (statistics / tests)
         self.navy = {k: (-1.0 if k.endswith("_t") else 0) for k in NAVY_COUNTERS}
         self._hw_cache = None                        # (key, {water body: size})
@@ -2785,6 +2827,9 @@ class AIController:
         # --- warships (section 60) ---
         if self._train_warships(reserve, defending, queued, free_producer):
             return
+        # --- a Longbow / Bastion for a corvette's deck (section 70) ---
+        if self._train_aux_vehicle(reserve, defending, queued, free_producer):
+            return
         # --- heavy helicopters (bombers / transports) from spare oil ---
         if self._train_heavy_heli(reserve, defending, queued, free_producer):
             return
@@ -3221,6 +3266,7 @@ class AIController:
             self._retreat_damaged()
         home = self._manage_counterfire(home)
         home = self._manage_main_building(home, threatened)
+        home = self._aux_vehicles(home, threatened)     # (section 70: deck vehicles)
         if threatened:
             self._defend(home)
         elif self.defending:
@@ -3245,6 +3291,9 @@ class AIController:
         if self.beachhead:
             self._manage_beachhead()
         # content update: abilities
+        auxv = self._aux_vehicle_id()
+        if auxv is not None:
+            combat = [u for u in combat if u.id != auxv]
         self._manage_repairs(combat, threatened)
         self._manage_salvos(combat)
         if self.lifters:
@@ -6692,6 +6741,10 @@ class AIController:
             if s is None or not s.alive:
                 self.warships.discard(i)
                 self.navy["warship_losses"] += 1
+                if self.aux_decks.pop(i, None):
+                    self.navy["aux_losses"] += 1    # (its deck vehicle died with it)
+                if self.aux_job is not None and self.aux_job["ship"] == i:
+                    self._aux_drop(failed=False)
                 self.warship_next_t = self.time + self.prof.get("warship_gap", 300.0)
         for u in w.units_of(self.pid):
             if u.alive and u.role in WARSHIP_ROLES and u.id not in self.warships:
@@ -6773,7 +6826,9 @@ class AIController:
                 continue
             ready.append(s)
         a = self.airlift
-        if a is not None and a.get("sea") and a["state"] in ("lift", "hold", "assault") and ready:
+        sealift = a is not None and a.get("sea") and a["state"] in ("lift", "hold", "assault")
+        ready = self._manage_aux(ships, ready, harbor, bool(sealift))
+        if sealift and ready:
             if self.fleet is None or self.fleet.get("kind") != "escort":
                 self.fleet = {"kind": "escort", "tid": None, "spot": None, "t": now,
                               "ships": [s.id for s in ready]}
@@ -6928,7 +6983,8 @@ class AIController:
                 if not cands:
                     todo.remove(t)
                     continue
-                s = min(cands, key=lambda s: (s.id in raid, _dist(s.x, s.y, u.x, u.y), s.id))
+                s = min(cands, key=lambda s: (s.id in raid, self._aux_escort_rank(s),
+                                              _dist(s.x, s.y, u.x, u.y), s.id))
                 self.convoy[s.id] = t
                 self.navy["convoys"] += 1
                 if self.navy["convoy_t"] < 0:
@@ -7193,6 +7249,8 @@ class AIController:
                 return ready
             f["tid"], f["spot"] = got[0], [got[1], got[2]]
             tgt = w.get(f["tid"])
+        if tgt.kind == "building":
+            self.aux_shore_t = self.time        # (section 70: a Bastion helps)
         sx, sy = f["spot"]
         for i, s in enumerate(raiders):
             if self._ship_attack(s, tgt):
@@ -7219,6 +7277,8 @@ class AIController:
                 and not (e.kind == "building" and e.defn.wall)]
         near.sort(key=lambda e: (e.kind != "building", not e.weapons,
                                  _dist(e.x, e.y, lx, ly), e.id))
+        if any(e.kind == "building" and e.weapons for e in near):
+            self.aux_shore_t = self.time        # (section 70: shore defences)
         for s in ships:
             done = False
             if s.defn.shells:
@@ -7331,7 +7391,7 @@ class AIController:
         ships that stay at their posts."""
         w = self.world
         n = int(self.prof.get("sea_mines", 0))
-        layers = [s for s in ships if "mine" in s.defn.abilities]
+        layers = [s for s in ships if "mine" in s.defn.abilities and s.ship_module == "mining"]
         if n <= 0 or not layers or not w.ability_unlocked(self.pid, layers[0].role, "mine"):
             return ships
         if self.mine_h != harbor.id:
@@ -7363,6 +7423,324 @@ class AIController:
                   and _dist(s.goal[0], s.goal[1], x, y) < TILE):
             w.cmd_move([s.id], x, y)
         return [o for o in ships if o.id != s.id]
+
+    # ==================================================================
+    # SECTION 70: the Corvette's Auxiliary module (Longbow / Bastion on deck)
+    # ==================================================================
+    def _aux_cap(self, n: int) -> int:
+        """Auxiliary corvettes allowed with ``n`` corvettes: ``aux_corvettes``,
+        at most half of them (at least 1), none before ``aux_after``."""
+        cap = int(self.prof.get("aux_corvettes", 0))
+        if cap <= 0 or n <= 0 or self.time < float(self.prof.get("aux_after", 0.0)):
+            return 0
+        return min(cap, max(1, n // 2))
+
+    def _aux_watch(self, ships, harbor) -> None:
+        """Note an air threat at sea (``aux_air_t``): enemy aircraft within
+        ``AUX_AIR_TILES`` of an own ship, support ship, sea rig or the harbor,
+        or a known enemy heliport with ``AUX_AIR_FLEET`` aircraft seen."""
+        w = self.world
+        now = self.time
+        enemies = set(self._enemy_pids())
+        spots = [(s.x, s.y) for s in ships] + [(u.x, u.y) for u in self._sea_tanker_units()]
+        spots += [(b.x, b.y) for b in w.buildings_of(self.pid)
+                  if b.alive and b.role == "sea_oil_rig"]
+        spots.append((harbor.x, harbor.y))
+        r = AUX_AIR_TILES * TILE
+        for x, y in spots:
+            for e in w.visible_enemies(self.pid, x, y, r):
+                if e.owner in enemies and e.kind == "unit" and e.alive and e.is_air:
+                    self.aux_air_t = now
+                    return
+        if not any(v[0] == "heliport" and self._kb_owner(bid, v) in enemies
+                   for bid, v in self.known_buildings.items()):
+            return
+        n = 0
+        for v in self.seen_units.values():
+            d = data.UNITS.get((v[4], v[0])) if len(v) > 4 else None
+            if d is not None and d.flying and now - v[1] <= 150.0:
+                n += 1
+        if n >= AUX_AIR_FLEET:
+            self.aux_air_t = now
+
+    def _aux_wanted(self, n: int) -> List[str]:
+        """Deck roles with a reason now, by priority: a Longbow
+        (``rocket_truck``) against an air threat at sea, a Bastion (``heavy``)
+        for shore targets (hard: also on a spare corvette, 3+).  How many
+        corvettes carry one is limited by ``_aux_cap``."""
+        out = []
+        if self.time - self.aux_air_t < AUX_AIR_S:
+            out.append("rocket_truck")
+        if self.time - self.aux_shore_t < AUX_SHORE_S or (
+                self.prof.get("aux_spare", False) and n >= 3):
+            out.append("heavy")
+        return out
+
+    def _aux_can_train(self, kind: str) -> bool:
+        w = self.world
+        if not self.prof.get("aux_train", False) or not w.can_produce(self.pid, kind)[0] \
+                or self.time - self.threat_t < 8.0:     # (production trains none then)
+            return False
+        cost = data.unit_def(self.faction, kind).cost
+        return w.players[self.pid].oil >= cost + AUX_SPARE
+
+    def _aux_vehicle_id(self) -> Optional[int]:
+        """The vehicle of the running equip job (it is left alone elsewhere)."""
+        j = self.aux_job
+        return j["veh"] if j is not None and j["kind"] else None
+
+    def _aux_new(self, s, kind: str, state: str) -> dict:
+        self.aux_job = {"ship": s.id, "kind": kind, "veh": None, "state": state,
+                        "t": self.time, "berth": None, "shore": None, "need": 0,
+                        "trained": 0, "unl": 1 if state == "unload" else 0}
+        return self.aux_job
+
+    def _aux_drop(self, failed: bool) -> None:
+        """End the running job; a failed one (timeout, no berth) waits
+        ``AUX_RETRY_S`` before the next.  A vehicle on its way stops."""
+        j = self.aux_job
+        self.aux_job = None
+        if j is None:
+            return
+        v = self.world.get(j["veh"]) if j["veh"] is not None else None
+        if v is not None and v.alive and v.kind == "unit" and v.carried_by is None and \
+                v.order in ("board_deck", "move"):
+            self.world.cmd_stop([v.id])
+        if failed:
+            self.navy["aux_fails"] += 1
+            self.aux_next_t = self.time + AUX_RETRY_S
+
+    def _aux_vehicles(self, home, threatened: bool) -> list:
+        """Military think (before the defence and the waves): note the deck
+        vehicles at home (``_aux_avail``: Longbows / Bastions near the harbor,
+        not in a wave or busy), give the equip job its vehicle (or ask
+        production for one: ``need``) and drive it to the boarding shore.
+        Returns ``home`` without the job's vehicle."""
+        self._aux_avail = {}
+        w = self.world
+        harbor = self._harbor()
+        if harbor is None or not self.warships:
+            return home
+        pool: Dict[str, list] = {}
+        for u in home:
+            if u.role in data.DECK_WEAPONS and not u.immobile and u.carried_by is None and \
+                    _dist(u.x, u.y, harbor.x, harbor.y) <= AUX_VEH_TILES * TILE and \
+                    not self._needs_air(u.x, u.y, harbor.x, harbor.y):
+                pool.setdefault(u.role, []).append(u)
+        if threatened:
+            # (the base is attacked: only vehicles that are not fighting)
+            pool = {k: [u for u in v if u.order != "attack"] for k, v in pool.items()}
+            pool = {k: v for k, v in pool.items() if v}
+        self._aux_avail = {k: [u.id for u in v] for k, v in pool.items()}
+        j = self.aux_job
+        if j is None or not j["kind"]:
+            return home
+        s = w.get(j["ship"])
+        if s is not None and s.deck is not None:
+            return home                         # (it got on board: the fleet sees it)
+        v = w.get(j["veh"]) if j["veh"] is not None else None
+        if v is None or not v.alive or v.kind != "unit" or v.carried_by is not None:
+            v = None
+            j["veh"] = None
+            if j["state"] == "board":
+                j["state"] = "berth"
+            cands = pool.get(j["kind"], [])
+            if cands:
+                v = min(cands, key=lambda u: (_dist(u.x, u.y, harbor.x, harbor.y), u.id))
+                j["veh"] = v.id
+                j["need"] = 0
+            else:
+                j["need"] = 0 if j["trained"] else 1
+        if v is None:
+            return home
+        if j["state"] != "board" and j["shore"] is not None and v.order in ("idle", "guard", "move"):
+            sx, sy = j["shore"]
+            g = v.goal
+            if _dist(v.x, v.y, sx, sy) > 2.0 * TILE and not (
+                    v.moving and g is not None and _dist(g[0], g[1], sx, sy) < 1.5 * TILE):
+                w.cmd_move([v.id], sx, sy)
+        return [u for u in home if u.id != v.id]
+
+    def _train_aux_vehicle(self, reserve, defending, queued, free_producer) -> bool:
+        """Production: the equip job found no deck vehicle at home - train one
+        (``aux_train`` profiles only, from spare oil, once per job)."""
+        j = self.aux_job
+        if j is None or not j["kind"] or not j["need"] or j["trained"] or defending:
+            return False
+        kind = j["kind"]
+        if queued(kind):
+            return False
+        b = free_producer(kind)
+        if b is None or not self.prof.get("aux_train", False):
+            return False
+        cost = data.unit_def(self.faction, kind).cost
+        if self.world.players[self.pid].oil - reserve < cost + AUX_SPARE:
+            return False
+        if self.world.cmd_train(b.id, kind):
+            j["trained"] = 1
+            j["need"] = 0
+            self.navy["aux_trains"] += 1
+            return True
+        return False
+
+    def _aux_escort_rank(self, s) -> int:
+        """Convoy escort preference (section 70): a Longbow corvette first
+        while enemy aircraft are about, a Bastion one last (kept for raids)."""
+        role = s.deck.role if getattr(s, "deck", None) is not None else ""
+        if role == "rocket_truck" and self.time - self.aux_air_t < AUX_AIR_S:
+            return 0
+        return 2 if role == "heavy" else 1
+
+    def _manage_aux(self, ships, ready, harbor, busy: bool) -> list:
+        """The corvettes' modules (every fleet think): watch for air threats,
+        run one equip / unload job at a time (``aux_job``) and start the next
+        (not while a sealift runs).  Returns the
+        ready ships without the job's ship."""
+        corv = [s for s in ships if "module" in s.defn.abilities]
+        if not corv:
+            if self.aux_job is not None:
+                self._aux_drop(False)
+            return ready
+        self.aux_decks = {s.id: s.deck.role for s in corv if s.deck is not None}
+        if harbor is None:
+            if self.aux_job is not None:
+                self._aux_drop(True)
+            return ready
+        self._aux_watch(ships, harbor)
+        w = self.world
+        j = self.aux_job
+        if j is not None:
+            s = w.get(j["ship"])
+            if s is None or not s.alive:
+                self._aux_drop(False)
+            elif self.time - j["t"] > AUX_JOB_S or (
+                    j["need"] and not j["trained"] and self.time - j["t"] > AUX_TRAIN_WAIT):
+                self._aux_drop(True)
+        if self.aux_job is None and not busy and self.time >= self.aux_next_t:
+            self._aux_start(corv, ready)
+        j = self.aux_job
+        if j is None:
+            return ready
+        sid = j["ship"]
+        s = w.get(sid)
+        if any(r.id == sid for r in ready):
+            self._aux_drive(s, harbor)
+        return [r for r in ready if r.id != sid]
+
+    def _aux_start(self, corv, ready) -> None:
+        """Pick the next job: unload a deck vehicle no longer wanted (no
+        reason, or over ``_aux_cap``), equip a wanted one (by priority; a
+        vehicle at home or one production can train now), or switch an
+        empty Auxiliary corvette back to Mining.  Only ships that are ready
+        and on no raid / escort."""
+        want = self._aux_wanted(len(corv))
+        slots = self._aux_cap(len(corv))
+        busy_ids = set(self.convoy) | (set(self.fleet["ships"]) if self.fleet is not None
+                                       else set())
+        free = {s.id for s in ready if s.id not in busy_ids}
+        kept: set = set()
+        surplus = []
+        for s in corv:
+            if s.deck is None:
+                continue
+            if s.deck.role in want and s.deck.role not in kept and slots > 0:
+                kept.add(s.deck.role)
+                slots -= 1
+            else:
+                surplus.append(s)
+        for s in surplus:
+            if s.id in free:
+                self._aux_new(s, "", "unload")
+                return
+        harbor = self._harbor()
+        empty = [s for s in corv if s.ship_module == "aux" and s.deck is None and s.id in free]
+        n_aux = sum(1 for s in corv if s.ship_module == "aux" and s.deck is not None)
+        for kind in want:
+            if kind in kept or slots <= 0:
+                continue
+            if not self._aux_avail.get(kind) and not self._aux_can_train(kind):
+                continue
+            if empty:
+                s = empty[0]
+            else:
+                cands = [s for s in corv if s.ship_module == "mining" and s.id in free
+                         and (self.mine_job is None or self.mine_job[0] != s.id)]
+                if not cands:
+                    cands = [s for s in corv if s.ship_module == "mining" and s.id in free]
+                if not cands or n_aux >= self._aux_cap(len(corv)):
+                    continue
+                s = min(cands, key=lambda s: (_dist(s.x, s.y, harbor.x, harbor.y), s.id))
+            self._aux_new(s, kind, "dock")
+            return
+        if empty:
+            self._aux_new(empty[0], "", "dock")
+
+    def _aux_drive(self, s, harbor) -> None:
+        """One step of the job for its ship ``s``: unload the deck vehicle
+        ashore next to the harbor, switch the module at the harbor (MODULE,
+        as the HUD does), sail to a boarding berth and let the vehicle board
+        (the smart "deck" plan: ``cmd_deck_board``)."""
+        w = self.world
+        j = self.aux_job
+        if j["state"] == "unload":
+            if s.deck is not None:
+                if s.order != "deck_unload":
+                    w.corvette_unload(s, harbor.x, harbor.y)
+                return
+            j["state"] = "dock"
+        if j["state"] == "dock":
+            mode = "aux" if j["kind"] else "mining"
+            if s.ship_module != mode:
+                if not w.at_harbor(s):
+                    spot = w.ship_berth(harbor, s)
+                    g = s.goal
+                    if spot is not None and not (s.moving and g is not None and
+                                                 _dist(g[0], g[1], spot[0], spot[1]) < TILE):
+                        w.cmd_move([s.id], spot[0], spot[1])
+                    return
+                if not w.cmd_ship_module([s.id], mode):
+                    return
+            if not j["kind"]:
+                self.navy["aux_unloads" if j["unl"] else "aux_resets"] += 1
+                self.aux_job = None
+                return
+            j["state"] = "berth"
+        v = w.get(j["veh"]) if j["veh"] is not None else None
+        if j["state"] == "board":
+            if s.deck is not None:
+                self.navy["aux_equips"] += 1
+                if self.navy["aux_t"] < 0:
+                    self.navy["aux_t"] = self.time
+                self.aux_job = None
+                return
+            if v is None or not v.alive:
+                j["state"] = "berth"
+                return
+            if v.order != "board_deck":
+                if w.boat_shore(s) is None:
+                    j["state"] = "berth"
+                else:
+                    w.cmd_deck_board([v.id], s.id)
+            return
+        # "berth": wait for the vehicle, then sail to a shore it reaches
+        if v is None or not v.alive:
+            return
+        if j["berth"] is None:
+            got = w.boat_berth(s, harbor.x, harbor.y, AUX_BERTH_TILES, ground_from=[v])
+            if got is None:
+                self._aux_drop(True)
+                return
+            j["berth"] = [got[0][0], got[0][1]]
+            j["shore"] = [got[1][0], got[1][1]]
+        bx, by = j["berth"]
+        d = _dist(s.x, s.y, bx, by)
+        if d <= 0.8 * TILE or (not s.moving and d <= 1.6 * TILE):
+            if w.boat_shore(s) is not None and w.cmd_deck_board([v.id], s.id):
+                j["state"] = "board"
+            return
+        g = s.goal
+        if not (s.moving and g is not None and _dist(g[0], g[1], bx, by) < TILE):
+            w.cmd_move([s.id], bx, by)
 
     # ==================================================================
     # SECTION 61: sea oil - naval refinery, sea oil rigs and oil tankers
@@ -10839,6 +11217,10 @@ class AIController:
                 "convoy_alert_t": self.convoy_alert_t,
                 "convoy_hp": [[int(k), float(v)] for k, v in sorted(self.convoy_hp.items())],
                 "convoy_tick_t": self.convoy_tick_t,
+                # section 70 (older saves have none)
+                "aux": {"job": _copy_aux_job(self.aux_job), "air_t": self.aux_air_t,
+                        "shore_t": self.aux_shore_t, "next_t": self.aux_next_t,
+                        "decks": [[int(k), v] for k, v in sorted(self.aux_decks.items())]},
                 "counters": dict(self.navy),
             },
             # sea oil (section 61; older saves have none)
@@ -11160,6 +11542,7 @@ def _load_navy(ai: "AIController", n) -> None:
             ai.convoy_hp[int(r[0])] = float(r[1])
     v = n.get("convoy_tick_t")
     ai.convoy_tick_t = float(v) if _num(v) else -1.0
+    _load_aux(ai, n.get("aux"))
     c = n.get("counters")
     if isinstance(c, dict):
         for k in NAVY_COUNTERS:
@@ -11317,7 +11700,12 @@ NAVY_COUNTERS = ("warships_built", "warship_losses", "raids", "escorts", "attack
                  # section 62: tanker escorts (assignments, escort seconds,
                  # engage orders, alerts, escorted tankers lost, first escort)
                  "convoys", "convoy_s", "convoy_fights", "convoy_alerts",
-                 "convoy_losses", "convoy_t")
+                 "convoy_losses", "convoy_t",
+                 # section 70: corvette modules (vehicles boarded, unloaded,
+                 # jobs given up, ships lost with a vehicle aboard, vehicles
+                 # trained for a deck, back to Mining, first boarding)
+                 "aux_equips", "aux_unloads", "aux_fails", "aux_losses", "aux_trains",
+                 "aux_resets", "aux_t")
 #: section 61 counters (statistics / tests; ``*_t``: first time, -1 = not yet)
 SEA_COUNTERS = ("plan_t", "naval_refs", "tankers", "tanker_t", "tankers_ordered",
                 "tanker_losses", "rigs_ordered", "rigs_built", "rig_t", "rig_losses",
@@ -11325,6 +11713,56 @@ SEA_COUNTERS = ("plan_t", "naval_refs", "tankers", "tanker_t", "tankers_ordered"
                 # section 63: route plans, plans that leave the plain way, own
                 # tankers hit from the shore, hauling paused (rig plans)
                 "route_plans", "route_detours", "route_hits", "route_pauses")
+
+
+def _copy_aux_job(j: Optional[dict]) -> Optional[dict]:
+    """JSON-safe copy of the corvette module job (section 70)."""
+    if j is None:
+        return None
+    out = dict(j)
+    for k in ("berth", "shore"):
+        out[k] = None if j[k] is None else list(j[k])
+    return out
+
+
+def _load_aux(ai: "AIController", a) -> None:
+    """Corvette module state (section 70); older or broken saves load the
+    defaults (no job, no threat noted)."""
+    if not isinstance(a, dict):
+        return
+    for key, attr, dflt in (("air_t", "aux_air_t", -1e9), ("shore_t", "aux_shore_t", -1e9),
+                            ("next_t", "aux_next_t", 0.0)):
+        v = a.get(key)
+        setattr(ai, attr, float(v) if _num(v) else dflt)
+    ai.aux_decks = {}
+    raw = a.get("decks")
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, (list, tuple)) and len(r) == 2 and isinstance(r[0], int) and \
+                not isinstance(r[0], bool) and r[1] in data.DECK_WEAPONS:
+            ai.aux_decks[int(r[0])] = r[1]
+    ai.aux_job = None
+    j = a.get("job")
+    if not isinstance(j, dict):
+        return
+
+    def pt(v):
+        return v is None or (isinstance(v, (list, tuple)) and len(v) == 2
+                             and _num(v[0]) and _num(v[1]))
+
+    def iid(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    if (iid(j.get("ship")) and (j.get("kind") == "" or j.get("kind") in data.DECK_WEAPONS)
+            and (j.get("veh") is None or iid(j.get("veh")))
+            and j.get("state") in ("dock", "berth", "board", "unload") and _num(j.get("t"))
+            and pt(j.get("berth")) and pt(j.get("shore"))):
+        ai.aux_job = {
+            "ship": int(j["ship"]), "kind": j["kind"], "veh": j["veh"], "state": j["state"],
+            "t": float(j["t"]),
+            "berth": None if j["berth"] is None else [float(j["berth"][0]), float(j["berth"][1])],
+            "shore": None if j["shore"] is None else [float(j["shore"][0]), float(j["shore"][1])],
+            "need": 1 if j.get("need") else 0, "trained": 1 if j.get("trained") else 0,
+            "unl": 1 if j.get("unl") else 0}
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:
