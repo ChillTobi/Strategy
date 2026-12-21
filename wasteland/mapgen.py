@@ -99,8 +99,17 @@ assert MAX_LIFT <= TILE
 #: fields (land fields never on an islet) and high / low bridges; 5: fewer
 #: landmarks, bridges only where they save a real detour, railways routed
 #: from end to end (plant, station, map edge; section 55); 6: water "lakes"
-#: keeps all its water joined for ships (high bridges, shallow fords; section 67).
-GENERATOR_VERSION = 6
+#: keeps all its water joined for ships (high bridges, shallow fords; section 67);
+#: 7: "lakes" joins its lakes by real water channels, small ponds dry up
+#: (section 68).
+GENERATOR_VERSION = 7
+#: section 68: "lakes" ponds smaller than this (tiles, not of the lake /
+#: river network) dry up; channels are this wide (disc radius, tiles), keep
+#: this far from the starts and get this many tries round a land cut
+LAKE_POND_MAX = 60
+LAKE_CHANNEL_R = 1.3
+LAKE_CHANNEL_START_KEEP = 18.0
+LAKE_CHANNEL_TRIES = 10
 #: section 67: a shallow ford (generator 6 "lakes") is this many tiles wide
 #: (its path plus the land tiles either side); fords keep this far (tiles,
 #: Euclidean) from every start centre
@@ -1565,6 +1574,8 @@ class _Generator:
         #: every copy) and the dry gaps cut into them (see add_lake_rivers)
         self.lake_courses: List[List[List[Tuple[float, float]]]] = []
         self.lake_gaps = 0
+        #: section 68: planned bridges over channels that had to cut the land
+        self._channel_crossings: List[List[Tuple[int, int, bool]]] = []
 
     # helpers ---------------------------------------------------------------
     def idx(self, x: int, y: int) -> int:
@@ -2897,6 +2908,8 @@ class _Generator:
             self.place_river_bridges()
         elif self.deepw is not None:
             self.place_lake_river_bridges()
+        if self._channel_crossings:
+            self.place_channel_bridges()
         self.place_highway_bridges()
         self.ensure_connectivity()
         if high:
@@ -3449,6 +3462,153 @@ class _Generator:
             self.add_lake_rivers()
         self._fill_shoals()
         self._no_mountain_banks()
+        if self.generator >= 7:
+            self._channel_lakes()
+
+    def _land_cut_key(self) -> Tuple[int, int]:
+        """(land areas of 30+ tiles, 1 if every start shares one) with all
+        water a wall: a channel must not change it."""
+        n = self.n
+        areas = self.components(lambda tt: tt != WATER)
+        big = [c for c in areas if len(c) >= 30]
+        where = {}
+        for k, c in enumerate(areas):
+            for i in c:
+                where[i] = k
+        st = {where.get(self.idx(int(sx), int(sy)), -1)
+              for sx, sy in (self.start_centre(p) for p in range(self.np))}
+        return len(big), 1 if len(st) == 1 and -1 not in st else 0
+
+    def _channel_lakes(self) -> None:
+        """Section 68 ("lakes", generator 7): ponds smaller than
+        ``LAKE_POND_MAX`` tiles dry up, then every other lake is joined to the
+        largest by the cheapest water channel (``LAKE_CHANNEL_R``, network
+        water: ``keep_water``) that cuts no land apart - every start keeps one
+        land area and no land area of 30+ tiles is cut off; a channel that
+        would is tried elsewhere (``LAKE_CHANNEL_TRIES``), else that lake is
+        left to the shallow fords of :meth:`join_lake_water`.  Channels keep
+        ``LAKE_CHANNEL_START_KEEP`` tiles from every start and off the map
+        edge.  Not symmetric by design."""
+        import heapq
+        n, t, kw = self.n, self.t, self.keep_water
+        N = n * n
+        for c in self.components(lambda tt: tt == WATER):
+            if len(c) < LAKE_POND_MAX and not any(kw[i] for i in c):
+                for i in c:
+                    t[i] = DIRT
+        starts = [self.start_centre(p) for p in range(self.np)]
+        keep2 = LAKE_CHANNEL_START_KEEP ** 2
+        cost = [0] * N
+        for i in range(N):
+            x, y = i % n, i // n
+            if not (2 <= x < n - 2 and 2 <= y < n - 2):
+                continue
+            if min((x + 0.5 - a) ** 2 + (y + 0.5 - b) ** 2 for a, b in starts) <= keep2:
+                continue
+            cost[i] = 8 if t[i] == MOUNTAIN else 2
+        key0 = self._land_cut_key()
+        skip = set()
+        r = LAKE_CHANNEL_R
+        while True:
+            bodies = sorted(self.components(lambda tt: tt == WATER), key=lambda c: (-len(c), c[0]))
+            if len(bodies) <= 1:
+                return
+            body_of = [-1] * N
+            for k, c in enumerate(bodies):
+                for i in c:
+                    body_of[i] = k
+            targets = {k for k in range(1, len(bodies)) if bodies[k][0] not in skip}
+            if not targets:
+                return
+            banned = set()
+            done = False
+            last = None
+            first = None
+            for _try in range(LAKE_CHANNEL_TRIES):
+                dist = {i: 0 for i in bodies[0]}
+                prev = {}
+                pq = [(0, i) for i in bodies[0]]
+                heapq.heapify(pq)
+                hit = None
+                while pq:
+                    d, i = heapq.heappop(pq)
+                    if d > dist.get(i, 1 << 30):
+                        continue
+                    x, y = i % n, i // n
+                    nb = [j for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, y > 0),
+                                          (i + n, y < n - 1)) if ok]
+                    if d > 0 and any(body_of[j] in targets for j in nb):
+                        hit = (i, next(body_of[j] for j in nb if body_of[j] in targets))
+                        break
+                    for j in nb:
+                        if t[j] == WATER or not cost[j] or j in banned:
+                            continue
+                        nd = d + cost[j]
+                        if nd < dist.get(j, 1 << 30):
+                            dist[j] = nd
+                            prev[j] = i
+                            heapq.heappush(pq, (nd, j))
+                if hit is None:
+                    break
+                last = hit[1]
+                path = []
+                i = hit[0]
+                while i in prev:
+                    path.append(i)
+                    i = prev[i]
+                if first is None:
+                    first = (list(path), last)
+                snap = (bytes(t), bytes(kw))
+                self._dig_channel(path, cost)
+                if self._land_cut_key() == key0:
+                    done = True
+                    break
+                t[:] = snap[0]
+                kw[:] = snap[1]
+                # try round it: ban the middle of this channel
+                L = len(path)
+                banned.update(path[L // 3:max(L // 3 + 1, 2 * L // 3)])
+            if not done:
+                if first is None:
+                    return
+                # every way cuts the land: dig the shortest anyway and plan a
+                # bridge over its middle (built with the other crossings,
+                # :meth:`place_channel_bridges`; high, ships pass under)
+                path, _tgt = first
+                self._dig_channel(path, cost)
+                L = len(path)
+                plan = []
+                for k in sorted(range(1, L - 1), key=lambda k: abs(k - L // 2)):
+                    a, b = path[max(0, k - 2)], path[min(L - 1, k + 2)]
+                    dx, dy = b % n - a % n, b // n - a // n
+                    plan.append((path[k] % n, path[k] // n, abs(dy) > abs(dx)))
+                self._channel_crossings.append(plan)
+
+    def _dig_channel(self, path, cost) -> None:
+        """Turn the discs (``LAKE_CHANNEL_R``) along ``path`` into network water."""
+        n, t, kw, r = self.n, self.t, self.keep_water, LAKE_CHANNEL_R
+        for i in path:
+            cx, cy = i % n + 0.5, i // n + 0.5
+            for yy in range(max(0, int(cy - r) - 1), min(n, int(cy + r) + 2)):
+                for xx in range(max(0, int(cx - r) - 1), min(n, int(cx + r) + 2)):
+                    j = yy * n + xx
+                    if cost[j] and (xx + 0.5 - cx) ** 2 + (yy + 0.5 - cy) ** 2 <= r * r:
+                        t[j] = WATER
+                        kw[j] = 1
+
+    def place_channel_bridges(self) -> None:
+        """Section 68: a bridge over every channel that had to cut the land
+        (the first planned point, nearest the channel middle, where a deck
+        fits; the land stays joined by it)."""
+        for plan in self._channel_crossings:
+            for x, y, horizontal in plan:
+                sp = self.span_at(x, y, horizontal)
+                if sp is None:
+                    continue
+                tiles, e0, e1 = sp
+                lane = self._parallel(tiles, e0, e1, horizontal)
+                self._build_bridge(tiles, e0, e1, horizontal, "river", lane=lane)
+                break
 
     def label_regions(self, drown: bool = False) -> List[int]:
         """Label the land areas (every tile but the deep water, 4-connected)
