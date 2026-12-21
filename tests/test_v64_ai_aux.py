@@ -1,5 +1,5 @@
 """The computer player uses the Corvette's Auxiliary module (ARCHITECTURE.md
-section 70).
+section 71).
 
 A Coalition AI switches a corvette to Auxiliary at its Main Dock and lets a
 Longbow (enemy aircraft over its waters) or a Bastion (shore targets; hard:
@@ -24,6 +24,12 @@ def setup(difficulty="normal", n_ships=2, vehicle="rocket_truck"):
     ai.next_attack_t = 1e9
     ai.fleet_next_t = 1e9                   # (no raids)
     v = w.spawn_unit(0, vehicle, T(48), T(28)) if vehicle else None
+    if vehicle == "rocket_truck":
+        # the AI's anti-air posts (section 70) fortify as many Longbows as its
+        # profile says: keep one more, farther from the harbor, for the deck
+        away = 1.0 if v.x >= harbor.x else -1.0
+        for k in range(int(ai.prof.get("aa_posts", 0))):
+            w.spawn_unit(0, vehicle, v.x + away * (4 + 3 * k) * TILE, v.y)
     return w, ai, harbor, ships, v
 
 
@@ -49,7 +55,8 @@ def equip_longbow(difficulty="normal"):
     air_threat(w, ai, harbor)
     run(w, ai, 120, lambda: decked(ships))
     run(w, ai, 3)                           # (the fleet notes the boarding)
-    return w, ai, harbor, ships, v
+    got = decked(ships)
+    return w, ai, harbor, ships, (got[0].deck if got else v)   # (the one that boarded)
 
 
 def test_profiles_limit_auxiliary_corvettes():

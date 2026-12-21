@@ -90,7 +90,7 @@ def unlock(w, pid, uid):
 # ---------------------------------------------------------------------------
 def test_profiles_keep_warships_by_difficulty():
     n = [PROFILES[d]["warships"] for d in ("easy", "normal", "hard")]
-    assert n[0] <= 1 and n[1] == 2 and 3 <= n[2] <= 4
+    assert n[0] <= 1 and n[1] == 3 and 4 <= n[2] <= 5      # (section 69: one more each)
     after = [PROFILES[d]["navy_after"] for d in ("easy", "normal", "hard")]
     assert after[0] > after[1] > after[2] > 0
     assert [PROFILES[d]["navy_reach"] for d in ("easy", "normal", "hard")] == [False, True, True]
@@ -246,8 +246,9 @@ def test_warships_are_no_army_and_do_not_count_toward_waves():
 
 
 def test_coalition_buys_sea_mines_with_two_corvettes():
-    w, ai, harbor, ships, foe_hq = coalition_arena(n_ships=1)
+    w, ai, harbor, ships, foe_hq = coalition_arena(n_ships=0)
     assert "sea_mines" not in ai._wanted_upgrades()
+    # (section 69: from the first corvette on, no longer the second)
     ships.append(w.spawn_unit(0, "corvette", harbor.x - 6 * TILE, harbor.y))
     assert "sea_mines" in ai._wanted_upgrades()
     easy = AIController(w, 0, "easy")
