@@ -863,7 +863,7 @@ cancelled research is refunded in full.
 | Hollow Point Load (Raiders only) | science center | 1500 | 90 s | the Scrap Crawler's rocket pods do +40 % to heavy and +15 % to medium armour, nothing extra to light |
 | Uranium Ammunition (Raiders only) | science center | 1800 | 75 s | +10 % damage for all Raiders machine guns, autocannons and cannons (not rockets) |
 | Advanced Artillery Shells (Coalition only) | science center | 1800 | 75 s | unlocks the SHELL button (`/`) on the Artillery: **long-range shells** (+50 % range, -15 % damage, no blast, tighter on sniper marks, mark reach x3) or **blast shells** (+15 % blast damage) |
-| Sea Mines (Coalition only) | science center | 1200 | 60 s | unlocks LAY MINE on the Corvette: mines are invisible to the enemy, blow up under any enemy ship (U-Boats too), hurt every ship in the blast (260 damage, 2.2 tiles) and show up under radar detection (main building / Harbor detector) |
+| Sea Mines (Coalition only) | science center | 1200 | 60 s | unlocks LAY MINE on the Corvette (it carries 3 mines; when they are used up it must sail back to an own Main Dock - RELOAD, `R` - which loads one mine every 2.5 s): mines are invisible to the enemy, blow up under any enemy ship (U-Boats too), hurt every ship in the blast (260 damage, 2.2 tiles) and show up under radar detection (main building / Harbor detector) |
 | Drill Improvement | science center | 1000 | 45 s | oil rigs on deep oil fields pump 60% more |
 | Recon Drop | science center | 800 | 40 s | every Hawk carries one recon scanner box (DROP SCANNER, C), reloaded on a heliport |
 | Trophy System (Coalition only) | science center | 1200 | 50 s | fortified heavy tanks and artillery shoot down an incoming rocket within 1.5 tiles, then reload for 3 s |

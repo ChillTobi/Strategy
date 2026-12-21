@@ -3054,7 +3054,8 @@ class World(StormMixin, BridgeMixin):
 
         ``back`` (the RELOAD button): they fly back to where they were when
         ordered; without it they leave the pad and stay beside it."""
-        for u in self._airworthy([u for u in self._units(ids) if not u.landed]):
+        self.cmd_mine_reload([u.id for u in self._units(ids) if u.defn.naval])
+        for u in self._airworthy([u for u in self._units(ids) if not u.landed and u.is_air]):
             if u.landed or u.order == "rearm" or u.has_cargo or not u.needs_rearm(self):
                 continue
             here = (u.x, u.y) if back else None
@@ -8863,14 +8864,15 @@ class World(StormMixin, BridgeMixin):
             return False, "This ship cannot lay mines"
         if not self.ability_unlocked(u.owner, u.role, "mine"):
             return False, "Needs the Sea Mines upgrade"
-        if self.mines_of(u.id) >= data.MINE_MAX_PER_SHIP:
-            return False, f"{data.MINE_MAX_PER_SHIP} mines are lying already"
+        if u.mines <= 0:
+            return False, "Out of mines - RELOAD at the Main Dock"
         if u.mine_cd > 0.0:
             return False, f"Next mine in {u.mine_cd:.0f} s"
         return True, ""
 
     def cmd_lay_mine(self, ids) -> int:
-        """MINE: every selected Corvette lays one sea mine where it is (at most 3 each)."""
+        """MINE: every selected Corvette lays one sea mine where it is.  It carries
+        ``MINE_STOCK`` and must sail back to an own Main Dock to reload them."""
         n = 0
         for u in self._units(ids):
             ok, reason = self.can_lay_mine(u)
@@ -8882,7 +8884,37 @@ class World(StormMixin, BridgeMixin):
                                "t0": self.time, "ship": u.id, "rev": {}})
             self._mine_id += 1
             u.mine_cd = data.MINE_COOLDOWN
+            u.mines -= 1
+            u.mine_rl = 0.0
             self.emit("mine_laid", pid=u.owner, id=u.id, x=u.x, y=u.y)
+            if u.mines <= 0:
+                self.emit("mines_empty", pid=u.owner, id=u.id, x=u.x, y=u.y)
+            n += 1
+        return n
+
+    def cmd_mine_reload(self, ids) -> int:
+        """RELOAD for Corvettes: sail to the nearest own Main Dock (they load a mine
+        every ``MINE_RELOAD_TIME`` s while they lie within its reach).  Returns the
+        number of ships sent."""
+        n = 0
+        for u in self._units(ids):
+            if (not u.defn.naval or "mine" not in u.defn.abilities
+                    or u.mines >= data.MINE_STOCK or self.at_harbor(u)):
+                continue
+            best, bestd = None, 1e18
+            for b in self.entities.values():
+                if (b.kind == "building" and b.owner == u.owner and b.alive and b.complete
+                        and b.defn.ship_repair > 0):
+                    d = math.hypot(b.x - u.x, b.y - u.y)
+                    if d < bestd:
+                        best, bestd = b, d
+            if best is None:
+                self.emit("cannot_build", pid=u.owner, reason="No Main Dock to reload at")
+                continue
+            spot = self.ship_berth(best, u)
+            if spot is None:
+                continue
+            self.cmd_move([u.id], spot[0], spot[1])
             n += 1
         return n
 

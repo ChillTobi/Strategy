@@ -719,6 +719,8 @@ class Unit(Entity):
         self.sub_t = 0.0            # s left of the current surfacing / dive
         self.sub_idle = 0.0         # s on the surface without a target
         self.mine_cd = 0.0          # s until the Corvette can lay the next mine
+        self.mines = data.MINE_STOCK if "mine" in d.abilities else 0   # mines on board
+        self.mine_rl = 0.0          # s of the current mine reload at the Main Dock
         if self.defn.submarine:
             self.hidden = True
         self.reveal_t = 0.0         # s the unit stays revealed
@@ -875,7 +877,7 @@ class Unit(Entity):
                # old-world landmarks (section 46)
                "uranium", "uranium_site", "uranium_drop", "uranium_t", "uranium_bid", "rad_t",
                # sea mines and the U-Boat (section 51)
-               "sub_state", "sub_t", "sub_idle", "mine_cd",
+               "sub_state", "sub_t", "sub_idle", "mine_cd", "mines", "mine_rl",
 
                # transport boat (section 52)
                "shore_pos")
@@ -1600,6 +1602,17 @@ class Unit(Entity):
             self._update_sub(world, dt)
         if self.mine_cd > 0.0:
             self.mine_cd = max(0.0, self.mine_cd - dt)
+        if self.defn.naval and "mine" in self.defn.abilities:
+            if self.mines < data.MINE_STOCK and world.at_harbor(self):
+                # at the Main Dock the crew loads a new mine every MINE_RELOAD_TIME s
+                self.mine_rl += dt
+                if self.mine_rl >= data.MINE_RELOAD_TIME:
+                    self.mine_rl = 0.0
+                    self.mines += 1
+                    world.emit("reloaded", pid=self.owner, id=self.id, ability="mines",
+                               x=self.x, y=self.y)
+            else:
+                self.mine_rl = 0.0
         if self.storm_grounded and self._storm_hold(world, dt):
             self.anim += dt
             self.last_pos = (self.x, self.y)

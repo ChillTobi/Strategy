@@ -7343,7 +7343,7 @@ class AIController:
         if job is None:
             if not todo or len(own) >= n:
                 return ships
-            free = [s for s in layers if w.mines_of(s.id) < data.MINE_MAX_PER_SHIP]
+            free = [s for s in layers if s.mines > 0]
             if not free:
                 return ships
             s = free[0]
