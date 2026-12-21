@@ -222,7 +222,7 @@ def test_sea_oil_rig_pumps_50_oil_a_second(fac):
     assert rig.field_id == f.id
     _run(w, 10.0)
     assert rig.stored_oil == pytest.approx(500.0, rel=0.05)
-    assert f.reserve < data.OIL_FIELD_RESERVE if hasattr(data, "OIL_FIELD_RESERVE") else True
+    assert f.reserve < f.capacity
 
 
 def test_old_save_of_a_sea_rig_without_field_is_repaired():

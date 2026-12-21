@@ -1964,6 +1964,10 @@ def _oil_tanker(f, P) -> UnitModel:
     return UnitModel(body=m, muzzle=(20.0, 6.0), waterline=H.outline)
 
 
+#: the Corvette's hull is 20% longer than first drawn
+CORVETTE_LENGTH = 1.2
+
+
 def _corvette(f, P) -> UnitModel:
     """The Corvette (section 57): a lean haze-grey patrol hull with a raised
     forecastle and the gun turret on it, an angular bridge block with a mast,
@@ -2031,8 +2035,12 @@ def _corvette(f, P) -> UnitModel:
     t.add(box_at(-2.5, -1.2, tz + 3.3, -1.2, 1.2, tz + 3.6, (0, 0, 0), team=True))
     t.add(cyl_between((2.4, 0, tz + 1.9), (9.0, 0, tz + 2.3), 0.45, 6, P.gun))
     t.add(cyl_between((8.2, 0, tz + 2.25), (9.4, 0, tz + 2.35), 0.62, 6, P.gun))
-    return UnitModel(body=m, turret=t, turret_mount=(11.0, 0.0), muzzle=(20.4, tz + 2.35),
-                     waterline=H.outline)
+    # 20% longer hull (user request): stretch the body and its outline along the ship's axis
+    # only; the turret keeps its size, mount and muzzle move with the hull
+    L = CORVETTE_LENGTH
+    return UnitModel(body=m.scale(L, 1.0, 1.0), turret=t, turret_mount=(11.0 * L, 0.0),
+                     muzzle=(20.4 * L, tz + 2.35),
+                     waterline=[(x * L, y) for x, y in H.outline])
 
 
 def _u_boat(f, P) -> UnitModel:

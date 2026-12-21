@@ -4254,7 +4254,7 @@ view, minimap, hover plates).
   `OFFSHORE_OIL`, `OFFSHORE_RIM`) instead of the round dot with a light rim of a land field.
 - **Hover plate** (`input.py`): `_draw_field_label` falls back to `GameMap.offshore_at` (also
   under the oil rig placement ghost) and shows `OFFSHORE_FIELD_TEXT` "Offshore oil field - needs
-  a Sea Oil Rig (Harbor + Oil Tanker)" and the reserve (section 49).
+  a Sea Oil Rig (Main Dock + Oil Tanker)" and the reserve (section 49).
 
 ### 48.3 High and low bridges
 - **Data**: `Bridge.high` (True: ships pass underneath; False: the standing deck blocks them) and
@@ -4754,3 +4754,50 @@ the simulation are unchanged. Tests: `tests/test_v56_naval_look.py`.
 - **Caching / cost**: ship shadows skip the fine detail parts; the warmup renders every
   `SpriteBank.SHIP_WARM_STEP`-th (4th) ship heading, the others on first use (~3 ms), keeping the
   warmup at its old cost. Water sprites and decals render lazily.
+
+## 58. Sea Oil Rig bars, richer offshore fields
+Request: "The sea oil rig does not have a bar that shows how it fills up and the field reserve
+like the other rigs. - the sea reserve has 100% more oil than deep reserves".
+- **Sidebar**: the "Field reserve", fill bar and "Pumps n oil/s" lines of a selected rig were
+  keyed to role `oil_rig` only; they now also apply to `sea_oil_rig` (the field is found with
+  `field_by_id`, which covers offshore fields). Offshore fields are labelled "Offshore field".
+- **Reserve**: `data.OFFSHORE_RESERVE_MULT = 2.0`; the generator gives offshore fields
+  `OIL_FIELD_RESERVE * 2.0 * resource level`. A deep land field has the plain reserve (deep only
+  adds the Drill Improvement pump bonus), so offshore fields hold twice as much. Saved maps keep
+  the reserve they were generated with. Tests: `tests/test_v55_sea_rig_bars.py`.
+
+
+### 58.2 Ships do not fortify, longer Corvette, lighter tanker
+Request: "The boats can't fortify - make the Cannon Boats bigger in the length by 20% - the
+oiltanker can now only hold 1000 and is 20% slower when filled".
+- `UnitDef.can_fortify` is False for naval units: no FORTIFY button or hotkey. The Corvette keeps
+  its `FortifyDef`, which only carries the mark-fire numbers (it still fires at sniper marks).
+- `models.CORVETTE_LENGTH = 1.2` stretches the Corvette's hull along its axis (the turret is not
+  stretched; turret mount and muzzle move with it).
+- Oil Tanker: `cargo_capacity` 1500 -> 1000 (mixed mode stays 600). `step_move` multiplies a
+  naval carrier's speed by `1 - TANKER_FULL_SLOWDOWN * cargo/capacity` (`TANKER_FULL_SLOWDOWN =
+  0.20`), so a full tanker is 20% slower and a half-full one 10%. An old save holding more than
+  1000 oil keeps it (it just counts as full for the slowdown).
+
+## 59. Tanker crane repair, "Main Dock", dock repair arcs
+Request: "Oil tanker in mixed mode can't repair but they should - there is not repair animation
+at the Dock (call it now Main Dock)".
+- `UnitDef.crane_repair_rate` (oil tanker: 20 hp/s on a size-2 building, like a bulldozer's 25);
+  `Unit.can_fix_buildings` / `Unit.fix_rate` are true only with the crane up (mixed mode). They
+  replace the static `defn.can_repair_buildings` checks of the REPAIR button, the right-click
+  repair, `building_repairable`, `building_repair_rate` and the sidebar, so the existing
+  `repair_building` order (walk to the building's ring, pay oil per hp) works for ships. Switching
+  back to transport mode ends the repair.
+- The harbor's display names are "Main Dock" (Coalition) and "Scrap Dock" (Raiders); the role id
+  stays `harbor` (saves, tests, AI).
+- `World.harbor_repair` stores `Building.dock_fix_ids` / `dock_fix_t` (not saved) for the ships it
+  mended this tick; `view._draw_dock_repairs` draws two welding arcs from the dock's roof to each
+  such ship plus glow and sparks, for `REPAIR_FLASH` seconds after the last tick.
+Tests: `tests/test_v55_sea_rig_bars.py` (the last two tests).
+
+### 59.2 Repairs with a crane
+Request: "Use a crane for repair". `view._crane` draws a tower crane: a lattice mast, a horizontal jib with counter-jib,
+counterweight and cab, a trolley and a cable down to the hook. The Main
+Dock's crane stands on its roof, its jib reaches over each ship it is mending and the hook comes down, where the
+welding arcs and sparks burn; a tanker in mixed mode repairing a building raises its deck crane
+over the building's edge instead of the bulldozer's blade sparks.

@@ -92,7 +92,7 @@ SURFACE_DEPLETED_NOTE = "Surface oil depleted - build an oil rig"
 #: offshore oil fields (section 48, map generator 4): for the naval units that
 #: come later - no rig, harvester, tanker or AI plan uses them yet
 OFFSHORE_OIL_REASON = "Offshore oil - needs a Sea Oil Rig"
-OFFSHORE_FIELD_NOTE = "Offshore oil field - needs a Sea Oil Rig (Harbor + Oil Tanker)"
+OFFSHORE_FIELD_NOTE = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Oil Tanker)"
 #: sniper designation refusals (section 14)
 DESIGNATE_RANGE_REASON = "Out of range"
 DESIGNATE_TARGET_REASON = "Designate an enemy vehicle or soldier"
@@ -2606,11 +2606,11 @@ class World(StormMixin, BridgeMixin):
             return False
         if dozer is None:
             return True
-        return dozer.owner == b.owner and dozer.defn.can_repair_buildings
+        return dozer.owner == b.owner and dozer.can_fix_buildings
 
     def building_repair_rate(self, b: Building, dozer: Unit) -> float:
         """Hp / s one bulldozer restores on ``b`` (bigger buildings go faster)."""
-        return dozer.defn.building_repair_rate * max(1.0, math.sqrt(b.w * b.h) / 2.0)
+        return dozer.fix_rate * max(1.0, math.sqrt(b.w * b.h) / 2.0)
 
     @staticmethod
     def building_repair_cost(b: Building) -> float:
@@ -6793,7 +6793,7 @@ class World(StormMixin, BridgeMixin):
         if d.scanner is not None:
             out["scanner"] = {"count": u.scanners, "max": d.scanner.count,
                               "unlocked": self.ability_unlocked(u.owner, u.role, "scanner")}
-        if d.can_repair_buildings:
+        if u.can_fix_buildings:
             out["dozer"] = {"state": u.order, "fix_id": u.fix_id, "fix_state": u.fix_state,
                             "build_id": u.build_id, "queued": len(u.build_queue),
                             "ram": u.target_id if u.order == "ram" else None,
@@ -8680,6 +8680,7 @@ class World(StormMixin, BridgeMixin):
             return
         p = self.players[b.owner]
         rng = data.HARBOR_REACH * TILE
+        fixed = []
         for u in self._query(b.x, b.y, rng + TILE):
             if (u.kind != "unit" or u.owner != b.owner or not u.alive or not u.defn.naval
                     or u.hp >= u.max_hp - 1e-6 or math.hypot(u.x - b.x, u.y - b.y) > rng):
@@ -8690,6 +8691,10 @@ class World(StormMixin, BridgeMixin):
                 continue
             p.oil -= cost
             u.hp += amt
+            fixed.append(u.id)
+        if fixed:
+            b.dock_fix_ids = tuple(fixed)
+            b.dock_fix_t = self.time
 
     def cmd_tank_haul(self, ids, rig_id: int) -> None:
         """Order oil tanker ships to haul the oil of a sea oil rig to a refinery."""

@@ -652,6 +652,7 @@ BLAST_FIRE = FireDef(kind="blast", radius=1.75, duration=5.0, intensity=1.0)
 HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
 #: bulldozer tanker mode (section 23): small tank, small fireball
 TANKER_CAPACITY = 100
+TANKER_FULL_SLOWDOWN = 0.20        # the oil tanker ship: speed lost when loaded to capacity
 TANKER_FIELD_SHARE = 0.10          # of a field's capacity a tanker may take
 TANKER_BLAST = BlastDef(radius=1.8, damage=140.0, min_radius=0.7, fire=BLAST_FIRE, chain=1.5)
 #: oil reservoir (section 23): a full one bursts like this (scaled by its fill)
@@ -789,6 +790,7 @@ class UnitDef:
     knife: Optional[KnifeDef] = None        # knife rush
     remote_charge: Optional[RemoteChargeDef] = None  # remote charge on a vehicle
     building_repair_rate: float = 0.0  # hp / s on own buildings (bulldozer), x size factor
+    crane_repair_rate: float = 0.0     # the same for a tanker ship, only in mixed mode (crane up)
     trophy: Optional[TrophyDef] = None      # rocket interception (needs its upgrade)
     scanner: Optional[ScannerDef] = None    # recon drop (needs its upgrade)
     lifetime: float = 0.0          # s until the unit expires by itself (0 = never)
@@ -855,7 +857,8 @@ class UnitDef:
 
     @property
     def can_fortify(self) -> bool:
-        return self.fortify is not None
+        # ships never deploy; the Corvette's FortifyDef only carries its mark-fire numbers
+        return self.fortify is not None and not self.naval
 
     @property
     def can_mark(self) -> bool:
@@ -935,12 +938,14 @@ _UNIT_BASE = {
     # naval update (section 45): ships are slower than vehicles
     "oil_tanker": dict(category="vehicle", armor="medium", hp=800, speed=38, turn_rate=1.3,
                        sight=6, cost=1000, build_time=20, produced_at=("harbor",),
-                       radius=18, cargo_capacity=1500, mixed_capacity=600, crane=True,
+                       radius=18, cargo_capacity=1000, mixed_capacity=600, crane=True,
+                       crane_repair_rate=20.0,
                        naval=True, abilities=("tanker_mode",), blast=TANKER_BLAST,
-                       description="Ship. Carries up to 1500 oil from Sea Oil Rigs to a "
+                       description="Ship. Carries up to 1000 oil from Sea Oil Rigs to a "
                                    "refinery standing in the water. TANKER MODE: transport "
-                                   "only (1500 oil) or mixed (600 oil plus a crane that "
-                                   "builds naval buildings). Slower than any vehicle; "
+                                   "only (1000 oil) or mixed (600 oil plus a crane that "
+                                   "builds and repairs buildings). Slower than any vehicle and up to "
+                                   "20% slower when full; "
                                    "bursts when destroyed with oil on board. Built at the "
                                    "{harbor}."),
     # naval update 2 (section 51): the Coalition's Corvette and the Raiders' U-Boat
@@ -1614,7 +1619,7 @@ _BUILDING_NAMES = {
                       repair_station="Repair Depot", cannon_tower="Cannon Tower",
                       flak_tower="Flak Tower", concrete_wall="Concrete Wall",
                       science_center="Science Center", oil_reservoir="Oil Reservoir",
-                      missile_launcher="Cruise Missile Launcher", harbor="Harbor",
+                      missile_launcher="Cruise Missile Launcher", harbor="Main Dock",
                       sea_oil_rig="Sea Oil Rig",
                       garrison_low="Watch Post", garrison_mid="Fortified House",
                       garrison_high="Bunker Tower", **_LANDMARK_NAMES),
@@ -1625,7 +1630,7 @@ _BUILDING_NAMES = {
                     repair_station="Grease Pit", cannon_tower="Thumper Tower",
                     flak_tower="Sky Shredder", concrete_wall="Scrap Wall",
                     science_center="Tinker Lab", missile_launcher="Scrap Missile Rack",
-                    oil_reservoir="Fuel Tank", harbor="Scrap Harbor",
+                    oil_reservoir="Fuel Tank", harbor="Scrap Dock",
                     sea_oil_rig="Sea Derrick",
                     garrison_low="Lookout Shack", garrison_mid="Scrap Fort",
                     garrison_high="Junk Citadel", **_LANDMARK_NAMES),
@@ -1836,6 +1841,7 @@ UNIT_SELL_RATIO = 0.8            # units sold on a repair station pad: refund of
 BUILDING_REPAIR_COST = 0.35      # a full 0 -> max hp bulldozer repair costs this
                                  # fraction of the building's price (BuildingDef.value)
 WALL_MAX_SEGMENTS = 24           # segments of one dragged wall line
+OFFSHORE_RESERVE_MULT = 2.0       # offshore fields hold 100% more oil than a (deep) land field
 DEEP_FIELD_SHARE = 0.5           # share of the oil fields that are "deep" (see mapgen)
 RESEARCH_REFUND = 1.0            # cancelled research: refund share of its cost
 CRUSH_REACH = 0.8                # crush when centres are closer than (r_vehicle + r_inf) * this
