@@ -754,6 +754,7 @@ class WorldRenderer:
 
         # ---- repair arcs (rig tips -> unit on the pad) ---------------------
         self._draw_repairs(surf, buildings, ox, oy, amb_dt)
+        self._draw_dock_repairs(surf, buildings, ox, oy, amb_dt)
         # ---- bulldozer / engineer work: repair sparks, sabotage charges -----
         self._draw_field_work(surf, ground, ox, oy, amb_dt)
         # ---- MedVehicles healing their patients (section 15) ------------------
@@ -1508,6 +1509,85 @@ class WorldRenderer:
                     if dt > 0 and hasattr(fx, "repair_sparks") and rng.random() < dt * 14:
                         fx.repair_sparks(ex, ey, uz)
 
+    @staticmethod
+    def _crane(surf, foot, hook, mast: float = 30.0) -> None:
+        """A tower crane at work (screen px): a lattice mast on ``foot``, a horizontal jib
+        reaching out over ``hook`` with a counter-jib, counterweight and cab behind it,
+        a trolley on the jib and a cable down to the hook that holds the weld."""
+        fx, fy = float(foot[0]), float(foot[1])
+        hx, hy = float(hook[0]), float(hook[1])
+        top = min(fy - mast, hy - 16.0)                         # the jib stays above the hook
+        side = 1.0 if hx >= fx else -1.0
+        reach = max(16.0, abs(hx - fx) + 6.0)
+        dark, yel, hi = (24, 22, 20), (236, 190, 52), (255, 232, 140)
+        # lattice mast: two legs with zig-zag bracing
+        for dx in (-2, 2):
+            pygame.draw.line(surf, dark, (fx + dx, fy), (fx + dx, top), 1)
+        n = max(2, int((fy - top) // 6))
+        for i in range(n):
+            y0 = fy - (fy - top) * i / n
+            y1 = fy - (fy - top) * (i + 1) / n
+            pygame.draw.line(surf, yel, (fx - 2 if i % 2 else fx + 2, y0),
+                             (fx + 2 if i % 2 else fx - 2, y1), 1)
+        # jib (long, over the work) and counter-jib (short, with the counterweight)
+        tipx, backx = fx + side * reach, fx - side * 11.0
+        pygame.draw.line(surf, dark, (backx, top), (tipx, top), 4)
+        pygame.draw.line(surf, yel, (backx, top), (tipx, top), 2)
+        pygame.draw.line(surf, hi, (fx, top - 1), (tipx, top - 1), 1)
+        pygame.draw.polygon(surf, dark, [(fx - 2, top - 2), (fx + 2, top - 2), (fx, top - 9)])
+        pygame.draw.line(surf, dark, (fx, top - 9), (tipx, top), 1)       # tie rods
+        pygame.draw.line(surf, dark, (fx, top - 9), (backx, top), 1)
+        pygame.draw.rect(surf, (70, 66, 60), (int(backx - 3), int(top), 6, 6))   # counterweight
+        pygame.draw.rect(surf, dark, (int(fx - 3), int(top + 1), 6, 5))          # cab
+        pygame.draw.rect(surf, (150, 200, 230), (int(fx - 2), int(top + 2), 3, 2))
+        # trolley, cable and hook
+        pygame.draw.rect(surf, dark, (int(hx) - 3, int(top) + 2, 6, 3))
+        pygame.draw.line(surf, (28, 26, 24), (hx, top + 4), (hx, hy), 1)
+        pygame.draw.rect(surf, yel, (int(hx) - 2, int(hy) - 1, 5, 4))
+        pygame.draw.rect(surf, dark, (int(hx) - 2, int(hy) - 1, 5, 4), 1)
+
+    def _draw_dock_repairs(self, surf, buildings, ox, oy, dt) -> None:
+        """The Main Dock repairing ships: two welding arcs from its crane tips to every
+        ship it mended in the last moments, sparks and a glow on the hull."""
+        world = self.world
+        now = float(getattr(world, "time", 0.0))
+        ents = getattr(world, "entities", None)
+        sp = self.sprites
+        fx = self.effects
+        rng = self._rng
+        for b in buildings:
+            if (getattr(b.defn, "ship_repair", 0) <= 0 or not getattr(b, "complete", True)
+                    or now - getattr(b, "dock_fix_t", -99.0) > self.REPAIR_FLASH
+                    or not ents):
+                continue
+            height = sp.building_height(b.faction, b.role) if hasattr(sp, "building_height") \
+                else 30.0
+            boy = oy - self._blift(b)
+            top = (b.x + ox, b.y - height * 0.55 * K + boy)
+            for uid in getattr(b, "dock_fix_ids", ()):
+                u = ents.get(uid)
+                if u is None or not getattr(u, "alive", True):
+                    continue
+                uz = getattr(u, "z", 0.0) + 5.0
+                # the dock's crane swings its boom over the ship and lowers a hook
+                sx, sy = u.x + ox, u.y + oy - uz * K
+                hook = (sx + math.sin(self.anim_time * 2.0 + uid) * 3.0, sy - 7.0)
+                self._crane(surf, (top[0], top[1] + 8.0), hook, 34.0)
+                for i, off in enumerate((-4.0, 4.0)):
+                    if math.sin(self.anim_time * 9.0 + i * 2.3 + b.id + uid) < -0.35:
+                        continue
+                    a = (hook[0] + off * 0.5, hook[1])
+                    e = (u.x + ox + rng.uniform(-5.0, 5.0) * (1 if i else -1),
+                         u.y + oy - uz * K + rng.uniform(-3.0, 3.0))
+                    self._arc(surf, a, e)
+                    if fx is not None:
+                        if hasattr(fx, "_glow"):
+                            g = fx._glow(5, "spark", 8)
+                            surf.blit(g, (e[0] - 5, e[1] - 5),
+                                      special_flags=pygame.BLEND_RGB_ADD)
+                        if dt > 0 and hasattr(fx, "repair_sparks") and rng.random() < dt * 14:
+                            fx.repair_sparks(u.x + rng.uniform(-4.0, 4.0), u.y, uz)
+
     # ------------------------------------------------------------------
     # bulldozers repairing buildings, engineers repairing / sabotaging
     # ------------------------------------------------------------------
@@ -1544,6 +1624,11 @@ class WorldRenderer:
                 # sparks fly where the blade touches the building + a few on it
                 ex, ey = self._edge_point(b, u.x + math.cos(u.angle) * u.defn.radius,
                                           u.y + math.sin(u.angle) * u.defn.radius)
+                if u.defn.naval:
+                    # a tanker works with its deck crane: boom over the building, hook on it
+                    ex, ey = self._edge_point(b, u.x, u.y)
+                    self._crane(surf, (u.x + ox, u.y + oy - 5.0 * K),
+                                (ex + ox, ey + oy0 - 4.0 * K), 22.0)
                 for k in range(2):
                     if math.sin(self.anim_time * 11.0 + k * 2.4 + u.id) < -0.2:
                         continue
@@ -2032,7 +2117,8 @@ class WorldRenderer:
             if cd > 0.0:
                 self._bar(surf, r.centerx - 10, r.bottom + 2, 20, 2,
                           1.0 - cd / max(0.1, salvo.reload), _SALVO)
-        amax = int(getattr(u.defn, "ammo", 0) or 0)
+        # the magazine of the current weapon mode (a Hawk in tank destroyer mode: its rockets)
+        amax = int(getattr(u, "ammo_max", getattr(u.defn, "ammo", 0)) or 0)
         if amax > 0:
             ammo = int(getattr(u, "ammo", amax))
             y = r.bottom + 2

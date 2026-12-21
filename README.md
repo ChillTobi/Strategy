@@ -34,12 +34,12 @@ mountains are extruded, and everything casts shadows.
   too wide to shoot across and never bridged, plus narrow rivers with
   bridges; every base is still reachable by land, even with every bridge
   down) and **Islands** (everybody on an own island; ground units cross
-  only in transport helicopters or in Landing Craft from a Harbor - the
-  computer players do both: they airlift their first waves, build a Harbor
+  only in transport helicopters or in Landing Craft from a Main Dock - the
+  computer players do both: they airlift their first waves, build a Main Dock
   and sail the later ones over, and they add warships: Corvettes for the
-  Coalition, U-Boats for the Raiders, which guard the harbor, escort the
-  crossings and raid the enemy's ships, harbor and shore). On the other
-  layouts a computer player builds a Harbor and warships only when the water
+  Coalition, U-Boats for the Raiders, which guard the dock, escort the
+  crossings and raid the enemy's ships, dock and shore). On the other
+  layouts a computer player builds a Main Dock and warships only when the water
   is worth it: enemy ships showed up on the water next to its base, or (normal
   and hard) that water reaches the enemy base. Bridges can be blown up and rebuilt by
   bulldozers. Some bridges are high (a tall steel arch on pillars: ships
@@ -48,7 +48,7 @@ mountains are extruded, and everything casts shadows.
   picked.
 * **Offshore oil** (High water, Lakes and Islands): some oil fields lie out
   in open water, shown as a dark slick with a rusty buoy. A **Sea Oil Rig**
-  (built by an Oil Tanker from a Harbor) pumps them; land rigs and harvesters
+  (built by an Oil Tanker from a Main Dock) pumps them; land rigs and harvesters
   cannot use them.
 * **Start positions**: two players start in opposite corners and four in the
   four corners; three, five or six players start evenly spaced on a ring
@@ -791,7 +791,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | Role | Iron Coalition | Rust Raiders | Built at | Cost (C / R) | HP (C / R) | Armour | Speed px/s (C / R) | Weapon |
 |---|---|---|---|---|---|---|---|---|
 | bulldozer | Dozer | Scrap Dozer | main building | 1000 / 900 | 600 / 510 | medium | 55 / 62 | Constructs buildings and walls (after a job it helps with unfinished own sites within 9 tiles); repairs buildings (25 hp/s x size, oil); **rams** enemy buildings (25 dmg/s, ram warhead; ordered only, never on its own); crushes infantry; **TANK (G)**: tanker mode (the bulldozer drives to your main building to change mode, either way) - carries 100 oil to a refinery, pumps 10% of any oil field, cannot build, bursts into flames when destroyed loaded (BUILD switches back once the oil is delivered); can hide in a full-health main building (right-click it) |
-| oil tanker | Oil Tanker | Slop Barge | harbor | 1000 / 900 | 800 / 680 | medium | 38 / 42 | **Ship** (sails on water only, slower than every vehicle). Hauls the oil of a Sea Oil Rig to a refinery standing in the water (right-click the rig, then the refinery; it then shuttles by itself); **TANKER MODE (G)**: *transport* carries 1500 oil, *mixed* only 600 but its crane builds naval buildings (Sea Oil Rig); bursts like a loaded harvester when destroyed with oil on board |
+| oil tanker | Oil Tanker | Slop Barge | harbor | 1000 / 900 | 800 / 680 | medium | 38 / 42 | **Ship** (sails on water only, slower than every vehicle). Hauls the oil of a Sea Oil Rig to a refinery standing in the water (right-click the rig, then the refinery; it then shuttles by itself); **TANKER MODE (G)**: *transport* carries 1000 oil, *mixed* only 600 but its crane builds naval buildings (Sea Oil Rig) and **repairs own buildings** (right-click a damaged one: 20 hp/s for a little oil, like a bulldozer); **up to 20% slower when loaded** (in step with its cargo); bursts like a loaded harvester when destroyed with oil on board |
 | corvette | Corvette (Coalition only) | - | harbor | 900 / - | 650 / - | medium | 44 / - | **Ship**. A normal shell cannon (ground targets) that takes the **150mm Cannon** and **Advanced Artillery Shells** upgrades (SHELL button) and bombards sniper marks while sailing (FIRE AT MARK, rings 4 - 18.8 tiles). With **Sea Mines** it lays up to 3 sea mines, one at a time (**LAY MINE**, `;`). Slower than any vehicle |
 | u boat | - | Dredger Sub (Raiders only) | harbor | - / 990 | - / 468 | medium | - / 45 | **Submarine**: hidden under water and out of reach of ships. The first homing torpedo (ships and waterside buildings only) is fired submerged, then it surfaces (2 s) and fires on; **DIVE / SURFACE** (`'`) takes 2 s and stops the fire; it dives by itself after 7 s without a target. Found only by a recon scanner box or a sea mine |
 | landing craft | Landing Craft | Scrap Ferry | harbor | 1200 / 1200 | 1000 / 850 | medium | 42 / 47 | **Ship, transport.** Carries **5 vehicles or 20 infantry** (a vehicle takes the room of 4 soldiers, so e.g. 3 vehicles + 8 infantry); vehicles keep their own riders. Loads and unloads only at a **shore**: right-click it with ground units (or select it and right-click own units) - it sails to the shore nearest them and they get in there; **UNLOAD (U)** where it touches a shore, **Alt+right-click** land: sails to the nearest shore and puts everyone ashore. A **Deck Flak** gun (20 dmg, 8 tiles) hits aircraft only. Everyone on board goes down with it |
@@ -825,8 +825,8 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | oil reservoir | Oil Reservoir | Fuel Tank | 2x1 | 300 / 300 | 450 / 405 | 0 | build menu **L** | Must touch a refinery or another reservoir. Stores 1000 oil (raises the oil limit), no energy, light armour; explodes in a fireball (scaled by its fill) and takes its share of the stock when destroyed |
 | power plant | Power Plant | Scrap Generator | 2x2 | 300 / 270 | 700 / 630 | +100 | - | Generates energy for the base. |
 | refinery | Refinery | Crude Refinery | 3x2 | 2000 / 2000 (**2500** with part of it in the water) | 1100 / 990 | -30 | - | comes with a free harvester; sells for 1600. **Naval variant:** it may stand partly in the water (at least one land tile and a free water tile next to it, all tiles buildable); when finished in the water it gets a dock on the water and brings one free **Oil Tanker**; a bulldozer still reaches it from the land |
-| harbor | Harbor | Scrap Harbor | 3x3 | 3500 / 3500 | 1600 / 1440 | -40 | factory | Must stand on the shore: part of the footprint in the water, part on land, with a free water tile next to it. Builds the **Oil Tanker** and the **Landing Craft** (transport boat); a **Harbor Cannon** (70 dmg, 10.5 tiles, small blast) like the main building's machine cannon; repairs own ships within 7 tiles (25 hp/s for a little oil, no pad); a **detector** that reveals invisible units |
-| sea oil rig | Sea Oil Rig | Sea Derrick | 2x2 | 1200 / 1200 | 700 / 630 | -20 | harbor | Only on an **offshore oil field** (all four tiles water); pumps **50 oil/s**, stores 1500; built by an Oil Tanker in mixed mode, whose crane works from the water next to it; hauled away by tankers |
+| harbor | Main Dock | Scrap Dock | 3x3 | 3500 / 3500 | 1600 / 1440 | -40 | factory | Must stand on the shore: part of the footprint in the water, part on land, with a free water tile next to it. Builds the **Oil Tanker** and the **Landing Craft** (transport boat); a **Harbor Cannon** (70 dmg, 10.5 tiles, small blast) like the main building's machine cannon; repairs own ships within 7 tiles (25 hp/s for a little oil, no pad); a **detector** that reveals invisible units |
+| sea oil rig | Sea Oil Rig | Sea Derrick | 2x2 | 1200 / 1200 | 700 / 630 | -20 | harbor | Only on an **offshore oil field** (all four tiles water); pumps **50 oil/s**, stores 1500, sits on a field with **twice** the oil of a land field; built by an Oil Tanker in mixed mode, whose crane works from the water next to it; hauled away by tankers |
 | oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 30 oil/s, stores 1500, must sit on an oil field |
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic, Combat Engineer, Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training |
 | light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Coalition: Tower Autocannon (12 dmg, 7 tiles, ground only). **Raiders: Lamp Flamer** (16 dmg every 0.3 s, 4.5 tiles, ground only): hotter than the autocannon against infantry and light vehicles, a constant 2 s stream then a 1 s rest; fires without power |

@@ -4254,7 +4254,7 @@ view, minimap, hover plates).
   `OFFSHORE_OIL`, `OFFSHORE_RIM`) instead of the round dot with a light rim of a land field.
 - **Hover plate** (`input.py`): `_draw_field_label` falls back to `GameMap.offshore_at` (also
   under the oil rig placement ghost) and shows `OFFSHORE_FIELD_TEXT` "Offshore oil field - needs
-  a Sea Oil Rig (Harbor + Oil Tanker)" and the reserve (section 49).
+  a Sea Oil Rig (Main Dock + Oil Tanker)" and the reserve (section 49).
 
 ### 48.3 High and low bridges
 - **Data**: `Bridge.high` (True: ships pass underneath; False: the standing deck blocks them) and
@@ -4755,7 +4755,54 @@ the simulation are unchanged. Tests: `tests/test_v56_naval_look.py`.
   `SpriteBank.SHIP_WARM_STEP`-th (4th) ship heading, the others on first use (~3 ms), keeping the
   warmup at its old cost. Water sprites and decals render lazily.
 
-## 58. AI warships
+## 58. Sea Oil Rig bars, richer offshore fields
+Request: "The sea oil rig does not have a bar that shows how it fills up and the field reserve
+like the other rigs. - the sea reserve has 100% more oil than deep reserves".
+- **Sidebar**: the "Field reserve", fill bar and "Pumps n oil/s" lines of a selected rig were
+  keyed to role `oil_rig` only; they now also apply to `sea_oil_rig` (the field is found with
+  `field_by_id`, which covers offshore fields). Offshore fields are labelled "Offshore field".
+- **Reserve**: `data.OFFSHORE_RESERVE_MULT = 2.0`; the generator gives offshore fields
+  `OIL_FIELD_RESERVE * 2.0 * resource level`. A deep land field has the plain reserve (deep only
+  adds the Drill Improvement pump bonus), so offshore fields hold twice as much. Saved maps keep
+  the reserve they were generated with. Tests: `tests/test_v55_sea_rig_bars.py`.
+
+
+### 58.2 Ships do not fortify, longer Corvette, lighter tanker
+Request: "The boats can't fortify - make the Cannon Boats bigger in the length by 20% - the
+oiltanker can now only hold 1000 and is 20% slower when filled".
+- `UnitDef.can_fortify` is False for naval units: no FORTIFY button or hotkey. The Corvette keeps
+  its `FortifyDef`, which only carries the mark-fire numbers (it still fires at sniper marks).
+- `models.CORVETTE_LENGTH = 1.2` stretches the Corvette's hull along its axis (the turret is not
+  stretched; turret mount and muzzle move with it).
+- Oil Tanker: `cargo_capacity` 1500 -> 1000 (mixed mode stays 600). `step_move` multiplies a
+  naval carrier's speed by `1 - TANKER_FULL_SLOWDOWN * cargo/capacity` (`TANKER_FULL_SLOWDOWN =
+  0.20`), so a full tanker is 20% slower and a half-full one 10%. An old save holding more than
+  1000 oil keeps it (it just counts as full for the slowdown).
+
+## 59. Tanker crane repair, "Main Dock", dock repair arcs
+Request: "Oil tanker in mixed mode can't repair but they should - there is not repair animation
+at the Dock (call it now Main Dock)".
+- `UnitDef.crane_repair_rate` (oil tanker: 20 hp/s on a size-2 building, like a bulldozer's 25);
+  `Unit.can_fix_buildings` / `Unit.fix_rate` are true only with the crane up (mixed mode). They
+  replace the static `defn.can_repair_buildings` checks of the REPAIR button, the right-click
+  repair, `building_repairable`, `building_repair_rate` and the sidebar, so the existing
+  `repair_building` order (walk to the building's ring, pay oil per hp) works for ships. Switching
+  back to transport mode ends the repair.
+- The harbor's display names are "Main Dock" (Coalition) and "Scrap Dock" (Raiders); the role id
+  stays `harbor` (saves, tests, AI).
+- `World.harbor_repair` stores `Building.dock_fix_ids` / `dock_fix_t` (not saved) for the ships it
+  mended this tick; `view._draw_dock_repairs` draws two welding arcs from the dock's roof to each
+  such ship plus glow and sparks, for `REPAIR_FLASH` seconds after the last tick.
+Tests: `tests/test_v55_sea_rig_bars.py` (the last two tests).
+
+### 59.2 Repairs with a crane
+Request: "Use a crane for repair". `view._crane` draws a tower crane: a lattice mast, a horizontal jib with counter-jib,
+counterweight and cab, a trolley and a cable down to the hook. The Main
+Dock's crane stands on its roof, its jib reaches over each ship it is mending and the hook comes down, where the
+welding arcs and sparks burn; a tanker in mixed mode repairing a building raises its deck crane
+over the building's edge instead of the bulldozer's blade sparks.
+
+## 60. AI warships
 
 User request: "Let the AI build corvettes and U-boats". A Coalition AI trains Corvettes, a Raiders
 AI U-Boats (section 53) at its harbor and runs them with a small fleet controller. All of it is in
@@ -4763,7 +4810,7 @@ AI U-Boats (section 53) at its harbor and runs them with a small fleet controlle
 `tests/test_v57_ai_warships.py` (including one whole headless Islands game, Coalition AI against
 Raiders AI).
 
-### 58.1 When the AI wants a navy
+### 60.1 When the AI wants a navy
 - **Islands** (`_island_mode()` with a `_sea_route()`): always, at the harbor of section 54, after
   its first landing craft.
 - **Other maps** (`_check_navy`, run by the intel brain; reads the world only): `navy_on` is
@@ -4788,7 +4835,7 @@ Raiders AI).
   saved for from `navy_after + 120 s` with two rigs and the army standing. `_harbor_spot` takes its
   goal tile from `_navy_goal()` when `_sea_reach()` is empty (Islands unchanged). One harbor.
 
-### 58.2 Training (`_train_warships`, after the landing craft in `_think_production`)
+### 60.2 Training (`_train_warships`, after the landing craft in `_think_production`)
 Role by faction (`_warship_role`: `corvette` / `u_boat`). Needs a finished harbor and
 `_navy_wanted()`, never while defending, on Islands only once a landing craft exists. `warships`
 are kept; the first two (a raid needs them) are saved for once the army stands (`_army_ready`), more
@@ -4799,7 +4846,7 @@ ships out of `combat`, so they count toward neither `army_cap` nor wave sizes.
 (normal / hard); corvettes count as cannons for the 150mm Cannon and with the cannon trucks for the
 Advanced Artillery Shells (both list the `corvette` role).
 
-### 58.3 The fleet (`_manage_fleet`, every military think while it has ships or a navy is wanted)
+### 60.3 The fleet (`_manage_fleet`, every military think while it has ships or a navy is wanted)
 - **Repair**: below `FLEET_REPAIR_HP` (40 %) a ship joins `fleet_repair` and sails to its post at
   the harbor (`_fleet_post`: water tiles 3 - 6.5 tiles from the harbor, 2 tiles apart, inside the
   repair reach); it is ready again at `FLEET_READY_HP` (90 %).
@@ -4832,14 +4879,14 @@ Advanced Artillery Shells (both list the `corvette` role).
   covers; the AI never orders a manual dive (a held fire is released). **Sandstorm**: no rule
   (the storm does not touch ships, section 54).
 
-### 58.4 Save and load
+### 60.4 Save and load
 New key `navy`: `on`, `why`, `pt`, `check_t`, `ships`, `next_t`, `fleet` (`kind`, `tid`, `spot`, `t`,
 `ships`), `fleet_next_t`, `repair`, `mine_plan`, `mine_h`, `mine_job` and `counters`
 (`NAVY_COUNTERS`: ships built / lost, raids, escorts, attack orders, repairs, mines laid, first
 ship / first shot times). Old saves and malformed values load the defaults (no navy wanted, no
 fleet job). A game saved mid-raid continues identically (tested on the arena and in the whole game).
 
-### 58.5 Profile numbers
+### 60.5 Profile numbers
 | | easy | normal | hard |
 |---|---|---|---|
 | `warships` | 1 | 2 | 4 |
@@ -4850,7 +4897,7 @@ fleet job). A game saved mid-raid continues identically (tested on the arena and
 
 Easy keeps one warship that only guards the harbor (a raid needs two).
 
-### 58.6 The whole game
+### 60.6 The whole game
 Seed 4, small Islands, `resources="high"`, hard Coalition AI against hard Raiders AI, 15 minutes:
 Raiders harbor 450 s, first U-Boat 533 s, Coalition harbor 535 s, first warship hit 561 s, first
 Corvette 578 s; 3 Corvettes and 3 U-Boats built, 2 of each lost, about 2450 damage dealt by
@@ -4858,6 +4905,6 @@ warships; about 26 s wall time. On `resources="mid"` the Coalition of that seed 
 oil for a warship before 15 minutes. `test_v54_ai_boats`'s whole game now runs with `warships=0`
 (it tests the sealift; the warships change that game).
 
-### 58.7 Not done on purpose
+### 60.7 Not done on purpose
 No sea oil rigs or tankers for the AI, no use of the Corvette's mark bombardment (`FIRE AT MARK`)
 or shell switching by the fleet, no scanner avoidance for U-Boats away from home, one harbor per AI.

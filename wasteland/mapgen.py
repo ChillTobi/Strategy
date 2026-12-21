@@ -2200,7 +2200,8 @@ class _Generator:
         rng = random.Random(f"wasteland-offshore:{m.seed}:{n}:{self.np}")
         want = OFFSHORE_FIELDS.get(n, 4)
         groups = max(1, want // k)
-        res = data.OIL_FIELD_RESERVE * RESOURCE_RESERVE_MULT[self.resources]
+        res = (data.OIL_FIELD_RESERVE * data.OFFSHORE_RESERVE_MULT
+               * RESOURCE_RESERVE_MULT[self.resources])
         land = [(f.cx + 0.5, f.cy + 0.5) for f in m.oil_fields]
         offs: List[Tuple[float, float]] = []
         keep2 = OFFSHORE_KEEP * OFFSHORE_KEEP

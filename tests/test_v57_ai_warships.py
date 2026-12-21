@@ -1,4 +1,4 @@
-"""The computer player builds and uses warships (ARCHITECTURE.md section 58).
+"""The computer player builds and uses warships (ARCHITECTURE.md section 60).
 
 Coalition AIs train Corvettes, Raiders AIs U-Boats at their harbor - on
 Islands maps always, elsewhere only once a navy is useful (enemy ships on the

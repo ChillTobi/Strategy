@@ -1074,6 +1074,20 @@ class Unit(Entity):
         return self.defn.can_build or (self.defn.crane and self.tank_mode == "mixed")
 
     @property
+    def can_fix_buildings(self) -> bool:
+        """Repairs own buildings: a bulldozer, or a tanker ship with its crane up."""
+        d = self.defn
+        return d.can_repair_buildings or (d.crane_repair_rate > 0 and self.tank_mode == "mixed")
+
+    @property
+    def fix_rate(self) -> float:
+        """Hp / s this unit restores on a size-2 building."""
+        d = self.defn
+        if d.can_repair_buildings:
+            return d.building_repair_rate
+        return d.crane_repair_rate if self.tank_mode == "mixed" else 0.0
+
+    @property
     def tank_capacity(self) -> int:
         """Oil an oil tanker ship carries in its current mode."""
         d = self.defn
@@ -1435,6 +1449,10 @@ class Unit(Entity):
             speed *= self.defn.knife.speed_mult         # the knife rush
         naval = self.defn.naval
         ok = world.npassable_px if naval else world.passable_px
+        if naval and self.defn.cargo_capacity and self.cargo > 0.0:
+            # a loaded tanker wallows: up to 20% slower when full
+            speed *= 1.0 - data.TANKER_FULL_SLOWDOWN * min(
+                1.0, self.cargo / max(1.0, float(self.defn.cargo_capacity)))
         if not air and not naval:
             speed *= world.speed_mult_at(self.x, self.y, self.owner)
             if self.uranium:
@@ -4324,6 +4342,9 @@ class Building(Entity):
         self.field_id: Optional[int] = None
         self.dock: Tuple[float, float] = (self.x, (ty + h) * TILE + TILE / 2.0)
         self.docked_id: Optional[int] = None
+        #: ships the Main Dock repaired in its last tick (for the repair arcs; not saved)
+        self.dock_fix_ids: Tuple[int, ...] = ()
+        self.dock_fix_t = -99.0
         self.free_unit_given = False
         self.free_unit_id: Optional[int] = None   # the free unit it spawned (refinery)
         self.in_water = False       # stands (partly) in the water: dock for ships (section 45)

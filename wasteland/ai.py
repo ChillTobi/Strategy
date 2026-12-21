@@ -135,7 +135,7 @@ PROFILES: Dict[str, dict] = {
         # -- section 54 (Islands): sealifts by transport boat (landing craft)
         boats=1,                # landing craft kept at the AI's harbor
         harbor_after=840.0,     # earliest harbor (saved for from +120 s)
-        # -- section 58: warships (Coalition corvettes / Raiders U-Boats)
+        # -- section 60: warships (Coalition corvettes / Raiders U-Boats)
         warships=1,             # warships kept at the harbor
         navy_after=960.0,       # earliest harbor off Islands maps (once a navy is useful)
         warship_gap=420.0,      # least time between losing a warship and replacing it
@@ -448,7 +448,7 @@ SEA_PARK_TILES = 6
 #: an empty boat with less hp than this share goes back to the harbor to be repaired
 SEA_REPAIR_HP = 0.5
 
-# -- section 58: warships ---------------------------------------------------
+# -- section 60: warships ---------------------------------------------------
 #: the AI's warships (Coalition / Raiders)
 WARSHIP_ROLES = ("corvette", "u_boat")
 #: s between two checks of the water near the enemy base (``navy_reach``)
@@ -1049,7 +1049,7 @@ class AIController:
         self._sea_cache = None                       # (key, {water body: shore tiles})
         self.sea_fail_t = -1e9                       # last sealift without a landing shore
         self._sea_unexplored = False                 # the last landing shore search met fog
-        # --- section 58: warships (corvettes / U-Boats) and their fleet ---
+        # --- section 60: warships (corvettes / U-Boats) and their fleet ---
         #: a navy is useful off Islands maps (latched once seen: ``navy_why``
         #: "ships" / "attacked" / "reach"; ``navy_pt`` a water point of that body)
         self.navy_on = False
@@ -1918,7 +1918,7 @@ class AIController:
             want.append(("harbor", t >= p["harbor_after"] + 120 and rigs >= 2))
         elif not island and self.navy_on and c["harbor"] == 0 and c["vehicle_factory"] and \
                 t >= p["navy_after"] and self._navy_goal():
-            # section 58: a navy is useful here (enemy ships seen on the home
+            # section 60: a navy is useful here (enemy ships seen on the home
             # water, or that water reaches the enemy base): from spare oil, saved
             # for once the army stands and two rigs pump
             want.append(("harbor", t >= p["navy_after"] + 120 and rigs >= 2
@@ -2641,7 +2641,7 @@ class AIController:
         # --- landing craft (Islands, section 54) ---
         if self._train_boats(reserve, defending, queued, free_producer):
             return
-        # --- warships (section 58) ---
+        # --- warships (section 60) ---
         if self._train_warships(reserve, defending, queued, free_producer):
             return
         # --- heavy helicopters (bombers / transports) from spare oil ---
@@ -5975,7 +5975,7 @@ class AIController:
                 goal[c] = min(tiles, key=lambda t: (_dist((t[0] + 0.5) * TILE,
                                                            (t[1] + 0.5) * TILE, ex, ey), t))
         else:
-            goal = self._navy_goal()        # (section 58: the useful water off Islands)
+            goal = self._navy_goal()        # (section 60: the useful water off Islands)
         if not goal:
             return None
         bw, bh = data.building_def(self.faction, "harbor").footprint
@@ -6377,7 +6377,7 @@ class AIController:
         return bool(w.cmd_train(b.id, "landing_craft"))
 
     # ==================================================================
-    # SECTION 58: warships - when a navy is useful, training, the fleet
+    # SECTION 60: warships - when a navy is useful, training, the fleet
     # ==================================================================
     def _warship_role(self) -> Optional[str]:
         """The faction's warship (Coalition: corvette, Raiders: U-Boat)."""
@@ -7464,7 +7464,7 @@ class AIController:
         shells = roles["cannon_truck"] + roles["corvette"]
         if shells >= 2 and data.upgrade_available(self.faction, "advanced_shells"):
             scored.append((2.4 + 0.4 * min(shells, 6), "advanced_shells"))
-        # section 58: sea mines once two corvettes sail (normal / hard)
+        # section 60: sea mines once two corvettes sail (normal / hard)
         if roles["corvette"] >= 2 and self.prof.get("sea_mines", 0) > 0 and \
                 data.upgrade_available(self.faction, "sea_mines"):
             scored.append((3.2, "sea_mines"))
@@ -9635,7 +9635,7 @@ class AIController:
             "boats": sorted(int(i) for i in self.boats),
             "boat_next_t": self.boat_next_t,
             "sea_fail_t": self.sea_fail_t,
-            # warships (section 58; older saves have none)
+            # warships (section 60; older saves have none)
             "navy": {
                 "on": self.navy_on, "why": self.navy_why,
                 "pt": list(self.navy_pt) if self.navy_pt is not None else None,
@@ -9887,7 +9887,7 @@ def _load_islands(ai: "AIController", d: dict) -> None:
 
 
 def _load_navy(ai: "AIController", n) -> None:
-    """Warship / fleet state (section 58) from save data; older or broken
+    """Warship / fleet state (section 60) from save data; older or broken
     saves load the defaults (no navy wanted yet, no fleet job)."""
     if not isinstance(n, dict):
         return
@@ -10004,7 +10004,7 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             "sealifts", "sea_trips", "sea_stalls", "boat_losses", "harbors")
 
 
-#: statistics of the AI's navy (section 58; saved under "navy")
+#: statistics of the AI's navy (section 60; saved under "navy")
 NAVY_COUNTERS = ("warships_built", "warship_losses", "raids", "escorts", "attack_orders",
                  "repairs", "mines_laid", "first_ship_t", "first_fire_t")
 

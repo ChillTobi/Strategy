@@ -130,7 +130,7 @@ BRIDGE_HIGH_TEXT = "High bridge - ships pass under"
 BRIDGE_LOW_TEXT = "Low bridge - blocks ships"
 BRIDGE_LOW_DOWN_TEXT = "Low bridge - fallen, ships can pass"
 #: section 48: the hover plate of an offshore oil field
-OFFSHORE_FIELD_TEXT = "Offshore oil field - needs a Sea Oil Rig (Harbor + Oil Tanker)"
+OFFSHORE_FIELD_TEXT = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Oil Tanker)"
 
 
 # ---------------------------------------------------------------------------
@@ -1019,7 +1019,7 @@ class InputController:
             b = self.own_armed_building()
             return [b] if b is not None and not units else []
         if mode == "repair":
-            return [u for u in units if u.defn.can_repair_buildings or u.defn.can_field_repair]
+            return [u for u in units if u.can_fix_buildings or u.defn.can_field_repair]
         if mode == "sabotage":
             return [u for u in units if u.defn.can_sabotage]
         if mode == "remote":
@@ -1304,7 +1304,7 @@ class InputController:
             n = w.cmd_field_repair(ids, t.id)
         if not n:
             units = self.target_actors("repair")
-            what = ("a damaged building" if any(u.defn.can_repair_buildings for u in units)
+            what = ("a damaged building" if any(u.can_fix_buildings for u in units)
                     else "")
             if any(u.defn.can_field_repair for u in units):
                 what = (what + " or vehicle") if what else "a damaged vehicle"
@@ -2125,7 +2125,7 @@ class InputController:
         if units and self._uranium_kind(units, target, target.x, target.y):
             return False        # section 46: taking / delivering uranium wins
         return bool(units) and all(
-            u.defn.can_repair_buildings and u.hp >= u.max_hp - 1e-6
+            u.can_fix_buildings and u.hp >= u.max_hp - 1e-6
             and self.world.building_repairable(target, u) for u in units)
 
     def _uranium_kind(self, units, target, wx: float, wy: float) -> str:

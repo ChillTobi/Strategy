@@ -198,16 +198,17 @@ def test_generator_3_is_deterministic():
 #: the giant "lake" map's fields once more for section 48: it got 6 offshore
 #: oil fields, its tiles are unchanged; both "high" maps again for section
 #: 42's offshore basins: every river course of a high-water map gets an open
-#: basin so that offshore fields are placed by design.)
+#: basin so that offshore fields are placed by design; the "high" maps' field
+#: digests once more for section 55: offshore fields hold twice the oil.)
 GEN3 = [
     (1, "medium", 2, "mixed", "normal", "739a1fa62f4fe4df67b38e5ad043dcf4",
      "baf4283f230cdad6", "5116c0979f37f8bc"),
     (2, "large", 3, "open", "high", "85693daba23ada37e9c83251c1f8d663",
-     "a19475e18622b375", "b3375a935003653c"),
+     "f174d2309b51ec50", "b3375a935003653c"),
     (3, "huge", 4, "mountain", "normal", "f9b7c01f75a2252b4b15a7ea3c3be087",
      "dfa27588d55dda2e", "55db52683155d0a6"),
     (4, "giant", 6, "mixed", "high", "ec2e1428e5207b682a2bae0f4e24b233",
-     "b4c9a93260fdfb2a", "58b27ded8388d6be"),
+     "a3aaeef270120aba", "58b27ded8388d6be"),
 ]
 
 
