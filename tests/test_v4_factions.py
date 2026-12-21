@@ -112,8 +112,12 @@ def test_availability_is_per_faction():
     assert not data.upgrade_available("raiders", "trophy_system")
     assert data.upgrade_available("coalition", "cannon_150mm")
     assert not data.upgrade_available("raiders", "cannon_150mm")     # (no 150mm for the Raiders)
-    for uid in ("drill_improvement", "recon_drop", "medic_training"):
+    for uid in ("drill_improvement", "recon_drop"):
         assert data.upgrade_available("raiders", uid) and data.upgrade_available("coalition", uid)
+    # the Medic and Medic Training are Coalition only
+    assert data.unit_available("coalition", "medic") and not data.unit_available("raiders", "medic")
+    assert data.upgrade_available("coalition", "medic_training")
+    assert not data.upgrade_available("raiders", "medic_training")
     assert data.faction_upgrades("coalition") == tuple(
         u for u in data.UPGRADE_IDS
         if u not in ("napalm", "heavy_armor", "dozer_blade", "hollow_point", "uranium_ammo"))

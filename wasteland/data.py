@@ -1125,6 +1125,7 @@ _UNIT_BASE = {
     "medic": dict(category="infantry", armor="infantry", hp=45, speed=38, turn_rate=8.0,
                   sight=6, cost=150, build_time=7, produced_at=("barracks",),
                   weapons=("sidearm",), radius=5, can_heal=True, heal_rate=10, heal_range=2.5,
+                  factions=("coalition",),
                   description="Heals nearby infantry. Carries a light sidearm."),
     "buggy": dict(category="vehicle", armor="light", hp=180, speed=120, turn_rate=4.5,
                   sight=8, cost=400, build_time=9, produced_at=("vehicle_factory",),
@@ -2169,7 +2170,7 @@ _UPGRADE_BASE = {
                                    "{heliport}."),
     "medic_training": dict(cost=600, time=30.0, researched_at="barracks",
                            requires=("science_center",), roles=("medic",),
-                           heal_mult=1.6, heal_speed_mult=1.4,
+                           heal_mult=1.6, heal_speed_mult=1.4, factions=("coalition",),
                            description="Medics heal 60 % more per tick and 40 % faster. "
                                        "Requires a {science_center}."),
     # Coalition only since the balance tweaks (section 14)
@@ -2273,6 +2274,7 @@ _UPGRADE_DESC = {
     ("raiders", "advanced_shells"): "Not available to the Rust Raiders.",
     ("raiders", "sea_mines"): "Not available to the Rust Raiders.",
     ("raiders", "special_forces"): "Not available to the Rust Raiders.",
+    ("raiders", "medic_training"): "Not available to the Rust Raiders.",
     ("coalition", "hollow_point"): "Not available to the Iron Coalition.",
     ("coalition", "uranium_ammo"): "Not available to the Iron Coalition.",
 }
