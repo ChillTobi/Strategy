@@ -4334,9 +4334,9 @@ refinery or harbor can split a water body: only reachable berths count. The bull
 menu has the harbor as its 17th entry (no positional hotkey); a mixed tanker's menu holds only
 the sea oil rig (`data.construction_menu(faction, naval=True)`).
 
-**Not done on purpose:** no warships, no AI sea oil rigs or tankers (the AI keeps its refineries
-on land and ignores sea fields); on Islands maps the AI does use harbors and landing craft for
-sealifts (section 53). Tests: `tests/test_v45_naval.py`.
+**Not done on purpose:** no AI sea oil rigs or tankers (the AI keeps its refineries on land and
+ignores sea fields); on Islands maps the AI does use harbors and landing craft for sealifts
+(section 54), and warships where a navy is useful (section 58). Tests: `tests/test_v45_naval.py`.
 
 ## 50. Longbow range and designated damage, cheap range rings
 
@@ -4487,10 +4487,10 @@ weapon `torpedo`). Both are slower than any vehicle.
   Artillery Shells upgrades list the `corvette` role. Its `FortifyDef(mark_when="mobile",
   mark_range_mult=2.5, min_range=3)` lets it bombard sniper marks while sailing (rings 4 -
   18.8 tiles); it has no FORTIFY ability.
-- Not done: the AI builds neither ship (it builds no Harbor).
+- AI: section 58 (Coalition AIs build corvettes, Raiders AIs U-Boats).
 
-**AI.** On Islands maps the AI builds a harbor and sails its waves over (section 53); it never
-builds a harbor anywhere else. `landing_craft` is not in `ARMY_ROLES`, and its jeep ferrying
+**AI.** On Islands maps the AI builds a harbor and sails its waves over (section 54); elsewhere
+it builds one only when a navy is useful (section 58). `landing_craft` is not in `ARMY_ROLES`, and its jeep ferrying
 (`_pack_carriers`, `_hold_lz`) skips naval carriers.
 
 ## 54. AI boats
@@ -4597,8 +4597,8 @@ identically (tested on the arena and in the whole-game test).
 | `transports` (helicopters, unchanged) | 1 | 2 | 3 |
 
 ### 53.6 Not done on purpose
-No warships, no AI sea oil rigs or tankers, no escort for a crossing, no evacuation by boat, no
-second pier; one harbor per AI.
+No AI sea oil rigs or tankers, no evacuation by boat, no second pier; one harbor per AI.
+(Warships and their escort of a crossing came with section 58.)
 
 ## 55. Map generator 5: fewer landmarks, sensible bridges and railways
 
@@ -4754,3 +4754,110 @@ the simulation are unchanged. Tests: `tests/test_v56_naval_look.py`.
 - **Caching / cost**: ship shadows skip the fine detail parts; the warmup renders every
   `SpriteBank.SHIP_WARM_STEP`-th (4th) ship heading, the others on first use (~3 ms), keeping the
   warmup at its old cost. Water sprites and decals render lazily.
+
+## 58. AI warships
+
+User request: "Let the AI build corvettes and U-boats". A Coalition AI trains Corvettes, a Raiders
+AI U-Boats (section 53) at its harbor and runs them with a small fleet controller. All of it is in
+`wasteland/ai.py` ("SECTION 58"); no rule of the simulation changed. Tests:
+`tests/test_v57_ai_warships.py` (including one whole headless Islands game, Coalition AI against
+Raiders AI).
+
+### 58.1 When the AI wants a navy
+- **Islands** (`_island_mode()` with a `_sea_route()`): always, at the harbor of section 54, after
+  its first landing craft.
+- **Other maps** (`_check_navy`, run by the intel brain; reads the world only): `navy_on` is
+  latched (saved, with `navy_why` and a water point `navy_pt`) once
+  (a) a visible enemy ship (any naval unit) or enemy building standing in the water lies on a
+  *home water* - a water body (`World.npf` component, at least `NAVY_MIN_WATER` = 80 tiles) that
+  touches the home land within `HARBOR_SITE_TILES` (34) of the main building (`_home_waters`,
+  cached on the water components and the main building's tile) - `why = "ships"`; or an own unit
+  or building was last hit by an enemy ship on such water (`"attacked"`: the AI cannot reach it
+  without a harbor), or
+  (b) `navy_reach` (normal / hard) and, every `NAVY_CHECK_S` (10 s), a home water tile lies within
+  `NAVY_REACH_TILES` (12; the Corvette's gun reaches 7.5 - 9 tiles from the water) of a known enemy
+  key building (`NAVY_KEY_ROLES`: main building, refinery, factory, power plant, barracks, rigs,
+  harbor, science center, com station) - `"reach"`.
+  Without such water nothing changes: no harbor, no warship, no new random draw. A 900 s hard / normal
+  duel on Normal water (seeds 3, 7, 9 small; seed 3 medium for 600 s) hashes byte-identical before
+  and after (world and AI state, the new `navy` key left out). On the High and Lakes maps tried
+  (seed 3 High, seed 5 Lakes, small) the lake between the bases reaches the enemy base, so (b)
+  turns the navy on there.
+- **Harbor** (`_next_build`): off Islands, with `navy_on`, a vehicle factory, `navy_after` reached
+  and a `_navy_goal()` (the body of `navy_pt` if it is a home water): optional (spare oil) at first,
+  saved for from `navy_after + 120 s` with two rigs and the army standing. `_harbor_spot` takes its
+  goal tile from `_navy_goal()` when `_sea_reach()` is empty (Islands unchanged). One harbor.
+
+### 58.2 Training (`_train_warships`, after the landing craft in `_think_production`)
+Role by faction (`_warship_role`: `corvette` / `u_boat`). Needs a finished harbor and
+`_navy_wanted()`, never while defending, on Islands only once a landing craft exists. `warships`
+are kept; the first two (a raid needs them) are saved for once the army stands (`_army_ready`), more
+need spare oil (+ `WARSHIP_SPARE` 600); a lost one is replaced after `warship_gap`. They are
+adopted by `_sync_warships` (`warships`, saved) and are no army: `_classify_units` already leaves
+ships out of `combat`, so they count toward neither `army_cap` nor wave sizes.
+**Research**: the Coalition adds Sea Mines (score 3.2) with two corvettes when `sea_mines` > 0
+(normal / hard); corvettes count as cannons for the 150mm Cannon and with the cannon trucks for the
+Advanced Artillery Shells (both list the `corvette` role).
+
+### 58.3 The fleet (`_manage_fleet`, every military think while it has ships or a navy is wanted)
+- **Repair**: below `FLEET_REPAIR_HP` (40 %) a ship joins `fleet_repair` and sails to its post at
+  the harbor (`_fleet_post`: water tiles 3 - 6.5 tiles from the harbor, 2 tiles apart, inside the
+  repair reach); it is ready again at `FLEET_READY_HP` (90 %).
+- **Escort**: while a sealift (section 54) is in `lift` / `hold` / `assault`, the ready ships
+  attack-move to the landing berth `bz`; a Corvette first shells visible defences / armed units
+  within `FLEET_SHORE_TILES` (10) of the landing shore from a firing spot; U-Boats meet the enemy
+  ships on the way (they torpedo them by themselves).
+- **Raid** (`FLEET_RAID_MIN` = 2 ready ships, `warships` >= 2, every `FLEET_RAID_PAUSE` 60 s):
+  `_fleet_target` scores visible enemy ships and known enemy buildings (`FLEET_TARGET_VALUE`:
+  harbor 6, sea oil rig 5, tanker / landing craft 4, warships 3.5, refinery 3.5, ...; +1.5 in the
+  water) by value, distance from the own harbor and known defence at the spot (`_sea_danger`: towers
+  and enemy harbor cannons). Only targets some ship can hit **from a water tile of its own water
+  body** count (`_firing_spot`: within 85 % of its range, at least `FLEET_MIN_TILES` = 4 off for a
+  Corvette, the tile nearest the ship); a U-Boat only takes ships and buildings in the water
+  (`naval_only`). Ships sail to the spot (`cmd_attack_move`, so they fight what they meet) and
+  fire once in range (`cmd_attack` only from where they are - never a chase that would end on an
+  unreachable shore). A destroyed target makes way for the next one; `FLEET_RAID_TIMEOUT` (300 s)
+  or no ship left ends the raid.
+- **Defend** (ships not on a job): enemy ships within `FLEET_GUARD_TILES` (16) of the harbor or an
+  own building in the water are engaged; a Corvette also shells an enemy attacking the base (the
+  threat point) from a firing spot within 30 tiles of the harbor; else the ships wait at their posts.
+- **Sea mines** (Coalition, Sea Mines researched, `sea_mines` > 0: normal 3, hard 6): one Corvette at
+  a time (`mine_job`) lays mines at `mine_plan` - spots on the water path (`npf.find_tiles`) from the
+  harbor toward the enemy's water (Islands: the enemy shore nearest its base; else `navy_pt`),
+  `MINE_HARBOR_KEEP` (9) - `MINE_FAR_TILES` (18) tiles from the harbor and `MINE_GAP_TILES` (3)
+  apart, so never at the berths and posts where a blast would hit the own ships (own mines are not
+  set off by own ships). A spot whose mine went off is mined again.
+- **U-Boats** keep the sim's own behaviour: submerged while sailing, they surface only to fire and
+  dive again after `SUB_AUTO_DIVE`. Their posts are at the own harbor, which no enemy scanner
+  covers; the AI never orders a manual dive (a held fire is released). **Sandstorm**: no rule
+  (the storm does not touch ships, section 54).
+
+### 58.4 Save and load
+New key `navy`: `on`, `why`, `pt`, `check_t`, `ships`, `next_t`, `fleet` (`kind`, `tid`, `spot`, `t`,
+`ships`), `fleet_next_t`, `repair`, `mine_plan`, `mine_h`, `mine_job` and `counters`
+(`NAVY_COUNTERS`: ships built / lost, raids, escorts, attack orders, repairs, mines laid, first
+ship / first shot times). Old saves and malformed values load the defaults (no navy wanted, no
+fleet job). A game saved mid-raid continues identically (tested on the arena and in the whole game).
+
+### 58.5 Profile numbers
+| | easy | normal | hard |
+|---|---|---|---|
+| `warships` | 1 | 2 | 4 |
+| `navy_after` (harbor off Islands) | 960 s | 540 s | 420 s |
+| `warship_gap` | 420 s | 240 s | 150 s |
+| `navy_reach` (rule b) | no | yes | yes |
+| `sea_mines` | 0 | 3 | 6 |
+
+Easy keeps one warship that only guards the harbor (a raid needs two).
+
+### 58.6 The whole game
+Seed 4, small Islands, `resources="high"`, hard Coalition AI against hard Raiders AI, 15 minutes:
+Raiders harbor 450 s, first U-Boat 533 s, Coalition harbor 535 s, first warship hit 561 s, first
+Corvette 578 s; 3 Corvettes and 3 U-Boats built, 2 of each lost, about 2450 damage dealt by
+warships; about 26 s wall time. On `resources="mid"` the Coalition of that seed is too short of
+oil for a warship before 15 minutes. `test_v54_ai_boats`'s whole game now runs with `warships=0`
+(it tests the sealift; the warships change that game).
+
+### 58.7 Not done on purpose
+No sea oil rigs or tankers for the AI, no use of the Corvette's mark bombardment (`FIRE AT MARK`)
+or shell switching by the fleet, no scanner avoidance for U-Boats away from home, one harbor per AI.

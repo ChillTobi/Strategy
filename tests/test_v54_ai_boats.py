@@ -519,6 +519,10 @@ def test_whole_islands_game_with_harbors_boats_and_a_sealift():
     w.players[0].is_ai = True
     w.players[0].difficulty = "hard"        # (a save keeps the difficulty of an AI)
     ais = [AIController(w, 0, "hard"), AIController(w, 1, "hard")]
+    for a in ais:
+        # (boats only: the warships of section 58 change the game; they have
+        # their own whole game in test_v57_ai_warships)
+        a.prof = dict(a.prof, warships=0)
     marks = {}                  # first time of every milestone
     evs = {"unload": 0, "vehicles": 0}
     snap = {}
@@ -583,6 +587,7 @@ def test_whole_islands_game_with_harbors_boats_and_a_sealift():
     ais2 = [AIController.from_dict(w2, d) for d in snap["ais"]]
     for a in ais2:
         a.strict = True
+        a.prof = dict(a.prof, warships=0)
     while w2.time < snap["end"]:
         for a in ais2:
             a.update(SIM_DT)

@@ -36,7 +36,12 @@ mountains are extruded, and everything casts shadows.
   down) and **Islands** (everybody on an own island; ground units cross
   only in transport helicopters or in Landing Craft from a Harbor - the
   computer players do both: they airlift their first waves, build a Harbor
-  and sail the later ones over). Bridges can be blown up and rebuilt by
+  and sail the later ones over, and they add warships: Corvettes for the
+  Coalition, U-Boats for the Raiders, which guard the harbor, escort the
+  crossings and raid the enemy's ships, harbor and shore). On the other
+  layouts a computer player builds a Harbor and warships only when the water
+  is worth it: enemy ships showed up on the water next to its base, or (normal
+  and hard) that water reaches the enemy base. Bridges can be blown up and rebuilt by
   bulldozers. Some bridges are high (a tall steel arch on pillars: ships
   will pass under them), others low (a flat deck just above the water: it
   blocks ships until it is blown up). The preview names the layout the seed

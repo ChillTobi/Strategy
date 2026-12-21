@@ -30,7 +30,7 @@ from collections import Counter
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data
-from .entities import point_rect_dist
+from .entities import gap, point_rect_dist
 from .mapgen import OIL, WATER
 from .mapgen import RAMP as _RAMP
 from .settings import SIM_DT, TILE
@@ -135,6 +135,12 @@ PROFILES: Dict[str, dict] = {
         # -- section 54 (Islands): sealifts by transport boat (landing craft)
         boats=1,                # landing craft kept at the AI's harbor
         harbor_after=840.0,     # earliest harbor (saved for from +120 s)
+        # -- section 58: warships (Coalition corvettes / Raiders U-Boats)
+        warships=1,             # warships kept at the harbor
+        navy_after=960.0,       # earliest harbor off Islands maps (once a navy is useful)
+        warship_gap=420.0,      # least time between losing a warship and replacing it
+        navy_reach=False,       # a harbor for water near the enemy base (not only after ships)
+        sea_mines=0,            # sea mines kept lying (Coalition, Sea Mines upgrade)
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
                      rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
@@ -164,6 +170,7 @@ PROFILES: Dict[str, dict] = {
         lift_flank=False, lift_escort=True, lift_sead=True, lift_pack_ifv=True,
         lift_reinforce=True, lift_evacuate=False, lift_commando=False,
         boats=2, harbor_after=480.0,
+        warships=2, navy_after=540.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
         ifv_share=14, army_spill=True,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
@@ -200,6 +207,7 @@ PROFILES: Dict[str, dict] = {
         lift_flank=True, lift_escort=True, lift_sead=True, lift_pack_ifv=True,
         lift_reinforce=True, lift_evacuate=True, lift_commando=True,
         boats=3, harbor_after=360.0,
+        warships=4, navy_after=420.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
                      rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
@@ -439,6 +447,53 @@ SEA_UNLOAD_TRIES = 3
 SEA_PARK_TILES = 6
 #: an empty boat with less hp than this share goes back to the harbor to be repaired
 SEA_REPAIR_HP = 0.5
+
+# -- section 58: warships ---------------------------------------------------
+#: the AI's warships (Coalition / Raiders)
+WARSHIP_ROLES = ("corvette", "u_boat")
+#: s between two checks of the water near the enemy base (``navy_reach``)
+NAVY_CHECK_S = 10.0
+#: tiles: a home water body this close to a known enemy key building makes a
+#: navy useful (the Corvette's gun reaches 7.5 - 9 tiles from the water)
+NAVY_REACH_TILES = 12
+#: water tiles a body needs at least to be worth a harbor (no ponds)
+NAVY_MIN_WATER = 80
+#: enemy buildings whose nearness to the home water makes a navy useful
+NAVY_KEY_ROLES = ("main_building", "refinery", "vehicle_factory", "power_plant", "barracks",
+                  "oil_rig", "sea_oil_rig", "harbor", "science_center", "com_station")
+#: oil kept besides a further warship's price
+WARSHIP_SPARE = 600.0
+#: ready warships a raid needs
+FLEET_RAID_MIN = 2
+#: a warship below this hp share sails home to be repaired ...
+FLEET_REPAIR_HP = 0.4
+#: ... and is ready again from this share
+FLEET_READY_HP = 0.9
+#: s a raid lasts at most; s between two raids (and after a failed target search)
+FLEET_RAID_TIMEOUT = 300.0
+FLEET_RAID_PAUSE = 60.0
+FLEET_SEARCH_PAUSE = 20.0
+#: tiles round the harbor / own waterside buildings the fleet guards
+FLEET_GUARD_TILES = 16
+#: tiles round the landing shore a Corvette looks for defences to shell
+FLEET_SHORE_TILES = 10
+#: least distance (tiles) of a Corvette's firing spot from its target
+FLEET_MIN_TILES = 4.0
+#: share of the weapon range a firing spot uses (a margin for drift)
+FLEET_RANGE_SHARE = 0.85
+#: harbor posts: water tiles this far (tiles) from the harbor centre
+FLEET_POST_TILES = (3.0, 6.5)
+#: sea mines: this far (tiles) from the harbor on the way to the enemy, this far apart
+MINE_HARBOR_KEEP = 9.0
+MINE_FAR_TILES = 18.0
+MINE_GAP_TILES = 3.0
+#: s a corvette tries to reach a mine spot
+MINE_JOB_S = 60.0
+#: value of naval raid targets (others: 1.5)
+FLEET_TARGET_VALUE = {"harbor": 6.0, "sea_oil_rig": 5.0, "oil_tanker": 4.0, "landing_craft": 4.0,
+                      "corvette": 3.5, "u_boat": 3.5, "refinery": 3.5, "oil_rig": 3.0,
+                      "power_plant": 3.0, "vehicle_factory": 2.5, "barracks": 2.0,
+                      "main_building": 2.0, "cannon_tower": 1.0, "flak_tower": 1.0}
 #: a ground scout is not ordered again within this long (island mode)
 SCOUT_REORDER_S = 5.0
 #: a failed wave route is not planned again within this long (Lakes / Islands)
@@ -994,6 +1049,25 @@ class AIController:
         self._sea_cache = None                       # (key, {water body: shore tiles})
         self.sea_fail_t = -1e9                       # last sealift without a landing shore
         self._sea_unexplored = False                 # the last landing shore search met fog
+        # --- section 58: warships (corvettes / U-Boats) and their fleet ---
+        #: a navy is useful off Islands maps (latched once seen: ``navy_why``
+        #: "ships" / "attacked" / "reach"; ``navy_pt`` a water point of that body)
+        self.navy_on = False
+        self.navy_why = ""
+        self.navy_pt: Optional[List[float]] = None
+        self.navy_check_t = -1e9                     # last look at the water near the enemy
+        self.warships: set = set()                   # own corvettes / U-Boats (ids)
+        self.warship_next_t = 0.0                    # earliest replacement warship order
+        #: the fleet's job: {"kind": "raid" | "escort", "tid", "spot": [x, y], "t", "ships"}
+        self.fleet: Optional[dict] = None
+        self.fleet_next_t = 0.0                      # earliest next raid
+        self.fleet_repair: List[int] = []            # warships sailing home to be repaired
+        self.mine_plan: List[list] = []              # [x, y] sea mine spots
+        self.mine_h: Optional[int] = None            # the harbor the plan was made for
+        self.mine_job: Optional[list] = None         # [corvette id, spot index, start time]
+        #: counters (statistics / tests)
+        self.navy = {k: (-1.0 if k.endswith("_t") else 0) for k in NAVY_COUNTERS}
+        self._hw_cache = None                        # (key, {water body: size})
 
     # ------------------------------------------------------------------
     # main entry
@@ -1481,6 +1555,7 @@ class AIController:
         if not self.known_buildings and self._tile_visible(int(gx // TILE), int(gy // TILE)):
             self._advance_guess()
         self._detect_threats(visible_enemies)
+        self._check_navy(visible_enemies)
         self._manage_recon()
 
     def _forget_building(self, bid: int) -> None:
@@ -1841,6 +1916,13 @@ class AIController:
             # section 54: landing craft carry the wave over the water (saved
             # for from 2 minutes later, once two rigs pump)
             want.append(("harbor", t >= p["harbor_after"] + 120 and rigs >= 2))
+        elif not island and self.navy_on and c["harbor"] == 0 and c["vehicle_factory"] and \
+                t >= p["navy_after"] and self._navy_goal():
+            # section 58: a navy is useful here (enemy ships seen on the home
+            # water, or that water reaches the enemy base): from spare oil, saved
+            # for once the army stands and two rigs pump
+            want.append(("harbor", t >= p["navy_after"] + 120 and rigs >= 2
+                         and self._army_ready()))
         # radar, flak towers and rocket trucks come with the com station; it is
         # saved for once the economy runs (or right away when enemy air shows up)
         air_threat = t - self.air_seen_t < 240.0
@@ -2559,6 +2641,9 @@ class AIController:
         # --- landing craft (Islands, section 54) ---
         if self._train_boats(reserve, defending, queued, free_producer):
             return
+        # --- warships (section 58) ---
+        if self._train_warships(reserve, defending, queued, free_producer):
+            return
         # --- heavy helicopters (bombers / transports) from spare oil ---
         if self._train_heavy_heli(reserve, defending, queued, free_producer):
             return
@@ -3023,6 +3108,8 @@ class AIController:
             self._park_lifters()
         if self.boats:
             self._park_boats()
+        if self.warships or self.navy_on or self._island_mode():
+            self._manage_fleet(threatened)
         if not self._island_mode():
             self._manage_ferry()        # (island mode: the airlift replaces it)
         self._manage_bombers(threatened)
@@ -5879,13 +5966,18 @@ class AIController:
         pf = w.pf
         reach = self._sea_reach()
         hq = self._hq()
-        if not reach or hq is None:
+        if hq is None:
             return None
-        ex, ey = self._enemy_base()
         goal = {}
-        for c, tiles in reach.items():
-            goal[c] = min(tiles, key=lambda t: (_dist((t[0] + 0.5) * TILE, (t[1] + 0.5) * TILE,
-                                                       ex, ey), t))
+        if reach:
+            ex, ey = self._enemy_base()
+            for c, tiles in reach.items():
+                goal[c] = min(tiles, key=lambda t: (_dist((t[0] + 0.5) * TILE,
+                                                           (t[1] + 0.5) * TILE, ex, ey), t))
+        else:
+            goal = self._navy_goal()        # (section 58: the useful water off Islands)
+        if not goal:
+            return None
         bw, bh = data.building_def(self.faction, "harbor").footprint
         reserved = self._reserved_tiles(own_b)
         home = self._home_comp()
@@ -6283,6 +6375,618 @@ class AIController:
         elif spare < cost + 500.0:
             return False
         return bool(w.cmd_train(b.id, "landing_craft"))
+
+    # ==================================================================
+    # SECTION 58: warships - when a navy is useful, training, the fleet
+    # ==================================================================
+    def _warship_role(self) -> Optional[str]:
+        """The faction's warship (Coalition: corvette, Raiders: U-Boat)."""
+        for r in WARSHIP_ROLES:
+            if data.unit_available(self.faction, r):
+                return r
+        return None
+
+    def _home_waters(self) -> Dict[int, int]:
+        """``{water body (npf component): its size}`` of the open water
+        (bodies of at least ``NAVY_MIN_WATER`` tiles) that touches the home
+        land within ``HARBOR_SITE_TILES`` of the main building: where a
+        harbor could stand.  Cached on the water components and the main
+        building's tile (derived from the world only, never saved)."""
+        w = self.world
+        npf = getattr(w, "npf", None)
+        pf = self._pf()
+        hq = self._hq()
+        if npf is None or pf is None or hq is None:
+            return {}
+        lst = npf._components()
+        home = self._home_comp()
+        cx0, cy0 = int(hq.x // TILE), int(hq.y // TILE)
+        key = (cx0, cy0, home, pf.tcomp_version)
+        c = self._hw_cache
+        if c is not None and c[0] is lst and c[1] == key:
+            return c[2]
+        m = w.map
+        r = HARBOR_SITE_TILES
+        found = set()
+        for ty in range(max(0, cy0 - r), min(m.height, cy0 + r + 1)):
+            for tx in range(max(0, cx0 - r), min(m.width, cx0 + r + 1)):
+                if not npf.passable(tx, ty) or m.bridge_at(tx, ty) is not None:
+                    continue
+                comp = npf.component(tx, ty)
+                if not comp or comp in found:
+                    continue
+                for oy in (-1, 0, 1):
+                    for ox in (-1, 0, 1):
+                        if (ox or oy) and pf.terrain_passable(tx + ox, ty + oy) and \
+                                (not home or pf.terrain_component(tx + ox, ty + oy) == home):
+                            found.add(comp)
+                            break
+                    if comp in found:
+                        break
+        out: Dict[int, int] = {}
+        if found:
+            sizes = Counter(v for v in lst if v in found)
+            out = {k: n for k, n in sizes.items() if n >= NAVY_MIN_WATER}
+        self._hw_cache = (lst, key, out)
+        return out
+
+    def _water_comp(self, x: float, y: float) -> int:
+        """Water body (npf component) at (x, y) or next to it (0: none)."""
+        npf = self.world.npf
+        tx, ty = int(x // TILE), int(y // TILE)
+        c = npf.component(tx, ty)
+        if c:
+            return c
+        near = npf.nearest_passable(tx, ty, max_radius=2)
+        return npf.component(*near) if near is not None else 0
+
+    def _check_navy(self, visible) -> None:
+        """Off Islands maps a navy is useful (``navy_on``, latched) once (a)
+        an enemy ship or waterside building was seen on a water body that
+        touches the home land, or a ship hit an own unit / building from such
+        water, or (b) (``navy_reach``: normal / hard) that water comes within
+        ``NAVY_REACH_TILES`` of a known enemy key building.  Reads the world
+        only; on maps without such water nothing changes."""
+        if self.navy_on or self._warship_role() is None or self._hq() is None:
+            return
+        w = self.world
+        if getattr(w, "npf", None) is None or self._island_mode():
+            return
+        homes = self._home_waters()
+        if not homes:
+            return                      # (no water worth a harbor next to the base)
+        enemies = set(self._enemy_pids())
+        pts = []
+        for e in visible:
+            if e.owner not in enemies:
+                continue
+            if e.kind == "unit" and e.defn.naval:
+                pts.append(("ships", e.x, e.y))
+            elif e.kind == "building" and getattr(e, "in_water", False):
+                for rx, ry in w._ring_rect(e.tx, e.ty, e.w, e.h):
+                    if w.npf.passable(rx, ry):
+                        pts.append(("ships", (rx + 0.5) * TILE, (ry + 0.5) * TILE))
+                        break
+        for e in list(w.buildings_of(self.pid)) + list(w.units_of(self.pid)):
+            att = w.get(getattr(e, "last_attacker", None))
+            if att is not None and att.alive and att.kind == "unit" and att.defn.naval and \
+                    att.owner in enemies:
+                pts.append(("attacked", att.x, att.y))
+        if pts:
+            for why, x, y in pts:
+                if self._water_comp(x, y) in homes:
+                    self._navy_latch(why, x, y)
+                    return
+        if not self.prof.get("navy_reach", False) or \
+                self.time - self.navy_check_t < NAVY_CHECK_S:
+            return
+        self.navy_check_t = self.time
+        npf = w.npf
+        m = w.map
+        r = NAVY_REACH_TILES
+        for bid in sorted(self.known_buildings):
+            v = self.known_buildings[bid]
+            if v[0] not in NAVY_KEY_ROLES or self._kb_owner(bid, v) not in enemies:
+                continue
+            bx, by = v[1], v[2]
+            cx0, cy0 = int(bx // TILE), int(by // TILE)
+            best = None
+            for ty in range(max(0, cy0 - r), min(m.height, cy0 + r + 1)):
+                for tx in range(max(0, cx0 - r), min(m.width, cx0 + r + 1)):
+                    if not npf.passable(tx, ty) or npf.component(tx, ty) not in homes:
+                        continue
+                    x, y = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+                    d = _dist(x, y, bx, by)
+                    if d <= r * TILE and (best is None or d < best[0]):
+                        best = (d, x, y)
+            if best is not None:
+                self._navy_latch("reach", best[1], best[2])
+                return
+
+    def _navy_latch(self, why: str, x: float, y: float) -> None:
+        self.navy_on = True
+        self.navy_why = why
+        self.navy_pt = [float(x), float(y)]
+
+    def _navy_goal(self) -> Dict[int, Tuple[int, int]]:
+        """``{water body: goal tile}`` of the useful water off Islands maps
+        (for :meth:`_harbor_spot`): the body of ``navy_pt`` if it touches the
+        home land, else {}."""
+        if not self.navy_on or self.navy_pt is None or getattr(self.world, "npf", None) is None:
+            return {}
+        x, y = self.navy_pt
+        c = self._water_comp(x, y)
+        if not c or c not in self._home_waters():
+            return {}
+        return {c: (int(x // TILE), int(y // TILE))}
+
+    def _navy_wanted(self) -> bool:
+        """Does the AI keep warships (Islands with a sea route, or ``navy_on``)?"""
+        if self._warship_role() is None:
+            return False
+        if self._island_mode():
+            return self._sea_route()
+        return self.navy_on
+
+    def _warship_units(self) -> list:
+        w = self.world
+        return [s for s in (w.get(i) for i in sorted(self.warships))
+                if s is not None and s.alive]
+
+    def _sync_warships(self) -> None:
+        """Forget lost warships (a replacement waits ``warship_gap``) and adopt
+        the new ones."""
+        w = self.world
+        for i in sorted(self.warships):
+            s = w.get(i)
+            if s is None or not s.alive:
+                self.warships.discard(i)
+                self.navy["warship_losses"] += 1
+                self.warship_next_t = self.time + self.prof.get("warship_gap", 300.0)
+        for u in w.units_of(self.pid):
+            if u.alive and u.role in WARSHIP_ROLES and u.id not in self.warships:
+                self.warships.add(u.id)
+                self.navy["warships_built"] += 1
+                if self.navy["first_ship_t"] < 0:
+                    self.navy["first_ship_t"] = self.time
+        alive = self.warships
+        self.fleet_repair = [i for i in self.fleet_repair if i in alive]
+        if self.fleet is not None:
+            self.fleet["ships"] = [i for i in self.fleet["ships"] if i in alive]
+        if self.mine_job is not None and self.mine_job[0] not in alive:
+            self.mine_job = None
+
+    def _train_warships(self, reserve, defending, queued, free_producer) -> bool:
+        """Keep ``warships`` corvettes / U-Boats at the harbor while a navy is
+        useful (Islands: after the first landing craft).  The first two are
+        saved for once the army stands, further ones need spare oil
+        (+ ``WARSHIP_SPARE``); a lost one is replaced after ``warship_gap``.
+        Never while defending.  True when one was ordered or the army waits
+        for the oil."""
+        w = self.world
+        want = int(self.prof.get("warships", 0))
+        role = self._warship_role()
+        if want <= 0 or defending or role is None or self._harbor() is None:
+            return False
+        if not self._navy_wanted():
+            return False
+        self._sync_warships()
+        if self._island_mode() and not self.boats and int(self.prof.get("boats", 0)) > 0:
+            return False                # (the landing craft come first)
+        have = len(self.warships)
+        q = queued(role)
+        if have + q >= want or self.time < self.warship_next_t:
+            return False
+        b = free_producer(role)
+        if b is None:
+            return False
+        cost = data.unit_def(self.faction, role).cost
+        spare = w.players[self.pid].oil - reserve
+        if have + q < min(FLEET_RAID_MIN, want) and self._army_ready():
+            if spare < cost:
+                return True             # save up for the first two (a raid needs them)
+        elif spare < cost + WARSHIP_SPARE:
+            return False
+        return bool(w.cmd_train(b.id, role))
+
+    # -- the fleet ------------------------------------------------------------
+    def _manage_fleet(self, threatened: bool) -> None:
+        """The warships' controller (every military think): damaged ships sail
+        home to the harbor (``FLEET_REPAIR_HP`` -> ``FLEET_READY_HP``), the
+        others escort a sealift, raid (``FLEET_RAID_MIN`` ready ships) or
+        guard the home water (enemy ships, mines, posts at the harbor)."""
+        self._sync_warships()
+        ships = self._warship_units()
+        if not ships:
+            self.fleet = None
+            return
+        w = self.world
+        now = self.time
+        if self.navy["first_fire_t"] < 0 and any(s.last_fire > 0.0 for s in ships):
+            self.navy["first_fire_t"] = now
+        held = [s.id for s in ships if getattr(s, "hold_fire", False)]
+        if held:
+            w.cmd_hold_fire(held, False)
+        harbor = self._harbor()
+        ready = []
+        for s in ships:
+            if s.id in self.fleet_repair:
+                if harbor is None or s.hp >= FLEET_READY_HP * s.max_hp:
+                    self.fleet_repair.remove(s.id)
+                else:
+                    self._ship_home(s, harbor)
+                    continue
+            elif harbor is not None and s.hp < FLEET_REPAIR_HP * s.max_hp:
+                self.fleet_repair.append(s.id)
+                self.navy["repairs"] += 1
+                self._ship_home(s, harbor, force=True)
+                continue
+            ready.append(s)
+        a = self.airlift
+        if a is not None and a.get("sea") and a["state"] in ("lift", "hold", "assault") and ready:
+            if self.fleet is None or self.fleet.get("kind") != "escort":
+                self.fleet = {"kind": "escort", "tid": None, "spot": None, "t": now,
+                              "ships": [s.id for s in ready]}
+                self.navy["escorts"] += 1
+            self._fleet_escort(ready, a)
+            return
+        if self.fleet is not None and self.fleet.get("kind") == "escort":
+            self.fleet = None
+        if self.fleet is None and len(ready) >= FLEET_RAID_MIN and now >= self.fleet_next_t \
+                and int(self.prof.get("warships", 0)) >= FLEET_RAID_MIN:
+            self._fleet_start_raid(ready)
+        if self.fleet is not None:
+            ready = self._fleet_drive_raid(ready)
+        self._fleet_defend(ready, harbor, threatened)
+
+    def _ship_comp(self, s) -> int:
+        return self._water_comp(s.x, s.y)
+
+    def _ship_go(self, s, x: float, y: float) -> None:
+        """Attack-move ship ``s`` to (x, y) unless it is already on the way or there."""
+        ap = getattr(s, "attack_pos", None)
+        if s.order == "attack_move" and ap is not None and \
+                _dist(ap[0], ap[1], x, y) < 1.5 * TILE:
+            return
+        if s.order in ("idle", "guard") and not s.moving and _dist(s.x, s.y, x, y) < 1.5 * TILE:
+            return
+        self.world.cmd_attack_move([s.id], x, y)
+
+    def _ship_attack(self, s, e) -> bool:
+        """Ship ``s`` fires at ``e`` if it can hit it from where it is (no
+        chase: a land target may be out of reach of every water tile)."""
+        if not s.can_attack(e) or gap(s, e) > s.range_vs(e):
+            return False
+        if s.order == "attack" and s.target_id == e.id:
+            return True
+        if self.world.cmd_attack([s.id], e.id):
+            self.navy["attack_orders"] += 1
+            return True
+        return False
+
+    def _ship_home(self, s, harbor, force: bool = False) -> None:
+        """Send ``s`` to its post at the harbor (it repairs ships there)."""
+        if not force and s.order in ("move", "attack_move") and s.moving:
+            return
+        x, y = self._fleet_post(harbor, s)
+        if _dist(s.x, s.y, x, y) > 1.5 * TILE:
+            self.world.cmd_move([s.id], x, y)
+
+    def _fleet_post(self, harbor, s) -> Tuple[float, float]:
+        """The water spot near the harbor (``FLEET_POST_TILES``, inside its
+        repair reach) where warship ``s`` waits; the ships spread over the
+        spots by their order in ``warships``."""
+        w = self.world
+        npf = w.npf
+        comp = self._ship_comp(s)
+        hx, hy = harbor.x, harbor.y
+        r0, r1 = FLEET_POST_TILES
+        cx0, cy0 = int(hx // TILE), int(hy // TILE)
+        r = int(r1) + 1
+        posts = []
+        for ty in range(cy0 - r, cy0 + r + 1):
+            for tx in range(cx0 - r, cx0 + r + 1):
+                if not npf.passable(tx, ty) or (comp and npf.component(tx, ty) != comp):
+                    continue
+                x, y = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+                d = _dist(x, y, hx, hy)
+                if r0 * TILE <= d <= r1 * TILE and \
+                        all(_dist(x, y, px, py) >= 2.0 * TILE for _d, px, py in posts):
+                    posts.append((d, x, y))
+        if not posts:
+            spot = w.ship_berth(harbor, s)
+            return spot if spot is not None else (s.x, s.y)
+        posts.sort()
+        ids = sorted(self.warships)
+        i = ids.index(s.id) if s.id in ids else 0
+        _d, x, y = posts[i % len(posts)]
+        return x, y
+
+    def _firing_spot(self, s, e) -> Optional[Tuple[float, float]]:
+        """A water tile of ship ``s``'s own water body from which it reaches
+        target ``e`` (``FLEET_RANGE_SHARE`` of its range, at least
+        ``FLEET_MIN_TILES`` off for a Corvette), the one nearest the ship.
+        None: no such tile (out of reach from the water)."""
+        if not s.can_attack(e):
+            return None
+        w = self.world
+        npf = w.npf
+        comp = self._ship_comp(s)
+        if not comp:
+            return None
+        rng = s.range_vs(e) * FLEET_RANGE_SHARE
+        lo = FLEET_MIN_TILES * TILE if s.defn.shells else 0.0
+        x0, y0, x1, y1 = e.rect_px()
+        r = int(rng // TILE) + 2
+        cx0, cy0 = int(e.x // TILE), int(e.y // TILE)
+        m = w.map
+        best = None
+        for ty in range(max(0, cy0 - r), min(m.height, cy0 + r + 1)):
+            for tx in range(max(0, cx0 - r), min(m.width, cx0 + r + 1)):
+                if not npf.passable(tx, ty) or npf.component(tx, ty) != comp:
+                    continue
+                x, y = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+                d = point_rect_dist(x, y, x0, y0, x1, y1)
+                if d > rng or d < lo:
+                    continue
+                k = (_dist(x, y, s.x, s.y), ty, tx)
+                if best is None or k < best[0]:
+                    best = (k, x, y)
+        return None if best is None else (best[1], best[2])
+
+    def _sea_danger(self, x: float, y: float) -> float:
+        """Known defences covering (x, y) plus the cannons of enemy harbors."""
+        d = self._danger_at(x, y)
+        for bid, v in self.known_buildings.items():
+            if v[0] == "harbor" and _dist(x, y, v[1], v[2]) <= 11 * TILE and \
+                    self._kb_owner(bid, v) != self.pid:
+                d += 100.0
+        return d
+
+    def _fleet_target(self, ships) -> Optional[Tuple[int, float, float]]:
+        """``(target id, x, y of a firing spot)`` for a raid by ``ships``:
+        enemy ships in sight and known enemy buildings that some ship can hit
+        from a water tile of its own water body; the most valuable, near and
+        least defended first.  None: nothing in reach."""
+        w = self.world
+        enemies = set(self._enemy_pids())
+        cands = {}
+        for e in w.visible_enemies(self.pid):
+            if e.owner in enemies and e.kind == "unit" and e.defn.naval and e.alive:
+                cands[e.id] = e
+        for bid in sorted(self.known_buildings):
+            e = w.get(bid)
+            if e is not None and e.alive and e.kind == "building" and e.owner in enemies and \
+                    not e.defn.wall:
+                cands[bid] = e
+        harbor = self._harbor()
+        hx, hy = (harbor.x, harbor.y) if harbor is not None else (ships[0].x, ships[0].y)
+        best = None
+        for eid in sorted(cands):
+            e = cands[eid]
+            val = FLEET_TARGET_VALUE.get(e.role, 1.5)
+            if e.kind == "building" and getattr(e, "in_water", False):
+                val += 1.5
+            if _dist(e.x, e.y, hx, hy) > 120 * TILE:
+                continue
+            for s in ships:
+                if not s.can_attack(e):
+                    continue
+                spot = self._firing_spot(s, e)
+                if spot is None:
+                    continue
+                score = 10.0 * val - 0.15 * _dist(spot[0], spot[1], hx, hy) / TILE - \
+                    0.05 * self._sea_danger(*spot)
+                if best is None or score > best[0]:
+                    best = (score, eid, spot[0], spot[1])
+                break
+        return None if best is None else (best[1], best[2], best[3])
+
+    def _fleet_start_raid(self, ready) -> None:
+        got = self._fleet_target(ready)
+        if got is None:
+            self.fleet_next_t = self.time + FLEET_SEARCH_PAUSE
+            return
+        tid, x, y = got
+        self.fleet = {"kind": "raid", "tid": tid, "spot": [x, y], "t": self.time,
+                      "ships": [s.id for s in ready]}
+        self.navy["raids"] += 1
+
+    def _fleet_end_raid(self) -> None:
+        self.fleet = None
+        self.fleet_next_t = self.time + FLEET_RAID_PAUSE
+
+    def _fleet_drive_raid(self, ready) -> list:
+        """Sail the raid's ships to the firing spot and shoot the target; a
+        destroyed target makes way for the next one in reach.  Returns the
+        ready ships that are not on the raid."""
+        w = self.world
+        f = self.fleet
+        ids = set(f["ships"])
+        raiders = [s for s in ready if s.id in ids]
+        rest = [s for s in ready if s.id not in ids]
+        if not raiders or self.time - f["t"] > FLEET_RAID_TIMEOUT:
+            self._fleet_end_raid()
+            return ready
+        tgt = w.get(f["tid"]) if f["tid"] is not None else None
+        if tgt is None or not tgt.alive or (tgt.kind == "unit" and
+                                            not w.is_visible_to(tgt, self.pid)):
+            got = self._fleet_target(raiders)
+            if got is None:
+                self._fleet_end_raid()
+                return ready
+            f["tid"], f["spot"] = got[0], [got[1], got[2]]
+            tgt = w.get(f["tid"])
+        sx, sy = f["spot"]
+        for i, s in enumerate(raiders):
+            if self._ship_attack(s, tgt):
+                continue
+            if s.can_attack(tgt) and tgt.kind == "unit":
+                self._ship_go(s, tgt.x, tgt.y)      # (a ship moves: follow it)
+                continue
+            spot = (sx, sy)
+            if i and s.can_attack(tgt):
+                spot = self._firing_spot(s, tgt) or spot
+            self._ship_go(s, *spot)
+        return rest
+
+    def _fleet_escort(self, ships, a) -> None:
+        """A sealift runs: the warships sail with the boats to the landing
+        berth; a Corvette shells the defences next to the landing shore from
+        the water first, U-Boats hunt the enemy ships on the way."""
+        w = self.world
+        bx, by = a["bz"]
+        lx, ly = a["lz"]
+        enemies = set(self._enemy_pids())
+        near = [e for e in w.visible_enemies(self.pid, lx, ly, FLEET_SHORE_TILES * TILE)
+                if e.owner in enemies and e.alive and (e.weapons or e.kind == "unit")
+                and not (e.kind == "building" and e.defn.wall)]
+        near.sort(key=lambda e: (e.kind != "building", not e.weapons,
+                                 _dist(e.x, e.y, lx, ly), e.id))
+        for s in ships:
+            done = False
+            if s.defn.shells:
+                for e in near[:6]:
+                    if self._ship_attack(s, e):
+                        done = True
+                        break
+                    spot = self._firing_spot(s, e)
+                    if spot is not None:
+                        self._ship_go(s, *spot)
+                        done = True
+                        break
+            if not done:
+                self._ship_go(s, bx, by)
+
+    def _fleet_defend(self, ships, harbor, threatened: bool) -> None:
+        """Ships at home: engage enemy ships near the harbor / own waterside
+        buildings, shell enemies attacking the base from the water
+        (Corvette), lay sea mines, else wait at the harbor posts."""
+        if not ships:
+            return
+        w = self.world
+        enemies = set(self._enemy_pids())
+        guards = [b for b in w.buildings_of(self.pid)
+                  if b.alive and (b.role == "harbor" or getattr(b, "in_water", False))]
+        foes = {}
+        for g in guards:
+            for e in w.visible_enemies(self.pid, g.x, g.y, FLEET_GUARD_TILES * TILE):
+                if e.owner in enemies and e.alive and e.kind == "unit" and e.defn.naval:
+                    foes[e.id] = e
+        foes_l = [foes[k] for k in sorted(foes)]
+        threat = None
+        if threatened and self.threat_pos is not None:
+            threat = self.threat_pos
+        idle = []
+        for s in ships:
+            hit = [e for e in foes_l if s.can_attack(e)]
+            if hit:
+                e = min(hit, key=lambda e: (_dist(e.x, e.y, s.x, s.y), e.id))
+                if not self._ship_attack(s, e):
+                    self._ship_go(s, e.x, e.y)
+                continue
+            if threat is not None and s.defn.shells:
+                tx, ty = threat
+                cand = [e for e in w.visible_enemies(self.pid, tx, ty, 4 * TILE)
+                        if e.owner in enemies and e.alive and s.can_attack(e)]
+                cand.sort(key=lambda e: (_dist(e.x, e.y, tx, ty), e.id))
+                if cand:
+                    e = cand[0]
+                    if self._ship_attack(s, e):
+                        continue
+                    spot = self._firing_spot(s, e)
+                    if spot is not None and harbor is not None and \
+                            _dist(spot[0], spot[1], harbor.x, harbor.y) <= 30 * TILE:
+                        self._ship_go(s, *spot)
+                        continue
+            idle.append(s)
+        if harbor is None:
+            return
+        idle = self._lay_mines(idle, harbor)
+        for s in idle:
+            if s.order in ("idle", "guard") and not s.moving:
+                self._ship_home(s, harbor)
+
+    # -- sea mines --------------------------------------------------------------
+    def _mine_goal(self, harbor) -> Optional[Tuple[int, int]]:
+        """A water tile on the enemy's side of the harbor's water."""
+        if self._island_mode():
+            reach = self._sea_reach()
+            ex, ey = self._enemy_base()
+            best = None
+            for c in sorted(reach):
+                for t in reach[c]:
+                    k = (_dist((t[0] + 0.5) * TILE, (t[1] + 0.5) * TILE, ex, ey), t)
+                    if best is None or k < best:
+                        best = k
+            return None if best is None else best[1]
+        if self.navy_pt is not None:
+            return (int(self.navy_pt[0] // TILE), int(self.navy_pt[1] // TILE))
+        return None
+
+    def _make_mine_plan(self, harbor, s) -> List[list]:
+        """Sea mine spots on the water route from the harbor toward the enemy:
+        ``MINE_HARBOR_KEEP`` - ``MINE_FAR_TILES`` from the harbor (never at
+        its berths: a blast hurts every ship), ``MINE_GAP_TILES`` apart."""
+        w = self.world
+        goal = self._mine_goal(harbor)
+        n = int(self.prof.get("sea_mines", 0))
+        if goal is None or n <= 0:
+            return []
+        sx, sy = s.tile()
+        path = w.npf.find_tiles(sx, sy, goal[0], goal[1])
+        out = []
+        for tx, ty in path:
+            x, y = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+            d = _dist(x, y, harbor.x, harbor.y)
+            if d < MINE_HARBOR_KEEP * TILE or d > MINE_FAR_TILES * TILE:
+                continue
+            if not w.npf.passable(tx, ty):
+                continue
+            if all(_dist(x, y, p[0], p[1]) >= MINE_GAP_TILES * TILE for p in out):
+                out.append([x, y])
+                if len(out) >= n:
+                    break
+        return out
+
+    def _lay_mines(self, ships, harbor) -> list:
+        """One Corvette at a time sails to the next empty mine spot and lays a
+        mine there (Sea Mines researched, ``sea_mines`` > 0).  Returns the
+        ships that stay at their posts."""
+        w = self.world
+        n = int(self.prof.get("sea_mines", 0))
+        layers = [s for s in ships if "mine" in s.defn.abilities]
+        if n <= 0 or not layers or not w.ability_unlocked(self.pid, layers[0].role, "mine"):
+            return ships
+        if self.mine_h != harbor.id:
+            self.mine_plan = self._make_mine_plan(harbor, layers[0])
+            self.mine_h = harbor.id
+            self.mine_job = None
+        own = [mn for mn in w.mines if mn["owner"] == self.pid]
+        todo = [i for i, p in enumerate(self.mine_plan)
+                if not any(_dist(mn["x"], mn["y"], p[0], p[1]) < 1.5 * TILE for mn in own)]
+        job = self.mine_job
+        if job is not None and (job[1] not in todo or self.time - job[2] > MINE_JOB_S
+                                or job[0] not in {s.id for s in layers}):
+            job = self.mine_job = None
+        if job is None:
+            if not todo or len(own) >= n:
+                return ships
+            free = [s for s in layers if w.mines_of(s.id) < data.MINE_MAX_PER_SHIP]
+            if not free:
+                return ships
+            s = free[0]
+            job = self.mine_job = [s.id, todo[0], self.time]
+        s = w.get(job[0])
+        x, y = self.mine_plan[job[1]]
+        if _dist(s.x, s.y, x, y) <= 0.7 * TILE:
+            if w.can_lay_mine(s)[0] and w.cmd_lay_mine([s.id]):
+                self.navy["mines_laid"] += 1
+                self.mine_job = None
+        elif not (s.order == "move" and s.moving and s.goal is not None
+                  and _dist(s.goal[0], s.goal[1], x, y) < TILE):
+            w.cmd_move([s.id], x, y)
+        return [o for o in ships if o.id != s.id]
 
     # ==================================================================
     # FEATURE UPDATE 3 (ARCHITECTURE.md section 10): upgrades, power,
@@ -6710,7 +7414,7 @@ class AIController:
         own_u = w.units_of(self.pid)
         roles = Counter(u.role for u in own_u)
         cannons = sum(roles[r] for r in CANNON_ROLES) + sum(
-            1 for b in w.buildings_of(self.pid) if b.role in CANNON_ROLES)
+            1 for b in w.buildings_of(self.pid) if b.role in CANNON_ROLES) + roles["corvette"]
         trophies = sum(roles[r] for r in TROPHY_ROLES)
         fields = w.map.oil_fields
         deep = sum(1 for b in w.buildings_of(self.pid)
@@ -6757,8 +7461,13 @@ class AIController:
                                       "cannon_truck", "aa_jeep"))
         if guns >= 8 and data.upgrade_available(self.faction, "uranium_ammo"):
             scored.append((1.8 + 0.1 * min(guns, 20), "uranium_ammo"))
-        if roles["cannon_truck"] >= 2 and data.upgrade_available(self.faction, "advanced_shells"):
-            scored.append((2.4 + 0.4 * min(roles["cannon_truck"], 6), "advanced_shells"))
+        shells = roles["cannon_truck"] + roles["corvette"]
+        if shells >= 2 and data.upgrade_available(self.faction, "advanced_shells"):
+            scored.append((2.4 + 0.4 * min(shells, 6), "advanced_shells"))
+        # section 58: sea mines once two corvettes sail (normal / hard)
+        if roles["corvette"] >= 2 and self.prof.get("sea_mines", 0) > 0 and \
+                data.upgrade_available(self.faction, "sea_mines"):
+            scored.append((3.2, "sea_mines"))
         scored.sort(key=lambda t: -t[0])
         return [uid for _, uid in scored]
 
@@ -8926,6 +9635,24 @@ class AIController:
             "boats": sorted(int(i) for i in self.boats),
             "boat_next_t": self.boat_next_t,
             "sea_fail_t": self.sea_fail_t,
+            # warships (section 58; older saves have none)
+            "navy": {
+                "on": self.navy_on, "why": self.navy_why,
+                "pt": list(self.navy_pt) if self.navy_pt is not None else None,
+                "check_t": self.navy_check_t,
+                "ships": sorted(int(i) for i in self.warships),
+                "next_t": self.warship_next_t,
+                "fleet": None if self.fleet is None else {
+                    "kind": self.fleet["kind"], "tid": self.fleet["tid"],
+                    "spot": None if self.fleet["spot"] is None else list(self.fleet["spot"]),
+                    "t": self.fleet["t"], "ships": [int(i) for i in self.fleet["ships"]]},
+                "fleet_next_t": self.fleet_next_t,
+                "repair": [int(i) for i in self.fleet_repair],
+                "mine_plan": [list(p) for p in self.mine_plan],
+                "mine_h": self.mine_h,
+                "mine_job": None if self.mine_job is None else list(self.mine_job),
+                "counters": dict(self.navy),
+            },
         }
 
     @classmethod
@@ -9068,6 +9795,7 @@ class AIController:
         except (TypeError, ValueError, IndexError):
             ai.uranium_failed = {}
         _load_islands(ai, d)
+        _load_navy(ai, d.get("navy"))
         return ai
 
 
@@ -9158,6 +9886,59 @@ def _load_islands(ai: "AIController", d: dict) -> None:
     ai.sea_fail_t = float(v) if _num(v) else -1e9
 
 
+def _load_navy(ai: "AIController", n) -> None:
+    """Warship / fleet state (section 58) from save data; older or broken
+    saves load the defaults (no navy wanted yet, no fleet job)."""
+    if not isinstance(n, dict):
+        return
+    ai.navy_on = bool(n.get("on", False))
+    why = n.get("why")
+    ai.navy_why = why if isinstance(why, str) else ""
+    pt = n.get("pt")
+    ai.navy_pt = [float(pt[0]), float(pt[1])] if isinstance(pt, (list, tuple)) and \
+        len(pt) == 2 and _num(pt[0]) and _num(pt[1]) else None
+    if ai.navy_on and ai.navy_pt is None:
+        ai.navy_on = False
+    v = n.get("check_t")
+    ai.navy_check_t = float(v) if _num(v) else -1e9
+    ai.warships = set(_ids(n.get("ships")))
+    v = n.get("next_t")
+    ai.warship_next_t = float(v) if _num(v) else 0.0
+    v = n.get("fleet_next_t")
+    ai.fleet_next_t = float(v) if _num(v) else 0.0
+    ai.fleet_repair = _ids(n.get("repair"))
+    f = n.get("fleet")
+    ai.fleet = None
+    if isinstance(f, dict) and f.get("kind") in ("raid", "escort") and _num(f.get("t")):
+        tid = f.get("tid")
+        spot = f.get("spot")
+        ok_tid = tid is None or (isinstance(tid, int) and not isinstance(tid, bool))
+        ok_spot = spot is None or (isinstance(spot, (list, tuple)) and len(spot) == 2
+                                   and _num(spot[0]) and _num(spot[1]))
+        if ok_tid and ok_spot and (f["kind"] == "escort" or (tid is not None and spot)):
+            ai.fleet = {"kind": f["kind"], "tid": tid,
+                        "spot": None if spot is None else [float(spot[0]), float(spot[1])],
+                        "t": float(f["t"]), "ships": _ids(f.get("ships"))}
+    plan = []
+    raw = n.get("mine_plan")
+    for p in raw if isinstance(raw, list) else []:
+        if isinstance(p, (list, tuple)) and len(p) == 2 and _num(p[0]) and _num(p[1]):
+            plan.append([float(p[0]), float(p[1])])
+    ai.mine_plan = plan
+    mh = n.get("mine_h")
+    ai.mine_h = mh if isinstance(mh, int) and not isinstance(mh, bool) else None
+    mj = n.get("mine_job")
+    ai.mine_job = None
+    if isinstance(mj, (list, tuple)) and len(mj) == 3 and isinstance(mj[0], int) and \
+            isinstance(mj[1], int) and 0 <= mj[1] < len(plan) and _num(mj[2]):
+        ai.mine_job = [int(mj[0]), int(mj[1]), float(mj[2])]
+    c = n.get("counters")
+    if isinstance(c, dict):
+        for k in NAVY_COUNTERS:
+            if _num(c.get(k)):
+                ai.navy[k] = c[k]
+
+
 def _num(v) -> bool:
     """A finite real number (bools, inf and NaN are not)."""
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
@@ -9221,6 +10002,11 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             "lift_evacs", "lift_commandos",
             # Islands sealifts (section 54)
             "sealifts", "sea_trips", "sea_stalls", "boat_losses", "harbors")
+
+
+#: statistics of the AI's navy (section 58; saved under "navy")
+NAVY_COUNTERS = ("warships_built", "warship_losses", "raids", "escorts", "attack_orders",
+                 "repairs", "mines_laid", "first_ship_t", "first_fire_t")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:
