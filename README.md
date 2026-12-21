@@ -245,7 +245,11 @@ mountains are extruded, and everything casts shadows.
   units (easy never does), and a rich normal or hard AI adds its second
   factory from 10 minutes. Both factions' AIs build fewer helicopters
   against an army full of anti-air, and an AI that has lost all its oil rigs
-  sells a spare harvester (or a building) to rebuild one.
+  sells a spare harvester (or a building) to rebuild one. The Coalition's
+  normal and hard AI keeps a Mortar Team or two fortified at fire posts
+  (hard: also 7-9 tiles from the target of a stopped attack wave) with a
+  medic or soldier as rider, may crew a Mortar Jeep, and researches Special
+  Force Training.
 * **Effects**: muzzle flashes, tracers, rocket smoke trails, shells, flak
   bursts, explosions with debris and shockwaves, burning wrecks, scorch marks
   and helicopter crashes.

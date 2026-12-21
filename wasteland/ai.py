@@ -153,6 +153,11 @@ PROFILES: Dict[str, dict] = {
         aux_after=1200.0,       # earliest auxiliary module (game time)
         aux_train=False,        # trains a Longbow / Bastion for the deck if it has none
         aux_spare=False,        # a Bastion on a spare corvette (3+) without a shore target
+        # -- section 76: Mortar Teams (Coalition), Mortar Jeep, Special Force Training
+        mortar_teams=0,         # Mortar Teams kept at most (hard: +1 with 4+ combat vehicles)
+        mortar_jeeps=0,         # Mortar Jeeps at most (normal: only with a spare team)
+        mortar_attack=False,    # a team / jeep deploys at the enemy base when a wave stops there
+        special_forces=1,       # research: 0 never, 1 once rich after 20 min, 2 with 6+ infantry
         # -- section 61: sea oil (only on maps with offshore fields it reaches by water)
         sea_rigs=1,             # sea oil rigs kept at most (0 = never)
         sea_oil_after=1200.0,   # earliest sea oil plan
@@ -192,6 +197,7 @@ PROFILES: Dict[str, dict] = {
         navy_sweep=True, outposts=1, aa_posts=1,
         convoy_escorts=1, convoy_always=False,
         aux_corvettes=1, aux_after=0.0, aux_train=True, aux_spare=False,
+        mortar_teams=1, mortar_jeeps=1, mortar_attack=False, special_forces=2,
         sea_rigs=1, sea_oil_after=600.0, sea_land_rigs=3, sea_tankers=2, sea_early=True,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
         ifv_share=14, army_spill=True,
@@ -233,6 +239,7 @@ PROFILES: Dict[str, dict] = {
         navy_sweep=True, outposts=1, aa_posts=2,
         convoy_escorts=2, convoy_always=True,
         aux_corvettes=2, aux_after=0.0, aux_train=True, aux_spare=True,
+        mortar_teams=2, mortar_jeeps=1, mortar_attack=True, special_forces=2,
         sea_rigs=2, sea_oil_after=420.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
@@ -748,6 +755,23 @@ REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
 #: (in this order)
 SPARE_OIL = 4000.0
 SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "napalm", "medic_training", "recon_drop")
+SPECIAL_FORCES_EASY_S = 1200.0  # easy: Special Force Training after 20 min, when rich
+#: -- section 76: Mortar Teams, the Mortar Jeep, Special Force Training
+MORTAR_AFTER = 200.0            # earliest Mortar Team
+MORTAR_ARMY_MIN = 4             # combat units the AI owns before it trains one
+MORTAR_SPARE = 300.0            # oil kept beyond the price of a Mortar Team
+MORTAR_GAP = 60.0               # least time between two trained teams
+MORTAR_NEAR_TILES = 22.0        # a wave this close to its target: the teams deploy at it
+MORTAR_ATK_TILES = (8.0, 7.0, 9.0, 6.5)    # firing distance from the wave target (range 9.5)
+MORTAR_DEF_TILES = (6.0, 5.0, 7.0, 8.0)    # tiles behind the defence line
+MORTAR_IDLE_S = 40.0            # a fortified attack team without a target packs up after this
+MORTAR_SEAT_S = 60.0            # a rider has this long to get in
+MORTAR_SEAT_RETRY = 120.0       # ... and the team waits this long before the next try
+MORTAR_JEEP_BOARD_S = 60.0      # the crew has this long to board the jeep
+MORTAR_JEEP_RETRY = 120.0       # pause after a failed / reverted jeep job
+MORTAR_JEEP_BACK = 3.2          # tiles: an enemy this close makes the jeep back off (min range 3)
+MORTAR_JEEP_HP = 0.5            # below this share of hp the jeep goes to repair
+MORTAR_TOWERS = ("light_tower", "cannon_tower")
 #: least oil kept when a bulldozer starts a building repair
 BUILDING_REPAIR_MIN_OIL = 250.0
 #: energy consumers the AI switches off on low power (first to last); they
@@ -1228,6 +1252,16 @@ class AIController:
         self.aux_next_t = 0.0
         self.aux_decks: Dict[int, str] = {}
         self._aux_avail: Dict[str, List[int]] = {}   # deck vehicles at home (each military think)
+        #: section 76: Mortar Teams {id: {"mode": "" | "def" | "atk", "ref": [x, y] | None,
+        #: "post": [x, y] | None, "tgt_t": last time it had a target, "seat_next": earliest
+        #: next rider}}, the rider job {"team", "unit", "t"}, the Mortar Jeep job {"jeep", "team",
+        #: "state": "board" | "post" | "back" | "repair" | "unload", "t", "spot", "ref"}
+        self.mortar: Dict[int, dict] = {}
+        self.mortar_seat: Optional[dict] = None
+        self.mortar_jeep: Optional[dict] = None
+        self.mortar_jeep_next_t = 0.0
+        self.mortar_train_t = -1e9
+        self.mortar_stats = {k: 0 for k in MORTAR_STATS}
         #: counters (statistics / tests)
         self.navy = {k: (-1.0 if k.endswith("_t") else 0) for k in NAVY_COUNTERS}
         self._hw_cache = None                        # (key, {water body: size})
@@ -1618,6 +1652,9 @@ class AIController:
                 harvesters.append(u)
             elif (u.weapons or d.can_heal) and not d.is_object and not d.naval:
                 # (ships - the landing craft of section 54 - are no army)
+                if d.fortify_seat or (self.mortar_jeep is not None
+                                      and u.id == self.mortar_jeep["jeep"]):
+                    continue            # section 76: teams and the Mortar Jeep go their own way
                 combat.append(u)
         return dozers, harvesters, combat
 
@@ -2865,6 +2902,9 @@ class AIController:
         # --- a Longbow / Bastion for a corvette's deck (section 71) ---
         if self._train_aux_vehicle(reserve, defending, queued, free_producer):
             return
+        # --- a Mortar Team (section 76) ---
+        if self._train_mortar(combat, player.oil - reserve, defending, queued, free_producer):
+            return
         # --- heavy helicopters (bombers / transports) from spare oil ---
         if self._train_heavy_heli(reserve, defending, queued, free_producer):
             return
@@ -3333,6 +3373,7 @@ class AIController:
         home = self._manage_landmarks(home, threatened)
         home = self._manage_burn(home, threatened)
         home = self._manage_med_vehicle(home, threatened)
+        home = self._manage_mortar(home, threatened)
         self._manage_wave(home)
         self._manage_scout(home)
         if self.beachhead:
@@ -4886,6 +4927,404 @@ class AIController:
             return home
         taken = {u.id for u in crew} | {jeep.id}
         return [u for u in home if u.id not in taken]
+
+    # ==================================================================
+    # SECTION 76: Mortar Teams, the Mortar Jeep, Special Force Training
+    # ==================================================================
+    def _mortar_on(self) -> bool:
+        """Does this AI use Mortar Teams (Coalition, normal / hard)?"""
+        return self.faction == "coalition" and int(self.prof.get("mortar_teams", 0)) > 0
+
+    def _mortar_teams(self) -> list:
+        return [u for u in self.world.units_of(self.pid) if u.alive and u.role == "mortar_team"]
+
+    def _mortar_total(self) -> int:
+        """Own Mortar Teams: on their feet and riding in a vehicle (a Mortar Jeep)."""
+        n = 0
+        for u in self.world.units_of(self.pid):
+            if u.alive and u.role == "mortar_team":
+                n += 1
+            n += sum(1 for p in u.passengers if p.role == "mortar_team")
+        return n
+
+    def _mortar_cap(self, combat) -> int:
+        """Mortar Teams kept at most: the profile's, hard +1 with 4+ combat vehicles."""
+        cap = int(self.prof.get("mortar_teams", 0))
+        if cap >= 2 and sum(1 for u in combat if not u.is_infantry and not u.is_air) >= 4:
+            cap += 1
+        return cap
+
+    def _train_mortar(self, combat, spare, defending, queued, free_producer) -> bool:
+        """Production: a Mortar Team from spare oil (needs the Factory: ``can_produce``),
+        up to ``_mortar_cap``; never under attack with a weak army."""
+        if not self._mortar_on() or self.time < MORTAR_AFTER or len(combat) < MORTAR_ARMY_MIN:
+            return False
+        if defending and sum(1 for u in combat if self._is_fighter(u)) < 4:
+            return False
+        if self.time - self.mortar_train_t < MORTAR_GAP:
+            return False
+        if self._mortar_total() + queued("mortar_team") >= self._mortar_cap(combat):
+            return False
+        b = free_producer("mortar_team")
+        if b is None:
+            return False
+        if spare < data.unit_def(self.faction, "mortar_team").cost + MORTAR_SPARE:
+            return False
+        if self.world.cmd_train(b.id, "mortar_team"):
+            self.mortar_train_t = self.time
+            self.mortar_stats["trains"] += 1
+            return True
+        return False
+
+    def _mortar_attack_ref(self) -> Optional[Tuple[float, float]]:
+        """Hard: the target of an attack wave that has come close to it (its teams and the
+        jeep deploy there), else None."""
+        if not self.prof.get("mortar_attack", False) or not self.wave or self.wave_target is None:
+            return None
+        units = [u for u in (self.world.get(i) for i in self.wave) if u is not None and u.alive]
+        if not units:
+            return None
+        cx = sum(u.x for u in units) / len(units)
+        cy = sum(u.y for u in units) / len(units)
+        tx, ty = self.wave_target[0], self.wave_target[1]
+        if _dist(cx, cy, tx, ty) > MORTAR_NEAR_TILES * TILE:
+            return None
+        return (tx, ty)
+
+    def _mortar_def_ref(self) -> Tuple[float, float]:
+        """The defence line: a recent threat near the base, else the staging point."""
+        bx, by = self._base_centre()
+        tp = self.threat_pos
+        if tp is not None and self.time - self.threat_t < 45.0 and \
+                _dist(tp[0], tp[1], bx, by) <= 22 * TILE:
+            return (tp[0], tp[1])
+        sx, sy = self.staging or self._compute_staging()
+        return (sx, sy)
+
+    def _in_tower_range(self, x: float, y: float, extra: float = 0.5) -> bool:
+        """Is (x, y) inside the reach of a known enemy tower?"""
+        enemies = set(self._enemy_pids())
+        for bid, v in self.known_buildings.items():
+            if v[0] not in MORTAR_TOWERS:
+                continue
+            o = self._kb_owner(bid, v)
+            if o == self.pid or (o is not None and o not in enemies):
+                continue
+            if _dist(v[1], v[2], x, y) < (DEFENSE_VALUE[v[0]][1] + extra) * TILE:
+                return True
+        return False
+
+    def _mortar_post(self, mode: str, ref, slot: int = 0) -> Optional[Tuple[float, float]]:
+        """The fire post for a team: ``atk`` 7 - 9 tiles from the wave target on our side of it
+        (inside the 9.5 range, never inside a known enemy tower's reach); ``def`` 5 - 8 tiles
+        behind the defence line towards the base.  ``slot`` spreads several teams sideways."""
+        bx, by = self._base_centre()
+        rx, ry = ref
+        d0 = _dist(rx, ry, bx, by)
+        if d0 < 1.0:
+            return None
+        ux, uy = (bx - rx) / d0, (by - ry) / d0
+        base_a = (0.0, 0.5, -0.5)[slot % 3]
+        tiles = MORTAR_ATK_TILES if mode == "atk" else MORTAR_DEF_TILES
+        angles = (0.0, 0.45, -0.45, 0.9, -0.9) if mode == "atk" else (0.0, 0.5, -0.5)
+        for da in angles:
+            a = base_a + da
+            ca, sa = math.cos(a), math.sin(a)
+            vx, vy = ux * ca - uy * sa, ux * sa + uy * ca
+            for d in tiles:
+                spot = self._open_spot_near(rx + vx * d * TILE, ry + vy * d * TILE)
+                if spot is None:
+                    continue
+                dd = _dist(spot[0], spot[1], rx, ry) / TILE
+                if mode == "atk" and not 4.0 <= dd <= 9.2:
+                    continue
+                if mode != "atk" and dd > 9.0:
+                    continue
+                if self._in_tower_range(spot[0], spot[1]):
+                    continue
+                return spot
+        return None
+
+    def _manage_mortar(self, home, threatened: bool) -> list:
+        """Military think: the Mortar Teams walk to a fire post, fortify and stay (``def``: behind
+        the defence line, hard ``atk``: 7 - 9 tiles from the target of a wave that has stopped
+        there; they pack up and follow when the wave moves on or nothing is left to shoot at),
+        get a medic / soldier as their seat, and one team may ride a Patrol Jeep as a Mortar
+        Jeep.  Returns the home units that are still free."""
+        teams = self._mortar_teams()
+        live = {t.id for t in teams}
+        self.mortar = {k: v for k, v in self.mortar.items() if k in live}
+        if not teams and self.mortar_jeep is None:
+            self.mortar_seat = None
+            return home
+        free = [t for t in teams if t.carried_by is None]
+        home, free = self._mortar_jeep_step(home, free, teams, threatened)
+        atk = self._mortar_attack_ref()
+        dref = self._mortar_def_ref()
+        ids = {t.id for t in free}
+        for tid in [k for k in self.mortar if k not in ids]:
+            del self.mortar[tid]
+        for slot, t in enumerate(sorted(free, key=lambda t: t.id)):
+            e = self.mortar.get(t.id)
+            if e is None:
+                e = self.mortar[t.id] = {"mode": "", "ref": None, "post": None,
+                                         "tgt_t": self.time, "seat_next": 0.0}
+            self._mortar_team_step(t, e, slot, atk, dref)
+        return self._mortar_seat_step(home, free, threatened)
+
+    def _mortar_team_step(self, t, e: dict, slot: int, atk, dref) -> None:
+        w = self.world
+        if t.order in ABILITY_ORDERS:
+            return
+        want = "atk" if atk is not None else "def"
+        ref = atk if atk is not None else dref
+        fort = t.fortify_state
+        if fort != "fortified":
+            e["tgt_t"] = self.time      # (the idle clock starts once it stands fortified)
+        else:
+            tg = w.get(t.target_id) if t.target_id is not None else None
+            if tg is not None and tg.alive:
+                e["tgt_t"] = self.time
+        if e["post"] is not None:
+            leave = False
+            if e["mode"] == "atk":
+                if want != "atk" or _dist(ref[0], ref[1], e["ref"][0], e["ref"][1]) > 12 * TILE:
+                    leave = True
+                elif fort == "fortified" and self.time - e["tgt_t"] > MORTAR_IDLE_S:
+                    leave = True
+            elif want == "atk":
+                leave = True
+            elif fort == "fortified" and self.time - e["tgt_t"] > 3 * MORTAR_IDLE_S and \
+                    _dist(e["post"][0], e["post"][1], ref[0], ref[1]) > 16 * TILE:
+                leave = True            # (the front moved away from this post)
+            if leave:
+                e["post"] = None
+                e["mode"] = ""
+                self.mortar_stats["leaves"] += 1
+                if fort in ("deploying", "fortified"):
+                    w.cmd_fortify([t.id], False)
+                    return
+        if fort == "undeploying":
+            return
+        if e["post"] is None:
+            if fort == "fortified":     # (a loaded save / a hand-set team: it stays where it is)
+                e.update(mode=want, ref=[ref[0], ref[1]], post=[t.x, t.y], tgt_t=self.time)
+                return
+            post = self._mortar_post(want, ref, slot)
+            if post is None:
+                return                  # (no safe post: it waits where it is)
+            e.update(mode=want, ref=[ref[0], ref[1]], post=[post[0], post[1]], tgt_t=self.time)
+            self.mortar_stats["posts"] += 1
+        px, py = e["post"]
+        if fort == "":
+            if _dist(t.x, t.y, px, py) > 1.5 * TILE:
+                g = t.goal
+                if t.order == "idle" or not t.moving or (
+                        g is not None and _dist(g[0], g[1], px, py) > 1.5 * TILE):
+                    w.cmd_move([t.id], px, py)
+            elif not t.moving:
+                if w.cmd_fortify([t.id], True):
+                    self.mortar_stats["fortifies"] += 1
+
+    def _mortar_seat_step(self, home, free, threatened: bool) -> list:
+        """A fortified defence team takes an idle home medic (preferred), else a soldier / rocket
+        soldier, as its rider (``cmd_board``).  One job at a time; 60 s to get in, 2 min pause
+        after a failure.  Never units of a wave (``home`` has none)."""
+        w = self.world
+        job = self.mortar_seat
+        if job is not None:
+            team = w.get(job["team"])
+            unit = w.get(job["unit"])
+            ok = team is not None and team.alive and team.fortify_state == "fortified"
+            if ok and any(p.id == job["unit"] for p in team.passengers):
+                self.mortar_stats["seats"] += 1         # (it is inside: no longer an entity)
+                self.mortar_seat = None
+            elif unit is None or not unit.alive:
+                self.mortar_seat = None
+            elif not ok:
+                w.cmd_stop([unit.id])
+                self.mortar_seat = None
+            elif self.time - job["t"] > MORTAR_SEAT_S:
+                w.cmd_stop([unit.id])
+                self.mortar_stats["seat_fails"] += 1
+                if job["team"] in self.mortar:
+                    self.mortar[job["team"]]["seat_next"] = self.time + MORTAR_SEAT_RETRY
+                self.mortar_seat = None
+            else:
+                return [u for u in home if u.id != unit.id]
+        if threatened:
+            return home
+        idle = [u for u in home if u.order in ("idle", "guard") and not u.moving
+                and u.carried_by is None and not u.immobile and u.hp >= 0.5 * u.max_hp]
+        for t in sorted(free, key=lambda t: t.id):
+            e = self.mortar.get(t.id)
+            if e is None or e["mode"] != "def" or t.fortify_state != "fortified" or \
+                    t.passengers or self.time < e["seat_next"]:
+                continue
+            medics = [u for u in idle if u.role == "medic" and u.defn.can_heal]
+            fighters = [u for u in home if self._is_fighter(u) and not u.is_air]
+            soldiers = [u for u in idle if u.role in ("soldier", "rocket_soldier")] \
+                if len(fighters) >= 4 else []
+            cands = [u for u in (medics or soldiers)
+                     if _dist(u.x, u.y, t.x, t.y) <= 40 * TILE and w.can_load(t, u)]
+            if not cands:
+                continue
+            u = min(cands, key=lambda u: (_dist(u.x, u.y, t.x, t.y), u.id))
+            if w.cmd_board([u.id], t.id) > 0:
+                self.mortar_seat = {"team": t.id, "unit": u.id, "t": self.time}
+                return [h for h in home if h.id != u.id]
+            e["seat_next"] = self.time + MORTAR_SEAT_RETRY
+        return home
+
+    # -- the Mortar Jeep ---------------------------------------------------------
+    def _mortar_jeep_drop(self, failed: bool) -> None:
+        j = self.mortar_jeep
+        self.mortar_jeep = None
+        if j is not None and failed:
+            self.mortar_stats["jeep_fails"] += 1
+            self.mortar_jeep_next_t = self.time + MORTAR_JEEP_RETRY
+
+    def _mortar_jeep_step(self, home, free, teams, threatened: bool):
+        """Returns ``(home, free)`` without the jeep and the team of the running job."""
+        w = self.world
+        j = self.mortar_jeep
+        depot = w.has_building(self.pid, "repair_station")
+        if j is None:
+            cap = int(self.prof.get("mortar_jeeps", 0))
+            if cap <= 0 or not depot or threatened or not free or \
+                    self.time < self.mortar_jeep_next_t:
+                return home, free
+            if int(self.prof.get("mortar_teams", 0)) < 2 and len(teams) < 2:
+                return home, free       # (normal: only a spare team becomes a jeep's crew)
+            op = self.outpost["jeep"] if self.outpost is not None else None
+            jeeps = [u for u in home if u.role == "patrol_jeep" and not u.passengers
+                     and u.carried_by is None and u.id != op and not u.immobile
+                     and u.order in ("idle", "guard") and u.hp >= 0.7 * u.max_hp]
+            if not jeeps or not free:
+                return home, free
+            # (a team with a rider folds up first: the rider gets out, then the team boards)
+            t = min(free, key=lambda t: (len(t.passengers), t.fortify_state != "", t.id))
+            jeep = min(jeeps, key=lambda u: (_dist(u.x, u.y, t.x, t.y), u.id))
+            self.mortar_jeep = {"jeep": jeep.id, "team": t.id, "state": "board", "t": self.time,
+                                "spot": None, "ref": None, "st": 0.0}
+            self.mortar.pop(t.id, None)
+            self.mortar_stats["jeeps"] += 1
+            return [u for u in home if u.id != jeep.id], [x for x in free if x.id != t.id]
+        jeep = w.get(j["jeep"])
+        team = w.get(j["team"])
+        if jeep is None or not jeep.alive:
+            self._mortar_jeep_drop(False)
+            return home, free
+        free = [x for x in free if x.id != j["team"]]
+        inside = False
+        if team is None:                # (on board it is no entity any more)
+            team = next((p for p in jeep.passengers if p.id == j["team"]), None)
+            inside = team is not None
+        if j["state"] == "unload":
+            if not jeep.passengers:
+                self._mortar_jeep_drop(False)
+            elif self.time - j["st"] > 5.0:
+                j["st"] = self.time
+                w.cmd_unload_here([jeep.id])
+            return home, free
+        if not depot and inside:
+            # the Repair Depot is gone: the jeep reverts - the team gets out (a normal team again)
+            self.mortar_stats["reverts"] += 1
+            j["state"] = "unload"
+            j["st"] = self.time
+            self.mortar_jeep_next_t = self.time + MORTAR_JEEP_RETRY
+            w.cmd_unload_here([jeep.id])
+            return home, free
+        if team is None or not team.alive or (j["state"] != "board" and not inside):
+            self._mortar_jeep_drop(team is not None and team.alive)
+            if team is not None and team.alive and team.carried_by is None:
+                free = free + [team]
+            return home, free
+        if j["state"] == "board":
+            if inside:
+                j["state"] = "post"
+                j["st"] = 0.0
+            elif self.time - j["t"] > MORTAR_JEEP_BOARD_S or not depot:
+                w.cmd_stop([team.id, jeep.id])
+                self._mortar_jeep_drop(True)
+            elif team.fortify_state in ("deploying", "fortified"):
+                w.cmd_fortify([team.id], False)
+            elif team.fortify_state == "" and not team.passengers and team.order != "board" and \
+                    self.time - j["st"] >= 2.0:
+                j["st"] = self.time
+                w.cmd_board([team.id], jeep.id)
+            return home, free
+        self._mortar_jeep_drive(jeep, j)
+        return home, free
+
+    def _mortar_jeep_drive(self, jeep, j: dict) -> None:
+        """One step of a Mortar Jeep: stand 6 - 8 tiles behind the front and fire (it fires only
+        standing still), back off from anything within the minimum range, repair below half hp."""
+        w = self.world
+        bx, by = self._base_centre()
+        enemies = set(self._enemy_pids())
+        near = [e for e in w.visible_enemies(self.pid, jeep.x, jeep.y, 6.0 * TILE)
+                if e.kind == "unit" and e.alive and not e.is_air and not e.defn.is_object
+                and e.owner in enemies]
+        close = [e for e in near if _dist(e.x, e.y, jeep.x, jeep.y) < MORTAR_JEEP_BACK * TILE]
+        if jeep.hp < MORTAR_JEEP_HP * jeep.max_hp and j["state"] in ("post", "back"):
+            j["state"] = "repair"
+            j["st"] = self.time
+            st = [b for b in w.buildings_of(self.pid) if w.repair_usable(b, jeep)]
+            if st:
+                b = min(st, key=lambda b: _dist(b.x, b.y, jeep.x, jeep.y))
+                if w.cmd_repair([jeep.id], b.id):
+                    self.mortar_stats["jeep_repairs"] += 1
+                    return
+            j["state"] = "back"
+        if j["state"] == "repair":
+            if jeep.order != "repair" and (jeep.hp >= 0.9 * jeep.max_hp
+                                           or self.time - j["st"] > 20.0):
+                j["state"] = "post"
+            return
+        if close and j["state"] == "post":
+            j["state"] = "back"
+            self.mortar_stats["jeep_retreats"] += 1
+            j["st"] = 0.0
+        if j["state"] == "back":
+            tight = [e for e in near
+                     if _dist(e.x, e.y, jeep.x, jeep.y) < (MORTAR_JEEP_BACK + 1.2) * TILE]
+            if not tight and self.time - j["st"] > 2.0 and not jeep.moving:
+                j["state"] = "post"     # (clear of the dead zone: it stands and fires again)
+            else:
+                if tight and (self.time - j["st"] > 4.0 or not jeep.moving):
+                    j["st"] = self.time
+                    # away from the nearest enemy, leaning towards the base
+                    foe = min(near, key=lambda e: _dist(e.x, e.y, jeep.x, jeep.y)) \
+                        if near else None
+                    d = max(1.0, _dist(jeep.x, jeep.y, bx, by))
+                    vx, vy = (bx - jeep.x) / d * 0.6, (by - jeep.y) / d * 0.6
+                    if foe is not None:
+                        f = max(1.0, _dist(foe.x, foe.y, jeep.x, jeep.y))
+                        vx += (jeep.x - foe.x) / f
+                        vy += (jeep.y - foe.y) / f
+                    n = max(1e-6, math.hypot(vx, vy))
+                    w.cmd_move([jeep.id], *self._snap(jeep.x + vx / n * 7 * TILE,
+                                                      jeep.y + vy / n * 7 * TILE))
+                return
+        # -- post: 6 - 8 tiles behind the front (hard: 8 tiles from a wave's target)
+        atk = self._mortar_attack_ref()
+        ref = atk if atk is not None else self._mortar_def_ref()
+        if j["spot"] is None or j["ref"] is None or \
+                _dist(ref[0], ref[1], j["ref"][0], j["ref"][1]) > 10 * TILE:
+            spot = self._mortar_post("atk" if atk is not None else "def", ref, 1)
+            if spot is None:
+                return
+            j["spot"] = [spot[0], spot[1]]
+            j["ref"] = [ref[0], ref[1]]
+        px, py = j["spot"]
+        if _dist(jeep.x, jeep.y, px, py) > 1.5 * TILE and not any(
+                e.kind == "unit" and e.alive and not e.is_air and e.owner in enemies
+                for e in w.visible_enemies(self.pid, px, py, (MORTAR_JEEP_BACK + 1.2) * TILE)):
+            g = jeep.goal
+            if jeep.order == "idle" or not jeep.moving or (
+                    g is not None and _dist(g[0], g[1], px, py) > 1.5 * TILE):
+                w.cmd_move([jeep.id], px, py)
 
     # -- scouting --------------------------------------------------------
     # -- sandstorm (ARCHITECTURE.md section 27) -------------------------------
@@ -9158,6 +9597,8 @@ class AIController:
             scored.append((1.5 + 0.4 * roles["medic"], "medic_training"))
         if roles["light_heli"] >= 1:
             scored.append((1.2 + 0.4 * roles["light_heli"], "recon_drop"))
+        if self._special_forces_due(own_u, roles):
+            scored.append((3.5, "special_forces"))
         # section 69: the Recon Outpost needs it (artillery to spot for stands)
         if self._outpost_possible() and (self.artillery or roles["corvette"]):
             scored.append((5.6, "recon_drop"))
@@ -9198,6 +9639,21 @@ class AIController:
         scored.sort(key=lambda t: -t[0])
         return [uid for _, uid in scored]
 
+    def _special_forces_due(self, own_u=None, roles=None) -> bool:
+        """Section 76: Special Force Training (Coalition): normal / hard once the army has 6+
+        infantry or a Mortar Team; easy after ``SPECIAL_FORCES_EASY_S`` s when rich."""
+        mode = int(self.prof.get("special_forces", 0))
+        if mode <= 0 or not data.upgrade_available(self.faction, "special_forces") or \
+                "special_forces" in self.world.players[self.pid].upgrades:
+            return False
+        p = self.world.players[self.pid]
+        if mode == 1:
+            return self.time >= SPECIAL_FORCES_EASY_S and p.oil > SPARE_OIL
+        own_u = self.world.units_of(self.pid) if own_u is None else own_u
+        inf = sum(1 for u in own_u if u.alive and u.is_infantry and not u.defn.is_object)
+        teams = sum(1 for u in own_u if u.alive and u.role == "mortar_team")
+        return inf >= 6 or teams >= 1
+
     def _manage_research(self, own_b) -> None:
         """Buy upgrades at the science center / barracks from spare oil."""
         w = self.world
@@ -9206,10 +9662,11 @@ class AIController:
         labs = [b for b in own_b if b.complete and b.defn.researches]
         # (Sea Mines do not use up the upgrade budget: section 69 - the fleet
         # is often built after the budget is spent)
-        counted = sum(1 for u in p.upgrades if u != "sea_mines")
+        counted = sum(1 for u in p.upgrades if u not in ("sea_mines", "special_forces"))
         mines_due = "sea_mines" not in p.upgrades and self.prof.get("sea_mines", 0) > 0 \
             and any(u.role == "corvette" for u in w.units_of(self.pid))
-        if not labs or (counted >= self.prof["upgrades"] and not mines_due):
+        sf_due = self._special_forces_due()     # (section 76: outside the upgrade budget)
+        if not labs or (counted >= self.prof["upgrades"] and not mines_due and not sf_due):
             return
         running = sum(1 for b in labs if b.research)
         if running >= self.prof["research_slots"]:
@@ -9222,7 +9679,9 @@ class AIController:
             reserve += data.building_def(self.faction, self.planned).cost
         wanted = self._wanted_upgrades()
         if counted >= self.prof["upgrades"]:
-            wanted = ["sea_mines"]          # (the budget is spent: only the mines)
+            # (the budget is spent: only the mines / Special Force Training)
+            wanted = [u for u in ("sea_mines", "special_forces")
+                      if (u == "sea_mines" and mines_due) or (u == "special_forces" and sf_due)]
         elif p.oil > SPARE_OIL:
             # rich: anything left is better than idle oil
             wanted += [u for u in SPARE_UPGRADES if u not in wanted
@@ -11625,6 +12084,20 @@ class AIController:
                         "decks": [[int(k), v] for k, v in sorted(self.aux_decks.items())]},
                 "counters": dict(self.navy),
             },
+            # Mortar Teams (section 76; older saves have none)
+            "mortar": {
+                "teams": [[int(k), v["mode"], None if v["ref"] is None else list(v["ref"]),
+                           None if v["post"] is None else list(v["post"]),
+                           float(v["tgt_t"]), float(v["seat_next"])]
+                          for k, v in sorted(self.mortar.items())],
+                "seat": None if self.mortar_seat is None else dict(self.mortar_seat),
+                "jeep": None if self.mortar_jeep is None else {
+                    k: (list(v) if isinstance(v, list) else v)
+                    for k, v in self.mortar_jeep.items()},
+                "jeep_next_t": self.mortar_jeep_next_t,
+                "train_t": self.mortar_train_t,
+                "stats": dict(self.mortar_stats),
+            },
             # sea oil (section 61; older saves have none)
             "seaoil": {
                 "fids": [int(i) for i in self.sea_fids],
@@ -11801,7 +12274,53 @@ class AIController:
         _load_islands(ai, d)
         _load_navy(ai, d.get("navy"))
         _load_seaoil(ai, d.get("seaoil"))
+        _load_mortar(ai, d.get("mortar"))
         return ai
+
+
+def _load_mortar(ai: "AIController", m) -> None:
+    """Mortar Team state (section 76); older or broken saves load the defaults."""
+    if not isinstance(m, dict):
+        return
+
+    def pt(v):
+        return v is None or (isinstance(v, (list, tuple)) and len(v) == 2
+                             and _num(v[0]) and _num(v[1]))
+
+    def iid(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    ai.mortar = {}
+    for r in m.get("teams", []) if isinstance(m.get("teams"), list) else []:
+        if isinstance(r, (list, tuple)) and len(r) == 6 and iid(r[0]) and r[1] in ("", "def", "atk") \
+                and pt(r[2]) and pt(r[3]) and _num(r[4]) and _num(r[5]):
+            ai.mortar[int(r[0])] = {
+                "mode": r[1], "ref": None if r[2] is None else [float(r[2][0]), float(r[2][1])],
+                "post": None if r[3] is None else [float(r[3][0]), float(r[3][1])],
+                "tgt_t": float(r[4]), "seat_next": float(r[5])}
+    s = m.get("seat")
+    ai.mortar_seat = {"team": int(s["team"]), "unit": int(s["unit"]), "t": float(s["t"])} \
+        if isinstance(s, dict) and iid(s.get("team")) and iid(s.get("unit")) \
+        and _num(s.get("t")) else None
+    j = m.get("jeep")
+    ai.mortar_jeep = None
+    if isinstance(j, dict) and iid(j.get("jeep")) and iid(j.get("team")) and \
+            j.get("state") in ("board", "post", "back", "repair", "unload") and \
+            _num(j.get("t")) and _num(j.get("st", 0.0)) and pt(j.get("spot")) and pt(j.get("ref")):
+        ai.mortar_jeep = {
+            "jeep": int(j["jeep"]), "team": int(j["team"]), "state": j["state"],
+            "t": float(j["t"]), "st": float(j.get("st", 0.0)),
+            "spot": None if j.get("spot") is None else [float(j["spot"][0]), float(j["spot"][1])],
+            "ref": None if j.get("ref") is None else [float(j["ref"][0]), float(j["ref"][1])]}
+    v = m.get("jeep_next_t")
+    ai.mortar_jeep_next_t = float(v) if _num(v) else 0.0
+    v = m.get("train_t")
+    ai.mortar_train_t = float(v) if _num(v) else -1e9
+    st = m.get("stats")
+    if isinstance(st, dict):
+        for k in MORTAR_STATS:
+            v = st.get(k)
+            ai.mortar_stats[k] = v if iid(v) else 0
 
 
 def _load_ferry(f) -> Optional[dict]:
@@ -12117,6 +12636,10 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
             # Islands sealifts (section 54)
             "sealifts", "sea_trips", "sea_stalls", "boat_losses", "harbors")
 
+
+#: statistics of the Mortar Team code (section 76; saved under "mortar")
+MORTAR_STATS = ("trains", "posts", "fortifies", "leaves", "seats", "seat_fails", "jeeps",
+                "jeep_retreats", "jeep_repairs", "reverts", "jeep_fails")
 
 #: statistics of the AI's navy (section 60; saved under "navy")
 NAVY_COUNTERS = ("warships_built", "warship_losses", "raids", "sweeps", "escorts",

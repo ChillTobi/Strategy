@@ -5631,7 +5631,7 @@ to reload (at most 5) - and they block the Gunships' parking.
   `Unit.upgrade_mortar` (the Mortar Team role's range factor; the speed bonus is infantry only). View: sprite
   extra `mortar` (tube on the bed) and turret variant `mortar` (bare post instead of the pintle gun); HUD line
   "Mortar Jeep"; `display_name` "Mortar Jeep"; event `mortar_jeep`.
-* The AI does not train mortar teams (not in `ARMY_ROLES`).
+* The AI uses mortar teams since section 76.
 * Tests: `tests/test_v67_mortar.py` (the file name predates the section number).
 
 ### 75.x Medic is Coalition only
@@ -5639,3 +5639,52 @@ to reload (at most 5) - and they block the Gunships' parking.
 The Medic (`medic`) and Advanced Medic Training (`medic_training`) are `factions=("coalition",)`. The Rust
 Raiders can neither train a Medic nor research the upgrade (tooltip "Not available to the Rust Raiders.").
 Raiders medics inside an older save keep working: the role stays defined, only production and research are gated.
+
+## 76. The Coalition AI uses Mortar Teams, the Mortar Jeep and Special Force Training
+
+Code: `wasteland/ai.py` (section 76 block before "scouting"), tests `tests/test_v68_ai_mortar.py`. Coalition only
+(`_mortar_on`); the Rust Raiders have no Mortar Team, so for them nothing here runs and the saved `mortar` block stays
+empty. Profile keys: `mortar_teams` (easy 0, normal 1, hard 2), `mortar_jeeps` (0, 1, 1), `mortar_attack` (hard),
+`special_forces` (easy 1 = only after 20 min when rich, normal / hard 2).
+
+* **Training** (`_train_mortar`, after the corvette-deck vehicle in `_think_production`): not in `ARMY_ROLES` (it is no
+  army unit and has no unit-mix weight). Needs `can_produce` (so the Factory), game time >= 200 s, >= 4 combat units, oil
+  >= price + `MORTAR_SPARE` (300) beyond the reserve, `MORTAR_GAP` (60 s) since the last one, and not (under attack with
+  fewer than 4 fighters). Cap `_mortar_cap`: profile value, hard + 1 once it owns 4+ ground combat vehicles (3). Teams
+  riding in a jeep count (`_mortar_total`: passengers are no entities).
+* **Out of the army**: `_classify_units` skips `fortify_seat` units and the jeep of the running job, so teams never join
+  the blob, a wave or the defence; they have their own manager `_manage_mortar` (military think, after the MedVehicle).
+* **Fire posts** (`_mortar_team_step`, per-team record in `AIController.mortar`: `mode` `def` / `atk`, `ref`, `post`,
+  `tgt_t`, `seat_next`). `def`: `_mortar_post` 5 - 8 tiles behind the defence line towards the base (`_mortar_def_ref`:
+  a threat within 22 tiles of the base for 45 s, else the staging point), spot from `_open_spot_near` (the artillery's
+  rules). `atk` (`mortar_attack`, hard): when an attack wave's centre is within 22 tiles of its target
+  (`_mortar_attack_ref`) the post is 7 - 9 tiles from the target on the base's side (tries 8, 7, 9, 6.5 tiles and angles
+  up to 0.9 rad, 4 - 9.2 tiles from the target, teams fanned out by slot), never within a known enemy tower's reach
+  (`_in_tower_range`: light / cannon tower radius + 0.5); none found -> it waits. The team walks there, fortifies and
+  stays. An `atk` team packs up (`cmd_fortify(False)`) when the wave ends or its target moves > 12 tiles, or after
+  `MORTAR_IDLE_S` (40 s) fortified without a target (the idle clock starts when it stands fortified); then it takes a new
+  post. A `def` team is only moved when the front left (16 tiles) and it had no target for 2 minutes. An already
+  fortified team found by a load stays where it is.
+* **Seat** (`_mortar_seat_step`; the AI had no Bastion seat code, so this is the first): a fortified `def` team without
+  rider, not while the base is threatened: an idle home medic first, else (>= 4 home fighters) a soldier / rocket soldier,
+  nearest to the team, `cmd_board`. Only `home` units, so never wave units. One job `mortar_seat` {team, unit, t}:
+  success when the unit is in `team.passengers` (a passenger is no entity any more), after `MORTAR_SEAT_S` (60 s) it is
+  stopped and that team waits `MORTAR_SEAT_RETRY` (120 s) (the corvette-deck pattern).
+* **Mortar Jeep** (`_mortar_jeep_step` / `_mortar_jeep_drive`, job `mortar_jeep` {jeep, team, state, t, st, spot, ref}):
+  with a finished Repair Depot, a team and an idle empty Patrol Jeep from `home` (not the outpost / scout jeep, hp >= 70 %)
+  and no threat, `board`: the team unfortifies (its rider gets out), `cmd_board`s, 60 s limit (else retry in 120 s); both
+  seats are taken so no second rider is added. Cap: one jeep; normal only with a spare team (>= 2), easy never. `post`:
+  the same posts as the teams (6 - 8 tiles behind the line / 8 tiles from a hard wave's target), it stands still and fires;
+  `back`: an enemy ground unit within 3.2 tiles (the 3-tile dead zone) -> it drives 7 tiles away from it (leaning
+  towards the base), resumes when nothing is within 4.4 tiles, and does not drive to a post spot an enemy stands next to;
+  `repair`: below 50 % hp it goes to a repair station (`cmd_repair`, costs oil), back to the post at 90 %. Without the
+  Depot the jeep reverts: state `unload` (`cmd_unload_here` until empty), the team is a free team again, jeep and team
+  rejoin the normal handling (job gone, 120 s pause).
+* **Special Force Training** (`_special_forces_due`, `_wanted_upgrades`, `_manage_research`): wanted (score 3.5) when
+  the player has >= 6 infantry or a Mortar Team (normal / hard), easy after 20 min (`SPECIAL_FORCES_EASY_S`) with oil
+  above `SPARE_OIL`. Like Sea Mines it is outside the `upgrades` budget. `data.upgrade_available` keeps the Raiders out.
+* **Save**: `to_dict()["mortar"]` {teams, seat, jeep, jeep_next_t, train_t, stats}; `_load_mortar` validates every field
+  (old or broken saves: defaults). Statistics `AIController.mortar_stats` (`MORTAR_STATS`).
+* Limits: the team walks alone to an attack post (speed 28); posts need a known target position and known towers
+  (`known_buildings`); only towers count as enemy reach, not flak guns, sandbags or HQ; `MORTAR_ATK` posts are chosen once
+  per target (a new one only after the target moves 12 tiles).
