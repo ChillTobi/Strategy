@@ -49,7 +49,11 @@ mountains are extruded, and everything casts shadows.
 * **Offshore oil** (High water, Lakes and Islands): some oil fields lie out
   in open water, shown as a dark slick with a rusty buoy. A **Sea Oil Rig**
   (built by an Oil Tanker from a Main Dock) pumps them; land rigs and harvesters
-  cannot use them.
+  cannot use them. Computer players go for them too once their first land
+  rigs pump (or their land oil runs short; easy ones only late): they build a
+  Main Dock (the same one their boats and warships use) and a refinery partly
+  in the water, raise its Oil Tanker's crane at the dock, build the Sea Oil
+  Rig and then haul its oil home, replacing lost tankers and rigs.
 * **Start positions**: two players start in opposite corners and four in the
   four corners; three, five or six players start evenly spaced on a ring
   around the map centre, and the mid-map oil fields and oil barrels are then
