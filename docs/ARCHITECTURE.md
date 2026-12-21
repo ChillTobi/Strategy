@@ -5509,3 +5509,17 @@ Constructor mode (section 69); the Main Dock is `harbor`, the Depot `oil_reservo
   stands on the same concrete caisson as the water cannon tower (`sprites.waterfront_decal`,
   `WorldRenderer.WATERFRONT_ROLES`); the Main Dock and Refinery models are unchanged.
 * Tests: `tests/test_v65_crane_depot.py` (and the menu lines of `tests/test_v63_naval3.py`).
+
+## 73. Auto designate
+
+Snipers ("Sniper" / "Deadeye") and fortified Recon Outposts have an AUTO
+DESIGNATE toggle: right-click on the DESIGNATE button (left-click still starts
+the target mode or clears a running designation). `Unit.auto_designate` (saved)
+makes an idle designator pick a target through `World.try_auto_designate`:
+every `ACQUIRE_INTERVAL` it takes the visible enemy in reach it may designate
+(aircraft included), most expensive first, then the nearest, preferring one no
+own designator has yet. Such a designation (`Unit.designate_auto`, saved) is
+dropped, not followed, when the target leaves the reach; manual designations
+still follow. A sniper holding a mark never auto-designates. The button shows
+"AUTO READY" / "AUTO ON TARGET".
+
