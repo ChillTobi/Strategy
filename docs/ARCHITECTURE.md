@@ -5107,3 +5107,16 @@ mid-escort continues identically (tested on the High water map).
 ### 62.6 Not done on purpose
 No route change for a tanker under fire from the shore, no escort for the landing craft outside
 a sealift, escorts are not counted toward a raid's size while they escort.
+
+## 63. Explosion sounds
+Request: "Improve the sound of explosions. Like when cannon bullets hit or rockets." Sound only;
+`SYNTH_VERSION` 14 -> 15 so the cached bank is rebuilt.
+- `sound._blast` has five new layers, all off by default (cannon shots and other users of
+  `_blast` sound as before): `kick` (one and a half cycles of a low sine: the pressure wave),
+  `body` (band-passed noise with a few ms attack: the fireball's "whoomp"), `crunch` (gravel and
+  metal torn up at the point of impact), `shrapnel` (short falling whistles of fragments) and
+  `fire` (a low roar plus crackle pops as the fireball burns out).
+- Retuned recipes: `impact` (cannon shell hit: kick, crunch, dirt, fragments), `rocket_hit` (more
+  fireball, fire crackle), `explosion_small/medium/large`, `bomb` and `missile_blast` (deeper kick,
+  bigger body, fragments, burning tail; the large ones echo twice).
+Tests: `tests/test_v63_explosion_sounds.py`.
