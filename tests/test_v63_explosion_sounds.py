@@ -31,11 +31,30 @@ def test_fire_keeps_the_explosion_burning():
     assert _energy_after(burning, 0.5) > _energy_after(dry, 0.5) * 3.0 + 1.0
 
 
-def test_hits_and_explosions_use_the_new_layers():
+def test_hits_and_explosions_are_built_like_recordings():
     import inspect
     src = inspect.getsource(sound)
     for name in ("impact", "rocket_hit", "explosion_small", "explosion_medium",
                  "explosion_large", "bomb", "missile_blast"):
         i = src.index(f'add("{name}"')
-        assert "kick=" in src[i:i + 900], name
-    assert sound.SYNTH_VERSION >= 15
+        assert "_boom(" in src[i:i + 200], name
+    assert sound.SYNTH_VERSION >= 16
+
+
+def _band(x, lo, hi):
+    import numpy as np
+    X = np.abs(np.fft.rfft(np.array(x))) ** 2
+    f = np.fft.rfftfreq(len(x), 1.0 / sound.RATE)
+    return float(X[(f >= lo) & (f < hi)].sum() / X.sum())
+
+
+def test_booms_keep_their_dynamics_and_mids():
+    import numpy as np
+    for size in (0.0, 0.5, 1.0):
+        x = np.array(sound._boom(random.Random(3), size, crunch=0.5, fire=0.5))
+        rms = float(np.sqrt(np.mean(x[:int(0.3 * sound.RATE)] ** 2)))
+        assert float(np.max(np.abs(x))) / rms > 2.5          # a snap above the body
+        assert _band(list(x), 250.0, 4000.0) > 0.25          # mids small speakers play
+    small = sound._boom(random.Random(4), 0.0)
+    big = sound._boom(random.Random(4), 1.0)
+    assert len(big) > len(small) * 2                          # bigger blasts ring longer

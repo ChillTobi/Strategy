@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 15
+SYNTH_VERSION = 17
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -674,6 +674,89 @@ def _blast(rng: random.Random, *, dur: float = 1.0, crack: float = 0.6, crack_fc
         out = _room(out, rng, tail_tau, tail, 1600.0, 0.02)
     if echo:
         out = _echo(out, echo_delay, echo, 900.0, echo_repeats)
+    return _finish(out)
+
+
+def _boom(rng: random.Random, size: float, *, crunch: float = 0.0, fire: float = 0.0,
+          fragments: int = 0, debris: int = 0, echoes: int = 2,
+          drive: float = 1.25) -> List[float]:
+    """An explosion built like a recording, not a burst of noise (section 63.2).
+
+    ``size`` 0 (a shell hit) .. 1 (a cruise missile) scales every layer:
+
+    - an N-wave: a sharp positive spike and its slower negative undershoot - the
+      shock front that makes a blast "snap" (it sets the peak; all else sits below,
+      so the sound keeps its dynamics instead of a flat, saturated block);
+    - the fireball: brown-pink noise whose low-pass closes from ~7 kHz to a few
+      hundred Hz, centred in the 300-1500 Hz band small speakers really play;
+    - a low boom with its 2nd and 3rd harmonics: laptop speakers cannot play
+      40 Hz, the ear rebuilds it from 80-150 Hz;
+    - a rolling rumble with slow random swells (the blast rolling over the land);
+    - discrete terrain echoes, each later, darker and quieter, then a diffuse tail;
+    - optional crunch (ground and metal torn up), fragments, debris and fire.
+    """
+    s = max(0.0, min(1.0, size))
+    dur = 0.9 + 1.4 * s           # the bank caps a sound at 3.6 s (echoes and room add on)
+    n = _n(dur)
+    out = [0.0] * n
+    # N-wave shock front
+    up, dn = _n(0.0008 + 0.0012 * s), _n(0.004 + 0.01 * s)
+    nw = [i / up for i in range(up)] + [1.0 - 1.6 * (i / dn) for i in range(dn)] + \
+        [-0.6 * math.exp(-i / _n(0.006 + 0.01 * s)) for i in range(_n(0.04))]
+    _mix(out, _hp(nw, 25.0), 0, 1.0)
+    _mix(out, _crack(rng, 0.002 + 0.002 * s, 2600.0), 0, 0.55)
+    # fireball roar
+    tau_f = 0.05 + 0.22 * s
+    nf = min(n, _n(tau_f * 7.0))
+    brown = _lp(_noise(rng, nf), 900.0)
+    pink = _add(_norm(brown, 1.0), _norm(_noise(rng, nf), 1.0), 0.35)
+    fb = _lp_sweep(pink, 7000.0 - 2500.0 * s, 420.0 - 200.0 * s)
+    env = _decay(nf, tau_f, 0.003 + 0.012 * s)
+    fb = _mul(_norm(fb, 1.0), _mul(env, _am(rng, nf, 18.0, 0.35)))
+    _mix(out, _norm(_bandpass(fb, 700.0 - 250.0 * s, 0.5), 1.0), _n(0.002), 0.55)
+    _mix(out, _norm(fb, 1.0), _n(0.002), 0.45)
+    # low boom + harmonics (heard on small speakers too)
+    f0 = 68.0 - 32.0 * s
+    nb = min(n, _n(0.18 + 0.5 * s))
+    benv = _decay(nb, 0.07 + 0.2 * s, 0.003)
+    for h, g in ((1, 0.55), (2, 0.3), (3, 0.16)):
+        _mix(out, _mul(_sweep(f0 * h * 1.9, f0 * h, nb, rng.random() * TAU), benv), 0, g)
+    # rolling rumble
+    _mix(out, _rumble(rng, n, 220.0 + 120.0 * s, 0.25 + 0.9 * s, 0.02 + 0.06 * s, 3.0, 0.75),
+         _n(0.01), 0.22 + 0.25 * s)
+    if crunch:
+        nc = _n(0.12)
+        cr = _mul(_bandpass(_noise(rng, nc), 1600.0, 1.0), _am(rng, nc, 140.0, 0.9))
+        _mix(out, _norm(_mul(cr, _decay(nc, 0.03, 0.002)), 1.0), _n(0.003), crunch * 0.6)
+        _mix(out, _norm(_mul(_hp(_noise(rng, nc), 3000.0), _decay(nc, 0.015, 0.001)), 1.0),
+             _n(0.004), crunch * 0.3)
+    for _ in range(fragments):
+        at = _n(0.04 + (0.25 + 0.4 * s) * rng.random())
+        m = _n(0.05 + 0.1 * rng.random())
+        if at + m >= n:
+            continue
+        fz = 2400.0 + 3600.0 * rng.random()
+        wz = _mul(_sweep(fz, fz * (0.4 + 0.25 * rng.random()), m),
+                  [(1.0 - abs(2.0 * i / m - 1.0)) ** 2 for i in range(m)])
+        _mix(out, wz, at, 0.05 + 0.06 * rng.random())
+    if debris:
+        _mix(out, _debris(rng, dur, debris, 0.12 + 0.2 * s, dur * 0.55), 0, 0.22)
+    if fire:
+        st = _n(0.05)
+        nfi = n - st
+        fenv = [math.exp(-i / (RATE * dur * 0.3)) * min(1.0, i / _n(0.08)) for i in range(nfi)]
+        roar = _mul(_norm(_lp(_hp(_noise(rng, nfi), 150.0), 1100.0), 1.0),
+                    _am(rng, nfi, 7.0, 0.6))
+        _mix(out, _mul(roar, fenv), st, fire * 0.16)
+        _mix(out, _mul(_pops(rng, nfi, max(6, int(dur * 26)), 0.04), fenv), st, fire * 0.3)
+    out = _sat(_norm(out, 1.0), drive)
+    # terrain echoes: discrete, later = darker and quieter
+    dry = out[:]
+    for k in range(echoes):
+        d = (0.07 + 0.11 * s) * (k + 1) + 0.03 * rng.random()
+        g = (0.32 + 0.12 * s) * (0.62 ** k)
+        _mix(out, _lp(dry, 1800.0 / (k + 1.5)), _n(d), g)
+    out = _room(out, rng, 0.2 + 0.22 * s, 0.25, 1400.0, 0.03)
     return _finish(out)
 
 
@@ -1861,60 +1944,25 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     add("flame", lambda r: _flame(r, 0.6), 3, _P3)
     add("barrel_throw", _barrel_throw, 2, _P2)
     # -- impacts and explosions -----------------------------------------------------
-    add("impact", lambda r: _blast(r, dur=0.7, crack=0.8, crack_fc=3000.0, blast_tau=0.035,
-                                   fc0=4800.0, fc1=450.0, sub=0.8, sub_hz=62.0, sub_tau=0.08,
-                                   kick=0.9, kick_hz=52.0, body=0.6, body_fc=420.0,
-                                   body_tau=0.07, crunch=0.55, roll=0.3, roll_tau=0.22,
-                                   dirt=0.55, debris=10, debris_at=0.06, shrapnel=3,
-                                   tail=0.18, tail_tau=0.22, drive=2.0), 3, _P3)
-    add("rocket_hit", lambda r: _blast(r, dur=0.95, crack=0.9, crack_fc=3200.0,
-                                       blast_tau=0.05, fc0=5800.0, fc1=500.0, sub=0.85,
-                                       sub_hz=66.0, sub_tau=0.09, kick=0.85, kick_hz=50.0,
-                                       body=0.8, body_fc=340.0, body_tau=0.11, crunch=0.3,
-                                       roll=0.4, roll_tau=0.28, dirt=0.35, debris=8,
-                                       shrapnel=4, fire=0.6, tail=0.18, tail_tau=0.24,
-                                       drive=2.1), 3, _P3)
+    add("impact", lambda r: _boom(r, 0.0, crunch=1.0, fragments=3, debris=8, echoes=2), 3, _P3)
+    add("rocket_hit", lambda r: _boom(r, 0.12, crunch=0.4, fire=0.8, fragments=3, debris=6,
+                                      echoes=2), 3, _P3)
     add("flak_burst", lambda r: _blast(r, dur=0.45, crack=1.0, crack_fc=3500.0, blast_tau=0.02,
                                        fc0=6000.0, fc1=1200.0, sub=0.3, sub_hz=110.0,
                                        sub_tau=0.03, roll=0.0, tail=0.35, tail_tau=0.18,
                                        drive=2.2), 2, _P3)
     add("ricochet", _ricochet, 3, _P2)
-    add("explosion_small", lambda r: _blast(r, dur=1.0, crack=0.7, blast_tau=0.05, fc0=4800.0,
-                                            fc1=380.0, sub=0.9, sub_hz=64.0, sub_tau=0.1,
-                                            kick=0.9, body=0.7, body_fc=360.0, body_tau=0.1,
-                                            crunch=0.35, roll=0.45, roll_tau=0.26, debris=12,
-                                            dirt=0.35, shrapnel=4, fire=0.45, tail=0.2,
-                                            tail_tau=0.26, drive=2.0), 3, _P3)
-    add("explosion_medium", lambda r: _blast(r, dur=1.4, crack=0.7, blast_tau=0.08,
-                                             fc0=4000.0, fc1=280.0, sub=1.0, sub_hz=50.0,
-                                             sub_tau=0.15, kick=1.0, kick_hz=44.0, body=0.85,
-                                             body_fc=300.0, body_tau=0.16, roll=0.65,
-                                             roll_tau=0.42, debris=22, debris_at=0.2,
-                                             shrapnel=6, fire=0.6, tail=0.2, tail_tau=0.28,
-                                             echo=0.14, echo_delay=0.4, drive=2.1), 2, _P3)
-    add("explosion_large", lambda r: _blast(r, dur=2.0, crack=0.8, blast_tau=0.12, fc0=3400.0,
-                                            fc1=200.0, sub=1.0, sub_hz=38.0, sub_tau=0.24,
-                                            kick=1.0, kick_hz=38.0, body=0.9, body_fc=240.0,
-                                            body_tau=0.24, roll=0.8, roll_tau=0.65,
-                                            roll_attack=0.06, debris=40, debris_at=0.25,
-                                            shrapnel=8, fire=0.7, tail=0.18, tail_tau=0.32,
-                                            echo=0.18, echo_delay=0.5, echo_repeats=2,
-                                            drive=2.2), 2, _P3)
+    add("explosion_small", lambda r: _boom(r, 0.2, crunch=0.4, fire=0.6, fragments=4,
+                                           debris=12, echoes=2), 3, _P3)
+    add("explosion_medium", lambda r: _boom(r, 0.45, crunch=0.3, fire=0.7, fragments=6,
+                                            debris=22, echoes=3), 2, _P3)
+    add("explosion_large", lambda r: _boom(r, 0.7, crunch=0.2, fire=0.8, fragments=8,
+                                           debris=40, echoes=3), 2, _P3)
     add("bomb_whistle", lambda r: _whistle(r, 0.75, 1500.0, 520.0, air=0.25, rise=1.3), 2, _P3)
-    add("bomb", lambda r: _blast(r, dur=1.9, crack=0.8, blast_tau=0.13, fc0=3000.0, fc1=180.0,
-                                 sub=1.0, sub_hz=34.0, sub_tau=0.28, roll=0.8, roll_tau=0.7,
-                                 roll_attack=0.07, debris=45, debris_at=0.3, tail=0.15,
-                                 tail_tau=0.35, echo=0.18, echo_delay=0.55, drive=2.2,
-                                 kick=1.0, kick_hz=36.0, body=0.9, body_fc=230.0,
-                                 body_tau=0.26, shrapnel=8, fire=0.6), 2, _P3)
-    add("missile_blast", lambda r: _blast(r, dur=2.6, crack=0.9, blast_tau=0.16, fc0=2800.0,
-                                          fc1=150.0, sub=1.0, sub_hz=30.0, sub_tau=0.35,
-                                          roll=0.85, roll_tau=0.9, roll_attack=0.08,
-                                          debris=60, debris_at=0.35, tail=0.2, tail_tau=0.4,
-                                          echo=0.2, echo_delay=0.7, drive=2.3, kick=1.0,
-                                          kick_hz=32.0, body=1.0, body_fc=200.0,
-                                          body_tau=0.32, shrapnel=10, fire=0.75,
-                                          echo_repeats=2))
+    add("bomb", lambda r: _boom(r, 0.8, crunch=0.3, fire=0.7, fragments=8, debris=45,
+                                echoes=3), 2, _P3)
+    add("missile_blast", lambda r: _boom(r, 1.0, crunch=0.2, fire=0.9, fragments=10,
+                                         debris=60, echoes=4))
     add("collapse", _collapse, 2)
     add("crumble", _crumble, 2, _P2)
     add("crush", _crush, 2, _P2)

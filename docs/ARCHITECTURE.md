@@ -5120,3 +5120,14 @@ Request: "Improve the sound of explosions. Like when cannon bullets hit or rocke
   fireball, fire crackle), `explosion_small/medium/large`, `bomb` and `missile_blast` (deeper kick,
   bigger body, fragments, burning tail; the large ones echo twice).
 Tests: `tests/test_v63_explosion_sounds.py`.
+
+### 63.2 Built like a recording
+Feedback: "Still sounds flat". Measured: the energy sat in one 80-250 Hz hump (small speakers
+barely play it), heavy saturation squashed the dynamics (crest 2.5) and the tails died within
+0.4 s. `sound._boom(rng, size, crunch, fire, fragments, debris, echoes)` now builds every hit and
+explosion: an N-wave shock front that sets the peak (the rest sits below it, crest 3-5), a
+fireball of brown-pink noise centred at 300-1500 Hz with a closing low-pass, a low boom with its
+2nd and 3rd harmonics (heard on laptop speakers too), a rolling rumble, discrete terrain echoes
+(later = darker and quieter) and a diffuse tail; `size` 0 (shell hit, ~1.2 s) .. 1 (cruise
+missile, ~4.6 s) scales them. `impact`, `rocket_hit`, `explosion_*`, `bomb` and `missile_blast`
+use it; `SYNTH_VERSION` 17. The `_blast` layers of 63 stay for other sounds.
