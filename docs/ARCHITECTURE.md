@@ -4318,7 +4318,8 @@ apart by `_separate_ships`; formations group by domain (ground / naval / air).
 water ring tile), `"partial"` (refinery: land plus an optional water part; `naval_cost` when it
 stands in the water) and `"sea"` (sea oil rig: all four tiles on one offshore field, which is the
 only way to use it; a land rig is still refused there). AI players are refused every water tile
-except for `"sea"` roles and the `"shore"` harbor (section 53: the AI sails landing craft). `Building.in_water` is set by `spawn_building`
+except for `"sea"` roles and the `"shore"` harbor (section 53: the AI sails landing craft), and
+for a `"partial"` refinery that it asks to put into the water (`wet=True`, section 61). `Building.in_water` is set by `spawn_building`
 and saved. `water_free_unit` (refinery: `oil_tanker`) is spawned on the water by
 `complete_building` when `in_water`. `ship_repair` (harbor) heals own ships within 7 tiles for
 `repair_cost` of their price while powered.
@@ -4334,9 +4335,9 @@ refinery or harbor can split a water body: only reachable berths count. The bull
 menu has the harbor as its 17th entry (no positional hotkey); a mixed tanker's menu holds only
 the sea oil rig (`data.construction_menu(faction, naval=True)`).
 
-**Not done on purpose:** no AI sea oil rigs or tankers (the AI keeps its refineries on land and
-ignores sea fields); on Islands maps the AI does use harbors and landing craft for sealifts
-(section 54), and warships where a navy is useful (section 58). Tests: `tests/test_v45_naval.py`.
+**AI:** section 61 (the AI builds a naval refinery and sea oil rigs and runs tankers); on
+Islands maps the AI uses harbors and landing craft for sealifts (section 54), and warships where
+a navy is useful (section 60). Tests: `tests/test_v45_naval.py`.
 
 ## 50. Longbow range and designated damage, cheap range rings
 
@@ -4490,7 +4491,7 @@ weapon `torpedo`). Both are slower than any vehicle.
 - AI: section 58 (Coalition AIs build corvettes, Raiders AIs U-Boats).
 
 **AI.** On Islands maps the AI builds a harbor and sails its waves over (section 54); elsewhere
-it builds one only when a navy is useful (section 58). `landing_craft` is not in `ARMY_ROLES`, and its jeep ferrying
+it builds one only when a navy is useful (section 60) or for sea oil (section 61). `landing_craft` is not in `ARMY_ROLES`, and its jeep ferrying
 (`_pack_carriers`, `_hold_lz`) skips naval carriers.
 
 ## 54. AI boats
@@ -4505,7 +4506,8 @@ Tests: `tests/test_v54_ai_boats.py` (including one whole headless Islands game).
 
 ### 53.1 Rules (`world.py`)
 - `placement_problem`: an AI player may now place `water_mode == "shore"` buildings (the harbor)
-  besides `"sea"` ones; every other water tile (refinery, towers, ...) is still refused for it.
+  besides `"sea"` ones; every other water tile (refinery, towers, ...) is still refused for it
+  (section 61: except a refinery it places in the water on purpose, `wet=True`).
   The harbor's other checks (free water ring tile, builder reaches the ring) apply as for a human.
 - `_no_land_route_notice` skips ships (a boat sailing to a berth next to land no longer emits
   "No land route - use a transport helicopter").
@@ -4597,7 +4599,8 @@ identically (tested on the arena and in the whole-game test).
 | `transports` (helicopters, unchanged) | 1 | 2 | 3 |
 
 ### 53.6 Not done on purpose
-No AI sea oil rigs or tankers, no evacuation by boat, no second pier; one harbor per AI.
+No evacuation by boat, no second pier; one harbor per AI (shared with the sea oil of
+section 61).
 (Warships and their escort of a crossing came with section 58.)
 
 ## 55. Map generator 5: fewer landmarks, sensible bridges and railways
@@ -4833,7 +4836,9 @@ Raiders AI).
 - **Harbor** (`_next_build`): off Islands, with `navy_on`, a vehicle factory, `navy_after` reached
   and a `_navy_goal()` (the body of `navy_pt` if it is a home water): optional (spare oil) at first,
   saved for from `navy_after + 120 s` with two rigs and the army standing. `_harbor_spot` takes its
-  goal tile from `_navy_goal()` when `_sea_reach()` is empty (Islands unchanged). One harbor.
+  goal tile from `_navy_goal()` when `_sea_reach()` is empty (Islands unchanged). One harbor
+  (section 61: shared with the sea oil; a navy wanted only for "reach" gives way to the sea oil
+  field's water when the two differ).
 
 ### 60.2 Training (`_train_warships`, after the landing craft in `_think_production`)
 Role by faction (`_warship_role`: `corvette` / `u_boat`). Needs a finished harbor and
@@ -4906,5 +4911,199 @@ oil for a warship before 15 minutes. `test_v54_ai_boats`'s whole game now runs w
 (it tests the sealift; the warships change that game).
 
 ### 60.7 Not done on purpose
-No sea oil rigs or tankers for the AI, no use of the Corvette's mark bombardment (`FIRE AT MARK`)
+No use of the Corvette's mark bombardment (`FIRE AT MARK`)
 or shell switching by the fleet, no scanner avoidance for U-Boats away from home, one harbor per AI.
+
+## 61. AI sea oil
+
+User request: "Let the AI build sea oil rigs and tankers". An AI that reaches an offshore field
+by water now builds a harbor (shared with its boats and warships), a refinery partly in the water,
+raises the free Oil Tanker's (Slop Barge's) crane at the harbor, builds a Sea Oil Rig with it,
+lowers the crane again and hauls the rig's oil to the naval refinery. Everything is in
+`wasteland/ai.py` ("SECTION 61"); the only simulation change is the `wet` flag of
+`World.placement_problem` / `can_place` / `cmd_build`. Tests: `tests/test_v58_ai_sea_oil.py`
+(including one whole headless Islands game, hard AI against hard AI).
+
+### 61.1 The chain and why
+- The Sea Oil Rig needs a **harbor** (prerequisite) and is built only by a tanker with its crane
+  up (mixed mode), which a tanker gets only next to an own harbor (`World.at_harbor`); a tanker
+  unloads only at a refinery standing in the water. So the cheapest working chain is: **harbor**
+  (3500, or the one the AI already has) -> **naval refinery** (2500, it brings the first tanker
+  for free, so no tanker is bought) -> the tanker sails to the harbor, mixed mode -> **sea rig**
+  (1200) -> back to the harbor, transport mode (1000 oil instead of 600) -> `cmd_tank_haul`
+  rig -> naval refinery (the simulation loops the trips by itself). 7200 oil in all.
+- **Placement rule** (`world.py`): an AI is still refused every water tile of a `"partial"`
+  building unless it passes `wet=True` (only `_try_build` for the planned naval refinery does);
+  the AI's normal refinery placement never ends up in the water.
+
+### 61.2 When (`_sea_ok`, `_sea_due`, `_sea_plan`, `_pick_sea_field`)
+- `_sea_ok`: the profile keeps sea rigs (`sea_rigs` > 0), the map has offshore fields
+  (`map.sea_fields`) and water path finding. Without them nothing of this section runs (no new
+  random draw, no new want): Normal maps of generator 5 have none, and a 900 s hard / normal duel
+  (small seeds 3, 7, 9; medium seed 3 for 600 s) hashes byte-identical before and after (world
+  and AI state, the new `seaoil` key left out).
+- `_sea_due`: from `sea_oil_after` once `sea_land_rigs` land rigs pump, or (`sea_early`: normal /
+  hard) from half that time when the land oil is short - the pumped fields run low
+  (`_oil_running_low`) or, from `SEA_SHORT_AFTER` (420 s), no land field is left to claim (both
+  rig candidates None); never within `SEA_QUIET_S` (30 s) of an attack on the base.
+- `_pick_sea_field`: an offshore field with oil and no foreign rig whose water (`_field_waters`:
+  the npf components round it) is a **home water** (`_home_waters`, section 60) and, once they
+  stand, the water of the own harbor and naval refinery (`_sea_need`: one harbor per AI); within
+  `SEA_FIELD_TILES` (40) of the main building and not farther than 1.1 x its distance to the
+  enemy base. Score: distance to the base - 0.25 x distance to the enemy, +30 tiles when a known
+  enemy building stands within `SEA_EXPOSED_TILES` (12), +20 tiles for a rig lost there in the
+  last 4 minutes. A field with `SEA_FIELD_LOSSES` (3) lost rigs / failed build orders rests for
+  `SEA_BAD_S` (600 s).
+- `_sea_plan` (economy brain) keeps `sea_fids` (fields pumped or planned, in order): notes own
+  sea rigs (`sea_rigs`: finished, lost - a rig sold on a dry field is no loss), drops fields that
+  were taken, ran dry, were given up or are out of the harbor's water, and adds the next field
+  when due; a second one (hard: `sea_rigs` 2) only once every planned rig pumps and with
+  `SEA_MORE_OIL` (3000) in the bank or the land oil low.
+
+### 61.3 Buildings (`_next_build`, `_sea_wants`, `_harbor_spot`, `_naval_ref_spot`)
+- With a plan, `_sea_wants` adds: the **harbor** while there is none (vehicle factory needed);
+  then a **refinery in the water** (`("refinery", essential, True)`: `planned_wet`, its own
+  `no_spot` key `refinery_wet`) while no naval refinery touches the field's water; then a power
+  plant if the rig would leave less than 30 power. They are optional (spare oil) at first and
+  saved for (`_sea_essential`) from `sea_oil_after + SEA_SAVE_S` (120 s) with two land rigs, or
+  when the land oil runs low - both only with the army standing, so defence is never starved.
+- `_harbor_spot`: off Islands the goal tile is the navy's (section 60) or else the first planned
+  field (`_sea_goal`); when both exist on different water bodies the sea field wins over a navy
+  wanted only for "reach" (an enemy ship or attack keeps the navy's water). Islands unchanged.
+- `_naval_ref_spot` (no rng): every 3x2 within `HARBOR_SITE_TILES` (34) of the main building with
+  land and water tiles, off the reserved lanes, a ring water tile on the field's water and at least
+  3 ring land tiles of the home land (the bulldozer builds it from the land); by distance to the
+  field + 0.5 x distance to the main building; the first `SEA_SITE_TRIES` (40) are checked with
+  `World.can_place(..., wet=True)`.
+- **Rig counts**: `pumping` = land rigs + sea rigs replaces `rigs >= 2` in the income gates of
+  `_next_build` (heliport, harbor, com station, science center, missile launcher); `max_rigs`,
+  the near / expansion rigs, towers per rig, harvesters (`_wanted_harvesters`) and the bulldozer
+  tankers (`TANKER_FIELD_SHARE`) stay land only. `_oil_running_low` and `_rig_spent` (selling
+  spent rigs) include sea rigs. Bulldozers never resume a sea rig site or repair a sea rig.
+
+### 61.4 The tankers (`_manage_sea_oil`, `_drive_crane`, `_train_sea_tankers`)
+- `sea_tankers` (saved) adopts every own `oil_tanker` (free or trained); a lost one is counted
+  and the next one waits `SEA_TANKER_GAP` (120 s). Tankers are no army: `_classify_units` leaves
+  ships out (not in `ARMY_ROLES`, waves, defence or repairs).
+- **Crane job** (`sea_crane`): while a planned field has no rig (a lost one after
+  `SEA_REBUILD_S`, 90 s) or a rig site is unfinished, one tanker (mixed first, then empty, then
+  nearest to the harbor) unloads if it carries more than 600, sails to a harbor berth, switches to
+  mixed (`cmd_tank_mode`), then `cmd_build`s the rig on the field (oil for it, 20 power to spare,
+  not while the base is attacked) or resumes the site. A failed order counts like a lost rig.
+- **Hauling**: every other tanker (and the crane tanker once nothing is left to build) switches
+  back to transport at the harbor and gets `cmd_tank_haul` to the pumping rig with the fewest
+  tankers; a tanker already hauling (or unloading the oil of a lost rig) is left alone. Without a
+  rig it unloads its oil and waits at the harbor.
+- **Training** at the harbor (only once a naval refinery stands, it brings the first): per pumping
+  rig one tanker, two (at most `sea_tankers`) when it lies more than `SEA_HAUL_FAR_TILES` (10)
+  from the naval refinery; one while a rig is still to be built. The replacement a pumping rig
+  waits for is saved for; more need spare oil (+ `SEA_TANKER_SPARE` 300). Never while defending.
+- **Guard**: the fleet of section 60 already guards the harbor and every own building in the
+  water (sea rig, naval refinery); warships are not needed for sea oil. Section 62 adds tanker
+  escorts.
+
+### 61.5 Save and load
+New key `seaoil`: `fids`, `rigs` ([field, rig id, finished]), `lost` ([field, time, count]),
+`tankers`, `crane`, `next_t`, `wet` (`planned_wet`) and `counters` (`SEA_COUNTERS`: plan, naval
+refineries ordered, tankers adopted / ordered / lost, rigs ordered / built / lost, mode switches,
+haul orders and first times). Old saves and malformed values load the defaults. A game saved while
+a tanker hauls continues identically (tested on the High water map and in the whole game).
+
+### 61.6 Profile numbers
+| | easy | normal | hard |
+|---|---|---|---|
+| `sea_rigs` | 1 | 1 | 2 |
+| `sea_oil_after` | 1200 s | 600 s | 420 s |
+| `sea_land_rigs` | 3 | 3 | 2 |
+| `sea_early` (short land oil: from half the time) | no | yes | yes |
+| `sea_tankers` (per rig) | 1 | 2 | 2 |
+
+### 61.7 The whole game
+Seed 5, small Islands, `resources="mid"`, hard AI against hard AI, 15 minutes (about 25 s wall):
+harbors 531 s (Raiders) / 534 s (Coalition), naval refinery and free tanker 590 s / 646 s, sea
+rig 622 s / 785 s, first delivery 647 s / 810 s; about 12900 (Raiders) and 4950 (Coalition)
+oil came from the sea, of about 109400 / 97500 oil delivered in all. The Coalition of that seed
+waits about 2 minutes for the 1200 oil of the rig. Other maps tried: High small seed 3 (the
+Coalition builds the chain on the far lake, its navy shares the harbor; the Raiders stay short of
+oil), Lakes small seed 4 (the Raiders), High small seed 7 (the Coalition). The warship game of
+section 60 (Islands seed 4) has its offshore fields about 40 tiles from the bases and is unchanged.
+
+### 61.8 Not done on purpose
+No second harbor or naval refinery for a field on another water body (tanker escorts: section
+62), no hauling in mixed mode (the crane tanker always lowers its crane first), no crane
+repairs of sea rigs by the AI (the harbor only repairs ships).
+
+## 62. AI tanker escorts
+
+User request: "Let the AI escort tankers with warships". The fleet of section 60 now sails with
+the oil tankers of section 61. Everything is in `wasteland/ai.py` (`_fleet_convoy` and the
+`_convoy_*` helpers next to `_manage_fleet`); no rule of the simulation changed. Tests:
+`tests/test_v59_ai_convoy.py` (including one whole headless Islands game, hard AI against hard AI).
+
+### 62.1 Who, when, how many
+- **Who**: ready warships (not sailing home for repairs) once the sealift escort of section 60
+  is not running - a sealift in `lift` / `hold` / `assault` takes every ready ship and clears the
+  escorts. `_fleet_convoy` runs right after it in `_manage_fleet`, before the raid, only while the
+  AI has sea tankers or escorts (`self.sea_tankers or self.convoy`): without sea oil nothing of
+  this section runs.
+- **Which tankers**: own oil tankers out on the water for their job (`_convoy_active`): order
+  `tank` in `to_rig` / `loading` / `to_ref` / `unloading`, or `build` with the crane.
+- **Reason** (`_convoy_reason`, per tanker):
+  `"alert"` - within `CONVOY_ALERT_S` (180 s) of an alert (`_convoy_watch`, every fleet think: an
+  armed enemy ship visible on the water body of an own tanker, an own tanker or sea rig with less
+  hp than at the last look, or one gone - a rig sold on a dry field counts too);
+  `"danger"` - known defences (`_sea_danger`) at the tanker, its destination, the midpoint or its
+  rig; `"always"` - `convoy_always` (hard). No reason, no escort: ships stay at their posts and raid
+  as before.
+- **How many**: at most `convoy_escorts`, and with 3+ warships one ready ship always stays home.
+  Tankers with a real reason come first; one escort per rig convoy (the tankers hauling from one
+  rig), then a second one (to the unescorted tanker, else the same one, behind it). The ship
+  nearest to the tanker on its water body is taken. With a real reason a ship may be taken off a
+  running raid (escorts come first; a normal AI with two ships then has no raid while it
+  escorts); for `"always"` only ships not on a raid.
+- **End**: the tanker idles (back at the harbor / done) or dies (`convoy_losses`), the ship drops
+  below `FLEET_REPAIR_HP` (it sails home; another ready ship takes over on the same think), the
+  reason lapses, or the ship and tanker are on different water.
+
+### 62.2 Escorting (`_convoy_drive`)
+- **Fight**: the tanker's attacker (`last_attacker`, an enemy, visible, attackable, within
+  `CONVOY_REACT_TILES` (14) of the tanker, while the tanker is damaged and the alert is less than
+  10 s old) first, then enemy ships and - for a Corvette - armed enemies (units, towers) visible
+  within `CONVOY_GUARD_TILES` (8) of the tanker, ships first. The escort fires from where it is
+  (`_ship_attack`), chases a ship (`_ship_go`), or shells a land target from a firing spot
+  (`_firing_spot`, so the Corvette's minimum range holds) no farther than 12 tiles from the tanker.
+  A U-Boat only takes ships and buildings in the water. Sea mines are never targeted.
+- **Follow**: else it sails `CONVOY_LEAD_TILES` (2.5) ahead of the tanker toward the tanker's
+  destination (its path goal, else its refinery / rig / building site; the second escort 2 tiles
+  behind), snapped to a water tile of the tanker's body. It is ordered again (attack-move, so it
+  fights what it meets) only when it is farther than `CONVOY_FAR_TILES` (4) from the tanker or its
+  spot moved more than `CONVOY_MOVE_TILES` (2.5) (the tanker turned) - no new order every think.
+- **Mines**: own mines are not set off by own ships (`World._update_mines`), and section 60 lays
+  them 9 - 18 tiles out on the way to the enemy; nothing to avoid. The tanker's route is not
+  changed (an attacker out of reach is only an alert).
+
+### 62.3 Save and load
+Under `navy`: `convoy` ([ship id, tanker id] pairs), `convoy_alert_t`, `convoy_hp` ([id, hp] of
+the tankers and sea rigs at the last look), `convoy_tick_t` (the last look, for `convoy_s`). New
+counters in `NAVY_COUNTERS`: `convoys` (assignments), `convoy_s` (escort seconds), `convoy_fights`
+(engage orders), `convoy_alerts`, `convoy_losses` (escorted tankers lost), `convoy_t` (first
+escort). Old saves and malformed values load the defaults (no escort, no alert). A game saved
+mid-escort continues identically (tested on the High water map).
+
+### 62.4 Profile numbers
+| | easy | normal | hard |
+|---|---|---|---|
+| `convoy_escorts` | 0 | 1 | 2 |
+| `convoy_always` | no | no | yes |
+
+### 62.5 Checks
+- The 900 s hard / normal duels on Normal water (small seeds 3, 7, 9; medium seed 3 hard for
+  600 s) and the warship game of section 60 (Islands seed 4, `resources="high"`, 900 s - no sea
+  tankers there) hash byte-identical before and after (world and AI state, the `navy` key left out).
+- The whole game (seed 5, small Islands, hard against hard, 15 minutes, about 27 s wall): the
+  Raiders escort their tanker about 251 s (4 escort assignments, 6 engage orders), the Coalition
+  1.5 s (its two corvettes are lost or under repair most of the time); no tanker lost.
+
+### 62.6 Not done on purpose
+No route change for a tanker under fire from the shore, no escort for the landing craft outside
+a sealift, escorts are not counted toward a raid's size while they escort.

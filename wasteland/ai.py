@@ -141,6 +141,14 @@ PROFILES: Dict[str, dict] = {
         warship_gap=420.0,      # least time between losing a warship and replacing it
         navy_reach=False,       # a harbor for water near the enemy base (not only after ships)
         sea_mines=0,            # sea mines kept lying (Coalition, Sea Mines upgrade)
+        convoy_escorts=0,       # warships escorting the oil tankers at most (section 62)
+        convoy_always=False,    # escort the tankers with spare ships even without a threat
+        # -- section 61: sea oil (only on maps with offshore fields it reaches by water)
+        sea_rigs=1,             # sea oil rigs kept at most (0 = never)
+        sea_oil_after=1200.0,   # earliest sea oil plan
+        sea_land_rigs=3,        # land rigs pumping before the sea oil plan starts
+        sea_tankers=1,          # oil tankers per sea rig at most
+        sea_early=False,        # from half of sea_oil_after when the land fields are short
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
                      rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
@@ -171,6 +179,8 @@ PROFILES: Dict[str, dict] = {
         lift_reinforce=True, lift_evacuate=False, lift_commando=False,
         boats=2, harbor_after=480.0,
         warships=2, navy_after=540.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
+        convoy_escorts=1, convoy_always=False,
+        sea_rigs=1, sea_oil_after=600.0, sea_land_rigs=3, sea_tankers=2, sea_early=True,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
         ifv_share=14, army_spill=True,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
@@ -208,6 +218,8 @@ PROFILES: Dict[str, dict] = {
         lift_reinforce=True, lift_evacuate=True, lift_commando=True,
         boats=3, harbor_after=360.0,
         warships=4, navy_after=420.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
+        convoy_escorts=2, convoy_always=True,
+        sea_rigs=2, sea_oil_after=420.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
                      rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
@@ -489,12 +501,55 @@ MINE_FAR_TILES = 18.0
 MINE_GAP_TILES = 3.0
 #: s a corvette tries to reach a mine spot
 MINE_JOB_S = 60.0
+#: section 62 (tanker escorts): an alert (enemy warship on the tankers' water,
+#: a tanker / sea rig hit or lost) gives a reason for escorts this long (s)
+CONVOY_ALERT_S = 180.0
+#: tiles round an escorted tanker the escort engages enemies in
+CONVOY_GUARD_TILES = 8.0
+#: tiles round the tanker the escort converges on the tanker's attacker
+CONVOY_REACT_TILES = 14.0
+#: an escort sails this far (tiles) ahead of the tanker on its route ...
+CONVOY_LEAD_TILES = 2.5
+#: ... and is ordered again only farther than this from the tanker (tiles) ...
+CONVOY_FAR_TILES = 4.0
+#: ... or when its spot moved this far (tiles: the tanker turned)
+CONVOY_MOVE_TILES = 2.5
+#: tank states of a tanker on the move between rig and refinery
+CONVOY_STATES = ("to_rig", "loading", "to_ref", "unloading")
 #: value of naval raid targets (others: 1.5)
 FLEET_TARGET_VALUE = {"harbor": 6.0, "sea_oil_rig": 5.0, "oil_tanker": 4.0, "landing_craft": 4.0,
                       "corvette": 3.5, "u_boat": 3.5, "refinery": 3.5, "oil_rig": 3.0,
                       "power_plant": 3.0, "vehicle_factory": 2.5, "barracks": 2.0,
                       "main_building": 2.0, "cannon_tower": 1.0, "flak_tower": 1.0}
 #: a ground scout is not ordered again within this long (island mode)
+# -- section 61: sea oil (naval refinery, sea oil rigs, oil tankers)
+#: offshore fields farther than this from the main building are not pumped
+SEA_FIELD_TILES = 40
+#: a known enemy building this close to an offshore field makes it exposed
+SEA_EXPOSED_TILES = 12
+#: no new sea oil plan this long after an attack on the base
+SEA_QUIET_S = 30.0
+#: land fields count as short (none left to claim) only from this time on
+SEA_SHORT_AFTER = 420.0
+#: the sea oil buildings are saved for this long after ``sea_oil_after``
+SEA_SAVE_S = 120.0
+#: a further sea rig (``sea_rigs`` 2) only with this much oil in the bank (or land oil low)
+SEA_MORE_OIL = 3000.0
+#: harbor / naval refinery sites checked with ``World.can_place``
+SEA_SITE_TRIES = 40
+#: a lost sea rig (or a failed build order) is tried again after this
+SEA_REBUILD_S = 90.0
+#: rigs lost / failed orders on one field before it is given up ...
+SEA_FIELD_LOSSES = 3
+#: ... for this long
+SEA_BAD_S = 600.0
+#: least time between losing an oil tanker and ordering the next one
+SEA_TANKER_GAP = 120.0
+#: oil kept besides the price of an extra tanker
+SEA_TANKER_SPARE = 300.0
+#: a rig farther than this from the naval refinery gets a second tanker
+SEA_HAUL_FAR_TILES = 10
+
 SCOUT_REORDER_S = 5.0
 #: a failed wave route is not planned again within this long (Lakes / Islands)
 ROUTE_FAIL_PAUSE = 8.0
@@ -1065,9 +1120,27 @@ class AIController:
         self.mine_plan: List[list] = []              # [x, y] sea mine spots
         self.mine_h: Optional[int] = None            # the harbor the plan was made for
         self.mine_job: Optional[list] = None         # [corvette id, spot index, start time]
+        #: section 62: tanker escorts ``{warship id: oil tanker id}``, the last
+        #: alert (enemy warship on the tankers' water, tanker / sea rig hit or
+        #: lost), the hp of the tankers / sea rigs at the last look, the time of
+        #: that look
+        self.convoy: Dict[int, int] = {}
+        self.convoy_alert_t = -1e9
+        self.convoy_hp: Dict[int, float] = {}
+        self.convoy_tick_t = -1.0
         #: counters (statistics / tests)
         self.navy = {k: (-1.0 if k.endswith("_t") else 0) for k in NAVY_COUNTERS}
         self._hw_cache = None                        # (key, {water body: size})
+        # --- section 61: sea oil (naval refinery, sea oil rigs, oil tankers) ---
+        self.sea_fids: List[int] = []                # offshore fields pumped / planned (in order)
+        self.sea_rigs: Dict[int, list] = {}          # field id -> [own sea rig id, finished 0/1]
+        self.sea_lost: Dict[int, list] = {}          # field id -> [time, rigs lost / failed orders]
+        self.sea_tankers: set = set()                # own oil tankers (ids)
+        self.sea_crane: Optional[int] = None         # the tanker on the crane job
+        self.sea_next_t = 0.0                        # earliest replacement tanker order
+        self.planned_wet = False                     # ``planned`` refinery goes into the water
+        #: counters (statistics / tests)
+        self.sea = {k: (-1.0 if k.endswith("_t") else 0) for k in SEA_COUNTERS}
 
     # ------------------------------------------------------------------
     # main entry
@@ -1730,6 +1803,8 @@ class AIController:
         self._manage_harvesters(harvesters)
         own_b = w.buildings_of(self.pid)
         self._manage_tankers(dozers, own_b)
+        self._sea_plan(own_b)                   # (section 61: sea oil)
+        self._manage_sea_oil(own_b)
         self._manage_uranium(dozers, own_b)
         self._manage_power(own_b)
         self._manage_research(own_b)
@@ -1745,7 +1820,9 @@ class AIController:
             self.planned = None
             return
         own_b = w.buildings_of(self.pid)
-        sites = [b for b in own_b if not b.complete and b.id not in self.blacklist]
+        # (a sea rig site is the crane tanker's job, section 61)
+        sites = [b for b in own_b if not b.complete and b.id not in self.blacklist
+                 and b.defn.water_mode != "sea"]
         working: Dict[int, List] = {}
         idle = []
         for d in dozers:
@@ -1782,7 +1859,8 @@ class AIController:
             # 2) start the next building of the plan
             role = self.planned
             if role is not None and not self.planned_essential and not self._army_ready():
-                spare = data.building_def(self.faction, role).cost + 500
+                bdef = data.building_def(self.faction, role)
+                spare = (bdef.naval_cost if self.planned_wet else bdef.cost) + 500
                 if w.players[self.pid].oil < spare:
                     role = None
             if role is not None and not stranded and self._try_build(d, role, own_b):
@@ -1828,7 +1906,7 @@ class AIController:
         Spent rigs are worthless: they must not count toward ``max_rigs``,
         or the AI would never claim a new field once its first ones run dry.
         """
-        return (b.role == "oil_rig" and b.complete and self.world.field_dry(b)
+        return (b.role in ("oil_rig", "sea_oil_rig") and b.complete and self.world.field_dry(b)
                 and b.stored_oil < 1.0)
 
     def _contest_fields(self) -> bool:
@@ -1844,13 +1922,18 @@ class AIController:
 
     def _oil_running_low(self) -> bool:
         """The fields the AI pumps are nearly exhausted (time to contest more)."""
-        fields = self.world.map.oil_fields
+        m = self.world.map
         n = 0
         left = 0.0
         for b in self.world.buildings_of(self.pid):
-            if b.role == "oil_rig" and b.field_id is not None and not self._rig_spent(b):
+            # (sea rigs count too, section 61)
+            if b.role in ("oil_rig", "sea_oil_rig") and b.field_id is not None and \
+                    not self._rig_spent(b):
+                f = m.field_by_id(b.field_id)
+                if f is None:
+                    continue
                 n += 1
-                left += fields[b.field_id].reserve + b.stored_oil
+                left += f.reserve + b.stored_oil
         return left < LOW_RESERVE_PER_RIG * max(1, n)
 
     def _power_balance(self, own_b) -> int:
@@ -1873,6 +1956,8 @@ class AIController:
         p = self.prof
         c = self._role_counts(own_b)
         rigs = c["oil_rig"]
+        # rigs that pump for the income gates below (section 61: sea rigs too)
+        pumping = rigs + c.get("sea_oil_rig", 0)
         t = self.time
         under_fire = self.time - self.threat_t < 10.0
         near_rig = self._rig_candidate(own_b, expansion=False) is not None
@@ -1907,7 +1992,7 @@ class AIController:
             heli_after = min(heli_after, p["airlift_after"] - 120.0)
         if c["heliport"] == 0 and t >= heli_after:
             # optional at first, then saved for (helicopters scout and raid)
-            want.append(("heliport", t >= heli_after + 120 and rigs >= 2))
+            want.append(("heliport", t >= heli_after + 120 and pumping >= 2))
         elif island and c["heliport"] == 1 and self.difficulty == "hard" and self.lift_trips:
             # one pad lands one helicopter at a time (mode switch, rearming)
             want.append(("heliport", False))
@@ -1915,20 +2000,20 @@ class AIController:
                 and self._sea_route():
             # section 54: landing craft carry the wave over the water (saved
             # for from 2 minutes later, once two rigs pump)
-            want.append(("harbor", t >= p["harbor_after"] + 120 and rigs >= 2))
+            want.append(("harbor", t >= p["harbor_after"] + 120 and pumping >= 2))
         elif not island and self.navy_on and c["harbor"] == 0 and c["vehicle_factory"] and \
                 t >= p["navy_after"] and self._navy_goal():
             # section 60: a navy is useful here (enemy ships seen on the home
             # water, or that water reaches the enemy base): from spare oil, saved
             # for once the army stands and two rigs pump
-            want.append(("harbor", t >= p["navy_after"] + 120 and rigs >= 2
+            want.append(("harbor", t >= p["navy_after"] + 120 and pumping >= 2
                          and self._army_ready()))
         # radar, flak towers and rocket trucks come with the com station; it is
         # saved for once the economy runs (or right away when enemy air shows up)
         air_threat = t - self.air_seen_t < 240.0
         if c["com_station"] == 0 and c["vehicle_factory"] and (
                 t >= p["com_after"] or (air_threat and t >= p["com_after"] * 0.6)):
-            want.append(("com_station", rigs >= 2 and (t >= p["com_after"] + 90 or air_threat)))
+            want.append(("com_station", pumping >= 2 and (t >= p["com_after"] + 90 or air_threat)))
         # flak towers grow with the enemy air force seen lately
         flyers = sum(1 for v in self.seen_units.values() if v[0] in FLYING_ROLES)
         flak_target = min(p["flak_towers"], 1 + flyers // 3) if air_threat else 0
@@ -1956,7 +2041,7 @@ class AIController:
         # due it is saved for)
         heli_first = c["heliport"] and p["heavy_helis"] > 0 and not self._heavies() and \
             t < p["science_after"] + SCIENCE_HELI_WAIT
-        if c["science_center"] == 0 and c["vehicle_factory"] and rigs >= 2 and \
+        if c["science_center"] == 0 and c["vehicle_factory"] and pumping >= 2 and \
                 t >= p["science_after"] and not heli_first:
             want.append(("science_center", not under_fire))
         # faction update: a rich Coalition AI adds a cruise missile launcher
@@ -1967,13 +2052,15 @@ class AIController:
                 t >= p["launcher_after"] and not under_fire:
             # (from spare oil only when half a missile can follow at once; a
             # launcher that is due is fed later: ``MISSILE_IDLE_SAVE``)
-            due = t >= p["launcher_after"] + p["launcher_wait"] and rigs >= 2 and \
+            due = t >= p["launcher_after"] + p["launcher_wait"] and pumping >= 2 and \
                 self._army_ready()
             mdef = data.building_def(self.faction, "missile_launcher")
             rich = max(p["launcher_oil"], mdef.cost + (
                 mdef.missile.cost / 2 if mdef.missile is not None else 0))
             if due or self.world.players[self.pid].oil >= rich:
                 want.append(("missile_launcher", due))
+        if self.sea_fids:
+            self._sea_wants(want, c, own_b)         # (section 61: sea oil)
         if c["vehicle_factory"] < 2 and self._second_factory_due():
             want.append(("vehicle_factory", False))
         if c["barracks"] < 2 and t > 480 and self.difficulty != "easy" and \
@@ -1993,19 +2080,23 @@ class AIController:
         if self._reservoir_wanted(c):
             want.append(("oil_reservoir", True))     # income is being lost (cheap, so essential)
         self.planned_essential = False
+        self.planned_wet = False
         # essential items first (in order), then the optional ones
         want = [x for x in want if x[1]] + [x for x in want if not x[1]]
-        for role, essential in want:
+        for item in want:
+            role, essential = item[0], item[1]
+            wet = len(item) > 2 and bool(item[2])      # (section 61: naval refinery)
             if not self.world.can_build_role(self.pid, role)[0]:
                 continue            # prerequisites missing (e.g. barracks destroyed)
-            if t - self.no_spot.get(role, -1e9) < 60.0:
+            if t - self.no_spot.get(role + "_wet" if wet else role, -1e9) < 60.0:
                 continue            # no room for it lately: don't block the plan
             # make sure the new consumer will be powered
             need = -data.building_def(self.faction, role).power
             if role != "power_plant" and need > 0 and \
                     self._power_balance(own_b) - need < (10 if c["power_plant"] else 0):
-                role, essential = "power_plant", True
+                role, essential, wet = "power_plant", True, False
             self.planned_essential = essential
+            self.planned_wet = wet
             return role
         return None
 
@@ -2153,16 +2244,24 @@ class AIController:
         """Find a spot for ``role`` and order ``dozer`` to build it."""
         w = self.world
         defn = data.building_def(self.faction, role)
-        if w.players[self.pid].oil < defn.cost:
+        wet = role == "refinery" and self.planned_wet        # (section 61)
+        if w.players[self.pid].oil < (defn.naval_cost if wet else defn.cost):
             return False
         if role == "oil_rig":
             spot = (self._rig_candidate(own_b, expansion=False)
                     or self._rig_candidate(own_b, expansion=True))
+        elif wet:
+            spot = self._naval_ref_spot(own_b)
         else:
             spot = self._find_spot(role, own_b)
         if spot is None:
-            self.no_spot[role] = self.time
+            self.no_spot[role + "_wet" if wet else role] = self.time
             return False
+        if wet:
+            ok = bool(w.cmd_build(dozer.id, role, spot[0], spot[1], wet=True))
+            if ok:
+                self.sea["naval_refs"] += 1
+            return ok
         ok = bool(w.cmd_build(dozer.id, role, spot[0], spot[1]))
         if ok and role == "oil_reservoir":
             self.reservoirs += 1
@@ -2643,6 +2742,9 @@ class AIController:
             return
         # --- warships (section 60) ---
         if self._train_warships(reserve, defending, queued, free_producer):
+            return
+        # --- oil tankers for the sea rigs (section 61) ---
+        if self._train_sea_tankers(reserve, defending, queued, free_producer):
             return
         # --- heavy helicopters (bombers / transports) from spare oil ---
         if self._train_heavy_heli(reserve, defending, queued, free_producer):
@@ -5976,6 +6078,11 @@ class AIController:
                                                            (t[1] + 0.5) * TILE, ex, ey), t))
         else:
             goal = self._navy_goal()        # (section 60: the useful water off Islands)
+            sea = self._sea_goal()          # (section 61: the water of the sea oil field)
+            # one harbor serves both: the sea oil field's water unless the navy
+            # is there to meet enemy ships (a navy for "reach" only gives way)
+            if sea and (not goal or (self.navy_why == "reach" and not set(goal) & set(sea))):
+                goal = sea
         if not goal:
             return None
         bw, bh = data.building_def(self.faction, "harbor").footprint
@@ -6628,10 +6735,13 @@ class AIController:
                 self.fleet = {"kind": "escort", "tid": None, "spot": None, "t": now,
                               "ships": [s.id for s in ready]}
                 self.navy["escorts"] += 1
+            self.convoy = {}                # (the sealift comes first: section 62)
             self._fleet_escort(ready, a)
             return
         if self.fleet is not None and self.fleet.get("kind") == "escort":
             self.fleet = None
+        if self.convoy or self.sea_tankers:
+            ready = self._fleet_convoy(ships, ready)
         if self.fleet is None and len(ready) >= FLEET_RAID_MIN and now >= self.fleet_next_t \
                 and int(self.prof.get("warships", 0)) >= FLEET_RAID_MIN:
             self._fleet_start_raid(ready)
@@ -6641,6 +6751,226 @@ class AIController:
 
     def _ship_comp(self, s) -> int:
         return self._water_comp(s.x, s.y)
+
+    # -- tanker escorts (section 62) ---------------------------------------------
+    def _convoy_active(self, u) -> bool:
+        """Is oil tanker ``u`` out on the water for its job (hauling between rig
+        and refinery, or building a sea rig with its crane)?"""
+        if u.order == "tank":
+            return u.tank_state in CONVOY_STATES
+        return u.order == "build" and u.build_id is not None
+
+    def _convoy_dest(self, u) -> Tuple[float, float]:
+        """Where tanker ``u`` is heading (its path goal, else its rig /
+        refinery / building site)."""
+        if u.goal is not None:
+            return u.goal
+        w = self.world
+        if u.order == "build":
+            b = w.get(u.build_id)
+        elif u.tank_state in ("to_ref", "unloading"):
+            b = w.nearest_naval_refinery(self.pid, u.x, u.y)
+        else:
+            b = w.get(u.tank_rig) if u.tank_rig is not None else None
+        return (b.x, b.y) if b is not None else (u.x, u.y)
+
+    def _convoy_watch(self, tankers) -> None:
+        """Note alerts (``convoy_alert_t``): an armed enemy ship seen on the
+        water of an own tanker, an own tanker or sea rig hit (hp drop since
+        the last look) or a tanker lost."""
+        w = self.world
+        now = self.time
+        alert = False
+        hp = {}
+        for u in tankers:
+            hp[u.id] = u.hp
+        for b in w.buildings_of(self.pid):
+            if b.alive and b.role == "sea_oil_rig":
+                hp[b.id] = b.hp
+        for i in sorted(self.convoy_hp):
+            # a tanker / rig gone (a rig sold on a dry field counts too) or hit
+            if i not in hp or hp[i] < self.convoy_hp[i] - 1e-6:
+                alert = True
+        self.convoy_hp = hp
+        if not alert and tankers:
+            comps = {self._water_comp(u.x, u.y) for u in tankers}
+            comps.discard(0)
+            enemies = set(self._enemy_pids())
+            for e in w.visible_enemies(self.pid):
+                if e.owner in enemies and e.kind == "unit" and e.defn.naval and e.weapons \
+                        and self._water_comp(e.x, e.y) in comps:
+                    alert = True
+                    break
+        if alert:
+            if now - self.convoy_alert_t >= CONVOY_ALERT_S:
+                self.navy["convoy_alerts"] += 1
+            self.convoy_alert_t = now
+
+    def _convoy_reason(self, u) -> str:
+        """Why tanker ``u`` wants an escort now: "alert" (recent alert),
+        "danger" (known defences on its way), "always" (hard: spare ships)
+        or "" (none)."""
+        if self.time - self.convoy_alert_t < CONVOY_ALERT_S:
+            return "alert"
+        dx, dy = self._convoy_dest(u)
+        pts = [(u.x, u.y), (dx, dy), ((u.x + dx) / 2, (u.y + dy) / 2)]
+        rig = self.world.get(u.tank_rig) if u.order == "tank" and u.tank_rig is not None \
+            else None
+        if rig is not None:
+            pts.append((rig.x, rig.y))          # (it comes back there)
+        for x, y in pts:
+            if self._sea_danger(x, y) > 0:
+                return "danger"
+        if self.prof.get("convoy_always", False):
+            return "always"
+        return ""
+
+    def _fleet_convoy(self, ships, ready) -> list:
+        """Escort the oil tankers out on the water (section 62): up to
+        ``convoy_escorts`` ready warships, one per tanker / rig convoy while
+        there is a reason (``_convoy_reason``); with 3+ warships one stays for
+        the harbor.  An escort sails ahead of its tanker, fights enemies that
+        come near it and converges on its attacker.  Returns the ready ships
+        that are not escorting."""
+        w = self.world
+        now = self.time
+        tankers = self._sea_tanker_units()
+        if self.convoy_tick_t >= 0.0 and self.convoy:
+            self.navy["convoy_s"] += len(self.convoy) * max(0.0, now - self.convoy_tick_t)
+        self.convoy_tick_t = now
+        self._convoy_watch(tankers)
+        want = int(self.prof.get("convoy_escorts", 0))
+        ready_ids = {s.id for s in ready}
+        by_id = {u.id: u for u in tankers}
+        reasons = {u.id: self._convoy_reason(u) for u in tankers if self._convoy_active(u)}
+        # end escorts: the tanker idles / is gone, the ship repairs, no reason left
+        for sid in sorted(self.convoy):
+            tid = self.convoy[sid]
+            u = by_id.get(tid)
+            if u is None:
+                self.navy["convoy_losses"] += 1         # (the escorted tanker is lost)
+                del self.convoy[sid]
+            elif sid not in ready_ids or not reasons.get(tid) or want <= 0:
+                del self.convoy[sid]
+            else:
+                s = w.get(sid)
+                if self._water_comp(s.x, s.y) != self._water_comp(u.x, u.y):
+                    del self.convoy[sid]
+        keep = 1 if len(ships) >= 3 else 0
+        cap = min(want, max(0, len(ready) - keep))
+        for sid in sorted(self.convoy, reverse=True):
+            if len(self.convoy) > cap and reasons.get(self.convoy[sid]) == "always":
+                del self.convoy[sid]            # (a ship went home: keep one there)
+        if want > 0 and reasons:
+            raid = set(self.fleet["ships"]) if self.fleet is not None else set()
+            # tankers by need: a real threat first, then the ones without escort
+            todo = sorted((t for t in reasons if reasons[t]),
+                          key=lambda t: (reasons[t] == "always", t))
+            while len(self.convoy) < cap and todo:
+                guarded = Counter(self.convoy.values())
+                groups = Counter(self._convoy_group(by_id[t]) for t in guarded.elements())
+                # one escort per rig convoy first, then a second one
+                pick = None
+                for t in todo:
+                    k = (groups[self._convoy_group(by_id[t])], guarded[t],
+                         reasons[t] == "always", t)
+                    if pick is None or k < pick[0]:
+                        pick = (k, t)
+                t = pick[1]
+                u = by_id[t]
+                comp = self._water_comp(u.x, u.y)
+                cands = [s for s in ready if s.id not in self.convoy and
+                         (reasons[t] != "always" or s.id not in raid) and
+                         self._water_comp(s.x, s.y) == comp]
+                if not cands:
+                    todo.remove(t)
+                    continue
+                s = min(cands, key=lambda s: (s.id in raid, _dist(s.x, s.y, u.x, u.y), s.id))
+                self.convoy[s.id] = t
+                self.navy["convoys"] += 1
+                if self.navy["convoy_t"] < 0:
+                    self.navy["convoy_t"] = now
+                if s.id in raid:
+                    self.fleet["ships"] = [i for i in self.fleet["ships"] if i != s.id]
+        if not self.convoy:
+            return ready
+        rank: Dict[int, int] = {}
+        for sid in sorted(self.convoy):
+            s = w.get(sid)
+            u = by_id[self.convoy[sid]]
+            n = rank.get(u.id, 0)
+            rank[u.id] = n + 1
+            self._convoy_drive(s, u, n)
+        return [s for s in ready if s.id not in self.convoy]
+
+    def _convoy_group(self, u) -> Tuple[str, int]:
+        """The rig convoy of tanker ``u`` (tankers hauling from one rig)."""
+        if u.order == "tank" and u.tank_rig is not None:
+            return ("rig", u.tank_rig)
+        return ("tanker", u.id)
+
+    def _convoy_drive(self, s, u, n: int) -> None:
+        """Escort ``s`` of tanker ``u`` (``n``: the tanker's second escort
+        keeps behind it): fight the tanker's attacker and enemies near it,
+        else sail ahead of it on its route."""
+        w = self.world
+        enemies = set(self._enemy_pids())
+        foes = []
+        att = w.get(getattr(u, "last_attacker", None))
+        if att is not None and att.alive and att.owner in enemies and u.hp < u.max_hp and \
+                self.time - self.convoy_alert_t < 10.0 and \
+                _dist(att.x, att.y, u.x, u.y) <= CONVOY_REACT_TILES * TILE and \
+                w.is_visible_to(att, self.pid) and s.can_attack(att):
+            foes.append(att)                # (hit just now: converge on it)
+        near = [e for e in w.visible_enemies(self.pid, u.x, u.y, CONVOY_GUARD_TILES * TILE)
+                if e.owner in enemies and e.alive and s.can_attack(e) and
+                not (e.kind == "building" and e.defn.wall) and
+                ((e.kind == "unit" and e.defn.naval) or (s.defn.shells and e.weapons))]
+        near.sort(key=lambda e: (not (e.kind == "unit" and e.defn.naval), not e.weapons,
+                                 _dist(e.x, e.y, u.x, u.y), e.id))
+        foes.extend(e for e in near if e not in foes)
+        for e in foes[:4]:
+            before = (s.order, s.target_id, getattr(s, "attack_pos", None))
+            done = self._ship_attack(s, e)
+            if not done and e.kind == "unit" and e.defn.naval:
+                self._ship_go(s, e.x, e.y)
+                done = True
+            if not done:
+                spot = self._firing_spot(s, e)
+                if spot is not None and _dist(spot[0], spot[1], u.x, u.y) <= \
+                        (CONVOY_GUARD_TILES + 4) * TILE:
+                    self._ship_go(s, *spot)
+                    done = True
+            if done:
+                if (s.order, s.target_id, getattr(s, "attack_pos", None)) != before:
+                    self.navy["convoy_fights"] += 1     # (an engage order given)
+                return
+        # follow: ahead of the tanker on its way (the second escort behind it)
+        dx, dy = self._convoy_dest(u)
+        d = _dist(u.x, u.y, dx, dy)
+        lead = CONVOY_LEAD_TILES * TILE * (1.0 if n == 0 else -0.8)
+        if d > 1.0:
+            lead = min(lead, d) if lead > 0 else lead
+            x, y = u.x + (dx - u.x) / d * lead, u.y + (dy - u.y) / d * lead
+        else:
+            x, y = u.x, u.y
+        npf = w.npf
+        comp = self._water_comp(u.x, u.y)
+        tx, ty = int(x // TILE), int(y // TILE)
+        if not npf.passable(tx, ty) or npf.component(tx, ty) != comp:
+            near_t = npf.nearest_passable(tx, ty, comp, max_radius=3)
+            if near_t is not None:
+                x, y = (near_t[0] + 0.5) * TILE, (near_t[1] + 0.5) * TILE
+            else:
+                x, y = u.x, u.y
+        far = _dist(s.x, s.y, u.x, u.y) > CONVOY_FAR_TILES * TILE
+        ap = getattr(s, "attack_pos", None)
+        going = s.order == "attack_move" and ap is not None and s.moving
+        if going and not far and _dist(ap[0], ap[1], x, y) <= CONVOY_MOVE_TILES * TILE:
+            return
+        if not going and not far and _dist(s.x, s.y, x, y) <= CONVOY_MOVE_TILES * TILE:
+            return
+        self._ship_go(s, x, y)
 
     def _ship_go(self, s, x: float, y: float) -> None:
         """Attack-move ship ``s`` to (x, y) unless it is already on the way or there."""
@@ -6989,6 +7319,489 @@ class AIController:
         return [o for o in ships if o.id != s.id]
 
     # ==================================================================
+    # SECTION 61: sea oil - naval refinery, sea oil rigs and oil tankers
+    # ==================================================================
+    def _sea_ok(self) -> bool:
+        """Cheap gate: the profile keeps sea rigs and the map has offshore
+        fields and water path finding (else nothing of section 61 runs)."""
+        w = self.world
+        return int(self.prof.get("sea_rigs", 0)) > 0 and bool(w.map.sea_fields) and \
+            getattr(w, "npf", None) is not None
+
+    def _ring_waters(self, tx: int, ty: int, bw: int, bh: int) -> set:
+        """Water bodies (npf components) of the ring round a footprint."""
+        npf = self.world.npf
+        out = set()
+        for rx, ry in self.world._ring_rect(tx, ty, bw, bh):
+            if npf.passable(rx, ry):
+                c = npf.component(rx, ry)
+                if c:
+                    out.add(c)
+        return out
+
+    def _field_waters(self, f) -> set:
+        """Water bodies a tanker can reach offshore field ``f`` from."""
+        xs = [x for x, _ in f.tiles]
+        ys = [y for _, y in f.tiles]
+        tx, ty = min(xs), min(ys)
+        out = self._ring_waters(tx, ty, max(xs) - tx + 1, max(ys) - ty + 1)
+        npf = self.world.npf
+        for x, y in f.tiles:
+            if npf.passable(x, y) and npf.component(x, y):
+                out.add(npf.component(x, y))
+        return out
+
+    def _naval_refs(self, own_b, complete: bool = False) -> list:
+        """Own refineries standing in the water (sites too unless ``complete``)."""
+        return [b for b in own_b if b.role == "refinery" and b.alive
+                and getattr(b, "in_water", False) and (b.complete or not complete)]
+
+    def _sea_need(self, own_b) -> Optional[set]:
+        """Water bodies a sea field must touch: those of the own harbor and
+        naval refinery (one harbor per AI; the tanker unloads at the refinery).
+        None: no such building stands yet."""
+        need = None
+        for b in own_b:
+            if not b.alive or not (b.role == "harbor" or (
+                    b.role == "refinery" and getattr(b, "in_water", False))):
+                continue
+            c = self._ring_waters(b.tx, b.ty, b.w, b.h)
+            need = c if need is None else (need & c)
+        return need
+
+    def _sea_rig_of(self, fid: int):
+        """The sea oil rig (or its site) of any owner on field ``fid``."""
+        return self.world.field_rig(fid)
+
+    def _sea_land_rigs(self, own_b) -> int:
+        return sum(1 for b in own_b if b.role == "oil_rig" and b.complete
+                   and not self._rig_spent(b))
+
+    def _sea_due(self, own_b) -> bool:
+        """May the AI go for (another) offshore field now?  From
+        ``sea_oil_after`` once ``sea_land_rigs`` land rigs pump, or (``sea_early``:
+        normal / hard) from half that time when its land fields are short (none
+        left to claim, or the pumped ones run dry); never while the base is
+        attacked."""
+        p = self.prof
+        t = self.time
+        after = float(p.get("sea_oil_after", 99999.0))
+        if t < 0.5 * after or t - self.threat_t < SEA_QUIET_S:
+            return False
+        land = self._sea_land_rigs(own_b)
+        short = land > 0 and bool(p.get("sea_early", True)) and (self._oil_running_low() or (
+            t >= SEA_SHORT_AFTER and self._rig_candidate(own_b, expansion=False) is None
+            and self._rig_candidate(own_b, expansion=True) is None))
+        if short:
+            return True
+        return t >= after and land >= int(p.get("sea_land_rigs", 2))
+
+    def _pick_sea_field(self, own_b):
+        """The offshore field to pump next: reachable by water from the home
+        land (a home water body that touches it, and the own harbor's /
+        naval refinery's water), within ``SEA_FIELD_TILES`` of the main
+        building, not on the enemy's side; nearest to the base and least
+        exposed (known enemy buildings near it, a rig lost there lately)
+        first.  None: no such field."""
+        w = self.world
+        hq = self._hq()
+        if hq is None:
+            return None
+        homes = self._home_waters()
+        if not homes:
+            return None
+        need = self._sea_need(own_b)
+        bx, by = hq.x, hq.y
+        ex, ey = self._enemy_base()
+        enemies = set(self._enemy_pids())
+        t = self.time
+        best, bests = None, 1e18
+        for f in w.map.sea_fields:
+            if f.id in self.sea_fids or f.reserve <= 0:
+                continue
+            rig = self._sea_rig_of(f.id)
+            if rig is not None and rig.owner != self.pid:
+                continue
+            lost = self.sea_lost.get(f.id)
+            if lost is not None and lost[1] >= SEA_FIELD_LOSSES and t - lost[0] < SEA_BAD_S:
+                continue
+            comps = self._field_waters(f) & set(homes)
+            if need is not None:
+                comps &= need
+            if not comps:
+                continue
+            fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
+            d_own = _dist(fx, fy, bx, by)
+            d_enemy = _dist(fx, fy, ex, ey)
+            if d_own > SEA_FIELD_TILES * TILE or d_own > d_enemy * EXPANSION_RATIO_LOW_OIL:
+                continue
+            score = d_own - 0.25 * d_enemy
+            for bid in sorted(self.known_buildings):
+                v = self.known_buildings[bid]
+                if self._kb_owner(bid, v) in enemies and \
+                        _dist(fx, fy, v[1], v[2]) < SEA_EXPOSED_TILES * TILE:
+                    score += 30 * TILE
+                    break
+            if lost is not None and t - lost[0] < 240.0:
+                score += 20 * TILE
+            if score < bests:
+                best, bests = f, score
+        return best
+
+    def _sea_plan(self, own_b) -> None:
+        """Keep ``sea_fids`` (the offshore fields the AI pumps or means to):
+        drop fields that became useless (taken, dry, given up, out of the
+        harbor's water), note lost rigs, and add the next field when it is due
+        (a further one only once every planned rig pumps)."""
+        if not self.sea_fids and not self.sea_rigs and not self._sea_ok():
+            return
+        w = self.world
+        m = w.map
+        t = self.time
+        # own sea rigs: completion and losses
+        mine = {b.field_id: b for b in own_b if b.role == "sea_oil_rig" and b.alive
+                and b.field_id is not None}
+        for fid in sorted(self.sea_rigs):
+            rid, done = self.sea_rigs[fid]
+            b = mine.get(fid)
+            if b is not None and b.id == rid:
+                continue
+            f = m.field_by_id(fid)
+            if w.get(rid) is None and f is not None and f.reserve > 0:
+                n = self.sea_lost.get(fid, [0.0, 0])[1] + 1
+                self.sea_lost[fid] = [t, n]
+                if done:
+                    self.sea["rig_losses"] += 1
+            del self.sea_rigs[fid]
+        for fid in sorted(mine):
+            b = mine[fid]
+            v = self.sea_rigs.get(fid)
+            if v is None:
+                self.sea_rigs[fid] = v = [b.id, 0]
+            if b.complete and not v[1]:
+                v[1] = 1
+                self.sea["rigs_built"] += 1
+                if self.sea["rig_t"] < 0:
+                    self.sea["rig_t"] = t
+        need = self._sea_need(own_b)
+        keep = []
+        for fid in self.sea_fids:
+            f = m.field_by_id(fid)
+            if f is None or not f.offshore:
+                continue
+            rig = self._sea_rig_of(fid)
+            if rig is not None and rig.owner != self.pid:
+                continue
+            if rig is None:
+                lost = self.sea_lost.get(fid)
+                if f.reserve <= 0 or (lost is not None and lost[1] >= SEA_FIELD_LOSSES):
+                    continue
+                if need is not None and not (self._field_waters(f) & need):
+                    continue
+            keep.append(fid)
+        self.sea_fids = keep
+        if len(keep) >= int(self.prof.get("sea_rigs", 0)) or self._hq() is None:
+            return
+        if keep and not all(fid in mine and mine[fid].complete for fid in keep):
+            return
+        if keep and w.players[self.pid].oil < SEA_MORE_OIL and not self._oil_running_low():
+            return                      # (a second sea rig: from spare oil)
+        if not self._sea_ok() or not self._sea_due(own_b):
+            return
+        f = self._pick_sea_field(own_b)
+        if f is not None:
+            self.sea_fids.append(f.id)
+            if self.sea["plan_t"] < 0:
+                self.sea["plan_t"] = t
+
+    def _sea_goal(self) -> Dict[int, Tuple[int, int]]:
+        """``{water body: goal tile}`` for a harbor wanted for sea oil (the
+        first planned field), for :meth:`_harbor_spot`."""
+        if not self.sea_fids:
+            return {}
+        f = self.world.map.field_by_id(self.sea_fids[0])
+        if f is None:
+            return {}
+        comps = self._field_waters(f) & set(self._home_waters())
+        return {c: (f.cx, f.cy) for c in sorted(comps)}
+
+    def _sea_essential(self, own_b) -> bool:
+        """The sea oil buildings are saved for (not only built from spare
+        oil): ``SEA_SAVE_S`` after ``sea_oil_after`` with two land rigs, or
+        when the land oil runs low - and only with the army standing."""
+        if not self._army_ready():
+            return False
+        t = self.time
+        land = self._sea_land_rigs(own_b)
+        return (t >= float(self.prof.get("sea_oil_after", 99999.0)) + SEA_SAVE_S and land >= 2) \
+            or (land > 0 and self._oil_running_low())
+
+    def _sea_wants(self, want: list, c: Dict[str, int], own_b) -> None:
+        """Buildings the sea oil plan needs (``_next_build``): the harbor
+        (prerequisite of the sea rig, where the tanker raises its crane), then
+        a refinery partly in the water on the field's water body (the tanker
+        unloads there; it comes with the first tanker), and power for the rig."""
+        ess = self._sea_essential(own_b)
+        if c["harbor"] == 0:
+            if c["vehicle_factory"]:
+                want.append(("harbor", ess))
+            return
+        f = self.world.map.field_by_id(self.sea_fids[0])
+        if f is None:
+            return
+        fw = self._field_waters(f)
+        if not any(self._ring_waters(b.tx, b.ty, b.w, b.h) & fw for b in self._naval_refs(own_b)):
+            want.append(("refinery", ess, True))
+            return
+        if self._harbor() is not None and any(self._sea_rig_of(fid) is None
+                                              for fid in self.sea_fids) and \
+                self._power_balance(own_b) < 30:
+            want.append(("power_plant", ess))
+
+    def _naval_ref_spot(self, own_b) -> Optional[Tuple[int, int]]:
+        """Top-left tile for the naval refinery: partly in the water of the
+        first planned field's water body (a free water ring tile there), with
+        at least 3 land ring tiles of the home land (the bulldozer builds it
+        from the land), off the reserved lanes; nearest to the field, then to
+        the main building."""
+        w = self.world
+        m = w.map
+        hq = self._hq()
+        if hq is None or not self.sea_fids:
+            return None
+        f = m.field_by_id(self.sea_fids[0])
+        if f is None:
+            return None
+        comps = self._field_waters(f)
+        if not comps:
+            return None
+        npf, pf = w.npf, w.pf
+        bw, bh = data.building_def(self.faction, "refinery").footprint
+        reserved = self._reserved_tiles(own_b)
+        home = self._home_comp()
+        hx, hy = hq.x, hq.y
+        fx, fy = (f.cx + 1) * TILE, (f.cy + 1) * TILE
+        cx0, cy0 = int(hx // TILE), int(hy // TILE)
+        r = HARBOR_SITE_TILES
+        cands = []
+        for ty in range(max(1, cy0 - r), min(m.height - bh - 1, cy0 + r)):
+            for tx in range(max(1, cx0 - r), min(m.width - bw - 1, cx0 + r)):
+                n_w = sum(1 for y in range(ty, ty + bh) for x in range(tx, tx + bw)
+                          if m.tile(x, y) == WATER)
+                if n_w == 0 or n_w == bw * bh:
+                    continue
+                if any((x, y) in reserved for y in range(ty, ty + bh) for x in range(tx, tx + bw)):
+                    continue
+                wet = land = 0
+                for rx, ry in w._ring_rect(tx, ty, bw, bh):
+                    if not wet and npf.passable(rx, ry) and npf.component(rx, ry) in comps:
+                        wet = 1
+                    if pf.passable(rx, ry) and (not home or pf.terrain_component(rx, ry) == home):
+                        land += 1
+                if not wet or land < 3:
+                    continue
+                cx, cy = (tx + bw / 2.0) * TILE, (ty + bh / 2.0) * TILE
+                score = _dist(cx, cy, fx, fy) + 0.5 * _dist(cx, cy, hx, hy)
+                cands.append((score, ty, tx))
+        cands.sort()
+        for _s, ty, tx in cands[:SEA_SITE_TRIES]:
+            if w.can_place(self.pid, "refinery", tx, ty, wet=True):
+                return (tx, ty)
+        return None
+
+    # -- the tankers -------------------------------------------------------------
+    def _sea_tanker_units(self) -> list:
+        w = self.world
+        return [u for u in (w.get(i) for i in sorted(self.sea_tankers))
+                if u is not None and u.alive]
+
+    def _sync_sea_tankers(self) -> None:
+        """Forget lost oil tankers (counted; a replacement waits
+        ``SEA_TANKER_GAP``) and adopt the new ones (trained or free)."""
+        w = self.world
+        for i in sorted(self.sea_tankers):
+            u = w.get(i)
+            if u is None or not u.alive:
+                self.sea_tankers.discard(i)
+                self.sea["tanker_losses"] += 1
+                self.sea_next_t = self.time + SEA_TANKER_GAP
+        for u in w.units_of(self.pid):
+            if u.alive and u.role == "oil_tanker" and u.id not in self.sea_tankers:
+                self.sea_tankers.add(u.id)
+                self.sea["tankers"] += 1
+                if self.sea["tanker_t"] < 0:
+                    self.sea["tanker_t"] = self.time
+        if self.sea_crane is not None and self.sea_crane not in self.sea_tankers:
+            self.sea_crane = None
+
+    def _sea_live_rigs(self, own_b) -> list:
+        """Own finished sea rigs that still give oil."""
+        w = self.world
+        return [b for b in own_b if b.role == "sea_oil_rig" and b.alive and b.complete
+                and (b.stored_oil > 1e-6 or not w.field_dry(b))]
+
+    def _sea_tankers_wanted(self, own_b) -> int:
+        """Tankers to keep: per pumping rig one, two when it lies more than
+        ``SEA_HAUL_FAR_TILES`` from the naval refinery (at most ``sea_tankers``);
+        one while a rig is still to be built."""
+        refs = self._naval_refs(own_b, complete=True)
+        per = int(self.prof.get("sea_tankers", 1))
+        n = 0
+        for b in self._sea_live_rigs(own_b):
+            d = min((_dist(b.x, b.y, r.x, r.y) for r in refs), default=0.0)
+            n += min(per, 1 if d <= SEA_HAUL_FAR_TILES * TILE else 2)
+        if self.sea_fids and any(self._sea_rig_of(fid) is None or not self._sea_rig_of(fid).complete
+                                 for fid in self.sea_fids):
+            n = max(n, 1)
+        return n
+
+    def _train_sea_tankers(self, reserve, defending, queued, free_producer) -> bool:
+        """Replace / add oil tankers at the harbor (``_sea_tankers_wanted``).
+        Only once the naval refinery stands (it brings the first one); the one
+        a rig waits for is saved for, more come from spare oil (+
+        ``SEA_TANKER_SPARE``).  True when the army should wait for the oil."""
+        if defending or not self.sea_fids:
+            return False
+        w = self.world
+        own_b = w.buildings_of(self.pid)
+        if self._harbor() is None or not self._naval_refs(own_b, complete=True):
+            return False
+        self._sync_sea_tankers()
+        have = len(self.sea_tankers) + queued("oil_tanker")
+        if have >= self._sea_tankers_wanted(own_b) or self.time < self.sea_next_t:
+            return False
+        b = free_producer("oil_tanker")
+        if b is None:
+            return False
+        cost = data.unit_def(self.faction, "oil_tanker").cost
+        spare = w.players[self.pid].oil - reserve
+        if have == 0 and self._sea_live_rigs(own_b):
+            if spare < cost:
+                return True             # a rig pumps and no tanker hauls: save up
+        elif spare < cost + SEA_TANKER_SPARE:
+            return False
+        if w.cmd_train(b.id, "oil_tanker"):
+            self.sea["tankers_ordered"] += 1
+            return True
+        return False
+
+    def _sea_to_harbor(self, u, harbor) -> None:
+        """Sail tanker ``u`` to a berth at the harbor (unless on the way)."""
+        if u.order == "move" and u.moving:
+            return
+        spot = self.world.ship_berth(harbor, u)
+        if spot is not None and _dist(u.x, u.y, spot[0], spot[1]) > 0.7 * TILE:
+            self.world.cmd_move([u.id], spot[0], spot[1])
+
+    def _manage_sea_oil(self, own_b) -> None:
+        """Run the oil tankers (economy brain): one tanker raises its crane at
+        the harbor and builds the missing / lost sea rig; every other one (and
+        the crane tanker once nothing is left to build) lowers it at the
+        harbor and hauls a pumping rig's oil to the naval refinery
+        (``cmd_tank_haul``, the simulation loops the trips)."""
+        if not self.sea_tankers and not self.sea_fids:
+            if not self._sea_ok():
+                return
+        self._sync_sea_tankers()
+        tankers = self._sea_tanker_units()
+        if not tankers:
+            return
+        w = self.world
+        t = self.time
+        harbor = self._harbor()
+        refs = self._naval_refs(own_b, complete=True)
+        sites, todo = [], []
+        for fid in self.sea_fids:
+            rig = self._sea_rig_of(fid)
+            if rig is None:
+                lost = self.sea_lost.get(fid)
+                if lost is None or t - lost[0] >= SEA_REBUILD_S:
+                    todo.append(fid)
+            elif rig.owner == self.pid and not rig.complete:
+                sites.append(rig)
+        crane = w.get(self.sea_crane) if self.sea_crane is not None else None
+        if (sites or todo) and harbor is not None:
+            if crane is None:
+                crane = min(tankers, key=lambda u: (u.tank_mode != "mixed", u.cargo > 1e-6,
+                                                    _dist(u.x, u.y, harbor.x, harbor.y), u.id))
+                self.sea_crane = crane.id
+            self._drive_crane(crane, harbor, refs, sites, todo, own_b)
+        else:
+            self.sea_crane = crane = None
+        live = self._sea_live_rigs(own_b)
+        live_ids = {b.id for b in live}
+        load = {b.id: 0 for b in live}
+        for u in tankers:
+            if u is not crane and u.order == "tank" and u.tank_rig in load:
+                load[u.tank_rig] += 1
+        for u in tankers:
+            if u is crane:
+                continue
+            if u.tank_mode == "mixed" and harbor is not None:
+                if w.at_harbor(u):
+                    if w.cmd_tank_mode([u.id], "transport"):
+                        self.sea["mode_switches"] += 1
+                else:
+                    self._sea_to_harbor(u, harbor)
+                continue
+            if u.order == "tank" and (u.tank_rig in live_ids or u.tank_state in ("to_ref", "unloading")):
+                continue
+            if refs and live:
+                rig = min(live, key=lambda b: (load[b.id], _dist(b.x, b.y, u.x, u.y), b.id))
+                w.cmd_tank_haul([u.id], rig.id)
+                if u.order == "tank":
+                    load[rig.id] += 1
+                    self.sea["hauls"] += 1
+                    if self.sea["haul_t"] < 0:
+                        self.sea["haul_t"] = t
+                continue
+            if u.cargo > 1e-6 and refs:
+                if u.order != "tank":
+                    w.cmd_tank_unload([u.id], refs[0].id)
+                continue
+            if harbor is not None and u.order in ("idle", "guard") and not u.moving and \
+                    _dist(u.x, u.y, harbor.x, harbor.y) > SEA_PARK_TILES * TILE:
+                self._sea_to_harbor(u, harbor)
+
+    def _drive_crane(self, u, harbor, refs, sites, todo, own_b) -> None:
+        """The crane tanker: to the harbor and into mixed mode (unloading
+        first if it carries more than mixed mode holds), then build the rig."""
+        w = self.world
+        if u.tank_mode != "mixed":
+            if u.cargo > u.defn.mixed_capacity + 1e-6:
+                if refs and not (u.order == "tank" and u.tank_state in ("to_ref", "unloading")):
+                    w.cmd_tank_unload([u.id], refs[0].id)
+                return
+            if w.at_harbor(u):
+                if w.cmd_tank_mode([u.id], "mixed"):
+                    self.sea["mode_switches"] += 1
+            else:
+                self._sea_to_harbor(u, harbor)
+            return
+        if sites:
+            s = sites[0]
+            if u.order == "build" and u.build_id == s.id:
+                return
+            w.cmd_resume_build([u.id], s.id)
+            return
+        if u.order == "build" or not todo:
+            return
+        if self.time - self.threat_t < 8.0:
+            return                      # (never while the base is attacked)
+        cost = data.building_def(self.faction, "sea_oil_rig").cost
+        if w.players[self.pid].oil < cost or self._power_balance(own_b) < 20:
+            return
+        f = w.map.field_by_id(todo[0])
+        spots = sorted({(x, y) for x, y in f.tiles
+                        if w.can_place(self.pid, "sea_oil_rig", x, y, builder=u)})
+        if spots and w.cmd_build(u.id, "sea_oil_rig", spots[0][0], spots[0][1]):
+            self.sea["rigs_ordered"] += 1
+            return
+        # no way to build it from here now (blocked, out of reach): try again
+        # after SEA_REBUILD_S, give the field up after SEA_FIELD_LOSSES tries
+        self.sea_lost[f.id] = [self.time, self.sea_lost.get(f.id, [0.0, 0])[1] + 1]
+
+    # ==================================================================
     # FEATURE UPDATE 3 (ARCHITECTURE.md section 10): upgrades, power,
     # building repairs, walls, artillery, snipers, engineers, recon, hawks
     # ==================================================================
@@ -7025,6 +7838,8 @@ class AIController:
                 continue
             if not w.building_repairable(b, dozer) or self._enemy_armed_near(b.x, b.y, 8 * TILE):
                 continue
+            if b.defn.water_mode == "sea":
+                continue                    # (out in the water: section 61)
             if self._dozer_cut_off(dozer, b.x, b.y):
                 continue                    # across the water (section 32)
             score = REPAIR_IMPORTANCE.get(b.role, 1.0) * (1.0 - b.hp / b.max_hp) / (
@@ -9651,7 +10466,23 @@ class AIController:
                 "mine_plan": [list(p) for p in self.mine_plan],
                 "mine_h": self.mine_h,
                 "mine_job": None if self.mine_job is None else list(self.mine_job),
+                # section 62 (older saves have none)
+                "convoy": [[int(k), int(v)] for k, v in sorted(self.convoy.items())],
+                "convoy_alert_t": self.convoy_alert_t,
+                "convoy_hp": [[int(k), float(v)] for k, v in sorted(self.convoy_hp.items())],
+                "convoy_tick_t": self.convoy_tick_t,
                 "counters": dict(self.navy),
+            },
+            # sea oil (section 61; older saves have none)
+            "seaoil": {
+                "fids": [int(i) for i in self.sea_fids],
+                "rigs": [[int(k), int(v[0]), int(v[1])] for k, v in sorted(self.sea_rigs.items())],
+                "lost": [[int(k), float(v[0]), int(v[1])] for k, v in sorted(self.sea_lost.items())],
+                "tankers": sorted(int(i) for i in self.sea_tankers),
+                "crane": self.sea_crane,
+                "next_t": self.sea_next_t,
+                "wet": self.planned_wet,
+                "counters": dict(self.sea),
             },
         }
 
@@ -9796,6 +10627,7 @@ class AIController:
             ai.uranium_failed = {}
         _load_islands(ai, d)
         _load_navy(ai, d.get("navy"))
+        _load_seaoil(ai, d.get("seaoil"))
         return ai
 
 
@@ -9932,11 +10764,64 @@ def _load_navy(ai: "AIController", n) -> None:
     if isinstance(mj, (list, tuple)) and len(mj) == 3 and isinstance(mj[0], int) and \
             isinstance(mj[1], int) and 0 <= mj[1] < len(plan) and _num(mj[2]):
         ai.mine_job = [int(mj[0]), int(mj[1]), float(mj[2])]
+
+    def ints(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    ai.convoy = {}
+    raw = n.get("convoy")
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, (list, tuple)) and len(r) == 2 and ints(r[0]) and ints(r[1]):
+            ai.convoy[int(r[0])] = int(r[1])
+    v = n.get("convoy_alert_t")
+    ai.convoy_alert_t = float(v) if _num(v) else -1e9
+    ai.convoy_hp = {}
+    raw = n.get("convoy_hp")
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, (list, tuple)) and len(r) == 2 and ints(r[0]) and _num(r[1]):
+            ai.convoy_hp[int(r[0])] = float(r[1])
+    v = n.get("convoy_tick_t")
+    ai.convoy_tick_t = float(v) if _num(v) else -1.0
     c = n.get("counters")
     if isinstance(c, dict):
         for k in NAVY_COUNTERS:
             if _num(c.get(k)):
                 ai.navy[k] = c[k]
+
+
+def _load_seaoil(ai: "AIController", n) -> None:
+    """Sea oil state (section 61) from save data; older or broken saves load
+    the defaults (no sea oil plan, no tankers adopted yet)."""
+    if not isinstance(n, dict):
+        return
+
+    def ints(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    raw = n.get("fids")
+    ai.sea_fids = [int(i) for i in raw if ints(i)] if isinstance(raw, list) else []
+    ai.sea_rigs = {}
+    raw = n.get("rigs")
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, (list, tuple)) and len(r) == 3 and all(ints(v) for v in r):
+            ai.sea_rigs[int(r[0])] = [int(r[1]), 1 if r[2] else 0]
+    ai.sea_lost = {}
+    raw = n.get("lost")
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, (list, tuple)) and len(r) == 3 and ints(r[0]) and _num(r[1]) \
+                and ints(r[2]):
+            ai.sea_lost[int(r[0])] = [float(r[1]), int(r[2])]
+    ai.sea_tankers = set(_ids(n.get("tankers")))
+    cr = n.get("crane")
+    ai.sea_crane = int(cr) if ints(cr) else None
+    v = n.get("next_t")
+    ai.sea_next_t = float(v) if _num(v) else 0.0
+    ai.planned_wet = n.get("wet") is True
+    c = n.get("counters")
+    if isinstance(c, dict):
+        for k in SEA_COUNTERS:
+            if _num(c.get(k)):
+                ai.sea[k] = c[k]
 
 
 def _num(v) -> bool:
@@ -10006,7 +10891,15 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
 
 #: statistics of the AI's navy (section 60; saved under "navy")
 NAVY_COUNTERS = ("warships_built", "warship_losses", "raids", "escorts", "attack_orders",
-                 "repairs", "mines_laid", "first_ship_t", "first_fire_t")
+                 "repairs", "mines_laid", "first_ship_t", "first_fire_t",
+                 # section 62: tanker escorts (assignments, escort seconds,
+                 # engage orders, alerts, escorted tankers lost, first escort)
+                 "convoys", "convoy_s", "convoy_fights", "convoy_alerts",
+                 "convoy_losses", "convoy_t")
+#: section 61 counters (statistics / tests; ``*_t``: first time, -1 = not yet)
+SEA_COUNTERS = ("plan_t", "naval_refs", "tankers", "tanker_t", "tankers_ordered",
+                "tanker_losses", "rigs_ordered", "rigs_built", "rig_t", "rig_losses",
+                "mode_switches", "hauls", "haul_t")
 
 
 def _copy_job(job: Optional[dict]) -> Optional[dict]:

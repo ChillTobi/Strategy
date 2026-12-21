@@ -1218,7 +1218,7 @@ class World(StormMixin, BridgeMixin):
         return True, ""
 
     def placement_problem(self, pid: int, role: str, tx: int, ty: int,
-                          builder: Optional[Unit] = None) -> str:
+                          builder: Optional[Unit] = None, wet: bool = False) -> str:
         """Why ``role`` cannot be placed at (tx, ty) ("" if it can).
 
         ``builder`` is the bulldozer that will construct it; without one, any
@@ -1227,6 +1227,10 @@ class World(StormMixin, BridgeMixin):
         nothing the player cannot see (hidden enemy buildings / units) is
         reported as such.  (The computer player plans with the full map
         layout anyway, so the explored check does not apply to it.)
+
+        ``wet`` (section 61): the computer player means to put a ``"partial"``
+        building (the naval refinery) partly into the water on purpose; without
+        it the AI is refused every water tile of such a building.
         """
         if role not in data.ALL_BUILDING_ROLES:
             return "Unknown building"
@@ -1255,9 +1259,10 @@ class World(StormMixin, BridgeMixin):
                         return "Blocked by a building"
                     return "Cannot build here"      # do not reveal hidden buildings
                 if wm and m.tile(x, y) == WATER:
-                    if p.is_ai and wm not in ("sea", "shore"):
+                    if p.is_ai and wm not in ("sea", "shore") and not (wet and wm == "partial"):
                         # the computer player builds on land only (section 53:
-                        # but harbors on the shore, and sea rigs on the field)
+                        # but harbors on the shore, and sea rigs on the field;
+                        # section 61: a naval refinery when it asks for one)
                         return "Terrain is blocked"
                     n_water += 1
                     if wm == "sea":
@@ -1386,9 +1391,9 @@ class World(StormMixin, BridgeMixin):
         return out
 
     def can_place(self, pid: int, role: str, tx: int, ty: int,
-                  builder: Optional[Unit] = None) -> bool:
+                  builder: Optional[Unit] = None, wet: bool = False) -> bool:
         """Footprint check for placing ``role`` with its top-left at (tx, ty)."""
-        return self.placement_problem(pid, role, tx, ty, builder) == ""
+        return self.placement_problem(pid, role, tx, ty, builder, wet) == ""
 
     def has_main_building(self, pid: int) -> bool:
         """Does ``pid`` own a completed main building? (cached per tick)"""
@@ -2105,12 +2110,13 @@ class World(StormMixin, BridgeMixin):
                 self.cmd_move(ids_of("move"), x, y)
 
     def cmd_build(self, dozer_id: int, role: str, tx: int, ty: int,
-                  queue: bool = False) -> bool:
+                  queue: bool = False, wet: bool = False) -> bool:
         """Place a construction site, pay for it and send the bulldozer.
 
         ``queue`` (Ctrl + click, section 12): a bulldozer that is already
         constructing keeps its job and builds the new site afterwards (event
         ``build_queued``); an idle / otherwise busy bulldozer starts at once.
+        ``wet``: see :meth:`placement_problem` (the AI's naval refinery).
         """
         dozer = self.get(dozer_id)
         if dozer is None or dozer.kind != "unit" or not dozer.builds:
@@ -2121,7 +2127,7 @@ class World(StormMixin, BridgeMixin):
         if not ok:
             self.emit("cannot_build", pid=pid, reason=reason)
             return False
-        problem = self.placement_problem(pid, role, tx, ty, builder=dozer)
+        problem = self.placement_problem(pid, role, tx, ty, builder=dozer, wet=wet)
         if problem:
             self.emit("cannot_build", pid=pid, reason=problem)
             return False
