@@ -85,6 +85,9 @@ _SMART_ALIASES = {"park": "repair", "board": "pickup", "bombard": "attack", "ram
 #: px added to a target's score (``World.target_score``) when the weapons
 #: do no damage to it at all (scaled by the missing effectiveness)
 TARGET_EFF_WEIGHT = 4 * TILE
+#: an AI tanker's route (section 63) is used for a goal at most this far (px)
+#: from its end (another berth of the same building)
+TANK_ROUTE_GOAL_PX = 3 * TILE
 #: oil field tooltip lines / refusal reasons (section 14)
 SHALLOW_FIELD_NOTE = "Shallow field - harvesters can collect directly (slow)"
 DEEP_FIELD_NOTE = "Deep field - needs an oil rig"
@@ -7688,11 +7691,77 @@ class World(StormMixin, BridgeMixin):
                 return
             gx, gy = (near[0] + 0.5) * TILE, (near[1] + 0.5) * TILE
         u.goal = (gx, gy)
+        if u.tank_routes and u.order == "tank":
+            path = self._tank_route_path(u, gx, gy)       # (an AI tanker: section 63)
+            if path:
+                u.path = path
+                return
         path = npf.find_path(u.x, u.y, gx, gy, clearance=min(14.0, u.radius))
         if not path:
             u.stop_moving()
             return
         u.path = list(path)
+
+    def _tank_route_path(self, u: Unit, gx: float, gy: float) -> Optional[list]:
+        """Path of an AI tanker along the route of its haul leg (section 63):
+        from the route's waypoint nearest to it (the next one once it is past
+        it) to the goal (gx, gy); a stretch the ship cannot sail straight
+        (pushed off the route, another berth) is searched.  None: no route for
+        this leg / goal (the plain path is used)."""
+        leg = "ref" if u.tank_state in ("to_ref", "unloading") else "rig"
+        wps = u.tank_routes.get(leg)
+        if not wps or math.hypot(wps[-1][0] - gx, wps[-1][1] - gy) > TANK_ROUTE_GOAL_PX:
+            return None
+        npf = self.npf
+        clr = min(14.0, u.radius)
+        i = min(range(len(wps)), key=lambda k: ((wps[k][0] - u.x) ** 2 + (wps[k][1] - u.y) ** 2, k))
+        if i + 1 < len(wps) and math.hypot(wps[i + 1][0] - u.x, wps[i + 1][1] - u.y) <= \
+                math.hypot(wps[i + 1][0] - wps[i][0], wps[i + 1][1] - wps[i][1]):
+            i += 1                      # (already past waypoint i)
+        pts = [tuple(p) for p in wps[i:-1]] + [(gx, gy)]
+        out: list = []
+        x, y = u.x, u.y
+        for px, py in pts:
+            if math.hypot(px - x, py - y) < 1.0:
+                continue
+            if npf.line_clear(x, y, px, py, clr):
+                out.append((px, py))
+            else:
+                leg_path = npf.find_path(x, y, px, py, clearance=clr)
+                if not leg_path:
+                    return None
+                out.extend(leg_path)
+            x, y = out[-1]
+        if not out:
+            out = [(gx, gy)]
+        out[-1] = (gx, gy)
+        return out
+
+    def route_berth(self, b: Building, u: Unit, pt) -> Optional[Tuple[float, float]]:
+        """The berth (tile centre, px) of an AI route's end ``pt`` at building
+        ``b`` (section 63): ``pt``'s tile when it is an open water tile next to
+        ``b`` in ``u``'s water body; when another ship sits there, the free one
+        of those nearest to it.  None: ``pt`` is no berth of ``b``."""
+        npf = self.npf
+        ptx, pty = int(pt[0] // TILE), int(pt[1] // TILE)
+        comp = npf.component(*u.tile())
+        ring = [t for t in self._ring_tiles(b)
+                if npf.passable(*t) and (not comp or npf.component(*t) == comp)]
+        if (ptx, pty) not in ring:
+            return None
+        best, bestk = None, None
+        for tx, ty in ring:
+            cx, cy = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+            if any(e.kind == "unit" and e is not u and e.alive and e.defn.naval
+                   and abs(e.x - cx) < TILE * 0.6 and abs(e.y - cy) < TILE * 0.6
+                   for e in self._query(cx, cy, TILE)):
+                continue
+            k = ((tx - ptx) ** 2 + (ty - pty) ** 2, ty, tx)
+            if bestk is None or k < bestk:
+                best, bestk = (cx, cy), k
+        if best is None:
+            return ((ptx + 0.5) * TILE, (pty + 0.5) * TILE)
+        return best
 
     @staticmethod
     def _share(shared, u: Unit, goal, path, search) -> None:
@@ -8718,6 +8787,27 @@ class World(StormMixin, BridgeMixin):
                 u.tank_rig = rig.id
                 u.tank_state = "to_ref" if u.cargo >= u.tank_capacity - 1e-6 else "to_rig"
                 u.wait_t = 0.0
+
+    def cmd_tank_route(self, ids, rig_route, ref_route) -> bool:
+        """Set the water routes of hauling oil tankers (``Unit.tank_routes``, an
+        AI order, section 63): ``rig_route`` for the way to the rig, ``ref_route``
+        for the way to the naval refinery, each a list of waypoints (px) ending
+        at the berth; empty lists: the plain way.  A tanker sailing a leg
+        re-plans it at once.  True when some tanker's routes changed."""
+        routes = {}
+        for k, r in (("rig", rig_route), ("ref", ref_route)):
+            if r:
+                routes[k] = [(float(p[0]), float(p[1])) for p in r]
+        done = False
+        for u in self._units(ids):
+            if not (u.defn.naval and u.defn.cargo_capacity) or u.tank_routes == routes:
+                continue
+            u.tank_routes = {k: list(v) for k, v in routes.items()}
+            done = True
+            if u.order == "tank" and u.tank_state in ("to_rig", "to_ref") and \
+                    (u.goal is not None or u.path_pending):
+                u.stop_moving()         # (_update_tank sets the goal again: new path)
+        return done
 
     def cmd_tank_unload(self, ids, ref_id: int) -> None:
         """Order oil tanker ships to unload at refinery ``ref_id`` (standing in the water)."""
