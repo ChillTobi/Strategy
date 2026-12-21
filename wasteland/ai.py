@@ -143,6 +143,9 @@ PROFILES: Dict[str, dict] = {
         warship_gap=420.0,      # least time between losing a warship and replacing it
         navy_reach=False,       # a harbor for water near the enemy base (not only after ships)
         sea_mines=0,            # sea mines kept lying (Coalition, Sea Mines upgrade)
+        navy_sweep=False,       # section 69: ready ships patrol toward the enemy for targets
+        outposts=0,             # section 69: Recon Outposts spotting for the artillery
+        aa_posts=0,             # section 69: Longbows fortified as anti-air at the base
         convoy_escorts=0,       # warships escorting the oil tankers at most (section 62)
         convoy_always=False,    # escort the tankers with spare ships even without a threat
         # -- section 61: sea oil (only on maps with offshore fields it reaches by water)
@@ -166,7 +169,7 @@ PROFILES: Dict[str, dict] = {
         salvo_min=3.0, heavy_helis=2, heavy_after=600.0, heavy_gap=240.0, bomb_danger=80.0, bomb_pause=45.0,
         ferry=True,
         science_after=600.0, upgrades=4, research_pause=90.0, research_slots=1,
-        snipers=2, engineers=2, mutants=1, ruins=1, specialist_gap=150.0, wave_engineers=1, raids=False, artillery=1, siege=True,
+        snipers=2, engineers=2, mutants=1, ruins=1, specialist_gap=150.0, wave_engineers=1, raids=False, artillery=2, siege=True,
         landmarks=1, uranium=True, loot=True,
         recon_pause=0.0, dozer_repair_hp=0.65, manage_power=True, dodge=True,
         crush_hunt=False, walls=0, sell_spent=True,
@@ -180,7 +183,8 @@ PROFILES: Dict[str, dict] = {
         lift_flank=False, lift_escort=True, lift_sead=True, lift_pack_ifv=True,
         lift_reinforce=True, lift_evacuate=False, lift_commando=False,
         boats=2, harbor_after=480.0,
-        warships=2, navy_after=540.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
+        warships=3, navy_after=420.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
+        navy_sweep=True, outposts=1, aa_posts=1,
         convoy_escorts=1, convoy_always=False,
         sea_rigs=1, sea_oil_after=600.0, sea_land_rigs=3, sea_tankers=2, sea_early=True,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
@@ -200,7 +204,7 @@ PROFILES: Dict[str, dict] = {
         salvo_min=2.5, heavy_helis=3, heavy_after=480.0, heavy_gap=150.0, bomb_danger=110.0, bomb_pause=20.0,
         ferry=True,
         science_after=450.0, upgrades=5, research_pause=30.0, research_slots=2,
-        snipers=3, engineers=3, mutants=2, ruins=2, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=2, siege=True,
+        snipers=3, engineers=3, mutants=2, ruins=2, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=3, siege=True,
         landmarks=2, uranium=True, loot=True,
         recon_pause=0.0, dozer_repair_hp=0.75, manage_power=True, dodge=True,
         crush_hunt=True, walls=1, sell_spent=True,
@@ -219,7 +223,8 @@ PROFILES: Dict[str, dict] = {
         lift_flank=True, lift_escort=True, lift_sead=True, lift_pack_ifv=True,
         lift_reinforce=True, lift_evacuate=True, lift_commando=True,
         boats=3, harbor_after=360.0,
-        warships=4, navy_after=420.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
+        warships=5, navy_after=300.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
+        navy_sweep=True, outposts=1, aa_posts=2,
         convoy_escorts=2, convoy_always=True,
         sea_rigs=2, sea_oil_after=420.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
@@ -487,6 +492,21 @@ FLEET_READY_HP = 0.9
 FLEET_RAID_TIMEOUT = 300.0
 FLEET_RAID_PAUSE = 60.0
 FLEET_SEARCH_PAUSE = 20.0
+# section 69: patrols (sweeps) of the fleet when no raid target is known
+FLEET_SWEEP_STEP = 4            # tiles between the candidate water spots
+FLEET_SWEEP_POINTS = 3          # legs of one patrol
+FLEET_SWEEP_MIN_TILES = 10.0    # a patrol spot is at least this far from the harbor
+FLEET_SWEEP_ARRIVE = 3.0        # tiles: a leg is done when a ship is this near its spot
+FLEET_SWEEP_LEG = 150.0         # s: a leg is given up after this long
+FLEET_SWEEP_PAUSE = 45.0        # s at home between two patrols
+# section 69: the Recon Outpost (Patrol Jeep + 2 snipers) spotting for the artillery
+AA_POST_KEEP = 240.0            # s after the last enemy aircraft the Longbows stay fortified
+OUTPOST_AFTER = 360.0           # earliest outpost
+OUTPOST_BOARD_S = 90.0          # s the snipers have to get in
+OUTPOST_TILES = 6.0             # tiles in front of the home artillery
+OUTPOST_SIDE = 4.0              # tiles to the side of the way to the staging point
+OUTPOST_RETREAT_HP = 0.45       # the outpost folds up and drives home below this
+OUTPOST_RETRY = 180.0           # s before a lost / folded outpost is formed again
 #: tiles round the harbor / own waterside buildings the fleet guards
 FLEET_GUARD_TILES = 16
 #: tiles round the landing shore a Corvette looks for defences to shell
@@ -1030,6 +1050,13 @@ class AIController:
         #: home cannon trucks fortified at the front: id -> [x, y] of their spot
         self.artillery: Dict[int, list] = {}
         self.picket_id: Optional[int] = None         # sniper spotting for the artillery
+        #: section 69: the Recon Outpost {"jeep", "snipers": [ids], "state": "board" |
+        #: "move" | "post" | "back", "spot": [x, y], "t"}
+        self.outpost: Optional[dict] = None
+        #: section 69: Longbows fortified as anti-air at the base: id -> [x, y]
+        self.aa_posts: Dict[int, list] = {}
+        self.outpost_next_t = 0.0                    # earliest next outpost
+        self.outposts_formed = 0                     # outposts that reached their post
         #: siege of a defence by the wave: {"target", "x", "y", "spot": [x, y],
         #: "sspot": [x, y], "trucks": [ids], "snipers": [ids], "t"}
         self.siege: Optional[dict] = None
@@ -1146,6 +1173,7 @@ class AIController:
         #: the fleet's job: {"kind": "raid" | "escort", "tid", "spot": [x, y], "t", "ships"}
         self.fleet: Optional[dict] = None
         self.fleet_next_t = 0.0                      # earliest next raid
+        self.sweep_next_t = 0.0                      # earliest next patrol (section 69)
         self.fleet_repair: List[int] = []            # warships sailing home to be repaired
         self.mine_plan: List[list] = []              # [x, y] sea mine spots
         self.mine_h: Optional[int] = None            # the harbor the plan was made for
@@ -1597,7 +1625,14 @@ class AIController:
     def _is_artillery_truck(u) -> bool:
         """A unit that may shell sniper marks once fortified (cannon truck)."""
         f = u.defn.fortify
-        return f is not None and f.mark_range_mult > 0.0
+        return f is not None and f.mark_range_mult > 0.0 and f.mark_when != "mobile"
+
+    @staticmethod
+    def _is_aa_tank(u) -> bool:
+        """A tank that turns into an anti-air post when it fortifies (Longbow)."""
+        f = u.defn.fortify
+        return f is not None and f.mark_when == "mobile" and bool(f.fortified_weapons) \
+            and not u.defn.naval and u.defn.can_fortify
 
     # ==================================================================
     # INTEL
@@ -3062,8 +3097,9 @@ class AIController:
         snipers = sum(1 for u in combat if self._is_sniper(u)) + queued["sniper"]
         weights["sniper"] = weights.get("sniper", 0.0) * (1 + 2 * mix["infantry"]) * (
             2.0 if snipers == 0 else 1.0) \
-            if snipers < self.prof["snipers"] and self.time > 200.0 and \
-            self.time - self.sniper_t >= gap else 0.0
+            if snipers < self.prof["snipers"] + self._outpost_crew_wanted() \
+            and self.time > 200.0 and \
+            (self.time - self.sniper_t >= gap or self._outpost_crew_wanted()) else 0.0
         engineers = sum(1 for u in combat if self._is_engineer(u)) + queued["engineer"]
         weights["engineer"] = weights.get("engineer", 0.0) * (4.0 if engineers == 0 else 2.0) \
             if engineers < self.prof["engineers"] and self.time > 300.0 and \
@@ -3179,6 +3215,15 @@ class AIController:
             busy.add(self.scout_id)
         if self.picket_id is not None:
             busy.add(self.picket_id)
+        self.aa_posts = {i: p for i, p in self.aa_posts.items() if i in alive}
+        busy.update(self.aa_posts)
+        if self.outpost is not None:
+            if self.outpost["jeep"] not in alive:
+                self.outpost = None
+                self.outpost_next_t = self.time + OUTPOST_RETRY
+            else:
+                busy.add(self.outpost["jeep"])
+                busy.update(self.outpost["snipers"])
         if self.ferry is not None:
             busy.add(self.ferry["unit"])
         if self.raid is not None:
@@ -3233,6 +3278,8 @@ class AIController:
         home = self._manage_escort(home, threatened)
         # feature update 3: defensive artillery, its spotter, sabotage raids
         home = self._manage_artillery(home, threatened)
+        home = self._manage_aa_posts(home)
+        home = self._manage_outpost(home, combat, threatened)
         home = self._manage_snipers(home, combat)
         home = self._manage_raid(home, threatened)
         home = self._manage_mutants(home, threatened)
@@ -6725,6 +6772,13 @@ class AIController:
             return False                # (the landing craft come first)
         have = len(self.warships)
         q = queued(role)
+        if self._island_mode() and have >= 1 and self.time >= self.boat_next_t and \
+                len(self.boats) + queued("landing_craft") < int(self.prof.get("boats", 0)):
+            return False                # (a missing landing craft before more warships)
+        if self.sea_fids and self._naval_refs(w.buildings_of(self.pid)):
+            self._sync_sea_tankers()
+            if not self.sea_tankers and not queued("oil_tanker") and self.time >= self.sea_next_t:
+                return False            # (the first support ship of the sea oil comes first)
         if have + q >= want or self.time < self.warship_next_t:
             return False
         b = free_producer(role)
@@ -6760,6 +6814,8 @@ class AIController:
         harbor = self._harbor()
         ready = []
         for s in ships:
+            if s.order == "bombard":
+                continue                # (shelling a sniper / outpost mark: section 69)
             if s.id in self.fleet_repair:
                 if harbor is None or s.hp >= FLEET_READY_HP * s.max_hp:
                     self.fleet_repair.remove(s.id)
@@ -6788,7 +6844,9 @@ class AIController:
         if self.fleet is None and len(ready) >= FLEET_RAID_MIN and now >= self.fleet_next_t \
                 and int(self.prof.get("warships", 0)) >= FLEET_RAID_MIN:
             self._fleet_start_raid(ready)
-        if self.fleet is not None:
+        if self.fleet is not None and self.fleet.get("kind") == "sweep":
+            ready = self._fleet_drive_sweep(ready)
+        if self.fleet is not None and self.fleet.get("kind") == "raid":
             ready = self._fleet_drive_raid(ready)
         self._fleet_defend(ready, harbor, threatened)
 
@@ -7162,6 +7220,8 @@ class AIController:
         got = self._fleet_target(ready)
         if got is None:
             self.fleet_next_t = self.time + FLEET_SEARCH_PAUSE
+            if self.prof.get("navy_sweep", False):
+                self._fleet_start_sweep(ready)
             return
         tid, x, y = got
         self.fleet = {"kind": "raid", "tid": tid, "spot": [x, y], "t": self.time,
@@ -7171,6 +7231,106 @@ class AIController:
     def _fleet_end_raid(self) -> None:
         self.fleet = None
         self.fleet_next_t = self.time + FLEET_RAID_PAUSE
+
+    # -- patrols (section 69) ----------------------------------------------------
+    def _sweep_points(self, ships) -> List[list]:
+        """Water spots of the ships' water body for a patrol: the one nearest
+        to the (guessed) enemy base first, then up to two more on the enemy's
+        side, far from each other; none nearer than ``FLEET_SWEEP_MIN_TILES``
+        to the harbor.  [] when the water does not lead anywhere."""
+        w = self.world
+        npf = w.npf
+        m = w.map
+        comp = self._ship_comp(ships[0])
+        if not comp:
+            return []
+        harbor = self._harbor()
+        hx, hy = (harbor.x, harbor.y) if harbor is not None else (ships[0].x, ships[0].y)
+        ex, ey = self._enemy_base()
+        cands = []
+        step = FLEET_SWEEP_STEP
+        for ty in range(step // 2, m.height, step):
+            for tx in range(step // 2, m.width, step):
+                if not npf.passable(tx, ty) or npf.component(tx, ty) != comp:
+                    continue
+                x, y = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+                dh = _dist(x, y, hx, hy)
+                if dh < FLEET_SWEEP_MIN_TILES * TILE:
+                    continue
+                de = _dist(x, y, ex, ey)
+                if de < dh:             # (the enemy's side of the water)
+                    cands.append((de, x, y))
+        if not cands:
+            return []
+        cands.sort()
+        pts = [[cands[0][1], cands[0][2]]]
+        while len(pts) < FLEET_SWEEP_POINTS:
+            best = None
+            for de, x, y in cands:
+                d = min(_dist(x, y, p[0], p[1]) for p in pts)
+                if d >= 8 * TILE and (best is None or d > best[0]):
+                    best = (d, x, y)
+            if best is None:
+                break
+            pts.append([best[1], best[2]])
+        return pts
+
+    def _fleet_start_sweep(self, ready) -> None:
+        """No raid target is known: the ready ships patrol the enemy's side of
+        their water (attack-move) to find ships, sea rigs, harbors and
+        buildings at the shore; one ship stays home when three or more sail
+        (harbor guard, mine layer)."""
+        if self.time < self.sweep_next_t:
+            return
+        ships = list(ready)
+        if len(ships) >= 3:
+            ships = sorted(ships, key=lambda s: (s.mines <= 0, -s.hp, s.id))[1:]
+        pts = self._sweep_points(ships)
+        if not pts:
+            self.sweep_next_t = self.time + 4 * FLEET_SWEEP_PAUSE
+            return
+        self.fleet = {"kind": "sweep", "tid": None, "spot": list(pts[0]), "t": self.time,
+                      "ships": [s.id for s in ships], "pts": pts, "i": 0, "wt": self.time}
+        self.navy["sweeps"] += 1
+
+    def _fleet_drive_sweep(self, ready) -> list:
+        """Sail the patrol's legs; a target in reach turns it into a raid.
+        Returns the ready ships that are not on the patrol."""
+        f = self.fleet
+        now = self.time
+        ids = set(f["ships"])
+        sweepers = [s for s in ready if s.id in ids]
+        rest = [s for s in ready if s.id not in ids]
+        if not sweepers:
+            self.fleet = None
+            self.sweep_next_t = now + FLEET_SWEEP_PAUSE
+            return ready
+        got = self._fleet_target(sweepers)
+        if got is not None:
+            f.update(kind="raid", tid=got[0], spot=[got[1], got[2]], t=now)
+            self.navy["raids"] += 1
+            return ready                # (the raid drives them in this think)
+        pts = f.get("pts") or [f["spot"]]
+        i = int(f.get("i", 0))
+        if i == 0 and len(rest) > 1:
+            # ships that left the yard meanwhile join on the first leg (one stays home)
+            rest.sort(key=lambda s: (s.mines <= 0, -s.hp, s.id))
+            f["ships"].extend(s.id for s in rest[1:])
+            sweepers += rest[1:]
+            rest = rest[:1]
+        x, y = pts[min(i, len(pts) - 1)]
+        if any(_dist(s.x, s.y, x, y) <= FLEET_SWEEP_ARRIVE * TILE for s in sweepers) or \
+                now - f.get("wt", now) > FLEET_SWEEP_LEG:
+            i += 1
+            if i >= len(pts):
+                self.fleet = None
+                self.sweep_next_t = now + FLEET_SWEEP_PAUSE
+                return ready            # (home again: repairs, mines)
+            f["i"], f["wt"], f["spot"] = i, now, list(pts[i])
+            x, y = pts[i]
+        for s in sweepers:
+            self._ship_go(s, x, y)
+        return rest
 
     def _fleet_drive_raid(self, ready) -> list:
         """Sail the raid's ships to the firing spot and shoot the target; a
@@ -8617,6 +8777,9 @@ class AIController:
             scored.append((1.5 + 0.4 * roles["medic"], "medic_training"))
         if roles["light_heli"] >= 1:
             scored.append((1.2 + 0.4 * roles["light_heli"], "recon_drop"))
+        # section 69: the Recon Outpost needs it (artillery to spot for stands)
+        if self._outpost_possible() and (self.artillery or roles["corvette"]):
+            scored.append((5.6, "recon_drop"))
         # faction update: napalm for an army that sets things on fire
         burners = sum(1 for u in own_u if self._is_flamer(u) or self._is_lobber(u))
         if burners >= 2 and data.upgrade_available(self.faction, "napalm"):
@@ -8648,9 +8811,9 @@ class AIController:
         if shells >= 2 and data.upgrade_available(self.faction, "advanced_shells"):
             scored.append((2.4 + 0.4 * min(shells, 6), "advanced_shells"))
         # section 60: sea mines once two corvettes sail (normal / hard)
-        if roles["corvette"] >= 2 and self.prof.get("sea_mines", 0) > 0 and \
+        if roles["corvette"] >= 1 and self.prof.get("sea_mines", 0) > 0 and \
                 data.upgrade_available(self.faction, "sea_mines"):
-            scored.append((3.2, "sea_mines"))
+            scored.append((4.5, "sea_mines"))
         scored.sort(key=lambda t: -t[0])
         return [uid for _, uid in scored]
 
@@ -8660,7 +8823,12 @@ class AIController:
         p = w.players[self.pid]
         self.research_save = 0.0
         labs = [b for b in own_b if b.complete and b.defn.researches]
-        if not labs or len(p.upgrades) >= self.prof["upgrades"]:
+        # (Sea Mines do not use up the upgrade budget: section 69 - the fleet
+        # is often built after the budget is spent)
+        counted = sum(1 for u in p.upgrades if u != "sea_mines")
+        mines_due = "sea_mines" not in p.upgrades and self.prof.get("sea_mines", 0) > 0 \
+            and any(u.role == "corvette" for u in w.units_of(self.pid))
+        if not labs or (counted >= self.prof["upgrades"] and not mines_due):
             return
         running = sum(1 for b in labs if b.research)
         if running >= self.prof["research_slots"]:
@@ -8672,7 +8840,9 @@ class AIController:
         if self.planned is not None and self.planned_essential:
             reserve += data.building_def(self.faction, self.planned).cost
         wanted = self._wanted_upgrades()
-        if p.oil > SPARE_OIL:
+        if counted >= self.prof["upgrades"]:
+            wanted = ["sea_mines"]          # (the budget is spent: only the mines)
+        elif p.oil > SPARE_OIL:
             # rich: anything left is better than idle oil
             wanted += [u for u in SPARE_UPGRADES if u not in wanted
                        and data.upgrade_available(self.faction, u)]
@@ -9115,6 +9285,9 @@ class AIController:
         finished siege, a loaded save) become mobile again."""
         sg = self.siege
         keep = set(self.artillery) | (set(sg["trucks"]) if sg is not None else set())
+        if self.outpost is not None:
+            keep.add(self.outpost["jeep"])
+        keep.update(self.aa_posts)
         stray = [u.id for u in combat if u.fortify_state in ("deploying", "fortified")
                  and u.id not in keep]
         if stray:
@@ -9241,8 +9414,12 @@ class AIController:
             if p is not None and p.order not in ABILITY_ORDERS and \
                     _dist(p.x, p.y, gx, gy) > 3 * TILE and (p.order == "idle" or not p.moving):
                 w.cmd_move([p.id], gx, gy)
-        arty = [u for u in w.units_of(self.pid) if u.marks_artillery]
+        arty = [u for u in w.units_of(self.pid) if u.marks_artillery or
+                (u.defn.naval and u.mark_ready and u.id not in self.fleet_repair)]
         if arty:
+            op = self._outpost_unit()
+            if op is not None:
+                self._mark_for(op, arty)    # (section 69: the Recon Outpost marks too)
             sg = self.siege
             skip = set(sg["snipers"]) if sg is not None else set()
             for s in combat:
@@ -9250,6 +9427,217 @@ class AIController:
                     self._mark_for(s, arty)
             busy = set(sg["trucks"]) if sg is not None else set()
             self._bombard_marks([a for a in arty if a.id not in busy])
+        return home
+
+    @staticmethod
+    def _arty_mark_range(a) -> float:
+        """Reach (px) of ``a`` into a mark: fortified artillery, or a ship that
+        shells marks while it sails (``mark_ready``)."""
+        if not a.mark_ready:
+            return 0.0
+        return max((a.mark_range(wp) for wp in a.weapons if wp.targets_ground), default=0.0)
+
+    # -- section 69: Longbows as anti-air posts ----------------------------------
+    def _manage_aa_posts(self, home):
+        """While enemy aircraft were seen lately (``AA_POST_KEEP``), up to
+        ``aa_posts`` home Longbows fortify next to the base core (fortified
+        they shoot air targets only, 1.5x as far); afterwards they fold up and
+        rejoin the army.  Returns the home units that are still free."""
+        w = self.world
+        want = int(self.prof.get("aa_posts", 0))
+        air = self.time - self.air_seen_t < AA_POST_KEEP
+        if not air or want <= 0:
+            if self.aa_posts:
+                w.cmd_fortify(list(self.aa_posts), False)
+                self.aa_posts = {}
+            return home
+        if len(self.aa_posts) < want:
+            tanks = [u for u in home if self._is_aa_tank(u) and u.hp >= 0.5 * u.max_hp
+                     and u.fortify_state == "" and u.order in ("idle", "move", "guard")]
+            if tanks:
+                bx, by = self._base_centre()
+                fx, fy = self._front_dir()
+                px, py = -fy, fx
+                side = (1.0, -1.0, 2.0, -2.0)[len(self.aa_posts) % 4]
+                spot = None
+                for fwd in (3, 5, 1):
+                    spot = self._open_spot_near(bx + (fx * fwd + px * side * 4) * TILE,
+                                                by + (fy * fwd + py * side * 4) * TILE)
+                    if spot is not None:
+                        break
+                if spot is not None:
+                    u = min(tanks, key=lambda u: (_dist(u.x, u.y, spot[0], spot[1]), u.id))
+                    self.aa_posts[u.id] = [spot[0], spot[1]]
+                    home = [h for h in home if h.id != u.id]
+        for uid, spot in self.aa_posts.items():
+            u = w.get(uid)
+            if u is None or u.fortify_state or u.order in ABILITY_ORDERS:
+                continue
+            if _dist(u.x, u.y, spot[0], spot[1]) > 1.5 * TILE:
+                if u.order == "idle" or not u.moving:
+                    w.cmd_move([u.id], *self._unburnt(spot[0], spot[1]))
+            elif not u.moving:
+                w.cmd_fortify([u.id], True)
+        return home
+
+    # -- section 69: the Recon Outpost ---------------------------------------------
+    def _outpost_possible(self) -> bool:
+        """May this AI keep a Recon Outpost (profile, a faction whose Patrol
+        Jeep becomes one, the upgrade on offer)?"""
+        if int(self.prof.get("outposts", 0)) <= 0:
+            return False
+        try:
+            d = data.unit_def(self.faction, "patrol_jeep")
+        except KeyError:
+            return False
+        op = getattr(d, "outpost", None)
+        return op is not None and getattr(d, "available", True) and \
+            data.upgrade_available(self.faction, op.upgrade)
+
+    def _outpost_crew_wanted(self) -> int:
+        """Snipers still to train for the outpost's crew (0: none)."""
+        if self.outpost is not None or not self._outpost_possible() or \
+                self.time < OUTPOST_AFTER or self.time < self.outpost_next_t:
+            return 0
+        op = data.unit_def(self.faction, "patrol_jeep").outpost
+        if not self.world.has_upgrade(self.pid, op.upgrade) or not self.artillery:
+            return 0
+        return op.crew
+
+    def _outpost_unit(self):
+        """The fortified, working outpost (None: none)."""
+        if self.outpost is None or self.outpost["state"] != "post":
+            return None
+        j = self.world.get(self.outpost["jeep"])
+        return j if j is not None and j.alive and j.outpost_ready else None
+
+    def _outpost_spot(self) -> Optional[Tuple[float, float]]:
+        """Where the outpost hides: ``OUTPOST_TILES`` in front of the home
+        artillery (the staging point without one), ``OUTPOST_SIDE`` off the
+        way - what it marks ahead of it is still in the artillery's reach."""
+        if self.artillery:
+            sx = sum(v[0] for v in self.artillery.values()) / len(self.artillery)
+            sy = sum(v[1] for v in self.artillery.values()) / len(self.artillery)
+        else:
+            sx, sy = self.staging or self._compute_staging()
+        fx, fy = self._front_dir()
+        px, py = -fy, fx
+        for fwd in (OUTPOST_TILES, OUTPOST_TILES - 2, OUTPOST_TILES + 3):
+            for side in (OUTPOST_SIDE, -OUTPOST_SIDE):
+                x = sx + (fx * fwd + px * side) * TILE
+                y = sy + (fy * fwd + py * side) * TILE
+                if not self.world.map.in_bounds(int(x // TILE), int(y // TILE)):
+                    continue
+                spot = self._open_spot_near(x, y)
+                if spot is not None and self._danger_at(*spot) <= 0.0:
+                    return spot
+        return None
+
+    def _manage_outpost(self, home, combat, threatened: bool):
+        """Form and run one Recon Outpost (normal / hard, Coalition, Recon Drop
+        researched, home artillery stands): two snipers board a Patrol Jeep, it
+        drives to a hidden spot ahead of the staging point and fortifies; from
+        there it marks targets for the artillery (:meth:`_manage_snipers`).
+        Badly damaged it folds up and drives home.  Returns the home units
+        that are still free."""
+        w = self.world
+        o = self.outpost
+        now = self.time
+        if o is None:
+            if self._outpost_crew_wanted() <= 0 or threatened:
+                return home
+            op = data.unit_def(self.faction, "patrol_jeep").outpost
+            jeeps = [u for u in home if u.defn.outpost is not None
+                     and u.hp >= 0.7 * u.max_hp and u.fortify_state == ""]
+            manned = [u for u in jeeps if w.outpost_check(u)[0]]
+            empty = [u for u in jeeps if not u.passengers]
+            snipers = [u for u in home if u.role == op.crew_role and u.id != self.picket_id]
+            spot = self._outpost_spot()
+            if spot is None:
+                self.outpost_next_t = now + 60.0
+                return home
+            if manned:
+                j = min(manned, key=lambda u: u.id)
+                self.outpost = {"jeep": j.id, "snipers": [], "state": "move",
+                                "spot": list(spot), "t": now}
+                return [u for u in home if u.id != j.id]
+            if not empty or len(snipers) < op.crew:
+                return home
+            bx, by = self._base_centre()
+            j = min(empty, key=lambda u: (_dist(u.x, u.y, bx, by), u.id))
+            crew = sorted(snipers, key=lambda u: (_dist(u.x, u.y, j.x, j.y), u.id))[:op.crew]
+            ids = [u.id for u in crew]
+            if w.cmd_board(ids, j.id) < op.crew:
+                self.outpost_next_t = now + 30.0
+                return home
+            self.outpost = {"jeep": j.id, "snipers": ids, "state": "board",
+                            "spot": list(spot), "t": now}
+            gone = set(ids) | {j.id}
+            return [u for u in home if u.id not in gone]
+        j = w.get(o["jeep"])
+        gone = set(o["snipers"]) | {o["jeep"]}
+        home = [u for u in home if u.id not in gone]
+        if j is None or not j.alive:
+            self.outpost = None
+            self.outpost_next_t = now + OUTPOST_RETRY
+            return home
+        st = o["state"]
+        if st == "board":
+            if w.outpost_check(j)[0]:
+                o["state"], o["t"] = "move", now
+            elif now - o["t"] > OUTPOST_BOARD_S:
+                self.outpost = None             # (they did not get in: try again later)
+                self.outpost_next_t = now + 60.0
+            elif j.moving and j.order == "move":
+                w.cmd_stop([j.id])              # (it waits for its crew)
+            return home
+        if not w.outpost_check(j)[0]:
+            self.outpost = None                 # (the crew got out / was lost)
+            self.outpost_next_t = now + OUTPOST_RETRY
+            if j.fortify_state in ("deploying", "fortified"):
+                w.cmd_fortify([j.id], False)
+            return home
+        hurt = j.hp < OUTPOST_RETREAT_HP * j.max_hp
+        if st in ("move", "post") and hurt:
+            o["state"], o["t"] = "back", now
+            bx, by = self._base_centre()
+            o["spot"] = list(self._snap(bx, by))
+            st = "back"
+        sx, sy = o["spot"]
+        if st == "back":
+            if j.fortify_state in ("deploying", "fortified"):
+                w.cmd_fortify([j.id], False)
+            elif j.fortify_state == "":
+                if _dist(j.x, j.y, sx, sy) <= 6 * TILE:
+                    self.outpost = None
+                    self.outpost_next_t = now + OUTPOST_RETRY
+                elif j.order == "idle" or not j.moving:
+                    w.cmd_move([j.id], sx, sy)
+            return home
+        if st == "move":
+            if j.fortify_state:
+                if j.fortify_state == "fortified":
+                    o["state"], o["t"] = "post", now
+                    self.outposts_formed += 1
+                return home
+            if _dist(j.x, j.y, sx, sy) > 1.5 * TILE:
+                if now - o["t"] > 240.0:
+                    self.outpost = None         # (it never got there)
+                    self.outpost_next_t = now + OUTPOST_RETRY
+                elif j.order == "idle" or not j.moving:
+                    w.cmd_move([j.id], *self._unburnt(sx, sy))
+            elif not j.moving:
+                w.cmd_fortify([j.id], True)
+            return home
+        # "post": stay hidden; the front moved far (enemy base found) -> re-post
+        if j.fortify_state == "" and not j.moving:
+            w.cmd_fortify([j.id], True)
+        elif j.outpost_ready and now - o["t"] > ARTILLERY_MOVE:
+            o["t"] = now
+            spot = self._outpost_spot()
+            if spot is not None and _dist(spot[0], spot[1], sx, sy) > 10 * TILE:
+                o["spot"], o["state"] = list(spot), "move"
+                w.cmd_fortify([j.id], False)
         return home
 
     def _mark_worth(self, m: dict) -> bool:
@@ -9272,7 +9660,7 @@ class AIController:
         w = self.world
         n = 0
         for t in trucks:
-            if not t.fortified:
+            if not t.mark_ready:
                 continue
             if t.order == "bombard":
                 m = w.mark_by_id(t.mark_id)
@@ -9309,7 +9697,7 @@ class AIController:
             # (a fortified artillery bombards a mark between its rings: its
             # shells stay out of its dead zone, within its mark reach - section 13)
             if not any(inner + 0.5 * TILE <= _dist(a.x, a.y, c.x, c.y)
-                       <= a.max_mark_range() * a.elev_mult_level(self._level(c.x, c.y))
+                       <= self._arty_mark_range(a) * a.elev_mult_level(self._level(c.x, c.y))
                        for a in arty):
                 continue
             val, _pts = self._cluster(cands, c.x, c.y, radius)
@@ -10783,6 +11171,14 @@ class AIController:
             "switched_off": list(self.switched_off),
             "artillery": [[int(k), float(v[0]), float(v[1])] for k, v in self.artillery.items()],
             "picket_id": self.picket_id,
+            "outpost": None if self.outpost is None else {
+                "jeep": int(self.outpost["jeep"]),
+                "snipers": [int(i) for i in self.outpost["snipers"]],
+                "state": self.outpost["state"], "spot": list(self.outpost["spot"]),
+                "t": float(self.outpost["t"])},
+            "outpost_next_t": self.outpost_next_t,
+            "aa_posts": [[int(k), float(v[0]), float(v[1])] for k, v in self.aa_posts.items()],
+            "outposts_formed": self.outposts_formed,
             "siege": _copy_job(self.siege),
             "siege_failed": [[int(k), float(v)] for k, v in self.siege_failed.items()],
             "raid": _copy_job(self.raid),
@@ -10828,7 +11224,10 @@ class AIController:
                 "fleet": None if self.fleet is None else {
                     "kind": self.fleet["kind"], "tid": self.fleet["tid"],
                     "spot": None if self.fleet["spot"] is None else list(self.fleet["spot"]),
-                    "t": self.fleet["t"], "ships": [int(i) for i in self.fleet["ships"]]},
+                    "t": self.fleet["t"], "ships": [int(i) for i in self.fleet["ships"]],
+                    "pts": [list(q) for q in self.fleet.get("pts", [])],
+                    "i": int(self.fleet.get("i", 0)), "wt": self.fleet.get("wt", 0.0)},
+                "sweep_next_t": self.sweep_next_t,
                 "fleet_next_t": self.fleet_next_t,
                 "repair": [int(i) for i in self.fleet_repair],
                 "mine_plan": [list(p) for p in self.mine_plan],
@@ -10961,6 +11360,17 @@ class AIController:
             ai.artillery = {}
         pk = d.get("picket_id")
         ai.picket_id = None if pk is None else int(pk)
+        ai.outpost = _load_outpost(d.get("outpost"))
+        try:
+            ai.aa_posts = {int(r[0]): [float(r[1]), float(r[2])]
+                           for r in d.get("aa_posts", [])}
+        except (TypeError, ValueError, IndexError):
+            ai.aa_posts = {}
+        v = d.get("outpost_next_t")
+        ai.outpost_next_t = float(v) if isinstance(v, (int, float)) and \
+            not isinstance(v, bool) else 0.0
+        v = d.get("outposts_formed")
+        ai.outposts_formed = v if isinstance(v, int) and not isinstance(v, bool) else 0
         ai.siege = _load_siege(d.get("siege"))
         ai.siege_failed = {int(k): float(v) for k, v in d.get("siege_failed", [])}
         ai.raid = _load_raid(d.get("raid"))
@@ -11119,7 +11529,18 @@ def _load_navy(ai: "AIController", n) -> None:
     ai.fleet_repair = _ids(n.get("repair"))
     f = n.get("fleet")
     ai.fleet = None
-    if isinstance(f, dict) and f.get("kind") in ("raid", "escort") and _num(f.get("t")):
+    v = n.get("sweep_next_t")
+    ai.sweep_next_t = float(v) if _num(v) else 0.0
+    if isinstance(f, dict) and f.get("kind") == "sweep" and _num(f.get("t")):
+        pts = [[float(q[0]), float(q[1])] for q in f.get("pts") or []
+               if isinstance(q, (list, tuple)) and len(q) == 2 and _num(q[0]) and _num(q[1])]
+        i = f.get("i")
+        if pts and isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(pts):
+            wt = f.get("wt")
+            ai.fleet = {"kind": "sweep", "tid": None, "spot": list(pts[i]),
+                        "t": float(f["t"]), "ships": _ids(f.get("ships")), "pts": pts,
+                        "i": i, "wt": float(wt) if _num(wt) else float(f["t"])}
+    elif isinstance(f, dict) and f.get("kind") in ("raid", "escort") and _num(f.get("t")):
         tid = f.get("tid")
         spot = f.get("spot")
         ok_tid = tid is None or (isinstance(tid, int) and not isinstance(tid, bool))
@@ -11312,7 +11733,8 @@ COUNTERS = ("building_repairs", "researches", "sabotages", "marks", "recons", "s
 
 
 #: statistics of the AI's navy (section 60; saved under "navy")
-NAVY_COUNTERS = ("warships_built", "warship_losses", "raids", "escorts", "attack_orders",
+NAVY_COUNTERS = ("warships_built", "warship_losses", "raids", "sweeps", "escorts",
+                 "attack_orders",
                  "repairs", "mines_laid", "first_ship_t", "first_fire_t",
                  # section 62: tanker escorts (assignments, escort seconds,
                  # engage orders, alerts, escorted tankers lost, first escort)
@@ -11332,6 +11754,25 @@ def _copy_job(job: Optional[dict]) -> Optional[dict]:
     if job is None:
         return None
     return {k: (list(v) if isinstance(v, list) else v) for k, v in job.items()}
+
+
+def _load_outpost(g) -> Optional[dict]:
+    """Validated copy of a saved Recon Outpost job (section 69), else None."""
+    if not isinstance(g, dict):
+        return None
+    try:
+        jeep = g["jeep"]
+        spot = g["spot"]
+        if isinstance(jeep, bool) or not isinstance(jeep, int) or \
+                g.get("state") not in ("board", "move", "post", "back"):
+            return None
+        return {"jeep": jeep,
+                "snipers": [int(i) for i in g.get("snipers", [])
+                            if isinstance(i, int) and not isinstance(i, bool)],
+                "state": g["state"], "spot": [float(spot[0]), float(spot[1])],
+                "t": float(g["t"])}
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
 
 
 def _load_siege(g) -> Optional[dict]:

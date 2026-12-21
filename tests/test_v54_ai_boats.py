@@ -190,10 +190,11 @@ def test_ai_trains_its_landing_craft_at_the_harbor():
     ai._think_production()
     assert not [q for q in harbor.queue if q["role"] == "landing_craft"]
     w.time += ai.prof["heavy_gap"] + 1.0
-    for _ in range(6):
+    w.players[1].oil = 20000.0          # (section 69: the warships took the oil meanwhile)
+    for _ in range(240):
         ai._think_production()
-        if harbor.queue:
-            break
+        if any(q["role"] == "landing_craft" for q in harbor.queue):
+            break                       # (a warship may be ordered first: section 69)
         run(w, ai, 1.0)
     assert [q for q in harbor.queue if q["role"] == "landing_craft"]
 
