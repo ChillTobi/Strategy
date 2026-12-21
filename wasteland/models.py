@@ -37,7 +37,8 @@ from .settings import HEIGHT_SCALE, TILE
 __all__ = ["UnitModel", "BuildingModel", "unit_model", "building_model", "model_key",
            "palette", "wall_model", "wall_mask", "WALL_DIRS", "WALL_EW", "CATAPULT_POSES",
            "LAUNCHER_STAGES", "launcher_stage", "bridge_model", "BRIDGE_STATES",
-           "OLD_WORLD", "landmark_scenery", "landmark_emitters"]
+           "OLD_WORLD", "landmark_scenery", "landmark_emitters", "sea_mine_model",
+           "SEA_RIG_LEGS"]
 
 
 # ---------------------------------------------------------------------------
@@ -59,6 +60,7 @@ class UnitModel:
     ``extras`` are optional add-on parts by name (``"trophy"``: the trophy
     launcher, ``"scanner"``: a helicopter's scanner box), rendered together
     with the body (see :meth:`SpriteBank.unit_body`, ``variant="base+extra"``).
+    ``waterline`` (ships) is the hull outline at the water line.
     ``lazy_variants`` are not pre-rendered by the warmup (short transitions).
     ``turret_variants`` are alternative turret models by name (the catapult
     truck's throwing arm: ``"empty"``, ``"fired"``, ``"return"``); names in
@@ -76,6 +78,9 @@ class UnitModel:
     extras: Dict[str, Model] = field(default_factory=dict)
     lazy_variants: Tuple[str, ...] = ()
     turret_variants: Dict[str, Model] = field(default_factory=dict)
+    #: ships (section 57): the hull outline at the water line, (x, y) in body
+    #: space, convex - the view hugs it with foam and casts the bow wave from it
+    waterline: Optional[List[Tuple[float, float]]] = None
 
     @property
     def rotors(self) -> List[Tuple[float, float, float, float, int]]:
@@ -1686,44 +1691,277 @@ def _flame_tank(f, P) -> UnitModel:
 # naval update (ARCHITECTURE.md section 45): oil tanker ship, harbor, sea oil rig
 # ---------------------------------------------------------------------------
 
-def _oil_tanker(f, P) -> UnitModel:
-    """A slow tanker ship: pointed hull, stern bridge, oil tanks on deck, a crane."""
-    coal = f == "coalition"
-    m = Model()
-    hullc = P.metal if coal else P.rust2
-    deck = P.main if coal else P.rust
-    pts = []
+# ---------------------------------------------------------------------------
+# naval look (section 57): hulls, ships and their water line
+# ---------------------------------------------------------------------------
+
+_NV_BOOT = (112, 42, 36)            # Coalition antifouling red under the boot-top
+_NV_BOOT_TOP = (40, 40, 42)         # the black boot-top stripe
+_NV_FOUL = (60, 48, 36)             # Raiders: fouled, rust-black bottom
+_NV_SOOT = (30, 28, 26)
+_NV_LIFEBOAT = (222, 112, 42)
+_NV_RAFT = (226, 222, 210)
+_NV_RUST = (140, 72, 40)
+_NV_RUST_DK = (82, 46, 30)
+_NV_NONSKID = (82, 86, 84)
+_NV_GREY = (128, 136, 138)          # Coalition haze grey
+_NV_GREY2 = (150, 156, 154)
+_NV_GREY3 = (90, 96, 100)
+_NV_TYRE = (30, 30, 30)
+
+
+class _Hull:
+    """A ship hull built from convex pieces: the antifouling boot, the main hull
+    aft of ``xq`` and a raised forecastle (``rise``) tapering to a raked bow at
+    ``xb``.  The sides flare from ``half_wl`` at the water line (z = 0) to
+    ``half`` at the deck (``zd``).  ``side`` / ``streak`` / ``plate`` hug the
+    flat midbody side (``xs`` + 1 .. ``xf``)."""
+
+    def __init__(self, m: Model, *, xs, xq, xf, xb, half, zd, rise, hullc, deckc, bootc,
+                 fdeckc=None, wl=1.5, boot_top=_NV_BOOT_TOP, transom=0.9, nose=0.55,
+                 blunt=False):
+        self.m, self.xs, self.xq, self.xf, self.xb = m, xs, xq, xf, xb
+        self.half, self.zd, self.rise, self.wl = half, zd, rise, wl
+        self.hw = half * 0.84
+        hw, tw = self.hw, transom
+        xm = xf + (xb - xf) * 0.55
+
+        def ring(z, hh, rake):
+            """Outline at height z (half beam hh); the stem rakes forward with z."""
+            st = xs + 0.6 - rake * 0.4
+            if blunt:
+                return [(st, -hh * tw), (xb - 1.4 + rake, -hh), (xb - 0.6 + rake, -hh * nose),
+                        (xb - 0.6 + rake, hh * nose), (xb - 1.4 + rake, hh), (st, hh * tw)]
+            return [(st, -hh * tw), (xf, -hh), (xm + rake * 0.3, -hh * 0.62),
+                    (xb - 3.4 + rake, 0.0), (xm + rake * 0.3, hh * 0.62), (xf, hh), (st, hh * tw)]
+
+        def lift(pts, z):
+            return [(x, y, z) for x, y in pts]
+        self.outline = ring(0.0, hw, 0.0)          # what the view's foam hugs
+        z1, z2 = wl * 0.55, wl
+        r1 = ring(z1, self.y_at(z1), 0.2)
+        r2 = ring(z2, self.y_at(z2), 0.4)
+        m.add(hull(lift(self.outline, 0.0) + lift(r1, z1), bootc))
+        m.add(hull(lift(r1, z1) + lift(r2, z2), boot_top))
+        if blunt:
+            top = ring(zd, half, 1.4)
+            m.add(hull(lift(r2, z2) + lift(top, zd), hullc))
+            ins = [(x + (0.6 if x < 0 else -0.6), y * (half - 0.6) / half) for x, y in top]
+            m.add(prism_z(ins, zd, zd + 0.3, deckc))
+            self.fz = self.dz = zd + 0.3
+            return
+        ywl = self.y_at(wl)
+        # main hull aft of the forecastle (flat sheer)
+        m.add(hull([(xs + 0.4, -ywl * tw, wl), (xq, -ywl, wl), (xq, ywl, wl),
+                    (xs + 0.4, ywl * tw, wl), (xs - 0.4, -half * tw, zd), (xq, -half, zd),
+                    (xq, half, zd), (xs - 0.4, half * tw, zd)], hullc))
+        # forecastle: raised, flared, raked stem
+        fz = zd + rise
+        bow_hw = half * nose
+        m.add(hull([(xq, -ywl, wl), (xf, -ywl, wl), (xm, -ywl * 0.6, wl),
+                    (xb - 3.0, 0.0, wl), (xm, ywl * 0.6, wl), (xf, ywl, wl), (xq, ywl, wl),
+                    (xq, -half, fz), (xf, -half, fz), (xm + 1.0, -bow_hw * 1.25, fz),
+                    (xb, 0.0, fz), (xm + 1.0, bow_hw * 1.25, fz), (xf, half, fz),
+                    (xq, half, fz)], hullc))
+        ins = 0.6
+        m.add(prism_z([(xs + 0.2, -(half * tw - ins)), (xq, -(half - ins)), (xq, half - ins),
+                       (xs + 0.2, half * tw - ins)], zd, zd + 0.3, deckc))
+        m.add(prism_z([(xq, -(half - ins)), (xf, -(half - ins)),
+                       (xm + 1.0, -(bow_hw * 1.25 - ins)), (xb - 1.6, 0.0),
+                       (xm + 1.0, bow_hw * 1.25 - ins), (xf, half - ins), (xq, half - ins)],
+                      fz, fz + 0.3, fdeckc or deckc))
+        self.fz = fz + 0.3
+        self.dz = zd + 0.3
+
+    def y_at(self, z: float) -> float:
+        """Half beam of the flat midbody at height ``z``."""
+        return self.hw + (self.half - self.hw) * max(0.0, min(1.0, z / self.zd))
+
+    def side(self, x0, x1, z0, z1, s, color, out=0.08, th=0.16, **kw) -> None:
+        """A thin plate lying on the side ``s`` (-1 port / +1 starboard)."""
+        y0, y1 = self.y_at(z0) + out, self.y_at(z1) + out
+        pts = []
+        for x in (x0, x1):
+            for (y, z) in ((y0, z0), (y1, z1)):
+                pts += [(x, s * y, z), (x, s * (y + th), z)]
+        self.m.add(hull(pts, color, outline=False, **kw))
+
+    def streak(self, x, s, ztop, length, color, w=0.9) -> None:
+        self.side(x, x + w, max(0.05, ztop - length), ztop, s, color, out=0.1)
+
+    def rail(self, x0, x1, s, z, color, posts=3, y=None, h=1.5) -> None:
+        """Deck railing along a side: a top rail and a few posts."""
+        yy = s * ((self.half - 0.5) if y is None else y)
+        self.m.add(beam((x0, yy, z + h), (x1, yy, z + h), 0.3, 0.3, color, outline=False,
+                        fragile=True))
+        for i in range(posts):
+            x = x0 + (x1 - x0) * (i + 0.5) / posts
+            self.m.add(beam((x, yy, z), (x, yy, z + h), 0.25, 0.25, color, outline=False,
+                            fragile=True))
+
+
+def _weather(H: _Hull, rng, coal: bool, n: int, x0: float, x1: float) -> None:
+    """Rust streaks running down the hull sides from the deck edge / scuppers."""
     for s in (-1, 1):
-        pts += [(-17.0, 6.4 * s, 0.6), (8.0, 7.2 * s, 0.6), (-17.5, 7.0 * s, 5.0),
-                (8.0, 8.4 * s, 5.0)]
-    pts += [(21.0, 0.0, 0.6), (22.5, 0.0, 5.0), (15.0, 4.6, 5.0), (15.0, -4.6, 5.0),
-            (14.0, 4.0, 0.6), (14.0, -4.0, 0.6)]
-    m.add(hull(pts, hullc))
-    m.add(box_at(-16.5, -6.6, 2.6, 8.0, 6.6, 3.1, (0, 0, 0), team=True))       # team band
-    m.add(prism_z([(-17.5, -7.0), (8.0, -8.4), (15.0, -4.6), (22.5, 0.0), (15.0, 4.6),
-                   (8.0, 8.4), (-17.5, 7.0)], 5.0, 5.8, deck))                  # main deck
-    # stern bridge house
-    m.add(box_at(-16.0, -5.4, 5.8, -8.0, 5.4, 11.4, P.concrete if coal else P.rust3))
-    m.add(box_at(-15.0, -6.0, 11.4, -8.4, 6.0, 12.4, P.dark))
-    m.add(box_at(-8.2, -4.6, 8.0, -7.8, 4.6, 10.4, P.glass, shine=0.9))
-    m.add(cylinder(1.6, 5.0, 8, P.metal2 if coal else P.rust3, x=-12.0, y=3.0, z=12.4))
-    m.add(cylinder(1.6, 1.0, 8, (0, 0, 0), x=-12.0, y=3.0, z=16.6, team=True))
-    # cargo tanks (segments along x, team bands)
-    for cx in (-3.0, 3.6):
-        m.add(cyl_between((cx - 2.2, 0, 8.6), (cx + 2.2, 0, 8.6), 4.6, 12,
-                          P.metal2 if coal else P.rust, ))
-        m.add(cyl_between((cx - 0.4, 0, 8.6), (cx + 0.4, 0, 8.6), 4.8, 12, (0, 0, 0), team=True))
-    m.add(beam((-7.0, 0, 6.8), (11.0, 0, 6.8), 1.4, 1.2, P.dark))               # pipe run
-    # deck crane at the bow side (its arm folds for transport mode in the HUD text only)
-    m.add(cylinder(1.8, 6.0, 8, P.hazard, x=11.0, y=-4.4, z=5.8))
-    m.add(beam((11.0, -4.4, 11.4), (17.0, -1.5, 9.0), 1.2, 1.2, P.metal2))
-    m.add(cyl_between((17.0, -1.5, 9.0), (17.0, -1.5, 6.2), 0.25, 4, P.black))
-    m.add(box_at(16.2, -2.3, 5.8, 17.8, -0.7, 6.4, P.hazard))
-    for x in (-14.0, 0.0, 12.0):                                                  # bollards
-        for s in (-1, 1):
-            m.add(cylinder(0.7, 1.4, 6, P.dark, x=x, y=s * 6.6, z=5.8))
-    m.add(cyl_between((-12.0, 0, 16.6), (-12.0, 0, 20.0), 0.2, 4, P.metal2, fragile=True))
-    return UnitModel(body=m, muzzle=(20.0, 6.0))
+        for _ in range(n):
+            x = rng.uniform(x0, x1)
+            ln = rng.uniform(0.35, 0.8) * (H.zd - H.wl)
+            col = mix(_NV_RUST, _NV_RUST_DK, rng.uniform(0.0, 0.6)) if not coal else \
+                mix(_NV_RUST, (110, 108, 100), rng.uniform(0.3, 0.6))
+            H.streak(x, s, H.zd - 0.1, ln, col, w=rng.uniform(0.5, 1.1))
+
+
+def _plating(H: _Hull, rng, coal: bool, base, x0: float, x1: float) -> None:
+    """Plating: a seam along the midbody; the Raiders weld on odd patch plates."""
+    seam = mix(base, (20, 20, 20), 0.35)
+    zc = H.wl + (H.zd - H.wl) * 0.5
+    for s in (-1, 1):
+        H.side(x0, x1, zc, zc + 0.3, s, seam, out=0.05, th=0.08)
+        if coal:
+            continue
+        x = x0 + rng.uniform(0, 3)
+        while x < x1 - 3:
+            w = rng.uniform(2.5, 5.5)
+            z0 = rng.uniform(H.wl + 0.2, zc)
+            z1 = min(H.zd - 0.3, z0 + rng.uniform(1.4, 2.6))
+            H.side(x, min(x1, x + w), z0, z1, s, _rusty(rng, base), out=0.18, th=0.2)
+            x += w + rng.uniform(1.5, 5.0)
+
+
+def _lifeboat(m: Model, x: float, y: float, z: float, col, ln: float = 3.6) -> None:
+    m.add(hull([(x - ln / 2, y - 0.9, z), (x + ln / 2, y - 0.6, z), (x + ln / 2, y + 0.6, z),
+                (x - ln / 2, y + 0.9, z), (x - ln / 2 + 0.3, y - 0.8, z + 1.3),
+                (x + ln / 2 - 0.4, y - 0.4, z + 1.3), (x + ln / 2 - 0.4, y + 0.4, z + 1.3),
+                (x - ln / 2 + 0.3, y + 0.8, z + 1.3)], col, fragile=True))
+
+
+def _funnel(m: Model, x: float, y: float, z: float, r: float, h: float, col, coal: bool,
+            team_band: bool = True) -> None:
+    """A funnel with a team band and a sooty top."""
+    m.add(frustum(r, r * 0.9, h, 8, col, x=x, y=y, z=z))
+    if team_band:
+        m.add(frustum(r * 0.92, r * 0.9, h * 0.18, 8, (0, 0, 0), x=x, y=y, z=z + h * 0.55,
+                      team=True))
+    m.add(frustum(r * 0.9, r * 0.86, h * 0.2, 8, _NV_SOOT, x=x, y=y, z=z + h))
+    m.add(cylinder(r * 0.55, 0.15, 6, (12, 12, 12), x=x, y=y, z=z + h * 1.2, outline=False))
+
+
+def _sooty(m: Model, x: float, y: float, z: float, r: float, h: float, col) -> None:
+    """A Raider's exhaust stack: a pipe with a black, burnt top."""
+    m.add(cylinder(r, h, 6, col, x=x, y=y, z=z))
+    m.add(cylinder(r * 1.05, h * 0.25, 6, _NV_SOOT, x=x, y=y, z=z + h * 0.8))
+
+
+def _tyres(H: _Hull, xs: List[float], z: float) -> None:
+    """Old tyres hung over the side as fenders (Raiders)."""
+    for s in (-1, 1):
+        for x in xs:
+            y = s * (H.y_at(z) + 0.5)
+            H.m.add(cyl_between((x, y - 0.35 * s, z), (x, y + 0.35 * s, z), 0.9, 6, _NV_TYRE,
+                                fragile=True))
+
+
+def _oil_tanker(f, P) -> UnitModel:
+    """Oil tanker (section 57): a long flat-decked hull with a flared, raised
+    forecastle, a stern accommodation block with a bridge and wings, funnel,
+    lifeboats, a cargo pipe run with a catwalk, tank hatches, a manifold with
+    the deck crane and an anchor windlass.  Raiders: a rusty slop barge with
+    welded patch plates, tyre fenders, a corrugated shack and a sooty stack."""
+    coal = f == "coalition"
+    rng = random.Random(5701 if coal else 5702)
+    m = Model()
+    hullc = (70, 76, 80) if coal else P.rust2
+    deckc = (96, 104, 76) if coal else mix(P.rust, P.dark, 0.25)
+    H = _Hull(m, xs=-18.0, xq=10.0, xf=12.0, xb=23.0, half=8.2, zd=4.6, rise=1.2, nose=0.42,
+              hullc=hullc, deckc=deckc, bootc=_NV_BOOT if coal else _NV_FOUL,
+              boot_top=_NV_BOOT_TOP if coal else (52, 44, 36))
+    _plating(H, rng, coal, hullc, -16.0, 11.0)
+    _weather(H, rng, coal, 3 if coal else 6, -15.0, 10.0)
+    # team stripe along the sheer
+    for s in (-1, 1):
+        H.side(-17.0, 10.0, H.zd - 0.9, H.zd - 0.3, s, (0, 0, 0), out=0.12, th=0.1, team=True)
+    dz = H.dz
+    # hawse pipes / anchors with rust running down
+    for s in (-1, 1):
+        H.side(10.4, 11.6, H.zd + 0.2, H.zd + 1.0, s, P.black, out=0.12)
+        H.streak(10.6, s, H.zd + 0.2, 3.2, _NV_RUST)
+    # windlass + bow mast on the forecastle
+    for s in (-1, 1):
+        m.add(cylinder(0.8, 1.0, 6, P.dark, x=13.6, y=s * 2.2, z=H.fz))
+    m.add(cyl_between((17.0, 0, H.fz), (17.0, 0, H.fz + 6.0), 0.25, 4, P.metal2, fragile=True))
+    # cargo deck: pipe run, catwalk, hatches, manifold
+    pipe = (150, 66, 48) if coal else P.metal2
+    for y in (-1.6, 1.6):
+        m.add(cyl_between((-8.0, y, dz + 0.5), (9.6, y, dz + 0.5), 0.45, 5, pipe,
+                          outline=False))
+    m.add(beam((-8.0, 0.0, dz + 1.8), (9.6, 0.0, dz + 1.8), 1.2, 0.3, P.metal2 if coal
+               else P.rust3))
+    for x in (-6.5, -2.0, 2.5, 7.0):
+        m.add(beam((x, 0.0, dz), (x, 0.0, dz + 1.8), 0.4, 0.4, P.dark, outline=False))
+        if coal or x != 2.5:
+            for s in (-1, 1):
+                m.add(cylinder(0.9, 0.7, 8, P.metal2 if coal else _rusty(rng, P.rust),
+                               x=x + 1.4, y=s * 4.6, z=dz))
+    # manifold: cross pipes and valves amidships
+    m.add(cyl_between((1.2, -6.8, dz + 0.6), (1.2, 6.8, dz + 0.6), 0.4, 5, pipe, outline=False))
+    for s in (-1, 1):
+        m.add(cylinder(0.6, 0.6, 6, P.red if coal else P.hazard, x=1.2, y=s * 6.0, z=dz + 0.6))
+    # Raiders: mismatched scrap tanks welded onto the deck
+    if not coal:
+        for (cx, cy, r, col) in ((-4.0, -4.2, 1.8, P.blue), (5.0, 4.2, 2.0, P.rust3),
+                                 (8.0, -4.6, 1.5, P.metal)):
+            m.add(cyl_between((cx - 2.2, cy, dz + r), (cx + 2.2, cy, dz + r), r, 8, col))
+        m.add(_barrel(-7.2, 5.6, dz, P, P.olive, r=1.1, h=2.4))
+        m.add(_barrel(-7.0, 3.4, dz, P, r=1.1, h=2.4))
+    # deck crane at the manifold (the tanker's crane)
+    craneb = P.hazard if coal else P.rust3
+    m.add(cylinder(1.2, 5.0, 8, craneb, x=6.0, y=-5.0, z=dz))
+    m.add(box_at(5.0, -6.0, dz + 5.0, 7.4, -4.0, dz + 6.4, P.dark if coal else P.rust2))
+    m.add(beam((6.4, -5.0, dz + 6.2), (13.0, -2.0, dz + 9.0), 0.9, 0.9, craneb))
+    m.add(cyl_between((13.0, -2.0, dz + 9.0), (13.0, -2.0, dz + 3.0), 0.12, 4, P.black,
+                      outline=False))
+    m.add(box_at(12.4, -2.6, dz + 2.2, 13.6, -1.4, dz + 3.0, P.hazard))
+    # accommodation block + bridge
+    sup = P.white if coal else P.rust3
+    sup2 = mix(sup, P.concrete, 0.4) if coal else P.plate
+    m.add(box_at(-17.2, -6.2, dz, -9.0, 6.2, dz + 4.0, sup2))
+    m.add(box_at(-16.6, -5.2, dz + 4.0, -9.6, 5.2, dz + 7.5, sup))
+    m.add(box_at(-15.6, -7.4, dz + 7.5, -9.4, 7.4, dz + 8.0, P.dark))                 # wings
+    m.add(box_at(-15.0, -4.8, dz + 8.0, -9.8, 4.8, dz + 10.75, sup))
+    m.add(box_at(-9.9, -4.4, dz + 8.75, -9.7, 4.4, dz + 10.0, P.glass, shine=0.9))      # windows
+    for s in (-1, 1):
+        m.add(box_at(-14.6, s * 4.8 - 0.1, dz + 8.75, -10.4, s * 4.8 + 0.1, dz + 10.0, P.glass,
+                     shine=0.6, outline=False))
+    for y in (-3.0, -1.0, 1.0, 3.0):                                          # portholes
+        m.add(box_at(-9.1, y - 0.4, dz + 1.75, -8.9, y + 0.4, dz + 2.75, P.dark, outline=False))
+    m.add(box_at(-15.4, -5.2, dz + 10.75, -9.4, 5.2, dz + 11.25, mix(sup, P.concrete3, 0.45)))
+    if not coal:   # corrugated sheet shack roof
+        for i in range(4):
+            y = -4.4 + i * 2.6
+            m.add(box_at(-15.6, y, dz + 11.25, -9.2, y + 1.4, dz + 11.75, _rusty(rng, P.rust)))
+    # mast with radar
+    m.add(cyl_between((-12.0, 0, dz + 11.25), (-12.0, 0, dz + 17.5), 0.3, 4, P.metal2,
+                      fragile=True))
+    m.add(box_at(-12.4, -2.0, dz + 15.75, -11.6, 2.0, dz + 16.25, P.metal2, fragile=True))
+    m.add(cylinder(0.8, 0.6, 6, P.white if coal else P.metal, x=-13.4, y=0, z=dz + 11.25))
+    # lifeboats on their davits
+    for s in (-1, 1):
+        _lifeboat(m, -12.6, s * 6.9, dz + 4.25, _NV_LIFEBOAT if coal else _rusty(rng, P.hazard))
+        m.add(beam((-14.2, s * 6.0, dz + 4.0), (-14.2, s * 7.0, dz + 6.5), 0.3, 0.3, P.dark,
+                   outline=False))
+    # funnel
+    if coal:
+        _funnel(m, -16.0, 0.0, dz + 4.0, 1.8, 7.0, sup, coal)
+    else:
+        _sooty(m, -16.2, -1.6, dz + 4.0, 1.0, 8.0, P.metal)
+        _sooty(m, -16.0, 1.8, dz + 4.0, 0.8, 6.4, P.rust3)
+        m.add(cylinder(1.6, 0.5, 6, (0, 0, 0), x=-16.0, y=1.8, z=dz + 7.5, team=True))
+        _tyres(H, [-11.0, -3.0, 5.0], H.zd - 1.2)
+    # stern bollards + aft rail
+    for s in (-1, 1):
+        m.add(cylinder(0.55, 1.0, 6, P.dark, x=-17.4, y=s * 4.0, z=dz))
+        H.rail(-8.0, 9.6, s, dz, P.metal2 if coal else P.rust3, posts=3)
+    return UnitModel(body=m, muzzle=(20.0, 6.0), waterline=H.outline)
 
 
 #: the Corvette's hull is 20% longer than first drawn
@@ -1731,163 +1969,465 @@ CORVETTE_LENGTH = 1.2
 
 
 def _corvette(f, P) -> UnitModel:
-    """The Coalition's Corvette: a lean grey hull, a bridge, a rotating auto cannon."""
+    """The Corvette (section 57): a lean haze-grey patrol hull with a raised
+    forecastle and the gun turret on it, an angular bridge block with a mast,
+    radar and funnel, life-raft canisters, a mine rail at the stern and a
+    hull number; light rust streaks only."""
+    coal = f == "coalition"
+    rng = random.Random(5711)
     m = Model()
-    pts = []
-    for sd in (-1, 1):
-        pts += [(-14.0, 5.4 * sd, 0.6), (6.0, 6.2 * sd, 0.6), (-14.5, 5.8 * sd, 4.4),
-                (6.0, 6.8 * sd, 4.4)]
-    pts += [(19.0, 0.0, 0.6), (20.5, 0.0, 4.4), (12.0, 3.8, 4.4), (12.0, -3.8, 4.4),
-            (11.0, 3.2, 0.6), (11.0, -3.2, 0.6)]
-    m.add(hull(pts, P.metal))
-    m.add(box_at(-13.5, -5.6, 2.4, 7.0, 5.6, 2.9, (0, 0, 0), team=True))          # team band
-    m.add(prism_z([(-14.5, -5.8), (6.0, -6.8), (12.0, -3.8), (20.5, 0.0), (12.0, 3.8),
-                   (6.0, 6.8), (-14.5, 5.8)], 4.4, 5.0, P.main))                    # deck
-    m.add(box_at(-9.0, -4.0, 5.0, 0.0, 4.0, 9.4, P.concrete))                       # bridge
-    m.add(box_at(-8.0, -4.4, 9.4, -1.0, 4.4, 10.2, P.dark))
-    m.add(box_at(-0.4, -3.2, 6.4, 0.2, 3.2, 8.8, P.glass, shine=0.9))
-    m.add(cylinder(1.2, 4.0, 8, P.metal2, x=-5.0, y=0.0, z=10.2))                   # funnel
-    m.add(cyl_between((-5.0, 0, 14.0), (-5.0, 0, 17.0), 0.2, 4, P.metal2, fragile=True))
-    m.add(box_at(-13.0, -2.6, 5.0, -10.0, 2.6, 6.2, P.hazard))                      # stern rail
-    for x in (-11.0, 3.0):
-        for sd in (-1, 1):
-            m.add(cylinder(0.6, 1.3, 6, P.dark, x=x, y=sd * 6.2, z=4.6))
+    hullc = _NV_GREY if coal else P.rust2
+    H = _Hull(m, xs=-14.5, xq=5.0, xf=8.0, xb=20.5, half=6.6, zd=4.2, rise=1.0,
+              hullc=hullc, deckc=_NV_NONSKID, bootc=_NV_BOOT, nose=0.5)
+    _plating(H, rng, coal, hullc, -13.0, 4.0)
+    _weather(H, rng, coal, 2, -12.0, 4.0)
+    dz = H.dz
+    for s in (-1, 1):
+        H.side(-13.6, 4.6, H.zd - 0.8, H.zd - 0.3, s, (0, 0, 0), out=0.12, th=0.1, team=True)
+        # hull number: two white digits near the bow
+        H.side(6.0, 6.5, 1.8, 3.4, s, P.white, out=0.12)
+        H.side(6.9, 7.6, 1.8, 3.4, s, P.white, out=0.12)
+        H.side(7.4, 8.4, H.zd + 0.2, H.zd + 0.9, s, P.black, out=0.12)              # hawse
+        H.streak(7.6, s, H.zd + 0.2, 2.4, mix(_NV_RUST, _NV_GREY, 0.4))
+    # bridge block: angled faces (stealthy), bridge windows, wings
+    sup = _NV_GREY2 if coal else P.rust3
+    m.add(tapered_box(10.0, 9.6, 9.0, 8.4, 3.4, sup, x=-4.0, z=dz))
+    m.add(tapered_box(7.6, 8.0, 6.0, 6.8, 2.8, sup, x=-2.8, z=dz + 3.4, dx=-0.4))
+    m.add(box_at(0.4, -3.4, dz + 4.4, 0.6, 3.4, dz + 5.6, P.glass, shine=0.9, outline=False))
+    m.add(box_at(-6.2, -4.8, dz + 6.2, -0.4, 4.8, dz + 6.6, _NV_GREY3))
+    # mast: tripod, yard and a radar bar
+    m.add(cyl_between((-4.0, 0, dz + 6.6), (-4.0, 0, dz + 13.0), 0.35, 4, _NV_GREY2))
+    for s in (-1, 1):
+        m.add(cyl_between((-5.6, s * 2.4, dz + 6.6), (-4.0, 0, dz + 11.0), 0.2, 4, _NV_GREY2,
+                          outline=False))
+    m.add(box_at(-4.3, -2.2, dz + 11.0, -3.7, 2.2, dz + 11.3, P.dark, fragile=True))
+    m.add(box_at(-4.6, -1.6, dz + 13.0, -3.4, 1.6, dz + 13.6, P.dark, fragile=True))
+    m.add(dome(0.9, 0.9, 6, 2, P.white, x=-6.0, y=0, z=dz + 6.6))
+    # funnel aft of the bridge
+    _funnel(m, -10.0, 0.0, dz, 1.6, 4.6, sup, coal)
+    # life-raft canisters, aft deckhouse with a small gun mount
+    for s in (-1, 1):
+        for x in (-8.2, -7.0):
+            m.add(cyl_between((x, s * 5.0, dz + 0.6), (x + 0.9, s * 5.0, dz + 0.6), 0.55, 6,
+                              _NV_RAFT, fragile=True))
+        H.rail(-14.0, -10.0, s, dz, _NV_GREY2, posts=2)
+        H.rail(5.5, 14.0, s, H.fz, _NV_GREY2, posts=2, y=4.8)
+    m.add(box_at(-13.0, -3.0, dz, -11.6, 3.0, dz + 1.6, sup))
+    m.add(cylinder(1.0, 1.0, 6, P.gun, x=-12.3, y=0, z=dz + 1.6))
+    m.add(cyl_between((-12.3, 0, dz + 2.2), (-15.0, 0, dz + 2.4), 0.2, 4, P.gun))
+    # mine rails at the stern
+    for s in (-1, 1):
+        m.add(beam((-14.4, s * 3.8, dz + 0.3), (-10.0, s * 3.8, dz + 0.3), 0.5, 0.3, P.dark,
+                   outline=False))
+        m.add(dome(0.8, 0.8, 6, 2, P.black, x=-12.6, y=s * 3.8, z=dz + 0.4))
+    # windlass on the forecastle
+    for s in (-1, 1):
+        m.add(cylinder(0.6, 0.7, 6, P.dark, x=14.2, y=s * 1.6, z=H.fz))
+    # gun turret: angular shield and a single long barrel
     t = Model()
-    t.add(cylinder(2.6, 2.2, 10, P.metal2, x=0.0, y=0.0, z=0.0))
-    t.add(box_at(-1.8, -2.0, 2.2, 1.8, 2.0, 4.2, P.main))
-    t.add(cyl_between((1.0, -0.7, 3.4), (7.8, -0.7, 3.4), 0.45, 6, P.dark))
-    t.add(cyl_between((1.0, 0.7, 3.4), (7.8, 0.7, 3.4), 0.45, 6, P.dark))
-    # 20% longer hull (user request): stretch the body along the ship's axis only
-    return UnitModel(body=m.scale(CORVETTE_LENGTH, 1.0, 1.0), turret=t,
-                     turret_mount=(11.0 * CORVETTE_LENGTH, 0.0),
-                     muzzle=(18.0 * CORVETTE_LENGTH, 8.0))
+    tz = H.fz
+    tc = _NV_GREY2 if coal else P.rust3
+    t.add(cylinder(2.8, 0.8, 10, _NV_GREY3, z=tz))
+    t.add(hull([(-2.6, -2.4, tz + 0.8), (-2.6, 2.4, tz + 0.8), (2.4, -1.8, tz + 0.8),
+                (2.4, 1.8, tz + 0.8), (3.4, 0.0, tz + 0.8), (-2.4, -2.0, tz + 3.4),
+                (-2.4, 2.0, tz + 3.4), (1.6, -1.2, tz + 3.2), (1.6, 1.2, tz + 3.2),
+                (2.4, 0.0, tz + 2.6)], tc))
+    t.add(box_at(-2.5, -1.2, tz + 3.3, -1.2, 1.2, tz + 3.6, (0, 0, 0), team=True))
+    t.add(cyl_between((2.4, 0, tz + 1.9), (9.0, 0, tz + 2.3), 0.45, 6, P.gun))
+    t.add(cyl_between((8.2, 0, tz + 2.25), (9.4, 0, tz + 2.35), 0.62, 6, P.gun))
+    # 20% longer hull (user request): stretch the body and its outline along the ship's axis
+    # only; the turret keeps its size, mount and muzzle move with the hull
+    L = CORVETTE_LENGTH
+    return UnitModel(body=m.scale(L, 1.0, 1.0), turret=t, turret_mount=(11.0 * L, 0.0),
+                     muzzle=(20.4 * L, tz + 2.35),
+                     waterline=[(x * L, y) for x, y in H.outline])
 
 
 def _u_boat(f, P) -> UnitModel:
-    """The Raiders' submarine: a rusty cigar hull low in the water, a conning tower
-    with a periscope and a patched stern fin."""
+    """The U-Boat (section 57): a long, low cigar hull awash, a flat deck casing
+    with limber holes, a streamlined conning tower with periscope and snorkel,
+    a deck gun, diving planes, a cross-shaped stern with rudder and a welded,
+    rust-streaked skin.  Variant ``sub`` (submerged; the view draws the dark
+    hull under the water): only the periscope and the snorkel head."""
+    coal = f == "coalition"
+    rng = random.Random(5721)
     m = Model()
-    pts = []
-    for sd in (-1, 1):
-        pts += [(-16.0, 3.2 * sd, 0.4), (10.0, 4.4 * sd, 0.4), (-16.5, 3.0 * sd, 3.8),
-                (10.0, 4.6 * sd, 3.8)]
-    pts += [(21.0, 0.0, 0.4), (21.0, 0.0, 3.0), (15.0, 3.4, 3.8), (15.0, -3.4, 3.8),
-            (14.0, 3.0, 0.4), (14.0, -3.0, 0.4)]
-    m.add(hull(pts, P.rust2))
-    m.add(box_at(-15.0, -3.4, 2.0, 12.0, 3.4, 2.5, (0, 0, 0), team=True))         # team band
-    m.add(prism_z([(-16.5, -3.0), (10.0, -4.6), (15.0, -3.4), (21.0, 0.0), (15.0, 3.4),
-                   (10.0, 4.6), (-16.5, 3.0)], 3.8, 4.4, P.rust))                   # back
-    m.add(box_at(-4.0, -2.2, 4.4, 4.0, 2.2, 9.0, P.rust3))                          # conning tower
-    m.add(box_at(-3.0, -2.5, 9.0, 3.2, 2.5, 9.6, P.dark))
-    m.add(cyl_between((1.0, 0, 9.6), (1.0, 0, 15.0), 0.3, 6, P.metal2, fragile=True))   # periscope
-    m.add(box_at(0.4, -0.4, 14.4, 2.4, 0.4, 15.0, P.black))
-    m.add(box_at(-17.0, -0.5, 3.8, -13.0, 0.5, 8.4, P.rust3))                       # stern fin
-    m.add(box_at(-18.0, -4.6, 2.0, -15.0, 4.6, 2.6, P.rust3))                       # diving planes
-    m.add(box_at(8.0, -1.0, 3.8, 14.0, 1.0, 4.4, P.hazard))                         # torpedo hatch
-    return UnitModel(body=m, muzzle=(20.0, 3.4))
+    skin = P.metal if coal else (74, 62, 54)
+    skin2 = mix(skin, (30, 28, 26), 0.25)
+    x0, x1 = -16.5, 21.0
+    # pressure hull: an elongated octagon section, tapering at both ends
+    sec = [(0.0, 3.0), (1.2, 4.2), (2.6, 4.4), (3.4, 3.6), (3.9, 1.8)]
+
+    def ring(x, k, zk=1.0):
+        return [(x, s * w * k, z * zk) for (z, w) in sec for s in (-1, 1)]
+    m.add(hull(ring(-11.0, 0.95) + ring(12.0, 1.0), skin))
+    m.add(hull(ring(12.0, 1.0) + ring(17.0, 0.7, 0.92) + [(x1, 0.0, 0.3), (x1 - 0.4, 0.0, 2.2),
+                                                         (x1 - 1.6, 0.0, 3.0)], skin))
+    m.add(hull(ring(-11.0, 0.95) + ring(-14.5, 0.55, 0.8) + [(x0, 0.0, 0.4),
+                                                            (x0, 0.0, 2.2)], skin2))
+    # water line outline for the view (the hull at z = 0)
+    outline = [(x0 + 0.4, -1.4), (-11.0, -2.9), (12.0, -3.0), (17.0, -2.0), (x1 - 0.6, 0.0),
+               (17.0, 2.0), (12.0, 3.0), (-11.0, 2.9), (x0 + 0.4, 1.4)]
+    # deck casing with limber holes
+    m.add(box_at(-12.0, -1.7, 3.8, 15.0, 1.7, 4.4, mix(skin, P.wood, 0.25) if coal
+                 else (104, 84, 66)))
+    for s in (-1, 1):
+        for i in range(9):
+            x = -10.0 + i * 2.6
+            m.add(box_at(x, s * 1.72 - 0.06, 3.9, x + 1.2, s * 1.72 + 0.06, 4.2, _NV_SOOT,
+                         outline=False))
+    # welded patches and rust streaks on the skin
+    for s in (-1, 1):
+        for _ in range(4 if not coal else 1):
+            x = rng.uniform(-10.0, 10.0)
+            m.add(box_at(x, s * 4.3, 1.6, x + rng.uniform(1.6, 3.4), s * 4.45, 3.0,
+                         mix(_rusty(rng, P.rust), skin, 0.45) if not coal else P.metal2,
+                         outline=False))
+        for _ in range(5):
+            x = rng.uniform(-10.0, 11.0)
+            m.add(box_at(x, s * 4.42, rng.uniform(1.0, 2.0), x + 0.6, s * 4.52, 3.3,
+                         mix(_NV_RUST, _NV_RUST_DK, rng.uniform(0, 0.6)), outline=False))
+        m.add(box_at(-6.0, s * 4.46, 2.6, 6.0, s * 4.56, 3.0, (0, 0, 0), team=True,
+                     outline=False))
+    # bow diving planes, stern cross with rudder and planes, prop guard
+    for s in (-1, 1):
+        m.add(box_at(13.0, s * 3.2, 2.4, 15.0, s * 5.4, 2.7, skin2))
+        m.add(box_at(-16.4, s * 1.0, 1.6, -14.0, s * 4.6, 1.9, skin2))
+    m.add(box_at(-16.8, -0.25, 0.2, -14.0, 0.25, 4.4, skin2))
+    m.add(cyl_between((x0 - 0.6, 0, 1.2), (x0 + 0.2, 0, 1.2), 1.2, 6, P.dark))
+    # conning tower: rounded front, tapering aft, open bridge on top
+    tower = P.rust if not coal else P.metal2
+    m.add(hull([(-5.0, -1.0, 4.4), (-5.0, 1.0, 4.4), (1.0, -2.4, 4.4), (1.0, 2.4, 4.4),
+                (3.4, -1.4, 4.4), (3.4, 1.4, 4.4), (4.2, 0.0, 4.4),
+                (-4.2, -0.9, 10.6), (-4.2, 0.9, 10.6), (0.8, -2.1, 11.0), (0.8, 2.1, 11.0),
+                (2.8, -1.2, 11.0), (2.8, 1.2, 11.0), (3.4, 0.0, 11.0)], tower))
+    m.add(box_at(-2.6, -1.4, 10.8, 2.0, 1.4, 11.1, _NV_SOOT, outline=False))        # cockpit
+    m.add(box_at(-0.4, -2.3, 10.2, 3.0, 2.3, 10.5, mix(tower, P.metal, 0.5)))       # rim
+    for s in (-1, 1):
+        m.add(box_at(-1.0, s * 2.05, 8.2, 1.6, s * 2.25, 9.2, (0, 0, 0), team=True,
+                     outline=False))
+        for k in range(3):
+            x = -3.6 + k * 2.0 + rng.uniform(0, 0.6)
+            m.add(box_at(x, s * (1.9 + 0.1), 4.6, x + 0.5, s * (2.0 + 0.1),
+                         rng.uniform(7.0, 10.2), mix(_NV_RUST_DK, tower, 0.3),
+                         outline=False))
+    # periscope + snorkel + antenna
+    m.add(cyl_between((1.0, 0.3, 11.0), (1.0, 0.3, 16.6), 0.3, 6, P.metal2, fragile=True))
+    m.add(box_at(0.6, -0.1, 16.0, 1.8, 0.7, 16.6, P.black))
+    m.add(cyl_between((-1.6, -0.4, 11.0), (-1.6, -0.4, 14.8), 0.45, 6, P.dark))
+    m.add(box_at(-2.2, -1.0, 14.8, -1.0, 0.2, 15.4, P.dark))
+    m.add(cyl_between((-3.6, 0.4, 10.6), (-3.6, 0.4, 14.4), 0.12, 4, P.metal2, outline=False,
+                      fragile=True))
+    # deck gun forward of the tower (scrap mount)
+    m.add(cylinder(1.0, 1.2, 6, P.gun, x=7.0, y=0, z=4.4))
+    m.add(box_at(6.2, -0.9, 5.6, 8.0, 0.9, 6.8, P.rust3 if not coal else P.metal2))
+    m.add(cyl_between((8.0, 0, 6.2), (12.6, 0, 6.6), 0.32, 5, P.gun))
+    # torpedo loading hatch + a hazard plate
+    m.add(box_at(9.6, -1.0, 4.4, 11.6, 1.0, 4.7, P.metal2 if coal else (120, 96, 70)))
+    m.add(box_at(-9.0, -0.8, 4.4, -7.6, 0.8, 4.7, P.dark))
+    # the submerged look: periscope + snorkel head over the water
+    sub = Model([cyl_between((1.0, 0.3, 0.0), (1.0, 0.3, 6.0), 0.3, 6, P.metal2),
+                 box_at(0.6, -0.1, 5.4, 1.8, 0.7, 6.0, P.black),
+                 cyl_between((-1.6, -0.4, 0.0), (-1.6, -0.4, 3.6), 0.45, 6, P.dark),
+                 box_at(-2.2, -1.0, 3.6, -1.0, 0.2, 4.2, P.dark),
+                 box_at(-1.9, -0.3, 2.0, -1.3, 0.3, 2.4, (0, 0, 0), team=True),
+                 box_at(-3.0, -1.0, 0.0, 2.6, 1.0, 0.4, mix(skin, (20, 40, 46), 0.5),
+                        outline=False)])
+    return UnitModel(body=m, muzzle=(20.0, 3.4), waterline=outline, variants={"sub": sub},
+                     lazy_variants=("sub",))
 
 
 def _landing_craft(f, P) -> UnitModel:
-    """Transport boat (section 52): a flat, open well deck between high side walls,
-    a bow ramp, a small stern wheelhouse and a twin flak gun on a ring behind it.
-    Extras ``load1`` .. ``load3``: crates / vehicles' outlines and troops on deck."""
+    """Transport boat (sections 52, 57): a flat-bottomed hull with high, ribbed
+    side walls round an open well deck (anti-skid grid, tie-downs), a raised
+    bow ramp with hazard chevrons and chains, a stern wheelhouse with windows,
+    mast and exhausts, and the twin flak gun on its roof.  Raiders: rust,
+    patch plates and tyre fenders.  Extras ``load1`` .. ``load3``: tarped
+    vehicles, crates and troops on deck."""
     coal = f == "coalition"
+    rng = random.Random(5731 if coal else 5732)
     m = Model()
-    hullc = P.metal if coal else P.rust2
+    hullc = (84, 92, 70) if coal else P.rust2
     side = P.main if coal else P.rust
-    deck = P.dark if coal else P.rust3
-    pts = []
+    deck = (70, 72, 66) if coal else mix(P.rust3, P.dark, 0.45)
+    H = _Hull(m, xs=-19.5, xq=15.0, xf=15.0, xb=16.0, half=8.8, zd=4.4, rise=0.0,
+              hullc=hullc, deckc=deck, bootc=_NV_BOOT if coal else _NV_FOUL,
+              boot_top=_NV_BOOT_TOP if coal else (52, 44, 36), transom=0.98, nose=0.8,
+              blunt=True)
+    _plating(H, rng, coal, hullc, -18.0, 13.0)
+    _weather(H, rng, coal, 3 if coal else 6, -18.0, 13.0)
+    for s in (-1, 1):
+        H.side(-18.8, 14.0, 2.4, 2.9, s, (0, 0, 0), out=0.14, th=0.1, team=True)
+    dz = H.dz
+    # anti-skid grid on the well deck
+    grid = mix(deck, (20, 20, 20), 0.14)
+    for x in (-6.0, 4.0):
+        m.add(box_at(x, -6.8, dz, x + 0.3, 6.8, dz + 0.06, grid, outline=False))
+    for y in (-3.4, 3.4):
+        m.add(box_at(-12.6, y - 0.15, dz, 14.4, y + 0.15, dz + 0.06, grid, outline=False))
+    # side walls with outside ribs and a rubbing strake
     for s_ in (-1, 1):
-        pts += [(-19.0, 8.0 * s_, 0.6), (15.0, 8.0 * s_, 0.6),
-                (-19.5, 8.8 * s_, 4.4), (16.0, 8.8 * s_, 4.4)]
-    m.add(hull(pts, hullc))
-    m.add(box_at(-18.5, -8.4, 2.4, 15.5, 8.4, 2.9, (0, 0, 0), team=True))      # team band
-    m.add(box_at(-19.0, -7.0, 4.4, 15.0, 7.0, 4.8, deck))                       # well deck
-    for s_ in (-1, 1):                                                           # side walls
         ya, yb = sorted((s_ * 7.0, s_ * 8.8))
-        m.add(box_at(-19.5, ya, 4.4, 16.0, yb, 8.2, side))
-        m.add(box_at(-19.5, ya, 8.2, 16.0, yb, 8.7, P.hazard if coal else P.metal2))
-        for x in (-12.0, -4.0, 4.0, 12.0):                                       # ribs
-            m.add(box_at(x - 0.4, s_ * 6.6 - 0.4, 4.8, x + 0.4, s_ * 6.6 + 0.4, 7.6, P.metal2))
-    # bow ramp (raised), hinged at the front of the deck
-    m.add(box_at(15.0, -7.4, 4.4, 16.8, 7.4, 10.6, P.metal2 if coal else P.plate))
-    m.add(box_at(16.8, -6.6, 5.0, 17.4, 6.6, 9.8, P.hazard))
-    for y in (-5.0, 0.0, 5.0):
-        m.add(beam((15.6, y, 10.6), (12.0, y * 1.1, 8.7), 0.6, 0.6, P.gun))      # ramp chains
-    # stern wheelhouse
-    m.add(box_at(-19.0, -6.6, 4.8, -13.0, 6.6, 12.0, P.concrete if coal else P.rust3))
+        m.add(box_at(-19.5, ya, dz, 16.0, yb, 8.2, side))
+        m.add(box_at(-19.5, ya - (0.1 if s_ < 0 else 0), 8.2, 16.0, yb + (0.1 if s_ > 0 else 0),
+                     8.7, P.hazard if coal else P.metal2))
+        yo = s_ * 8.85
+        for x in (-15.0, -10.0, -5.0, 0.0, 5.0, 10.0):
+            m.add(box_at(x, min(yo, yo + s_ * 0.3), dz + 0.4, x + 0.6, max(yo, yo + s_ * 0.3),
+                         8.2, mix(side, (20, 20, 20), 0.2), outline=False))
+        m.add(box_at(-19.5, min(yo, yo + s_ * 0.5), 5.0, 16.0, max(yo, yo + s_ * 0.5), 5.6,
+                     P.dark))
+        for x in (-12.0, -4.0, 4.0, 12.0):                                       # inner ribs
+            m.add(box_at(x - 0.4, s_ * 6.6 - 0.4, dz + 0.4, x + 0.4, s_ * 6.6 + 0.4, 7.6,
+                         P.metal2))
+        if not coal:
+            for _ in range(3):
+                x = rng.uniform(-17.0, 12.0)
+                m.add(box_at(x, min(yo, yo + s_ * 0.2), rng.uniform(5.8, 6.4),
+                             x + rng.uniform(2.0, 4.0), max(yo, yo + s_ * 0.2), 7.9,
+                             _rusty(rng, P.rust), outline=False))
+        for _ in range(3):
+            x = rng.uniform(-16.0, 13.0)
+            m.add(box_at(x, min(yo, yo + s_ * 0.25), 5.6, x + 0.6, max(yo, yo + s_ * 0.25),
+                         rng.uniform(6.8, 8.2), mix(_NV_RUST, _NV_RUST_DK, 0.4),
+                         outline=False))
+    if not coal:
+        _tyres(H, [-14.0, -2.0, 9.0], 5.2)
+    # bow ramp (raised), ribs, hazard chevrons, chains
+    rampc = P.metal2 if coal else P.plate
+    m.add(box_at(15.0, -7.4, dz, 16.8, 7.4, 10.6, rampc))
+    for y in (-5.0, -2.0, 1.0, 4.0):
+        m.add(box_at(16.8, y, 5.0, 17.2, y + 1.4, 10.2, mix(rampc, (20, 20, 20), 0.15)))
+    for k, y in enumerate((-6.6, -3.6, -0.6, 2.4, 5.4)):
+        m.add(box_at(16.8, y, 9.6, 17.25, y + 1.2, 10.4, P.hazard if k % 2 == 0 else P.black,
+                     outline=False))
+    for y in (-6.0, 6.0):
+        m.add(beam((15.6, y, 10.6), (13.0, y * 1.1, 8.7), 0.4, 0.4, P.gun, outline=False))
+        m.add(cylinder(0.8, 1.0, 6, P.dark, x=13.0, y=y * 1.1, z=8.2))
+    # stern wheelhouse with windows all round
+    wh = P.concrete if coal else P.rust3
+    m.add(box_at(-19.0, -6.6, dz, -13.0, 6.6, 12.0, wh))
     m.add(box_at(-19.4, -7.0, 12.0, -12.6, 7.0, 12.8, P.dark))
-    m.add(box_at(-13.05, -5.6, 8.8, -12.9, 5.6, 11.2, P.glass, shine=0.9))
+    m.add(box_at(-13.05, -5.6, 9.4, -12.9, 5.6, 11.2, P.glass, shine=0.9))
+    for s in (-1, 1):
+        m.add(box_at(-18.0, s * 6.6 - 0.1, 9.6, -13.8, s * 6.6 + 0.1, 11.2, P.glass, shine=0.6,
+                     outline=False))
+        m.add(box_at(-14.0, s * 3.6 - 0.8, dz, -13.0, s * 3.6 + 0.8, 7.8, P.dark))   # door
+        _sooty(m, -18.4, s * 5.6, 12.8, 0.6, 3.0, P.metal2 if coal else P.metal)
     m.add(box_at(-18.0, -2.0, 12.8, -16.0, 2.0, 13.6, (0, 0, 0), team=True))
-    m.add(cyl_between((-17.0, 4.0, 12.8), (-17.0, 4.0, 18.0), 0.2, 4, P.metal2, fragile=True))
+    m.add(cyl_between((-17.0, 3.4, 12.8), (-17.0, 3.4, 18.0), 0.2, 4, P.metal2, fragile=True))
+    m.add(box_at(-17.3, 2.0, 16.8, -16.7, 4.8, 17.1, P.dark, fragile=True))
+    if coal:
+        for s in (-1, 1):
+            m.add(cyl_between((-12.6, s * 5.6, 12.9), (-12.6, s * 5.6, 13.6), 0.45, 6, _NV_RAFT))
     # gun ring on the wheelhouse roof
     m.add(cylinder(3.2, 0.8, 10, P.metal2 if coal else P.rust2, x=-15.6, y=0.0, z=12.8))
-    # deck cargo (extras)
+    # kedge anchor winch at the stern
+    m.add(cylinder(0.9, 1.0, 6, P.dark, x=-19.0, y=-7.6, z=dz))
+    # deck cargo (extras): tarped vehicles, crates, troops
+    tarp = (96, 104, 70) if coal else (130, 108, 74)
     crate = P.olive if coal else P.rust
-    load1 = Model([box_at(4.0, -5.6, 4.8, 13.0, -0.6, 8.6, crate),
-                   box_at(4.6, -5.0, 8.6, 12.4, -1.2, 9.2, P.dark)])
-    load2 = Model([load1, box_at(4.0, 0.6, 4.8, 13.0, 5.6, 8.6, crate),
-                   box_at(-6.0, -5.6, 4.8, 2.6, -0.6, 8.2, P.khaki if coal else P.plate)])
-    load3 = Model([load2, box_at(-6.0, 0.6, 4.8, 2.6, 5.6, 8.2, crate),
-                   box_at(-11.6, -4.0, 4.8, -7.4, 4.0, 7.6, P.metal2)])
+
+    def tarped(x0, y0, x1, y1, h, col):
+        return [hull([(x0, y0, dz), (x1, y0, dz), (x1, y1, dz), (x0, y1, dz),
+                      (x0 + 0.8, y0 + 0.6, dz + h), (x1 - 0.8, y0 + 0.6, dz + h),
+                      (x1 - 0.8, y1 - 0.6, dz + h), (x0 + 0.8, y1 - 0.6, dz + h)], col),
+                box_at(x0 + 1.2, y0 - 0.05, dz + h * 0.3, x0 + 1.8, y1 + 0.05, dz + h + 0.05,
+                       mix(col, (20, 20, 20), 0.35), outline=False),
+                box_at(x1 - 1.8, y0 - 0.05, dz + h * 0.3, x1 - 1.2, y1 + 0.05, dz + h + 0.05,
+                       mix(col, (20, 20, 20), 0.35), outline=False)]
+
+    def troops(x0, y0, n):
+        out = []
+        for i in range(n):
+            x, y = x0 + (i % 3) * 1.6, y0 + (i // 3) * 1.6
+            out.append(cylinder(0.55, 1.6, 6, P.pants if coal else P.cloth, x=x, y=y, z=dz))
+            out.append(dome(0.5, 0.5, 6, 2, P.helmet, x=x, y=y, z=dz + 1.6))
+        return out
+    load1 = Model(tarped(4.0, -5.8, 13.4, -0.6, 4.0, tarp)
+                  + [box_at(4.6, -6.0, dz, 5.6, -0.4, dz + 0.3, P.dark, outline=False)])
+    load2 = Model([load1] + tarped(4.0, 0.6, 13.4, 5.8, 4.4, mix(tarp, P.khaki, 0.3))
+                  + [box_at(-6.0, -5.6, dz, -1.0, -1.6, dz + 3.0, crate),
+                     box_at(-5.6, -5.2, dz + 3.0, -1.4, -2.0, dz + 3.3, P.dark),
+                     box_at(-1.0, -5.6, dz, 2.6, -2.4, dz + 2.4, P.khaki if coal else P.plate)])
+    load3 = Model([load2] + tarped(-6.4, 0.6, 2.6, 5.8, 3.8, tarp)
+                  + troops(-11.4, -4.6, 6) + troops(-11.4, 1.8, 3))
     # twin flak gun (turret)
     t = Model()
     tc = P.main2 if coal else P.rust3
     t.add(cylinder(2.8, 0.9, 10, P.gun, z=13.6))
     t.add(box_at(-2.2, -2.0, 14.5, 1.8, 2.0, 17.0, tc))
+    t.add(box_at(1.6, -2.2, 14.5, 2.0, 2.2, 17.6, mix(tc, (20, 20, 20), 0.2)))       # shield
     for s_ in (-1, 1):
         t.add(cylinder(1.1, 2.0, 8, P.dark, x=-0.6, y=s_ * 3.0, z=14.8))         # ammo drums
         t.add(cyl_between((1.8, s_ * 1.0, 16.0), (9.0, s_ * 1.0, 19.0), 0.45, 6, P.gun))
         t.add(cyl_between((9.0, s_ * 1.0, 19.0), (9.8, s_ * 1.0, 19.4), 0.65, 6, P.gun))
     t.add(box_at(-2.0, -2.1, 17.0, 0.6, 2.1, 17.6, (0, 0, 0), team=True))
     return UnitModel(body=m, turret=t, turret_mount=(-15.6, 0.0), muzzle=(9.8, 19.4),
-                     extras={"load1": load1, "load2": load2, "load3": load3})
+                     extras={"load1": load1, "load2": load2, "load3": load3},
+                     waterline=H.outline)
+
+
+_NV_FOAM_C = (168, 196, 192)
+_NV_SAND = (184, 154, 106)
+#: the Sea Oil Rig's legs (footprint px): the view / foam rings use them
+SEA_RIG_LEGS = ((10.0, 10.0), (54.0, 10.0), (10.0, 54.0), (54.0, 54.0))
+
+
+def _foam_ring(x: float, y: float, r: float) -> Part:
+    """A flat ring of foam round a pile standing in the water (kept as it is in
+    the damaged look, never in a shadow)."""
+    return cylinder(r, 0.05, 10, _NV_FOAM_C, x=x, y=y, z=0.0, emissive=True, layer=-1,
+                    outline=False, tag="foam")
+
+
+def _sand_drift(m: Model, rng, x: float, y: float, rx: float, ry: float, z: float) -> None:
+    """A low drift of sand blown onto a slab."""
+    pts = []
+    for k in range(7):
+        a = k * math.tau / 7 + rng.uniform(-0.2, 0.2)
+        pts.append((x + math.cos(a) * rx * rng.uniform(0.7, 1.0),
+                    y + math.sin(a) * ry * rng.uniform(0.7, 1.0), z))
+    pts.append((x + rng.uniform(-1, 1), y + rng.uniform(-1, 1), z + rng.uniform(0.5, 0.9)))
+    m.add(hull(pts, mix(_NV_SAND, (150, 124, 86), rng.uniform(0.0, 0.4)), outline=False))
+
+
+def _container(m: Model, rng, x0, y0, x1, y1, z, col, coal: bool) -> None:
+    """A shipping container (long axis along x) with ribbed sides and doors."""
+    h = 5.6
+    m.add(box_at(x0, y0, z, x1, y1, z + h, col))
+    rib = mix(col, (20, 20, 20), 0.3)
+    n = int((x1 - x0) / 2.2)
+    for i in range(1, n):
+        x = x0 + (x1 - x0) * i / n
+        m.add(box_at(x - 0.25, y1, z + 0.4, x + 0.25, y1 + 0.15, z + h - 0.4, rib, outline=False))
+    m.add(box_at(x1, y0 + 0.5, z + 0.4, x1 + 0.15, y1 - 0.5, z + h - 0.4, rib, outline=False))
+    if not coal and rng.random() < 0.7:
+        x = rng.uniform(x0, x1 - 3)
+        m.add(box_at(x, y1, z + rng.uniform(0.4, 2.0), x + rng.uniform(1.5, 3.0), y1 + 0.2,
+                     z + h - 0.3, _rusty(rng, _NV_RUST), outline=False))
 
 
 def _harbor(f, P):
-    """Harbor (3 x 3 tiles): a concrete quay across the footprint (the part over water
-    is the pier), a warehouse, a gantry crane, bollards and a cannon turret."""
+    """Harbor (3 x 3 tiles, section 57): a weathered concrete quay with chevron
+    kerbs, bollards and tyre fenders, sand drifting onto it, a warehouse with a
+    corrugated roof and roller door, stacked containers, a big gantry crane with
+    a container on its spreader, a jib crane and fuel drums; the cannon turret
+    on its plinth.  Raiders: rust, patch panels and scrap.  The view adds the
+    water's foam, the fenders' shade and the sand spilling onto the land round
+    the quay (``sprites.waterfront_decal``)."""
     coal = f == "coalition"
+    rng = random.Random(5741 if coal else 5742)
     m = Model()
-    m.add(box_at(1, 1, 0, 95, 95, 2.2, P.concrete2))                             # quay slab
-    m.add(box_at(1, 1, 2.2, 95, 3.4, 3.6, P.hazard))                            # kerb
-    m.add(box_at(1, 92.6, 2.2, 95, 95, 3.6, P.hazard))
-    m.add(box_at(1, 1, 2.2, 2.4, 95, 3.6, P.concrete))
-    m.add(box_at(93.6, 1, 2.2, 95, 95, 3.6, P.concrete))
-    # warehouse / control block
+    slab = P.concrete2 if coal else P.concrete3
+    zq = 2.6
+    m.add(box_at(1, 1, 0, 95, 95, zq, slab))                                     # quay slab
+    for _ in range(9):                                                            # worn patches
+        x, y = rng.uniform(4, 80), rng.uniform(44, 86)
+        m.add(box_at(x, y, zq, x + rng.uniform(5, 14), y + rng.uniform(3, 8), zq + 0.04,
+                     mix(slab, (70, 66, 60) if rng.random() < 0.6 else P.concrete, 0.3),
+                     outline=False))
+    for x in (32.0, 64.0):                                                        # joints
+        m.add(box_at(x, 1, zq, x + 0.4, 95, zq + 0.05, mix(slab, (30, 30, 30), 0.4),
+                     outline=False))
+    # chevron kerbs on the quay edges
+    for k in range(12):
+        col = P.hazard if k % 2 == 0 else P.black
+        x = 1 + k * 94 / 12
+        for y0 in (1.0, 93.6):
+            m.add(box_at(x, y0, zq, x + 94 / 12, y0 + 1.4, zq + 0.9, col))
+    for x0 in (1.0, 93.6):
+        m.add(box_at(x0, 2.4, zq, x0 + 1.4, 93.6, zq + 0.9, P.concrete))
+    # tyre fenders on the quay faces, bollards on top
+    for x in (10, 24, 38, 52, 66, 80):
+        m.add(cyl_between((x, 95.0, 1.3), (x, 95.8, 1.3), 1.2, 8, _NV_TYRE))
+        m.add(cylinder(1.1, 1.8, 6, P.dark, x=x + 6, y=92.4, z=zq))
+        m.add(cylinder(1.4, 0.4, 6, P.dark, x=x + 6, y=92.4, z=zq + 1.8))
+    for y in (14, 34, 54, 74):
+        for x, xa in ((0.2, 1.0), (95.0, 95.8)):
+            m.add(cyl_between((x, y, 1.3), (xa, y, 1.3), 1.2, 8, _NV_TYRE))
+    # rust stains bleeding from the bollards over the south face
+    for x in (16, 44, 72, 86):
+        m.add(box_at(x, 95.02, 0.2, x + 0.9, 95.15, zq, mix(_NV_RUST, slab, 0.4),
+                     outline=False))
+    # sand blown onto the quay
+    for (x, y, rx, ry) in ((6, 48, 5, 3), (90, 60, 4, 6), (46, 90, 7, 2.5), (5, 88, 4, 4),
+                           (88, 10, 5, 3)):
+        _sand_drift(m, rng, x, y, rx, ry, zq)
+    # warehouse: walls, corrugated roof, roller door, windows, team band
     wall = P.concrete if coal else P.rust3
-    m.add(box_at(8, 8, 2.2, 56, 40, 16, wall))
-    m.add(box_at(7, 7, 16, 57, 41, 17.4, P.roof if coal else P.rust2, tag="roof"))
-    m.add(box_at(8.4, 8.4, 2.2, 55.6, 40, 5.0, P.main if coal else P.rust))
-    m.add(box_at(8, 39.6, 7.0, 56, 40.4, 9.4, (0, 0, 0), team=True))
-    for x in (14, 28, 42):
-        m.add(box_at(x, 40, 6.0, x + 8, 40.8, 13.0, P.glass, shine=0.9))
-    m.add(box_at(22, 40, 2.2, 36, 40.9, 8.0, P.metal))                           # big door
-    m.add(cylinder(4.2, 5.0, 10, P.metal2, x=48, y=20, z=17.4))                  # radar mast base
-    m.add(cyl_between((48, 20, 22.4), (48, 20, 27.0), 0.6, 4, P.metal2))
-    m.add(box_at(43, 18, 27.0, 53, 22, 27.8, P.dark))                            # detector dish
-    m.add(dome(6.0, 3.0, 10, 2, P.white, x=18, y=24, z=17.4))
-    # gantry crane along the pier edge
-    for x in (62, 88):
-        m.add(box_at(x - 1.2, 56, 2.2, x + 1.2, 58, 26, P.hazard))
-        m.add(box_at(x - 1.2, 84, 2.2, x + 1.2, 86, 26, P.hazard))
-    for y0 in (55, 85):
-        m.add(box_at(60, y0, 26, 90, y0 + 2, 28.4, P.metal2 if coal else P.rust2))
-    m.add(box_at(72, 57, 26, 78, 85, 28.0, P.metal2 if coal else P.rust2))
-    m.add(box_at(70, 64, 22, 80, 76, 26, P.dark))                                # trolley
-    m.add(cyl_between((75, 70, 22), (75, 70, 8), 0.3, 4, P.black))
-    m.add(box_at(72, 67, 5.0, 78, 73, 8.0, P.hazard))                            # spreader
-    m.add(box_at(62, 54, 28.4, 88, 56, 29.4, (0, 0, 0), team=True))
-    # crates, bollards, fenders
-    for i, (x, y) in enumerate(((12, 56), (22, 60), (14, 70), (30, 74))):
-        m.add(box_at(x, y, 2.2, x + 8, y + 6, 7.4, (P.rust3, P.blue, P.olive, P.rust)[i % 4]))
-    for x in (8, 30, 52, 74, 90):
-        m.add(cylinder(1.3, 2.4, 6, P.dark, x=x, y=93.0, z=3.4))
-        m.add(cylinder(1.3, 2.4, 6, P.dark, x=x, y=3.0, z=3.4))
-    m.add(_flag(90, 8, 3.6, 22, P, (8, 5)))
+    m.add(box_at(8, 8, zq, 56, 40, 15, wall))
+    m.add(box_at(8.4, 8.4, zq, 55.6, 40.05, 5.0, P.main if coal else P.rust))
+    roof = P.roof if coal else P.rust2
+    for i in range(10):                                                           # ridges
+        y = 7.0 + i * 3.4
+        m.add(prism_x([(y, 15.0), (y + 3.4, 15.0), (y + 1.7, 16.4)], 7.0, 57.0,
+                      roof if (coal or i % 3) else _rusty(rng, P.rust),
+                      tag="roof" if i in (3, 7) else ""))
+    m.add(box_at(8, 39.8, 7.0, 56, 40.4, 9.2, (0, 0, 0), team=True))
+    for x in (12, 42, 50):
+        m.add(box_at(x, 40, 10.0, x + 4, 40.6, 13.2, P.glass, shine=0.9))
+    m.add(box_at(22, 40, zq, 38, 40.8, 12.0, P.metal))                           # roller door
+    for k in range(6):
+        m.add(box_at(22, 40.8, zq + 1.2 + k * 1.5, 38, 41.0, zq + 1.5 + k * 1.5,
+                      mix(P.metal, (20, 20, 20), 0.25), outline=False))
+    m.add(box_at(21, 40, 12.0, 39, 41.4, 12.8, P.hazard))
+    if not coal:
+        for _ in range(5):
+            x, z = rng.uniform(9, 50), rng.uniform(4, 11)
+            m.add(box_at(x, 40.05, z, x + rng.uniform(3, 6), 40.35, z + rng.uniform(2, 4),
+                         _rusty(rng, P.rust), outline=False))
+    for x in (14.0, 30.0, 46.0):                                                  # roof vents
+        m.add(cylinder(1.2, 1.4, 6, P.metal2, x=x, y=16, z=15.6))
+    # detector mast + dish on the roof
+    m.add(cyl_between((48, 22, 16.0), (48, 22, 25.0), 0.6, 4, P.metal2))
+    for s in (-1, 1):
+        m.add(cyl_between((48 + s * 3, 22, 16.0), (48, 22, 22.0), 0.3, 4, P.metal2,
+                          outline=False))
+    m.add(box_at(43, 20, 25.0, 53, 24, 25.8, P.dark))
+    m.add(dome(5.0, 2.6, 10, 2, P.white, x=20, y=26, z=16.0))
+    # container stacks
+    cols = ((150, 62, 42), (56, 92, 120), (92, 110, 70), (196, 186, 160), (170, 112, 40))
+    k = 0
+    for (x0, y0, n) in ((6, 48, 2), (6, 56, 1), (6, 66, 2), (26, 70, 1), (26, 48, 1)):
+        for lv in range(n):
+            col = cols[k % len(cols)] if coal else _rusty(rng, cols[k % len(cols)])
+            _container(m, rng, x0, y0, x0 + 16, y0 + 6.4, zq + lv * 5.6, col, coal)
+            k += 1
+    # fuel drums and a jib crane at the corner
+    for (x, y, c) in ((44, 80, P.red), (47, 82, P.blue), (44, 84, P.olive), (48, 86, P.red)):
+        m.add(_barrel(x, y, zq, P, c, r=1.3, h=3.0))
+    m.add(cylinder(1.4, 10, 8, P.hazard if coal else P.rust3, x=88, y=88, z=zq))
+    m.add(beam((88, 88, zq + 10), (80, 94, zq + 13), 1.0, 1.0, P.hazard if coal else P.rust3))
+    m.add(cyl_between((80, 94, zq + 13), (80, 94, zq + 4), 0.15, 4, P.black, outline=False))
+    m.add(box_at(78.6, 92.6, zq + 3.0, 81.4, 95.0, zq + 4.0, P.dark))
+    # gantry crane over the berth: legs, braces, girders, trolley and a container
+    gc = P.hazard if coal else P.rust3
+    gd = P.metal2 if coal else P.rust2
+    for x in (60, 90):
+        for y in (52, 86):
+            m.add(box_at(x - 1.2, y - 1.0, zq, x + 1.2, y + 1.0, 28, gc))
+        m.add(beam((x, 52, zq + 2), (x, 86, 24), 0.7, 0.7, gc, outline=False))
+        m.add(box_at(x - 1.6, 51, zq, x + 1.6, 87, zq + 1.4, P.dark))             # bogies
+    for y0 in (51, 85):
+        m.add(box_at(58, y0, 28, 92, y0 + 2, 30.4, gd))
+    m.add(box_at(72, 53, 28, 78, 85, 30.0, gd))
+    m.add(box_at(70, 64, 30.0, 80, 72, 32.6, P.dark))                            # trolley
+    m.add(box_at(70.4, 64.4, 32.6, 79.6, 71.6, 33.0, (0, 0, 0), team=True))
+    for y in (66.0, 70.0):
+        m.add(cyl_between((75, y, 28), (75, y, 13.6), 0.15, 4, P.black, outline=False))
+    m.add(box_at(68, 64, 12.6, 82, 72, 13.6, P.hazard))                          # spreader
+    m.add(box_at(68.4, 64.4, 7.0, 81.6, 71.6, 12.6, (56, 92, 120) if coal else (150, 62, 42)))
+    m.add(box_at(60, 50.6, 30.4, 90, 52.4, 31.4, (0, 0, 0), team=True))
+    m.add(box_at(84, 53, 22, 89, 58, 27, P.glass if coal else P.metal2))         # cab
+    m.add(_flag(90, 6, zq, 22, P, (8, 5)))
+    if not coal:
+        m.add(_skull(60, 44, zq, 4, P))
+        m.add(_barrel(64, 44, zq, P), _barrel(66, 41, zq, P, P.blue))
     # cannon turret on a plinth
-    m.add(cylinder(9.4, 3.0, 14, P.concrete2, x=76, y=24, z=2.2))
-    z0 = 5.4
+    m.add(cylinder(9.4, 3.0, 14, P.concrete2 if coal else P.concrete, x=76, y=24, z=zq))
+    m.add(cylinder(9.6, 0.6, 14, P.hazard, x=76, y=24, z=zq + 3.0))
+    z0 = zq + 3.6
     t = Model()
     t.add(cylinder(7.0, 1.2, 12, P.dark, z=z0))
     t.add(hull([(6.0, -3.6, z0 + 1.2), (6.0, 3.6, z0 + 1.2), (-6.6, -5.6, z0 + 1.2),
@@ -1897,49 +2437,141 @@ def _harbor(f, P):
     t.add(cyl_between((5.0, 0, z0 + 3.2), (24.0, 0, z0 + 3.2), 1.2, 8, P.gun))
     t.add(cyl_between((11.0, 0, z0 + 3.2), (13.0, 0, z0 + 3.2), 1.7, 8, P.gun))
     t.add(box_at(24.0, -1.8, z0 + 1.8, 26.4, 1.8, z0 + 4.6, P.gun))
-    return m, t, (76.0, 24.0), [], 30.0
+    return m, t, (76.0, 24.0), [], 33.0
 
 
 def _sea_oil_rig(f, P):
-    """Offshore platform on four legs (2 x 2 tiles) with a derrick, flare and a landing."""
+    """Sea oil rig (2 x 2 tiles, section 57): a platform on four braced legs
+    standing in rings of foam, a boat landing with a ladder, a grated deck with
+    railings, the derrick, an accommodation block, a pedestal crane, an oil
+    tank, a lifeboat capsule, a helideck (Coalition) or a scrap pad (Raiders)
+    and a flare boom with its flame.  Rust streaks run down the legs."""
     coal = f == "coalition"
+    rng = random.Random(5751 if coal else 5752)
     m = Model()
     leg = P.metal2 if coal else P.rust3
-    for (x, y) in ((10, 10), (54, 10), (10, 54), (54, 54)):
-        m.add(cylinder(3.2, 12.0, 8, leg, x=x, y=y, z=0.0))
-        m.add(cylinder(3.5, 1.2, 8, P.hazard, x=x, y=y, z=1.0))
-    for (a, b) in (((10, 10), (54, 10)), ((54, 10), (54, 54)), ((54, 54), (10, 54)),
-                   ((10, 54), (10, 10))):
-        m.add(beam((a[0], a[1], 3.0), (b[0], b[1], 3.0), 1.4, 1.4, P.dark))
+    brace = P.dark if coal else P.rust2
+    for (x, y) in SEA_RIG_LEGS:
+        m.add(_foam_ring(x, y, 4.8))
+        m.add(cylinder(3.0, 12.0, 8, leg, x=x, y=y, z=0.0))
+        m.add(cylinder(3.3, 1.2, 8, P.hazard, x=x, y=y, z=0.3))                 # splash zone
+        m.add(cylinder(3.15, 1.6, 8, mix(_NV_RUST, _NV_RUST_DK, 0.3), x=x, y=y, z=1.5,
+                       outline=False))
+        for k in range(2 if coal else 4):
+            a = rng.uniform(0.3, 2.8)
+            px, py = x + math.cos(a) * 3.05, y + math.sin(a) * 3.05
+            m.add(box_at(px - 0.4, py, rng.uniform(2.5, 5.0), px + 0.4, py + 0.12,
+                         rng.uniform(9.0, 11.5), mix(_NV_RUST, _NV_RUST_DK, rng.random()),
+                         outline=False))
+    legs = SEA_RIG_LEGS
+    for i, j in ((0, 1), (1, 3), (3, 2), (2, 0)):
+        (ax, ay), (bx, by) = legs[i], legs[j]
+        m.add(beam((ax, ay, 4.0), (bx, by, 4.0), 1.2, 1.2, brace))
+        m.add(beam((ax, ay, 4.0), (bx, by, 11.0), 0.8, 0.8, brace, outline=False))
+        m.add(beam((bx, by, 4.0), (ax, ay, 11.0), 0.8, 0.8, brace, outline=False))
+    # boat landing on the south side with a ladder up to the deck
+    m.add(box_at(22, 58, 3.0, 40, 63, 3.8, P.metal if coal else P.wood))
+    for x in (22.5, 39.5):
+        m.add(cyl_between((x, 62.5, 0.0), (x, 62.5, 3.0), 0.5, 6, brace))
+        m.add(_foam_ring(x, 62.5, 1.6))
+    m.add(beam((30, 60.5, 3.8), (30, 59.0, 12.0), 1.2, 0.3, P.hazard, outline=False))
+    # main deck with grated edges and railings
     deckc = P.concrete2 if coal else P.wood
     m.add(box_at(4, 4, 12.0, 60, 60, 14.2, deckc))
-    m.add(box_at(4, 4, 14.2, 60, 5.4, 15.6, P.hazard))
-    m.add(box_at(4, 58.6, 14.2, 60, 60, 15.6, P.hazard))
+    m.add(box_at(4, 4, 14.2, 60, 60, 14.25, mix(deckc, (30, 30, 30), 0.15), outline=False))
+    for (x0, y0, x1, y1) in ((4, 4, 60, 4.6), (4, 59.4, 60, 60), (4, 4, 4.6, 60),
+                             (59.4, 4, 60, 60)):
+        m.add(box_at(x0, y0, 15.8, x1, y1, 16.2, P.hazard if coal else P.rust3, outline=False,
+                     fragile=True))
+    for x in (4.3, 18.0, 32.0, 46.0, 59.7):
+        m.add(box_at(x - 0.2, 59.5, 14.2, x + 0.2, 59.9, 15.8, P.dark, outline=False))
+    if not coal:
+        for _ in range(5):                                                   # patch plates
+            x, y = rng.uniform(6, 50), rng.uniform(6, 50)
+            m.add(box_at(x, y, 14.2, x + rng.uniform(4, 9), y + rng.uniform(3, 7), 14.4,
+                         _rusty(rng, P.rust), outline=False))
     # derrick
     base = [(14, 14), (30, 14), (30, 30), (14, 30)]
     top = [(20, 20), (24, 20), (24, 24), (20, 24)]
+    dc = P.metal2 if coal else P.rust2
     for (bx, by), (tx, ty) in zip(base, top):
-        m.add(beam((bx, by, 14.2), (tx, ty, 46.0), 1.2, 1.2, P.metal2 if coal else P.rust2))
-    for z in (24.0, 34.0):
+        m.add(beam((bx, by, 14.2), (tx, ty, 46.0), 1.2, 1.2, dc))
+    for z in (22.0, 30.0, 38.0):
         k = (46.0 - z) / 31.8
         lo, hi = 22 - 8 * k, 22 + 8 * k
-        m.add(beam((lo, lo, z), (hi, lo, z), 0.8, 0.8, P.metal))
-        m.add(beam((hi, lo, z), (hi, hi, z), 0.8, 0.8, P.metal))
-        m.add(beam((hi, hi, z), (lo, hi, z), 0.8, 0.8, P.metal))
-        m.add(beam((lo, hi, z), (lo, lo, z), 0.8, 0.8, P.metal))
+        for (a, b) in (((lo, lo), (hi, lo)), ((hi, lo), (hi, hi)), ((hi, hi), (lo, hi)),
+                       ((lo, hi), (lo, lo))):
+            m.add(beam((a[0], a[1], z), (b[0], b[1], z), 0.7, 0.7, P.metal, outline=False))
     m.add(box_at(19, 19, 46.0, 25, 25, 48.0, P.dark))
-    m.add(box_at(18, 36, 14.2, 34, 56, 24.0, P.concrete if coal else P.rust3))       # module
+    m.add(box_at(12, 12, 14.2, 32, 32, 15.4, P.dark))                          # drill floor
+    # accommodation module + team band
+    m.add(box_at(18, 36, 14.2, 34, 56, 24.0, P.concrete if coal else P.rust3))
     m.add(box_at(17, 35, 24.0, 35, 57, 25.2, P.roof if coal else P.rust2, tag="roof"))
-    m.add(box_at(18, 35.6, 18.0, 34, 36.2, 20.4, (0, 0, 0), team=True))
-    m.add(cylinder(5.0, 9.0, 10, P.metal2 if coal else P.rust, x=46, y=44, z=14.2))  # oil tank
-    m.add(cylinder(5.2, 1.0, 10, (0, 0, 0), x=46, y=44, z=17.6, team=True))
-    m.add(cyl_between((46, 20, 14.2), (46, 20, 40.0), 0.8, 6, P.metal))             # flare stack
-    m.add(cylinder(1.4, 1.6, 6, P.black, x=46, y=20, z=40.0))
-    m.add(box_at(40, 6, 14.2, 56, 14, 14.8, P.hazard))                               # landing mark
-    m.add(box_at(50, 12, 14.2, 56, 18, 17.0, P.dark))
-    m.add(_flag(8, 56, 15.6, 20, P, (7, 4)))
-    return m, None, None, [(46.0, 20.0, 41.8, "flame")], 48.0, dict(
-        fire_points=[(46.0, 20.0, 41.0), (30.0, 46.0, 24.0), (22.0, 22.0, 46.0)])
+    m.add(box_at(18, 55.9, 18.0, 34, 56.5, 20.4, (0, 0, 0), team=True))
+    for x in (20.0, 25.0, 30.0):
+        m.add(box_at(x, 56, 21.0, x + 2.6, 56.4, 23.0, P.glass, shine=0.8, outline=False))
+    m.add(box_at(26, 56, 14.2, 29, 56.4, 18.6, P.dark, outline=False))
+    # lifeboat capsule on the module's side
+    m.add(hull([(10, 50, 14.2), (16, 50, 14.2), (10, 54.4, 14.2), (16, 54.4, 14.2),
+                (10.6, 50.6, 17.0), (15.4, 50.6, 17.0), (10.6, 53.8, 17.0),
+                (15.4, 53.8, 17.0)], _NV_LIFEBOAT if coal else _rusty(rng, P.hazard)))
+    # oil tank + pipes
+    m.add(cylinder(5.0, 8.0, 10, P.metal2 if coal else P.rust, x=46, y=46, z=14.2))
+    m.add(cylinder(5.2, 1.0, 10, (0, 0, 0), x=46, y=46, z=17.6, team=True))
+    m.add(dome(5.0, 1.6, 10, 2, P.metal2 if coal else P.rust, x=46, y=46, z=22.2))
+    m.add(cyl_between((30, 22, 15.4), (41, 44, 15.4), 0.7, 6, P.metal, outline=False))
+    m.add(cyl_between((41, 46, 15.0), (41, 46, 2.0), 0.7, 6, P.metal, outline=False))   # riser
+    # pedestal crane
+    m.add(cylinder(1.6, 7.0, 8, P.hazard if coal else P.rust3, x=54, y=30, z=14.2))
+    m.add(box_at(52, 28, 21.2, 57, 32.4, 23.2, P.dark))
+    m.add(beam((54, 30, 22.4), (40, 30, 30.0), 1.0, 1.0, P.hazard if coal else P.rust3))
+    m.add(cyl_between((40, 30, 30.0), (40, 30, 20.0), 0.15, 4, P.black, outline=False))
+    # helideck (Coalition) / scrap pad (Raiders) over the north-east corner
+    if coal:
+        m.add(cylinder(9.0, 1.0, 10, P.dark, x=48, y=14, z=16.2))
+        m.add(cylinder(8.0, 0.1, 10, P.hazard, x=48, y=14, z=17.2, outline=False))
+        m.add(cylinder(7.2, 0.12, 10, (70, 76, 70), x=48, y=14, z=17.2, outline=False))
+        for (x0, y0, x1, y1) in ((45, 10.5, 46.4, 17.5), (49.6, 10.5, 51, 17.5),
+                                 (46.4, 13.3, 49.6, 14.7)):
+            m.add(box_at(x0, y0, 17.32, x1, y1, 17.4, P.white, outline=False))
+        for (x, y) in ((40, 6), (56, 6), (40, 22), (56, 22)):
+            m.add(beam((x, y, 14.2), (48 + (x - 48) * 0.6, 14 + (y - 14) * 0.6, 16.2), 0.7,
+                       0.7, P.metal, outline=False))
+    else:
+        m.add(box_at(40, 6, 14.2, 57, 21, 15.4, P.plate))
+        m.add(box_at(41, 7, 15.4, 50, 13, 15.6, _rusty(rng, P.rust), outline=False))
+        m.add(_barrel(54, 18, 15.4, P), _barrel(52, 20, 15.4, P, P.blue))
+    # flare boom off the north-west corner with the burner
+    m.add(beam((6, 8, 14.2), (1.0, 1.0, 34.0), 1.0, 1.0, P.metal if coal else P.rust2))
+    m.add(beam((10, 4, 14.2), (1.0, 1.0, 34.0), 0.7, 0.7, P.metal if coal else P.rust2,
+               outline=False))
+    m.add(cylinder(1.2, 2.0, 6, _NV_SOOT, x=1.0, y=1.0, z=34.0))
+    m.add(_flag(55, 58, 16.2, 16, P, (7, 4)))
+    return m, None, None, [(1.0, 1.0, 36.4, "flame")], 48.0, dict(
+        fire_points=[(1.0, 1.0, 35.0), (30.0, 46.0, 24.0), (22.0, 22.0, 46.0),
+                     (46.0, 46.0, 22.0)])
+
+
+def sea_mine_model() -> Model:
+    """A sea mine (section 57): a rusty, riveted sphere half out of the water with
+    contact horns and a lifting eye; z = 0 is the water line."""
+    rng = random.Random(5761)
+    m = Model()
+    body = (92, 84, 74)
+    m.add(dome(4.4, 4.0, 10, 3, body, z=0.0))
+    m.add(cylinder(4.5, 0.5, 10, mix(_NV_RUST, body, 0.3), z=1.0, outline=False))   # seam
+    for k in range(5):
+        a = k * math.tau / 5 + 0.3
+        x, y = math.cos(a) * 2.8, math.sin(a) * 2.8
+        m.add(cyl_between((x, y, 2.6), (x * 1.55, y * 1.55, 4.4), 0.45, 4, (44, 42, 40)))
+        m.add(box_at(x * 1.55 - 0.5, y * 1.55 - 0.5, 4.2, x * 1.55 + 0.5, y * 1.55 + 0.5, 4.8,
+                     (150, 140, 120), outline=False))
+    m.add(cyl_between((0, 0, 4.0), (0, 0, 5.4), 0.3, 4, (44, 42, 40)))
+    for _ in range(4):
+        a = rng.uniform(0, math.tau)
+        m.add(box_at(math.cos(a) * 3.8, math.sin(a) * 3.8 - 0.1, 0.4, math.cos(a) * 3.8 + 0.6,
+                     math.sin(a) * 3.8 + 0.1, rng.uniform(1.6, 2.6), _NV_RUST, outline=False))
+    return m
 
 
 _UNIT_BUILDERS = {
@@ -4594,6 +5226,9 @@ def make_damaged(model: Model, w: int, h: int, P, seed: int = 0) -> Model:
     out = Model()
     roofs = []
     for p in model.parts:
+        if p.tag == "foam":
+            out.add(p)                  # foam round piles in the water (section 57)
+            continue
         if p.fragile and rng.random() < 0.7:
             continue
         col = (90, 84, 76) if p.team else p.color

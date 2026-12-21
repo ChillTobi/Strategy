@@ -4694,7 +4694,68 @@ Tests: `tests/test_v55_bridge_look.py`.
   builds them once per bridge on first sight (~5 ms), caches them (cleared by `set_world`), and
   `_draw_bridges` blits them for explored bridges before any deck, unit or effect.
 
-## 57. Sea Oil Rig bars, richer offshore fields
+## 57. Naval look
+
+User request: "continue with improving the graphics of the naval buildings and ships". Render
+only: sizes, radii, footprints, turret mounts, picking, selection rings, HP bars, visibility and
+the simulation are unchanged. Tests: `tests/test_v56_naval_look.py`.
+
+- **Hulls** (`models._Hull`): every ship hull is built from convex pieces - an antifouling bottom
+  (Coalition red, Raiders fouled rust-black) and a black boot-top stripe at the water line, a
+  flared main hull (narrower at the water line than at the deck) and a raised, raked forecastle
+  (the landing craft: `blunt`, a box bow). `side` / `streak` lay thin plates on the flat midbody
+  sides: plating seams, rust streaks from the deck edge and the hawse pipes, the team stripe along
+  the sheer, hull numbers; the Raiders weld odd patch plates on and hang tyres over the side.
+  `UnitModel.waterline` is the hull's convex outline at z = 0 (body space).
+- **Ships**: the oil tanker has a stern accommodation block with bridge, wings and windows, a
+  funnel with team band and soot, lifeboats on davits, mast and radar, a cargo pipe run under a
+  catwalk, tank hatches, a manifold with valves, the deck crane and an anchor windlass (Raiders:
+  a rusty slop barge with scrap tanks, drums, a corrugated shack roof and sooty stacks). The
+  Corvette: haze grey, angular bridge block, tripod mast with radar, funnel, life-raft canisters,
+  an aft gun, mine rails with mines and its gun turret on the forecastle deck (the turret now
+  starts at deck height; `muzzle` follows the barrel tip). The U-Boat: a long octagon-section hull awash, a deck
+  casing with limber holes, a taller conning tower with periscope, snorkel and antenna, a deck
+  gun, bow and stern planes, rudder and prop guard, welded patches and rust; variant `sub` (lazy)
+  is only the periscope and snorkel head. The landing craft: ribbed side walls with a rubbing
+  strake, a softer anti-skid grid, bow ramp ribs with hazard chevrons and chains, wheelhouse
+  windows all round, exhausts, mast, rafts; cargo extras are tarped vehicles, crates and troops.
+- **Water** (`sprites.ship_water_sprite`, `SpriteBank.ship_water(faction, role, angle, mode,
+  phase)`, cached per rotation, mode and one of `SHIP_WATER_PHASES` foam frames, deterministic):
+  a soft dark shade under the hull and a foam line 2 px outside the water line (it shows below the
+  hull's sides, so the ship sits in the water); under way also a foam crescent round the stem,
+  short broken wake arms at the Kelvin angle and churned white water astern (`SHIP_WAKE_LEN`
+  hull lengths). Modes `idle` / `moving` from `Unit.moving`; a submerged U-Boat (`sub_state ==
+  "sub"`, `WorldRenderer._submerged`) is `sub` / `sub_moving`: a dark hull shape under the
+  surface with a ripple ring or a periscope feather and bubble trail, the `sub` body variant
+  (still translucent for its owner) and no cast shadow. The view draws all ship water in one pass
+  before the shadows (`_draw_wake`, `WAKE_FPS`), so no wake covers another ship.
+- **Buildings**: the harbor is a weathered quay (worn patches, joints, chevron kerbs, bollards,
+  tyre fenders, rust stains, sand drifts) with a warehouse under a corrugated roof (only two
+  ridges are `roof`, so the damaged look gets a couple of holes), roller door, vents, the detector
+  mast and dish, stacked ribbed containers, fuel drums, a jib crane and a big gantry crane with a
+  container on its spreader; the cannon turret is unchanged. The sea oil rig stands on braced legs
+  with splash-zone bands, rust and `_foam_ring`s (flat emissive layer -1 parts tagged `foam`: no
+  shadow, kept as they are by `make_damaged`), a boat landing with a ladder, a railed deck, the
+  derrick, an accommodation module with windows, a lifeboat capsule, an oil tank and riser, a
+  pedestal crane, a helideck (Raiders: a scrap pad) and a flare boom off the north-west corner
+  (the flame emitter and first fire point moved there). `models.SEA_RIG_LEGS` lists the legs.
+- **Waterfronts** (`sprites.waterfront_decal(m, tx, ty, w, h, role, seed)`): for a harbor, a
+  refinery or a sea rig with a water tile, drawn under the buildings by
+  `WorldRenderer._draw_waterfronts` for the buildings the viewer sees or remembers, built once per
+  building and cached in `_waterfronts` (cleared by `set_world`). Footprint edges over water get a
+  dark wet band and a blurred double foam line (harbor: pile stubs under the south face and a
+  short concrete pier on piles out of its longest water side, `HARBOR_PIER` px); edges over land
+  get sand and grit spilling onto the terrain (`WATERFRONT_PAD`); a rig gets a shade under its
+  deck and an oil sheen. The refinery's mooring tiles (`_draw_docks`, same tile choice as before)
+  are cached `jetty_tile` sprites: weathered planks with a gap, rusty stringers, pile heads with
+  foam, a bollard and tyres.
+- **Sea mines**: `models.sea_mine_model()` (rusty riveted sphere with contact horns, cached as
+  `SpriteBank.sea_mine()`) bobbing in a foam ring; the blink rules are unchanged.
+- **Caching / cost**: ship shadows skip the fine detail parts; the warmup renders every
+  `SpriteBank.SHIP_WARM_STEP`-th (4th) ship heading, the others on first use (~3 ms), keeping the
+  warmup at its old cost. Water sprites and decals render lazily.
+
+## 58. Sea Oil Rig bars, richer offshore fields
 Request: "The sea oil rig does not have a bar that shows how it fills up and the field reserve
 like the other rigs. - the sea reserve has 100% more oil than deep reserves".
 - **Sidebar**: the "Field reserve", fill bar and "Pumps n oil/s" lines of a selected rig were
@@ -4706,7 +4767,7 @@ like the other rigs. - the sea reserve has 100% more oil than deep reserves".
   the reserve they were generated with. Tests: `tests/test_v55_sea_rig_bars.py`.
 
 
-### 57.2 Ships do not fortify, longer Corvette, lighter tanker
+### 58.2 Ships do not fortify, longer Corvette, lighter tanker
 Request: "The boats can't fortify - make the Cannon Boats bigger in the length by 20% - the
 oiltanker can now only hold 1000 and is 20% slower when filled".
 - `UnitDef.can_fortify` is False for naval units: no FORTIFY button or hotkey. The Corvette keeps
@@ -4718,7 +4779,7 @@ oiltanker can now only hold 1000 and is 20% slower when filled".
   0.20`), so a full tanker is 20% slower and a half-full one 10%. An old save holding more than
   1000 oil keeps it (it just counts as full for the slowdown).
 
-## 58. Tanker crane repair, "Main Dock", dock repair arcs
+## 59. Tanker crane repair, "Main Dock", dock repair arcs
 Request: "Oil tanker in mixed mode can't repair but they should - there is not repair animation
 at the Dock (call it now Main Dock)".
 - `UnitDef.crane_repair_rate` (oil tanker: 20 hp/s on a size-2 building, like a bulldozer's 25);
@@ -4734,7 +4795,7 @@ at the Dock (call it now Main Dock)".
   such ship plus glow and sparks, for `REPAIR_FLASH` seconds after the last tick.
 Tests: `tests/test_v55_sea_rig_bars.py` (the last two tests).
 
-### 58.2 Repairs with a crane
+### 59.2 Repairs with a crane
 Request: "Use a crane for repair". `view._crane` draws a tower crane: a lattice mast, a horizontal jib with counter-jib,
 counterweight and cab, a trolley and a cable down to the hook. The Main
 Dock's crane stands on its roof, its jib reaches over each ship it is mending and the hook comes down, where the

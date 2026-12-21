@@ -50,7 +50,7 @@ import pygame
 
 from . import data, models, stormfx
 from .effects import projectile_lift, shooter_air
-from .sprites import bridge_approach_decals, bridge_origin, clip_to_water
+from .sprites import bridge_approach_decals, bridge_origin, clip_to_water, waterfront_decal
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
 #: coarse cull margin (px) round a bridge's sprite box: more than the
@@ -203,6 +203,8 @@ class WorldRenderer:
         self._bridge_mem_t = {}
         self._bridge_roads = {}
         self._bridge_shadows = {}
+        #: section 57: waterfront decals of buildings in the water, per building
+        self._waterfronts = {}
         #: section 46: landmark emitters and their emission accumulators
         #: (what the viewer last saw of a site: World.site_known)
         self._lm_emit: Optional[list] = None
@@ -675,8 +677,14 @@ class WorldRenderer:
 
         drawn: Dict[int, pygame.Rect] = {}     # entity id -> screen rect of its sprite
 
-        # ---- shadows ---------------------------------------------------
+        # ---- ships: hull shade, foam line, bow wave and wake (section 57) ----
         sp = self.sprites
+        self._draw_waterfronts(surf, buildings + ghosts, ox, oy)
+        for u in ground:
+            if getattr(u.defn, "naval", False):
+                self._draw_wake(surf, u, u.x + ox, u.y + oy - self._ulift(u))
+
+        # ---- shadows ---------------------------------------------------
         for b in buildings + ghosts:
             if self._is_wall(b) and hasattr(sp, "wall_shadow"):
                 s, (ax, ay) = sp.wall_shadow(b.faction, self._wall_mask(b), self._bstate(b))
@@ -691,6 +699,8 @@ class WorldRenderer:
                     s, (ax, ay) = osh
                     surf.blit(s, (b.tx * TILE + ox + ax, b.ty * TILE + boy + ay))
         for u in ground:
+            if self._submerged(u):
+                continue                # under the water: no shadow (section 57)
             s, (ax, ay) = sp.unit_shadow(u.faction, u.role, u.angle)
             surf.blit(s, (u.x + ox + ax, u.y + oy + ay - self._ulift(u)))
 
@@ -951,6 +961,8 @@ class WorldRenderer:
         """Sprite variant of a unit: bare bomb racks, the fortify stage and the
         add-ons it carries (trophy launcher, scanner box)."""
         variant = ""
+        if self._submerged(u):
+            return "sub"                # only the periscope and snorkel (section 57)
         if getattr(u.defn, "bomb_load", None) is not None and getattr(u, "bombs", 1) <= 0:
             variant = "empty"           # the bomb racks are bare until reloaded
         fs = getattr(u, "fortify_state", "")
@@ -1022,8 +1034,6 @@ class WorldRenderer:
             z += falling * self.SCANNER_DROP_Z
         sx = u.x + ox
         sy = u.y - z * K + oy - self._ulift(u)
-        if u.defn.naval:
-            self._draw_wake(surf, u, sx, sy)
         cargo = getattr(u, "carried", None)
         if cargo is not None:
             self._draw_cargo(surf, u, cargo, sx, sy, z)
@@ -3232,31 +3242,71 @@ class WorldRenderer:
             sy = (spot[1] + 0.5) * TILE + oy
             self._deep_marker(surf, sx, sy, boosted, f.id)
 
+    @staticmethod
+    def _submerged(u) -> bool:
+        """A U-Boat below the surface (``sub_state`` "sub")."""
+        return bool(getattr(u.defn, "submarine", False)) and getattr(u, "sub_state", "") == "sub"
+
+    #: foam frames per second of the ship water (section 57)
+    WAKE_FPS = 5.0
+
     def _draw_wake(self, surf, u, sx: float, sy: float) -> None:
-        """A ship's bow wave and foam trail (a faint ring when it lies still)."""
-        t = self.anim_time
-        r = u.radius
-        if not getattr(u, "moving", False):
-            pygame.draw.ellipse(surf, (150, 190, 205), (sx - r - 3, sy - r * 0.5, 2 * r + 6, r + 4), 1)
+        """The water round a ship (section 57, cached sprites): the shade under the
+        hull and its foam line; under way the bow wave and the wake; a submerged
+        U-Boat is a dark shape with a periscope ripple or feather."""
+        sp = self.sprites
+        if not hasattr(sp, "ship_water"):
             return
-        a = u.angle
-        ca, sa = math.cos(a), math.sin(a)
-        for k in range(6):
-            d = r * 0.9 + k * 7
-            spread = 3 + k * 2.2
-            alpha = max(30, 150 - k * 22)
-            wob = math.sin(t * 6 + k) * 1.2
-            for s in (-1, 1):
-                px = sx - ca * d - sa * s * (spread + wob)
-                py = sy - sa * d + ca * s * (spread + wob)
-                dot = pygame.Surface((8, 8), pygame.SRCALPHA)
-                pygame.draw.circle(dot, (225, 240, 245, alpha), (4, 4), max(1, 3 - k // 3))
-                surf.blit(dot, (px - 4, py - 4))
+        moving = bool(getattr(u, "moving", False))
+        if self._submerged(u):
+            mode = "sub_moving" if moving else "sub"
+        else:
+            mode = "moving" if moving else "idle"
+        phase = int(self.anim_time * self.WAKE_FPS + (u.id % 7) * 0.37)
+        spr = sp.ship_water(u.faction, u.role, u.angle, mode, phase)
+        if spr is None:
+            return
+        s, (ax, ay) = spr
+        surf.blit(s, (sx + ax, sy + ay))
+
+    #: building roles that may stand in the water (section 57 waterfront decals)
+    WATERFRONT_ROLES = ("harbor", "refinery", "sea_oil_rig")
+
+    def _draw_waterfronts(self, surf, buildings, ox, oy) -> None:
+        """Foam, wet shade and sand spill where buildings standing in the water
+        meet it (``sprites.waterfront_decal``, built once per building and
+        cached); drawn under the buildings, for the ones the viewer sees or
+        remembers."""
+        m = getattr(self.world, "map", None)
+        if m is None:
+            return
+        cache = getattr(self, "_waterfronts", None)
+        if cache is None:
+            cache = self._waterfronts = {}
+        for b in buildings:
+            if b.role not in self.WATERFRONT_ROLES:
+                continue
+            key = (b.id, b.role, b.tx, b.ty)
+            dec = cache.get(key, False)
+            if dec is False:
+                dec = waterfront_decal(m, b.tx, b.ty, b.w, b.h, b.role, b.id)
+                if dec is not None:
+                    dec = (dec[0].convert_alpha() if pygame.display.get_surface() else dec[0],
+                           dec[1])
+                if len(cache) > 512:
+                    cache.clear()
+                cache[key] = dec
+            if dec is None:
+                continue
+            s, (px, py) = dec
+            surf.blit(s, (px + ox, py + oy - self._blift(b)))
 
     def _draw_docks(self, surf, ox, oy) -> None:
-        """Piers of refineries standing in the water (section 45): planks and posts on the
-        open water tiles next to them, where tanker ships moor."""
+        """Jetties of refineries standing in the water (sections 45, 57): weathered
+        planks on piles on the open water tiles next to them, where tankers moor
+        (cached tile sprites)."""
         world = self.world
+        sp = self.sprites
         for e in world.entities.values():
             if (e.kind != "building" or e.role != "refinery" or not getattr(e, "in_water", False) or not e.complete
                     or not e.alive):
@@ -3269,20 +3319,19 @@ class WorldRenderer:
                 inside = (e.tx - 1 <= tx <= e.tx + e.w and e.ty - 1 <= ty <= e.ty + e.h)
                 if not inside:
                     continue
-                pygame.draw.rect(surf, (96, 70, 44), (sx + 4, sy + 4, TILE - 8, TILE - 8))
-                for i in range(1, 4):
-                    pygame.draw.line(surf, (60, 42, 26), (sx + 4, sy + 4 + i * (TILE - 8) // 4),
-                                     (sx + TILE - 5, sy + 4 + i * (TILE - 8) // 4), 1)
-                for px, py in ((sx + 3, sy + 3), (sx + TILE - 5, sy + 3),
-                               (sx + 3, sy + TILE - 5), (sx + TILE - 5, sy + TILE - 5)):
-                    pygame.draw.circle(surf, (50, 40, 32), (px, py), 3)
+                horizontal = e.ty <= ty < e.ty + e.h          # beside it: planks across x
+                if hasattr(sp, "jetty"):
+                    surf.blit(sp.jetty(tx * 7 + ty * 3, not horizontal), (sx, sy))
+                else:
+                    pygame.draw.rect(surf, (96, 70, 44), (sx + 4, sy + 4, TILE - 8, TILE - 8))
                 n += 1
                 if n >= 2:
                     break
 
     def _draw_mines(self, surf, pid, ox, oy, vr) -> None:
-        """Sea mines (section 51): own mines and the ones radar detection shows - a dark
-        spiked ball bobbing on the water; a radar-revealed enemy mine blinks red."""
+        """Sea mines (sections 51, 57): own mines and the ones radar detection shows - a
+        rusty horned ball bobbing in a ring of foam; a radar-revealed enemy mine blinks
+        red."""
         world = self.world
         mines = getattr(world, "mines", None)
         if not mines:
@@ -3298,16 +3347,18 @@ class WorldRenderer:
             bob = math.sin(self.anim_time * 2.2 + m["id"]) * 1.2
             sx, sy = int(m["x"] + ox), int(m["y"] + oy - self._lift(m["x"], m["y"]) + bob)
             armed = world.time - m["t0"] >= 2.0
-            pygame.draw.ellipse(surf, (30, 60, 80), (sx - 7, sy - 1, 14, 6))          # ripple
-            for k in range(8):
-                a = k * math.pi / 4
-                pygame.draw.line(surf, (50, 50, 54), (sx, sy - 4),
-                                 (sx + math.cos(a) * 7, sy - 4 + math.sin(a) * 7), 2)
-            pygame.draw.circle(surf, (36, 38, 42), (sx, sy - 4), 5)
-            pygame.draw.circle(surf, (84, 88, 94), (sx - 1, sy - 5), 2)
+            pygame.draw.ellipse(surf, (16, 34, 40), (sx - 7, sy - 2, 14, 6))          # shade
+            r = 7 + int(bob + 1.2)
+            pygame.draw.ellipse(surf, (150, 182, 180), (sx - r, sy - 2, 2 * r, 6), 1)  # foam
+            sp = self.sprites
+            if hasattr(sp, "sea_mine"):
+                ms, (ax, ay) = sp.sea_mine()
+                surf.blit(ms, (sx + ax, sy + ay))
+            else:
+                pygame.draw.circle(surf, (36, 38, 42), (sx, sy - 4), 5)
             blink = int(self.anim_time * 3) % 2 == 0
             led = (255, 70, 50) if (not own or armed) and blink else (90, 30, 26)
-            pygame.draw.circle(surf, led, (sx, sy - 9), 2)
+            pygame.draw.circle(surf, led, (sx, sy - 6), 1)
 
     def _draw_barrels(self, surf, pid, ox, oy, vr) -> None:
         """Loose oil barrels the viewer has seen (their tile is explored): a
