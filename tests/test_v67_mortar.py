@@ -43,7 +43,7 @@ def research(w, pid, uid):
 def test_data():
     d = data.unit_def("coalition", "mortar_team")
     assert d.available and d.category == "infantry" and d.produced_at == ("barracks",)
-    assert d.cost == 350 and d.hp == 120 > data.unit_def("coalition", "soldier").hp
+    assert d.cost == 250 and d.hp == 120 > data.unit_def("coalition", "soldier").hp
     assert d.prereqs == ("vehicle_factory",) and d.weapons == () and d.troop_capacity == 1
     assert not data.unit_def("raiders", "mortar_team").available
     wd = data.WEAPONS["mortar_grenade"]
