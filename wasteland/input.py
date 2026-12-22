@@ -1639,22 +1639,28 @@ class InputController:
     def store_group(self, n: int, add: bool = False) -> None:
         """Ctrl+n: the selection becomes control group ``n``; ``add``
         (Ctrl+Shift+n) keeps the group's members and adds the selection.
-        A unit may be in several groups at once."""
+        A unit is only ever in one group: it leaves its old one."""
         ids = self.own_unit_ids()
         if not ids:
             b = self.selected_building()
             ids = [b.id] if b is not None and b.owner == self.pid else []
-        if ids:
-            if add:
-                w = self.world
-                old = [i for i in self.groups.get(n, [])
-                       if w.get(i) is not None or self._carried(i)]
-                ids = old + [i for i in ids if i not in old]
-                self.groups[n] = ids
-                self.game.notify(f"Group {n}: {len(ids)} units", "info")
-                return
-            self.groups[n] = list(ids)
-            self.game.notify(f"Group {n} assigned ({len(ids)})", "info")
+        if not ids:
+            return
+        moved = set(ids)
+        for k in list(self.groups):
+            if k != n:
+                self.groups[k] = [i for i in self.groups[k] if i not in moved]
+                if not self.groups[k]:
+                    del self.groups[k]
+        if add:
+            w = self.world
+            old = [i for i in self.groups.get(n, [])
+                   if w.get(i) is not None or self._carried(i)]
+            self.groups[n] = old + [i for i in ids if i not in old]
+            self.game.notify(f"Group {n}: {len(self.groups[n])} units", "info")
+            return
+        self.groups[n] = list(ids)
+        self.game.notify(f"Group {n} assigned ({len(ids)})", "info")
 
     def recall_group(self, n: int, shift: bool = False) -> None:
         """Select control group ``n``; ``shift`` adds it to the selection.
@@ -2480,7 +2486,7 @@ class InputController:
         surf.set_clip(old)
 
     def group_labels(self) -> Dict[int, str]:
-        """``{id: "2,5"}``: the control group number(s) of every selected own
+        """``{id: "2"}``: the control group number of every selected own
         entity that is in a group (empty while nothing is selected); the
         renderer shows them at the corner of the selection brackets."""
         if not self.groups or not self.selection:

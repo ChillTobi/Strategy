@@ -173,7 +173,7 @@ def test_group_numbers_show_only_for_selected_units(make_app):
     g.input.select_ids([us[0].id])
     g.input.store_group(5)
     g.input.select_ids(u.id for u in us)
-    assert g.input.group_labels() == {us[0].id: "3,5", us[1].id: "3"}
+    assert g.input.group_labels() == {us[0].id: "5", us[1].id: "3"}   # one group each
     g.input.select_ids([us[1].id])
     assert g.input.group_labels() == {us[1].id: "3"}     # only the selected one
     g.input.select_ids([])

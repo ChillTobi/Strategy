@@ -515,8 +515,8 @@ to work when the sale is no longer needed.
   but not commanded); left-drag box selects multiple own units (no buildings);
   Shift adds; double-click selects all on-screen own units of that type, and
   Shift + double-click adds them to the current selection. Ctrl+n stores a
-  control group, Ctrl+Shift+n adds the selection to it; a unit can be in any
-  number of groups.
+  control group, Ctrl+Shift+n adds the selection to it; a unit or building is
+  only ever in one group (storing it in another removes it from the old one; emptied groups are deleted).
   Right-click: `cmd_smart` for selected own units; for a selected own
   producing building sets its rally point. In placement mode (after clicking a
   construction button with a dozer selected) a ghost follows the mouse snapped
@@ -2704,7 +2704,7 @@ units only matter for new games.
   `"patrol"`: Shift+click adds a point, a plain click / Enter / right-click starts.
   `InputController.patrol_points` holds the pending route.  Routes of selected
   patrolling units and the pending route are drawn dashed with numbered points.
-* Control group numbers: `InputController.group_labels()` gives `{id: "2,5"}` for
+* Control group numbers: `InputController.group_labels()` gives `{id: "2"}` for
   the selected own entities that are in a group; the game scene hands it to
   `Renderer.group_labels` and `Renderer._group_label` draws a small white number at
   the bottom right corner of the selection brackets (units and buildings), only

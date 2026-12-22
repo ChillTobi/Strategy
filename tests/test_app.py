@@ -431,7 +431,7 @@ def test_shift_double_click_adds_same_type_to_the_selection(app):
     assert g.input.selection == {u.id for u in buggies}
 
 
-def test_ctrl_shift_number_adds_to_a_group_and_units_can_be_in_two(app):
+def test_a_unit_is_only_ever_in_one_group(app):
     g = app.top
     w = g.world
     mb = own(w, "main_building")[0]
@@ -439,10 +439,12 @@ def test_ctrl_shift_number_adds_to_a_group_and_units_can_be_in_two(app):
     g.input.select_ids([a.id, b.id])
     g.input.store_group(1)
     g.input.select_ids([b.id, c.id])
-    g.input.store_group(2)
-    assert g.input.groups[1] == [a.id, b.id] and g.input.groups[2] == [b.id, c.id]
+    g.input.store_group(2)                       # b leaves group 1
+    assert g.input.groups == {1: [a.id], 2: [b.id, c.id]}
     g.input.select_ids([c.id])
-    g.input.store_group(1, add=True)
-    assert g.input.groups[1] == [a.id, b.id, c.id]
-    g.input.store_group(1)                       # plain Ctrl+n still replaces
-    assert g.input.groups[1] == [c.id]
+    g.input.store_group(1, add=True)             # Ctrl+Shift+n moves c over
+    assert g.input.groups == {1: [a.id, c.id], 2: [b.id]}
+    assert g.input.group_labels() == {c.id: "1"}
+    g.input.select_ids([a.id, b.id, c.id])
+    g.input.store_group(3)                       # emptied groups disappear
+    assert g.input.groups == {3: [a.id, b.id, c.id]}
