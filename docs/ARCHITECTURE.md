@@ -5888,3 +5888,33 @@ No central server (LAN search or address); no saving, loading or pausing;
 nobody can join a running battle; the host leaving ends the game; the
 plain-Python cipher is not constant-time. All players need the same game
 version (`PROTO` only guards the wire format).
+
+## 82. U-Boat: size, deck rocket, sounds; the gunship's home base
+
+Requests: a U-Boat sound of its own ("water that is pushed and submerged a
+ping"), the U-Boat 30 % larger, a rocket it fires on the surface at ground
+and air targets that starts vertically and has the Artillery's range; a
+gunship's home base is the airfield it was built at.
+
+* **Size:** `models.U_BOAT_SCALE = 1.3` scales the body, the submerged
+  variant, the waterline and the muzzle; `radius` 16 -> 21.
+* **Deck rocket:** weapon `sub_rocket` (90 damage, 12.6 tiles = a fortified
+  Artillery's reach, 5 s, ground and air, homing). Two new `WeaponDef`
+  fields:
+  * `surface_only` - `Entity._stowed(w)` is True while `sub_state` is not
+    `"surf"`; `weapon_hits`, `can_attack`, `range_vs` and the fire loop skip
+    such a weapon, so a submerged boat still only looks for torpedo targets.
+  * `boost` - seconds of vertical launch. `Projectile.boost_t` counts it
+    down: the rocket climbs at `BOOST_CLIMB` px/s over the launch point,
+    then flies on as usual from that height (`sz`). The view draws it nose
+    up meanwhile. A weapon with `boost` needs no aim of the hull.
+* **Sounds:** `SUB_LOOP` ("loop_sub": a surging rush of pushed water, the
+  deep, a faint electric hum - no diesel) replaces the ship loop for
+  `submarine` units; a move order answers with `sub_ping` while submerged
+  and with nothing but the water burst on the surface (no horn). The
+  `sub_state` event plays `sub_dive` (vents, rush, bubbles) and
+  `sub_surface` (tanks blown, the hull breaks the surface); while the boat
+  is still hidden only its owner hears it.
+* **Gunship home:** already the rule of section 71 (`gs_home` is set in
+  `on_spawn` and only replaced by the nearest airfield once the home is
+  gone); now pinned by a test.

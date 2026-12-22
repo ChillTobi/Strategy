@@ -2318,6 +2318,10 @@ def _corvette(f, P) -> UnitModel:
                      extras={"trophy": trophy})
 
 
+#: the U-Boat is 30 % larger than first built (user request)
+U_BOAT_SCALE = 1.3
+
+
 def _u_boat(f, P) -> UnitModel:
     """The U-Boat (section 57): a long, low cigar hull awash, a flat deck casing
     with limber holes, a streamlined conning tower with periscope and snorkel,
@@ -2421,8 +2425,14 @@ def _u_boat(f, P) -> UnitModel:
                  box_at(-1.9, -0.3, 2.0, -1.3, 0.3, 2.4, (0, 0, 0), team=True),
                  box_at(-3.0, -1.0, 0.0, 2.6, 1.0, 0.4, mix(skin, (20, 40, 46), 0.5),
                         outline=False)])
-    return UnitModel(body=m, muzzle=(20.0, 3.4), waterline=outline, variants={"sub": sub},
-                     lazy_variants=("sub",))
+    # a vertical rocket tube aft of the tower (section 82: the deck rocket)
+    m.add(cylinder(0.9, 1.6, 6, P.gun, x=-5.6, y=0, z=4.4))
+    m.add(cylinder(0.6, 0.3, 6, (150, 34, 28), x=-5.6, y=0, z=6.0))
+    # 30 % larger than first built (user request)
+    S = U_BOAT_SCALE
+    return UnitModel(body=m.scale(S, S, S), muzzle=(20.0 * S, 3.4 * S),
+                     waterline=[(x * S, y * S) for x, y in outline],
+                     variants={"sub": sub.scale(S, S, S)}, lazy_variants=("sub",))
 
 
 def _landing_craft(f, P) -> UnitModel:

@@ -197,6 +197,9 @@ class WeaponDef:
     indirect: bool = False       # lobbed over walls (artillery, rocket truck, catapult,
                                  # bombs, missiles); every other weapon is blocked by walls
     naval_only: bool = False     # torpedoes: only ships and buildings standing in the water
+    surface_only: bool = False   # a submarine fires it only on the surface (deck rocket)
+    boost: float = 0.0           # s the rocket first climbs straight up (vertical launch);
+                                 # such a weapon needs no aiming of the hull
     #: fires only at a target an own sniper designates (the Longbow's extra rockets)
     designated_only: bool = False
     #: px: every shot lands at a random point within this radius around the aim point
@@ -297,6 +300,11 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=22, turret=True, homing=False, splash_falloff=0.8, indirect=True),
     WeaponDef("torpedo", "Torpedo", 150, 8.0, 5.0, "torpedo", "torpedo", 150,
               splash=20.0, naval_only=True),
+    # the U-Boat's deck rocket (section 82): fired on the surface only, straight up out of
+    # its tube, then it homes in on a ground or an air target; the reach of a fortified
+    # Artillery (6.0 x 1.4 x 1.5 = 12.6 tiles, as the Gunship's guns)
+    WeaponDef("sub_rocket", "Deck Rocket", 90, 12.6, 5.0, "rocket", "rocket", 330,
+              targets_air=True, splash=18.0, indirect=True, surface_only=True, boost=0.6),
     WeaponDef("tower_cannon", "Tower Cannon", 85, 9.4, 2.2, "cannon", "shell", 480,
               splash=16, turret=True, homing=False),
     WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
@@ -1072,13 +1080,16 @@ _UNIT_BASE = {
                                  "Built at the {harbor}."),
     "u_boat": dict(category="vehicle", armor="medium", hp=550, speed=40, turn_rate=1.5,
                    sight=7, cost=1100, build_time=24, produced_at=("harbor",),
-                   weapons=("torpedo",), radius=16, naval=True, submarine=True,
+                   weapons=("torpedo", "sub_rocket"), radius=21, naval=True, submarine=True,
                    abilities=("dive",), factions=("raiders",),
                    description="Submarine, hidden under water and out of reach of ships. Its "
                                "first torpedo is fired submerged, then it surfaces (2 s) and "
                                "keeps firing homing torpedoes at ships and waterside "
-                               "buildings. DIVE takes 2 s and stops the fire. Only a recon "
-                               "scanner box or a sea mine finds it. Built at the {harbor}."),
+                               "buildings. On the surface it also fires a deck rocket at "
+                               "ground and air targets: it launches straight up and reaches "
+                               "as far as a fortified Artillery. DIVE takes 2 s and stops "
+                               "the fire. Only a recon scanner box or a sea mine finds it. "
+                               "Built at the {harbor}."),
     # transport boat (section 52): 5 vehicles or 20 infantry (a vehicle takes
     # BOAT_VEHICLE_SLOTS of the 20 slots); unarmed since naval update 3 (section 69)
     "landing_craft": dict(category="vehicle", armor="medium", hp=1000, speed=42,
