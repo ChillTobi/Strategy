@@ -1868,7 +1868,9 @@ class GameOverScene(OverlayMenu):
     @staticmethod
     def player_status(world, p) -> Tuple[str, tuple]:
         """("WINNER" | "DEFEATED" | "FIGHTING ON", colour) of player ``p``."""
-        if getattr(world, "winner", None) == p.id and not p.defeated:
+        won = world.has_won(p.id) if hasattr(world, "has_won") else \
+            getattr(world, "winner", None) == p.id
+        if won and not p.defeated:
             return "WINNER", Theme.GOOD
         if p.defeated:
             return "DEFEATED", Theme.BAD

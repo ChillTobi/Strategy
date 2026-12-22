@@ -498,7 +498,7 @@ class Entity:
                 cds[i] = max(0.0, cds[i] - dt)
         target = world.get(self.target_id) if self.target_id is not None else None
         if (target is not None and target.kind == "unit" and target.hidden
-                and target.owner != self.owner):
+                and world.hostile(target.owner, self.owner)):
             # a camouflaged sniper cannot be aimed at (it is not seen)
             target = None
             if self.auto_target:
@@ -2025,7 +2025,7 @@ class Unit(Entity):
                 return
         if self.weapons:
             target = world.get(self.target_id) if self.target_id is not None else None
-            if target is not None and (not target.alive or target.owner == self.owner
+            if target is not None and (not target.alive or world.allied(target.owner, self.owner)
                                        or not self.can_attack(target)
                                        or not world.is_visible_to(target, self.owner)):
                 target = None
@@ -3099,7 +3099,8 @@ class Unit(Entity):
         out = []
         r = kd.radius * TILE
         for e in world.entities_in_radius(self.x, self.y, r):
-            if (e.kind == "unit" and e.alive and e.owner != self.owner and e.is_infantry
+            if (e.kind == "unit" and e.alive and e.is_infantry
+                    and world.hostile(e.owner, self.owner)
                     and e.carried_by is None and world.is_visible_to(e, self.owner)):
                 out.append((math.hypot(e.x - self.x, e.y - self.y), e.id, e))
         out.sort(key=lambda v: (v[0], v[1]))
@@ -3136,7 +3137,7 @@ class Unit(Entity):
             self._end_knife(world)
             return
         t = world.get(self.knife_id) if self.knife_id is not None else None
-        if t is None or not t.alive or t.owner == self.owner:
+        if t is None or not t.alive or world.allied(t.owner, self.owner):
             vict = self.knife_victims(world)
             if not vict:
                 self._end_knife(world)
@@ -3214,7 +3215,7 @@ class Unit(Entity):
         sd = self.defn.sabotage
         b = world.get(self.sabotage_id) if self.sabotage_id is not None else None
         if (sd is None or b is None or b.kind != "building" or not b.alive
-                or b.owner == self.owner):
+                or world.allied(b.owner, self.owner)):
             self.sabotage_id = None
             self.sabotage_t = 0.0
             self.stop_moving()
@@ -4027,7 +4028,8 @@ class Unit(Entity):
             self.target_id = None
             return
         t = world.get(self.target_id) if self.target_id is not None else None
-        if t is not None and (not t.alive or t.owner == self.owner or not self.can_attack(t)
+        if t is not None and (not t.alive or world.allied(t.owner, self.owner)
+                              or not self.can_attack(t)
                               or not world.is_visible_to(t, self.owner)
                               or gap(self, t) > self.reach_vs(world, t)):
             t = None
@@ -4049,7 +4051,7 @@ class Unit(Entity):
             self.become_idle()
             return
         target = world.get(self.target_id) if self.target_id is not None else None
-        if target is not None and (not target.alive or target.owner == self.owner
+        if target is not None and (not target.alive or world.allied(target.owner, self.owner)
                                    or not self.can_attack(target)
                                    or not world.is_visible_to(target, self.owner)):
             target = None
@@ -4100,7 +4102,7 @@ class Unit(Entity):
             self.become_idle()
             return
         target = world.get(self.target_id) if self.target_id is not None else None
-        if target is not None and (not target.alive or target.owner == self.owner
+        if target is not None and (not target.alive or world.allied(target.owner, self.owner)
                                    or not self.can_attack(target)
                                    or not world.is_visible_to(target, self.owner)):
             target = None

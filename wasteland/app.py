@@ -131,13 +131,18 @@ def sanitize_players(raw, map_size: str, faction: str = "coalition",
     out = []
     for i, s in enumerate(slots):
         fac = resolve_faction(s.get("faction"), seed, i)
+        # team (section 80): kept when valid, else a team of its own (free-for-all)
+        team = s.get("team")
+        if isinstance(team, bool) or not isinstance(team, int) or not 0 <= team < len(slots):
+            team = i
         if i == 0:
-            out.append({"faction": fac, "ai": False, "difficulty": None})
+            out.append({"faction": fac, "ai": False, "difficulty": None, "team": team})
             continue
         dif = s.get("difficulty")
         out.append({"faction": fac, "ai": True,
                     "difficulty": dif if dif in DIFFICULTIES else (
-                        difficulty if difficulty in DIFFICULTIES else "normal")})
+                        difficulty if difficulty in DIFFICULTIES else "normal"),
+                    "team": team})
     return out
 
 
@@ -372,7 +377,7 @@ class GameScene(Scene):
                 self._player_defeated(ev.get("pid"))
             elif t == "game_over" and self.game_over_t is None:
                 self.game_over_t = GAME_OVER_DELAY
-                won = ev.get("winner") == self.pid
+                won = self.world.has_won(self.pid)
                 self.notify("Victory!" if won else "Your base has been destroyed", "good" if won else "bad")
         return events
 
@@ -426,7 +431,7 @@ class GameScene(Scene):
             self.game_over_t -= dt
             if self.game_over_t <= 0:
                 self.game_over_shown = True
-                won = self.world.winner == self.pid and not self.world.players[self.pid].defeated
+                won = self.world.has_won(self.pid)
                 self.app.push(GameOverScene(self.app, won))
 
     # ------------------------------------------------------------------

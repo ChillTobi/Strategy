@@ -391,3 +391,57 @@ def test_a_drifted_simulation_is_repaired_and_a_leaver_becomes_an_ai(battle):
     t = gh.sim.tick
     run(20)
     assert gh.sim.tick > t
+
+
+def test_team_mates_in_a_network_game_are_allies(bank, tmp_path, monkeypatch):
+    """Host and guest on one team against an AI: allied in the world, the
+    chat box starts on "team" and a marker reaches the team mate."""
+    monkeypatch.setenv("WASTELAND_HOME", str(tmp_path))
+    pygame.event.clear()
+    apps = [App(["--no-sound", "--windowed"], settings=UserSettings(), sprites=bank,
+                enable_sound=False) for _ in range(2)]
+    for a in apps:
+        a.force_mouse_focus = False
+    host, cli = apps
+    h = net.HostSession("T", "Hosty", port=0, discovery_port=PORT,
+                        options={"map_size": "medium", "seed": 9})
+    host.push(mp.LobbyScene(host, h))
+    cli.push(mp.LobbyScene(cli, net.ClientSession("127.0.0.1", h.port, "Guest")))
+
+    def run(n):
+        for _ in range(n):
+            for a in apps:
+                a.step(1 / 30)
+    run(12)
+    h.set_slot(2, "ai", "normal")
+    h.set_slot_attr(0, team=0)
+    h.set_slot_attr(1, team=0)
+    h.set_slot_attr(2, team=1)
+    run(5)
+    assert h.start()
+    for _ in range(600):
+        run(1)
+        if all(isinstance(a.top, mp.NetGameScene) for a in apps):
+            break
+    gh, gc = host.top, cli.top
+    try:
+        for g in (gh, gc):
+            w = g.sim
+            assert w.allied(0, 1) and w.hostile(0, 2) and w.hostile(1, 2)
+        run(20)
+        guest_hq = gh.sim.buildings_of(1)[0]
+        assert gh.sim.is_visible_to(guest_hq, 0)              # shared vision
+        gc._handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, unicode="",
+                                            mod=0))
+        assert gc.chat_open and gc.chat_scope == "team"
+        gc.chat_text = "push left"
+        gc.send_chat()
+        gc.ping_at(500.0, 600.0, "attention")
+        run(10)
+        assert any("[TEAM] Guest: push left" in line[1] for line in gh.chat_log)
+        assert gh.pings and gc.pings
+        assert mp.world_hash(gh.sim) == mp.world_hash(gc.sim)
+    finally:
+        gh.session.close()
+        gc.session.close()
+        pygame.event.clear()
