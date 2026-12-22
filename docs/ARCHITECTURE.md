@@ -5720,3 +5720,18 @@ in one 100-300 Hz hump and 5% in 300-1000 Hz; rockets were mostly hiss above 1 k
 - Routing: `impact` events carry `weapon`; `_WEAPON_IMPACT` picks a heavier hit per weapon.
 - Fixed: `artillery` had no category (it was mixed as a UI sound) and no loudness entry; the
   Corvette's cannon still used the autocannon sound.
+
+## 79. Engine sounds: buggy, helicopters, gunship
+Request: "Make better engine sound for the buggy and helicopters and aircraft." Sound only;
+`SYNTH_VERSION` 20.
+- **Light vehicles** (`loop_light`, `rev_light`; buggy and jeeps): `_buggy_loop` / `_buggy_rev`.
+  `_pipe_pulse` makes each firing a ringing exhaust note plus rasp instead of a puff of noise;
+  four cylinders fire with unequal level and timing (`_CYL_LEVEL`, `_CYL_LATE`), which gives the
+  burble. Fan whirr, valve ticks, intake roar. The rev is blip, clutch sag, pull away.
+- **Helicopters** (`rotor_light`, `rotor_heavy`, `heli_takeoff`, `heli_land`): `_blade_pass`
+  (pressure swing + blade slap), a buzzing tail rotor (`_harm`), `_turbine` (two beating whine
+  tones, octave, jet hiss) and downwash in sharp pulses.
+- **Gunship:** new loop `prop_plane` (`_prop_loop`): four propellers at `_PROP_HZ`, slightly out of
+  step so the drone beats, plus exhaust bark and air. It is a bed, not a 2 s burst: `_scan_units`
+  keeps it on while `gs_state in gunship.AIRBORNE`. `gunship_taxi` plays the new `prop_runup`
+  (engines start one after the other and run up). Before, the gunship used the helicopter rotor.

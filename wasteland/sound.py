@@ -43,13 +43,13 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import pygame
 
-from . import data
+from . import data, gunship
 from .settings import TILE
 
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 19
+SYNTH_VERSION = 20
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -76,7 +76,7 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocan
             "crackle": 1.4, "ignite": 0.8, "fizzle": 0.8, "missile_launch": 1.0,
             "missile_incoming": 0.8, "missile_blast": 0.5, "missile_alarm": 3.0,
             "missile_ready": 1.0, "lock": 0.15, "death": 0.12, "medic": 1.6, "wrench": 1.3,
-            "construct": 2.2, "heli_land": 0.8, "heli_takeoff": 0.8, "rev_light": 0.3,
+            "construct": 2.2, "heli_land": 0.8, "heli_takeoff": 0.8, "prop_runup": 2.0, "rev_light": 0.3,
             "rev_truck": 0.3, "rev_heavy": 0.3, "rev_dozer": 0.3, "storm_gust": 3.0,
             "geiger_burst": 2.0, "uranium_charge": 1.0, "ship_horn": 1.0, "splash": 0.06,
             "ship_sink": 0.5}
@@ -109,7 +109,7 @@ _GAIN = {"mg": 0.42, "rifle": 0.38, "pistol": 0.3, "heli_mg": 0.4, "autocannon":
          "crackle": 0.4, "ignite": 0.8, "fizzle": 0.45, "missile_launch": 0.95,
          "missile_incoming": 0.55, "missile_blast": 1.0, "missile_alarm": 0.55,
          "missile_ready": 0.6, "lock": 0.45, "death": 0.5, "medic": 0.4, "wrench": 0.4,
-         "construct": 0.42, "heli_land": 0.55, "heli_takeoff": 0.55, "rev_light": 0.45,
+         "construct": 0.42, "heli_land": 0.55, "heli_takeoff": 0.55, "prop_runup": 0.6, "rev_light": 0.45,
          "rev_truck": 0.5, "rev_heavy": 0.55, "rev_dozer": 0.5, "storm_gust": 0.6,
          "geiger_burst": 0.45, "uranium_charge": 0.6, "ship_horn": 0.6, "splash": 0.5,
          "ship_sink": 0.85}
@@ -136,7 +136,7 @@ for _cat, _names in (
                  "flak_burst", "ricochet", "flame")),
         ("voice", ("death",)),
         ("fx", ("crackle", "crush", "zap", "fizzle", "medic", "wrench", "construct", "winch",
-                "clunk", "repair", "hydraulic", "heli_land", "heli_takeoff", "dry_fire",
+                "clunk", "repair", "hydraulic", "heli_land", "heli_takeoff", "prop_runup", "dry_fire",
                 "beacon", "tick", "splash")),
         ("engine", ("rev_light", "rev_truck", "rev_heavy", "rev_dozer", "ship_horn"))):
     for _n_ in _names:
@@ -202,7 +202,8 @@ _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": 
                  "cannon_truck": "loop_truck", "rocket_truck": "loop_truck", "ifv": "loop_heavy",
                  "catapult_truck": "loop_truck", "flame_tank": "loop_truck", "heavy": "loop_heavy",
                  "bulldozer": "loop_dozer", "harvester": "loop_harvester", "oil_tanker": "loop_ship", "corvette": "loop_ship", "u_boat": "loop_ship",
-                 "light_heli": "rotor_light", "heavy_heli": "rotor_heavy"}
+                 "light_heli": "rotor_light", "heavy_heli": "rotor_heavy",
+                 "gunship": "prop_plane"}
 #: the sandstorm's wind bed (section 27): a loop like the engines, but its
 #: level follows ``World.storm_level()`` instead of the units
 STORM_LOOP = "storm_wind"
@@ -211,10 +212,13 @@ STORM_LOOP = "storm_wind"
 GEIGER_LOOP = "geiger"
 #: ships (section 45 of main's naval update): a slow diesel under hull wash
 SHIP_LOOP = "loop_ship"
+#: the gunship's four propellers (section 79): a bed for as long as it is in the air
+PROP_LOOP = "prop_plane"
 LOOP_NAMES = ("loop_light", "loop_truck", "loop_heavy", "loop_dozer", "loop_harvester",
-              SHIP_LOOP, "rotor_light", "rotor_heavy", STORM_LOOP, GEIGER_LOOP)
+              SHIP_LOOP, "rotor_light", "rotor_heavy", PROP_LOOP, STORM_LOOP, GEIGER_LOOP)
 _LOOP_GAIN = {"loop_light": 0.2, "loop_truck": 0.22, "loop_heavy": 0.28, "loop_dozer": 0.22,
               "loop_harvester": 0.16, SHIP_LOOP: 0.3, "rotor_light": 0.26, "rotor_heavy": 0.32,
+              PROP_LOOP: 0.3,
               STORM_LOOP: 0.42, GEIGER_LOOP: 0.3}
 _LOOP_FADE = 1.6            # volume change per second (fade in / out)
 #: section 14 (R6): rotors are no continuous bed any more - a helicopter given
@@ -225,7 +229,7 @@ ROTOR_BURST = 2.0
 #: engines work the same way since: every vehicle sent to a new position is
 #: heard for ROTOR_BURST s (one burst per engine class for a group order), and
 #: there is no engine bed while vehicles just keep driving
-BURST_LOOPS = tuple(n for n in LOOP_NAMES if n not in (STORM_LOOP, GEIGER_LOOP))
+BURST_LOOPS = tuple(n for n in LOOP_NAMES if n not in (STORM_LOOP, GEIGER_LOOP, PROP_LOOP))
 ROTOR_FADE = 0.8
 #: a new burst of the same rotor class starts no sooner than this (s) after the last
 ROTOR_RETRIGGER = 0.6
@@ -1156,37 +1160,175 @@ def _engine_loop(rng: random.Random, *, length: float = 1.2, fire_hz: float = 40
     return _norm(_sat(_norm(out, 1.0), drive), PEAK)
 
 
+# -- tonal engines, rotors and propellers (section 79) ---------------------------
+
+def _harm(f: float, n: int, amps: Sequence[float], rng: random.Random) -> List[float]:
+    """A periodic buzz: harmonics of ``f`` Hz with the given levels, random phases."""
+    out = [0.0] * n
+    sin = math.sin
+    for h, a in enumerate(amps, 1):
+        if a <= 0.0 or f * h > RATE * 0.4:
+            continue
+        w, ph = TAU * f * h / RATE, rng.random() * TAU
+        for i in range(n):
+            out[i] += a * sin(w * i + ph)
+    return out
+
+
+def _pipe_pulse(rng: random.Random, tau: float, pipes: Sequence[float], rasp: float
+                ) -> List[float]:
+    """One cylinder firing into its exhaust: the pipe rings at its own notes (a tone,
+    not a puff of noise) and the gas rasps out on top."""
+    m = _n(tau * 6.0)
+    out = [0.0] * m
+    for k, f in enumerate(pipes):
+        f *= 0.97 + 0.06 * rng.random()
+        _mix(out, _mul(_sweep(f * 1.12, f, m, 0.3 * k), _decay(m, tau / (1.0 + 0.5 * k), 0.0006)),
+             0, 1.0 / (1.0 + 0.7 * k))
+    if rasp:
+        r = _bandpass(_noise(rng, m), 1700.0, 0.8)
+        _mix(out, _norm(_mul(r, _decay(m, tau * 0.45, 0.0005)), 1.0), 0, rasp)
+    return out
+
+
+#: how hard and how late each of four cylinders fires: unequal pipes make the burble
+_CYL_LEVEL = (1.0, 0.62, 0.86, 0.5)
+_CYL_LATE = (0.0, 0.07, -0.03, 0.1)
+
+
+def _motor(rng: random.Random, n: int, times: Sequence[float], levels: Sequence[float], *,
+           tau: float, pipes: Sequence[float], rasp: float, wrap: bool) -> List[float]:
+    """Firing pulses at ``times`` (s); cylinder k of four keeps its own voice."""
+    out = [0.0] * n
+    shapes = [_pipe_pulse(rng, tau, [f * (1.0 + 0.05 * k) for f in pipes], rasp)
+              for k in range(4)]
+    for c, (t, g) in enumerate(zip(times, levels)):
+        g *= _CYL_LEVEL[c % 4] * (0.92 + 0.16 * rng.random())
+        if wrap:
+            _mix_wrap(out, shapes[c % 4], int(t * RATE) % n, g)
+        else:
+            at = int(t * RATE)
+            if at < n:
+                _mix(out, shapes[c % 4][:n - at], at, g)
+    return out
+
+
+def _buggy_loop(rng: random.Random, *, length: float = 1.0, fire_hz: float = 92.0,
+                tau: float = 0.007, pipes: Sequence[float] = (185.0, 410.0, 930.0),
+                rasp: float = 0.5, fan: float = 0.12, tick: float = 0.16,
+                drive: float = 2.4) -> List[float]:
+    """Seamless loop of a small air-cooled four: an uneven, raspy exhaust burble, the
+    whirr of the cooling fan and the ticking valve gear."""
+    L = _n(length)
+    ncyc = 4 * max(1, round(fire_hz * length / 4.0))
+    P = length / ncyc
+    times = [(c + _CYL_LATE[c % 4]) * P for c in range(ncyc)]
+    out = _motor(rng, L, times, [1.0] * ncyc, tau=tau, pipes=pipes, rasp=rasp, wrap=True)
+    out = _norm(out, 1.0)
+    # intake roar breathing with the cylinders
+    air = _norm(_cyclic(_bandpass, _noise(rng, L), 650.0, 0.7), 1.0)
+    _mix(out, [v * (0.55 + 0.45 * math.cos(TAU * ncyc * i / L)) for i, v in enumerate(air)],
+         0, 0.22)
+    if fan:
+        f = round(7.3 * fire_hz * length) / length
+        _mix(out, _harm(f, L, (1.0, 0.4, 0.2), rng), 0, fan)
+    if tick:
+        m = _n(0.004)
+        for c in range(ncyc * 2):
+            k = _mul(_hp(_noise(rng, m), 3500.0), _decay(m, 0.001, 0.0001))
+            _mix_wrap(out, _norm(k, 1.0), int((c + 0.4) * P * 0.5 * RATE),
+                      tick * (0.5 + 0.5 * rng.random()))
+    # the whole car shakes twice a second: a little life in the loop
+    out = [v * (1.0 + 0.07 * math.sin(TAU * 2.0 * i / L)) for i, v in enumerate(out)]
+    return _norm(_cyclic(_hp, _sat(_norm(out, 1.0), drive), 70.0), PEAK)
+
+
+def _buggy_rev(rng: random.Random, *, dur: float = 1.0, idle: float = 46.0, top: float = 150.0,
+               tau: float = 0.007, pipes: Sequence[float] = (185.0, 410.0, 930.0),
+               rasp: float = 0.55, drive: float = 2.4) -> List[float]:
+    """The buggy sets off: a blip of the throttle, the revs fall back as the clutch
+    bites, then it pulls away."""
+    n = _n(dur)
+    times, levels = [], []
+    t, c = 0.0, 0
+    while t < dur:
+        x = t / dur
+        if x < 0.22:                                # throttle blip
+            sm = x / 0.22
+            rpm, g = idle + (top - idle) * sm * sm * (3 - 2 * sm), 0.7 + 0.3 * sm
+        elif x < 0.38:                              # clutch: the revs sag
+            sm = (x - 0.22) / 0.16
+            rpm, g = top - (top - idle) * 0.45 * sm, 1.0
+        else:                                       # pulling away
+            sm = (x - 0.38) / 0.62
+            rpm, g = top * 0.55 + top * 0.3 * sm, 1.0 - 0.25 * sm
+        times.append(t + _CYL_LATE[c % 4] / rpm)
+        levels.append(g)
+        t += 1.0 / rpm
+        c += 1
+    out = _norm(_motor(rng, n, times, levels, tau=tau, pipes=pipes, rasp=rasp, wrap=False), 1.0)
+    _mix(out, _norm(_bandpass(_noise(rng, n), 650.0, 0.7), 1.0), 0, 0.15)
+    m = _n(0.12)                                    # sand spraying from the tyres
+    _mix(out, _norm(_mul(_hp(_noise(rng, m), 2200.0), _decay(m, 0.04, 0.02)), 1.0), _n(0.3 * dur),
+         0.18)
+    out = _hp(_sat(_norm(out, 1.0), drive), 70.0)
+    return _finish(_mul(out, _fade(n, 0.02, 0.3)))
+
+
+def _blade_pass(rng: random.Random, thump_hz: float, slap: float, slap_fc: float,
+                tau: float) -> List[float]:
+    """One rotor blade going by: a pressure swing (one and a half cycles of a low tone)
+    and the sharp "slap" of the blade cutting the wake of the one before."""
+    m = _n(max(tau * 5.0, 2.0 / thump_hz))
+    k = min(m, int(1.5 * RATE / thump_hz))
+    out = [0.0] * m
+    for i in range(k):
+        out[i] = math.sin(TAU * thump_hz * i / RATE) * math.sin(math.pi * i / k) ** 2
+    sl = _bandpass(_noise(rng, m), slap_fc, 0.9)
+    _mix(out, _norm(_mul(sl, _decay(m, tau, 0.0015)), 1.0), _n(0.002), slap)
+    return out
+
+
+def _turbine(rng: random.Random, L: int, hz: float, length: float) -> List[float]:
+    """A turbine: two close whine tones that beat, their octave and the hiss of the jet."""
+    out = [0.0] * L
+    for f, g in ((hz, 1.0), (hz * 1.013, 0.7), (hz * 2.0, 0.3), (hz * 0.5, 0.25)):
+        fq = max(1, round(f * length)) / length
+        w, ph = TAU * fq / RATE, rng.random() * TAU
+        for i in range(L):
+            out[i] += g * math.sin(w * i + ph)
+    out = _norm(out, 1.0)
+    jet = _cyclic(_hp, _cyclic(_lp, _noise(rng, L), 7000.0), 2200.0)
+    return _mix(out, _norm(jet, 1.0), 0, 0.8)
+
+
 def _rotor_loop(rng: random.Random, *, length: float = 1.0, blade_hz: float = 18.0,
-                fc: float = 500.0, tau: float = 0.03, thump_hz: float = 70.0,
-                thump: float = 0.6, slap: float = 0.25, turbine_hz: float = 0.0,
-                turbine: float = 0.0, hiss: float = 0.3, alt: float = 0.12,
-                drive: float = 1.5) -> List[float]:
-    """Seamless helicopter loop: blade passes ("whop" + low thump + slap),
-    turbine whine and blade-modulated air hiss."""
+                thump_hz: float = 70.0, thump: float = 1.0, slap: float = 0.5,
+                slap_fc: float = 700.0, tau: float = 0.02, tail_hz: float = 0.0,
+                tail: float = 0.0, turbine_hz: float = 0.0, turbine: float = 0.0,
+                wash: float = 0.3, alt: float = 0.12, drive: float = 1.6) -> List[float]:
+    """Seamless helicopter loop: blade passes (thump + slap), the buzzing tail rotor,
+    the turbine's whine and hiss, and the downwash pulsing with every blade."""
     L = _n(length)
     out = [0.0] * L
-    N = max(1, round(blade_hz * length))
-    P = L / N
-    m = min(L, _n(tau * 6.0))
-    shapes = []
-    for k in range(2):
-        w = _norm(_mul(_lp(_lp(_noise(rng, m), fc), fc), _decay(m, tau, 0.006)), 1.0)
-        _mix(w, _mul(_sweep(thump_hz * 1.3, thump_hz, m), _decay(m, tau * 1.3, 0.004)), 0,
-             thump)
-        if slap:
-            _mix(w, _crack(rng, 0.003, 1500.0), _n(0.004), slap)
-        shapes.append(w)
+    N = max(2, 2 * round(blade_hz * length / 2.0))
+    shapes = [_blade_pass(rng, thump_hz * (1.0 + 0.04 * k), slap, slap_fc, tau)
+              for k in range(2)]
     for c in range(N):
-        g = 1.0 + (alt if c % 2 else -alt) + 0.05 * (rng.random() * 2.0 - 1.0)
-        _mix_wrap(out, shapes[c % 2], int(c * P), g)
-    if hiss:
-        h = _norm(_cyclic(_lp, _cyclic(_hp, _noise(rng, L), 400.0), 2500.0), 1.0)
-        _mix(out, [v * (0.65 + 0.35 * math.cos(TAU * N * i / L)) for i, v in enumerate(h)], 0,
-             hiss)
+        g = thump * (1.0 + (alt if c % 2 else -alt) + 0.05 * (rng.random() * 2.0 - 1.0))
+        _mix_wrap(out, shapes[c % 2], int(c * L / N), g)
+    out = _norm(out, 1.0)
+    # sharp pulses of air, not a smooth tremolo: the blade is only briefly overhead
+    pulse = [(0.5 + 0.5 * math.cos(TAU * N * i / L)) ** 4 for i in range(L)]
+    if wash:
+        h = _norm(_cyclic(_lp, _cyclic(_hp, _noise(rng, L), 350.0), 2600.0), 1.0)
+        _mix(out, [v * (0.3 + 0.7 * q) for v, q in zip(h, pulse)], 0, wash)
+    if tail:
+        f = max(1, round(tail_hz * length)) / length
+        buzz = _norm(_harm(f, L, [1.0 / (h ** 0.8) for h in range(1, 9)], rng), 1.0)
+        _mix(out, [v * (0.6 + 0.4 * q) for v, q in zip(buzz, pulse)], 0, tail)
     if turbine:
-        f = max(1, round(turbine_hz * length)) / length
-        _mix(out, [math.sin(TAU * f * i / RATE) + 0.4 * math.sin(TAU * 1.5 * f * i / RATE)
-                   for i in range(L)], 0, turbine)
+        _mix(out, _turbine(rng, L, turbine_hz, length), 0, turbine)
     return _norm(_sat(_norm(out, 1.0), drive), PEAK)
 
 
@@ -1411,33 +1553,91 @@ def _engine_rev(rng: random.Random, *, dur: float = 1.1, idle: float = 25.0, top
 
 
 def _rotor_spool(rng: random.Random, *, up: bool, dur: float = 1.8, blade_hz: float = 16.0,
-                 fc: float = 520.0, turbine_hz: float = 1100.0) -> List[float]:
-    """Helicopter taking off (spooling up, then flying off) or landing
-    (spooling down, skids touching the pad)."""
+                 thump_hz: float = 80.0, turbine_hz: float = 1250.0) -> List[float]:
+    """Helicopter taking off (the turbine winds up, the blades bite, it flies off) or
+    landing (the blades slow down, the skids touch the pad)."""
     n = _n(dur)
     out = [0.0] * n
-    m = _n(0.15)
-    shape = _norm(_mul(_lp(_lp(_noise(rng, m), fc), fc), _decay(m, 0.03, 0.006)), 1.0)
-    _mix(shape, _mul(_sweep(90.0, 65.0, m), _decay(m, 0.04, 0.004)), 0, 0.6)
+    shape = _blade_pass(rng, thump_hz, 0.55, 800.0, 0.02)
     t = 0.0
     while t < dur:
         x = t / dur
-        rate = blade_hz * ((0.45 + 0.55 * min(1.0, x * 1.6)) if up else (1.0 - 0.6 * x))
-        amp = (min(1.0, 0.3 + x * 1.5) * (1.0 - max(0.0, x - 0.7) / 0.3 * 0.8)) if up \
+        rate = blade_hz * ((0.4 + 0.6 * min(1.0, x * 1.6)) if up else (1.0 - 0.6 * x))
+        amp = (min(1.0, 0.25 + x * 1.5) * (1.0 - max(0.0, x - 0.7) / 0.3 * 0.8)) if up \
             else (1.0 - 0.85 * x)
         _mix(out, shape, _n(t), amp)
         t += 1.0 / rate
-    out = out[:n]
-    w = _sweep(turbine_hz * (0.6 if up else 1.0), turbine_hz * (1.05 if up else 0.45), n)
-    wenv = [(min(1.0, i / (n * 0.4)) if up else 1.0 - i / n) for i in range(n)]
-    _mix(out, _mul(w, wenv), 0, 0.12)
-    _mix(out, _mul(_norm(_hp(_noise(rng, n), 1500.0), 1.0), wenv), 0, 0.1)
+    out = _norm(out[:n], 1.0)
+    wenv = [(min(1.0, i / (n * 0.45)) ** 1.5 if up else (1.0 - i / n) ** 1.3) for i in range(n)]
+    f0, f1 = (turbine_hz * 0.45, turbine_hz * 1.05) if up else (turbine_hz, turbine_hz * 0.4)
+    whine = _sweep(f0, f1, n)
+    _mix(whine, _sweep(f0 * 1.013, f1 * 1.013, n), 0, 0.7)
+    _mix(whine, _sweep(f0 * 2.0, f1 * 2.0, n), 0, 0.3)
+    _mix(out, _mul(_norm(whine, 1.0), wenv), 0, 0.16)
+    _mix(out, _mul(_norm(_hp(_lp(_noise(rng, n), 7000.0), 2200.0), 1.0), wenv), 0, 0.16)
+    wash = _mul(_norm(_hp(_lp(_noise(rng, n), 2600.0), 350.0), 1.0), wenv)
+    _mix(out, wash, 0, 0.2)
     if not up:
         _mix(out, _blast(rng, dur=0.3, crack=0.3, blast=0.5, blast_tau=0.015, fc0=1500.0,
                          fc1=300.0, sub=0.8, sub_hz=80.0, sub_tau=0.04, roll=0.0, tail=0.0,
                          ring=0.4, ring_hz=(460.0, 1130.0), ring_tau=0.08), _n(0.55), 0.6)
-    env = _fade(n, 0.1, 0.25)
-    return _finish(_mul(_sat(_norm(out, 1.0), 1.4), env))
+    return _finish(_mul(_sat(_norm(out, 1.0), 1.5), _fade(n, 0.1, 0.25)))
+
+
+#: blade-pass notes (Hz) of the gunship's four propellers: never quite in step, so the
+#: drone beats ("wow-wow"); all are whole cycles of the 2 s loop
+_PROP_HZ = (74.0, 75.5, 77.0, 78.5)
+_PROP_AMPS = tuple(1.0 / (h ** 0.85) for h in range(1, 13))
+
+
+def _prop_loop(rng: random.Random, length: float = 2.0) -> List[float]:
+    """Seamless loop of a four-engined propeller plane: four buzzing props beating
+    against each other, the bark of the exhaust stacks and the rush of air."""
+    L = _n(length)
+    out = [0.0] * L
+    for k, f in enumerate(_PROP_HZ):
+        _mix(out, _harm(f, L, _PROP_AMPS, rng), 0, 1.0 - 0.12 * k)
+    out = _norm(out, 1.0)
+    for k, f in enumerate(_PROP_HZ[::2]):           # exhaust stacks: half the prop note, rough
+        ncyc = round(f * 0.5 * length)
+        P = length / ncyc
+        bark = _motor(rng, L, [c * P for c in range(ncyc)], [1.0] * ncyc, tau=0.011,
+                      pipes=(118.0 + 14.0 * k, 260.0), rasp=0.5, wrap=True)
+        _mix(out, _norm(bark, 1.0), 0, 0.45)
+    air = _norm(_cyclic(_lp, _cyclic(_hp, _noise(rng, L), 500.0), 3500.0), 1.0)
+    _mix(out, air, 0, 0.3)
+    return _norm(_cyclic(_hp, _sat(_norm(out, 1.0), 1.8), 45.0), PEAK)
+
+
+def _prop_runup(rng: random.Random, dur: float = 3.3) -> List[float]:
+    """The gunship's engines cough into life and run up for the take-off roll."""
+    n = _n(dur)
+    out = [0.0] * n
+    for k, f1 in enumerate(_PROP_HZ):
+        start = 0.12 * k                            # one engine after the other
+        ph = [0.0] * n
+        acc, f = 0.0, 0.0
+        for i in range(n):
+            x = (i / RATE - start) / (dur - start)
+            f = 0.0 if x < 0.0 else f1 * (0.32 + 0.68 * min(1.0, x * 1.25) ** 0.7)
+            acc += TAU * f / RATE
+            ph[i] = acc
+        eng = [0.0] * n
+        for h, a in enumerate(_PROP_AMPS[:9], 1):
+            o = rng.random() * TAU
+            for i in range(n):
+                eng[i] += a * math.sin(h * ph[i] + o)
+        s0 = _n(start)
+        env = [0.0 if i < s0 else min(1.0, (i - s0) / (0.5 * RATE)) for i in range(n)]
+        _mix(out, _mul(eng, env), 0, 1.0 - 0.12 * k)
+        m = _n(0.05)                                # the starting cough
+        cough = _mul(_lp(_noise(rng, m), 900.0), _decay(m, 0.012, 0.001))
+        _mix(out, _norm(cough, 3.0), s0, 1.0)
+    out = _norm(out, 1.0)
+    rise = [min(1.0, 0.15 + i / (n * 0.7)) for i in range(n)]
+    _mix(out, _mul(_norm(_hp(_lp(_noise(rng, n), 3500.0), 500.0), 1.0), rise), 0, 0.2)
+    _mix(out, _mul(_rumble(rng, n, 160.0, 3.0, 0.3, 9.0, 0.5), rise), 0, 0.35)
+    return _finish(_mul(_hp(_sat(_norm(out, 1.0), 1.8), 45.0), _fade(n, 0.03, 0.5)))
 
 
 # ---------------------------------------------------------------------------
@@ -2115,10 +2315,7 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     add("missile_launch", _missile_launch)
     add("missile_incoming", _missile_incoming)
     # -- engines and rotors ------------------------------------------------------------
-    add("loop_light", lambda r: _engine_loop(r, length=1.0, fire_hz=95.0, tau=0.006, fc=1800.0,
-                                             res_hz=280.0, res=0.4, rumble=0.25,
-                                             rumble_fc=250.0, whine_hz=760.0, whine=0.08,
-                                             hiss=0.05, drive=1.8))
+    add("loop_light", _buggy_loop)
     add("loop_truck", lambda r: _engine_loop(r, length=1.2, fire_hz=38.0, tau=0.012, fc=1000.0,
                                              res_hz=120.0, res=0.6, rumble=0.35, jitter=0.3,
                                              hiss=0.04, drive=1.8))
@@ -2134,17 +2331,17 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                                                  fc=750.0, res_hz=90.0, res=0.6, rumble=0.5,
                                                  rumble_fc=130.0, whine_hz=230.0, whine=0.1,
                                                  drive=1.6))
-    add("rotor_light", lambda r: _rotor_loop(r, length=1.0, blade_hz=19.0, fc=650.0, tau=0.022,
-                                             thump_hz=85.0, thump=0.5, slap=0.3,
-                                             turbine_hz=1350.0, turbine=0.05, hiss=0.3))
-    add("rotor_heavy", lambda r: _rotor_loop(r, length=1.2, blade_hz=11.0, fc=420.0, tau=0.04,
-                                             thump_hz=58.0, thump=0.8, slap=0.15,
-                                             turbine_hz=820.0, turbine=0.05, hiss=0.35,
-                                             alt=0.18))
-    add("rev_light", lambda r: _engine_rev(r, dur=0.9, idle=60.0, top=140.0, tau=0.006,
-                                           fc=1800.0, res_hz=280.0, res=0.4, rumble=0.2,
-                                           rumble_fc=250.0, whine=0.1, w0=500.0, w1=1100.0,
-                                           drive=1.8), 2, _P2)
+    add("rotor_light", lambda r: _rotor_loop(r, length=1.0, blade_hz=18.0, thump_hz=88.0,
+                                             slap=0.6, slap_fc=850.0, tau=0.016, tail_hz=118.0,
+                                             tail=0.16, turbine_hz=1650.0, turbine=0.1,
+                                             wash=0.32))
+    add("rotor_heavy", lambda r: _rotor_loop(r, length=1.2, blade_hz=11.0, thump_hz=56.0,
+                                             slap=0.45, slap_fc=520.0, tau=0.032, tail_hz=84.0,
+                                             tail=0.14, turbine_hz=980.0, turbine=0.16,
+                                             wash=0.42, alt=0.2))
+    add(PROP_LOOP, _prop_loop)
+    add("prop_runup", _prop_runup)
+    add("rev_light", _buggy_rev, 2, _P2)
     add("rev_truck", lambda r: _engine_rev(r, dur=1.1, idle=24.0, top=55.0, hiss=0.05), 2, _P2)
     add("rev_heavy", lambda r: _engine_rev(r, dur=1.4, idle=18.0, top=40.0, tau=0.016, fc=700.0,
                                            res_hz=80.0, res=0.7, rumble=0.45, rumble_fc=120.0,
@@ -2917,7 +3114,9 @@ class SoundManager:
                 self.play("zap", 1.0, x, y)
             elif t == "flare":
                 self.play("zap", 0.8, x, y)             # (section 71: a flare pops)
-            elif t in ("gunship_taxi", "gunship_liftoff", "gunship_landed"):
+            elif t == "gunship_taxi":
+                self.play("prop_runup", 1.0, x, y)      # the engines start and run up
+            elif t in ("gunship_liftoff", "gunship_landed"):
                 self.play("clunk", 0.6, x, y)
             elif t == "gunship_refuel":
                 self.play("winch", 0.8, x, y)
@@ -3205,7 +3404,7 @@ class SoundManager:
 
     def _scan_units(self, world, pid: int) -> None:
         lr = self.listener
-        targets = {n: [0, 0.0, 0.0, 0.0] for n in BURST_LOOPS}  # count, best att, sum x*a, sum a
+        targets = {n: [0, 0.0, 0.0, 0.0] for n in BURST_LOOPS + (PROP_LOOP,)}  # count, best att, sum x*a, sum a
         seen: Dict[int, bool] = {}
         goals: Dict[int, Optional[tuple]] = {}
         now = self._clock()
@@ -3223,7 +3422,10 @@ class SoundManager:
                 if e.owner != pid and not world.is_visible_to(e, pid):
                     continue
                 cls = _loop_of(d, e.role)
-                if d.category == "air":
+                if cls == PROP_LOOP:
+                    # the gunship drones on for as long as it flies (no burst)
+                    active = getattr(e, "gs_state", None) in gunship.AIRBORNE
+                elif d.category == "air":
                     landed = bool(e.landed) or e.z < 2.0
                     rotor = cls if cls in ROTOR_LOOPS else "rotor_light"
                     if self._heli_landed.get(e.id) and not landed:
