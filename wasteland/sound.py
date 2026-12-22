@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 17
+SYNTH_VERSION = 18
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -61,7 +61,7 @@ PEAK = 0.89
 #: minimum seconds between two plays of the same sound
 _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocannon": 0.07,
             "hq_cannon": 0.08, "flak": 0.08, "sniper": 0.3, "cannon": 0.12, "tank_cannon": 0.14,
-            "tower_cannon": 0.14, "shell_whistle": 0.3, "rocket": 0.1, "guided_rocket": 0.1,
+            "tower_cannon": 0.14, "mortar": 0.2, "shell_whistle": 0.3, "rocket": 0.1, "guided_rocket": 0.1,
             "rocket_pods": 0.12, "salvo_rocket": 0.06, "rocket_hit": 0.06, "flak_burst": 0.06,
             "ricochet": 0.12, "explosion_small": 0.06, "explosion_medium": 0.1,
             "explosion_large": 0.15, "collapse": 0.4, "crumble": 0.15, "click": 0.03,
@@ -82,7 +82,7 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocan
 #: maximum simultaneous instances of one sound
 _MAX_VOICES = {"mg": 4, "rifle": 4, "pistol": 2, "heli_mg": 3, "autocannon": 3, "hq_cannon": 2,
                "flak": 3, "sniper": 2, "cannon": 3, "tank_cannon": 3, "tower_cannon": 2,
-               "rocket": 3, "guided_rocket": 3, "rocket_pods": 2, "salvo_rocket": 4,
+               "mortar": 3, "rocket": 3, "guided_rocket": 3, "rocket_pods": 2, "salvo_rocket": 4,
                "rocket_hit": 3, "flak_burst": 3, "ricochet": 2, "explosion_small": 3,
                "explosion_medium": 3, "explosion_large": 3, "impact": 3, "bomb": 4,
                "bomb_whistle": 3, "crush": 3, "zap": 3, "barrel_impact": 3, "death": 3,
@@ -92,7 +92,7 @@ _DEFAULT_VOICES = 2
 #: per-sound base loudness (multiplies the channel volume)
 _GAIN = {"mg": 0.42, "rifle": 0.38, "pistol": 0.3, "heli_mg": 0.4, "autocannon": 0.5,
          "hq_cannon": 0.55, "flak": 0.5, "sniper": 0.62, "cannon": 0.78, "tank_cannon": 0.85,
-         "tower_cannon": 0.8, "shell_whistle": 0.4, "rocket": 0.6, "guided_rocket": 0.6,
+         "tower_cannon": 0.8, "mortar": 0.65, "shell_whistle": 0.4, "rocket": 0.6, "guided_rocket": 0.6,
          "rocket_pods": 0.6, "salvo_rocket": 0.45, "rocket_hit": 0.6, "flak_burst": 0.42,
          "ricochet": 0.3, "explosion_small": 0.6, "explosion_medium": 0.8,
          "explosion_large": 0.95, "collapse": 0.6, "crumble": 0.5, "click": 0.5,
@@ -123,7 +123,7 @@ for _cat, _names in (
         ("boom", ("explosion_small", "explosion_medium", "explosion_large", "bomb",
                   "missile_blast", "barrel_impact", "ignite", "collapse", "missile_launch",
                   "ship_sink")),
-        ("cannon", ("cannon", "tank_cannon", "tower_cannon", "impact", "shell_whistle",
+        ("cannon", ("cannon", "tank_cannon", "tower_cannon", "mortar", "impact", "shell_whistle",
                     "sniper", "crumble")),
         ("rocket", ("rocket", "guided_rocket", "rocket_pods", "salvo_rocket", "salvo",
                     "rocket_hit", "bomb_whistle", "missile_incoming", "barrel_throw")),
@@ -165,7 +165,7 @@ _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_
                  "flamethrower": "flame", "tower_flame": "flame", "tank_flame": "flame",
                  "fire_barrel": "barrel_throw", "corvette_cannon": "autocannon",
                  "torpedo": "rocket",
-                 "mutant_rifle": "rifle"}
+                 "mutant_rifle": "rifle", "mortar_grenade": "mortar"}
 #: fallback by warhead for weapons not listed above
 _WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
                   "rocket": "rocket", "flak": "flak", "he": "salvo_rocket", "flame": "flame",
@@ -174,13 +174,15 @@ _WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
 _BLAST_MIN_VOLUME = 0.35
 #: impact sounds by warhead (bombs have their own "bomb_explode" event)
 _IMPACT_SOUND = {"cannon": ("impact", 0.8), "rocket": ("rocket_hit", 0.75),
-                 "he": ("explosion_small", 0.8)}
+                 "he": ("explosion_small", 0.8), "mortar": ("explosion_small", 0.75)}
 #: bullet impacts sometimes ricochet
 _RICOCHET_WARHEADS = ("mg", "autocannon", "sniper")
 _RICOCHET_CHANCE = 0.12
 #: a shell flying further than this many times its weapon's range is an
 #: artillery strike (fortified cannon truck): an incoming whistle precedes it
 _ARTILLERY_RANGE = 1.25
+#: lobbed weapons whose shell always whistles in, at any distance (the Mortar Team, section 75)
+_ALWAYS_WHISTLE = ("mortar_grenade",)
 _WHISTLE_LEAD = 0.85
 
 # -- looping engine / rotor beds --------------------------------------------
@@ -1899,6 +1901,14 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                                       ring_hz=(210.0, 470.0, 910.0), ring_tau=0.3, ring_at=0.06,
                                       tail=0.3, tail_tau=0.5, echo=0.3, echo_delay=0.5,
                                       echo_repeats=2, drive=2.0), 2, _P3)
+    # mortar (section 75): the hollow "thunk" of a charge kicking the grenade out of the tube,
+    # a short metallic ring of the barrel and a thin echo - far lighter than the artillery
+    add("mortar", lambda r: _blast(r, dur=0.8, crack=0.45, crack_fc=1500.0, blast_tau=0.05,
+                                   fc0=2400.0, fc1=260.0, sub=0.95, sub_hz=82.0, sub_tau=0.12,
+                                   roll=0.3, roll_fc=280.0, roll_tau=0.25, whoosh=0.35,
+                                   whoosh_dur=0.3, ring=0.28, ring_hz=(520.0, 1180.0),
+                                   ring_tau=0.16, ring_at=0.02, tail=0.18, tail_tau=0.25,
+                                   echo=0.2, echo_delay=0.4, drive=1.8), 2, _P3)
     add("tank_cannon", lambda r: _blast(r, dur=1.2, crack=0.9, blast_tau=0.07, fc0=4200.0,
                                         fc1=300.0, sub=1.0, sub_hz=45.0, sub_tau=0.16, roll=0.6,
                                         roll_tau=0.45, ring=0.2, ring_hz=(330.0, 790.0, 1480.0),
@@ -2936,6 +2946,10 @@ class SoundManager:
                 # section 34: a Patrol Jeep with two snipers is a Recon Outpost
                 if event.get("active"):
                     self.play("repaired")
+            elif t == "mortar_jeep":
+                # section 75: a Patrol Jeep with a Mortar Team and a Repair Depot
+                if event.get("active"):
+                    self.play("clunk", 0.7, x, y)
             elif t == "med_heal":
                 self.play("heal", 0.5, x, y)            # soft chime (throttled)
             elif t == "wall_placed":
@@ -2966,7 +2980,8 @@ class SoundManager:
         tx, ty = event.get("tx"), event.get("ty")
         if w.projectile == "shell" and w.range > 0 and None not in (x, y, tx, ty):
             d = math.hypot(tx - x, ty - y)
-            if d > w.range_px * _ARTILLERY_RANGE or event.get("mark") is not None:
+            if (d > w.range_px * _ARTILLERY_RANGE or event.get("mark") is not None
+                    or w.id in _ALWAYS_WHISTLE):
                 # a long-range artillery strike: the shell whistles in before it lands
                 eta = d / max(1.0, w.projectile_speed)
                 self.schedule(max(0.0, eta - _WHISTLE_LEAD), "shell_whistle", 1.0, tx, ty)

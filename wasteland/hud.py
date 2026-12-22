@@ -401,6 +401,12 @@ def weapon_text(d, weapon_ids=None) -> str:
     the weapons a unit carries right now when they differ from the definition's
     (a Hawk with its tank rockets loaded, a fortified Rocket Tank)."""
     ids = tuple(d.weapons) if weapon_ids is None else tuple(weapon_ids)
+    fd = getattr(d, "fortify", None)
+    if not ids and not d.weapons and fd is not None and fd.fortified_weapons:
+        # a Mortar Team on the move: the weapon it sets up when fortified (section 76)
+        return ", ".join(
+            f"{data.WEAPONS[w].name} (fortified only{_target_kinds((w,)).replace(' (', ', ').rstrip(')')}"
+            f"{_min_range_text(w).replace(' (', ', ').rstrip(')')})" for w in fd.fortified_weapons)
     parts = [data.WEAPONS[w].name + (" (designated targets)" if data.WEAPONS[w].designated_only
                                      else _target_kinds((w,)) + _min_range_text(w))
              for w in ids]
@@ -3362,6 +3368,9 @@ class Sidebar:
                 lines.append(("Put everyone ashore here - the boat must touch a shore.", T))
                 lines.append(("Alt+right-click land: UNLOAD AT - sail to the nearest shore "
                               "and unload there.", D))
+            elif jeeps and len(jeeps) == len(units) and all(
+                    getattr(u.defn, "fortify_seat", False) for u in jeeps):
+                lines.append(("The soldier on the mortar team's seat gets out beside it.", T))
             elif jeeps and len(jeeps) == len(units):
                 lines.append(("Let the passengers out here, around the jeep.", T))
                 lines.append(("Right-click the ground just drives there with the passengers "
@@ -4376,18 +4385,36 @@ class Sidebar:
             return self._boat_lines(u, ps)
         if ps:
             cnt, cap = int(ps.get("count", 0) or 0), int(ps.get("capacity", 0) or 0)
-            lines.append((f"Passengers {cnt}/{cap}", Theme.AMBER_GLOW if cnt else Theme.TEXT_DIM))
-            lines.append(("seats", (u.faction, list(ps.get("roles", ()) or ()), cap)))
+            seat = getattr(u.defn, "fortify_seat", False)
+            roles = list(ps.get("roles", ()) or ())
+            if seat:
+                # Mortar Team (section 76): one seat, only while fortified
+                try:
+                    who = data.unit_def(u.faction, roles[0]).name if roles else "empty"
+                except (KeyError, IndexError):
+                    who = "empty"
+                lines.append((f"Seat: {who}", Theme.AMBER_GLOW if cnt else Theme.TEXT_DIM))
+            else:
+                lines.append((f"Passengers {cnt}/{cap}", Theme.AMBER_GLOW if cnt else Theme.TEXT_DIM))
+            lines.append(("seats", (u.faction, roles, cap)))
             if ps.get("loading"):
                 bd = ps.get("boarding", 0) or 0
                 waiting = bd if isinstance(bd, int) else len(bd)
                 lines.append((f"Waiting for passengers ({waiting} to come)" if waiting
                               else "Waiting for passengers", Theme.AMBER))
             elif cnt == 0 and u.owner == self.game.pid:
-                lines.append(("Right-click it with infantry to board (2 seats)",
-                              Theme.TEXT_DIM))
+                if seat:
+                    lines.append(("Fortified: right-click it with a soldier - he shoots, "
+                                  "a medic heals, an engineer repairs"
+                                  if getattr(u, "fortify_state", "") == "fortified"
+                                  else "Fortify it (F) to take a soldier on its seat",
+                                  Theme.TEXT_DIM))
+                else:
+                    lines.append(("Right-click it with infantry to board (2 seats)",
+                                  Theme.TEXT_DIM))
             if cnt and u.owner == self.game.pid:
-                lines.append(("UNLOAD (U): out around the jeep", Theme.TEXT_DIM))
+                lines.append(("UNLOAD (U): the rider gets out" if seat
+                              else "UNLOAD (U): out around the jeep", Theme.TEXT_DIM))
         mv = st.get("med_vehicle")
         if mv:
             if mv.get("active"):
@@ -4402,6 +4429,13 @@ class Sidebar:
                                   f"within {mv.get('range', 96) / TILE:g} tiles", Theme.GOOD))
             elif int(mv.get("medics", 0) or 0) > 0 and mv.get("reason"):
                 lines.append((mv["reason"], Theme.WARN))
+        mj = st.get("mortar_jeep")
+        if mj:
+            if mj.get("active"):
+                lines.append(("Mortar Jeep - lobs mortar grenades (3 - 9.5 tiles) without "
+                              "fortifying; stand still to fire", Theme.GOOD))
+            elif mj.get("team") and mj.get("reason"):
+                lines.append((mj["reason"], Theme.WARN))
         op = st.get("outpost")
         if op:
             if op.get("active"):

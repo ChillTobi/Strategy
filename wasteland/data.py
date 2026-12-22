@@ -126,6 +126,8 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     # naval update 2: torpedoes and sea mines hurt ships (medium armour) and waterside buildings
     "torpedo":    dict(infantry=0.50, light=1.00, medium=1.00, heavy=1.00, building=0.90, air=0.00),
     "blast":      dict(infantry=1.00, light=1.00, medium=0.85, heavy=0.65, building=0.80, air=0.00),
+    # Mortar Team grenade (section 75): hurts infantry, little against armour and buildings
+    "mortar":     dict(infantry=1.00, light=0.60, medium=0.30, heavy=0.12, building=0.20, air=0.00),
 }
 
 
@@ -197,6 +199,9 @@ class WeaponDef:
     naval_only: bool = False     # torpedoes: only ships and buildings standing in the water
     #: fires only at a target an own sniper designates (the Longbow's extra rockets)
     designated_only: bool = False
+    #: px: every shot lands at a random point within this radius around the aim point
+    #: (the Mortar Team's grenade: half a tile, independent of the distance; section 75)
+    scatter: float = 0.0
 
     @property
     def range_px(self) -> float:
@@ -206,6 +211,9 @@ class WeaponDef:
     def min_range_px(self) -> float:
         return self.min_range * TILE
 
+
+#: Mortar Team (section 75): the grenade lands within half a tile of the aim point
+MORTAR_SCATTER_PX = 0.5 * TILE
 
 #: Hawk tank destroyer mode: rockets per sortie, and the bonus at designated targets
 TD_AMMO = 10
@@ -319,6 +327,11 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("tank_rocket_dz_ground", "Designated Rocket", 130, 9.6, 4.5, "rocket", "rocket",
               340, targets_ground=True, targets_air=False, turret=True, splash=22,
               indirect=True, designated_only=True),
+    # Mortar Team (section 75): a lobbed grenade (passes over walls, 3-tile dead zone), unguided
+    # and not precise: it lands up to half a tile (16 px) from the aim point, at any distance
+    WeaponDef("mortar_grenade", "Mortar Grenade", 45, 9.5, 4.0, "mortar", "shell", 260,
+              splash=42, homing=False, splash_falloff=0.6, min_range=3.0, indirect=True,
+              scatter=MORTAR_SCATTER_PX),
     # not auto-fired: used by the salvo ability (SalvoDef) and the bomb load (BombDef)
     WeaponDef("salvo_rocket", "Salvo Rocket", 75, 12.0, 0.0, "he", "rocket", 420,
               splash=28, arc=90.0, indirect=True),
@@ -722,6 +735,17 @@ RESERVOIR_BLAST = BlastDef(radius=3.2, damage=420.0, min_radius=1.0, fire=BLAST_
 
 
 @dataclass(frozen=True)
+class MortarJeepDef:
+    """Patrol Jeep turned MORTAR JEEP (section 75): a Mortar Team on board (it takes both
+    seats) and a finished ``building`` (the Repair Depot) of the owner: the jeep fires
+    ``weapon`` instead of its machine gun, with no fortification, while it stands still."""
+    crew_role: str = "mortar_team"
+    building: str = "repair_station"
+    weapon: str = "mortar_grenade"
+    name: str = "Mortar Jeep"
+
+
+@dataclass(frozen=True)
 class OutpostDef:
     """Patrol Jeep turned RECON OUTPOST (section 34): with ``crew`` snipers on
     board and the owner's ``upgrade`` (Recon Drop) researched it
@@ -866,8 +890,12 @@ class UnitDef:
     blast: Optional[BlastDef] = None  # explodes when destroyed with cargo (harvester)
     # -- Patrol Jeep (ARCHITECTURE.md section 15) ---------------------------------
     crew_seat: bool = False        # its infantry seat is a gunner / repair seat (Bastion Tank, section 38)
+    #: the seat exists only while the unit is fortified (the Mortar Team, section 75): the rider
+    #: shoots, a medic heals, an engineer repairs the team; it gets out when the team packs up
+    fortify_seat: bool = False
     med_vehicle: Optional[MedVehicleDef] = None  # becomes a MedVehicle with 2 medics
     outpost: Optional[OutpostDef] = None         # becomes a Recon Outpost with 2 snipers
+    mortar_jeep: Optional[MortarJeepDef] = None  # becomes a Mortar Jeep with a Mortar Team (section 75)
     #: rockets fly 1.5x as far / hit 20 % harder at a sniper-designated target (Rocket Tank)
     designated_fire: bool = False
     # -- naval update (ARCHITECTURE.md section 45) --------------------------------
@@ -919,7 +947,8 @@ class UnitDef:
     def can_attack_cmd(self) -> bool:
         """Gets the ATTACK button / hotkey: has weapons, a bomb load or a ram
         (the bulldozer's blade)."""
-        return bool(self.weapons) or self.bomb_load is not None or self.ram is not None
+        return (bool(self.weapons) or self.bomb_load is not None or self.ram is not None
+                or (self.fortify is not None and bool(self.fortify.fortified_weapons)))
 
     @property
     def can_fortify(self) -> bool:
@@ -1077,9 +1106,26 @@ _UNIT_BASE = {
                            sight=6, cost=250, build_time=8, produced_at=("barracks",),
                            weapons=("rocket_launcher",), radius=5,
                            description="Anti-tank and anti-air rockets."),
+    # section 75: Coalition mortar crew - no weapon on the move, a lobbed grenade once fortified
+    "mortar_team": dict(category="infantry", armor="infantry", hp=120, speed=28, turn_rate=8.0,
+                        sight=6, cost=350, build_time=12, produced_at=("barracks",),
+                        prereqs=("vehicle_factory",), weapons=(), radius=6,
+                        abilities=("fortify", "hold_fire"), factions=("coalition",),
+                        fortify=FortifyDef(deploy_time=3.0, range_mult=1.0,
+                                           fortified_weapons=("mortar_grenade",)),
+                        troop_capacity=1, crew_seat=True, fortify_seat=True,
+                        description="Two-man mortar crew, tougher than a soldier (120 hp). It "
+                                    "cannot shoot while moving: FORTIFY (3 s) sets up the "
+                                    "mortar, which lobs a grenade over walls at ground "
+                                    "targets 3 - 9.5 tiles away (small blast, strong vs "
+                                    "infantry, weak vs buildings; it lands up to half a tile "
+                                    "from the aim point). While fortified it holds one more "
+                                    "soldier: a rifleman or rocket trooper shoots, a medic "
+                                    "heals, an engineer repairs. Requires {vehicle_factory}."),
     "medic": dict(category="infantry", armor="infantry", hp=45, speed=38, turn_rate=8.0,
                   sight=6, cost=150, build_time=7, produced_at=("barracks",),
                   weapons=("sidearm",), radius=5, can_heal=True, heal_rate=10, heal_range=2.5,
+                  factions=("coalition",),
                   description="Heals nearby infantry. Carries a light sidearm."),
     "buggy": dict(category="vehicle", armor="light", hp=180, speed=120, turn_rate=4.5,
                   sight=8, cost=400, build_time=9, produced_at=("vehicle_factory",),
@@ -1246,7 +1292,7 @@ ALL_UNIT_ROLES = tuple(_UNIT_BASE)
 _UNIT_NAMES = {
     "coalition": dict(bulldozer="Dozer", harvester="Oil Harvester", soldier="Trooper",
                       rocket_soldier="Rocket Trooper", medic="Field Medic",
-                      buggy="Scout Buggy", cannon_truck="Artillery", ifv="IFV",
+                      mortar_team="Mortar Team", buggy="Scout Buggy", cannon_truck="Artillery", ifv="IFV",
                       aa_jeep="Skyguard Jeep", heavy="Bastion Tank",
                       light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Tank",
                       heavy_heli="Atlas Heavy Copter", gunship="Gunship", sniper="Sniper",
@@ -1258,7 +1304,7 @@ _UNIT_NAMES = {
                       landing_craft="Landing Craft"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
-                    buggy="Dune Buggy", cannon_truck="Boomstick Truck",
+                    mortar_team="Mortar Team", buggy="Dune Buggy", cannon_truck="Boomstick Truck",
                     aa_jeep="Flak Jeep", heavy="Scrap Crawler",
                     light_heli="Vulture Copter", rocket_truck="Screamer Truck",
                     heavy_heli="Scrap Condor", gunship="Gunship", sniper="Deadeye", engineer="Wrecker",
@@ -1370,6 +1416,8 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                 kw["description"] = _ARTILLERY_DESC[fid]
             elif role == "buggy" and fid in _BUGGY_DESC:
                 kw["description"] = _BUGGY_DESC[fid]
+            elif role == "patrol_jeep" and fid == "coalition":
+                kw["mortar_jeep"] = MortarJeepDef()         # section 75
             elif role == "rocket_truck" and fid == "coalition":
                 # section 35: the Coalition's rocket truck is a medium tank (Bastion speed)
                 kw.update(_COALITION_ROCKET_TANK)
@@ -1572,7 +1620,7 @@ _BUILDING_BASE = {
                                     "oil/s for support ships in Tanker mode. Requires {harbor}."),
     "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=0, sight=5,
                      produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer",
-                               "flamethrower", "sand_mutant"),
+                               "flamethrower", "sand_mutant", "mortar_team"),
                      researches=("medic_training",),
                      description="Trains infantry. Needs no energy."),
     "light_tower": dict(footprint=(1, 1), hp=500, cost=350, build_time=8, power=0, sight=11,
@@ -1691,7 +1739,8 @@ _BUILDING_BASE = {
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
                                        "trophy_system", "napalm", "heavy_armor", "dozer_blade",
-                                       "hollow_point", "uranium_ammo", "advanced_shells", "sea_mines"),
+                                       "hollow_point", "uranium_ammo", "advanced_shells", "sea_mines",
+                                       "special_forces"),
                            description="Researches upgrades. Research halts while it is "
                                        "disabled or the base is low on power. "
                                        "Requires {vehicle_factory}."),
@@ -2096,7 +2145,12 @@ class UpgradeDef:
     warhead_mult: Tuple[Tuple[str, float], ...] = ()
     #: damage dealt BY ``roles`` to targets of these armour classes (("heavy", 1.4), ...)
     vs_armor: Tuple[Tuple[str, float], ...] = ()
+    # -- section 75 -----------------------------------------------------------------
+    speed_mult: float = 1.0        # move speed of ``roles`` (Special Force Training: +10 %)
 
+
+#: every infantry role (the roles Special Force Training affects)
+_INFANTRY_ROLES = tuple(r for r, b in _UNIT_BASE.items() if b["category"] == "infantry")
 
 _UPGRADE_BASE = {
     "cannon_150mm": dict(cost=1500, time=60.0, researched_at="science_center",
@@ -2116,7 +2170,7 @@ _UPGRADE_BASE = {
                                    "{heliport}."),
     "medic_training": dict(cost=600, time=30.0, researched_at="barracks",
                            requires=("science_center",), roles=("medic",),
-                           heal_mult=1.6, heal_speed_mult=1.4,
+                           heal_mult=1.6, heal_speed_mult=1.4, factions=("coalition",),
                            description="Medics heal 60 % more per tick and 40 % faster. "
                                        "Requires a {science_center}."),
     # Coalition only since the balance tweaks (section 14)
@@ -2169,6 +2223,13 @@ _UPGRADE_BASE = {
                          warhead_mult=(("mg", 1.1), ("autocannon", 1.1), ("cannon", 1.1)),
                          description="Depleted-uranium rounds: +10 % damage for every machine "
                                      "gun and cannon of the Rust Raiders."),
+    # section 75: every infantry unit of both factions
+    "special_forces": dict(cost=1500, time=60.0, researched_at="science_center",
+                           roles=_INFANTRY_ROLES, speed_mult=1.10, range_mult=1.10,
+                           factions=("coalition",),
+                           description="Elite drill for all infantry: they move 10 % faster "
+                                       "and their weapons reach 10 % further (the mortar "
+                                       "too; sight is unchanged)."),
     "sea_mines": dict(cost=1200, time=60.0, researched_at="science_center",
                       roles=("corvette",), unlocks=("mine",),
                       factions=("coalition",),
@@ -2195,14 +2256,14 @@ _UPGRADE_NAMES = {
                       heavy_armor="Heavy Armor", tank_destroyer="Tank Destroyer Kit",
                       dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
                       uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells",
-                    sea_mines="Sea Mines"),
+                      special_forces="Special Force Training", sea_mines="Sea Mines"),
     "raiders": dict(cannon_150mm="Big Bore Barrels", drill_improvement="Deep Drill Bits",
                     recon_drop="Junk Scanner Drop", medic_training="Field Surgery",
                     trophy_system="Rocket Swatter", napalm="Napalm",
                     heavy_armor="Scrap Plating", tank_destroyer="Rocket Rack",
                     dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
                     uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells",
-                    sea_mines="Sea Mines"),
+                    special_forces="Special Force Training", sea_mines="Sea Mines"),
 }
 
 
@@ -2212,6 +2273,8 @@ _UPGRADE_DESC = {
     ("raiders", "trophy_system"): "Not available to the Rust Raiders.",
     ("raiders", "advanced_shells"): "Not available to the Rust Raiders.",
     ("raiders", "sea_mines"): "Not available to the Rust Raiders.",
+    ("raiders", "special_forces"): "Not available to the Rust Raiders.",
+    ("raiders", "medic_training"): "Not available to the Rust Raiders.",
     ("coalition", "hollow_point"): "Not available to the Iron Coalition.",
     ("coalition", "uranium_ammo"): "Not available to the Iron Coalition.",
 }

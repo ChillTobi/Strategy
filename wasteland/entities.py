@@ -231,6 +231,7 @@ class Entity:
         self.upgrade_shell_speed = 1.0     # shell flight speed (150mm Cannon, section 37)
         self.upgrade_armor = 1.0           # damage taken (Raiders' heavy armor: bulldozers)
         self.upgrade_ram = 1.0             # ram damage (bulldozer blade)
+        self.upgrade_speed = 1.0           # move speed (Special Force Training, section 75)
         self.upgrade_front = 1.0           # damage taken from the front (Scrap Crawler dozer blade)
         self.upgrade_warhead: Dict[str, float] = {}   # damage by warhead (Uranium Ammunition)
         self.upgrade_vs: Dict[str, float] = {}        # damage vs armour classes (Hollow Point)
@@ -848,6 +849,9 @@ class Unit(Entity):
         #: a Patrol Jeep with 2 snipers on board and the owner's Recon Drop (section 34):
         #: a Recon Outpost (detects hidden units, 2 extra seats, can fortify)
         self.outpost_active = False
+        #: a Patrol Jeep with a Mortar Team on board and a Repair Depot (section 75)
+        self.mortar_active = False
+        self.upgrade_mortar = 1.0       # range bonus of the Mortar Team role (Special Force Training)
         self.shell = "blast"            # Advanced Artillery Shells: "blast" | "long" (section 35)
         #: MedVehicle: ids of the infantry it heals right now (GFX heal effect)
         self.med_targets: List[int] = []
@@ -922,7 +926,7 @@ class Unit(Entity):
                # naval update 3 (section 69)
                "ship_module",
                # Recon Outpost (section 34)
-               "outpost_active",
+               "outpost_active", "mortar_active",
                # artillery shell type (section 35)
                "shell",
                # old-world landmarks (section 46)
@@ -1076,6 +1080,8 @@ class Unit(Entity):
         ``BOAT_VEHICLE_SLOTS``, anybody else 1 (section 52)."""
         if self.defn.vehicle_capacity > 0 and not e.is_infantry:
             return data.BOAT_VEHICLE_SLOTS
+        if e.defn.fortify_seat:
+            return 2                # a Mortar Team takes two seats (section 75)
         return 1
 
     @property
@@ -1136,6 +1142,9 @@ class Unit(Entity):
         op = self.defn.outpost
         if op is not None and self.outpost_active:
             return op.name
+        mj = self.defn.mortar_jeep
+        if mj is not None and self.mortar_active:
+            return mj.name
         return self.defn.name
 
     def point_target(self, world):
@@ -1231,6 +1240,8 @@ class Unit(Entity):
         f = self.defn.fortify
         if self.td:
             ids = ("td_rocket",)
+        elif self.mortar_active and self.defn.mortar_jeep is not None:
+            ids = (self.defn.mortar_jeep.weapon,)       # section 75: the mortar replaces the MG
         elif f is not None and f.fortified_weapons and self.fortify_state == "fortified":
             ids = f.fortified_weapons
         else:
@@ -1341,6 +1352,8 @@ class Unit(Entity):
     def range_mult(self) -> float:
         f = self.defn.fortify
         r = self.upgrade_range
+        if self.mortar_active:
+            r *= self.upgrade_mortar        # Special Force Training reaches the mortar jeep too
         if f is not None and self.fortify_state == "fortified":
             r *= f.range_mult
         if self.shell == "long":
@@ -1569,7 +1582,7 @@ class Unit(Entity):
         if not path:
             self.stop_moving()
             return True
-        speed = self.defn.speed
+        speed = self.defn.speed * self.upgrade_speed
         air = self.is_air
         if self.dig_state == "dug" and self.defn.dig is not None:
             speed *= self.defn.dig.speed_mult           # crawling through the sand
@@ -1698,6 +1711,8 @@ class Unit(Entity):
             world.update_med_vehicle(self, dt)
         if d.outpost is not None:
             world.update_outpost(self, dt)
+        if d.mortar_jeep is not None:
+            world.update_mortar_jeep(self, dt)
         if d.submarine:
             self._update_sub(world, dt)
         if self.mine_cd > 0.0:
@@ -1802,7 +1817,8 @@ class Unit(Entity):
         else:
             self._update_idle(world, dt, scan)
         if self.weapons and not self.salvo_launching() and not self.storm_grounded:
-            self.update_weapons(world, dt, can_fire=not self.hold_fire)
+            self.update_weapons(world, dt, can_fire=not self.hold_fire and not (
+                self.mortar_active and self.moving))      # a mortar jeep fires standing still
             if (self.ammo_max > 0 and self.ammo <= 0 and self.order in AUTO_REARM_ORDERS
                     and self.carried_by is None):
                 # out of ammunition: back to a heliport, then to where it was
@@ -2117,7 +2133,7 @@ class Unit(Entity):
                 return
             if self.goal is not None:
                 self.stop_moving()
-            if not self.has_turret and not self.fortify_state:
+            if not self.has_turret and (not self.fortify_state or self.defn.fortify_seat):
                 desired = math.atan2(target.y - self.y, target.x - self.x)
                 rate = self.defn.turn_rate * (3.0 if self.is_infantry else 1.0)
                 self.angle = turn_toward(self.angle, desired, rate * dt)
@@ -2270,7 +2286,8 @@ class Unit(Entity):
             if self.goal is not None or self.path_pending:
                 self.stop_moving()
             self.tries = 0
-            if not self.has_turret and not self.fortify_state and dist > 1.0:
+            if (not self.has_turret and (not self.fortify_state or self.defn.fortify_seat)
+                    and dist > 1.0):
                 desired = math.atan2(py - self.y, px - self.x)
                 rate = self.defn.turn_rate * (3.0 if self.is_infantry else 1.0)
                 self.angle = turn_toward(self.angle, desired, rate * dt)

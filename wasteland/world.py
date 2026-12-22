@@ -2394,6 +2394,8 @@ class World(StormMixin, BridgeMixin):
         e.upgrade_range = self.upgrade_factor(pid, role, "range_mult")
         e.upgrade_shell_speed = self.upgrade_factor(pid, role, "shell_speed_mult")
         if e.kind == "unit":
+            e.upgrade_mortar = self.upgrade_factor(pid, "mortar_team", "range_mult")
+            e.upgrade_speed = self.upgrade_factor(pid, role, "speed_mult")
             e.upgrade_heal = (self.upgrade_factor(pid, role, "heal_mult")
                               * self.upgrade_factor(pid, role, "heal_speed_mult"))
             e.upgrade_armor = self.upgrade_factor(pid, role, "armor_mult")
@@ -3313,7 +3315,13 @@ class World(StormMixin, BridgeMixin):
             return self.boat_can_load(heli, e)
         if not e.is_infantry:
             return self.can_lift(heli, e)
-        return (heli.alive and e.alive and self.troop_carrier(heli) and heli.cargo_room > 0
+        if e.defn.fortify_seat and (e.fortify_state or e.passengers):
+            return False        # a mortar team that is set up (or holds a rider) cannot get in
+        if heli.defn.fortify_seat and (heli.fortify_state != "fortified"
+                                       or e.defn.fortify_seat or e.passengers):
+            return False        # section 76: the seat of a Mortar Team: fortified, one soldier
+        return (heli.alive and e.alive and self.troop_carrier(heli)
+                and heli.cargo_room >= heli.slot_of(e)
                 and e.owner == heli.owner and e.carried_by is None and e is not heli
                 and not e.defn.is_object)
 
@@ -3327,7 +3335,7 @@ class World(StormMixin, BridgeMixin):
                 or e.defn.is_object or e.defn.flying or e.is_air or e.defn.naval):
             return False
         if e.is_infantry:
-            return boat.cargo_room >= 1
+            return boat.cargo_room >= boat.slot_of(e)
         return (e.defn.carryable and not e.immobile and e.carried is None
                 and boat.vehicle_room > 0)
 
@@ -3347,7 +3355,8 @@ class World(StormMixin, BridgeMixin):
         """``u`` takes cargo orders (cmd_load): a transport-mode Atlas or a
         ground troop carrier."""
         d = u.defn
-        return (d.can_transport and u.heli_mode == "transport") or d.ground_transport
+        return ((d.can_transport and u.heli_mode == "transport")
+                or (d.ground_transport and not d.fortify_seat))
 
     def landing_spot(self, x: float, y: float, heli: Unit) -> Optional[Tuple[float, float]]:
         """Clear spot at / near (x, y) for transport ``heli`` to land on
@@ -3491,6 +3500,10 @@ class World(StormMixin, BridgeMixin):
         if not take:
             reason = ("Switch to transport mode" if h.defn.flying
                       and h.heli_mode != "transport" else "No room on board")
+            if h.defn.fortify_seat and h.fortify_state != "fortified":
+                reason = "Fortify the mortar team first"
+            elif h.defn.fortify_seat and any(e.defn.fortify_seat for e in inf):
+                reason = "A mortar team holds an ordinary soldier"
             self.emit("cannot_move", pid=inf[0].owner, id=h.id, ids=[e.id for e in inf],
                       reason=reason)
             return 0
@@ -3501,7 +3514,12 @@ class World(StormMixin, BridgeMixin):
                        and e not in take]
         room = h.cargo_room - len(pending)
         take.sort(key=lambda e: math.hypot(e.x - h.x, e.y - h.y))
-        take = take[:max(0, room)]
+        fit, used = [], 0
+        for e in take:                      # (a Mortar Team takes two seats, section 76)
+            if used + h.slot_of(e) <= max(0, room):
+                fit.append(e)
+                used += h.slot_of(e)
+        take = fit
         if not take:
             self.emit("cannot_move", pid=inf[0].owner, id=h.id, ids=[e.id for e in inf],
                       reason="No room on board")
@@ -5084,6 +5102,8 @@ class World(StormMixin, BridgeMixin):
                 x, y = shooter.x + dx * minr / dd, shooter.y + dy * minr / dd
             x, y = self.clamp_point(x, y)
             splash = max(weapon.splash, f.mark_splash)
+        if mark is None and weapon.scatter > 0.0:
+            x, y = self.scatter_point(x, y, weapon.scatter)         # (section 76: mortar)
         ang = math.atan2(y - shooter.y, x - shooter.x)
         if shooter.kind == "building":
             r0, z0 = _BUILDING_MUZZLE.get(shooter.role, (14.0, 40.0))
@@ -7010,7 +7030,7 @@ class World(StormMixin, BridgeMixin):
         if d.ground_transport:
             # Patrol Jeep (section 15): troops on board, UNLOAD
             out["passengers"] = {
-                "count": len(u.passengers), "capacity": u.troop_cap,
+                "count": u.cargo_slots, "capacity": u.troop_cap,
                 "roles": [p.role for p in u.passengers],
                 "ids": [p.id for p in u.passengers],
                 "names": [p.defn.name for p in u.passengers],
@@ -7042,6 +7062,11 @@ class World(StormMixin, BridgeMixin):
                               "mark_range": 0.0, "min_range": 0.0}
         if d.outpost is not None:
             out["outpost"] = self.outpost_state(u.id)
+        if d.mortar_jeep is not None:
+            ok, why = self.mortar_jeep_check(u)
+            out["mortar_jeep"] = {"active": ok, "reason": why, "name": d.mortar_jeep.name,
+                                  "team": any(p.role == d.mortar_jeep.crew_role
+                                              for p in u.passengers)}
         if f is not None:
             total = f.deploy_time
             if u.fortify_state in ("deploying", "undeploying") and total > 0:
@@ -7183,10 +7208,48 @@ class World(StormMixin, BridgeMixin):
         else:
             u.hidden = False
 
+    def mortar_jeep_check(self, u: Optional[Entity]) -> Tuple[bool, str]:
+        """Is ``u`` a Mortar Jeep right now (section 76): a Patrol Jeep with a Mortar Team on
+        board (it takes both seats) while its owner has a finished Repair Depot?
+        Reasons: "Mortar Jeep: needs a Repair Depot" / "Not a Patrol Jeep"."""
+        if u is None or u.kind != "unit" or u.defn.mortar_jeep is None or not u.alive:
+            return False, "Not a Patrol Jeep"
+        mj = u.defn.mortar_jeep
+        if not any(p.role == mj.crew_role for p in u.passengers):
+            return False, "Mortar Jeep: needs a Mortar Team on board"
+        if not self.has_building(u.owner, mj.building):
+            return False, f"Mortar Jeep: needs a {self._building_name(u.owner, mj.building)}"
+        return True, ""
+
+    def _building_name(self, pid: int, role: str) -> str:
+        d = data.BUILDINGS.get((self.players[pid].faction, role))
+        return d.name if d is not None else role
+
+    def update_mortar_jeep(self, u: Unit, dt: float) -> None:
+        """(Unit.update, every tick) ``mortar_active`` follows the crew and the Repair Depot
+        (event ``mortar_jeep`` on a change); the weapon swaps MG <-> mortar grenade."""
+        active, reason = self.mortar_jeep_check(u)
+        if active != u.mortar_active:
+            u.mortar_active = active
+            u.sync_weapons()
+            self.emit("mortar_jeep", pid=u.owner, id=u.id, x=u.x, y=u.y, active=active,
+                      reason=reason)
+        elif active and not u.weapons:
+            u.sync_weapons()
+
     def update_crew_seat(self, u: Unit, dt: float) -> None:
         """(Unit.update) The rider of a Bastion Tank (section 38): an engineer repairs the tank
         (``field_repair_rate`` hp/s, free), a medic does nothing, any other infantry shoots out
-        of it with its own weapons (unless the tank holds fire)."""
+        of it with its own weapons (unless the tank holds fire).
+
+        The seat of a Mortar Team (section 76, ``UnitDef.fortify_seat``) exists while the team is
+        fortified: its rider gets out when the team folds up (:meth:`release_seat`); a medic
+        heals the team and the own infantry next to it, an engineer repairs the team."""
+        seat = u.defn.fortify_seat
+        if seat and u.fortify_state != "fortified":
+            if u.passengers:
+                self.release_seat(u)
+            return
         u.garrison_t = getattr(u, "garrison_t", 0.0) - dt
         scan = u.garrison_t <= 0.0
         if scan:
@@ -7196,6 +7259,9 @@ class World(StormMixin, BridgeMixin):
             if p.defn.can_field_repair:
                 if u.hp < u.max_hp:
                     u.hp = min(u.max_hp, u.hp + p.defn.field_repair_rate * dt)
+                continue
+            if p.role == "medic" and seat:
+                self._seat_heal(u, p, dt)
                 continue
             if p.role == "medic" or not p.weapons or u.hold_fire:
                 continue
@@ -7210,6 +7276,41 @@ class World(StormMixin, BridgeMixin):
             if t is not None:
                 p.angle = math.atan2(t.y - p.y, t.x - p.x)
             p.update_weapons(self, dt, can_fire=True)
+
+    #: a medic in a Mortar Team heals at most this many own infantry at once
+    SEAT_HEAL_TARGETS = 3
+
+    def _seat_heal(self, u: Unit, medic: Unit, dt: float) -> None:
+        """The medic seated in a fortified Mortar Team heals the team and up to
+        ``SEAT_HEAL_TARGETS - 1`` more hurt own infantry within its heal range
+        (most damaged first) at its normal heal rate."""
+        reach = medic.defn.heal_range * TILE
+        rate = medic.defn.heal_rate * medic.upgrade_heal * dt
+        cands = []
+        for e in self._query(u.x, u.y, reach + TILE):
+            if (e.kind != "unit" or not e.alive or e.owner != u.owner or not e.is_infantry
+                    or e.carried_by is not None or e.defn.is_object
+                    or e.hp >= e.max_hp - 1e-6):
+                continue
+            if e is not u and math.hypot(e.x - u.x, e.y - u.y) - e.radius > reach:
+                continue
+            cands.append((e.hp / max(1e-6, e.max_hp), e.id, e))
+        if u.hp < u.max_hp - 1e-6 and not any(c[2] is u for c in cands):
+            cands.append((u.hp / max(1e-6, u.max_hp), u.id, u))
+        cands.sort(key=lambda c: c[:2])
+        for _, _, e in cands[:self.SEAT_HEAL_TARGETS]:
+            e.hp = min(e.max_hp, e.hp + rate)
+
+    def release_seat(self, u: Unit) -> int:
+        """The rider of a Mortar Team gets out beside it (the team packs up or an order
+        says so).  Nobody fits: it waits inside and is tried again.  Returns riders out."""
+        before = len(u.passengers)
+        if before:
+            self.unload_cargo(u)
+            if u.passengers:
+                self._bail_out(u, list(u.passengers))      # (any free walkable spot nearby)
+                u.passengers = []
+        return before - len(u.passengers)
 
     def _outpost_garrison_tick(self, u: Unit, dt: float) -> None:
         """The extra infantry of a fortified outpost shoot out of it (FIRE ON SIGHT)."""
@@ -7406,7 +7507,7 @@ class World(StormMixin, BridgeMixin):
         only Atlases."""
         return [e for e in self.entities.values()
                 if e.kind == "unit" and e.alive and e.owner == pid and self.troop_carrier(e)
-                and (ground is None or e.defn.ground_transport == ground)]
+                and not e.defn.fortify_seat and (ground is None or e.defn.ground_transport == ground)]
 
     def unit_name(self, uid) -> str:
         """Display name of entity ``uid`` ("MedVehicle" for an active one)."""
@@ -7593,7 +7694,8 @@ class World(StormMixin, BridgeMixin):
                     # a loaded Atlas moves normally on a ground click; it
                     # unloads only with the UNLOAD button (it lands where it is)
                     rest.append(u)
-            elif (d.ground_transport and target is not None and target.kind == "unit"
+            elif (d.ground_transport and not d.fortify_seat and target is not None
+                  and target.kind == "unit"
                   and target is not u and target.owner == pid and self.can_load(u, target)):
                 # Patrol Jeep on own infantry: load it (it walks over and gets in);
                 # with passengers a ground click is a plain move (section 15)
@@ -8235,6 +8337,13 @@ class World(StormMixin, BridgeMixin):
         return best
 
     # -- combat ------------------------------------------------------------
+    def scatter_point(self, x: float, y: float, radius: float) -> Tuple[float, float]:
+        """A random point of the disc of ``radius`` px around (x, y), uniformly distributed
+        (the world's deterministic RNG; the Mortar Team's grenade, section 76)."""
+        a = self.rng.uniform(0.0, 2.0 * math.pi)
+        r = radius * math.sqrt(self.rng.random())
+        return self.clamp_point(x + math.cos(a) * r, y + math.sin(a) * r)
+
     def fire(self, shooter: Entity, weapon: data.WeaponDef, target: Entity) -> None:
         """Launch the projectile(s) of one shot and emit a ``shot`` event."""
         ang = math.atan2(target.y - shooter.y, target.x - shooter.x)
@@ -8260,6 +8369,8 @@ class World(StormMixin, BridgeMixin):
                 a = self.rng.uniform(0.0, 2.0 * math.pi)
                 r = self.rng.uniform(1.5, 2.5) * TILE
                 tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)
+        if weapon.scatter > 0.0 and not weapon.homing:
+            tx, ty = self.scatter_point(tx, ty, weapon.scatter)     # (section 76: mortar)
         shell_splash = None
         blast = 1.0
         if shooter.kind == "unit" and shooter.defn.shells and weapon.indirect:
@@ -8594,7 +8705,8 @@ class World(StormMixin, BridgeMixin):
                 self.kill(dk, by_pid, by_id, blast=False)
             if e.passengers:
                 riders, e.passengers = e.passengers, []
-                if e.defn.ground_transport and blast and not e.defn.boat_transport:
+                if (e.defn.ground_transport and (blast or e.defn.fortify_seat)
+                        and not e.defn.boat_transport):
                     # a ground carrier's passengers bail out (section 15) -
                     # after the blast / splash / fire that killed it is over
                     if self._bail_defer > 0:

@@ -33,7 +33,7 @@ GLYPHS: Dict[str, str] = {
     "trophy_system": "trophy", "napalm": "napalm",
     "heavy_armor": "armor", "dozer_blade": "blade",
     "tank_destroyer": "rocket", "hollow_point": "hollow",
-    "sea_mines": "mine",
+    "sea_mines": "mine", "special_forces": "commando",
 }
 
 
@@ -452,11 +452,34 @@ def g_mine(pen: _Pen) -> None:
     pen.circle(0, -4, 2.2, (226, 70, 50), edge=DARK, w=0.6)
 
 
+def g_commando(pen: _Pen) -> None:
+    """A running soldier in a beret with a rifle, a gold star and speed lines."""
+    uni, uni_d = (92, 104, 62), (58, 68, 40)
+    for i, y in enumerate((-4, 2, 8)):          # speed lines trailing behind
+        pen.line((-20 + i * 2, y), (-9, y), (230, 214, 150), 1.1)
+    pen.poly([(-2, 12), (-6, 16), (-2.5, 17), (2, 13)], (40, 36, 30), w=0.8)       # back boot
+    pen.poly([(1, 11), (7, 8), (9, 11), (3, 14.5)], uni_d, w=0.9)                   # legs
+    pen.poly([(7, 8), (12, 11), (12.5, 13.5), (8.5, 13)], (40, 36, 30), w=0.8)      # front boot
+    pen.poly([(-5, -3), (3, -5), (6, 7), (-2, 10)], uni, w=1.1)                     # torso leaning
+    pen.poly([(-5, -3), (-1, -4), (0, 1), (-4, 3)], uni_d, edge=None)
+    pen.poly([(2, -3), (9, 1), (9.5, 3.2), (2, 0.5)], uni, w=0.8)                   # arm forward
+    pen.line((3, 3), (17, -1.5), (50, 52, 54), 1.5)                                 # rifle
+    pen.line((17, -1.5), (20, -2.2), (30, 30, 30), 1.0)
+    pen.circle(-0.5, -9, 4.2, (206, 160, 120), w=1.0)                               # head
+    pen.poly([(-5, -10), (-3, -14), (3, -14.5), (5, -10.5), (1, -9)], (150, 36, 36), w=0.9)  # beret
+    star = []
+    for k in range(10):
+        a = -math.pi / 2 + k * math.pi / 5
+        r = 6.2 if k % 2 == 0 else 2.6
+        star.append((13 + r * math.cos(a), -11 + r * math.sin(a)))
+    pen.poly(star, (246, 206, 70), edge=(120, 84, 20), w=0.8)
+
+
 _GLYPH_FN: Dict[str, Callable[[_Pen], None]] = {
     "cannon": g_cannon, "shell_cluster": g_shell_cluster, "uranium": g_uranium,
     "drill": g_drill, "recon": g_recon, "medic": g_medic, "trophy": g_trophy,
     "napalm": g_napalm, "armor": g_armor, "blade": g_blade, "rocket": g_rocket,
-    "hollow": g_hollow, "mine": g_mine,
+    "hollow": g_hollow, "mine": g_mine, "commando": g_commando,
 }
 
 #: the glow behind each symbol
@@ -464,7 +487,7 @@ _SHIFT: Dict[str, float] = {"blade": -3.0}
 
 _HALO: Dict[str, Tuple[int, int, int]] = {
     "uranium": (120, 255, 110), "napalm": (255, 150, 50), "medic": (110, 255, 140),
-    "mine": (90, 160, 220), "rocket": (255, 120, 80),
+    "mine": (90, 160, 220), "rocket": (255, 120, 80), "commando": (255, 220, 120),
 }
 
 

@@ -925,7 +925,7 @@ at once):
 | `cannon_150mm` | 150mm Cannon / Big Bore Barrels | science center | 1500 | 60 s | `roles` cannon_tower, heavy, cannon_truck: damage x1.25, range x1.2 (all their weapons, so the Raider heavy's rocket pods too) [P1] |
 | `drill_improvement` | Drill Improvement / Deep Drill Bits | science center | 1000 | 45 s | oil rigs on **deep** fields pump x1.6 (20 → 32 oil/s) [P1] |
 | `recon_drop` | Recon Drop / Junk Scanner Drop | science center | 800 | 40 s | `unlocks` "scanner" for light_heli [P1 grants the box, P2 the drop] |
-| `medic_training` | Advanced Medic Training / Field Surgery | **barracks**, `requires` science_center | 600 | 30 s | medics heal x1.6 per tick and x1.4 faster (10 → 22.4 hp/s) [P1] |
+| `medic_training` | Advanced Medic Training (Coalition only; the Raiders have no Medic) | **barracks**, `requires` science_center | 600 | 30 s | medics heal x1.6 per tick and x1.4 faster (10 → 22.4 hp/s) [P1] |
 | `trophy_system` | Trophy System / Rocket Swatter | science center | 1200 | 50 s | `unlocks` "trophy" for heavy, cannon_truck [P3] |
 
 Other numbers: `SELL_RATIO` 0.8 (buildings, of the price paid),
@@ -5608,3 +5608,97 @@ Request: "Improve the naval, gunship and airport graphics". Drawing only; no rul
 - **Ships and sea buildings:** more deck detail and lighter colours on the Oil Tanker, Corvette,
   U-Boat, Landing Craft, Main Dock and Sea Oil Rig. `view._nav_lights` draws red (port) and green
   (starboard) lights on ships and the gunship; never on a submerged or hidden boat.
+
+## 76. Mortar Team and Special Force Training
+
+* **Mortar Team** (`mortar_team`, Coalition only, barracks, needs a factory (`vehicle_factory`), 350 oil, 12 s, 120 hp, speed 28,
+  radius 6). No weapon while mobile; `FortifyDef(deploy_time=3, range_mult=1, fortified_weapons=("mortar_grenade",))`,
+  so `Unit.sync_weapons` arms it once fortified (the default fortify damage resistance vs bullets also applies).
+  `UnitDef.can_attack_cmd` is also true for units with fortified weapons.
+* **`mortar_grenade`**: 45 damage, 3 - 9.5 tiles (`min_range` 3), cooldown 4 s, `indirect` (over walls), ground only,
+  unguided shell (`homing=False`, speed 260), splash 42 px (1.3 tiles, falloff 0.6), warhead `mortar` (infantry 1.0, light
+  0.6, medium 0.3, heavy 0.12, building 0.2, air 0). **Scatter**: new `WeaponDef.scatter` (px); `World.fire` /
+  `fire_at_point` move the aim point to a uniform random point of that disc with the world RNG
+  (`World.scatter_point`, `data.MORTAR_SCATTER_PX` = half a tile, independent of the distance), so it is deterministic.
+  A fortified infantry unit with a fortify seat turns its body towards the target (no turret).
+* **Seat** (`UnitDef.fortify_seat` + `crew_seat`, `troop_capacity = 1`): reuses the Bastion plumbing (`can_load`,
+  `cmd_board`, `update_crew_seat`, UNLOAD, passengers saved inside the carrier). `can_load` only accepts an ordinary
+  infantry unit while the team is `fortified` (no second mortar team, no unit that is itself deploying). The rider shoots
+  with its own weapons (not while the team holds fire); a **medic** heals (`World._seat_heal`: the team and up to 3 hurt
+  own infantry within its heal range); an **engineer** repairs the team. When the team leaves the fortified state
+  (`release_seat`) or dies (always bails out, like the jeep) the rider is put next to it. Saves validate the seat
+  (`saveload._check_passengers`).
+* **Special Force Training** (`special_forces`, Coalition only; the Rust Raiders get "Not available to the Rust Raiders."):
+  Science Center, 1500 oil, 60 s, `roles` = every `category == "infantry"` role, `range_mult` 1.10 and the new
+  `UpgradeDef.speed_mult` 1.10 (`Entity.upgrade_speed`, used in `Unit.step_move`; sight unchanged). Glyph `commando`
+  in `upgrade_icons`.
+* **UI / art / sound**: info panel "Seat: Soldier" / hints, weapon text "Mortar Grenade (fortified only, ground only, min
+  3 tiles)"; model `_mortar_team` (slung tube; `deploy` and `fortified` variants with sandbags; extra `riders1` = the
+  seated soldier); sound class `mortar` (thump, always with the shell whistle), `SYNTH_VERSION` 18.
+* **Mortar Jeep** (`UnitDef.mortar_jeep = MortarJeepDef()` on the Coalition Patrol Jeep; mirrors the Recon Outpost):
+  `World.mortar_jeep_check` / `update_mortar_jeep` (every tick) set `Unit.mortar_active` (saved) when a Mortar Team
+  is on board and the owner has a finished Repair Depot (`repair_station`); `sync_weapons` then swaps the machine
+  gun for `mortar_grenade` (same numbers and scatter as the team, no fortification). It fires only while standing
+  still (`Unit.update`: `can_fire` is off while `moving`), the body turns to the target. A Mortar Team takes two
+  seats (`Unit.slot_of` = 2; `can_load` / `cmd_board` count slots), so no second rider fits. Losing the depot turns
+  it back into a plain jeep carrying the team (UNLOAD works as always). Special Force Training reaches it through
+  `Unit.upgrade_mortar` (the Mortar Team role's range factor; the speed bonus is infantry only). View: sprite
+  extra `mortar` (tube on the bed) and turret variant `mortar` (bare post instead of the pintle gun); HUD line
+  "Mortar Jeep"; `display_name` "Mortar Jeep"; event `mortar_jeep`.
+* The AI uses mortar teams since section 77.
+* Tests: `tests/test_v67_mortar.py` (the file name predates the section number).
+
+### 76.x Medic is Coalition only
+
+The Medic (`medic`) and Advanced Medic Training (`medic_training`) are `factions=("coalition",)`. The Rust
+Raiders can neither train a Medic nor research the upgrade (tooltip "Not available to the Rust Raiders.").
+Raiders medics inside an older save keep working: the role stays defined, only production and research are gated.
+
+## 77. The Coalition AI uses Mortar Teams, the Mortar Jeep and Special Force Training
+
+Code: `wasteland/ai.py` (section 77 block before "scouting"), tests `tests/test_v68_ai_mortar.py`. Coalition only
+(`_mortar_on`); the Rust Raiders have no Mortar Team, so for them nothing here runs and the saved `mortar` block stays
+empty. Profile keys: `mortar_teams` (easy 0, normal 1, hard 2), `mortar_jeeps` (0, 1, 1), `mortar_attack` (hard),
+`special_forces` (easy 1 = only after 20 min when rich, normal / hard 2).
+
+* **Training** (`_train_mortar`, after the corvette-deck vehicle in `_think_production`): not in `ARMY_ROLES` (it is no
+  army unit and has no unit-mix weight). Needs `can_produce` (so the Factory), game time >= 200 s, >= 4 combat units, oil
+  >= price + `MORTAR_SPARE` (300) beyond the reserve, `MORTAR_GAP` (60 s) since the last one, and not (under attack with
+  fewer than 4 fighters). Cap `_mortar_cap`: profile value, hard + 1 once it owns 4+ ground combat vehicles (3). Teams
+  riding in a jeep count (`_mortar_total`: passengers are no entities).
+* **Out of the army**: `_classify_units` skips `fortify_seat` units and the jeep of the running job, so teams never join
+  the blob, a wave or the defence; they have their own manager `_manage_mortar` (military think, after the MedVehicle).
+* **Fire posts** (`_mortar_team_step`, per-team record in `AIController.mortar`: `mode` `def` / `atk`, `ref`, `post`,
+  `tgt_t`, `seat_next`). `def`: `_mortar_post` 5 - 8 tiles behind the defence line towards the base (`_mortar_def_ref`:
+  a threat within 22 tiles of the base for 45 s, else the staging point), spot from `_open_spot_near` (the artillery's
+  rules). `atk` (`mortar_attack`, hard): when an attack wave's centre is within 22 tiles of its target
+  (`_mortar_attack_ref`) the post is 7 - 9 tiles from the target on the base's side (tries 8, 7, 9, 6.5 tiles and angles
+  up to 0.9 rad, 4 - 9.2 tiles from the target, teams fanned out by slot), never within a known enemy tower's reach
+  (`_in_tower_range`: light / cannon tower radius + 0.5); none found -> it waits. The team walks there, fortifies and
+  stays. An `atk` team packs up (`cmd_fortify(False)`) when the wave ends or its target moves > 12 tiles, or after
+  `MORTAR_IDLE_S` (40 s) fortified without a target (the idle clock starts when it stands fortified); then it takes a new
+  post. A `def` team is only moved when the front left (16 tiles) and it had no target for 2 minutes. An already
+  fortified team found by a load stays where it is.
+* **Seat** (`_mortar_seat_step`; the AI had no Bastion seat code, so this is the first): a fortified `def` team without
+  rider, not while the base is threatened: an idle home medic first, else (>= 4 home fighters) a soldier / rocket soldier,
+  nearest to the team, `cmd_board`. Only `home` units, so never wave units. One job `mortar_seat` {team, unit, t}:
+  success when the unit is in `team.passengers` (a passenger is no entity any more), after `MORTAR_SEAT_S` (60 s) it is
+  stopped and that team waits `MORTAR_SEAT_RETRY` (120 s) (the corvette-deck pattern).
+* **Mortar Jeep** (`_mortar_jeep_step` / `_mortar_jeep_drive`, job `mortar_jeep` {jeep, team, state, t, st, spot, ref}):
+  with a finished Repair Depot, a team and an idle empty Patrol Jeep from `home` (not the outpost / scout jeep, hp >= 70 %)
+  and no threat, `board`: the team unfortifies (its rider gets out), `cmd_board`s, 60 s limit (else retry in 120 s); both
+  seats are taken so no second rider is added. Cap: one jeep; normal only with a spare team (>= 2), easy never. `post`:
+  the same posts as the teams (6 - 8 tiles behind the line / 8 tiles from a hard wave's target), it stands still and fires;
+  `back`: an enemy ground unit within 3.2 tiles (the 3-tile dead zone) -> it drives 7 tiles away from it (leaning
+  towards the base), resumes when nothing is within 4.4 tiles, and does not drive to a post spot an enemy stands next to;
+  `repair`: below 50 % hp it goes to a repair station (`cmd_repair`, costs oil), back to the post at 90 %. Without the
+  Depot the jeep reverts: state `unload` (`cmd_unload_here` until empty), the team is a free team again, jeep and team
+  rejoin the normal handling (job gone, 120 s pause).
+* **Special Force Training** (`_special_forces_due`, `_wanted_upgrades`, `_manage_research`): wanted (score 3.5) when
+  the player has >= 6 infantry or a Mortar Team (normal / hard), easy after 20 min (`SPECIAL_FORCES_EASY_S`) with oil
+  above `SPARE_OIL`. Like Sea Mines it is outside the `upgrades` budget. `data.upgrade_available` keeps the Raiders out.
+* **Save**: `to_dict()["mortar"]` {teams, seat, jeep, jeep_next_t, train_t, stats}; `_load_mortar` validates every field
+  (old or broken saves: defaults). Statistics `AIController.mortar_stats` (`MORTAR_STATS`).
+* Limits: the team walks alone to an attack post (speed 28); posts need a known target position and known towers
+  (`known_buildings`); only towers count as enemy reach, not flak guns, sandbags or HQ; `MORTAR_ATK` posts are chosen once
+  per target (a new one only after the target moves 12 tiles).
