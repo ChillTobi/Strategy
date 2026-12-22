@@ -5536,7 +5536,7 @@ to reload (at most 5) - and they block the Gunships' parking.
 
 * **Data** (`data.py`): `GunshipDef` (`fuel` 144, `refuel_cost` 800, `refuel_time` 8, `orbit_radius`
   3.4 tiles, `taxi_time` 3, `roll_time` 3, `flares` 2, `flare_reload` 20, `flare_range` 5 tiles,
-  `bingo` 0.15 = the share of the fuel at which it turns back, `home_reserve` 15 s) on `UnitDef.gunship`; weapons `gunship_cannon` (69 dmg, 8 tiles, 1.8 s, blast)
+  `bingo` 0.15 = the share of the fuel at which it turns back, `home_reserve` 6 s) on `UnitDef.gunship`; weapons `gunship_cannon` (69 dmg, 8 tiles, 1.8 s, blast)
   and `gunship_gatling` (8 dmg, 6.5 tiles, 0.14 s, autocannon), both `targets_air=False`;
   the unit `gunship` (`armor="medium"`, `flying`, `ammo` 420, `factions=("raiders",)`); the
   building `airfield` (footprint `AIRFIELD_FOOTPRINT` 5 x 4, barracks, -50 power, `produces`
@@ -5549,7 +5549,7 @@ to reload (at most 5) - and they block the Gunships' parking.
   `cmd_attack`, `cmd_attack_move`, `cmd_stop`, `cmd_patrol` (ignored), `cmd_land`, `cmd_rearm`:
   move / attack-move / attack set `gs_orbit` (attack: `gs_follow`, the circle follows the
   target), a parked gunship takes off when the runway is free; LAND = home and stay; RELOAD =
-  home, refuel and out again (`gs_back`). `air_layer` is True only while airborne, so a parked
+  the same; only the automatic return flies out again (`gs_back`). `air_layer` is True only while airborne, so a parked
   gunship is a ground target and flak / AA fire cannot hit it there.
 * **Flight**: the unit steers itself (turn rate limited) around `gs_orbit`, aiming at the point
   `ORBIT_STEP` ahead on the circle; `_aim` picks the followed target or `find_target`. Fuel
@@ -5584,10 +5584,17 @@ to reload (at most 5) - and they block the Gunships' parking.
   taxi lane, five apron spots, control tower, hangar); `flare`, `gunship_*` sounds / effects.
 * The AI does not build or fly gunships (it builds no airfield); its helicopters may land on an
   airfield like on a heliport.
+* **Landing** uses no fuel once the runway and a bay are free (`HOLD` lining up, `FINAL`), so a
+  gunship only runs dry waiting when the airfield is full.
 * **Waiting circle**: `HOLD_RADIUS` 3.5 tiles must exceed the turning circle (speed / turn_rate,
   about 3 tiles); with the old 2 tiles a gunship coming from the south or east never lined up and
   crashed.  Near the south edge the circle lies north of the approach point, near the west edge the
   approach point moves in.
+* **Requirements**: the airfield needs the com station, the gunship the science center.
+* **Incendiary cannon**: `gunship_cannon` has `fire=INCENDIARY_PATCH` (1.1 tiles, 3 s) and `ignites`
+  (oil rigs); the Raiders' Napalm upgrade applies.
+* **Map edge**: `_steer` lets a gunship (only it) fly up to `EDGE_TILES` = 24 past the edge; clamped at
+  the edge it got stuck.  `World.is_visible_to` treats it as standing on the nearest edge tile.
 * **Flare effect** (`Effects.flares`): four pairs of burning stars with smoke trails.
 * **Helicopters and repair**: the airfield also builds the Raiders' helicopters (`produces`
   gunship, light_heli, heavy_heli; for the Raiders `produced_at` = heliport or airfield).  A damaged

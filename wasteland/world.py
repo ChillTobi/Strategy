@@ -1049,6 +1049,8 @@ class World(StormMixin, BridgeMixin):
         W = self.map.width
         if entity.kind == "unit":
             tx, ty = int(entity.x // TILE), int(entity.y // TILE)
+            if entity.defn.gunship is not None:     # past the edge: seen like at the edge
+                tx, ty = min(max(tx, 0), W - 1), min(max(ty, 0), self.map.height - 1)
             if 0 <= tx < W and 0 <= ty < self.map.height:
                 return vis[ty * W + tx] == 1
             return False
@@ -3130,8 +3132,8 @@ class World(StormMixin, BridgeMixin):
         ``back`` (the RELOAD button): they fly back to where they were when
         ordered; without it they leave the pad and stay beside it."""
         guns, ids = self.split_gunships(ids)
-        for g in guns:                  # section 71: to the airfield, refuel, out again
-            if not gunship.cmd_land(self, g, back=True):
+        for g in guns:                  # section 71: to the airfield, refuel and stay there
+            if not gunship.cmd_land(self, g, back=False):
                 self.emit("cannot_move", pid=g.owner, id=g.id, ids=[g.id],
                           reason="No airfield to land on")
         self.cmd_mine_reload([u.id for u in self._units(ids) if u.defn.naval])

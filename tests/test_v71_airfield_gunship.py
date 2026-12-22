@@ -67,6 +67,7 @@ def test_the_airfield_builds_gunships_and_waits_for_room():
     w.spawn_building(1, "barracks", 2, 2)
     w.spawn_building(1, "power_plant", 2, 6)
     w.spawn_building(1, "power_plant", 6, 6)
+    w.spawn_building(1, "science_center", 30, 30)
     af = w.spawn_building(1, "airfield", 10, 10)
     w.players[1].oil = 20000
     assert w.cmd_train(af.id, "gunship")
@@ -194,11 +195,11 @@ def test_land_button_parks_it_and_reload_flies_it_back_out():
     w.cmd_move([g.id], T(26), T(12))                     # a new order sends it out again
     state_at(w, g, gunship.AIR, 15)
     g.ammo = 50
-    w.cmd_rearm([g.id])                                  # RELOAD: home, refuel, back out
+    w.cmd_rearm([g.id], back=True)                       # RELOAD: home, refuel, stay
     state_at(w, g, gunship.PARKED, 60)
     assert g.ammo == g.ammo_max
-    state_at(w, g, gunship.AIR, 20)
-    assert g.gs_orbit == pytest.approx((T(26), T(12)), abs=2.0)
+    run(w, 10)
+    assert g.gs_state == gunship.PARKED
 
 
 def test_empty_magazine_also_calls_it_home():
@@ -356,6 +357,7 @@ def test_reload_happens_on_the_airfield():
 def test_helicopters_on_the_apron_block_the_gunship_bays():
     w = arena()
     w.spawn_building(0, "power_plant", 50, 50)
+    w.spawn_building(1, "science_center", 30, 30)
     af = w.spawn_building(1, "airfield", 10, 10)
     assert gunship.free_slot(w, af) == 0
     hs = heli_on(w, af, 2)
@@ -565,7 +567,7 @@ def test_far_from_home_it_turns_back_before_15_percent():
     g.gs_state = gunship.AIR
     g.x, g.y, g.z = af.x + 3000.0, af.y, float(data.HELI_ALTITUDE)
     d = g.defn.gunship
-    g.gs_fuel = 0.15 * d.fuel + 3.0
+    g.gs_fuel = 0.15 * d.fuel + 10.0
     assert gunship._fuel_short(g, af, d) and not gunship._must_return(g, w)
 
 
@@ -592,3 +594,40 @@ def test_it_lands_from_every_direction(tx, ty):
         ax, ay = gunship.approach_point(af)
         g.gs_fuel = math.hypot(ax - g.x, ay - g.y) / d.speed + d.gunship.home_reserve
         state_at(w, g, gunship.ROLLIN, 40)
+
+
+def test_airfield_needs_the_com_station_and_the_gunship_the_science_center():
+    assert "com_station" in data.building_def("raiders", "airfield").prereqs
+    assert data.unit_def("raiders", "gunship").prereqs == ("science_center",)
+    w = arena()
+    field(w)
+    assert not w.can_produce(1, "gunship")[0] and w.can_produce(1, "light_heli")[0]
+    w.spawn_building(1, "science_center", 30, 30)
+    assert w.can_produce(1, "gunship")[0]
+
+
+def test_the_cannon_sets_the_ground_on_fire():
+    w = arena()
+    af, g = field(w)
+    foe = w.spawn_unit(0, "heavy", T(20), T(20))
+    foe.weapons, foe.cooldowns = [], []
+    g.gs_state, g.x, g.y, g.z = gunship.AIR, T(26), T(20), float(data.HELI_ALTITUDE)
+    g.weapons = [x for x in g.weapons if x.id == "gunship_cannon"]
+    g.cooldowns = [0.0]
+    w.cmd_attack([g.id], foe.id)
+    assert run_until(w, lambda: any(f["pid"] == 1 for f in w.fires), 10)
+
+
+@pytest.mark.parametrize("cx,cy", [(0, 0), (63, 0), (0, 63), (63, 63)])
+def test_it_flies_past_the_map_edge_and_comes_back(cx, cy):
+    w = arena()
+    af, g = field(w, 28, 28)
+    w.cmd_move([g.id], T(cx), T(cy))
+    run(w, 40)
+    size = w.map.width * TILE
+    seen, off = set(), 0
+    for _ in range(int(55 / SIM_DT)):
+        w.update(SIM_DT)
+        seen.add(int(math.degrees(math.atan2(g.y - T(cy), g.x - T(cx))) // 45))
+        off += not (0 <= g.x < size and 0 <= g.y < size)
+    assert g.alive and off and len(seen) == 8            # all the way round

@@ -52,6 +52,8 @@ ENGAGE_FACTOR = 1.5
 #: tiles: the waiting circle (the approach point lies on it).  It must stay wider than the
 #: gunship's turning circle (speed / turn_rate, about 3 tiles) or it can never fly it
 HOLD_RADIUS = 3.5
+#: tiles it may fly past the map's edge: more than a circle around a point on the edge needs
+EDGE_TILES = 24.0
 ORBIT_STEP = 0.55            # rad ahead on the circle the unit aims at
 
 
@@ -273,7 +275,10 @@ def update(u, world, dt: float, scan: bool) -> None:
             u.gs_orbit = (u.x, u.y)
     u.moving = st in AIRBORNE
     if st in AIRBORNE:
-        u.gs_fuel -= dt
+        # cleared to land (lining up with a free runway and bay, or gliding in): no fuel used
+        if not (st == FINAL or (st == HOLD and not runway_busy(world, home, u)
+                                and free_slot(world, home, u) is not None)):
+            u.gs_fuel -= dt
         if u.gs_fuel <= 0.0:
             u.gs_fuel = 0.0
             world.emit("gunship_crash", pid=u.owner, id=u.id, x=u.x, y=u.y, z=u.z)
@@ -481,7 +486,10 @@ def _steer(u, world, tx: float, ty: float, dt: float, speed: float = 1.0) -> Non
     sp = u.defn.speed * speed
     u.x += math.cos(u.angle) * sp * dt
     u.y += math.sin(u.angle) * sp * dt
-    u.x, u.y = world.clamp_point(u.x, u.y)
+    # it alone may fly past the map's edge and comes back (held at the edge it got stuck)
+    m = world.map
+    u.x = min(max(u.x, -EDGE_TILES * TILE), (m.width + EDGE_TILES) * TILE)
+    u.y = min(max(u.y, -EDGE_TILES * TILE), (m.height + EDGE_TILES) * TILE)
 
 
 def _climb(u, dt: float) -> None:

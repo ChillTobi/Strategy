@@ -3674,6 +3674,12 @@ class Sidebar:
             if b.reason:
                 lines.append((b.reason, Theme.WARN))
             return "Recon"
+        units = self._ability_units("rearm")
+        if units and all(u.defn.gunship is not None for u in units):
+            lines.append(("Return to the airfield, refuel, reload and repair, and stay there "
+                          "until ordered out again.", T))
+            lines.append((key.strip(), D))
+            return "Reload"
         lines.append(("Fly back to the nearest heliport, reload ammunition, bombs and the "
                       "scanner box, then return to where you left off.", T))
         lines.append(("LAND instead sets the helicopter down on a heliport pad and keeps "
