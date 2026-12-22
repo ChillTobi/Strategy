@@ -12,6 +12,8 @@ from wasteland import data, gunship
 from wasteland.settings import SIM_DT, TILE
 from wasteland.world import World
 from tests.test_v3_air import arena, run, run_until, T
+from test_content_ui import bank  # noqa: F401
+from test_v7_front import make_app  # noqa: F401
 
 # player 0 = Iron Coalition, player 1 = Rust Raiders in the test arena
 
@@ -536,3 +538,20 @@ def test_the_airfield_builds_helicopters():
     helis = lambda: [u for u in w.units_of(1) if u.role.endswith("_heli")]
     assert run_until(w, lambda: len(helis()) == 2, 120.0)
     assert data.unit_def("coalition", "light_heli").produced_at == ("heliport",)
+
+
+def test_the_land_button_sends_a_gunship_home_without_picking_a_spot(make_app):  # noqa: F811
+    from test_v7_front import select
+    app = make_app("raiders")
+    g, w = app.top, app.top.world
+    hq = next(b for b in w.buildings_of(0) if b.role == "main_building")
+    a = w.spawn_building(0, "airfield", hq.tx + 6, hq.ty + 6)
+    u = w.spawn_unit(0, "gunship", a.x, a.y)
+    gunship.on_spawn(w, u, a)
+    w.cmd_move([u.id], hq.x + 900, hq.y)
+    run(w, 9.0)
+    assert u.gs_state == "air"
+    select(app, [u])
+    assert g.input.begin_target("land")
+    assert g.input.target_mode is None
+    assert u.gs_state == "return"

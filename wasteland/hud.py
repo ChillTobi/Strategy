@@ -3386,6 +3386,12 @@ class Sidebar:
             lines.append((key.strip(), D))
             return "Unload"
         if b.role == "land":
+            units = self._ability_units("land")
+            if units and all(u.defn.gunship is not None for u in units):
+                lines.append(("Return to base: the Gunship flies to its airfield and stays "
+                              "there, refuelling and repairing.", T))
+                lines.append((key.strip(), D))
+                return "Return to base"
             lines.append(("Land on the ground at the spot you click and stay there, for "
                           "example to sit out a sandstorm: a helicopter that is already down "
                           "is not forced to land by the storm. Clicking an own heliport lands "

@@ -5536,7 +5536,7 @@ to reload (at most 5) - and they block the Gunships' parking.
 
 * **Data** (`data.py`): `GunshipDef` (`fuel` 120, `refuel_cost` 800, `refuel_time` 8, `orbit_radius`
   3.4 tiles, `taxi_time` 3, `roll_time` 3, `flares` 2, `flare_reload` 20, `flare_range` 5 tiles,
-  `bingo` 22 s) on `UnitDef.gunship`; weapons `gunship_cannon` (60 dmg, 8 tiles, 1.8 s, blast)
+  `bingo` 22 s) on `UnitDef.gunship`; weapons `gunship_cannon` (69 dmg, 8 tiles, 1.8 s, blast)
   and `gunship_gatling` (8 dmg, 6.5 tiles, 0.14 s, autocannon), both `targets_air=False`;
   the unit `gunship` (`armor="medium"`, `flying`, `ammo` 420, `factions=("raiders",)`); the
   building `airfield` (footprint `AIRFIELD_FOOTPRINT` 5 x 4, barracks, -50 power, `produces`

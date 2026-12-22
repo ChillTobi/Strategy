@@ -261,7 +261,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
     WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
     # Gunship (section 71): side-mounted cannon and gatling, ground and ships only
-    WeaponDef("gunship_cannon", "Side Cannon", 60, GUNSHIP_GUN_RANGE, 1.8, "cannon", "shell", 520,
+    WeaponDef("gunship_cannon", "Side Cannon", 69, GUNSHIP_GUN_RANGE, 1.8, "cannon", "shell", 520,
               splash=26, turret=True, homing=False, splash_falloff=0.8),
     WeaponDef("gunship_gatling", "Gatling", 8, GUNSHIP_GUN_RANGE, 0.14, "autocannon", "bullet", 1000,
               turret=True),
