@@ -5529,14 +5529,14 @@ still follow. A sniper holding a mark never auto-designates. The button shows
 
 Request: a Raiders-only *airfield* (5 x the size of a heliport, 3000 oil) that houses a new
 heavy aircraft, the *Gunship* (4000 oil; both prices flat, no Raiders discount): four propeller engines (a classic aircraft, no vertical take-off), a
-cannon and a gatling; limited flight time (120 s, first 90 s, raised on request) and ammunition; circles a point and attacks
+cannon and a gatling; limited flight time (144 s, raised twice on request) and ammunition; circles a point and attacks
 every unit or ship; medium armour; 2 flares against rockets (20 s reload each); can be
 designated; 3 s taxi + 3 s roll before lift-off. Follow-up: helicopters may land on the airfield
 to reload (at most 5) - and they block the Gunships' parking.
 
-* **Data** (`data.py`): `GunshipDef` (`fuel` 120, `refuel_cost` 800, `refuel_time` 8, `orbit_radius`
+* **Data** (`data.py`): `GunshipDef` (`fuel` 144, `refuel_cost` 800, `refuel_time` 8, `orbit_radius`
   3.4 tiles, `taxi_time` 3, `roll_time` 3, `flares` 2, `flare_reload` 20, `flare_range` 5 tiles,
-  `bingo` 22 s) on `UnitDef.gunship`; weapons `gunship_cannon` (69 dmg, 8 tiles, 1.8 s, blast)
+  `bingo` 0.15 = the share of the fuel at which it turns back, `home_reserve` 6 s) on `UnitDef.gunship`; weapons `gunship_cannon` (69 dmg, 8 tiles, 1.8 s, blast)
   and `gunship_gatling` (8 dmg, 6.5 tiles, 0.14 s, autocannon), both `targets_air=False`;
   the unit `gunship` (`armor="medium"`, `flying`, `ammo` 420, `factions=("raiders",)`); the
   building `airfield` (footprint `AIRFIELD_FOOTPRINT` 5 x 4, barracks, -50 power, `produces`
@@ -5549,12 +5549,12 @@ to reload (at most 5) - and they block the Gunships' parking.
   `cmd_attack`, `cmd_attack_move`, `cmd_stop`, `cmd_patrol` (ignored), `cmd_land`, `cmd_rearm`:
   move / attack-move / attack set `gs_orbit` (attack: `gs_follow`, the circle follows the
   target), a parked gunship takes off when the runway is free; LAND = home and stay; RELOAD =
-  home, refuel and out again (`gs_back`). `air_layer` is True only while airborne, so a parked
+  the same; only the automatic return flies out again (`gs_back`). `air_layer` is True only while airborne, so a parked
   gunship is a ground target and flak / AA fire cannot hit it there.
 * **Flight**: the unit steers itself (turn rate limited) around `gs_orbit`, aiming at the point
   `ORBIT_STEP` ahead on the circle; `_aim` picks the followed target or `find_target`. Fuel
-  runs down while airborne; at `bingo` + the flight time home (or an empty magazine) it turns
-  back (`gs_back` keeps its circle). `hold` circles clockwise around the approach point (its
+  runs down while airborne; at `bingo` (or earlier: flight time home + `home_reserve`; or with an
+  empty magazine) it turns back (`gs_back` keeps its circle). `hold` circles clockwise around the approach point (its
   north point is the approach point, flying east) until the runway and a bay are free, then
   `final` glides straight to the runway start. Fuel 0 in the air: `gunship_crash` and `kill`.
   No airfield left: it circles on until the fuel is out; parked / taxiing ones die with the
@@ -5578,12 +5578,24 @@ to reload (at most 5) - and they block the Gunships' parking.
   normal pad queue. Production of a gunship waits (`item["wait"] = "room"`) while no three
   neighbouring spots are free, and a returning gunship circles in `hold` until a bay is free.
 * **UI**: the sidebar shows the state, a fuel bar, the flares and what it waits for
-  (`world.ability_state` -> `"gunship"`, `hud._gunship_lines`); LAND / RELOAD work (RELOAD
-  reads "TO AIRFIELD"); no PATROL button; a fuel bar and one pip per flare charge under the
+  (`world.ability_state` -> `"gunship"`, `hud._gunship_lines`); no LAND button, RELOAD
+  reads "TO AIRFIELD"; no PATROL button; a fuel bar and one pip per flare charge under the
   unit; models `_gunship` (four lift props, side cannon, gatling) and `_airfield` (runway,
   taxi lane, five apron spots, control tower, hangar); `flare`, `gunship_*` sounds / effects.
 * The AI does not build or fly gunships (it builds no airfield); its helicopters may land on an
   airfield like on a heliport.
+* **Landing** uses no fuel once the runway and a bay are free (`HOLD` lining up, `FINAL`), so a
+  gunship only runs dry waiting when the airfield is full.
+* **Waiting circle**: `HOLD_RADIUS` 3.5 tiles must exceed the turning circle (speed / turn_rate,
+  about 3 tiles); with the old 2 tiles a gunship coming from the south or east never lined up and
+  crashed.  Near the south edge the circle lies north of the approach point, near the west edge the
+  approach point moves in.
+* **Requirements**: the airfield needs the com station, the gunship the science center.
+* **Incendiary cannon**: `gunship_cannon` has `fire=INCENDIARY_PATCH` (1.1 tiles, 3 s) and `ignites`
+  (oil rigs); the Raiders' Napalm upgrade applies.
+* **Map edge**: `_steer` lets a gunship (only it) fly up to `EDGE_TILES` = 24 past the edge; clamped at
+  the edge it got stuck.  `World.is_visible_to` treats it as standing on the nearest edge tile.
+* **Flare effect** (`Effects.flares`): four pairs of burning stars with smoke trails.
 * **Helicopters and repair**: the airfield also builds the Raiders' helicopters (`produces`
   gunship, light_heli, heavy_heli; for the Raiders `produced_at` = heliport or airfield).  A damaged
   gunship is repaired on the apron (`GunshipDef.repair_rate` 30 hp/s, `repair_cost` 0.25: a full
@@ -5741,7 +5753,9 @@ Request: "Make better engine sound for the buggy and helicopters and aircraft." 
   tones, octave, jet hiss) and downwash in sharp pulses.
 - **Gunship:** new loop `prop_plane` (`_prop_loop`): four propellers at `_PROP_HZ`, slightly out of
   step so the drone beats, plus exhaust bark and air. It is a bed, not a 2 s burst: `_scan_units`
-  keeps it on while `gs_state in gunship.AIRBORNE`. `gunship_taxi` plays the new `prop_runup`
+  keeps it on from the taxi out to the taxi in, at the level `_PROP_LEVEL[gs_state]` (full in the
+  take-off roll and in the air, off when parked). The change to `ROLL` plays `prop_takeoff` (full
+  throttle, peak at lift-off, then down to the drone's notes; `SYNTH_VERSION` 21). `gunship_taxi` plays the new `prop_runup`
   (engines start one after the other and run up). Before, the gunship used the helicopter rotor.
 
 ## 80. Teams
@@ -5957,18 +5971,62 @@ Request: "Thd corvette keeps it's diesel sound and has heavy armor." The
 Corvette is back on `SHIP_LOOP` (`_WATER_BED_ROLES` is empty) and its armour
 class is `heavy` (was medium); hp unchanged.
 
-## 84. Screenshots with F12
+## 84. AI: airfield and Gunships, earlier navy, Longbow air defence
+Requests: "Let the AI build the airfield and gunship. Improve the AI to also build ships in the
+game. Currently on normal it doesn't do it", "I also see no longbow fortified for air defense".
+All in `wasteland/ai.py`; no rule of the simulation changed. Tests: `tests/test_v80_ai_gunship_navy.py`.
+
+* **Earlier navy** (`_navy_shared`, `navy_why = "shared"`): off Islands maps a navy used to wait until
+  an enemy ship or shore building had been scouted. Now a home water that also comes within
+  `navy_shared` (40) tiles of an enemy start latches it at once, on every difficulty. Checked after
+  "ships" / "attacked" / "reach"; a lone lake next to the base still brings no navy, so most Normal
+  water maps stay without ships. Like "reach" it gives way to the sea oil field's water.
+  `navy_after` normal 330 s (was 420); the harbor is saved for `navy_save` s later.
+* **`_save_for_big`**: the first harbor / warship / airfield / gunship is saved for once the army stands,
+  or `BIG_WAIT_S` after it became due (attack waves kept the army small, so it was put off for ever).
+  A warship leaves the price of a sea oil rig alone while the crane waits for it.
+* **Airfield** (Raiders; `gunships` 1 / 1 / 2, `airfield_after` 1200 / 780 / 600 s): after the com station
+  and the science center, sited behind the base. Other aircraft are never built there (its apron belongs
+  to the gunships), it gets no rally point.
+* **Gunships** (`_train_gunship`, `_manage_gunships`): not in the army lists. Over ground attackers of
+  the base first, else a sortie to the best known building whose `_air_danger` stays below
+  `bomb_danger * GUNSHIP_DANGER` (patience raises it, an own wave there halves it), `GUNSHIP_JOB_S` per
+  target; only with the oil for the refuel. Below `gunship_hp` it goes home for repairs and avoids that
+  spot for `GUNSHIP_RETRY`. Home before a sandstorm. State saved under `gunships`.
+* **Longbow anti-air posts** (section 70 extended): `aa_posts` 1 / 2 / 3 (was 0 / 1 / 2). `_aa_posts_wanted`:
+  all while aircraft were seen in the last `AA_POST_KEEP` s, one once the enemy is known to fly
+  (aircraft seen before, a heliport / airfield known) or from `aa_after` (1080 / 660 / 480 s) on.
+  `_train_aa_tank` trains the missing ones (before, only a Longbow that happened to be at home was used).
+
+## 85. Helicopters use every free pad; the U-Boat's hull comes up 2 s after the shot
+Requests: "When helicopters land to change mode or reload they shall use every free port nearby. Not
+just the one was selected", "The uboat does appear 2s after the shot on the surface". Tests:
+`tests/test_v81_pads_uboat.py`.
+
+* `World.pad_open(pad, u)`: a landing slot is free and not already claimed by another own helicopter on
+  its way (airfields count their spots). `free_pad_near(pad, u, x, y)`: the nearest open pad within
+  `PAD_SPREAD_TILES` (24) of `pad`.
+* `cmd_land(ids, pad_id)`: the nearest helicopter gets the clicked pad, the others the open pads around
+  it; the rest queue at the clicked one. One already landed elsewhere stays when that pad is taken.
+  `nearest_rearm_pad` (RELOAD, automatic rearming) prefers an open pad the same way, `_switch_pad` (mode
+  switch beside a pad) one nobody else heads for.
+* `Unit._update_rearm`: on every scan a helicopter whose pad is taken changes over to an open one nearby,
+  so nobody hovers beside a free pad.
+* U-Boat: the simulation already kept it hidden for `SUB_SURFACE_TIME` (2 s) after the first torpedo, but
+  the renderer drew the hull as soon as it fired. `WorldRenderer._submerged` now covers `"surfacing"` too.
+
+## 86. Screenshots with F12
 Request: "Screenshots can be made with f12". `App.dispatch` catches F12 before
 any scene (game, menus, chat box) and `App.step` saves the frame just drawn
 with `save_screenshot` to `settings.screenshots_dir()` (time-stamped PNG, a
 counter for several within one second). The confirmation is drawn after the
 capture, so it never shows up in a picture.
 
-## 85. Longbow price
+## 87. Longbow price
 Request: "The longbow cost now 1000". `_COALITION_ROCKET_TANK["cost"]` (was
 800); the Raiders' Screamer Truck stays at 700.
 
-## 86. Prices: Science Center, cruise missile, upgrades
+## 88. Prices: Science Center, cruise missile, upgrades
 Request: "Science center cost now 3000. And the cruise missle cost 3500. The
 upgrade, cannon, artillery shells cost 2500. Special force training cost 2000.
 Drill improvement 3000. Seamines 2000." Science Center 1500 -> 3000, flat for

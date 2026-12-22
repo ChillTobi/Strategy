@@ -101,11 +101,12 @@ def test_easy_waits_long_and_never_trains_a_vehicle():
     ai.aux_air_t = w.time
     run(w, ai, 20)
     assert ai.aux_job is None and ai.navy["aux_trains"] == 0, "easy trains none for the deck"
-    lb = w.spawn_unit(0, "rocket_truck", T(48), T(28))
+    # (the first Longbow is the base's anti-air post, the second one boards)
+    lbs = [w.spawn_unit(0, "rocket_truck", T(48), T(26 + 2 * i)) for i in range(2)]
     ai.aux_air_t = w.time
     run(w, ai, 120, lambda: decked(ships))
     run(w, ai, 3)
-    assert ships[0].deck is lb and ai.navy["aux_equips"] == 1
+    assert ships[0].deck in lbs and ai.navy["aux_equips"] == 1
 
 
 def test_the_vehicle_goes_ashore_and_the_corvette_back_to_mining():

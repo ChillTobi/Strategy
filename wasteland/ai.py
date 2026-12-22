@@ -30,7 +30,7 @@ from array import array
 from collections import Counter
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from . import data
+from . import data, gunship
 from .entities import gap, point_rect_dist
 from .mapgen import OIL, WATER
 from .mapgen import RAMP as _RAMP
@@ -142,10 +142,17 @@ PROFILES: Dict[str, dict] = {
         navy_after=960.0,       # earliest harbor off Islands maps (once a navy is useful)
         warship_gap=420.0,      # least time between losing a warship and replacing it
         navy_reach=False,       # a harbor for water near the enemy base (not only after ships)
+        navy_shared=40.0,       # section 84: ... or water that comes this near (tiles) to an enemy start
+        navy_save=120.0,        # s after ``navy_after`` from which the harbor is saved for
+        # -- section 84: the Scrap Airfield and its Gunships (Raiders only)
+        gunships=1,             # gunships kept
+        airfield_after=1200.0,  # earliest airfield (needs the com station and the science center)
+        gunship_hp=0.6,        # a sortie is broken off below this share of the hp
         sea_mines=0,            # sea mines kept lying (Coalition, Sea Mines upgrade)
         navy_sweep=False,       # section 69: ready ships patrol toward the enemy for targets
         outposts=0,             # section 69: Recon Outposts spotting for the artillery
-        aa_posts=0,             # section 69: Longbows fortified as anti-air at the base
+        aa_posts=1,             # section 69: Longbows fortified as anti-air at the base
+        aa_after=1080.0,        # section 84: from here one stands guard even without aircraft seen
         convoy_escorts=0,       # warships escorting the oil tankers at most (section 62)
         convoy_always=False,    # escort the tankers with spare ships even without a threat
         # -- section 71: the Corvette's Auxiliary module (Longbow / Bastion on deck)
@@ -193,8 +200,9 @@ PROFILES: Dict[str, dict] = {
         lift_flank=False, lift_escort=True, lift_sead=True, lift_pack_ifv=True,
         lift_reinforce=True, lift_evacuate=False, lift_commando=False,
         boats=2, harbor_after=480.0,
-        warships=3, navy_after=420.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
-        navy_sweep=True, outposts=1, aa_posts=1,
+        warships=3, navy_after=330.0, navy_save=60.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
+        navy_shared=40.0, gunships=1, airfield_after=780.0, gunship_hp=0.6,
+        navy_sweep=True, outposts=1, aa_posts=2, aa_after=660.0,
         convoy_escorts=1, convoy_always=False,
         aux_corvettes=1, aux_after=0.0, aux_train=True, aux_spare=False,
         mortar_teams=1, mortar_jeeps=1, mortar_attack=False, special_forces=2,
@@ -235,8 +243,9 @@ PROFILES: Dict[str, dict] = {
         lift_flank=True, lift_escort=True, lift_sead=True, lift_pack_ifv=True,
         lift_reinforce=True, lift_evacuate=True, lift_commando=True,
         boats=3, harbor_after=360.0,
-        warships=5, navy_after=300.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
-        navy_sweep=True, outposts=1, aa_posts=2,
+        warships=5, navy_after=300.0, navy_save=60.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
+        navy_shared=40.0, gunships=2, airfield_after=600.0, gunship_hp=0.6,
+        navy_sweep=True, outposts=1, aa_posts=3, aa_after=480.0,
         convoy_escorts=2, convoy_always=True,
         aux_corvettes=2, aux_after=0.0, aux_train=True, aux_spare=True,
         mortar_teams=2, mortar_jeeps=1, mortar_attack=True, special_forces=2,
@@ -414,7 +423,7 @@ BOMB_TARGET_VALUE = {"refinery": 10.0, "power_plant": 9.0, "vehicle_factory": 9.
                      "heliport": 7.0, "com_station": 7.0, "oil_rig": 6.0, "barracks": 6.0,
                      "repair_station": 6.0, "cannon_tower": 5.0, "flak_tower": 6.0,
                      "light_tower": 4.0, "main_building": 5.0, "science_center": 8.0,
-                     "missile_launcher": 9.0}
+                     "missile_launcher": 9.0, "airfield": 8.0}
 #: vehicles a heavy helicopter ferries to the front (most valuable first)
 FERRY_ROLES = ("heavy", "rocket_truck", "cannon_truck", "catapult_truck", "aa_jeep")
 #: a wave at least this far (tiles) from the staging point gets ferried reinforcements
@@ -494,6 +503,21 @@ NAVY_MIN_WATER = 80
 #: enemy buildings whose nearness to the home water makes a navy useful
 NAVY_KEY_ROLES = ("main_building", "refinery", "vehicle_factory", "power_plant", "barracks",
                   "oil_rig", "sea_oil_rig", "harbor", "science_center", "com_station")
+# -- section 84: gunships ----------------------------------------------------
+#: the first harbor / warship / airfield / gunship no longer waits for the army after this
+BIG_WAIT_S = 200.0
+#: the airfield is saved for this long after ``airfield_after``
+AIRFIELD_SAVE_S = 150.0
+#: a gunship accepts this much more air defence than a bomber (armour, flares)
+GUNSHIP_DANGER = 1.2
+#: a sortie starts from this hp share, with the oil for the refuel to spare
+GUNSHIP_READY_HP = 0.8
+GUNSHIP_SPARE = 400.0
+#: s a sortie circles one target at most; s before a spot without targets is tried again
+GUNSHIP_JOB_S = 100.0
+GUNSHIP_RETRY = 180.0
+#: statistics (saved under "gunships")
+GUNSHIP_STATS = ("built", "lost", "sorties", "defences", "retreats", "first_t")
 #: oil kept besides a further warship's price
 WARSHIP_SPARE = 600.0
 #: ready warships a raid needs
@@ -514,7 +538,11 @@ FLEET_SWEEP_ARRIVE = 3.0        # tiles: a leg is done when a ship is this near 
 FLEET_SWEEP_LEG = 150.0         # s: a leg is given up after this long
 FLEET_SWEEP_PAUSE = 45.0        # s at home between two patrols
 # section 69: the Recon Outpost (Patrol Jeep + 2 snipers) spotting for the artillery
-AA_POST_KEEP = 240.0            # s after the last enemy aircraft the Longbows stay fortified
+AA_POST_KEEP = 240.0            # s after the last enemy aircraft all ``aa_posts`` Longbows stay
+                                # fortified (later one stands guard: section 84)
+AA_TRAIN_GAP = 45.0             # s between two Longbows trained for the posts
+#: known enemy buildings that send aircraft: one Longbow stands guard at once
+AIR_BASES = ("heliport", "airfield")
 OUTPOST_AFTER = 360.0           # earliest outpost
 OUTPOST_BOARD_S = 90.0          # s the snipers have to get in
 OUTPOST_TILES = 6.0             # tiles in front of the home artillery
@@ -754,7 +782,7 @@ REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
 #: with this much oil the AI also buys upgrades it has no special use for
 #: (in this order)
 SPARE_OIL = 4000.0
-#: section 86: upgrades cost up to 3000 - with this many researched, a due cruise
+#: section 88: upgrades cost up to 3000 - with this many researched, a due cruise
 #: missile launcher and its first missile come first, for this long (s) at most
 LAUNCHER_FIRST_UPGRADES = 2
 LAUNCHER_FIRST_TIME = 900.0
@@ -1114,6 +1142,7 @@ class AIController:
         self.outpost: Optional[dict] = None
         #: section 69: Longbows fortified as anti-air at the base: id -> [x, y]
         self.aa_posts: Dict[int, list] = {}
+        self.aa_train_t = -1e9                       # last Longbow trained for a post
         self.outpost_next_t = 0.0                    # earliest next outpost
         self.outposts_formed = 0                     # outposts that reached their post
         #: siege of a defence by the wave: {"target", "x", "y", "spot": [x, y],
@@ -1269,6 +1298,14 @@ class AIController:
         #: counters (statistics / tests)
         self.navy = {k: (-1.0 if k.endswith("_t") else 0) for k in NAVY_COUNTERS}
         self._hw_cache = None                        # (key, {water body: size})
+        # --- section 84: gunships ---
+        #: gunship id -> its sortie [building id (-1: none), x, y, start time]
+        self.gs_jobs: Dict[int, list] = {}
+        self.gs_ids: set = set()                     # own gunships (ids)
+        self.gs_next_t = 0.0                         # earliest replacement order
+        self.gs_wait_t: Optional[float] = None       # no safe target since
+        self.gs_tried: List[list] = []               # [x, y, time] sorties that are done
+        self.gs_stats = {k: (-1.0 if k.endswith("_t") else 0) for k in GUNSHIP_STATS}
         # --- section 61: sea oil (naval refinery, sea oil rigs, oil tankers) ---
         self.sea_fids: List[int] = []                # offshore fields pumped / planned (in order)
         self.sea_rigs: Dict[int, list] = {}          # field id -> [own sea rig id, finished 0/1]
@@ -1661,6 +1698,8 @@ class AIController:
                 dozers.append(u)
             elif d.can_harvest:
                 harvesters.append(u)
+            elif d.gunship is not None:
+                continue                # section 84: flown by _manage_gunships only
             elif (u.weapons or d.can_heal) and not d.is_object and not d.naval:
                 # (ships - the landing craft of section 54 - are no army)
                 if d.fortify_seat or (self.mortar_jeep is not None
@@ -2169,8 +2208,8 @@ class AIController:
             # section 60: a navy is useful here (enemy ships seen on the home
             # water, or that water reaches the enemy base): from spare oil, saved
             # for once the army stands and two rigs pump
-            want.append(("harbor", t >= p["navy_after"] + 120 and pumping >= 2
-                         and self._army_ready()))
+            want.append(("harbor", t >= p["navy_after"] + p["navy_save"] and pumping >= 2
+                         and self._save_for_big(p["navy_after"])))
         # radar, flak towers and rocket trucks come with the com station; it is
         # saved for once the economy runs (or right away when enemy air shows up)
         air_threat = t - self.air_seen_t < 240.0
@@ -2222,6 +2261,10 @@ class AIController:
                 mdef.missile.cost / 2 if mdef.missile is not None else 0))
             if due or self.world.players[self.pid].oil >= rich:
                 want.append(("missile_launcher", due))
+        # section 84: the Raiders' airfield (saved for once the economy runs)
+        if self._airfield_due(c) and not under_fire:
+            want.append(("airfield", t >= p["airfield_after"] + AIRFIELD_SAVE_S and pumping >= 2
+                         and self._save_for_big(p["airfield_after"])))
         if self.sea_fids:
             self._sea_wants(want, c, own_b)         # (section 61: sea oil)
         if c["vehicle_factory"] < 2 and self._second_factory_due():
@@ -2384,6 +2427,13 @@ class AIController:
         n = sum(1 for u in combat if self._is_fighter(u))
         return n >= min(self._wave_size(), self.prof["wave_min"] + 2) or \
             n >= self.prof["army_cap"] * 0.7
+
+    def _save_for_big(self, since: float) -> bool:
+        """Section 80: may the first harbor / warship / airfield / gunship be saved
+        for?  Once the army stands - or ``BIG_WAIT_S`` after it became due: the
+        attack waves keep the army small, so it would be put off for ever."""
+        return self._army_ready() or (self.time >= since + BIG_WAIT_S
+                                      and self.time - self.threat_t > 20.0)
 
     def _army_share(self) -> float:
         """Fighters alive as a share of the profile's ``army_cap``."""
@@ -2642,6 +2692,8 @@ class AIController:
             n = sum(1 for b in own_b if b.role == "flak_tower")
             ang = math.atan2(fy, fx) + (0.0, 2.1, -2.1, math.pi)[n % 4]
             return (hx + math.cos(ang) * 6 * TILE, hy + math.sin(ang) * 6 * TILE, 7)
+        if role == "airfield":          # behind the base, out of the way of the front
+            return (hx - fx * 9 * TILE, hy - fy * 9 * TILE, 14)
         return (hx, hy, 14)
 
     def _find_spot(self, role: str, own_b) -> Optional[Tuple[int, int]]:
@@ -2881,6 +2933,8 @@ class AIController:
             depth = self.prof["queue_depth"]
             best = None
             for b in producers:
+                if b.role == "airfield" and role != "gunship":
+                    continue            # (its apron belongs to the gunships)
                 if role in b.defn.produces and len(b.queue) < depth and \
                         w.can_produce(self.pid, role)[0]:
                     if best is None or len(b.queue) < len(best.queue) or (
@@ -2904,6 +2958,9 @@ class AIController:
         # warships since section 69: the naval refinery brings no free one) ---
         if self._train_sea_tankers(reserve, defending, queued, free_producer):
             return
+        # --- a Longbow for an anti-air post (section 84) ---
+        if self._train_aa_tank(combat, reserve, defending, queued, free_producer):
+            return
         # --- landing craft (Islands, section 54) ---
         if self._train_boats(reserve, defending, queued, free_producer):
             return
@@ -2915,6 +2972,9 @@ class AIController:
             return
         # --- a Mortar Team (section 77) ---
         if self._train_mortar(combat, player.oil - reserve, defending, queued, free_producer):
+            return
+        # --- gunships (section 84) ---
+        if self._train_gunship(reserve, defending, queued, free_producer):
             return
         # --- heavy helicopters (bombers / transports) from spare oil ---
         if self._train_heavy_heli(reserve, defending, queued, free_producer):
@@ -3072,7 +3132,7 @@ class AIController:
             self.staging = self._compute_staging()
         sx, sy = self.staging
         for i, b in enumerate(producers):
-            if b.role == "main_building" or b.defn.water_mode == "shore":
+            if b.role in ("main_building", "airfield") or b.defn.water_mode == "shore":
                 continue            # dozers / harvesters go to work, not to the front
             ox = ((i % 3) - 1) * TILE
             want = (sx + ox, sy)
@@ -3404,6 +3464,7 @@ class AIController:
         if not self._island_mode():
             self._manage_ferry()        # (island mode: the airlift replaces it)
         self._manage_bombers(threatened)
+        self._manage_gunships(threatened)
         self._manage_missiles(threatened)
         # feature update 3: abilities
         self._home_engineers(home)
@@ -5759,6 +5820,163 @@ class AIController:
             self.bomb_t = self.time
             self.bomb_runs += n
 
+    # -- gunships (section 84) ---------------------------------------------------
+    def _airfield_due(self, c) -> bool:
+        return (data.building_available(self.faction, "airfield") and
+                int(self.prof.get("gunships", 0)) > 0 and c.get("airfield", 0) == 0
+                and c["com_station"] > 0 and c["science_center"] > 0
+                and self.time >= self.prof["airfield_after"])
+
+    def _gunships(self) -> list:
+        return [u for u in self.world.units_of(self.pid)
+                if u.alive and u.defn.gunship is not None]
+
+    def _sync_gunships(self) -> list:
+        """Adopt new gunships, forget lost ones (a replacement waits)."""
+        ships = self._gunships()
+        ids = {u.id for u in ships}
+        st = self.gs_stats
+        for i in sorted(self.gs_ids - ids):
+            st["lost"] += 1
+            self.gs_jobs.pop(i, None)
+            self.gs_next_t = self.time + 2.0 * self.prof["heavy_gap"]
+        new = ids - self.gs_ids
+        if new:
+            st["built"] += len(new)
+            if st["first_t"] < 0:
+                st["first_t"] = self.time
+        self.gs_ids = ids
+        return ships
+
+    def _train_gunship(self, reserve, defending, queued, free_producer) -> bool:
+        """Keep ``gunships`` gunships at the airfield: the first one is saved for
+        once the army stands, a further one comes from spare oil."""
+        want = int(self.prof.get("gunships", 0))
+        if want <= 0 or defending or not data.unit_available(self.faction, "gunship"):
+            return False
+        have = len(self._sync_gunships()) + queued("gunship")
+        if have >= want or self.time < self.gs_next_t or \
+                not self._save_for_big(self.prof["airfield_after"]):
+            return False
+        b = free_producer("gunship")
+        if b is None or not gunship.room(self.world, b):
+            return False
+        cost = data.unit_def(self.faction, "gunship").cost
+        spare = self.world.players[self.pid].oil - reserve
+        if have == 0:
+            if spare < cost:
+                return True             # save up for the first one
+        elif spare < cost + data.unit_def(self.faction, "gunship").gunship.refuel_cost:
+            return False
+        return bool(self.world.cmd_train(b.id, "gunship"))
+
+    def _gunship_threat(self) -> Optional[Tuple[float, float]]:
+        """Centre of the ground attackers at the base (the one nearest to it)."""
+        w = self.world
+        bx, by = self._base_centre()
+        pts = [t for t in (w.get(i) for i in self.threats)
+               if t is not None and t.alive and t.kind == "unit" and not t.is_air
+               and w.is_visible_to(t, self.pid)]
+        if not pts:
+            return None
+        t = min(pts, key=lambda e: (_dist(e.x, e.y, bx, by), e.id))
+        return t.x, t.y
+
+    def _gunship_target(self, u) -> Optional[list]:
+        """``[building id, x, y]`` for a sortie: the most valuable known enemy
+        building whose air defence stays below the limit (patience raises it, an
+        own wave there halves it and makes the target better)."""
+        limit = self.prof["bomb_danger"] * GUNSHIP_DANGER
+        if self.gs_wait_t is not None:
+            limit *= 1.0 + min(1.0, (self.time - self.gs_wait_t) / BOMB_PATIENCE)
+        now = self.time
+        self.gs_tried = [t for t in self.gs_tried if now - t[2] < GUNSHIP_RETRY]
+        taken = [j for i, j in self.gs_jobs.items() if i != u.id]
+        best = None
+        bests = 0.0
+        for bid in sorted(self.known_buildings):
+            v = self.known_buildings[bid]
+            x, y = v[1], v[2]
+            if any(_dist(x, y, t[0], t[1]) < 4 * TILE for t in self.gs_tried):
+                continue
+            danger = self._air_danger(x, y, u.x, u.y)
+            escorted = self._escorted(x, y)
+            if escorted:
+                danger *= 0.5
+            if danger > limit:
+                continue
+            val = BOMB_TARGET_VALUE.get(v[0], 2.0) * (1.8 if escorted else 1.0)
+            if any(_dist(x, y, j[1], j[2]) < 6 * TILE for j in taken):
+                val *= 1.3              # (two gunships together)
+            score = val / (1.0 + danger / 40.0) / (1.0 + _dist(x, y, u.x, u.y) / (60 * TILE))
+            if score > bests:
+                best, bests = [int(bid), float(x), float(y)], score
+        return best
+
+    def _manage_gunships(self, threatened: bool) -> None:
+        """Fly the gunships (section 84): over attackers of the base, else a sortie
+        over an enemy building; home to be repaired when shot up or without a target.
+        They turn back for fuel and ammunition by themselves and then resume."""
+        w = self.world
+        ships = self._sync_gunships()
+        if not ships:
+            self.gs_jobs = {}
+            self.gs_wait_t = None
+            return
+        if self._storm_state() != "clear":
+            for u in ships:             # home before the storm; nobody takes off
+                if u.gs_state == gunship.AIR or u.gs_go:
+                    w.cmd_rearm([u.id])
+                    u.gs_go = False
+                self.gs_jobs.pop(u.id, None)
+            return
+        now = self.time
+        fuel_oil = ships[0].defn.gunship.refuel_cost
+        threat = self._gunship_threat() if threatened else None
+        for u in ships:
+            st = u.gs_state
+            job = self.gs_jobs.get(u.id)
+            if st == gunship.AIR and u.hp < self.prof["gunship_hp"] * u.max_hp:
+                w.cmd_rearm([u.id])         # (repaired at the airfield)
+                if job is not None and job[0] != -1:
+                    self.gs_tried.append([job[1], job[2], now])     # better defended than known
+                self.gs_jobs.pop(u.id, None)
+                self.gs_stats["retreats"] += 1
+                continue
+            if st not in (gunship.PARKED, gunship.AIR):
+                continue
+            if st == gunship.PARKED and (u.gs_go or u.hp < GUNSHIP_READY_HP * u.max_hp):
+                continue
+            if threat is not None:
+                if job is None or job[0] != -1:
+                    self.gs_stats["defences"] += 1
+                if job is None or job[0] != -1 or st == gunship.PARKED or \
+                        _dist(job[1], job[2], *threat) > 3 * TILE:
+                    self.gs_jobs[u.id] = [-1, threat[0], threat[1], now]
+                    w.cmd_move([u.id], *threat)
+                continue
+            if job is not None and st == gunship.AIR:
+                on_station = _dist(u.x, u.y, job[1], job[2]) <= 15 * TILE
+                gone = job[0] == -1 or job[0] not in self.known_buildings
+                if not gone and (now - job[3] < GUNSHIP_JOB_S or not on_station):
+                    continue
+                if not gone:
+                    self.gs_tried.append([job[1], job[2], now])     # enough there for now
+            self.gs_jobs.pop(u.id, None)
+            if st == gunship.PARKED and w.players[self.pid].oil < fuel_oil + GUNSHIP_SPARE:
+                continue                    # (no oil for the refuel afterwards)
+            got = self._gunship_target(u)
+            if got is None:
+                if self.gs_wait_t is None:
+                    self.gs_wait_t = now
+                if st == gunship.AIR:
+                    w.cmd_rearm([u.id])
+                continue
+            self.gs_wait_t = None
+            self.gs_jobs[u.id] = got + [now]
+            self.gs_stats["sorties"] += 1
+            w.cmd_move([u.id], got[1], got[2])
+
     # -- ferry flights -----------------------------------------------------
     def _ferry_dest(self) -> Optional[Tuple[float, float]]:
         """Drop point a few tiles behind the attack wave (None: no wave)."""
@@ -6670,7 +6888,7 @@ class AIController:
             sea = self._sea_goal()          # (section 61: the water of the sea oil field)
             # one harbor serves both: the sea oil field's water unless the navy
             # is there to meet enemy ships (a navy for "reach" only gives way)
-            if sea and (not goal or (self.navy_why == "reach" and not set(goal) & set(sea))):
+            if sea and (not goal or (self.navy_why in ("reach", "shared") and not set(goal) & set(sea))):
                 goal = sea
         if not goal:
             return None
@@ -7141,8 +7359,8 @@ class AIController:
         an enemy ship or waterside building was seen on a water body that
         touches the home land, or a ship hit an own unit / building from such
         water, or (b) (``navy_reach``: normal / hard) that water comes within
-        ``NAVY_REACH_TILES`` of a known enemy key building.  Reads the world
-        only; on maps without such water nothing changes."""
+        ``NAVY_REACH_TILES`` of a known enemy key building, or (c) near an enemy
+        start (``_navy_shared``, section 84).  Reads the world only; on maps without such water nothing changes."""
         if self.navy_on or self._warship_role() is None or self._hq() is None:
             return
         w = self.world
@@ -7173,10 +7391,39 @@ class AIController:
                 if self._water_comp(x, y) in homes:
                     self._navy_latch(why, x, y)
                     return
-        if not self.prof.get("navy_reach", False) or \
-                self.time - self.navy_check_t < NAVY_CHECK_S:
+        if self.time - self.navy_check_t < NAVY_CHECK_S:
             return
         self.navy_check_t = self.time
+        if not self.prof.get("navy_reach", False) or not self._navy_reach(homes, enemies):
+            self._navy_shared(homes)
+
+    def _navy_shared(self, homes) -> None:
+        """Section 80: the home water also comes within ``navy_shared`` tiles of an
+        enemy start (the starts are known from the setup): both sides can sail on
+        it, so ships are worth having before anything was scouted."""
+        r = float(self.prof.get("navy_shared", 0.0)) * TILE
+        if r <= 0:
+            return
+        npf = self.world.npf
+        m = self.world.map
+        n = int(r // TILE) + 1
+        best = None
+        for ex, ey in self._enemy_starts():
+            cx, cy = int(ex // TILE), int(ey // TILE)
+            for ty in range(max(0, cy - n), min(m.height, cy + n + 1)):
+                for tx in range(max(0, cx - n), min(m.width, cx + n + 1)):
+                    if not npf.passable(tx, ty) or npf.component(tx, ty) not in homes:
+                        continue
+                    x, y = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+                    d = _dist(x, y, ex, ey)
+                    if d <= r and (best is None or d < best[0]):
+                        best = (d, x, y)
+        if best is not None:
+            self._navy_latch("shared", best[1], best[2])
+
+    def _navy_reach(self, homes, enemies) -> bool:
+        """Home water close to a known enemy key building: latch it."""
+        w = self.world
         npf = w.npf
         m = w.map
         r = NAVY_REACH_TILES
@@ -7197,7 +7444,8 @@ class AIController:
                         best = (d, x, y)
             if best is not None:
                 self._navy_latch("reach", best[1], best[2])
-                return
+                return True
+        return False
 
     def _navy_latch(self, why: str, x: float, y: float) -> None:
         self.navy_on = True
@@ -7289,7 +7537,12 @@ class AIController:
             return False
         cost = data.unit_def(self.faction, role).cost
         spare = w.players[self.pid].oil - reserve
-        if have + q < min(FLEET_RAID_MIN, want) and self._army_ready():
+        if self.sea_crane is not None and any(self._sea_rig_of(f) is None for f in self.sea_fids):
+            # (section 84: the crane is up for a sea oil rig - the income comes first)
+            spare -= data.building_def(self.faction, "sea_oil_rig").cost
+        if have + q < min(FLEET_RAID_MIN, want) and (
+                self._army_ready() or (have + q == 0 and self.navy["warships_built"] == 0 and
+                                       self._save_for_big(self.prof["navy_after"]))):
             if spare < cost:
                 return True             # save up for the first two (a raid needs them)
         elif spare < cost + WARSHIP_SPARE:
@@ -9667,7 +9920,7 @@ class AIController:
 
     def _launcher_first(self, own_b) -> bool:
         """Research waits: a cruise missile launcher is due and it, or its
-        first missile, is not paid for yet (section 86)."""
+        first missile, is not paid for yet (section 88)."""
         due = self.prof["launcher_after"] + self.prof["launcher_wait"]
         return (data.building_available(self.faction, "missile_launcher")
                 and due <= self.world.time < due + LAUNCHER_FIRST_TIME
@@ -10300,19 +10553,57 @@ class AIController:
         return max((a.mark_range(wp) for wp in a.weapons if wp.targets_ground), default=0.0)
 
     # -- section 69: Longbows as anti-air posts ----------------------------------
-    def _manage_aa_posts(self, home):
-        """While enemy aircraft were seen lately (``AA_POST_KEEP``), up to
-        ``aa_posts`` home Longbows fortify next to the base core (fortified
-        they shoot air targets only, 1.5x as far); afterwards they fold up and
-        rejoin the army.  Returns the home units that are still free."""
-        w = self.world
+    def _aa_posts_wanted(self) -> int:
+        """Longbows to keep fortified now: all ``aa_posts`` while enemy aircraft
+        were seen lately; one once the enemy is known to fly (aircraft seen
+        before, an air base known) or from ``aa_after`` on (section 84)."""
         want = int(self.prof.get("aa_posts", 0))
-        air = self.time - self.air_seen_t < AA_POST_KEEP
-        if not air or want <= 0:
-            if self.aa_posts:
-                w.cmd_fortify(list(self.aa_posts), False)
-                self.aa_posts = {}
-            return home
+        if want <= 0 or self.time - self.air_seen_t < AA_POST_KEEP:
+            return want
+        if self.air_seen_t >= 0.0 or self.time >= self.prof.get("aa_after", 1e9) or \
+                any(v[0] in AIR_BASES for v in self.known_buildings.values()):
+            return 1
+        return 0
+
+    def _train_aa_tank(self, combat, reserve, defending, queued, free_producer) -> bool:
+        """Train a Longbow for an anti-air post nobody at home can take (before,
+        only one that happened to be at home was used).  Saved for while
+        aircraft are about.  True: ordered, or the army waits for the oil."""
+        if not data.unit_available(self.faction, "rocket_truck") or \
+                data.unit_def(self.faction, "rocket_truck").fortify is None:
+            return False                # (the Raiders' truck is no post)
+        want = self._aa_posts_wanted()
+        if len(self.aa_posts) >= want or len(combat) < 4 or \
+                self.time - self.aa_train_t < AA_TRAIN_GAP:
+            return False
+        away = set(self.wave) | set(self.retreating) | set(self.escort)
+        away.add(self._aux_vehicle_id())
+        have = sum(1 for u in combat if self._is_aa_tank(u) and u.id not in away)
+        if have + queued("rocket_truck") >= want:
+            return False
+        b = free_producer("rocket_truck")
+        if b is None:
+            return False
+        if self.world.players[self.pid].oil - reserve < \
+                data.unit_def(self.faction, "rocket_truck").cost:
+            return not defending and self.time - self.air_seen_t < AA_POST_KEEP
+        if not self.world.cmd_train(b.id, "rocket_truck"):
+            return False
+        self.aa_train_t = self.time
+        return True
+
+    def _manage_aa_posts(self, home):
+        """Up to :meth:`_aa_posts_wanted` home Longbows fortify next to the base
+        core (fortified they shoot air targets only, 1.5x as far); those no
+        longer wanted fold up and rejoin the army.  Returns the home units that
+        are still free."""
+        w = self.world
+        want = self._aa_posts_wanted()
+        if len(self.aa_posts) > want:
+            extra = list(self.aa_posts)[want:]
+            w.cmd_fortify(extra, False)
+            for i in extra:
+                del self.aa_posts[i]
         if len(self.aa_posts) < want:
             tanks = [u for u in home if self._is_aa_tank(u) and u.hp >= 0.5 * u.max_hp
                      and u.fortify_state == "" and u.order in ("idle", "move", "guard")]
@@ -12039,6 +12330,7 @@ class AIController:
                 "state": self.outpost["state"], "spot": list(self.outpost["spot"]),
                 "t": float(self.outpost["t"])},
             "outpost_next_t": self.outpost_next_t,
+            "aa_train_t": self.aa_train_t,
             "aa_posts": [[int(k), float(v[0]), float(v[1])] for k, v in self.aa_posts.items()],
             "outposts_formed": self.outposts_formed,
             "siege": _copy_job(self.siege),
@@ -12077,6 +12369,10 @@ class AIController:
             "boat_next_t": self.boat_next_t,
             "sea_fail_t": self.sea_fail_t,
             # warships (section 60; older saves have none)
+            "gunships": {"jobs": [[i, *j] for i, j in sorted(self.gs_jobs.items())],
+                         "ids": sorted(self.gs_ids), "next_t": self.gs_next_t,
+                         "wait_t": self.gs_wait_t, "tried": [list(t) for t in self.gs_tried],
+                         "stats": dict(self.gs_stats)},
             "navy": {
                 "on": self.navy_on, "why": self.navy_why,
                 "pt": list(self.navy_pt) if self.navy_pt is not None else None,
@@ -12216,6 +12512,7 @@ class AIController:
         ai.attacks_launched = int(d.get("attacks_launched", 0))
         # content update (older saves have none of these)
         ai.air_seen_t = float(d.get("air_seen_t", -1e9))
+        ai.aa_train_t = float(d.get("aa_train_t", -1e9))
         ai.bomb_t = float(d.get("bomb_t", -1e9))
         bw = d.get("bomb_wait_t")
         ai.bomb_wait_t = None if bw is None else float(bw)
@@ -12295,6 +12592,7 @@ class AIController:
             ai.uranium_failed = {}
         _load_islands(ai, d)
         _load_navy(ai, d.get("navy"))
+        _load_gunships(ai, d.get("gunships"))
         _load_seaoil(ai, d.get("seaoil"))
         _load_mortar(ai, d.get("mortar"))
         return ai
@@ -12430,6 +12728,30 @@ def _load_islands(ai: "AIController", d: dict) -> None:
     ai.boat_next_t = float(v) if _num(v) else 0.0
     v = d.get("sea_fail_t")
     ai.sea_fail_t = float(v) if _num(v) else -1e9
+
+
+def _load_gunships(ai: "AIController", n) -> None:
+    """Gunship state (section 84); older or broken saves load the defaults."""
+    if not isinstance(n, dict):
+        return
+
+    def rows(key, size):
+        raw = n.get(key)
+        return [r for r in (raw if isinstance(raw, list) else [])
+                if isinstance(r, (list, tuple)) and len(r) == size and all(_num(v) for v in r)]
+
+    ai.gs_jobs = {int(r[0]): [int(r[1]), float(r[2]), float(r[3]), float(r[4])]
+                  for r in rows("jobs", 5)}
+    ai.gs_tried = [[float(v) for v in r] for r in rows("tried", 3)]
+    raw = n.get("ids")
+    ai.gs_ids = {int(v) for v in raw if _num(v)} if isinstance(raw, list) else set()
+    ai.gs_next_t = float(n["next_t"]) if _num(n.get("next_t")) else 0.0
+    ai.gs_wait_t = float(n["wait_t"]) if _num(n.get("wait_t")) else None
+    st = n.get("stats")
+    if isinstance(st, dict):
+        for k in GUNSHIP_STATS:
+            if _num(st.get(k)):
+                ai.gs_stats[k] = st[k]
 
 
 def _load_navy(ai: "AIController", n) -> None:

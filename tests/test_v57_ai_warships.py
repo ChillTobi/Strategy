@@ -44,8 +44,9 @@ def lake(m):
     return m
 
 
-def lake_arena(difficulty="normal", pid=0):
-    """A connected map with a lake between the bases; the AI is ``pid``."""
+def lake_arena(difficulty="normal", pid=0, shared=False):
+    """A connected map with a lake between the bases; the AI is ``pid``.  Without
+    ``shared`` the section 84 rule (water near an enemy start) is off."""
     w = World(11, "small", fog_of_war=False, _empty=True, generator=1)
     lake(w.map)
     w.water = "normal"
@@ -58,6 +59,8 @@ def lake_arena(difficulty="normal", pid=0):
         p.oil = 20000.0
     ai = AIController(w, pid, difficulty)
     ai.strict = True
+    if not shared:
+        ai.prof = dict(ai.prof, navy_shared=0.0)
     return w, ai, coal, raiders
 
 

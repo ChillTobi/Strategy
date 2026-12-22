@@ -1067,9 +1067,6 @@ class InputController:
         """Enter target mode ``mode`` (needs selected entities that can use it)."""
         if mode == "salvo":
             return self.begin_salvo()
-        if mode == "land" and self._send_gunships_home() and not self.target_actors(mode):
-            self.cancel_target_mode()
-            return True                      # Gunships only: nothing to pick
         if mode not in TARGET_MODES or not self.target_actors(mode):
             return False
         if mode == "recon":
@@ -1103,16 +1100,6 @@ class InputController:
         self.cancel_placement()
         self.cancel_drag()
         self.target_mode = "salvo"
-        return True
-
-    def _send_gunships_home(self) -> bool:
-        """LAND for a Gunship means "return to base": it goes straight to its airfield."""
-        ids = [u.id for u in self.own_units() if u.defn.gunship is not None]
-        if not ids or not self.world.cmd_land(ids):
-            return False
-        self.cancel_placement()
-        self.cancel_drag()
-        self._ui_sound()
         return True
 
     def cancel_target_mode(self) -> None:

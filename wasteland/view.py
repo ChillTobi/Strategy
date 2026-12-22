@@ -3348,8 +3348,10 @@ class WorldRenderer:
 
     @staticmethod
     def _submerged(u) -> bool:
-        """A U-Boat below the surface (``sub_state`` "sub")."""
-        return bool(getattr(u.defn, "submarine", False)) and getattr(u, "sub_state", "") == "sub"
+        """A U-Boat below the surface: submerged, or still coming up (the hull
+        breaks the surface ``SUB_SURFACE_TIME`` s after the shot, not with it)."""
+        return (bool(getattr(u.defn, "submarine", False))
+                and getattr(u, "sub_state", "") in ("sub", "surfacing"))
 
     #: foam frames per second of the ship water (section 57)
     WAKE_FPS = 5.0

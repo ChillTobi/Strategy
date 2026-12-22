@@ -1,4 +1,4 @@
-"""Section 84: F12 saves a screenshot."""
+"""Section 86: F12 saves a screenshot."""
 import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")

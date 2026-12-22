@@ -162,6 +162,8 @@ class FireDef:
 FLAME_PATCH = FireDef(kind="patch", radius=0.75, duration=2.5, intensity=0.6)
 #: burning field of a catapult's oil barrel
 BARREL_FIRE = FireDef(kind="barrel", radius=2.0, duration=8.0, intensity=1.0)
+#: the gunship's incendiary cannon round: a short burning patch at every hit
+INCENDIARY_PATCH = FireDef(kind="patch", radius=1.1, duration=3.0, intensity=0.6)
 #: the Flame Tank's stream scorches the ground for only one second after it
 TANK_FLAME_PATCH = FireDef(kind="patch", radius=0.9, duration=1.0, intensity=0.8)
 #: a burning oil rig is a burning field for everything next to it
@@ -264,8 +266,9 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
     WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
     # Gunship (section 71): side-mounted cannon and gatling, ground and ships only
-    WeaponDef("gunship_cannon", "Side Cannon", 69, GUNSHIP_GUN_RANGE, 1.8, "cannon", "shell", 520,
-              splash=26, turret=True, homing=False, splash_falloff=0.8),
+    WeaponDef("gunship_cannon", "Incendiary Cannon", 69, GUNSHIP_GUN_RANGE, 1.8, "cannon", "shell", 520,
+              splash=26, turret=True, homing=False, splash_falloff=0.8,
+              fire=INCENDIARY_PATCH, ignites=True),
     WeaponDef("gunship_gatling", "Gatling", 8, GUNSHIP_GUN_RANGE, 0.14, "autocannon", "bullet", 1000,
               turret=True),
     WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 10.125, 0.35, "autocannon", "bullet", 900,
@@ -625,7 +628,7 @@ class GunshipDef:
     ground unit and ship in reach.  It burns ``fuel`` s of flight, then must land on its
     airfield, which refuels and reloads it for ``refuel_cost`` oil.  ``flares`` charges
     decoy incoming rockets; each reloads in ``flare_reload`` s."""
-    fuel: float = 120.0             # s of flight
+    fuel: float = 144.0             # s of flight
     refuel_cost: int = 800          # oil per landing refuel
     refuel_time: float = 8.0        # s on the apron
     repair_rate: float = 30.0       # hp / s repaired on the apron (like the repair station)
@@ -636,7 +639,8 @@ class GunshipDef:
     flares: int = 2                 # charges
     flare_reload: float = 20.0      # s per charge
     flare_range: float = 5.0        # tiles: a rocket this close is decoyed
-    bingo: float = 22.0             # s of fuel left (plus the way home) at which it turns back
+    bingo: float = 0.15             # share of the fuel left at which it turns back ...
+    home_reserve: float = 6.0       # ... or earlier: the flight time home plus this (s)
 
     @property
     def orbit_px(self) -> float:
@@ -1230,15 +1234,17 @@ _UNIT_BASE = {
     # -- airfield (section 71) ---------------------------------------------
     "gunship": dict(category="air", armor="medium", hp=1100, speed=92, turn_rate=1.1,
                     sight=11, cost=4000, build_time=40, produced_at=("airfield",),
+                    prereqs=("science_center",),
                     weapons=("gunship_cannon", "gunship_gatling"), radius=22, flying=True,
                     ammo=420, ammo_reload=8.0, abilities=("land", "flares"),
                     gunship=GunshipDef(), factions=("raiders",),
-                    description="Heavy four-engine propeller aircraft (a classic plane, no vertical take-off) with a side cannon and a gatling "
+                    description="Heavy four-engine propeller aircraft (a classic plane, no vertical take-off) with an incendiary side cannon (its hits burn on) and a gatling "
                                 "gun. Ordered to a point it circles it and shoots every "
-                                "ground unit and ship in reach (no aircraft). 120 s of fuel "
+                                "ground unit and ship in reach (no aircraft). 144 s of fuel "
                                 "and limited ammunition: it lands on its airfield and "
                                 "refuels for 800 oil. Medium armour; 2 flares (20 s reload "
-                                "each) decoy incoming rockets. Rocket and flak fire hurts it."),
+                                "each) decoy incoming rockets. Rocket and flak fire hurts it. "
+                                "Requires {science_center}."),
     # -- feature update 3 ----------------------------------------------------
     "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
                    sight=14, cost=800, build_time=12, produced_at=("barracks",),
@@ -1671,7 +1677,7 @@ _BUILDING_BASE = {
                                  "pad to rearm, reload or switch mode. Requires {barracks}."),
     # -- airfield (section 71) -----------------------------------------------
     "airfield": dict(footprint=AIRFIELD_FOOTPRINT, hp=1800, cost=3000, build_time=34, power=-50,
-                     sight=7, prereqs=("barracks",), produces=("gunship", "light_heli", "heavy_heli"),
+                     sight=7, prereqs=("barracks", "com_station"), produces=("gunship", "light_heli", "heavy_heli"),
                      factions=("raiders",), rearms_aircraft=True, heli_spots=AIRFIELD_HELI_SPOTS,
                      description="Runway and apron, five times the size of a heliport. Builds "
                                  "helicopters and Gunships, which it houses and repairs: they take off after a taxi and a "
@@ -1679,7 +1685,7 @@ _BUILDING_BASE = {
                                  "Helicopters can land on its apron to reload too (up to "
                                  "5 at once) but they take up the room the Gunships need "
                                  "(a Gunship takes three of the five spots, a helicopter "
-                                 "one). Requires {barracks}."),
+                                 "one). Requires {com_station}."),
     # -- content update ------------------------------------------------------
     "com_station": dict(footprint=(2, 2), hp=900, cost=800, build_time=16, power=-40, sight=10,
                         prereqs=("barracks",), provides_radar=True,

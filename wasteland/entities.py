@@ -3905,6 +3905,16 @@ class Unit(Entity):
                 return
             self.stop_moving()
             self.rearm_id = pad.id
+        elif scan and not on_pad and not world.pad_open(pad, self):
+            # section 85: its pad is taken - a free one nearby is as good
+            other = world.free_pad_near(pad, self, self.x, self.y)
+            if other is not None:
+                if self.id in pad.pad_queue:
+                    pad.pad_queue.remove(self.id)
+                self.stop_moving()
+                self.rearm_id = other.id
+                self.rearm_state = "to_pad"
+                pad = other
         res = self._land_on(world, pad, dt)
         if res != "docked":
             self.rearm_state = "waiting" if res == "waiting" else "to_pad"
