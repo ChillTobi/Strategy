@@ -1331,7 +1331,12 @@ class AIController:
         return float(self.world.time)
 
     def _enemy_pids(self) -> List[int]:
-        return [p.id for p in self.world.players if p.id != self.pid and not p.defeated]
+        """Players this AI fights: everyone still in the game who is not an
+        ally (section 80: team mates are never targets or threats)."""
+        w = self.world
+        allied = getattr(w, "allied", None)
+        return [p.id for p in w.players if p.id != self.pid and not p.defeated
+                and not (allied is not None and allied(p.id, self.pid))]
 
     def _hq(self):
         for b in self.world.buildings_of(self.pid):
@@ -1368,6 +1373,8 @@ class AIController:
         for p in players:
             if p.id == self.pid or p.defeated or not 0 <= p.id < len(starts):
                 continue
+            if w.allied(p.id, self.pid):
+                continue        # an ally's start is no enemy base (section 80)
             sx, sy = starts[p.id]
             if unexplored:
                 exp = w.players[self.pid].explored
@@ -1901,7 +1908,7 @@ class AIController:
                 # (any own building or unit that is hit, not only workers: an
                 # attacked guard or outpost counts too; 16 tiles reach artillery
                 # and rocket trucks as well)
-                if att is not None and att.alive and att.owner != self.pid and \
+                if att is not None and att.alive and w.hostile(att.owner, self.pid) and \
                         _dist(att.x, att.y, e.x, e.y) < 16 * TILE and self._in_zone(att):
                     if att.kind == "unit" and att.hidden:
                         # a camouflaged sniper: its position is unknown, the
@@ -2804,7 +2811,7 @@ class AIController:
             d = _dist(h.x, h.y, b["x"], b["y"])
             if d >= bd or not self._reach_ok(h.x, h.y, b["x"], b["y"]):
                 continue
-            if any(e.owner != self.pid and e.kind == "unit" and not e.defn.is_object
+            if any(w.hostile(e.owner, self.pid) and e.kind == "unit" and not e.defn.is_object
                    and _dist(e.x, e.y, b["x"], b["y"]) < 9 * TILE and w.is_visible_to(e, self.pid)
                    for e in w.entities_in_radius(b["x"], b["y"], 9 * TILE)):
                 continue
@@ -3748,7 +3755,7 @@ class AIController:
         """May a burning barrel come down at (x, y)?  Not where own ground
         units (heavy armour aside: it barely burns) stand in the field."""
         for e in self.world.entities_in_radius(x, y, BARREL_SAFE_TILES * TILE):
-            if e.owner == self.pid and e.kind == "unit" and not e.is_air and \
+            if self.world.allied(e.owner, self.pid) and e.kind == "unit" and not e.is_air and \
                     e.armor != "heavy" and e.carried_by is None and not e.defn.is_object:
                 return False
         return True
@@ -11781,7 +11788,7 @@ class AIController:
                 continue
             val = 0.0
             for e in w.entities_in_radius(t.x, t.y, wpn.splash):
-                if e.owner == self.pid or not w.is_visible_to(e, self.pid) or (
+                if w.allied(e.owner, self.pid) or not w.is_visible_to(e, self.pid) or (
                         e.kind == "unit" and (e.is_air or e.carried_by is not None)):
                     continue
                 if e.owner is None or e.owner < 0:
@@ -11842,7 +11849,7 @@ class AIController:
                 continue
             val = 0.0
             for e in w.entities_in_radius(c.x, c.y, radius):
-                if e.owner == self.pid or (e.kind == "unit" and (
+                if w.allied(e.owner, self.pid) or (e.kind == "unit" and (
                         e.is_air or e.carried_by is not None)):
                     continue
                 if not w.is_visible_to(e, self.pid):

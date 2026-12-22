@@ -5735,3 +5735,48 @@ Request: "Make better engine sound for the buggy and helicopters and aircraft." 
   step so the drone beats, plus exhaust bark and air. It is a bed, not a 2 s burst: `_scan_units`
   keeps it on while `gs_state in gunship.AIRBORNE`. `gunship_taxi` plays the new `prop_runup`
   (engines start one after the other and run up). Before, the gunship used the helicopter rotor.
+
+## 80. Teams
+
+Players can be allied. Every player has a team (`Player.team`, default: its own pid, the classic
+free-for-all). With the default nothing changes: `World._team_mode` is False and every team rule
+is skipped (same simulation, tick for tick).
+
+**API** (`wasteland/world.py`)
+- `Player.team: int` (a property: assigning it refreshes the world's caches). Slots of
+  `World(players=[...])` take an optional `"team": int` (missing / not an int: the slot index);
+  `World.player_slots` and `app.sanitize_players` (int with `0 <= team < slots`, else the slot
+  index) pass it through. `World.set_team(pid, team)` is the same as assigning `Player.team`.
+- `World.allied(a, b)` / `World.hostile(a, b)`: same team / not. A player is its own ally; an
+  unknown, negative or `None` pid is hostile to everyone but itself.
+- `World.team_pids(pid)`: the pids of `pid`'s team, `pid` included.
+- `World.winning_team` (team id or None) and `World.has_won(pid)`.
+- Caches, rebuilt by `World._sync_teams`: `_team` (team per pid; hot loops compare
+  `team[a.owner] != team[b.owner]`), `_mates` (team pids per pid), `_team_mode`.
+- Saves: `Player.to_dict` writes `"team"`; a save without it loads as a free-for-all.
+
+**Rules**
+- *Targeting.* Nothing picks an ally by itself: `World.find_target`, the keep-target checks in
+  `entities.py` (idle / guard, attack-move, patrol, fire at will, passengers), retaliation and
+  the under-attack alert (`World.damage`), auto-designation, the knife rush, sabotage, remote
+  charges, ramming, `gunship._aim`. A right-click on an ally's unit or building is a plain
+  move (`World._smart_plan`). Orders stay own-only: an ally's units, transports, pads, garrisons
+  and repair stations cannot be commanded or used.
+- *Force attack.* The ATTACK command on an ally works exactly like on an own unit
+  (`cmd_attack(force=True)`, `attack_action` says `"force_attack"`); without `force` it is refused.
+- *Damage.* Wherever the shooter's own units are spared, allies are spared the same way: direct
+  hits and splash (`World._projectile_impact`, `_shell_hit`), crushing, sea mines, trophy systems and flares,
+  rigs set alight by a stray shot. What hurts own units hurts allies too (fire, barrels, charges,
+  forced fire). Damage between allies never counts as an attack: no alert, no retaliation, no
+  kill statistics.
+- *Vision.* `World._update_fog` ORs the `visible` arrays within every team of two or more
+  (`_share_team_vision`) and adds the result to each member's `explored`; `_reveal_circle` reveals
+  for the whole team. `World.is_visible_to` treats an ally's entity as one's own (hidden snipers,
+  mutants, submerged boats and scanner boxes included) and sees what any ally sees (designations,
+  defence and scanner detection). `mine_visible_to` shows allies' mines and what allies' radar found.
+- *Victory.* `World._check_victory`: the game ends when all surviving players are on one team.
+  `World.winner` stays a pid (the lowest surviving pid of the winning team); the `game_over` event
+  then also carries `winners` (pids) and `team`. `has_won(pid)` is true for every surviving
+  member of the winning team; a defeated player has lost, whatever its team does later.
+- *AI.* `AIController._enemy_pids` and `_enemy_starts` skip allies, so team mates never enter the
+  known buildings, threats or targets. The AI does not coordinate with its allies.

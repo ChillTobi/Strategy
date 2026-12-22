@@ -226,6 +226,22 @@ class Player:
         #: and the number of loads delivered
         self.energy_bonus = 0
         self.uranium_loads = 0
+        #: team / alliance (section 80): players with the same team are allies
+        #: (no friendly fire by auto-targeting, shared vision, shared victory);
+        #: default: a team of one's own - the classic free-for-all
+        self._team = pid
+        #: (transient) the world's hook that refreshes its team caches
+        self._team_changed = None
+
+    @property
+    def team(self) -> int:
+        return self._team
+
+    @team.setter
+    def team(self, value: int) -> None:
+        self._team = int(value)
+        if self._team_changed is not None:
+            self._team_changed()
 
     @property
     def name(self) -> str:
@@ -264,7 +280,8 @@ class Player:
                 "was_low_power": self.was_low_power, "had_radar": self.had_radar,
                 "upgrades": list(self.upgrades),
                 "difficulty": self.difficulty, "color": list(self.color),
-                "energy_bonus": self.energy_bonus, "uranium_loads": self.uranium_loads}
+                "energy_bonus": self.energy_bonus, "uranium_loads": self.uranium_loads,
+                "team": self._team}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Player":
@@ -285,6 +302,9 @@ class Player:
         p.had_radar = bool(d.get("had_radar", False))
         p.energy_bonus = int(d.get("energy_bonus", 0))         # (section 46)
         p.uranium_loads = int(d.get("uranium_loads", 0))
+        # section 80: saves before the teams are free-for-alls
+        t = d.get("team")
+        p._team = t if isinstance(t, int) and not isinstance(t, bool) else p.id
         # an upgrade the faction can no longer research (old Raiders saves:
         # the Trophy System, section 14) is dropped
         p.upgrades = [str(u) for u in d.get("upgrades", [])
@@ -478,6 +498,9 @@ class World(StormMixin, BridgeMixin):
         self.players: List[Player] = [
             Player(i, sl["faction"], sl["ai"], W * H, difficulty=sl["difficulty"], color=colors[i])
             for i, sl in enumerate(slots)]
+        for p, sl in zip(self.players, slots):
+            p._team = sl.get("team", p.id)
+        self._sync_teams()
         if not _empty:
             self._setup_start()
             self._update_power()
@@ -507,9 +530,84 @@ class World(StormMixin, BridgeMixin):
                 raise ValueError("player 0 must be the human")
             fac = resolve_faction(sl.get("faction"), seed, i)
             dif = sl.get("difficulty")
+            team = sl.get("team")
+            if isinstance(team, bool) or not isinstance(team, int):
+                team = i            # section 80: no / an invalid team -> a team of its own
             out.append({"faction": fac, "ai": ai,
-                        "difficulty": (dif if dif in DIFFICULTIES else "normal") if ai else None})
+                        "difficulty": (dif if dif in DIFFICULTIES else "normal") if ai else None,
+                        "team": team})
         return out
+
+    # ------------------------------------------------------------------
+    # teams (section 80)
+    # ------------------------------------------------------------------
+    def _sync_teams(self) -> None:
+        """Rebuild the team caches from ``Player.team`` (called when a team
+        changes, when the player list is replaced and once per tick)."""
+        players = self.players
+        #: team id per pid (hot loops: ``team[a.owner] != team[b.owner]``)
+        self._team = team = [p._team for p in players]
+        #: any team has more than one member (False: the plain free-for-all,
+        #: every team rule is skipped)
+        self._team_mode = len(set(team)) < len(team)
+        #: pids of each player's team (its own included), per pid
+        self._mates = [[q for q, t in enumerate(team) if t == mine] for mine in team]
+        hook = self._sync_teams
+        for p in players:
+            p._team_changed = hook
+
+    def allied(self, a, b) -> bool:
+        """Are players ``a`` and ``b`` on one team (a player is its own ally)?
+        An unknown / missing pid is nobody's ally but its own."""
+        if a == b:
+            return True
+        if not self._team_mode:
+            return False
+        try:
+            team = self._team
+            return a >= 0 and b >= 0 and team[a] == team[b]
+        except (TypeError, IndexError):
+            return False
+
+    def hostile(self, a, b) -> bool:
+        """Not :meth:`allied`: may ``a`` and ``b`` fight each other?"""
+        if a == b:
+            return False
+        if not self._team_mode:
+            return True
+        try:
+            team = self._team
+            return not (a >= 0 and b >= 0 and team[a] == team[b])
+        except (TypeError, IndexError):
+            return True
+
+    def team_pids(self, pid) -> List[int]:
+        """Pids of ``pid``'s team, ``pid`` included (ascending)."""
+        try:
+            if pid >= 0:
+                return list(self._mates[pid])
+        except (TypeError, IndexError):
+            pass
+        return [pid]
+
+    def set_team(self, pid: int, team: int) -> None:
+        """Put player ``pid`` on ``team`` (same as assigning ``Player.team``)."""
+        self.players[pid].team = team
+
+    def has_won(self, pid) -> bool:
+        """Did player ``pid`` win the (decided) game?  Every surviving member
+        of the winning team has; a defeated player has lost regardless."""
+        if self.winner is None or not isinstance(pid, int) or not 0 <= pid < len(self.players):
+            return False
+        return not self.players[pid].defeated and self.allied(pid, self.winner)
+
+    @property
+    def winning_team(self) -> Optional[int]:
+        """Team of the winner(s) of a decided game (None: running / a draw)."""
+        w = self.winner
+        if w is None or not isinstance(w, int) or not 0 <= w < len(self.players):
+            return None
+        return self.players[w]._team
 
     @property
     def difficulty(self) -> str:
@@ -1022,7 +1120,7 @@ class World(StormMixin, BridgeMixin):
     # ------------------------------------------------------------------
     # visibility
     # ------------------------------------------------------------------
-    def is_visible_to(self, entity: Entity, pid: int) -> bool:
+    def is_visible_to(self, entity: Entity, pid: int, _solo: bool = False) -> bool:
         """Can player ``pid`` currently see ``entity``?
 
         Fog of war, plus stealth: an enemy's hidden sniper is invisible (also
@@ -1032,6 +1130,19 @@ class World(StormMixin, BridgeMixin):
         """
         if entity.owner == pid:
             return True
+        if self._team_mode and not _solo:
+            # section 80: an ally's things are seen like one's own, and what
+            # any ally sees (designations, detectors) is seen by the team
+            if not 0 <= pid < len(self._mates):
+                return False
+            mates = self._mates[pid]
+            if len(mates) > 1:
+                if entity.owner in mates:
+                    return True
+                for q in mates:
+                    if self.is_visible_to(entity, q, True):
+                        return True
+                return False
         if entity.kind == "unit" and entity.hidden:
             if not (self._defence_sees(entity, pid)
                     or (entity.defn.submarine and self._scanner_sees(entity, pid))):
@@ -1087,13 +1198,18 @@ class World(StormMixin, BridgeMixin):
             cands = self.entities_in_radius(x, y, radius)
         else:
             cands = [e for e in self.entities.values() if e.alive]
+        if self._team_mode:
+            hostile = self.hostile
+            return [e for e in cands if hostile(e.owner, pid) and self.is_visible_to(e, pid)]
         return [e for e in cands if e.owner != pid and self.is_visible_to(e, pid)]
 
     def enemy_near(self, u: Entity, radius: float) -> bool:
         """Is any enemy unit / building within ``radius`` px of ``u``
         (seen or not: used for stealth detection)?"""
+        team = self._team
+        mine = team[u.owner]
         for e in self.entities_in_radius(u.x, u.y, radius):
-            if e.owner != u.owner:
+            if team[e.owner] != mine:
                 return True
         return False
 
@@ -1161,15 +1277,40 @@ class World(StormMixin, BridgeMixin):
         for r in self.reveals:
             if r["until"] > self.time and not (storm and r.get("kind") == "recon"):
                 self._reveal_circle(r["pid"], r["x"], r["y"], r["radius"])
+        if self._team_mode:
+            self._share_team_vision()       # allies see what each other sees (section 80)
         if self.bridges:
             self._remember_bridges()        # last-seen bridge looks (section 32)
         if self.sites:
             self._remember_sites()          # last-seen holders / stock (section 46)
 
-    def _reveal_circle(self, pid: int, x: float, y: float, radius_px: float) -> None:
-        """Mark a circle around world point (x, y) visible + explored for ``pid``."""
+    def _share_team_vision(self) -> None:
+        """Section 80: OR the ``visible`` arrays within every team of two or
+        more (and add the result to each member's ``explored``)."""
+        players = self.players
+        n = len(self._zero)
+        for pid, mates in enumerate(self._mates):
+            if len(mates) < 2 or mates[0] != pid:
+                continue        # no allies / this team is already done
+            acc = 0
+            for q in mates:
+                acc |= int.from_bytes(players[q].visible, "little")
+            merged = acc.to_bytes(n, "little")
+            for q in mates:
+                pl = players[q]
+                pl.visible[:] = merged
+                pl.explored[:] = (int.from_bytes(pl.explored, "little") | acc).to_bytes(n, "little")
+
+    def _reveal_circle(self, pid: int, x: float, y: float, radius_px: float,
+                       _solo: bool = False) -> None:
+        """Mark a circle around world point (x, y) visible + explored for
+        ``pid`` (and, section 80, for its allies)."""
         if not 0 <= pid < len(self.players):
             return
+        if self._team_mode and not _solo:
+            for q in self._mates[pid]:
+                if q != pid:
+                    self._reveal_circle(q, x, y, radius_px, True)
         m = self.map
         W, H = m.width, m.height
         p = self.players[pid]
@@ -1674,12 +1815,13 @@ class World(StormMixin, BridgeMixin):
         guns, ids = self.split_gunships(ids)
         for g in guns:                  # section 71: it circles the target and shoots it
             gunship.cmd_orbit(self, g, target.x, target.y,
-                              target.id if target.owner != g.owner or force else None)
+                              target.id if force or self.hostile(target.owner, g.owner)
+                              else None)
             n += 1
         for i in ids:
             b = self.entities.get(i)
             if (b is not None and b.kind == "building" and b.alive and b.weapons
-                    and b is not target and (b.owner != target.owner or force)
+                    and b is not target and (force or self.hostile(b.owner, target.owner))
                     and b.complete and b.can_attack(target)
                     and gap(b, target) <= b.range_vs(target)):
                 b.target_id = target.id
@@ -1688,7 +1830,7 @@ class World(StormMixin, BridgeMixin):
         bombers = []
         refused: List[Tuple[Unit, str]] = []
         for u in self._airworthy(self._units(ids)):
-            if u is target or (u.owner == target.owner and not force):
+            if u is target or (not force and self.allied(u.owner, target.owner)):
                 continue
             if self._bomber_ready(u, need_bombs=False) and not target.air_layer:
                 bombers.append(u)
@@ -1741,7 +1883,7 @@ class World(StormMixin, BridgeMixin):
             self.emit("cannot_move", pid=u.owner, id=u.id, ids=[r[0].id for r in refused],
                       reason=reason)
         if bombers:
-            if target.owner == bombers[0].owner:
+            if self.allied(target.owner, bombers[0].owner):
                 # friendly fire on purpose: a bomb run on the spot
                 n += self.cmd_bomb([u.id for u in bombers], target.x, target.y)
             else:
@@ -1928,7 +2070,7 @@ class World(StormMixin, BridgeMixin):
                 t = self.entity_at(x, y, visible_to=b.owner)
                 if (t is not None and t is not b and b.can_attack(t)
                         and gap(b, t) <= b.range_vs(t)):
-                    return "attack" if t.owner != b.owner else "force_attack"
+                    return "attack" if self.hostile(t.owner, b.owner) else "force_attack"
             return ""
         pid = units[0].owner
         arty, mark = self._bombarding(units, x, y)
@@ -1944,7 +2086,7 @@ class World(StormMixin, BridgeMixin):
         if target is not None:
             if any(u.can_attack(target) and not self._fixed_reach(u, target, x, y)
                    for u in units if u is not target):
-                return "attack" if target.owner != pid else "force_attack"
+                return "attack" if self.hostile(target.owner, pid) else "force_attack"
             if bombers and not target.air_layer:
                 return "bomb"
             if any(self.can_ram(u, target, force=True) for u in units):
@@ -3105,7 +3247,7 @@ class World(StormMixin, BridgeMixin):
             d = u.defn
             if d.bomb_load is None or u.heli_mode != "bomber" or u.has_cargo:
                 continue
-            if t is not None and (t.owner == u.owner or t.air_layer):
+            if t is not None and (self.allied(t.owner, u.owner) or t.air_layer):
                 continue
             if u.bombs <= 0:
                 if u.order != "rearm" and not self.start_rearm(u):
@@ -4342,13 +4484,13 @@ class World(StormMixin, BridgeMixin):
         dd = b.defn.detector
         found = 0
         for e in self.entities_in_radius(b.x, b.y, dd.radius_px):
-            if (e.kind == "unit" and e.alive and e.owner != b.owner
-                    and e.defn.stealth is not None):
+            if (e.kind == "unit" and e.alive and e.defn.stealth is not None
+                    and self.hostile(e.owner, b.owner)):
                 if e.hidden or e.reveal_t <= 0.0:
                     found += 1
                 e.reveal(dd.duration)
         for m in self.mines:
-            if (m["owner"] != b.owner
+            if (self.hostile(m["owner"], b.owner)
                     and math.hypot(m["x"] - b.x, m["y"] - b.y) <= dd.radius_px):
                 m["rev"][b.owner] = self.time + dd.duration        # radar shows the mine
                 found += 1
@@ -4536,7 +4678,7 @@ class World(StormMixin, BridgeMixin):
         reach = self.designate_range(u)
         best = None
         for e in self.entities_in_radius(u.x, u.y, reach + 3 * TILE):
-            if e.kind != "unit" or not e.alive or e.owner == u.owner:
+            if e.kind != "unit" or not e.alive or self.allied(e.owner, u.owner):
                 continue
             if not self.can_designate(u.id, e.id)[0]:
                 continue
@@ -4732,7 +4874,7 @@ class World(StormMixin, BridgeMixin):
             return "Fortify the Recon Outpost first"
         if t is None or not t.alive or t.kind != "unit" or t.carried_by is not None:
             return DESIGNATE_TARGET_REASON
-        if t.owner == u.owner or t.defn.is_object:
+        if self.allied(t.owner, u.owner) or t.defn.is_object:
             return DESIGNATE_TARGET_REASON
         if t.hidden:
             return "Target not visible"
@@ -5183,7 +5325,7 @@ class World(StormMixin, BridgeMixin):
             return 0
         n = 0
         for u in self._units(eng_ids):
-            if (not u.defn.can_sabotage or u.owner == b.owner
+            if (not u.defn.can_sabotage or self.allied(u.owner, b.owner)
                     or not self.is_visible_to(b, u.owner)):
                 continue
             u.clear_orders(self)
@@ -5609,7 +5751,7 @@ class World(StormMixin, BridgeMixin):
                 continue
             t = self.get(p.target_id) if p.target_id is not None else None
             if scan:
-                if (t is None or not t.alive or t.owner == p.owner
+                if (t is None or not t.alive or self.allied(t.owner, p.owner)
                         or not self.is_visible_to(t, p.owner)
                         or gap(p, t) > p.reach_vs(self, t)):
                     t = self.find_target(p)
@@ -6350,7 +6492,7 @@ class World(StormMixin, BridgeMixin):
         targets.  Never infantry or aircraft."""
         if u is None or t is None or u.kind != "unit" or u.defn.ram is None:
             return False
-        if not t.alive or t is u or (t.owner == u.owner and not force):
+        if not t.alive or t is u or (not force and self.allied(t.owner, u.owner)):
             return False
         if t.kind == "building":
             return True
@@ -6532,7 +6674,7 @@ class World(StormMixin, BridgeMixin):
             # enemy rigs burn when hit; an own / any rig only when it was the
             # aimed target of a force attack (D2: "any rig it is ordered to attack")
             if (rig is not None and rig.alive and rig.defn.requires_oil_field
-                    and (rig.owner != p.owner
+                    and (self.hostile(rig.owner, p.owner)
                          or (p.force and (rig is target or point_rect_dist(
                              p.tx, p.ty, *rig.rect_px()) <= 0.0)))):
                 self.ignite_rig(rig, p.owner)
@@ -6583,7 +6725,7 @@ class World(StormMixin, BridgeMixin):
         by = rig.burn_by
         dps = data.RIG_BURN_DPS * self.fire_factor(by, "fire_damage_mult")
         rig.burn_t = max(0.0, rig.burn_t - dt)
-        self.damage(rig, dps * dt, by if by is not None and by != rig.owner else None)
+        self.damage(rig, dps * dt, by if by is not None and self.hostile(by, rig.owner) else None)
         if rig.alive and rig.burn_t <= 0.0:
             rig.burn_by = None
             self.emit("rig_extinguished", pid=rig.owner, id=rig.id, x=rig.x, y=rig.y)
@@ -6640,7 +6782,7 @@ class World(StormMixin, BridgeMixin):
                 e.fire_t = self.time
             dmg = data.FIRE_DPS.get(e.armor, 0.0) * min(k, data.FIRE_STACK_CAP) * dt
             if dmg > 0:
-                self.damage(e, dmg, pid if pid != e.owner else None)
+                self.damage(e, dmg, pid if self.hostile(pid, e.owner) else None)
             if e.alive and e.kind == "unit":
                 self._flee_fire(e)
 
@@ -6844,7 +6986,7 @@ class World(StormMixin, BridgeMixin):
                   ty=float(y), eta=eta, target=t.id if t is not None else None,
                   homing=t is not None)
         for o in self.players:
-            if o.id != b.owner:
+            if self.hostile(o.id, b.owner):
                 self.emit("missile_warning", pid=o.id, by=b.owner, id=b.id, eta=eta)
         return True
 
@@ -7196,8 +7338,8 @@ class World(StormMixin, BridgeMixin):
             return
         # a sensor: hidden enemies close by are uncovered (also while driving)
         for e in self.entities_in_radius(u.x, u.y, op.detect_px):
-            if (e.kind == "unit" and e.alive and e.owner != u.owner
-                    and e.defn.stealth is not None):
+            if (e.kind == "unit" and e.alive and e.defn.stealth is not None
+                    and self.hostile(e.owner, u.owner)):
                 e.reveal(0.6)
         if u.fortify_state == "fortified":
             if self.enemy_near(u, op.reveal_px):
@@ -7267,7 +7409,7 @@ class World(StormMixin, BridgeMixin):
                 continue
             t = self.get(p.target_id) if p.target_id is not None else None
             if scan:
-                if (t is None or not t.alive or t.owner == p.owner
+                if (t is None or not t.alive or self.allied(t.owner, p.owner)
                         or not self.is_visible_to(t, p.owner)
                         or gap(p, t) > p.reach_vs(self, t)):
                     t = self.find_target(p)
@@ -7324,7 +7466,7 @@ class World(StormMixin, BridgeMixin):
                 continue
             t = self.get(p.target_id) if p.target_id is not None else None
             if scan:
-                if (t is None or not t.alive or t.owner == p.owner
+                if (t is None or not t.alive or self.allied(t.owner, p.owner)
                         or not self.is_visible_to(t, p.owner)
                         or gap(p, t) > p.reach_vs(self, t)):
                     t = self.find_target(p)
@@ -7700,7 +7842,8 @@ class World(StormMixin, BridgeMixin):
                 # Patrol Jeep on own infantry: load it (it walks over and gets in);
                 # with passengers a ground click is a plain move (section 15)
                 plan.setdefault("pickup", []).append(u)
-            elif (self._bomber_ready(u) and target is not None and target.owner != pid
+            elif (self._bomber_ready(u) and target is not None
+                  and self.hostile(target.owner, pid)
                   and not target.air_layer):
                 plan.setdefault("bomb", []).append(u)
             else:
@@ -7726,6 +7869,11 @@ class World(StormMixin, BridgeMixin):
                         and self.rig_usable(self.field_rig(f.id), pid))):
                     plan["harvest_field"] = hv
                     rest = [u for u in rest if u not in hv]
+            plan["move"] = rest
+            return plan
+        if target.owner != pid and self.allied(target.owner, pid):
+            # section 80: an ally's unit / building is no target (and nothing
+            # of an ally can be boarded, used or repaired): a plain move
             plan["move"] = rest
             return plan
         if (target.owner != pid and target.kind == "unit" and not target.is_infantry
@@ -8170,11 +8318,13 @@ class World(StormMixin, BridgeMixin):
         best = None
         bests = 1e18
         owner = ent.owner
+        team = self._team
+        mine = team[owner]          # section 80: allies are no targets
         picky = self._infantry_hunter(ent)
         ammo = ent.ammo_max > 0
         lobber = any(w.indirect for w in ent.weapons)
         for e in self._query(ent.x, ent.y, rmax + TILE):
-            if e.owner == owner or not e.alive:
+            if team[e.owner] == mine or not e.alive:
                 continue
             if not ent.can_attack(e):
                 continue
@@ -8381,7 +8531,7 @@ class World(StormMixin, BridgeMixin):
         # lobbed weapons fly to where the target was (splash only, no homing)
         aim = target if weapon.homing else None
         # friendly fire on purpose (force attack on an own entity, section 13)
-        force = target.owner == shooter.owner
+        force = self.allied(target.owner, shooter.owner)
         if aim is None:
             tz = 0.0
         for k in range(max(1, weapon.burst)):
@@ -8451,7 +8601,7 @@ class World(StormMixin, BridgeMixin):
         if (target is not None and w.hit_chance < 1.0
                 and self.rng.random() >= w.hit_chance):
             target = None            # flew wide: only the blast near it counts
-        if target is not None and target.alive and (target.owner != p.owner or force):
+        if target is not None and target.alive and (force or self.hostile(target.owner, p.owner)):
             if target.air_layer == p.air:
                 self.damage(target, p.damage * self.warhead_factor(w.warhead, target),
                             p.owner, p.shooter_id)
@@ -8460,7 +8610,7 @@ class World(StormMixin, BridgeMixin):
             for e in self.entities_in_radius(p.x, p.y, splash):
                 if e is target or not e.alive:
                     continue
-                if e.owner == p.owner and (not force or e.id == p.shooter_id):
+                if (not force or e.id == p.shooter_id) and self.allied(e.owner, p.owner):
                     continue
                 if e.air_layer != p.air:
                     continue
@@ -8502,7 +8652,7 @@ class World(StormMixin, BridgeMixin):
         for e in self.entities_in_radius(p.x, p.y, 2 * TILE):
             if not e.alive or e.air_layer != p.air:
                 continue
-            if e.id == p.shooter_id or (e.owner == p.owner and not force):
+            if e.id == p.shooter_id or (not force and self.allied(e.owner, p.owner)):
                 continue
             if e.kind == "unit":
                 if e.defn.is_object or e.carried_by is not None:
@@ -8538,7 +8688,8 @@ class World(StormMixin, BridgeMixin):
         target.hp -= amount
         if by_id is not None:
             target.last_attacker = by_id
-        if by_pid is not None and by_pid != target.owner:
+        if by_pid is not None and by_pid != target.owner and (
+                not self._team_mode or self.hostile(by_pid, target.owner)):
             o = target.owner
             if 0 <= o < len(self.under_attack_t) and self.time - self.under_attack_t[o] >= \
                     UNDER_ATTACK_THROTTLE:
@@ -8669,7 +8820,7 @@ class World(StormMixin, BridgeMixin):
         e.hp = 0.0
         owner = self.players[e.owner]
         killer = self.players[by_pid] if by_pid is not None and 0 <= by_pid < len(
-            self.players) and by_pid != e.owner else None
+            self.players) and self.hostile(by_pid, e.owner) else None
         if e.kind == "building":
             size = "small" if e.defn.wall else "large"
             owner.stats["buildings_lost"] += 1
@@ -9280,7 +9431,13 @@ class World(StormMixin, BridgeMixin):
 
     def mine_visible_to(self, m: dict, pid: int) -> bool:
         """Own mines are seen; an enemy mine only while radar detection shows it."""
-        return m["owner"] == pid or m["rev"].get(pid, -1.0) > self.time
+        if m["owner"] == pid or m["rev"].get(pid, -1.0) > self.time:
+            return True
+        if self._team_mode:         # section 80: allies' mines, allies' radar
+            rev = m["rev"]
+            return self.allied(m["owner"], pid) or any(
+                rev.get(q, -1.0) > self.time for q in self.team_pids(pid))
+        return False
 
     def _update_mines(self) -> None:
         """Armed mines blow up under an enemy ship (any ship in the blast is hurt)."""
@@ -9294,7 +9451,8 @@ class World(StormMixin, BridgeMixin):
                 continue
             hit = False
             for e in self.entities_in_radius(m["x"], m["y"], trig):
-                if (e.kind == "unit" and e.alive and e.defn.naval and e.owner != m["owner"]
+                if (e.kind == "unit" and e.alive and e.defn.naval
+                        and self.hostile(e.owner, m["owner"])
                         and e.carried_by is None):
                     hit = True
                     break
@@ -9888,6 +10046,8 @@ class World(StormMixin, BridgeMixin):
         self.tick += 1
         self.time += dt
         ev0 = len(self._events)
+        if len(self._team) != len(self.players) or self.players[0]._team_changed is None:
+            self._sync_teams()          # the player list was replaced (section 80)
         if self.weather == "sandstorm":
             self._update_weather()          # storm warning / start / end (section 27)
         self._rebuild_buckets()
@@ -10121,8 +10281,8 @@ class World(StormMixin, BridgeMixin):
                 continue
             reach_base = v.radius
             for e in self._query(v.x, v.y, reach_base + TILE):
-                if (e.kind != "unit" or not e.alive or e.owner == v.owner
-                        or not e.is_infantry or e.is_air):
+                if (e.kind != "unit" or not e.alive or not e.is_infantry or e.is_air
+                        or self.allied(e.owner, v.owner)):
                     continue
                 ex, ey = e.x - v.x, e.y - v.y
                 if ex * mdx + ey * mdy < 0.0:
@@ -10148,7 +10308,7 @@ class World(StormMixin, BridgeMixin):
             best = None
             bestd = 1e18
             for p in self.projectiles:
-                if not p.alive or p.owner == u.owner or p.kind not in td.kinds:
+                if not p.alive or p.kind not in td.kinds or self.allied(p.owner, u.owner):
                     continue
                 aimed = p.target_id == u.id
                 if p.air and not aimed:
@@ -10379,11 +10539,17 @@ class World(StormMixin, BridgeMixin):
                 # the human's ends its game even while two AIs fight on
                 self.emit("player_defeated", pid=p.id)
         alive = [p for p in self.players if not p.defeated]
-        if len(alive) <= 1:
-            # one survivor wins; if the last forces died together it is a draw
+        if len(alive) <= 1 or (self._team_mode and len({p._team for p in alive}) == 1):
+            # one survivor (section 80: one team of survivors) wins; if the
+            # last forces died together it is a draw.  ``winner`` is the
+            # lowest surviving pid of the winning team (see ``has_won``)
             self.game_over = True
             self.winner = alive[0].id if alive else None
-            self.emit("game_over", winner=self.winner)
+            ev = {"winner": self.winner}
+            if len(alive) > 1:
+                ev["winners"] = [p.id for p in alive]
+                ev["team"] = alive[0]._team
+            self.emit("game_over", **ev)
 
     # ------------------------------------------------------------------
     # persistence
@@ -10459,6 +10625,7 @@ class World(StormMixin, BridgeMixin):
         v, internal, gauss = d["rng"]
         w.rng.setstate((v, tuple(internal), gauss))
         w.players = [Player.from_dict(p) for p in d["players"]]
+        w._sync_teams()
         # section 26: saves before the free-for-all have no per-player
         # difficulty / colour - the world's difficulty and the faction colours
         colors = data.assign_player_colors([p.faction for p in w.players])
