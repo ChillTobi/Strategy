@@ -6037,3 +6037,44 @@ Sea Mines 1200 -> 2000. The AI reads its budgets from these numbers. With the
 dearer upgrades a normal Coalition AI never got to its missile launcher, so
 research now waits (`_launcher_first`) from two upgrades on while a due
 launcher or its first missile is unpaid, for `LAUNCHER_FIRST_TIME` at most.
+
+## 89. Fire Bomber, Hawk missiles, paratroopers; no Raiders heliport
+
+**Prices and factions.** `heliport` costs 500 and is Coalition only, as is
+`heavy_heli` (both keep their Raiders definitions, `available=False`, so older saves
+load). The Raiders' `light_heli` is `produced_at` the `airfield`, which builds
+`("gunship", "bomber", "light_heli")`.
+
+**Fire Bomber** (role `bomber`, Raiders). `UnitDef.gunship` (300 s fuel, 200 oil,
+no flares, `bay=2` apron spots) gives it the whole flight state machine of
+`gunship.py`; `slot_xy` / `free_slot` / `room` take the bay size. `UnitDef.bomber`
+(`BomberDef`) adds the runs: `World.cmd_bomber_run(ids, kind, x, y, angle)` with kind
+`"guns"` (`Unit.ammo`, 60 rounds) or `"barrels"` (`Unit.bombs`, 8). State:
+`gs_run`, `gs_run_pos`, `gs_run_dir`, `gs_run_phase`, `gs_run_i` (all saved).
+`gunship._update_run`: *approach* on a circle that touches the line `line_up` tiles before
+it, *line* (pure pursuit), *attack*; off the line at its start it goes round again. Shots
+strike points on the line itself, so the result does not depend on the flight path.
+Its weapons never fire outside a run (`target_id` is cleared). Spent loads refuse
+(`cannot_move`); a run ordered while it reloads is flown afterwards. With both loads
+spent it goes home and stays. Warheads: `ap` (armour, 0.25 vs buildings) and
+`firebomb` (0.30 vs buildings; the fire is `BARREL_FIRE`, `napalm` applies).
+
+**Controls.** Target modes `gun_run` (V) and `barrels` (B): `InputController.run_start`
+is set on the press, `run_angle` follows the mouse, the release calls `finish_run`.
+
+**Hawk.** `aa_missile` has `WeaponDef.own_stock`: it uses `Unit.missiles`
+(`UnitDef.missiles`, `missiles_max` is 0 in tank destroyer mode), not the magazine; an
+empty stock counts as stowed (`Unit._stowed`), so the reach falls back to the gun's. No
+designation bonus. Reloaded with the magazine; older saves get full missiles.
+
+**Paradrop.** `World.cmd_paradrop(ids, x, y)`, order `paradrop` (P): the transport flies
+over the point without landing, `para_jump` puts one passenger after another on free
+ground (`CHUTE_SPACING`), then it returns. `Unit.chute_t` counts `CHUTE_TIME` down: no
+moving or shooting, not crushed or burnt. No free ground: they stay on board
+(`unload_failed`). Vehicles are refused.
+
+**AI.** `fire_bombers` (1 / 1 / 2) per profile, `_train_fire_bomber`,
+`_manage_fire_bombers` (runs along the main axis of the best visible group, else barrels
+on an oil rig), saved under `"fire_bombers"`. The airfield no longer waits for the science
+center; `_plane_fits` never builds more planes than the aprons hold, hard adds a second
+airfield.

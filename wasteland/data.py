@@ -119,6 +119,10 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     # trooper's flamer against infantry and light vehicles, little against heavier armour
     "flamer":     dict(infantry=1.00, light=1.00, medium=0.35, heavy=0.12, building=0.55, air=0.00),
     "fire":       dict(infantry=1.00, light=0.90, medium=0.60, heavy=0.35, building=0.80, air=0.00),
+    # Raiders' Fire Bomber (section 89): its barrels are made for units, not for buildings; the
+    # machine cannons fire armour-piercing rounds
+    "firebomb":   dict(infantry=1.00, light=0.90, medium=0.65, heavy=0.45, building=0.30, air=0.00),
+    "ap":         dict(infantry=0.80, light=1.00, medium=1.00, heavy=0.90, building=0.25, air=0.00),
     "missile":    dict(infantry=1.00, light=1.00, medium=0.90, heavy=0.75, building=1.00, air=0.00),
     # artillery rework: the bulldozer's blade (buildings; light vehicles with
     # the Raiders' heavy armor) and an exploding oil harvester's fireball
@@ -207,6 +211,9 @@ class WeaponDef:
     #: px: every shot lands at a random point within this radius around the aim point
     #: (the Mortar Team's grenade: half a tile, independent of the distance; section 75)
     scatter: float = 0.0
+    #: own magazine (``Unit.missiles``, ``UnitDef.missiles`` of them): it does not use the
+    #: unit's ``ammo`` (the Hawk's heat-seeking missiles, section 89)
+    own_stock: bool = False
 
     @property
     def range_px(self) -> float:
@@ -265,6 +272,16 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               burst=2, turret=True),
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
     WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
+    # the Hawk's heat-seeking missiles (section 89): aircraft only, 4 of them beside the chin
+    # gun; they find their target by themselves - a designation gives them nothing
+    WeaponDef("aa_missile", "Heat-Seeking Missile", 90, 9.0, 1.6, "rocket", "rocket", 420,
+              targets_ground=False, targets_air=True, own_stock=True),
+    # Fire Bomber (section 89): fired only in a gun run along a line, two barrels at a time
+    WeaponDef("bomber_cannon", "Machine Cannons", 60, 8.0, 0.08, "ap", "bullet", 1000,
+              splash=18, homing=False, splash_falloff=0.5),
+    # ... and its burning barrels (BomberDef): like the Barrel Slinger's, but dropped
+    WeaponDef("bomber_barrel", "Fire Barrel", 80, 0.0, 0.0, "firebomb", "barrel", 0,
+              splash=48, homing=False, fire=BARREL_FIRE, ignites=True, indirect=True),
     # Gunship (section 71): side-mounted cannon and gatling, ground and ships only
     WeaponDef("gunship_cannon", "Incendiary Cannon", 69, GUNSHIP_GUN_RANGE, 1.8, "cannon", "shell", 520,
               splash=26, turret=True, homing=False, splash_falloff=0.8,
@@ -623,6 +640,25 @@ class ScannerDef:
 
 
 @dataclass(frozen=True)
+class BomberDef:
+    """The attack runs of the Raiders' Fire Bomber (section 89): it flies along a line and
+    either drops its ``barrels`` or empties its two machine cannons along it."""
+    barrel: str = "bomber_barrel"   # WEAPONS key
+    barrels: int = 8                # one load
+    spacing: float = 1.1            # tiles between two barrels
+    gun: str = "bomber_cannon"      # WEAPONS key
+    gun_line: float = 10.0          # tiles strafed by one magazine (``UnitDef.ammo`` rounds)
+    gun_lead: float = 4.0           # tiles ahead of the plane the rounds strike
+    gun_gap: float = 7.0            # px: the two guns' tracks lie this far off the line
+    line_up: float = 8.0            # tiles it flies straight before the line
+    lane: float = 2.0               # tiles between the lines of several bombers
+
+    def length_px(self, kind: str) -> float:
+        """Length (px) of the attack line of a ``"guns"`` / ``"barrels"`` run."""
+        return (self.gun_line if kind == "guns" else (self.barrels - 1) * self.spacing) * TILE
+
+
+@dataclass(frozen=True)
 class GunshipDef:
     """Gunship (Raiders, section 71): a heavy aircraft that circles a point, shooting every
     ground unit and ship in reach.  It burns ``fuel`` s of flight, then must land on its
@@ -641,6 +677,7 @@ class GunshipDef:
     flare_range: float = 5.0        # tiles: a rocket this close is decoyed
     bingo: float = 0.15             # share of the fuel left at which it turns back ...
     home_reserve: float = 6.0       # ... or earlier: the flight time home plus this (s)
+    bay: int = 3                    # neighbouring apron spots it takes when parked
 
     @property
     def orbit_px(self) -> float:
@@ -925,6 +962,8 @@ class UnitDef:
     vehicle_capacity: int = 0
     # -- airfield / gunship (ARCHITECTURE.md section 71) -------------------------------
     gunship: Optional[GunshipDef] = None   # fuel, circling flight, flares
+    bomber: Optional[BomberDef] = None     # attack runs along a line (section 89)
+    missiles: int = 0              # shots of its ``own_stock`` weapon (the Hawk, section 89)
 
     @property
     def sight_px(self) -> float:
@@ -1226,9 +1265,10 @@ _UNIT_BASE = {
     "heavy_heli": dict(category="air", armor="air", hp=650, speed=120, turn_rate=2.4,
                        sight=9, cost=1500, build_time=26, produced_at=("heliport",),
                        radius=18, flying=True, abilities=("transport", "bomb", "land"),
-                       bomb_load=BombDef(), troop_capacity=8,
+                       bomb_load=BombDef(), troop_capacity=8, factions=("coalition",),
                        description="Heavy helicopter. Transport: carries one vehicle or up "
-                                   "to 8 infantry (lands to load and unload). Bomber: drops "
+                                   "to 8 infantry (lands to load and unload; infantry can "
+                                   "also jump by parachute in a fly-by). Bomber: drops "
                                    "6 bombs in a line, rearms at a heliport. The mode is "
                                    "switched on a heliport."),
     # -- airfield (section 71) ---------------------------------------------
@@ -1245,6 +1285,20 @@ _UNIT_BASE = {
                                 "refuels for 800 oil. Medium armour; 2 flares (20 s reload "
                                 "each) decoy incoming rockets. Rocket and flak fire hurts it. "
                                 "Requires {science_center}."),
+    # -- fire bomber (section 89): lives on the airfield like the Gunship, 30 % faster ------
+    "bomber": dict(category="air", armor="medium", hp=650, speed=120, turn_rate=1.6,
+                   sight=10, cost=2000, build_time=28, produced_at=("airfield",),
+                   weapons=("bomber_cannon",), radius=17, flying=True,
+                   ammo=60, ammo_reload=8.0, abilities=("land",),
+                   gunship=GunshipDef(fuel=300.0, refuel_cost=200, refuel_time=6.0, flares=0,
+                                      orbit_radius=6.0, bay=2),
+                   bomber=BomberDef(), factions=("raiders",),
+                   description="Twin-engine propeller bomber. One load per sortie: 8 burning "
+                               "oil barrels, and two machine cannons that go through armour. "
+                               "GUN RUN and BARRELS: press on the ground, hold and turn the "
+                               "attack line, release. Weak against buildings, cannot hit "
+                               "aircraft. 5 min of fuel; refuels and reloads on its airfield "
+                               "for 200 oil. Napalm makes the barrels burn hotter."),
     # -- feature update 3 ----------------------------------------------------
     "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
                    sight=14, cost=800, build_time=12, produced_at=("barracks",),
@@ -1325,7 +1379,7 @@ _UNIT_NAMES = {
                       mortar_team="Mortar Team", buggy="Scout Buggy", cannon_truck="Artillery", ifv="IFV",
                       aa_jeep="Skyguard Jeep", heavy="Bastion Tank",
                       light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Tank",
-                      heavy_heli="Atlas Heavy Copter", gunship="Gunship", sniper="Sniper",
+                      heavy_heli="Atlas Heavy Copter", gunship="Gunship", bomber="Fire Bomber", sniper="Sniper",
                       engineer="Combat Engineer", recon_scanner="Recon Scanner",
                       flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
                       patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant",
@@ -1337,7 +1391,7 @@ _UNIT_NAMES = {
                     mortar_team="Mortar Team", buggy="Dune Buggy", cannon_truck="Boomstick Truck",
                     aa_jeep="Flak Jeep", heavy="Scrap Crawler",
                     light_heli="Vulture Copter", rocket_truck="Screamer Truck",
-                    heavy_heli="Scrap Condor", gunship="Gunship", sniper="Deadeye", engineer="Wrecker",
+                    heavy_heli="Scrap Condor", gunship="Gunship", bomber="Fire Bomber", sniper="Deadeye", engineer="Wrecker",
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
                     catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
                     sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Support Barge",
@@ -1352,8 +1406,10 @@ _FACTION_MODS = {
     "coalition": (1.00, 1.00, 1.00, 1.00),
     "raiders": (0.85, 1.12, 0.90, 0.92),
 }
+#: heat-seeking missiles a Hawk carries (standard mode only, section 89)
+HAWK_MISSILES = 4
 # the oil economy costs the same for both factions (no faction discount)
-_FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank", "landing_craft", "gunship")
+_FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank", "landing_craft", "gunship", "bomber")
 #: prices set by hand (user request): the Raiders' final oil cost, no faction discount
 _RAIDER_COSTS = {"heavy": 1500, "flame_tank": 1200, "aa_jeep": 600, "rocket_truck": 700,
                  "buggy": 300}
@@ -1427,6 +1483,10 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                 if role == "light_heli":      # no Junk Scanner for the Raiders
                     kw["abilities"] = tuple(a for a in kw["abilities"] if a != "scanner")
                     kw["scanner"] = None
+                    kw["produced_at"] = ("airfield",)       # (the Raiders have no heliport)
+                    kw["description"] = ("Very fast recon helicopter. Its machine gun hits "
+                                         "ground and air targets; built and rearmed at the "
+                                         "{airfield}. Weak armour.")
             kw["hp"] = round(kw["hp"] * hp_m)
             kw["speed"] = kw["speed"] * sp_m
             if role not in _FLAT_COST_UNITS:
@@ -1434,8 +1494,13 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
             kw["damage_mult"] = dmg_m
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             raider_cost = _RAIDER_COSTS.get(role) if fid == "raiders" else None
-            if role in ("light_heli", "heavy_heli") and fid == "raiders":
-                kw["produced_at"] = ("heliport", "airfield")   # the Scrap Airfield builds them too
+            if role == "light_heli" and fid == "coalition":     # section 89: the Hawk
+                kw["weapons"] = tuple(kw["weapons"]) + ("aa_missile",)
+                kw["missiles"] = HAWK_MISSILES
+                kw["description"] = ("Very fast recon helicopter. Its machine gun hits ground "
+                                     "and air targets, 4 heat-seeking missiles hit aircraft "
+                                     "only (not in tank destroyer mode); rearms at a heliport. "
+                                     "Weak armour.")
             if role == "light_heli" and fid == "raiders":     # the Vulture is 10 % faster than the Hawk
                 kw["speed"] = _UNIT_BASE["light_heli"]["speed"] * 1.10
             if role == "heavy":
@@ -1670,22 +1735,24 @@ _BUILDING_BASE = {
                                       "heavy", "harvester", "catapult_truck", "flame_tank"),
                             description="Builds light and heavy armoured vehicles and "
                                         "harvesters. Requires {barracks}."),
-    "heliport": dict(footprint=(2, 2), hp=900, cost=1000, build_time=18, power=-30, sight=6,
-                     prereqs=("barracks",), produces=("light_heli", "heavy_heli"),
+    "heliport": dict(footprint=(2, 2), hp=900, cost=500, build_time=18, power=-30, sight=6,
+                     prereqs=("barracks",), factions=("coalition",), produces=("light_heli", "heavy_heli"),
                      researches=("tank_destroyer",), rearms_aircraft=True,
                      description="Builds helicopters; one helicopter at a time lands on its "
                                  "pad to rearm, reload or switch mode. Requires {barracks}."),
     # -- airfield (section 71) -----------------------------------------------
     "airfield": dict(footprint=AIRFIELD_FOOTPRINT, hp=1800, cost=3000, build_time=34, power=-50,
-                     sight=7, prereqs=("barracks", "com_station"), produces=("gunship", "light_heli", "heavy_heli"),
+                     sight=7, prereqs=("barracks", "com_station"), produces=("gunship", "bomber", "light_heli"),
                      factions=("raiders",), rearms_aircraft=True, heli_spots=AIRFIELD_HELI_SPOTS,
                      description="Runway and apron, five times the size of a heliport. Builds "
-                                 "helicopters and Gunships, which it houses and repairs: they take off after a taxi and a "
-                                 "take-off roll, and land here to refuel for 800 oil. "
+                                 "helicopters, Fire Bombers and Gunships. The planes live and are "
+                                 "repaired here: they take off after a taxi and a take-off "
+                                 "roll and land here to refuel (Gunship 800 oil, Fire Bomber "
+                                 "200). "
                                  "Helicopters can land on its apron to reload too (up to "
-                                 "5 at once) but they take up the room the Gunships need "
-                                 "(a Gunship takes three of the five spots, a helicopter "
-                                 "one). Requires {com_station}."),
+                                 "5 at once) but they take up the room the planes need "
+                                 "(a Gunship takes three of the five spots, a Fire Bomber "
+                                 "two, a helicopter one). Requires {com_station}."),
     # -- content update ------------------------------------------------------
     "com_station": dict(footprint=(2, 2), hp=900, cost=800, build_time=16, power=-40, sight=10,
                         prereqs=("barracks",), provides_radar=True,
@@ -2009,7 +2076,7 @@ BRIDGE_DAMAGED_EVENT_GAP = 1.0
 #: damage multiplier per warhead on a bridge (others: the "building" column of
 #: DAMAGE_TABLE): bullets, flames and the blade do nothing to the concrete
 BRIDGE_WARHEAD_MULT: Dict[str, float] = {"mg": 0.0, "sniper": 0.0, "flame": 0.0,
-                                         "fire": 0.0, "ram": 0.0, "autocannon": 0.1,
+                                         "fire": 0.0, "firebomb": 0.0, "ram": 0.0, "autocannon": 0.1, "ap": 0.1,
                                          "flak": 0.1}
 
 
@@ -2033,6 +2100,8 @@ HOOK_ALTITUDE = 26               # px: heavy helicopter height while hooking / s
 CARRY_HANG_Z = 50                # px a carried vehicle hangs below its helicopter (draw z)
 CARRY_ALTITUDE = 62              # px: heavy helicopter height while carrying a vehicle
 BOMB_FALL_TIME = 0.7             # s from release to impact
+CHUTE_TIME = 3.0                 # s a paratrooper floats down (section 89)
+CHUTE_SPACING = 0.9              # tiles between two jumpers of a fly-by
 BOMB_LEAD_PX = 14.0              # bombs are released this far before their drop point
 
 # AI economy bonus per difficulty (multiplies oil delivered to AI refineries)
@@ -2222,10 +2291,10 @@ _UPGRADE_BASE = {
                                       "an incoming rocket, then reload for 3 s."),
     # -- faction update (Raiders only) ------------------------------------------
     "napalm": dict(cost=1200, time=45.0, researched_at="science_center",
-                   roles=("flamethrower", "catapult_truck", "flame_tank", "light_tower"), fire_damage_mult=1.4,
+                   roles=("flamethrower", "catapult_truck", "flame_tank", "light_tower", "bomber"), fire_damage_mult=1.4,
                    fire_duration_mult=1.5, factions=("raiders",),
                    description="Sticky fuel: fires started by flamethrowers, barrel "
-                               "catapults and burning oil rigs do 40 % more damage and burn "
+                               "catapults, Fire Bombers and burning oil rigs do 40 % more damage and burn "
                                "50 % longer."),
     # -- artillery rework (Raiders only) --------------------------------------------
     "heavy_armor": dict(cost=1000, time=40.0, researched_at="science_center",

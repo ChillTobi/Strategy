@@ -179,8 +179,8 @@ def test_mode_switch_reason_uses_the_faction_heliport_name():
     assert "Heliport" not in st.get("switch_reason", "")
 
 
-def test_raiders_scanner_reason_uses_rotor_pad(make_app):  # noqa: F811
-    app = make_app("raiders")
+def test_scanner_reason_names_the_heliport(make_app):  # noqa: F811
+    app = make_app("coalition")             # (the Raiders have neither scanner nor heliport)
     g = app.top
     w = g.world
     hawk = w.spawn_unit(0, "light_heli", T(20), T(20))
@@ -189,7 +189,7 @@ def test_raiders_scanner_reason_uses_rotor_pad(make_app):  # noqa: F811
     select(app, [hawk])
     b = abil(g, "scanner")
     assert b is not None and not b.enabled
-    assert "Rotor Pad" in b.reason and "Heliport" not in b.reason
+    assert "Heliport" in b.reason
 
 
 # ---------------------------------------------------------------------------

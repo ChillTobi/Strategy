@@ -174,11 +174,12 @@ _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_
                  "sub_rocket": "heavy_rocket",
                  "tank_rocket": "heavy_rocket", "tank_rocket_aa": "heavy_rocket",
                  "tank_rocket_dz_air": "heavy_rocket", "tank_rocket_dz_ground": "heavy_rocket",
-                 "mutant_rifle": "rifle", "mortar_grenade": "mortar"}
+                 "mutant_rifle": "rifle", "mortar_grenade": "mortar",
+                 "aa_missile": "guided_rocket", "bomber_cannon": "autocannon"}
 #: fallback by warhead for weapons not listed above
-_WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
+_WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "ap": "autocannon", "cannon": "cannon",
                   "rocket": "rocket", "flak": "flak", "he": "salvo_rocket", "flame": "flame",
-                  "fire": "barrel_throw", "sniper": "sniper", "torpedo": "torpedo"}
+                  "fire": "barrel_throw", "firebomb": "barrel_throw", "sniper": "sniper", "torpedo": "torpedo"}
 #: quietest a missile blast gets, however far from the camera (it shakes the map)
 _BLAST_MIN_VOLUME = 0.35
 #: impact sounds by warhead (bombs have their own "bomb_explode" event)
@@ -190,7 +191,7 @@ _WEAPON_IMPACT = {"truck_cannon": ("shell_burst", 0.9), "gunship_cannon": ("shel
                   "tank_rocket_dz_ground": ("explosion_small", 0.95),
                   "torpedo": ("explosion_small", 0.9)}
 #: bullet impacts sometimes ricochet
-_RICOCHET_WARHEADS = ("mg", "autocannon", "sniper")
+_RICOCHET_WARHEADS = ("mg", "autocannon", "ap", "sniper")
 _RICOCHET_CHANCE = 0.12
 #: a shell flying further than this many times its weapon's range is an
 #: artillery strike (fortified cannon truck): an incoming whistle precedes it
@@ -205,7 +206,7 @@ _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": 
                  "catapult_truck": "loop_truck", "flame_tank": "loop_truck", "heavy": "loop_heavy",
                  "bulldozer": "loop_dozer", "harvester": "loop_harvester", "oil_tanker": "loop_ship", "corvette": "loop_ship", "u_boat": "loop_sub",
                  "light_heli": "rotor_light", "heavy_heli": "rotor_heavy",
-                 "gunship": "prop_plane"}
+                 "gunship": "prop_plane", "bomber": "prop_plane"}
 #: the sandstorm's wind bed (section 27): a loop like the engines, but its
 #: level follows ``World.storm_level()`` instead of the units
 STORM_LOOP = "storm_wind"
@@ -262,7 +263,7 @@ _REV_OF_LOOP = {"loop_light": "rev_light", "loop_truck": "rev_truck",
 _REV_RANK = ("loop_light", "loop_truck", "loop_dozer", "loop_harvester", "loop_heavy",
              SPEEDBOAT_LOOP, SHIP_LOOP, SUB_LOOP, TANKER_LOOP)
 #: impacts in open water: splash level by warhead (bullets only plink)
-_SPLASH_LEVEL = {"mg": 0.35, "autocannon": 0.45, "sniper": 0.3, "cannon": 0.8, "rocket": 0.75,
+_SPLASH_LEVEL = {"mg": 0.35, "autocannon": 0.45, "ap": 0.45, "firebomb": 0.8, "sniper": 0.3, "cannon": 0.8, "rocket": 0.75,
                  "he": 0.9, "bomb": 1.0, "missile": 1.0, "flak": 0.4}
 
 
@@ -3250,7 +3251,7 @@ class SoundManager:
                 if event.get("water") and w in _SPLASH_LEVEL:
                     # a hit in open water throws up a splash (section 45: ships)
                     self.play("splash", _SPLASH_LEVEL[w], x, y)
-                    if w in ("mg", "autocannon", "sniper", "flak", "cannon"):
+                    if w in ("mg", "autocannon", "ap", "sniper", "flak", "cannon"):
                         return                          # no ricochet / blast off water
                 if w == "ram" or event.get("ram"):
                     self.play("crumble", 0.7, x, y)     # the blade grinds into the target
@@ -3264,6 +3265,8 @@ class SoundManager:
                 self.play("salvo", 1.0, x, y)
             elif t == "bomb_drop":
                 self.play("bomb_whistle", 1.0, x, y)
+            elif t == "para_jump":
+                self.play("hydraulic", 0.45, x, y)
             elif t == "bomb_explode":
                 self.play("bomb", 1.0, x, y)
             elif t == "unload" and event.get("bailout"):

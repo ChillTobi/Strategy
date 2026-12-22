@@ -395,13 +395,15 @@ class Entity:
 
     def _stowed(self, w: data.WeaponDef) -> bool:
         """A surface-only weapon of a submarine that is not on the surface."""
+        if w.own_stock:             # section 89: the last missile is gone
+            return getattr(self, "missiles", 0) <= 0
         return w.surface_only and getattr(self, "sub_state", "surf") != "surf"
 
     def weapon_hits(self, w: data.WeaponDef, target: "Entity") -> bool:
         """Can weapon ``w`` hit ``target`` (air/ground layer)?"""
         if w.naval_only and not self._wet(target):
             return False
-        if w.surface_only and self._stowed(w):
+        if (w.surface_only or w.own_stock) and self._stowed(w):
             return False
         if w.designated_only and not self._dz_ok(w, target):
             return False
@@ -413,7 +415,7 @@ class Entity:
         for w in self.weapons:
             if w.naval_only and not self._wet(target):
                 continue
-            if w.surface_only and self._stowed(w):
+            if (w.surface_only or w.own_stock) and self._stowed(w):
                 continue
             if (w.targets_air if air else w.targets_ground) and self._dz_ok(w, target):
                 return True
@@ -426,7 +428,7 @@ class Entity:
         for w in self.weapons:
             if w.naval_only and not self._wet(target):
                 continue
-            if w.surface_only and self._stowed(w):
+            if (w.surface_only or w.own_stock) and self._stowed(w):
                 continue
             if ((w.targets_air if air else w.targets_ground) and w.range_px > best
                     and self._dz_ok(w, target)):
@@ -556,7 +558,7 @@ class Entity:
                 continue
             if not aligned and w.boost <= 0.0:
                 continue        # (a vertically launched rocket needs no aim)
-            if w.surface_only and self._stowed(w):
+            if (w.surface_only or w.own_stock) and self._stowed(w):
                 continue
             if target is not None:
                 if (not self.weapon_hits(w, target)
@@ -567,8 +569,8 @@ class Entity:
                   or dist > (self.mark_range(w) if point[2] is not None
                              else self.weapon_range(w)) * pmult):
                 continue
-            if magazine > 0 and self.ammo <= 0:
-                break           # out of ammunition: rearm on a heliport
+            if magazine > 0 and self.ammo <= 0 and not w.own_stock:
+                continue        # out of ammunition: rearm on a heliport
             if world.line_blocked(self, w, tx, ty, target, marked=(target is None and point[2] is not None)):
                 # a wall is in the way: direct fire is held; a unit that picked
                 # the target itself looks for another one
@@ -591,7 +593,9 @@ class Entity:
                     st[i] = 0.0
                     cds[i] = w.stream_rest
             self.last_fire = world.time
-            if magazine > 0:
+            if w.own_stock:
+                self.missiles -= 1
+            elif magazine > 0:
                 self.ammo -= 1      # a burst counts as one shot
                 if self.ammo <= 0:
                     self.ammo = 0
@@ -712,7 +716,9 @@ class Unit(Entity):
         # heavy helicopter: "bomber" | "transport" ("" for every other unit)
         self.heli_mode = "bomber" if d.can_bomb else ""
         self.td = False                 # Hawk tank destroyer mode (section 33)
-        self.bombs = d.bomb_load.count if d.bomb_load is not None else 0
+        self.bombs = d.bomb_load.count if d.bomb_load is not None else self.bombs_max
+        self.missiles = d.missiles      # shots of an ``own_stock`` weapon (section 89)
+        self.chute_t = 0.0              # s a paratrooper still floats down (section 89)
         self.reload = 0.0           # bomb reload progress on a heliport pad, 0..1
         self.rearm_id: Optional[int] = None
         self.rearm_state = ""       # "to_pad" | "waiting" | "reloading" | "no_pad" | ""
@@ -768,6 +774,12 @@ class Unit(Entity):
         self.gs_flares = gs.flares if gs is not None else 0
         self.gs_flare_t = 0.0                   # s until the next flare charge
         self.gs_auto = False                    # AUTO ATTACK: it also shoots on its way out
+        # attack run of a Fire Bomber (section 89; see ``gunship.cmd_run``)
+        self.gs_run = ""                        # "guns" | "barrels" | "" (none)
+        self.gs_run_pos: Optional[Tuple[float, float]] = None    # centre of the line
+        self.gs_run_dir = 0.0                   # flight direction along it
+        self.gs_run_phase = ""                  # "approach" | "line" | "attack"
+        self.gs_run_i = 0                       # shots / barrels of this run so far
         self.gs_engaged = False                 # it has reached the battle zone (shoots on its own)
         self.dock_spot = -1                     # helicopter on an airfield: its parking spot
         if gs is not None:
@@ -950,6 +962,9 @@ class Unit(Entity):
 
                # transport boat (section 52)
                "shore_pos",
+               # Fire Bomber, heat-seeking missiles, paratroopers (section 89)
+               "gs_run", "gs_run_pos", "gs_run_dir", "gs_run_phase", "gs_run_i",
+               "missiles", "chute_t",
                # airfield / gunship (section 71)
                "gs_state", "gs_home", "gs_slot", "gs_t", "gs_fuel", "gs_orbit", "gs_follow",
                "gs_back", "gs_go", "gs_wait", "gs_paid", "gs_flares", "gs_flare_t", "dock_spot", "gs_auto", "gs_engaged")
@@ -957,7 +972,7 @@ class Unit(Entity):
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
                      "scoop_pos", "designate_pos", "storm_spot", "shore_pos", "gs_orbit",
-                     "gs_back")
+                     "gs_back", "gs_run_pos")
 
     def to_dict(self) -> dict:
         d = super().to_dict()
@@ -988,6 +1003,8 @@ class Unit(Entity):
             u.apply_td(True)            # weapons are not saved: swap them back
         else:
             u.sync_weapons()            # a fortified Rocket Tank keeps its air rockets
+        while len(u.cooldowns) < len(u.weapons):
+            u.cooldowns.append(0.0)     # (an older save: the Hawk had no missiles yet)
         u.path = [_tup(p) for p in u.path]
         u.move_queue = [_tup(p) for p in u.move_queue]
         u.patrol_pts = [_tup(p) for p in u.patrol_pts]
@@ -1237,6 +1254,18 @@ class Unit(Entity):
         """Magazine size (0: unlimited ammunition)."""
         return data.TD_AMMO if self.td else self.defn.ammo
 
+    @property
+    def bombs_max(self) -> int:
+        """Bombs of a full load (a Fire Bomber: its barrels)."""
+        if self.defn.bomber is not None:
+            return self.defn.bomber.barrels
+        return self.defn.bomb_load.count if self.defn.bomb_load is not None else 0
+
+    @property
+    def missiles_max(self) -> int:
+        """Missiles beside the magazine: a Hawk's, not in tank destroyer mode."""
+        return 0 if self.td else self.defn.missiles
+
     # -- tank destroyer mode (section 33) ------------------------------------
     def apply_td(self, on: bool) -> None:
         """Swap the chin gun for the tank rockets (or back).  Ammunition and
@@ -1336,8 +1365,11 @@ class Unit(Entity):
         gs = self.defn.gunship
         if gs is not None:      # section 71: fuel or ammunition used, and not already home
             return (self.gs_state in gunship.AIRBORNE
-                    and (self.gs_fuel < gs.fuel - 0.5 or self.ammo < self.ammo_max))
+                    and (self.gs_fuel < gs.fuel - 0.5 or self.ammo < self.ammo_max
+                         or self.bombs < self.bombs_max))
         if self.ammo_max > 0 and self.ammo < self.ammo_max:
+            return True
+        if self.missiles < self.missiles_max:
             return True
         bl = self.defn.bomb_load
         if bl is not None and self.heli_mode == "bomber" and self.bombs < bl.count:
@@ -1695,6 +1727,13 @@ class Unit(Entity):
                 return
         if d.is_object:
             return          # a static object (recon scanner box): no orders, no weapons
+        if self.chute_t > 0.0:
+            # section 89: floating down on a parachute - no walking, no shooting; orders
+            # given meanwhile start on the ground
+            self.chute_t = max(0.0, self.chute_t - dt)
+            self.z = data.HELI_ALTITUDE * self.chute_t / data.CHUTE_TIME
+            self.last_pos = (self.x, self.y)
+            return
         x0, y0 = self.x, self.y
         if d.dig is not None:
             self._update_dig(world, dt)
@@ -1798,6 +1837,8 @@ class Unit(Entity):
             self._update_pickup(world, dt, scan)
         elif order == "unload":
             self._update_unload(world, dt)
+        elif order == "paradrop":
+            self._update_paradrop(world, dt)
         elif order == "field_repair":
             self._update_field_repair(world, dt)
         elif order == "sabotage":
@@ -3990,8 +4031,10 @@ class Unit(Entity):
 
     def _reloaded(self, world) -> None:
         """Reload finished on the pad: full ammunition and bombs (events)."""
-        if self.ammo_max > 0 and self.ammo < self.ammo_max:
+        if (self.ammo_max > 0 and self.ammo < self.ammo_max) or \
+                self.missiles < self.missiles_max:
             self.ammo = self.ammo_max
+            self.missiles = self.missiles_max
             world.emit("reloaded", pid=self.owner, id=self.id, ability="ammo",
                        x=self.x, y=self.y)
         bl = self.defn.bomb_load
@@ -4406,6 +4449,63 @@ class Unit(Entity):
                        reason="no_room")
             self._take_off()
 
+    def _update_paradrop(self, world, dt: float) -> None:
+        """Order ``paradrop`` (section 89): fly over ``unload_pos`` without landing; the
+        infantry on board jump one after the other along the flight path, then the
+        transport flies back to where it was ordered from (``bomb_origin``)."""
+        if not self.passengers or self.unload_pos is None:
+            self._end_paradrop(world)
+            return
+        px, py = self.unload_pos
+        sp = data.CHUTE_SPACING * TILE
+        if self.bomb_phase != "run":
+            half = (len(self.passengers) - 1) / 2.0 * sp
+            dx, dy = px - self.x, py - self.y
+            dist = math.hypot(dx, dy)
+            if dist > half + 2.0 * TILE:
+                self.bomb_dir = math.atan2(dy, dx)
+                if self.goal is None or math.hypot(self.goal[0] - px, self.goal[1] - py) > 8.0:
+                    self.set_goal(world, px, py)
+                self.step_move(world, dt)
+                return
+            # committed: straight on over the drop zone (ordered right above it: the zone
+            # begins below the transport)
+            c, s = math.cos(self.bomb_dir), math.sin(self.bomb_dir)
+            if dist < half:
+                px, py = self.x + c * half, self.y + s * half
+            self.unload_pos = (px, py)
+            self.bomb_phase = "run"
+            self.bomb_n = len(self.passengers)
+            self.bomb_i = 0
+            ex, ey = world.clamp_point(px + c * (half + 1.5 * TILE), py + s * (half + 1.5 * TILE))
+            self.goal = (ex, ey)
+            self.path = [(ex, ey)]
+            self.moving = True
+            self.path_pending = False
+        c, s = math.cos(self.bomb_dir), math.sin(self.bomb_dir)
+        half = (self.bomb_n - 1) / 2.0 * sp
+        done = self.step_move(world, dt)
+        at = (self.x - px) * c + (self.y - py) * s
+        while self.bomb_i < self.bomb_n and self.passengers and (
+                done or at >= -half + self.bomb_i * sp):
+            q = -half + self.bomb_i * sp
+            world.para_jump(self, px + c * q, py + s * q)
+            self.bomb_i += 1
+        if self.bomb_i >= self.bomb_n or not self.passengers:
+            if self.passengers:         # no room below (water, buildings): they stay on board
+                world.emit("unload_failed", pid=self.owner, id=self.id, x=px, y=py,
+                           reason=world.unload_fail_reason(px, py))
+            self._end_paradrop(world)
+
+    def _end_paradrop(self, world) -> None:
+        back = self.bomb_origin
+        self._clear_ability_orders()
+        self.stop_moving()
+        self.become_idle()
+        if back is not None:
+            self.order = "move"
+            self.set_goal(world, *back)
+
     def _update_unload(self, world, dt: float) -> None:
         """Order ``unload``: fly to ``unload_pos``, land, set the vehicle down /
         let the passengers out around it, take off."""
@@ -4558,6 +4658,8 @@ class Unit(Entity):
                 "Lifting vehicle" if self.carry_target_id is not None
                 else f"Boarding {len(self.passengers)}/{self.troop_cap}")
             }.get(self.carry_state, "Flying to pick up")
+        if self.order == "paradrop":
+            return "Dropping paratroopers" if self.bomb_phase == "run" else "Flying to drop zone"
         if self.order == "unload":
             return {"landing": "Landing", "unloading": "Unloading"}.get(
                 self.carry_state, "Flying to drop zone")

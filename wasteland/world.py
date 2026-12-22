@@ -1928,7 +1928,10 @@ class World(StormMixin, BridgeMixin):
                 if self.bridge_standing(self.bridge(br["id"])):
                     fire_bridge = br["id"]
         refused: List[Tuple[Unit, str]] = []
-        for u in self._airworthy(self._units(ids)):
+        planes = [u for u in self._units(ids) if u.defn.bomber is not None]
+        for u in planes:                # section 89: a run over the point
+            n += self.cmd_bomber_run([u.id], gunship.run_load(u), x, y)
+        for u in self._airworthy([u for u in self._units(ids) if u not in planes]):
             if self._bomber_ready(u, need_bombs=False):
                 bombers.append(u.id)
                 continue
@@ -3164,6 +3167,7 @@ class World(StormMixin, BridgeMixin):
                 self.cmd_land([u.id], self._switch_pad(u).id)
             u.apply_td(on)
             u.ammo = 0                  # the racks / the belt are loaded on the pad
+            u.missiles = 0              # (the air-to-air missiles make room, section 89)
             u.scanners = 0              # the scanner box stays behind
             u.scanner_target = None
             u.order = "land"
@@ -3939,6 +3943,53 @@ class World(StormMixin, BridgeMixin):
             u.land_pos = spot
             u.carry_state = "to_drop"
 
+    def cmd_paradrop(self, ids, x: float, y: float) -> int:
+        """PARADROP (section 89): transport helicopters with infantry on board fly over
+        (x, y) without landing; the soldiers jump along the flight path and float down
+        (``CHUTE_TIME`` s), the helicopter returns to where it is now.  A vehicle on board
+        cannot be dropped, it needs a landing (``cannot_move``).  Returns the number of
+        helicopters ordered."""
+        x, y = self.clamp_point(float(x), float(y))
+        n = 0
+        vehicle = []
+        for u in self._airworthy([u for u in self._units(ids)
+                                  if u.defn.flying and u.defn.can_transport]):
+            if u.carried is not None:
+                vehicle.append(u)
+            if not u.passengers:
+                continue
+            origin = (u.x, u.y)
+            a = math.atan2(y - u.y, x - u.x) if math.hypot(x - u.x, y - u.y) > 1.0 else u.angle
+            k = ((n + 1) // 2) * (1 if n % 2 else -1) * 3.0 * TILE     # side by side
+            u.clear_orders(self)
+            u.order = "paradrop"
+            u.unload_pos = self.clamp_point(x - math.sin(a) * k, y + math.cos(a) * k)
+            u.bomb_origin = origin
+            u.bomb_dir = a
+            u.bomb_phase = "approach"
+            n += 1
+        if vehicle:
+            self.emit("cannot_move", pid=vehicle[0].owner, id=vehicle[0].id,
+                      ids=[u.id for u in vehicle],
+                      reason="A vehicle cannot be dropped - UNLOAD lands the helicopter")
+        return n
+
+    def para_jump(self, heli: Unit, x: float, y: float) -> Optional[Unit]:
+        """The next passenger jumps and floats down onto the free spot at (x, y); None
+        when there is none (it stays on board)."""
+        p = heli.passengers[0]
+        spot = self.drop_spot(x, y, p, max_radius=3)
+        if spot is None:
+            return None
+        heli.passengers.pop(0)
+        self._place_passenger(p, spot, heli.angle)
+        p.hidden = False
+        p.chute_t = data.CHUTE_TIME
+        p.z = float(data.HELI_ALTITUDE)
+        self.emit("para_jump", pid=heli.owner, id=heli.id, unit=p.id, role=p.role,
+                  x=heli.x, y=heli.y, z=heli.z)
+        return p
+
     def unload_here(self, u: Unit) -> int:
         """Ground troop carrier ``u`` lets its passengers out around its
         current position at once (it keeps its order; a waiting pickup
@@ -4338,7 +4389,7 @@ class World(StormMixin, BridgeMixin):
     def rearm_time(self, u: Unit) -> float:
         """Seconds a landed helicopter needs on the pad to reload (0: nothing)."""
         t = 0.0
-        if u.ammo_max > 0 and u.ammo < u.ammo_max:
+        if (u.ammo_max > 0 and u.ammo < u.ammo_max) or u.missiles < u.missiles_max:
             t = max(t, u.defn.ammo_reload)
         bl = u.defn.bomb_load
         if bl is not None and u.heli_mode == "bomber" and u.bombs < bl.count:
@@ -4498,6 +4549,61 @@ class World(StormMixin, BridgeMixin):
         heli.last_fire = self.time
         self.emit("bomb_drop", pid=heli.owner, id=heli.id, x=heli.x, y=heli.y, z=z0,
                   tx=x, ty=y, index=index, count=count)
+
+    # -- Fire Bomber: attack runs along a line (section 89) ---------------------
+    def cmd_bomber_run(self, ids, kind: str, x: float, y: float,
+                       angle: Optional[float] = None) -> int:
+        """GUN RUN (``kind`` ``"guns"``) / BARRELS (``"barrels"``) of the Fire Bombers among
+        ``ids``: they fly along the line through (x, y) in direction ``angle`` (rad; None:
+        as each comes from where it is) and empty the load along it.  Several fly beside
+        each other, ``BomberDef.lane`` tiles apart.  Planes without that load refuse
+        (``cannot_move``) until they reloaded.  Returns the number of runs."""
+        planes = [u for u in self._units(ids) if u.defn.bomber is not None]
+        if kind not in gunship.RUN_KINDS or not planes:
+            return 0
+        x, y = self.clamp_point(float(x), float(y))
+        ready = [u for u in planes if gunship.load_of(u, kind) > 0] or planes
+        n = 0
+        empty = [u for u in planes if u not in ready]
+        for u in ready:
+            a = float(angle) if angle is not None else math.atan2(y - u.y, x - u.x)
+            k = ((n + 1) // 2) * (1 if n % 2 else -1) * u.defn.bomber.lane * TILE
+            if gunship.cmd_run(self, u, kind, x - math.sin(a) * k, y + math.cos(a) * k, a):
+                n += 1
+            else:
+                empty.append(u)
+        if empty:
+            what = "machine cannon rounds" if kind == "guns" else "barrels"
+            self.emit("cannot_move", pid=empty[0].owner, id=empty[0].id,
+                      ids=[u.id for u in empty], reason=f"No {what} left - reload first")
+        return n
+
+    def strafe_shot(self, plane: Unit, weapon: str, x: float, y: float, side: int) -> None:
+        """One round of a gun run, from the ``side`` (-1 / 1) gun of ``plane`` to (x, y)."""
+        w = data.WEAPONS[weapon]
+        c, s = math.cos(plane.angle), math.sin(plane.angle)
+        mx = plane.x + c * 12.0 - s * side * 9.0
+        my = plane.y + s * 12.0 + c * side * 9.0
+        x, y = self.clamp_point(x, y)
+        self.projectiles.append(Projectile(mx, my, plane.z, w, plane.owner, None, x, y, 0.0,
+                                           w.damage * plane.damage_for(w), plane.id))
+        plane.last_fire = self.time
+        self.emit("shot", x=mx, y=my, tx=x, ty=y, weapon=w.id, owner=plane.owner,
+                  z=plane.z, tz=0.0, id=plane.id)
+
+    def drop_barrel(self, plane: Unit, weapon: str, x: float, y: float, index: int,
+                    count: int) -> None:
+        """One burning barrel of a barrel run falls onto (x, y)."""
+        w = data.WEAPONS[weapon]
+        x, y = self.clamp_point(x, y)
+        z0 = max(0.0, plane.z - 6.0)
+        p = Projectile(plane.x, plane.y, z0, w, plane.owner, None, x, y, 0.0,
+                       w.damage * plane.damage_for(w), plane.id)
+        p.fall_time = data.BOMB_FALL_TIME
+        self.projectiles.append(p)
+        plane.last_fire = self.time
+        self.emit("bomb_drop", pid=plane.owner, id=plane.id, x=plane.x, y=plane.y, z=z0,
+                  tx=x, ty=y, index=index, count=count, barrel=True)
 
     # -- feature update 3, part 2: recon ability and scanner drop --------------
     def can_recon(self, bid) -> Tuple[bool, str]:
@@ -4686,7 +4792,7 @@ class World(StormMixin, BridgeMixin):
         """Armed fighters (not builders, harvesters or medics) have a stance."""
         d = u.defn
         return (u.kind == "unit" and bool(u.weapons) and not d.can_harvest and not d.can_build
-                and not d.can_heal and not u.immobile)
+                and not d.can_heal and not u.immobile and d.bomber is None)
 
     def cmd_stance(self, ids, stance: Optional[str] = None) -> int:
         """Set the stance of fighters: "normal", "offense" (chase enemies far longer) or
@@ -6818,8 +6924,8 @@ class World(StormMixin, BridgeMixin):
                 if not e.alive or e.id == src:
                     continue
                 if e.kind == "unit":
-                    if e.air_layer:
-                        continue        # aircraft (a landed transport burns)
+                    if e.air_layer or e.chute_t > 0.0:
+                        continue        # aircraft (a landed transport burns), paratroopers
                     d = math.hypot(e.x - fx, e.y - fy) - e.radius * 0.5
                 else:
                     d = point_rect_dist(fx, fy, *e.rect_px())
@@ -7152,8 +7258,13 @@ class World(StormMixin, BridgeMixin):
         if u.ammo_max > 0:
             out["ammo"] = {"ammo": u.ammo, "max": u.ammo_max, "reload": u.reload,
                            "state": u.rearm_state}
+        if u.missiles_max > 0:              # section 89: the Hawk's heat-seeking missiles
+            out["missiles"] = {"left": u.missiles, "max": u.missiles_max}
         if u.defn.gunship is not None:      # section 71
             gd = u.defn.gunship
+            if u.defn.bomber is not None:
+                out["bomber"] = {"barrels": u.bombs, "barrels_max": u.bombs_max,
+                                 "run": u.gs_run, "phase": u.gs_run_phase}
             out["gunship"] = {"state": u.gs_state, "fuel": u.gs_fuel, "fuel_max": gd.fuel,
                               "flares": u.gs_flares, "flares_max": gd.flares,
                                 "auto": u.gs_auto, "engaged": u.gs_engaged,
@@ -9068,7 +9179,7 @@ class World(StormMixin, BridgeMixin):
             return
         item.pop("wait", None)
         if udef.gunship is not None:
-            if not gunship.room(self, b):
+            if not gunship.room(self, b, udef):
                 item["wait"] = "room"       # (section 71) every parking slot is taken
                 return
             pos = (b.x, b.y)
@@ -10341,7 +10452,7 @@ class World(StormMixin, BridgeMixin):
             reach_base = v.radius
             for e in self._query(v.x, v.y, reach_base + TILE):
                 if (e.kind != "unit" or not e.alive or not e.is_infantry or e.is_air
-                        or self.allied(e.owner, v.owner)):
+                        or e.chute_t > 0.0 or self.allied(e.owner, v.owner)):
                     continue
                 ex, ey = e.x - v.x, e.y - v.y
                 if ex * mdx + ey * mdy < 0.0:

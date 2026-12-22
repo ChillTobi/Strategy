@@ -101,8 +101,9 @@ mountains are extruded, and everything casts shadows.
   Coalition's **Patrol Jeep** or the Raiders' MG **Dune Buggy**, the
   Coalition's medium-armoured **artillery**, faction heavy, rocket truck,
   and the Raiders' **catapult truck** and **Flak Jeep**), a fast **recon helicopter**
-  (machine gun against ground and air, 40 rounds, rearms on a heliport) and a
-  **heavy helicopter**.
+  (machine gun against ground and air, 40 rounds; the Hawk also carries 4
+  heat-seeking air-to-air missiles), the Coalition's **heavy helicopter** and the
+  Raiders' **Fire Bomber** and **Gunship**.
 * **Stances** (STANCE button, `,` key; armed fighters only, not builders, harvesters or
   medics): the button cycles **normal** -> **offense** -> **defense**. *Offense* units
   spot and chase enemies much further (they leave their post up to 16 tiles, search
@@ -178,15 +179,16 @@ mountains are extruded, and everything casts shadows.
 * **Rocket truck**: fires guided rockets at ground and air targets on its own,
   and on command a **salvo** of 8 heavy rockets onto a ground area (long
   reload).
-* **Heavy helicopter** with two modes: as a **transport** it carries one of
-  your vehicles **or up to 8 infantry** - it lands to load and to unload;
+* **Heavy helicopter** (Coalition) with two modes: as a **transport** it carries one of
+  your vehicles **or up to 8 infantry** - it lands to load and to unload; infantry can
+  also jump out in a fly-by (**PARADROP**, P), a vehicle always needs a landing;
   as a **bomber** it drops 6 bombs in a line along its flight path and then
   flies home to reload at a heliport. The mode is switched only while it is
   landed on a heliport (bombs still on board simply stay on the pad). On
   **Islands** maps it is the only way across and comes out in transport
   mode; Alt + right-click the ground with loaded transports selected
   (**UNLOAD AT**) to fly there and set the cargo down.
-* **Heliports** have one landing slot; helicopters sent to a taken one use any
+* **Heliports** (Coalition only, 500 oil) have one landing slot; helicopters sent to a taken one use any
   free heliport nearby (within 24 tiles) and only queue up when there is none. They land, rearm,
   reload or switch mode one after another (LAND, L).
 * **Airfield and Gunship (Rust Raiders)**: the Scrap Airfield (3000 oil) has a
@@ -196,6 +198,13 @@ mountains are extruded, and everything casts shadows.
   (never aircraft), for up to 144 s of fuel; then it lands and refuels for 800 oil.
   Medium armour, 2 flares against rockets. Helicopters can land on the apron to
   reload too (up to 5), but each takes a parking spot a Gunship needs.
+  The Raiders have no heliport: their Vulture Copter comes from the airfield.
+* **Fire Bomber (Rust Raiders)**: a twin-engine bomber from the airfield (2000 oil, 5 min
+  of fuel, 30 % faster than the Gunship). It attacks along a **line**: **GUN RUN** (V)
+  empties two machine cannons that go through armour, **BARRELS** (B) drops 8 fire
+  barrels. Hold the left button to set the middle of the line, move the mouse to turn
+  it, let go to order. One load of each; refuelling and reloading costs 200 oil. Both
+  do little to buildings; the Napalm upgrade strengthens the fire.
 * **Com station**: your minimap only works while you own a powered com
   station (otherwise it shows "NO SIGNAL"). It unlocks the flak tower, the
   rocket truck and the artillery, and its **RECON** reveals any spot of the map for 10 seconds
@@ -557,6 +566,8 @@ The context panel shows:
 | U | Heavy helicopters: land and unload the vehicle or the passengers; Patrol Jeeps: let the passengers out |
 | R | Helicopters: RELOAD (fly to a heliport, reload and fly back); com station: RECON targeting |
 | L | Helicopters: land on a heliport |
+| V / B | Fire Bomber: GUN RUN / BARRELS (hold the left button, move to turn the line) |
+| P | Atlas with infantry on board: PARADROP |
 | C | Hawks (Recon Drop): drop the scanner box |
 | . | Hawks (Tank Destroyer Kit): switch chin gun / tank rockets (on a heliport pad; Coalition only) |
 | M | Snipers: artillery mark |
@@ -878,9 +889,10 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | cannon truck (artillery, Coalition only) | Artillery | - | factory (needs com station) | 900 / - | 420 / - | medium | 70 / - | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 2.1x range (12.6 tiles), half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 27 tiles, shells scatter over the mark (25% tighter than on a plain spot); **Stop Firing** toggle; crushes infantry |
 | aa jeep (Raiders only) | - | Flak Jeep | factory (needs com station) | - / 600 | - / 221 | light | - / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
 | heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1600 / 1500 | 800 / 680 | heavy / medium (Scrap Crawler) | 50 / 56 | C: Heavy Cannon (100 dmg, 8.45 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 8.45 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
-| light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 187 | Chin Gun (9 dmg, 6.5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop (Coalition only): one scanner box; **Tank Destroyer Kit** (Coalition Hawk only, researched at the heliport): on a pad it switches to 10 tank rockets (70 dmg, 7.5 tiles, ground only, no scanner drop, no fire at aircraft) - at a sniper-designated target +20 % damage and +50 % range |
+| light heli | Hawk Helicopter | Vulture Copter | heliport / airfield | 900 / 810 | 220 / 187 | air | 170 / 187 | Chin Gun (9 dmg, 6.5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; **Hawk only: 4 heat-seeking missiles** (90 dmg, 9 tiles, aircraft only; a designation gives them no bonus; not on board in Tank Destroyer mode); Recon Drop (Coalition only): one scanner box; **Tank Destroyer Kit** (Coalition Hawk only, researched at the heliport): on a pad it switches to 10 tank rockets (70 dmg, 7.5 tiles, ground only, no scanner drop, no fire at aircraft) - at a sniper-designated target +20 % damage and +50 % range |
 | rocket truck | **Longbow Rocket Tank** (tracked, same speed as the Bastion Tank) | Screamer Truck | factory (needs com station) | 1000 / 700 | 420 / 357 (Raiders truck 320 / 272) | medium | 50 / 80 | Coalition: one **Heavy Rocket** (130 dmg, small blast, **9.6 tiles**, ground only, reload 4.5 s, no salvo); fires at **designated** targets (+50 % range, **+25 % damage**) and **marks** like artillery (up to 14 tiles, FIRE AT MARK while mobile); **fortified** (3 s) it only shoots **air** (AA Rocket 9.6 tiles, +50 %: 14.4 tiles); crushes infantry. Raiders: Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s |
-| heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; the mode is switched on a heliport (also with bombs loaded) |
+| heavy heli | Atlas Heavy Copter | - (Coalition only) | heliport | 1500 / - | 650 / - | air | 120 / - | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; **PARADROP** (P): the infantry jump in a fly-by and float down for 3 s; the mode is switched on a heliport (also with bombs loaded) |
+| bomber | - | Fire Bomber (Raiders only) | airfield | - / 2000 (flat) | - / 552 | medium | - / 134 | Twin-engine plane that takes off and lands like the Gunship (two parking spots). **GUN RUN** (V): 60 machine cannon rounds (60 dmg, armour-piercing, a quarter of it to buildings) along 10 tiles; **BARRELS** (B): 8 Fire Barrels (80 dmg, burning ground, 30 % to buildings) along 8 tiles. Several bombers fly side by side. A right-click on an enemy is a gun run over it, on the ground it circles there. **300 s of fuel**; with both loads spent or at 15 % fuel it goes home, **reloads and refuels for 200 oil** and waits |
 | gunship | - | Gunship (Raiders only) | airfield (+ science center) | - / 4000 (flat) | - / 935 | medium | - / 103 | **Heavy four-engine propeller aircraft** (a classic plane: it needs the runway, no vertical take-off) with a **incendiary** side cannon (69 dmg, small blast, the ground burns on for 3 s; Napalm strengthens it) and a gatling gun, both **ground units, buildings and ships only - never aircraft**. Ordered anywhere (move, attack-move, attack) it **circles that point** (or the attacked unit) on a circle of 12 tiles and shoots everything in reach. Its guns reach as far as a **fortified Artillery (12.6 tiles)**, so the centre of the circle is always covered. **AUTO ATTACK (P)**: off, the guns stay cold on the way out and open fire once the plane is in the battle zone (1.5 x the circle radius around the point); on, it also shoots whatever it meets on the way out and back. **144 s of fuel** and 420 rounds: it turns back by itself at 15 % fuel (earlier when far from home), lands on its airfield and **refuels for 800 oil** (the order is kept: it flies out again). **RELOAD (R)** sends it home early (it stays there until ordered out again); it has no LAND button. It may fly past the map edge and comes back. **2 flares** (20 s reload each) decoy rockets and missiles aimed at it. Take-off: 3 s taxi to the runway + 3 s roll to lift-off. Medium armour (machine guns do little, rockets and flak hurt); snipers can designate it. Out of fuel in the air (or with no airfield left) it crashes; a sandstorm calls it home. |
 | ifv (Coalition only) | IFV | - | factory (listed next to the Patrol Jeep) | 700 / - | 520 / - | medium | 80 / - | IFV Cannon (12 dmg, 6.5 tiles, air + ground; the cannon sits on the turret, the 2x2 rocket launcher on its side) and an anti-air rocket (60 dmg, 5.5 tiles, reloads in 4 s, air only); carries 5 infantry |
 | sand_mutant (Raiders only) | - | Sand Mutant | barracks (needs science center) | - / 1000 | - / 60 | infantry | - / 170 | Mutant rifle (2x the Raider's damage, +10 % range). Hidden while still (moves up to 3.5 tiles unseen; armed buildings within 2 tiles see it). **DIG IN (I)** on sand/dirt: crawls at 12 % speed unseen, regenerates 6 hp/s, 1.5 s to dig/climb out. **Timed charge**: right-click / SABOTAGE an enemy building, 1 s to plant, goes off after 3 s (main building: 40 % damage); the blast uncovers it (2 s dug in, else 5 s). **Remote charge (Z / right-click an enemy vehicle)** on any ground vehicle, own included, one at a time; **DETONATE (H)** within the ring (a sniper shot, 13.5 tiles): 450 damage, half splash. **KNIFE (Y)**: kills up to 5 visible soldiers within 7 tiles in a row, 30 s recharge. Three sniper shots kill it |
@@ -904,8 +916,8 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic (Coalition), Combat Engineer, Mortar Team (Coalition), Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training (Coalition) |
 | light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Coalition: Tower Autocannon (12 dmg, 7 tiles, ground only). **Raiders: Lamp Flamer** (16 dmg every 0.3 s, 4.5 tiles, ground only): hotter than the autocannon against infantry and light vehicles, a constant 2 s stream then a 1 s rest; fires without power |
 | factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 2000 / 1800 | 1400 / 1260 | -40 | barracks | Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy, the Flak Jeep and the Barrel Slinger |
-| heliport | Heliport | Rotor Pad | 2x2 | 1000 / 900 | 900 / 810 | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
-| airfield | - | Scrap Airfield (Raiders only) | 5x4 | - / 3000 (flat) | - / 1620 | -50 | barracks, com station | Five times the size of a heliport: a **runway** along the top (take-off roll west to east), a taxi lane and an **apron with 5 parking spots**. Builds **helicopters** and the **Gunship**, which it houses and repairs (production of a Gunship waits while no bay is free; a damaged one on the apron is repaired for up to a quarter of its price). A Gunship, being a big plane, takes **three** neighbouring spots, a **helicopter that lands here to reload (up to 5, LAND / RELOAD)** takes one - so helicopters block the Gunships' bays (they park at the far end first). Gunships on the ground are ground targets; destroying the airfield destroys the parked ones. |
+| heliport | Heliport | - (Coalition only) | 2x2 | 500 / - | 900 / - | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
+| airfield | - | Scrap Airfield (Raiders only) | 5x4 | - / 3000 (flat) | - / 1620 | -50 | barracks, com station | Five times the size of a heliport: a **runway** along the top (take-off roll west to east), a taxi lane and an **apron with 5 parking spots**. Builds the **Vulture Copter**, the **Fire Bomber** (two spots) and the **Gunship**, which it houses and repairs (production of a Gunship waits while no bay is free; a damaged one on the apron is repaired for up to a quarter of its price). A Gunship, being a big plane, takes **three** neighbouring spots, a **helicopter that lands here to reload (up to 5, LAND / RELOAD)** takes one - so helicopters block the Gunships' bays (they park at the far end first). Gunships on the ground are ground targets; destroying the airfield destroys the parked ones. |
 | com station | Com Station | Junk Radio | 2x2 | 800 / 720 | 900 / 810 | -40 | barracks | radar: the minimap works while it stands and has power; **Recon**: reveals 6 tiles anywhere for 10 s, reload 2 min; unlocks flak tower, rocket truck and (Coalition) artillery |
 | repair station | Repair Depot | Grease Pit | 3x3 | 900 / 810 | 1000 / 900 | -30 | factory | repairs vehicles and helicopters on its pad, 30 hp/s; costs 1/4 of the unit's cost per full repair; units parked on the pad can be sold for 80% |
 | cannon tower | Cannon Tower | Thumper Tower | 1x1 | 700 / 630 (in the water **1000 / 930**) | 900 / 810 | -25 | factory | Tower Cannon (85 dmg, 9.4 tiles, ground and ships, splash 16 px); needs power to fire. Bulldozers build it on land; a Support Ship in Constructor mode builds it in the water (on a concrete caisson) |
@@ -1122,7 +1134,9 @@ On normal and hard the computer opponent now:
   on guard once the enemy is known to fly, and from about 18 / 11 / 8 minutes in
   any case. Missing ones are trained for the job.
 * **flies Gunships** (Rust Raiders): it builds the Scrap Airfield (from about
-  20 / 13 / 10 minutes) and keeps one Gunship (hard: two). They attack whoever
+  20 / 13 / 10 minutes) and keeps one Fire Bomber and one Gunship (hard: two of each,
+  with a second airfield). Fire Bombers fly their runs over groups of vehicles and
+  soldiers they can see, or set an oil rig on fire. Gunships attack whoever
   attacks its base, else enemy buildings that are not too well defended
   against aircraft, and go home for repairs when shot up.
 * **deploys more artillery** at the front of its base (normal 2, hard 3).

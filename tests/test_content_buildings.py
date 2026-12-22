@@ -55,6 +55,9 @@ def test_new_roles_have_faction_names_and_stats(faction):
     other = data.other_faction(faction)
     for role in NEW_UNITS:
         d = data.unit_def(faction, role)
+        if not d.available:
+            assert (faction, role) == ("raiders", "heavy_heli")     # section 89
+            continue
         assert d.name and d.name != data.unit_def(other, role).name
         assert d.cost > 0 and d.hp > 0 and d.build_time > 0 and d.description
         assert all(r in data.BUILDING_ROLES for r in d.produced_at + d.prereqs)
