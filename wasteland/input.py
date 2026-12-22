@@ -78,15 +78,22 @@ SMART_CURSORS = ("bomb", "pickup", "unload", "repair", "land", "harvest", "build
 
 #: ability target modes of :attr:`InputController.target_mode`
 TARGET_MODES = ("salvo", "attack", "repair", "sabotage", "mark", "scanner", "recon", "launch",
-                "designate", "patrol", "remote", "land")
+                "designate", "patrol", "remote", "land", "gun_run", "barrels", "paradrop")
+#: section 89: attack runs of the Fire Bomber - press sets the middle of the line, moving
+#: the mouse with the button held turns it, letting go gives the order
+RUN_MODES = {"gun_run": "guns", "barrels": "barrels"}
+#: px (screen) the mouse must leave the pressed point before it turns the line
+RUN_TURN_PX = 14
 #: target modes that also accept a left click on the minimap (area targets)
-MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon", "launch", "patrol")
+MINIMAP_TARGET_MODES = ("salvo", "attack", "mark", "scanner", "recon", "launch", "patrol",
+                        "paradrop")
 #: cursor of each target mode (``"attack"`` / ``"repair"`` / ``"launch"`` pick
 #: theirs per target: ``"launch"`` is ``"missile_off"`` over spots not visible)
 TARGET_CURSORS = {"salvo": "salvo", "attack": "attack_ground", "repair": "repair_building",
                   "sabotage": "sabotage", "mark": "mark", "scanner": "scanner",
                   "recon": "recon", "launch": "missile", "designate": "designate",
-                  "patrol": "attack_move", "remote": "sabotage", "land": "land"}
+                  "patrol": "attack_move", "remote": "sabotage", "land": "land",
+                  "gun_run": "attack_ground", "barrels": "bomb", "paradrop": "unload"}
 #: seconds a cruise missile target lock waits for its confirming click
 MISSILE_LOCK_TIME = 5.0
 
@@ -108,7 +115,8 @@ _MARK_COLORS = {"move": (110, 240, 120), "attack": (250, 80, 60), "rally": (242,
                 "bombard": (255, 120, 50), "ram": (255, 150, 60), "designate": (255, 50, 40),
                 "collect": (242, 172, 52),
                 "take_uranium": (190, 230, 60), "deliver_uranium": (190, 230, 60),
-                "patrol": (120, 200, 255)}
+                "patrol": (120, 200, 255), "gun_run": (255, 190, 70),
+                "barrels": (255, 120, 40), "paradrop": (110, 210, 255)}
 #: section 46: the uranium cursors (``World.smart_action`` aliases them to
 #: "collect" / "unload"; :meth:`InputController._uranium_kind` tells them apart)
 URANIUM_CURSORS = ("take_uranium", "deliver_uranium")
@@ -705,6 +713,8 @@ class InputController:
         self._apply_keep = False
         #: wall placement: first tile of the line being dragged (None: no drag)
         self.wall_start: Optional[Tuple[int, int]] = None
+        #: section 89: the pressed middle of an attack run's line (world, screen)
+        self.run_start: Optional[Tuple[float, float]] = None
         self._wall_shift = False
         self._wall_ctrl = False
         #: a Ctrl + click queued a building: placement ends when Ctrl is released
@@ -1053,7 +1063,16 @@ class InputController:
         if mode == "land":
             return [u for u in units if u.is_air and "land" in u.defn.abilities
                     and u.defn.gunship is None and not u.has_cargo and getattr(u, "carried_by", None) is None]
+        if mode in RUN_MODES:
+            return [u for u in units if u.defn.bomber is not None]
+        if mode == "paradrop":
+            return [u for u in units if self.can_paradrop(u)]
         return []
+
+    @staticmethod
+    def can_paradrop(u) -> bool:
+        """A flying transport with infantry on board (section 89)."""
+        return bool(u.defn.flying and u.defn.can_transport and u.passengers)
 
     @staticmethod
     def can_patrol(u) -> bool:
@@ -1104,6 +1123,7 @@ class InputController:
 
     def cancel_target_mode(self) -> None:
         self.target_mode = None
+        self.run_start = None
         self.patrol_points = []
         self.missile_lock = None
         self.missile_lock_target = None
@@ -1136,7 +1156,9 @@ class InputController:
                    "mark": self._target_mark, "scanner": self._target_scanner,
                    "recon": self._target_recon, "launch": self._target_launch,
                    "designate": self._target_designate, "patrol": self._target_patrol,
-                   "remote": self._target_remote, "land": self._target_land}[mode]
+                   "remote": self._target_remote, "land": self._target_land,
+                   "gun_run": self._target_run, "barrels": self._target_run,
+                   "paradrop": self._target_paradrop}[mode]
         self._target_minimap = minimap
         self._apply_keep = keep
         res = handler(wx, wy)
@@ -1446,6 +1468,101 @@ class InputController:
         self._add_marker(t.x, t.y, "designate")
         self._ui_sound()
         return True
+
+    # -- attack runs of the Fire Bomber (section 89) ------------------------------
+    def run_angle(self, pos=None) -> Optional[float]:
+        """Direction (rad) the held mouse gives the line being set; None while it is still
+        on the pressed point (each plane then comes from where it is)."""
+        if self.run_start is None:
+            return None
+        pos = pos if pos is not None else self.game.app.mouse_pos
+        sx, sy = self.camera.ground_to_screen(*self.run_start)
+        if math.hypot(pos[0] - sx, pos[1] - sy) < RUN_TURN_PX:
+            return None
+        wx, wy = self.camera.screen_to_ground(*pos)
+        return math.atan2(wy - self.run_start[1], wx - self.run_start[0])
+
+    def finish_run(self, pos, keep: bool = False) -> bool:
+        """The button is let go: order the run along the line."""
+        start, angle = self.run_start, self.run_angle(pos)
+        if start is None:
+            return False
+        self._run_angle = angle
+        ok = self.apply_target(start[0], start[1], keep=keep)
+        self._run_angle = None
+        self.run_start = None
+        return ok
+
+    def _target_run(self, wx: float, wy: float) -> bool:
+        acts = self.target_actors()
+        if not acts:
+            return False
+        mode = self.target_mode
+        n = self.world.cmd_bomber_run([u.id for u in acts], RUN_MODES[mode], wx, wy,
+                                      getattr(self, "_run_angle", None))
+        if n:
+            self._add_marker(wx, wy, mode)
+            self._ui_sound()
+        return bool(n)
+
+    def _target_paradrop(self, wx: float, wy: float) -> bool:
+        n = self.world.cmd_paradrop([u.id for u in self.target_actors("paradrop")], wx, wy)
+        if n:
+            self._add_marker(wx, wy, "paradrop")
+            self._ui_sound()
+        return bool(n)
+
+    def _draw_run_line(self, surf: pygame.Surface, pos, acts) -> list:
+        """The line of a GUN RUN / BARRELS order: strip, direction arrow and strike
+        marks; returns the label lines."""
+        cam, mode = self.camera, self.target_mode
+        kind = RUN_MODES[mode]
+        col = _MARK_COLORS[mode]
+        cx, cy = self.run_start or cam.screen_to_ground(*pos)
+        angle = self.run_angle(pos)
+        if angle is None:
+            u = acts[0]
+            angle = math.atan2(cy - u.y, cx - u.x)
+        b = acts[0].defn.bomber
+        c, s = math.cos(angle), math.sin(angle)
+        half = b.length_px(kind) / 2.0
+        wide = (b.gun_gap + 8.0) if kind == "guns" else data.WEAPONS[b.barrel].splash
+
+        def at(p, q):
+            return cam.ground_to_screen(cx + p * c - q * s, cy + p * s + q * c)
+
+        area = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+        for k in range(len(acts)):
+            side = ((k + 1) // 2) * (1 if k % 2 else -1) * b.lane * TILE
+            strip = [at(-half, side - wide), at(half, side - wide), at(half, side + wide),
+                     at(-half, side + wide)]
+            pygame.draw.polygon(area, col + (46,), strip)
+            pygame.draw.polygon(area, col + (190,), strip, 2)
+            if kind == "guns":
+                for q in (-b.gun_gap, b.gun_gap):
+                    for i in range(16):
+                        x, y = at(-half + 2 * half * i / 15.0, side + q)
+                        pygame.draw.circle(area, col + (230,), (int(x), int(y)), 2)
+            else:
+                for i in range(b.barrels):
+                    x, y = at(-half + i * b.spacing * TILE, side)
+                    pygame.draw.circle(area, col + (230,), (int(x), int(y)), 5, 2)
+            tip, tail = at(half + 34, side), at(half + 6, side)
+            pygame.draw.line(area, col + (240,), tail, tip, 3)
+            pygame.draw.polygon(area, col + (240,), [at(half + 46, side), at(half + 30, side - 9),
+                                                     at(half + 30, side + 9)])
+            pygame.draw.line(area, col + (110,), at(-half - 70, side), at(-half, side), 1)
+        surf.blit(area, (0, 0))
+        left = sum(u.ammo if kind == "guns" else u.bombs for u in acts)
+        what = f"{left} rounds" if kind == "guns" else f"{left} barrels"
+        if self.run_start is None:
+            hint = "hold the button and move to turn the line"
+        else:
+            hint = "move to turn, release to order"
+        return [("GUN RUN" if kind == "guns" else "FIRE BARRELS", 13, col, True),
+                (what if left else "empty - reload first", 11,
+                 Theme.TEXT_DIM if left else Theme.BAD, False),
+                (hint, 11, Theme.TEXT_DIM, False)]
 
     def _target_land(self, wx: float, wy: float) -> bool:
         """LAND: a click on an own heliport lands on its pad; anywhere else the
@@ -1967,6 +2084,10 @@ class InputController:
                     self._update_placement_tile(ev.pos)
                     self.try_place(queue=self._ctrl(ev))
                     return True
+                if self.target_mode in RUN_MODES:
+                    self.run_start = self.world.clamp_point(
+                        *self.camera.screen_to_ground(*ev.pos))
+                    return True
                 if self.target_mode:
                     # Shift: keep the mode (e.g. aim with the remaining trucks)
                     self.apply_target(*self.camera.screen_to_ground(*ev.pos),
@@ -1999,6 +2120,9 @@ class InputController:
         if ev.type == pygame.MOUSEBUTTONUP:
             if ev.button == 2 and self.camera.dragging:
                 self.camera.end_drag()
+                return True
+            if ev.button == 1 and self.run_start is not None:
+                self.finish_run(ev.pos, app.shift_held())
                 return True
             if ev.button == 1 and self.wall_start is not None:
                 self.finish_wall(ev.pos, app.shift_held(), self._ctrl(ev))
@@ -2063,12 +2187,14 @@ class InputController:
         self.cancel_drag()
         self.camera.end_drag()
         self.wall_start = None
+        self.run_start = None
 
     def pointer_busy(self) -> bool:
         """Does a map-view mouse interaction wait for its button release (box
         drag, wall drag, middle-button pan)?  The release then goes here even
         over the sidebar."""
-        return self._press is not None or self.wall_start is not None or self.camera.dragging
+        return (self._press is not None or self.wall_start is not None
+                or self.run_start is not None or self.camera.dragging)
 
     def _click(self, pos, shift: bool) -> None:
         self._click_world(self.camera.screen_to_ground(*pos), shift)
@@ -2770,6 +2896,22 @@ class InputController:
                 if len(ok) < len(acts):
                     lines.append((f"{len(ok)} of {len(acts)} snipers in range", 11,
                                   Theme.WARN, False))
+        elif mode in RUN_MODES:
+            lines.extend(self._draw_run_line(surf, pos, acts))
+        elif mode == "paradrop":
+            troops = sum(len(u.passengers) for u in acts)
+            u = acts[0]
+            a = math.atan2(wy - u.y, wx - u.x)
+            sp = data.CHUTE_SPACING * TILE
+            k = (len(u.passengers) - 1) / 2.0
+            for i in range(len(u.passengers)):
+                q = (i - k) * sp
+                x, y = cam.ground_to_screen(wx + math.cos(a) * q, wy + math.sin(a) * q)
+                pygame.draw.circle(surf, (110, 210, 255), (int(x), int(y)), 6, 2)
+            lines.append((f"PARADROP  {troops} soldiers", 13, (130, 215, 255), True))
+            lines.append(("they jump in a fly-by, no landing", 11, dim, False))
+            if any(v.carried is not None for v in acts):
+                lines.append(("the vehicle stays on board", 11, Theme.WARN, False))
         elif mode == "land":
             t = self._target_entity(wx, wy)
             pad = (t is not None and t.kind == "building" and t.owner == self.pid

@@ -42,7 +42,7 @@ def test_airfield_and_gunship_definitions():
     assert af.available and not data.building_def("coalition", "airfield").available
     assert af.cost == 3000                                         # flat: no Raiders discount
     assert af.footprint[0] * af.footprint[1] == 5 * hp.footprint[0] * hp.footprint[1]
-    assert af.produces == ("gunship", "light_heli", "heavy_heli")
+    assert af.produces == ("gunship", "bomber", "light_heli")
     assert af.heli_spots == 5 and af.rearms_aircraft
     g = data.unit_def("raiders", "gunship")
     assert g.available and not data.unit_def("coalition", "gunship").available
@@ -536,7 +536,8 @@ def test_the_airfield_builds_helicopters():
     w = arena()
     a, _ = field(w, oil=9000)
     w.spawn_building(1, "power_plant", 2, 6)
-    for role in ("light_heli", "heavy_heli"):
+    assert not w.can_produce(1, "heavy_heli")[0]                # (section 89: Coalition only)
+    for role in ("light_heli", "light_heli"):
         assert w.can_produce(1, role)[0]
         assert w.cmd_train(a.id, role)
     helis = lambda: [u for u in w.units_of(1) if u.role.endswith("_heli")]

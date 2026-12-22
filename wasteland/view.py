@@ -1112,6 +1112,8 @@ class WorldRenderer:
                 surf.blit(rs, (sx + rax, sy + ray))
         if self.anim_time % 1.2 < 0.6 or flying:
             self._nav_lights(surf, u, sx, sy)
+        if getattr(u, "chute_t", 0.0) > 0.0:
+            self._draw_parachute(surf, u, sx, sy)
         if getattr(u.defn, "category", "") == "object":
             self._draw_scanner_box(surf, u, sx, sy, falling)
         if getattr(u, "fortify_state", "") == "fortified" and self._trophy_ready(u):
@@ -1130,9 +1132,12 @@ class WorldRenderer:
         if not (naval or plane) or self._submerged(u) or getattr(u, "hidden", False):
             return
         if plane:
-            pts = [(1.0, -30.0, 14.0, (255, 70, 50)), (1.0, 30.0, 14.0, (80, 255, 110))]
+            small = getattr(u.defn, "bomber", None) is not None
+            hb, zl = (23.0, 8.0) if small else (30.0, 14.0)
+            pts = [(1.0, -hb, zl, (255, 70, 50)), (1.0, hb, zl, (80, 255, 110))]
             if (self.anim_time + u.id * 0.37) % 1.1 < 0.12:
-                pts.append((-34.0, 0.0, 23.0, (255, 255, 255)))
+                pts.append((-22.0, 0.0, 13.0, (255, 255, 255)) if small
+                           else (-34.0, 0.0, 23.0, (255, 255, 255)))
         else:
             wl = models.unit_model(u.faction, u.role).waterline or [(8.0, 6.0)]
             hb = max(abs(p[1]) for p in wl)
@@ -1237,6 +1242,26 @@ class WorldRenderer:
                     fx.scanner_landed(u.x, u.y)
             return 0.0
         return 1.0 - age / self.SCANNER_FALL
+
+    def _draw_parachute(self, surf, u, sx, sy) -> None:
+        """The canopy above a paratrooper floating down (section 89); it opens during the
+        first moments and collapses on the ground."""
+        t = u.chute_t / data.CHUTE_TIME
+        k = min(1.0, 0.35 + (1.0 - t) * 5.0)
+        sway = math.sin(self.anim_time * 2.6 + u.id) * 2.0
+        cx, cy, r = sx + sway, sy - 27, 12.0 * k
+        rim = [(cx - r + 2 * r * i / 4.0, cy + (1.6 if i % 2 else 0.0)) for i in range(5)]
+        for x, y in rim:
+            pygame.draw.line(surf, (74, 70, 62), (x, y), (sx, sy - 9), 1)
+        top = [(cx + math.cos(math.pi * i / 12) * r, cy - math.sin(math.pi * i / 12) * r * 0.8)
+               for i in range(13)]
+        pygame.draw.polygon(surf, (28, 26, 22), [(x, y - 1) for x, y in top] + rim)
+        pygame.draw.polygon(surf, (176, 178, 146), top + rim)
+        pygame.draw.polygon(surf, (208, 208, 178),
+                            [top[7], top[9], top[11], rim[1], rim[2]])
+        pygame.draw.lines(surf, (112, 112, 88), False, [top[4], rim[3]])
+        pygame.draw.lines(surf, (112, 112, 88), False, [top[8], rim[1]])
+        pygame.draw.lines(surf, (40, 38, 32), False, top)
 
     def _draw_scanner_box(self, surf, u, sx, sy, falling: float) -> None:
         """Parachute while it falls; then a blinking beacon on its mast."""
@@ -2231,6 +2256,9 @@ class WorldRenderer:
             fr = max(0.0, min(1.0, u.gs_fuel / gd.fuel))
             self._bar(surf, r.centerx - 10, r.bottom + 5, 20, 2, fr,
                       (96, 176, 230) if fr > 0.25 else (230, 60, 40))
+            for i in range(getattr(u, "bombs_max", 0) if u.defn.bomber is not None else 0):
+                pygame.draw.circle(surf, (255, 130, 50) if i < u.bombs else (70, 62, 52),
+                                   (r.centerx - 14 + i * 4, r.bottom + 10), 1)
             for i in range(gd.flares):
                 pygame.draw.circle(surf, (255, 236, 160) if i < u.gs_flares else (70, 62, 52),
                                    (r.centerx - 4 + i * 8, r.bottom + 10), 2)

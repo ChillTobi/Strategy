@@ -96,9 +96,10 @@ def test_dozer_shows_construction_menu_with_reasons(game):
     roles = [b.role for b in game.hud.buttons]
     assert roles == list(data.construction_menu(game.world.players[0].faction))
     by = {b.role: b for b in game.hud.buttons}
+    air = "heliport" if "heliport" in by else "airfield"
     assert by["power_plant"].enabled
     assert not by["vehicle_factory"].enabled and "Requires" in by["vehicle_factory"].reason
-    assert not by["heliport"].enabled
+    assert not by[air].enabled
     assert [b.hotkey_name for b in game.hud.buttons][:3] == ["Z", "X", "C"]
     # hotkey enters placement mode
     post(pygame.KEYDOWN, key=BUTTON_KEYS[0], mod=0, unicode="z", scancode=0)
@@ -108,7 +109,7 @@ def test_dozer_shows_construction_menu_with_reasons(game):
     game.hud.hover_button = by["vehicle_factory"]
     game.hud.draw_tooltip(game.app.screen)
     # disabled button: notification with the reason
-    click(game.app, by["heliport"].rect.center)
+    click(game.app, by[air].rect.center)
     assert any("Requires" in t for t in game.hud.notifications.texts())
 
 

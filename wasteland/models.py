@@ -1719,6 +1719,100 @@ def _gunship(f, P) -> UnitModel:
     return UnitModel(body=m, muzzle=(14.0, 6.2), props=props)
 
 
+def _bomber(f, P) -> UnitModel:
+    """Fire Bomber (section 89): a stubby twin-engine bomber - glazed bomb-aimer's nose, low
+    straight wing with two big radials, twin fins, an open bomb bay with fire barrels, and a
+    machine cannon under each wing root.  The propellers (``props``) are drawn by the view."""
+    coal = f == "coalition"
+    rng = random.Random(8602)
+    m = Model()
+    skin = (110, 116, 100) if coal else (126, 104, 78)
+    skin2 = P.main if coal else P.rust
+    belly = mix(skin, (30, 30, 30), 0.4)
+    seam = mix(skin, (24, 24, 24), 0.45)
+
+    def ring(x, hw, z0, z1):
+        h = z1 - z0
+        return [(x, s * hw * k, z0 + h * t) for s in (-1, 1)
+                for k, t in ((0.5, 0.0), (1.0, 0.3), (1.0, 0.65), (0.5, 1.0))]
+    secs = [(-22.0, 0.7, 7.6, 9.6), (-13.0, 2.3, 5.0, 10.4), (-5.0, 3.5, 3.2, 11.0),
+            (6.0, 3.5, 3.0, 11.0), (12.0, 3.0, 3.4, 10.0), (17.0, 1.5, 4.6, 7.6)]
+    for a, b, c in zip(secs, secs[1:], (skin2, skin, skin, skin2, skin)):
+        m.add(hull(ring(*a) + ring(*b), c))
+    # glazed nose and a raised cockpit canopy
+    m.add(hull([(14.0, -2.3, 4.6), (14.0, 2.3, 4.6), (14.0, -2.0, 8.6), (14.0, 2.0, 8.6),
+                (18.4, -0.9, 5.2), (18.4, 0.9, 5.2), (18.0, -0.7, 7.2), (18.0, 0.7, 7.2)],
+               P.glass, shine=1.0))
+    m.add(box_at(14.6, -0.25, 7.6, 17.6, 0.25, 8.4, seam, outline=False))
+    m.add(hull([(3.6, -2.0, 10.8), (3.6, 2.0, 10.8), (10.0, -1.7, 10.2), (10.0, 1.7, 10.2),
+                (4.6, -1.4, 13.2), (4.6, 1.4, 13.2), (7.8, -1.3, 12.9), (7.8, 1.3, 12.9)],
+               P.glass, shine=1.0))
+    m.add(box_at(5.9, -1.5, 12.8, 6.5, 1.5, 13.3, seam, outline=False))
+    # team band round the tail
+    m.add(hull(ring(-11.6, 2.6, 4.8, 10.6) + ring(-8.6, 3.05, 4.1, 10.9), (0, 0, 0), team=True))
+    # tailplane with two fins, team rudders
+    m.add(prism_z([(-17.0, -8.6), (-17.0, 8.6), (-21.6, 8.6), (-21.6, -8.6)], 9.2, 10.0, skin2))
+    for s in (-1, 1):
+        m.add(hull([(-16.4, s * 8.2, 8.0), (-16.4, s * 9.0, 8.0), (-22.6, s * 8.2, 8.0),
+                    (-22.6, s * 9.0, 8.0), (-18.6, s * 8.3, 15.6), (-18.6, s * 8.9, 15.6),
+                    (-22.6, s * 8.3, 15.6), (-22.6, s * 8.9, 15.6)], skin))
+        m.add(hull([(-20.8, s * 8.0, 8.4), (-20.8, s * 9.2, 8.4), (-22.9, s * 8.0, 8.4),
+                    (-22.9, s * 9.2, 8.4), (-21.4, s * 8.1, 15.2), (-21.4, s * 9.1, 15.2),
+                    (-22.9, s * 8.1, 15.2), (-22.9, s * 9.1, 15.2)], (0, 0, 0), team=True))
+    # the wing: low and broad, clipped team tips, flaps, odd replacement panels
+    zt = 7.6
+    m.add(prism_z([(6.4, -9.0), (6.4, 9.0), (-3.6, 9.0), (-3.6, -9.0)], 6.2, zt, skin))
+    props = []
+    for s in (-1, 1):
+        m.add(prism_z([(6.4, s * 9.0), (3.8, s * 22.4), (2.6, s * 23.4), (-1.6, s * 23.4),
+                       (-3.6, s * 9.0)], 6.2, zt, skin2))
+        m.add(prism_z([(4.3, s * 19.8), (3.8, s * 22.4), (2.6, s * 23.4), (-1.6, s * 23.4),
+                       (-2.1, s * 19.8)], zt, zt + 0.25, (0, 0, 0), team=True))
+        m.add(prism_z([(-1.4, s * 11.0), (-0.6, s * 19.2), (-2.2, s * 19.2),
+                       (-3.4, s * 11.0)], zt, zt + 0.2, mix(skin2, (30, 30, 30), 0.3),
+                      outline=False))
+        for _ in range(1 if coal else 2):
+            y, x = s * rng.uniform(13.5, 17.5), rng.uniform(0.2, 1.8)
+            m.add(box_at(x, min(y, y + s * 2.4), zt, x + 2.2, max(y, y + s * 2.4), zt + 0.25,
+                         P.plate if coal else _rusty(rng, P.rust3), outline=False))
+        # engine nacelle, radial cowling, spinner, soot over the wing
+        hy = s * 9.4
+        m.add(prism_z([(0.0, hy - 1.0), (0.0, hy + 1.0), (-4.0, hy + 0.6), (-4.0, hy - 0.6)],
+                      zt, zt + 0.3, _NV_SOOT, outline=False))
+        m.add(hull([(-3.0, hy - 1.2, 6.0), (-3.0, hy + 1.2, 6.0), (-3.0, hy - 0.9, 8.8),
+                    (-3.0, hy + 0.9, 8.8), (9.0, hy - 2.5, 5.2), (9.0, hy + 2.5, 5.2),
+                    (9.0, hy - 2.3, 9.4), (9.0, hy + 2.3, 9.4)],
+                   P.metal2 if coal else P.rust3))
+        m.add(cyl_between((8.6, hy, 7.4), (11.4, hy, 7.4), 2.9, 10, P.gun))
+        m.add(cyl_between((11.4, hy, 7.4), (13.0, hy, 7.4), 1.2, 6, P.hazard, r1=0.3))
+        props.append((12.2, hy, 7.4, 7.0))
+        # machine cannon under the wing root
+        m.add(box_at(-1.0, min(s * 4.2, s * 5.8), 4.4, 5.0, max(s * 4.2, s * 5.8), 6.4, P.gun))
+        m.add(cyl_between((5.0, s * 5.0, 5.4), (13.4, s * 5.0, 5.2), 0.6, 6, P.black))
+        m.add(cyl_between((12.4, s * 5.0, 5.2), (14.0, s * 5.0, 5.2), 0.95, 6, P.gun))
+        # main wheels below the nacelles
+        m.add(beam((1.0, hy, 1.6), (1.0, hy, 5.4), 0.8, 0.8, P.gun))
+        m.add(cyl_between((1.0, hy - 0.8, 1.7), (1.0, hy + 0.8, 1.7), 1.7, 8, P.tire))
+        # red-hot barrels in the bay, seen from the side
+        for x in (-4.4, -1.6, 1.2):
+            m.add(cyl_between((x, s * 2.0, 3.0), (x + 2.2, s * 2.0, 3.0), 1.1, 6,
+                              (176, 62, 34)))
+    m.add(box_at(-5.0, -3.0, 3.6, 4.0, 3.0, 4.2, belly, outline=False))
+    m.add(cyl_between((-20.0, -0.4, 1.4), (-20.0, 0.4, 1.4), 1.0, 6, P.tire))
+    m.add(beam((-20.0, 0, 1.4), (-20.0, 0, 8.0), 0.6, 0.6, P.gun))
+    m.add(cyl_between((-2.0, 0, 11.0), (-3.0, 0, 14.0), 0.2, 4, P.black, outline=False,
+                      fragile=True))
+    if not coal:
+        m.add(box_at(-6.6, -1.6, 10.7, -3.6, 1.2, 11.2, _rusty(rng, P.rust3), outline=False))
+        for s in (-1, 1):                       # painted flames on the nose
+            for k in range(3):
+                x = 8.6 + k * 1.7
+                m.add(hull([(x, s * 3.25 - 0.1, 4.6), (x + 1.4, s * 3.1, 4.6),
+                            (x - 1.6, s * 3.35, 7.4), (x + 0.4, s * 3.2, 5.6)],
+                           (226, 120, 36), outline=False))
+    return UnitModel(body=m, muzzle=(14.0, 5.2), props=props)
+
+
 def _recon_scanner(f, P) -> UnitModel:
     """Dropped recon scanner box: a small crate with a sensor mast (the view
     adds the blinking beacon and the radar ring)."""
@@ -2974,6 +3068,7 @@ _UNIT_BUILDERS = {
     "rocket_truck": _rocket_truck,
     "heavy_heli": _heavy_heli,
     "gunship": _gunship,
+    "bomber": _bomber,
     "sniper": lambda f, P: _infantry(f, P, "sniper"),
     "engineer": lambda f, P: _infantry(f, P, "engineer"),
     "recon_scanner": _recon_scanner,

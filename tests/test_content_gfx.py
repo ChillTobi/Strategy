@@ -242,9 +242,9 @@ def test_warmup_with_new_content_stays_fast():
         return (sum(1 for lst in b._unit_sprites.values() for s in lst if s is not None),
                 len(b._rotors))
     n = cached()
-    b.unit_body("raiders", "heavy_heli", 1.0, 0, "empty")
+    b.unit_body("coalition", "heavy_heli", 1.0, 0, "empty")
     b.rotors("coalition", "heavy_heli", 1.0, 0.3)
-    b.rotors("raiders", "heavy_heli", 1.0, 0.3)
+    b.rotors("raiders", "light_heli", 1.0, 0.3)
     b.building_spinner("coalition", "com_station", 2.0)
     b.building_spinner("raiders", "com_station", 2.0)
     b.unit_turret("coalition", "rocket_truck", 2.0)

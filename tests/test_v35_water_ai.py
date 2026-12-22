@@ -317,6 +317,8 @@ def test_tanker_barrel_ruin_landmark_raid_skip_other_islands():
 @pytest.mark.parametrize("dif", ["easy", "normal", "hard"])
 def test_island_ai_trains_transports(dif):
     w, ai, hq, foe = arena(difficulty=dif)
+    w.players[1].faction = "coalition"          # (section 89: the Raiders have no transports)
+    ai = AIController(w, 1, dif)
     w.spawn_building(1, "barracks", 14, 34)
     pad = w.spawn_building(1, "heliport", 14, 46)
     w.spawn_unit(1, "bulldozer", T(10), T(36))

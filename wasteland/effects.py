@@ -1541,7 +1541,7 @@ class Effects:
                 return     # air bursts come from the vanished flak projectile
             self.air_burst(x, y, 4.0)
             return
-        if wh in ("mg", "autocannon") and z < 4 and self._wet(x, y):
+        if wh in ("mg", "autocannon", "ap") and z < 4 and self._wet(x, y):
             # bullets into the water: small spray, no sparks / dust
             for _ in range(1 if wh == "mg" else 2):
                 self._add(Particle("puff", x + rng.uniform(-2, 2), y + rng.uniform(-2, 2), 1.0,
@@ -1555,7 +1555,7 @@ class Effects:
                 self._add(Particle("puff", x, y, 1.0, 0.45, 1.6, "dust", L_LOW,
                                    vz=8, grow=4, drag=2, alpha=0.5))
             return
-        if wh == "autocannon":
+        if wh in ("autocannon", "ap"):
             self._add(Particle("glow", x, y, z + 2, 0.09, 4, "fire", L_GLOW))
             self.sparks(x, y, z + 2, 3, 60, 0.25)
             if z < 4:
@@ -1584,7 +1584,7 @@ class Effects:
             if rng.random() < 0.5:
                 self.emit_flame(x, y, z + 2, 2.4)
             return
-        if wh in ("fire", "missile"):
+        if wh in ("fire", "firebomb", "missile"):
             return      # the splash / blast comes with barrel_impact / missile_impact
         if wh == "ram" or ev.get("ram"):
             self.ram_hit(x, y)

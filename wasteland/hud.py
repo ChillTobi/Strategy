@@ -55,7 +55,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: tank), D the sniper's DESIGNATE (W / D no longer scroll the camera while
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
 ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "shell", "mark", "clear_mark",
-                 "designate", "fire_on_sight", "mode", "td", "unload", "rearm", "land", "scanner", "repair", "sabotage",
+                 "designate", "fire_on_sight", "gun_run", "barrels", "mode", "td", "unload", "paradrop", "rearm", "land", "scanner", "repair", "sabotage",
                  "dig", "knife", "remote", "detonate", "tanker", "shipmode", "module", "mine", "dive", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell", "auto_attack")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
@@ -72,7 +72,9 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "module": pygame.K_g,
                 "mine": pygame.K_SEMICOLON, "dive": pygame.K_QUOTE,
                 "deliver_uranium": pygame.K_h,
-                "detect": pygame.K_c, "launch_designated": pygame.K_e}
+                "detect": pygame.K_c, "launch_designated": pygame.K_e,
+                # section 89 (shared: V with the sniper's, P with the gunship's toggle)
+                "gun_run": pygame.K_v, "barrels": pygame.K_b, "paradrop": pygame.K_p}
 ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G", "td": ".",
                      "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
@@ -80,10 +82,11 @@ ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F",
                      "clear_mark": "X", "shell": "/", "stop_fire": "W", "designate": "D", "auto_attack": "P", "fire_on_sight": "V", "stance": ",",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
                      "evacuate": "Q", "detect": "C", "tanker": "G", "shipmode": "G", "module": "G", "mine": ";", "dive": "'", "deliver_uranium": "H",
-                     "launch_designated": "E"}
+                     "launch_designated": "E", "gun_run": "V", "barrels": "B", "paradrop": "P"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
-                    "recon", "launch", "designate", "remote", "land")
+                    "recon", "launch", "designate", "remote", "land",
+                    "gun_run", "barrels", "paradrop")
 #: building commands that act on the single selected own building
 BUILDING_ABILITIES = ("buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                       "sell", "evacuate")
@@ -146,6 +149,16 @@ def _gunship_lines(gs: dict) -> list:
                 (Theme.WARN if f > 0.1 * fm else Theme.BAD)))
     out.append(("bar", f / fm))
     n, nm = gs.get("flares", 0), gs.get("flares_max", 0)
+    run = gs.get("bomber")
+    if run:                                     # Fire Bomber (section 89): no flares
+        n = run.get("barrels", 0)
+        out.append((f"Fire barrels {n}/{run.get('barrels_max', 0)}",
+                    Theme.TEXT if n else Theme.WARN))
+        if run.get("run"):
+            out.append((("Gun run" if run["run"] == "guns" else "Barrel run")
+                        + (" - attacking" if run.get("phase") == "attack" else " - lining up"),
+                        Theme.GOOD))
+        return out + _gunship_wait(gs)
     txt = f"Flares {n}/{nm}"
     if n < nm:
         txt += f" - next in {int(math.ceil(gs.get('flare_left', 0.0)))} s"
@@ -157,6 +170,12 @@ def _gunship_lines(gs: dict) -> list:
             out.append(("In the battle zone - guns hot", Theme.GOOD))
         else:
             out.append(("Guns cold until the battle zone", Theme.TEXT_DIM))
+    return out + _gunship_wait(gs)
+
+
+def _gunship_wait(gs: dict) -> list:
+    """What the plane waits for, or the refuelling bar."""
+    out = []
     wt = gs.get("wait")
     if wt == "oil":
         out.append((f"Waiting for {gs.get('cost', 800)} oil to refuel", Theme.BAD))
@@ -510,6 +529,36 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
             pygame.draw.line(surf, dark, (px, py - 4), (px, py + 4), 5)
             pygame.draw.line(surf, Theme.GOOD, (px - 3, py), (px + 3, py), 3)
             pygame.draw.line(surf, Theme.GOOD, (px, py - 3), (px, py + 3), 3)
+        return
+    if kind == "gun_run":                        # two lines of strikes and an arrow
+        for k in range(4):
+            for q in (-5, 5):
+                p = (cx - 12 + k * 6, cy + q)
+                pygame.draw.circle(surf, dark, p, 3)
+                pygame.draw.circle(surf, col, p, 2)
+        pts = [(cx + 13, cy), (cx + 6, cy - 6), (cx + 6, cy + 6)]
+        pygame.draw.polygon(surf, dark, [(x + 1, y + 1) for x, y in pts])
+        pygame.draw.polygon(surf, (255, 90, 60), pts)
+        return
+    if kind == "barrels":                        # a burning barrel
+        body = pygame.Rect(cx - 5, cy - 3, 11, 14)
+        flame = [(cx - 5, cy - 3), (cx - 4, cy - 9), (cx - 1, cy - 6), (cx + 1, cy - 13),
+                 (cx + 3, cy - 7), (cx + 6, cy - 9), (cx + 6, cy - 3)]
+        pygame.draw.polygon(surf, (255, 120, 40), flame)
+        pygame.draw.rect(surf, dark, body.inflate(2, 2), border_radius=2)
+        pygame.draw.rect(surf, col, body, border_radius=2)
+        for y in (body.y + 4, body.y + 9):
+            pygame.draw.line(surf, dark, (body.x, y), (body.right - 1, y), 1)
+        return
+    if kind == "paradrop":                       # a soldier under a parachute
+        pts = [(cx + math.cos(a) * 11, cy - 3 - math.sin(a) * 9)
+               for a in [math.pi * i / 10 for i in range(11)]]
+        pygame.draw.polygon(surf, dark, [(x, y - 1) for x, y in pts])
+        pygame.draw.polygon(surf, col, pts)
+        for x in (cx - 10, cx, cx + 10):
+            pygame.draw.line(surf, (210, 210, 200), (x, cy - 3), (cx, cy + 6), 1)
+        pygame.draw.circle(surf, (230, 200, 150), (cx, cy + 5), 2)
+        pygame.draw.line(surf, col, (cx, cy + 7), (cx, cy + 11), 3)
         return
     if kind == "transport":
         pygame.draw.line(surf, dark, (cx, cy - 11), (cx, cy + 1), 4)
@@ -1716,8 +1765,13 @@ class Sidebar:
             if getattr(d, "can_fire_on_sight", False) and (d.outpost is None
                                                             or u.outpost_active):
                 out.add("fire_on_sight")
-            if d.gunship is not None:
+            if d.bomber is not None:            # section 89: attack runs along a line
+                out.add("gun_run")
+                out.add("barrels")
+            elif d.gunship is not None:
                 out.add("auto_attack")
+            if inp.can_paradrop(u):
+                out.add("paradrop")
             if d.can_mark and (d.outpost is None or u.outpost_ready):
                 out.add("mark")
                 if world.mark_of(u.id) is not None:
@@ -1859,7 +1913,9 @@ class Sidebar:
             return [u for u in units if getattr(u.defn, "can_designate", False)
                     or (u.defn.outpost is not None and u.outpost_ready)]
         if ability == "auto_attack":
-            return [u for u in units if u.defn.gunship is not None]
+            return [u for u in units if u.defn.gunship is not None and u.defn.bomber is None]
+        if ability in ("gun_run", "barrels", "paradrop"):
+            return inp.target_actors(ability)
         if ability == "fire_on_sight":
             return [u for u in units if getattr(u.defn, "can_fire_on_sight", False)
                     and (u.defn.outpost is None or u.outpost_active)]
@@ -2153,6 +2209,30 @@ class Sidebar:
             b.status, b.status_col = f"{len(on)}/{len(units)} ON", Theme.AMBER
         else:
             b.status, b.status_col = "IN ZONE ONLY", Theme.WARN
+
+    def _refresh_gun_run(self, b: ActionButton, units) -> None:
+        self._refresh_run(b, units, "GUN RUN", "gun_run", sum(u.ammo for u in units),
+                          sum(u.ammo_max for u in units), "guns")
+
+    def _refresh_barrels(self, b: ActionButton, units) -> None:
+        self._refresh_run(b, units, "BARRELS", "barrels", sum(u.bombs for u in units),
+                          sum(u.bombs_max for u in units), "barrels")
+
+    def _refresh_run(self, b: ActionButton, units, name: str, glyph: str, left: int, full: int,
+                     kind: str) -> None:
+        """GUN RUN / BARRELS of the Fire Bomber (section 89): what is left of the load."""
+        b.name, b.glyph = name, glyph
+        b.status = f"{left}/{full}"
+        b.status_col = Theme.GOOD if left == full else (Theme.AMBER if left else Theme.BAD)
+        if any(u.gs_run == kind for u in units):
+            b.status, b.status_col = "ON THE RUN", Theme.AMBER
+
+    def _refresh_paradrop(self, b: ActionButton, units) -> None:
+        b.name, b.glyph = "PARADROP", "paradrop"
+        n = sum(len(u.passengers) for u in units)
+        b.status, b.status_col = f"{n} TROOPS", Theme.AMBER
+        if any(u.order == "paradrop" for u in units):
+            b.status = "FLYING"
 
     def _refresh_fire_on_sight(self, b: ActionButton, units) -> None:
         """FIRE ON SIGHT toggle of the sniper: lit while it fires on its own."""
@@ -3352,9 +3432,34 @@ class Sidebar:
             if b.reason:
                 lines.append((b.reason, Theme.WARN))
             return f"Mode: {b.name.title()}"
+        if b.role == "gun_run":
+            lines.append(("Both machine cannons empty their magazines along a line; the "
+                          "rounds go through armour, but do little to buildings.", T))
+            lines.append(("Hold the left button to set the middle of the line and move the "
+                          "mouse to turn it; let go to order.", T))
+            lines.append(("One load: afterwards it reloads at the airfield (200 oil).", D))
+            lines.append((f"{key}then draw the line. {cancel}", D))
+            return "Gun Run"
+        if b.role == "barrels":
+            lines.append(("Drops all 8 fire barrels along a line: burning ground for "
+                          "soldiers and vehicles, little damage to buildings. The Napalm "
+                          "upgrade makes the fire stronger.", T))
+            lines.append(("Hold the left button to set the middle of the line and move the "
+                          "mouse to turn it; let go to order.", T))
+            lines.append(("One load: afterwards it reloads at the airfield (200 oil).", D))
+            lines.append((f"{key}then draw the line. {cancel}", D))
+            return "Fire Barrels"
+        if b.role == "paradrop":
+            lines.append(("Fly over the spot you click: the soldiers on board jump one after "
+                          "the other and float down, the helicopter does not land and flies "
+                          "back.", T))
+            lines.append(("A vehicle cannot be dropped - UNLOAD lands the helicopter.", T))
+            lines.append((f"{key}then left-click the map. {cancel}", D))
+            return "Paradrop"
         if b.role == "td":
             lines.append(("Rocket racks: 10 tank rockets for ground targets only - no chin "
-                          "gun, no scanner drop, and no fire at aircraft.", T))
+                          "gun, no heat-seeking missiles, no scanner drop, and no fire "
+                          "at aircraft.", T))
             lines.append(("At a target designated by an own sniper the rockets do 20 % more "
                           "damage and reach 50 % further.", T))
             lines.append(("Switch on a heliport pad (LAND [L]); the helicopter reloads there.",
@@ -4505,13 +4610,18 @@ class Sidebar:
             lines.append(("bar", lt.get("left", 0.0) / max(1.0, lt.get("total", 1.0))))
         gs = st.get("gunship")
         if gs:
-            lines.extend(_gunship_lines(gs))
+            lines.extend(_gunship_lines(dict(gs, bomber=st.get("bomber"))))
         am = st.get("ammo")
         if am:
             a, m = am.get("ammo", 0), am.get("max", 0)
             lines.append((f"Ammo {a}/{m}", Theme.TEXT if a > m * 0.25 else
                           (Theme.WARN if a else Theme.BAD)))
             lines.append(("bar", a / max(1, m)))
+        ms = st.get("missiles")
+        if ms:
+            n = ms.get("left", 0)
+            lines.append((f"Heat-seeking missiles {n}/{ms.get('max', 0)}",
+                          Theme.TEXT if n else Theme.WARN))
         sv = st.get("salvo")
         if sv:
             if sv.get("ready"):

@@ -109,7 +109,10 @@ def test_hotkeys_do_not_collide_within_a_panel():
     # corvette's MODULE shares G too: a corvette has no other G command - section 69)
     unit_cmds = [a for a in ABILITY_ORDER
                  if a not in ("recon", "power", "sell", "detect", "tanker", "deliver_uranium", "shipmode",
-                              "module")]
+                              "module",
+                              # section 89: Fire Bomber / Atlas only, on keys their
+                              # panels do not use otherwise (B, V, P)
+                              "gun_run", "barrels", "paradrop")]
     keys = [ABILITY_KEYS[a] for a in unit_cmds if a != "fortify"]
     assert len(keys) == len(set(keys))
     # building panels: positional buttons + building commands never share a key

@@ -118,7 +118,9 @@ def test_ai_builds_its_base_in_time(request, which):
         for role in ECONOMY:
             assert fc.get(role, 1e9) < 180, (pid, role, duel.summary())
         assert fc.get("vehicle_factory", 1e9) < 480, (pid, duel.summary())
-        assert "heliport" in fc and "light_tower" in fc, (pid, duel.summary())
+        assert "light_tower" in fc, (pid, duel.summary())
+        if duel.world.players[pid].faction == "coalition":      # section 89
+            assert "heliport" in fc, (pid, duel.summary())
 
 
 @pytest.mark.parametrize("which", ["duel_small", "duel_medium"])

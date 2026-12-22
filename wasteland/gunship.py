@@ -14,6 +14,12 @@ Ordered to a point it circles it (``air``) and shoots every ground unit and ship
 apron costs ``refuel_cost`` oil and reloads the magazine.  Two flares (20 s reload each)
 decoy rockets aimed at it.  A sandstorm calls it home; a gunship that runs out of fuel in
 the air crashes; one without an airfield circles until then.
+
+The Fire Bomber (``UnitDef.bomber``, section 89) shares all of it - runway, apron, fuel -
+but instead of shooting from its circle it flies *attack runs* along a line
+(:func:`cmd_run`): ``approach`` the point ``line_up`` tiles before the line, ``line`` up on
+it, then drop the barrels / empty the machine cannons along it.  One load of each; with
+both spent (or the fuel low) it goes home and stays there until it is ordered out again.
 """
 from __future__ import annotations
 
@@ -39,7 +45,8 @@ GROUND = (PARKED, TAXI_OUT, ROLL, ROLLIN, TAXI_IN, REFUEL)
 #: states that use the runway (nobody else takes off or lands meanwhile)
 RUNWAY_STATES = (TAXI_OUT, ROLL, ROLLIN, FINAL)
 #: states in which a unit holds one of the parking slots
-#: A gunship is a classic (fixed-wing) aircraft: it parks on three neighbouring apron spots.
+#: A gunship is a classic (fixed-wing) aircraft: it parks on three neighbouring apron spots
+#: (the smaller Fire Bomber on two: ``GunshipDef.bay``).
 BAY_SPOTS = 3
 SLOT_STATES = (PARKED, TAXI_OUT, REFUEL, TAXI_IN, ROLLIN, FINAL)
 
@@ -55,6 +62,12 @@ HOLD_RADIUS = 3.5
 #: tiles it may fly past the map's edge: more than a circle around a point on the edge needs
 EDGE_TILES = 24.0
 ORBIT_STEP = 0.55            # rad ahead on the circle the unit aims at
+#: attack runs (section 89)
+RUN_KINDS = ("guns", "barrels")
+RUN_LOOK = 3.0               # tiles ahead on the line it steers for while lining up
+RUN_CIRCLE = 1.15            # x its tightest turn: the circle it joins the line from
+RUN_OFF = 0.8                # tiles: farther off the line at its start it goes round again
+RUN_TURN = 0.3               # rad: ... or pointing this far off it
 
 
 def is_gunship(e) -> bool:
@@ -87,11 +100,17 @@ def spot_xy(b, i: int) -> Tuple[float, float]:
     return pt(b, data.AIRFIELD_SPOTS[i], data.AIRFIELD_APRON_Y)
 
 
-def slot_xy(b, s: int) -> Tuple[float, float]:
-    """A gunship's bay ``s``: it takes the ``BAY_SPOTS`` spots ``s`` .. ``s + 2``; it parks on
-    the middle one."""
-    s = max(0, min(len(data.AIRFIELD_SPOTS) - BAY_SPOTS, s))
-    return spot_xy(b, s + BAY_SPOTS // 2)
+def slot_xy(b, s: int, n: int = BAY_SPOTS) -> Tuple[float, float]:
+    """Bay ``s`` of a plane that takes the ``n`` spots from ``s`` on: it parks in their
+    middle."""
+    s = max(0, min(len(data.AIRFIELD_SPOTS) - n, s))
+    a, z = spot_xy(b, s), spot_xy(b, s + n - 1)
+    return ((a[0] + z[0]) / 2.0, a[1])
+
+
+def bay_of(u) -> int:
+    """Apron spots plane ``u`` takes."""
+    return u.defn.gunship.bay
 
 
 def approach_point(b) -> Tuple[float, float]:
@@ -117,25 +136,28 @@ def runway_busy(world, b, me) -> bool:
 
 
 def spots_used(world, b, me=None) -> set:
-    """Parking spots of airfield ``b`` that are taken: three for every gunship on (or
-    coming to) the apron, one for every helicopter that has landed there to reload."""
+    """Parking spots of airfield ``b`` that are taken: three for every gunship (two for a
+    Fire Bomber) on (or coming to) the apron, one for every helicopter that has landed there to reload."""
     used = set()
     for u in world.entities.values():
         if u.kind != "unit" or not u.alive or u is me:
             continue
         if u.defn.gunship is not None:
             if u.gs_home == b.id and u.gs_state in SLOT_STATES and u.gs_slot >= 0:
-                used.update(range(u.gs_slot, u.gs_slot + BAY_SPOTS))
+                used.update(range(u.gs_slot, u.gs_slot + bay_of(u)))
         elif u.dock_id == b.id and u.dock_spot >= 0:
             used.add(u.dock_spot)
     return used
 
 
-def free_slot(world, b, me=None) -> Optional[int]:
-    """The first bay (three free spots side by side) for a gunship, or None."""
+def free_slot(world, b, me=None, n: Optional[int] = None) -> Optional[int]:
+    """The first bay (``n`` free spots side by side; default: what ``me`` needs, else a
+    gunship's three), or None."""
+    if n is None:
+        n = bay_of(me) if me is not None else BAY_SPOTS
     used = spots_used(world, b, me)
-    for s in range(len(data.AIRFIELD_SPOTS) - BAY_SPOTS + 1):
-        if not any(i in used for i in range(s, s + BAY_SPOTS)):
+    for s in range(len(data.AIRFIELD_SPOTS) - n + 1):
+        if not any(i in used for i in range(s, s + n)):
             return s
     return None
 
@@ -150,9 +172,11 @@ def free_heli_spot(world, b, me=None) -> Optional[int]:
     return None
 
 
-def room(world, b) -> bool:
-    """Can the airfield take one more gunship (production waits otherwise)?"""
-    return free_slot(world, b) is not None
+def room(world, b, udef=None) -> bool:
+    """Can the airfield take one more plane (``udef``, default a gunship; production waits
+    otherwise)?"""
+    n = udef.gunship.bay if udef is not None else BAY_SPOTS
+    return free_slot(world, b, n=n) is not None
 
 
 def nearest_airfield(world, u):
@@ -189,7 +213,7 @@ def park(u, b) -> None:
     u.gs_state = PARKED
     u.gs_t = 0.0
     u.gs_go = False
-    u.x, u.y = slot_xy(b, u.gs_slot)
+    u.x, u.y = slot_xy(b, u.gs_slot, bay_of(u))
     u.angle = 0.0
     u.z = float(data.LANDED_ALTITUDE)
     u.target_id = None
@@ -200,8 +224,17 @@ def park(u, b) -> None:
 # commands (World.cmd_* hand gunships over; see World.split_gunships)
 # ---------------------------------------------------------------------------
 def cmd_orbit(world, u, x: float, y: float, follow: Optional[int] = None) -> None:
-    """Circle (x, y) - or follow target ``follow`` - shooting everything in reach."""
+    """Circle (x, y) - or follow target ``follow`` - shooting everything in reach.  A Fire
+    Bomber told to attack ``follow`` flies a run over it instead."""
     x, y = world.clamp_point(x, y)
+    if u.defn.bomber is not None and follow is not None:
+        t = world.get(follow)
+        kind = run_load(u)
+        if t is not None and not t.air_layer:
+            cmd_run(world, u, kind, x, y, math.atan2(y - u.y, x - u.x))
+            return
+        follow = None
+    clear_run(u)
     u.gs_orbit = (x, y)
     u.gs_follow = follow
     u.target_id = None
@@ -222,6 +255,7 @@ def cmd_orbit(world, u, x: float, y: float, follow: Optional[int] = None) -> Non
 
 def cmd_stop(world, u) -> None:
     """Stop: circle where it is (an airborne gunship), or stay parked."""
+    clear_run(u)
     u.gs_follow = None
     u.gs_back = None
     u.gs_go = False
@@ -235,6 +269,7 @@ def cmd_land(world, u, back: bool = False) -> bool:
     """LAND / RELOAD: back to the airfield, refuel and reload.  ``back`` (RELOAD): then fly
     out to the circle again.  Returns False when there is no airfield."""
     st = u.gs_state
+    clear_run(u)
     if st in GROUND:
         if st in (REFUEL, TAXI_IN, ROLLIN):
             u.gs_back = u.gs_orbit if back else None
@@ -251,7 +286,132 @@ def cmd_land(world, u, back: bool = False) -> bool:
 
 def _must_return(u, world) -> bool:
     d = u.defn.gunship
-    return u.gs_fuel <= d.bingo * d.fuel or u.ammo <= 0
+    return u.gs_fuel <= d.bingo * d.fuel or (u.ammo <= 0 and u.bombs <= 0)
+
+
+# -- attack runs of the Fire Bomber (section 89) ------------------------------
+def load_of(u, kind: str) -> int:
+    """Rounds / barrels left for a ``kind`` run."""
+    return u.ammo if kind == "guns" else u.bombs
+
+
+def run_load(u) -> str:
+    """The run a plain attack order flies: the guns first, then the barrels."""
+    return "guns" if u.ammo > 0 or u.bombs <= 0 else "barrels"
+
+
+def clear_run(u) -> None:
+    u.gs_run = ""
+    u.gs_run_pos = None
+    u.gs_run_phase = ""
+    u.gs_run_i = 0
+
+
+def cmd_run(world, u, kind: str, x: float, y: float, angle: float) -> bool:
+    """Fly a ``kind`` run (:data:`RUN_KINDS`) along the line through (x, y) in direction
+    ``angle``.  On the ground, or on its way home with nothing left, it does so once it is
+    refuelled and reloaded; False: this load is spent while the other one is not (go home
+    first)."""
+    if u.defn.bomber is None or kind not in RUN_KINDS:
+        return False
+    home_first = u.gs_state in (ROLLIN, TAXI_IN, REFUEL) or (
+        u.gs_state in AIRBORNE and _must_return(u, world))
+    if load_of(u, kind) <= 0 and not home_first:
+        return False
+    x, y = world.clamp_point(x, y)
+    u.gs_follow = None
+    u.target_id = None
+    u.gs_orbit = (x, y)
+    u.gs_run = kind
+    u.gs_run_pos = (x, y)
+    u.gs_run_dir = math.atan2(math.sin(angle), math.cos(angle))
+    u.gs_run_phase = "approach"
+    u.gs_run_i = 0
+    if u.gs_state == PARKED:
+        u.gs_go = True
+    elif home_first:
+        u.gs_back = (x, y)
+        if u.gs_state == AIR:
+            u.gs_state = RETURN
+    elif u.gs_state in (RETURN, HOLD, FINAL):
+        u.gs_state = AIR
+        u.gs_back = None
+    return True
+
+
+def _update_run(u, world, dt: float) -> None:
+    """One tick of an attack run: to the point before the line, line up, then attack."""
+    from .entities import angdiff
+    b = u.defn.bomber
+    cx, cy = u.gs_run_pos
+    c, s = math.cos(u.gs_run_dir), math.sin(u.gs_run_dir)
+    half = b.length_px(u.gs_run) / 2.0
+    lead = (b.gun_lead * TILE if u.gs_run == "guns"
+            else 0.8 * u.defn.speed * data.BOMB_FALL_TIME)
+    start = -half - lead                    # along the line: where the attack begins
+    dx, dy = u.x - cx, u.y - cy
+    along, off = dx * c + dy * s, -dx * s + dy * c
+    if u.gs_run_phase == "approach":
+        ix = start - b.line_up * TILE
+        turned = abs(angdiff(u.angle, u.gs_run_dir))
+        # on the line before its start and pointing along it: no (more) detour
+        if along < start - TILE and abs(off) < TILE and turned < 0.5:
+            u.gs_run_phase = "line"
+            return
+        # it has to pass the point before the line in the line's direction, so it flies
+        # there on a circle that touches the line in that point (on its own side of it)
+        side = 1 if off >= 0.0 else -1
+        r = RUN_CIRCLE * u.defn.speed / u.defn.turn_rate
+        px, py = cx + ix * c - side * r * s, cy + ix * s + side * r * c
+        ex, ey = u.x - px, u.y - py
+        d = math.hypot(ex, ey)
+        phi = math.atan2(ey, ex)
+        phi += side * (math.acos(r / d) if d > 1.15 * r else ORBIT_STEP)
+        _steer(u, world, px + r * math.cos(phi), py + r * math.sin(phi), dt)
+        return
+    aim = along + RUN_LOOK * TILE
+    _steer(u, world, cx + aim * c, cy + aim * s, dt)
+    if u.gs_run_phase == "line":
+        if along < start:
+            return
+        if abs(off) > RUN_OFF * TILE or abs(angdiff(u.angle, u.gs_run_dir)) > RUN_TURN:
+            u.gs_run_phase = "approach"     # not on the line: go round again
+            return
+        u.gs_run_phase = "attack"
+        u.gs_run_i = 0
+        world.emit("bomber_run", pid=u.owner, id=u.id, run=u.gs_run, x=u.x, y=u.y)
+    if u.gs_run == "guns":
+        _strafe(u, world, b, along + lead, half, c, s)
+    else:
+        _drop_barrels(u, world, b, along + lead, half, c, s)
+
+
+def _strafe(u, world, b, at: float, half: float, c: float, s: float) -> None:
+    """Rounds strike the line up to ``at`` (px from its centre), one from each gun."""
+    cx, cy = u.gs_run_pos
+    pairs = max(1, u.defn.ammo // 2)
+    step = 2.0 * half / pairs
+    while u.ammo > 0 and u.gs_run_i < pairs and -half + u.gs_run_i * step <= at:
+        p = -half + u.gs_run_i * step
+        for side in (-1, 1):
+            if u.ammo > 0:
+                q = side * b.gun_gap
+                world.strafe_shot(u, b.gun, cx + p * c - q * s, cy + p * s + q * c, side)
+                u.ammo -= 1
+        u.gs_run_i += 1
+    if u.ammo <= 0 or u.gs_run_i >= pairs:
+        clear_run(u)
+
+
+def _drop_barrels(u, world, b, at: float, half: float, c: float, s: float) -> None:
+    cx, cy = u.gs_run_pos
+    while u.bombs > 0 and -half + u.gs_run_i * b.spacing * TILE <= at:
+        p = -half + u.gs_run_i * b.spacing * TILE
+        world.drop_barrel(u, b.barrel, cx + p * c, cy + p * s, u.gs_run_i, b.barrels)
+        u.bombs -= 1
+        u.gs_run_i += 1
+    if u.bombs <= 0:
+        clear_run(u)
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +445,7 @@ def update(u, world, dt: float, scan: bool) -> None:
             world.kill(u, blast=True)
             return
         if world.storm_on and st == AIR and home is not None:
+            clear_run(u)
             u.gs_back = None                # the sandstorm calls it home
             u.gs_state = st = RETURN
     if st == PARKED:
@@ -355,7 +516,7 @@ def _update_parked(u, world, home, d, dt: float) -> None:
 
 def _update_taxi_out(u, world, home, d, dt: float) -> None:
     u.gs_t += dt
-    a, b = slot_xy(home, u.gs_slot), runway_start(home)
+    a, b = slot_xy(home, u.gs_slot, bay_of(u)), runway_start(home)
     f = _ease(u.gs_t / d.taxi_time)
     u.x, u.y = _lerp(a, b, f)
     _face(u, a, b)
@@ -404,7 +565,7 @@ def _update_rollin(u, world, home, d, dt: float) -> None:
 def _update_taxi_in(u, world, home, d, dt: float) -> None:
     u.gs_t += dt
     a = runway_end(home)
-    b = slot_xy(home, u.gs_slot if u.gs_slot >= 0 else 0)
+    b = slot_xy(home, u.gs_slot if u.gs_slot >= 0 else 0, bay_of(u))
     f = _ease(u.gs_t / d.taxi_time)
     u.x, u.y = _lerp(a, b, f)
     _face(u, a, b)
@@ -421,7 +582,7 @@ def _update_taxi_in(u, world, home, d, dt: float) -> None:
 def _update_refuel(u, world, home, d, dt: float) -> None:
     """Pay ``refuel_cost`` oil (it waits without), then ``refuel_time`` s of work."""
     u.z = float(data.LANDED_ALTITUDE)
-    need = u.gs_fuel < d.fuel - 0.5 or u.ammo < u.ammo_max
+    need = u.gs_fuel < d.fuel - 0.5 or u.ammo < u.ammo_max or u.bombs < u.bombs_max
     if not need:
         if _repair(u, world, d, dt):
             u.gs_wait = "repair"
@@ -468,6 +629,7 @@ def _repair(u, world, d, dt: float) -> bool:
 def _finish_refuel(u, world, d) -> None:
     u.gs_fuel = d.fuel
     u.ammo = u.ammo_max
+    u.bombs = u.bombs_max
     u.gs_wait = ""
     u.gs_state = PARKED
     u.gs_t = 0.0
@@ -510,6 +672,19 @@ def _circle_point(u, cx: float, cy: float, r: float, turn: int = 1) -> Tuple[flo
 
 def _update_air(u, world, home, d, dt: float, scan: bool) -> None:
     _climb(u, dt)
+    if u.defn.bomber is not None:
+        u.target_id = None                  # its guns only fire in a run
+        if u.gs_run and u.gs_run_phase != "attack" and load_of(u, u.gs_run) <= 0:
+            clear_run(u)
+        if u.gs_run:
+            # (only a lack of fuel breaks a run off, and never the attack itself)
+            if u.gs_run_phase != "attack" and home is not None and (
+                    _must_return(u, world) or _fuel_short(u, home, d)):
+                u.gs_back = u.gs_orbit      # it flies the run after the refuel
+                u.gs_state = RETURN
+                return
+            _update_run(u, world, dt)
+            return
     fol = world.get(u.gs_follow) if u.gs_follow is not None else None
     if fol is not None and fol.alive and (fol.owner == u.owner
                                           or world.is_visible_to(fol, u.owner)):
@@ -525,7 +700,8 @@ def _update_air(u, world, home, d, dt: float, scan: bool) -> None:
         u.gs_engaged = True                 # the battle zone: auto attack is on from here
     _aim(u, world, scan, u.gs_engaged or u.gs_auto, fol)
     if home is not None and (_must_return(u, world) or _fuel_short(u, home, d)):
-        u.gs_back = u.gs_orbit              # refuel, then back out to the circle
+        # refuel, then back out to the circle (a Fire Bomber waits for its next run)
+        u.gs_back = u.gs_orbit if u.defn.bomber is None else None
         u.gs_state = RETURN
 
 
@@ -601,6 +777,9 @@ def _aim(u, world, scan: bool, allowed: bool, follow) -> None:
     reach - the latter only when ``allowed`` (auto attack: in the battle zone, or AUTO ATTACK
     on its way) and on a ``scan`` tick; without it a gunship holds its fire unless it was
     told what to attack."""
+    if u.defn.bomber is not None:
+        u.target_id = None                  # (attack runs only)
+        return
     if not allowed and (follow is None or not follow.alive):
         t0 = world.get(u.target_id) if u.target_id is not None else None
         if t0 is None or u.auto_target:

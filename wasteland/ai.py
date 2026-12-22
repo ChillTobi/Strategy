@@ -146,7 +146,8 @@ PROFILES: Dict[str, dict] = {
         navy_save=120.0,        # s after ``navy_after`` from which the harbor is saved for
         # -- section 84: the Scrap Airfield and its Gunships (Raiders only)
         gunships=1,             # gunships kept
-        airfield_after=1200.0,  # earliest airfield (needs the com station and the science center)
+        fire_bombers=1,         # section 89: Fire Bombers kept
+        airfield_after=1200.0,  # earliest airfield (needs the com station)
         gunship_hp=0.6,        # a sortie is broken off below this share of the hp
         sea_mines=0,            # sea mines kept lying (Coalition, Sea Mines upgrade)
         navy_sweep=False,       # section 69: ready ships patrol toward the enemy for targets
@@ -201,7 +202,7 @@ PROFILES: Dict[str, dict] = {
         lift_reinforce=True, lift_evacuate=False, lift_commando=False,
         boats=2, harbor_after=480.0,
         warships=3, navy_after=330.0, navy_save=60.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
-        navy_shared=40.0, gunships=1, airfield_after=780.0, gunship_hp=0.6,
+        navy_shared=40.0, gunships=1, fire_bombers=1, airfield_after=780.0, gunship_hp=0.6,
         navy_sweep=True, outposts=1, aa_posts=2, aa_after=660.0,
         convoy_escorts=1, convoy_always=False,
         aux_corvettes=1, aux_after=0.0, aux_train=True, aux_spare=False,
@@ -244,7 +245,7 @@ PROFILES: Dict[str, dict] = {
         lift_reinforce=True, lift_evacuate=True, lift_commando=True,
         boats=3, harbor_after=360.0,
         warships=5, navy_after=300.0, navy_save=60.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
-        navy_shared=40.0, gunships=2, airfield_after=600.0, gunship_hp=0.6,
+        navy_shared=40.0, gunships=2, fire_bombers=2, airfield_after=600.0, gunship_hp=0.6,
         navy_sweep=True, outposts=1, aa_posts=3, aa_after=480.0,
         convoy_escorts=2, convoy_always=True,
         aux_corvettes=2, aux_after=0.0, aux_train=True, aux_spare=True,
@@ -516,6 +517,14 @@ GUNSHIP_SPARE = 400.0
 #: s a sortie circles one target at most; s before a spot without targets is tried again
 GUNSHIP_JOB_S = 100.0
 GUNSHIP_RETRY = 180.0
+#: section 89, Fire Bombers: radius (tiles) of a group a run is flown over, the least worth
+#: (oil) of its units, s without one before a known oil rig is set on fire instead, and the
+#: s a crew waits between two looks for a target
+BOMBER_GROUP = 3.5
+BOMBER_WORTH = 500.0
+BOMBER_RIG_AFTER = 150.0
+BOMBER_LOOK = 2.0
+BOMBER_STATS = ("built", "lost", "gun_runs", "barrel_runs", "retreats")
 #: statistics (saved under "gunships")
 GUNSHIP_STATS = ("built", "lost", "sorties", "defences", "retreats", "first_t")
 #: oil kept besides a further warship's price
@@ -1306,6 +1315,12 @@ class AIController:
         self.gs_wait_t: Optional[float] = None       # no safe target since
         self.gs_tried: List[list] = []               # [x, y, time] sorties that are done
         self.gs_stats = {k: (-1.0 if k.endswith("_t") else 0) for k in GUNSHIP_STATS}
+        # --- section 89: Fire Bombers ---
+        self.fb_ids: set = set()                     # own ones (ids)
+        self.fb_next_t = 0.0                         # earliest replacement order
+        self.fb_look_t = 0.0                         # next look for a target
+        self.fb_wait_t: Optional[float] = None       # no target since
+        self.fb_stats = {k: 0 for k in BOMBER_STATS}
         # --- section 61: sea oil (naval refinery, sea oil rigs, oil tankers) ---
         self.sea_fids: List[int] = []                # offshore fields pumped / planned (in order)
         self.sea_rigs: Dict[int, list] = {}          # field id -> [own sea rig id, finished 0/1]
@@ -2192,7 +2207,8 @@ class AIController:
         if island:
             # section 47: transports are the only way over the water
             heli_after = min(heli_after, p["airlift_after"] - 120.0)
-        if c["heliport"] == 0 and t >= heli_after:
+        if c["heliport"] == 0 and t >= heli_after and \
+                data.building_available(self.faction, "heliport"):
             # optional at first, then saved for (helicopters scout and raid)
             want.append(("heliport", t >= heli_after + 120 and pumping >= 2))
         elif island and c["heliport"] == 1 and self.difficulty == "hard" and self.lift_trips:
@@ -2720,7 +2736,10 @@ class AIController:
         high = self._has_levels() and role != "main_building" and \
             (role in DEFENSE_VALUE or role in AIR_DEFENSE_VALUE)
         cap = 24 if high else 12
-        for sx, sy, r in ((ax, ay, radius), (hx, hy, 20)):
+        rounds = [(ax, ay, radius), (hx, hy, 20)]
+        if role == "airfield":
+            rounds.append((hx, hy, 34))     # 5x4 tiles: a full base puts it further out
+        for sx, sy, r in rounds:
             best = None
             bests = 1e18
             found = 0
@@ -2933,8 +2952,8 @@ class AIController:
             depth = self.prof["queue_depth"]
             best = None
             for b in producers:
-                if b.role == "airfield" and role != "gunship":
-                    continue            # (its apron belongs to the gunships)
+                if b.role == "airfield" and b.queue and role not in ("gunship", "bomber"):
+                    continue            # (a helicopter never delays the planes)
                 if role in b.defn.produces and len(b.queue) < depth and \
                         w.can_produce(self.pid, role)[0]:
                     if best is None or len(b.queue) < len(best.queue) or (
@@ -2975,6 +2994,9 @@ class AIController:
             return
         # --- gunships (section 84) ---
         if self._train_gunship(reserve, defending, queued, free_producer):
+            return
+        # --- Fire Bombers (section 89) ---
+        if self._train_fire_bomber(reserve, defending, queued, free_producer):
             return
         # --- heavy helicopters (bombers / transports) from spare oil ---
         if self._train_heavy_heli(reserve, defending, queued, free_producer):
@@ -3465,6 +3487,7 @@ class AIController:
             self._manage_ferry()        # (island mode: the airlift replaces it)
         self._manage_bombers(threatened)
         self._manage_gunships(threatened)
+        self._manage_fire_bombers(threatened)
         self._manage_missiles(threatened)
         # feature update 3: abilities
         self._home_engineers(home)
@@ -5822,14 +5845,39 @@ class AIController:
 
     # -- gunships (section 84) ---------------------------------------------------
     def _airfield_due(self, c) -> bool:
-        return (data.building_available(self.faction, "airfield") and
-                int(self.prof.get("gunships", 0)) > 0 and c.get("airfield", 0) == 0
-                and c["com_station"] > 0 and c["science_center"] > 0
-                and self.time >= self.prof["airfield_after"])
+        """The first airfield, or (section 89) a second one when the first cannot park all
+        the planes wanted."""
+        n = c.get("airfield", 0)
+        if not data.building_available(self.faction, "airfield") or c["com_station"] <= 0 \
+                or self.time < self.prof["airfield_after"]:
+            return False
+        want = self._plane_spots(int(self.prof.get("gunships", 0)),
+                                 int(self.prof.get("fire_bombers", 0)))
+        if n == 0:
+            return want > 0
+        return n == 1 and want > len(data.AIRFIELD_SPOTS) and c["science_center"] > 0 and \
+            self.time >= self.prof["airfield_after"] + 2 * BIG_WAIT_S and \
+            self.world.players[self.pid].oil > \
+            1.5 * data.building_def(self.faction, "airfield").cost
+
+    def _plane_spots(self, ships: int, bombers: int) -> int:
+        """Apron spots that many gunships and Fire Bombers need."""
+        return sum(n * data.unit_def("raiders", r).gunship.bay
+                   for r, n in (("gunship", ships), ("bomber", bombers)))
+
+    def _plane_fits(self, role: str, queued) -> bool:
+        """Can every plane still land when one more ``role`` is built?"""
+        n = {r: queued(r) + sum(1 for u in self.world.units_of(self.pid)
+                                if u.alive and u.role == r) for r in ("gunship", "bomber")}
+        n[role] += 1
+        fields = sum(1 for b in self.world.buildings_of(self.pid)
+                     if b.role == "airfield" and b.complete)
+        return self._plane_spots(n["gunship"], n["bomber"]) <= \
+            fields * len(data.AIRFIELD_SPOTS)
 
     def _gunships(self) -> list:
         return [u for u in self.world.units_of(self.pid)
-                if u.alive and u.defn.gunship is not None]
+                if u.alive and u.defn.gunship is not None and u.defn.bomber is None]
 
     def _sync_gunships(self) -> list:
         """Adopt new gunships, forget lost ones (a replacement waits)."""
@@ -5859,7 +5907,8 @@ class AIController:
                 not self._save_for_big(self.prof["airfield_after"]):
             return False
         b = free_producer("gunship")
-        if b is None or not gunship.room(self.world, b):
+        if b is None or not gunship.room(self.world, b) or \
+                not self._plane_fits("gunship", queued):
             return False
         cost = data.unit_def(self.faction, "gunship").cost
         spare = self.world.players[self.pid].oil - reserve
@@ -5869,6 +5918,144 @@ class AIController:
         elif spare < cost + data.unit_def(self.faction, "gunship").gunship.refuel_cost:
             return False
         return bool(self.world.cmd_train(b.id, "gunship"))
+
+    # -- Fire Bombers (section 89) ------------------------------------------------
+    def _train_fire_bomber(self, reserve, defending, queued, free_producer) -> bool:
+        """Keep ``fire_bombers`` Fire Bombers: the first one is saved for."""
+        want = int(self.prof.get("fire_bombers", 0))
+        if want <= 0 or defending or not data.unit_available(self.faction, "bomber"):
+            return False
+        have = len(self._sync_fire_bombers()) + queued("bomber")
+        if have >= want or self.time < self.fb_next_t or \
+                not self._save_for_big(self.prof["airfield_after"]):
+            return False
+        b = free_producer("bomber")
+        ud = data.unit_def(self.faction, "bomber")
+        if b is None or not gunship.room(self.world, b, ud) or \
+                not self._plane_fits("bomber", queued):
+            return False
+        spare = self.world.players[self.pid].oil - reserve
+        if spare < ud.cost + (ud.gunship.refuel_cost if have else 0):
+            return have == 0            # save up for the first one
+        return bool(self.world.cmd_train(b.id, "bomber"))
+
+    def _sync_fire_bombers(self) -> list:
+        planes = [u for u in self.world.units_of(self.pid)
+                  if u.alive and u.defn.bomber is not None]
+        ids = {u.id for u in planes}
+        lost = len(self.fb_ids - ids)
+        if lost:
+            self.fb_stats["lost"] += lost
+            self.fb_next_t = self.time + 2.0 * self.prof["heavy_gap"]
+        self.fb_stats["built"] += len(ids - self.fb_ids)
+        self.fb_ids = ids
+        return planes
+
+    def _fire_bomber_target(self, u, threatened: bool):
+        """``(x, y, angle, kind)`` of the best run for ``u``: the most valuable group of
+        enemy ground units in sight whose air defence is acceptable; the line lies along
+        the group.  None: no such group."""
+        w = self.world
+        foes = [e for e in w.entities.values()
+                if e.alive and e.kind == "unit" and not e.is_air and not e.defn.is_object
+                and not e.defn.naval and e.carried_by is None and w.hostile(e.owner, self.pid)
+                and w.is_visible_to(e, self.pid)]
+        limit = self.prof["bomb_danger"]
+        r = BOMBER_GROUP * TILE
+        best, bests = None, 0.0
+        for c in foes:
+            group = [e for e in foes if _dist(e.x, e.y, c.x, c.y) <= r]
+            hard = sum(e.defn.cost for e in group if e.armor in ("medium", "heavy"))
+            worth = sum(e.defn.cost for e in group)
+            gx = sum(e.x for e in group) / len(group)
+            gy = sum(e.y for e in group) / len(group)
+            home = threatened and _dist(gx, gy, *self._base_centre()) < 22 * TILE
+            if worth < BOMBER_WORTH * (0.5 if home else 1.0):
+                continue
+            # not on top of the own troops
+            if any(v.alive and not v.is_air and _dist(v.x, v.y, gx, gy) < 2.5 * TILE
+                   for v in w.units_of(self.pid)):
+                continue
+            danger = self._air_danger(gx, gy, u.x, u.y) * (0.5 if home else 1.0)
+            if danger > limit:
+                continue
+            score = worth * (1.6 if home else 1.0) / (1.0 + danger / 40.0) / \
+                (1.0 + _dist(gx, gy, u.x, u.y) / (60 * TILE))
+            if score <= bests:
+                continue
+            # the line along the group: its main axis, flown away from the plane
+            sxx = sum((e.x - gx) ** 2 for e in group)
+            syy = sum((e.y - gy) ** 2 for e in group)
+            sxy = sum((e.x - gx) * (e.y - gy) for e in group)
+            ang = 0.5 * math.atan2(2.0 * sxy, sxx - syy) if sxx + syy > TILE * TILE else \
+                math.atan2(gy - u.y, gx - u.x)
+            if math.cos(ang) * (gx - u.x) + math.sin(ang) * (gy - u.y) < 0.0:
+                ang += math.pi
+            want = "guns" if hard >= 0.5 * worth else "barrels"
+            if gunship.load_of(u, want) <= 0:
+                want = "barrels" if want == "guns" else "guns"
+            best, bests = (gx, gy, ang, want), score
+        return best
+
+    def _fire_bomber_rig(self, u):
+        """Without a group for a while: barrels onto a known enemy oil rig."""
+        if u.bombs <= 0:
+            return None
+        best, bestd = None, None
+        for bid in sorted(self.known_buildings):
+            v = self.known_buildings[bid]
+            if v[0] != "oil_rig" or self._air_danger(v[1], v[2], u.x, u.y) > \
+                    self.prof["bomb_danger"]:
+                continue
+            d = _dist(v[1], v[2], u.x, u.y)
+            if bestd is None or d < bestd:
+                best, bestd = (v[1], v[2], math.atan2(v[2] - u.y, v[1] - u.x), "barrels"), d
+        return best
+
+    def _manage_fire_bombers(self, threatened: bool) -> None:
+        """Order attack runs (section 89); home when shot up, before a storm or when
+        there is nothing to attack.  They return by themselves with both loads spent."""
+        w = self.world
+        planes = self._sync_fire_bombers()
+        if not planes:
+            self.fb_wait_t = None
+            return
+        now = self.time
+        clear = self._storm_state() == "clear"
+        look = clear and now >= self.fb_look_t
+        if look:
+            self.fb_look_t = now + BOMBER_LOOK
+        for u in planes:
+            if not clear:
+                if u.gs_state == gunship.AIR or u.gs_go:
+                    w.cmd_rearm([u.id])
+                    u.gs_go = False
+                continue
+            if u.gs_state == gunship.AIR and u.hp < self.prof["gunship_hp"] * u.max_hp \
+                    and u.gs_run_phase != "attack":
+                w.cmd_rearm([u.id])
+                self.fb_stats["retreats"] += 1
+                continue
+            if not look or u.gs_run or u.gs_state not in (gunship.PARKED, gunship.AIR):
+                continue
+            parked = u.gs_state == gunship.PARKED
+            if parked and (u.gs_go or u.hp < GUNSHIP_READY_HP * u.max_hp or
+                           w.players[self.pid].oil < u.defn.gunship.refuel_cost):
+                continue
+            got = self._fire_bomber_target(u, threatened)
+            if got is None:
+                if self.fb_wait_t is None:
+                    self.fb_wait_t = now
+                if parked and now - self.fb_wait_t >= BOMBER_RIG_AFTER:
+                    got = self._fire_bomber_rig(u)
+            if got is None:
+                if not parked:
+                    w.cmd_rearm([u.id])
+                continue
+            x, y, ang, kind = got
+            if w.cmd_bomber_run([u.id], kind, x, y, ang):
+                self.fb_wait_t = None
+                self.fb_stats["gun_runs" if kind == "guns" else "barrel_runs"] += 1
 
     def _gunship_threat(self) -> Optional[Tuple[float, float]]:
         """Centre of the ground attackers at the base (the one nearest to it)."""
@@ -8315,7 +8502,7 @@ class AIController:
                 if e.owner in enemies and e.kind == "unit" and e.alive and e.is_air:
                     self.aux_air_t = now
                     return
-        if not any(v[0] == "heliport" and self._kb_owner(bid, v) in enemies
+        if not any(v[0] in AIR_BASES and self._kb_owner(bid, v) in enemies
                    for bid, v in self.known_buildings.items()):
             return
         n = 0
@@ -11367,7 +11554,7 @@ class AIController:
         elif kind == "airport":
             w = self.world
             air = any(u.is_air for u in w.units_of(self.pid)) or \
-                w.has_building(self.pid, "heliport")
+                any(w.has_building(self.pid, r) for r in AIR_BASES)
             v = v if air else 0.4
         elif kind == "nuclear" and not self.prof.get("uranium", False):
             v = 0.5
@@ -12373,6 +12560,9 @@ class AIController:
                          "ids": sorted(self.gs_ids), "next_t": self.gs_next_t,
                          "wait_t": self.gs_wait_t, "tried": [list(t) for t in self.gs_tried],
                          "stats": dict(self.gs_stats)},
+            "fire_bombers": {"ids": sorted(self.fb_ids), "next_t": self.fb_next_t,
+                             "look_t": self.fb_look_t, "wait_t": self.fb_wait_t,
+                             "stats": dict(self.fb_stats)},
             "navy": {
                 "on": self.navy_on, "why": self.navy_why,
                 "pt": list(self.navy_pt) if self.navy_pt is not None else None,
@@ -12593,6 +12783,7 @@ class AIController:
         _load_islands(ai, d)
         _load_navy(ai, d.get("navy"))
         _load_gunships(ai, d.get("gunships"))
+        _load_fire_bombers(ai, d.get("fire_bombers"))
         _load_seaoil(ai, d.get("seaoil"))
         _load_mortar(ai, d.get("mortar"))
         return ai
@@ -12752,6 +12943,22 @@ def _load_gunships(ai: "AIController", n) -> None:
         for k in GUNSHIP_STATS:
             if _num(st.get(k)):
                 ai.gs_stats[k] = st[k]
+
+
+def _load_fire_bombers(ai: "AIController", n) -> None:
+    """Fire Bomber state (section 89); older or broken saves load the defaults."""
+    if not isinstance(n, dict):
+        return
+    raw = n.get("ids")
+    ai.fb_ids = {int(v) for v in raw if _num(v)} if isinstance(raw, list) else set()
+    ai.fb_next_t = float(n["next_t"]) if _num(n.get("next_t")) else 0.0
+    ai.fb_look_t = float(n["look_t"]) if _num(n.get("look_t")) else 0.0
+    ai.fb_wait_t = float(n["wait_t"]) if _num(n.get("wait_t")) else None
+    st = n.get("stats")
+    if isinstance(st, dict):
+        for k in BOMBER_STATS:
+            if _num(st.get(k)):
+                ai.fb_stats[k] = int(st[k])
 
 
 def _load_navy(ai: "AIController", n) -> None:
