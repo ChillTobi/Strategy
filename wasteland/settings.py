@@ -102,6 +102,13 @@ def saves_dir() -> str:
     return d
 
 
+def screenshots_dir() -> str:
+    """Where F12 puts its pictures."""
+    d = os.path.join(user_dir(), "screenshots")
+    _makedirs(d)
+    return d
+
+
 #: limits for values read from settings.json
 RESOLUTION_MIN = (1024, 600)
 RESOLUTION_MAX = (7680, 4320)

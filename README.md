@@ -571,6 +571,7 @@ The context panel shows:
 | Delete | Sell the selected building, or the unit parked on the repair pad (press twice) |
 | Esc | Cancel building or wall placement, a target mode (and a locked missile target), a sell confirmation or a selection box, otherwise open the pause menu |
 | P, Pause, F10 | Pause menu |
+| F12 | **Screenshot**: saves the screen as a PNG in `~/.wasteland_command/screenshots` (works in menus too) |
 | F5 / F9 | Quick-save / quick-load (F9 also works on the victory/defeat screen) |
 | Enter | Multiplayer: open the chat box, Enter again sends (Shift+Enter: write to everybody) |
 | Tab | Multiplayer chat box: switch between "to team" and "to all" |

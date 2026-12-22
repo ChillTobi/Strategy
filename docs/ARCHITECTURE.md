@@ -5956,3 +5956,10 @@ horn.
 Request: "Thd corvette keeps it's diesel sound and has heavy armor." The
 Corvette is back on `SHIP_LOOP` (`_WATER_BED_ROLES` is empty) and its armour
 class is `heavy` (was medium); hp unchanged.
+
+## 84. Screenshots with F12
+Request: "Screenshots can be made with f12". `App.dispatch` catches F12 before
+any scene (game, menus, chat box) and `App.step` saves the frame just drawn
+with `save_screenshot` to `settings.screenshots_dir()` (time-stamped PNG, a
+counter for several within one second). The confirmation is drawn after the
+capture, so it never shows up in a picture.
