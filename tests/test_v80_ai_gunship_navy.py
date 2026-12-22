@@ -1,4 +1,4 @@
-"""Section 80: the AI builds the airfield and gunships, starts its navy earlier and
+"""section 84: the AI builds the airfield and gunships, starts its navy earlier and
 trains Longbows for its anti-air posts."""
 import json
 

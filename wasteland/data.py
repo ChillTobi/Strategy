@@ -199,6 +199,9 @@ class WeaponDef:
     indirect: bool = False       # lobbed over walls (artillery, rocket truck, catapult,
                                  # bombs, missiles); every other weapon is blocked by walls
     naval_only: bool = False     # torpedoes: only ships and buildings standing in the water
+    surface_only: bool = False   # a submarine fires it only on the surface (deck rocket)
+    boost: float = 0.0           # s the rocket first climbs straight up (vertical launch);
+                                 # such a weapon needs no aiming of the hull
     #: fires only at a target an own sniper designates (the Longbow's extra rockets)
     designated_only: bool = False
     #: px: every shot lands at a random point within this radius around the aim point
@@ -300,6 +303,11 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=22, turret=True, homing=False, splash_falloff=0.8, indirect=True),
     WeaponDef("torpedo", "Torpedo", 150, 8.0, 5.0, "torpedo", "torpedo", 150,
               splash=20.0, naval_only=True),
+    # the U-Boat's deck rocket (section 82): fired on the surface only, straight up out of
+    # its tube, then it homes in on a ground or an air target; the reach of a fortified
+    # Artillery (6.0 x 1.4 x 1.5 = 12.6 tiles, as the Gunship's guns)
+    WeaponDef("sub_rocket", "Deck Rocket", 90, 12.6, 5.0, "rocket", "rocket", 330,
+              targets_air=True, splash=18.0, indirect=True, surface_only=True, boost=0.6),
     WeaponDef("tower_cannon", "Tower Cannon", 85, 9.4, 2.2, "cannon", "shell", 480,
               splash=16, turret=True, homing=False),
     WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
@@ -1076,15 +1084,28 @@ _UNIT_BASE = {
                                  "Built at the {harbor}."),
     "u_boat": dict(category="vehicle", armor="medium", hp=550, speed=40, turn_rate=1.5,
                    sight=7, cost=1100, build_time=24, produced_at=("harbor",),
-                   weapons=("torpedo",), radius=16, naval=True, submarine=True,
+                   weapons=("torpedo", "sub_rocket"), radius=21, naval=True, submarine=True,
                    abilities=("dive",), factions=("raiders",),
                    description="Submarine, hidden under water and out of reach of ships. Its "
                                "first torpedo is fired submerged, then it surfaces (2 s) and "
                                "keeps firing homing torpedoes at ships and waterside "
-                               "buildings. DIVE takes 2 s and stops the fire. Only a recon "
-                               "scanner box or a sea mine finds it. Built at the {harbor}."),
+                               "buildings. On the surface it also fires a deck rocket at "
+                               "ground and air targets: it launches straight up and reaches "
+                               "as far as a fortified Artillery. DIVE takes 2 s and stops "
+                               "the fire. Only a recon scanner box or a sea mine finds it. "
+                               "Built at the {harbor}."),
     # transport boat (section 52): 5 vehicles or 20 infantry (a vehicle takes
     # BOAT_VEHICLE_SLOTS of the 20 slots); unarmed since naval update 3 (section 69)
+    # Raiders' Speed Boat (section 83): the fastest ship, the IFV's auto cannon
+    "speed_boat": dict(category="vehicle", armor="medium", hp=380, speed=74, turn_rate=2.8,
+                       sight=8, cost=800, build_time=14, produced_at=("harbor",),
+                       weapons=("ifv_cannon",), radius=12, naval=True,
+                       factions=("raiders",),
+                       description="Speed boat: by far the fastest ship, medium armour and "
+                                   "an auto cannon (as on the IFV) that hits ground, ships "
+                                   "and aircraft. Good for raids on tankers and for "
+                                   "hunting helicopters over the water. Built at the "
+                                   "{harbor}."),
     "landing_craft": dict(category="vehicle", armor="medium", hp=1000, speed=42,
                           turn_rate=1.4, sight=7, cost=1200, build_time=20,
                           produced_at=("harbor",), radius=18, naval=True,
@@ -1310,7 +1331,7 @@ _UNIT_NAMES = {
                       patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant",
                       flame_tank="Flame Tank", oil_tanker="Support Ship",
                       corvette="Corvette", u_boat="U-Boat",
-                      landing_craft="Landing Craft"),
+                      landing_craft="Landing Craft", speed_boat="Speed Boat"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
                     rocket_soldier="Tube Gunner", medic="Patcher",
                     mortar_team="Mortar Team", buggy="Dune Buggy", cannon_truck="Boomstick Truck",
@@ -1321,7 +1342,7 @@ _UNIT_NAMES = {
                     catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
                     sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Support Barge",
                     corvette="Corvette", u_boat="Dredger Sub",
-                    landing_craft="Scrap Ferry"),
+                    landing_craft="Scrap Ferry", speed_boat="Speed Boat"),
 }
 
 # faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
@@ -1333,6 +1354,9 @@ _FACTION_MODS = {
 }
 # the oil economy costs the same for both factions (no faction discount)
 _FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank", "landing_craft", "gunship")
+#: prices set by hand (user request): the Raiders' final oil cost, no faction discount
+_RAIDER_COSTS = {"heavy": 1500, "flame_tank": 1200, "aa_jeep": 600, "rocket_truck": 700,
+                 "buggy": 300}
 _FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir", "harbor",
                         "sea_oil_rig", "sea_wall", "airfield")
 
@@ -1409,14 +1433,14 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
             kw["damage_mult"] = dmg_m
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
+            raider_cost = _RAIDER_COSTS.get(role) if fid == "raiders" else None
             if role in ("light_heli", "heavy_heli") and fid == "raiders":
                 kw["produced_at"] = ("heliport", "airfield")   # the Scrap Airfield builds them too
             if role == "light_heli" and fid == "raiders":     # the Vulture is 10 % faster than the Hawk
                 kw["speed"] = _UNIT_BASE["light_heli"]["speed"] * 1.10
             if role == "heavy":
                 kw["weapons"] = _HEAVY_WEAPONS[fid]
-                if fid == "raiders":     # the Scrap Crawler cannot fortify (and keeps its old price)
-                    kw["cost"] = _round_cost(1200 * cost_m)
+                if fid == "raiders":     # the Scrap Crawler cannot fortify
                     kw["abilities"] = tuple(a for a in kw.get("abilities", ()) if a != "fortify")
                     kw["fortify"] = None
                 if fid == "coalition":   # section 38: one seat - a gunner, or an engineer who repairs it
@@ -1437,6 +1461,8 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
             if kw.get("trophy") is not None and fid not in _UPGRADE_BASE["trophy_system"].get(
                     "factions", FACTION_IDS):
                 kw["trophy"] = None     # no Trophy System for this faction (section 14)
+            if raider_cost is not None:
+                kw["cost"] = raider_cost
             kw["description"] = _faction_text(fid, kw.get("description", ""))
             out[(fid, role)] = UnitDef(role=role, faction=fid, name=_UNIT_NAMES[fid][role], **kw)
     return out
@@ -1614,7 +1640,7 @@ _BUILDING_BASE = {
     # naval update (section 45)
     "harbor": dict(footprint=(3, 3), hp=1600, cost=3500, build_time=32, power=-40, sight=10,
                    prereqs=("vehicle_factory",),
-                   produces=("oil_tanker", "landing_craft", "corvette", "u_boat"),
+                   produces=("oil_tanker", "landing_craft", "corvette", "u_boat", "speed_boat"),
                    weapons=("harbor_cannon",), abilities=("detect",), detector=DetectorDef(),
                    water_mode="shore", ship_repair=25.0, repair_cost=0.25, repair_value=3500,
                    description="Naval base: build it on the shore, partly in the water. "

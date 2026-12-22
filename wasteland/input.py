@@ -1159,7 +1159,7 @@ class InputController:
         if b is None or not b.complete or not b.weapons:
             return None
         t = self._target_entity(wx, wy)
-        if t is None or t.owner == self.pid or not b.can_attack(t):
+        if t is None or self.world.allied(t.owner, self.pid) or not b.can_attack(t):
             return None
         return t if gap(b, t) <= b.range_vs(t) else None
 
@@ -1168,7 +1168,7 @@ class InputController:
         (a flamethrower / catapult on a completed enemy rig - with ``force``
         (ATTACK command) any rig - that is not burning yet)?"""
         if (target is None or target.kind != "building"
-                or (target.owner == self.pid and not force)
+                or (not force and self.world.allied(target.owner, self.pid))
                 or target.role != "oil_rig" or not target.complete
                 or getattr(target, "burning", False)):
             return False
@@ -1327,7 +1327,7 @@ class InputController:
     def sabotage_target(self, wx: float, wy: float):
         """Visible enemy building under (wx, wy) the engineers can sabotage."""
         t = self._target_entity(wx, wy)
-        if t is not None and t.kind == "building" and t.owner != self.pid:
+        if t is not None and t.kind == "building" and self.world.hostile(t.owner, self.pid):
             return t
         return None
 
@@ -1564,7 +1564,7 @@ class InputController:
             return out
         falloff = getattr(wp, "splash_falloff", 1.0)
         for e in w.entities_in_radius(wx, wy, wp.splash):
-            if not e.alive or e.owner == self.pid or not w.is_visible_to(e, self.pid):
+            if not e.alive or w.allied(e.owner, self.pid) or not w.is_visible_to(e, self.pid):
                 continue
             if e.kind == "unit" and (e.is_air or e.defn.is_object):
                 continue
@@ -2929,7 +2929,7 @@ class InputController:
             return
         wx, wy = cam.screen_to_ground(*pos)
         t = self._target_entity(wx, wy)
-        target = t if t is not None and t.owner != self.pid else None
+        target = t if t is not None and self.world.hostile(t.owner, self.pid) else None
         if target is None and self.target_mode != "attack":
             return
         old = surf.get_clip()

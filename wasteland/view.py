@@ -1351,6 +1351,8 @@ class WorldRenderer:
                 continue
             a = getattr(p, "angle", 0.0)
             ca, sa = math.cos(a), math.sin(a)
+            if getattr(p, "boost_t", 0.0) > 0.0:
+                ca, sa = 0.0, -1.0          # vertical launch: nose up
             if kind == "bomb":
                 self._draw_bomb(surf, p, sx, sy, ox, oy, ca, sa)
             elif kind == "rocket" and getattr(p, "weapon_id", "") == "salvo_rocket":

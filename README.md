@@ -573,6 +573,46 @@ The context panel shows:
 | Esc | Cancel building or wall placement, a target mode (and a locked missile target), a sell confirmation or a selection box, otherwise open the pause menu |
 | P, Pause, F10 | Pause menu |
 | F5 / F9 | Quick-save / quick-load (F9 also works on the victory/defeat screen) |
+| Enter | Multiplayer: open the chat box, Enter again sends (Shift+Enter: write to everybody) |
+| Tab | Multiplayer chat box: switch between "to team" and "to all" |
+| Alt + left click | Multiplayer: mark a spot on the map or minimap for your team |
+| Alt + right click | Multiplayer: call for help at that spot (red marker) |
+
+## Multiplayer
+
+**MULTIPLAYER** in the main menu opens the game browser.
+
+- **Host a game:** type your name (and a password if you want one) and press
+  HOST A GAME. You get the lobby: set the map, add computer players, close
+  slots, and start the battle when everybody is in.
+- **Join a game:** games on your local network appear in the list by
+  themselves - pick one and press JOIN (or double-click it). For a host
+  elsewhere, type their address into "Host address". Over the internet the
+  host has to forward TCP port 47623 on their router (or use a VPN); there
+  is no central server.
+- **Lobby:** it looks like the New Game screen - players, map size, map
+  type, water, resources, weather, fog of war, seed and the map preview -
+  with the chat next to it. Only the host changes the map and the slots
+  (open, closed, computer player); every player picks a faction and a team. Players on the same
+  team do not shoot each other, share what they see, and win together. The
+  lobby chat is encrypted like all the game's network traffic; both sides
+  see the same three-word *safety code* if nobody sits in between.
+- **In the battle:**
+  - **Enter** opens the chat box and Enter sends the message. It goes to
+    your team by default; **Tab** switches to everybody (Shift+Enter opens
+    it that way). In a game where you have no human team-mate it starts on
+    "all".
+  - **Alt + left click** on the map or the minimap sets a yellow marker
+    your team sees for a few seconds; **Alt + right click** is the red
+    "needs help" marker. Both also appear as a chat line.
+  - The menu (Esc) does not pause the game. Network games cannot be saved.
+  - A player who leaves or loses the connection is replaced by a computer
+    player. If the host leaves, the game ends.
+  - A defeated player can stay and watch while their team fights on.
+- The computers play in lockstep: only commands are sent, so a 56k line is
+  enough, and every order takes about 0.2 s to start. If two computers ever
+  disagree about the battle, the host's state is copied to everybody
+  ("Connection resynchronised"). Everybody needs the same game version.
 
 ## Gameplay
 
@@ -822,7 +862,8 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | bulldozer | Dozer | Scrap Dozer | main building | 1000 / 900 | 600 / 510 | medium | 55 / 62 | Constructs buildings and walls (after a job it helps with unfinished own sites within 9 tiles); repairs buildings (25 hp/s x size, oil); **rams** enemy buildings (25 dmg/s, ram warhead; ordered only, never on its own); crushes infantry; **TANK (G)**: tanker mode (the bulldozer drives to your main building to change mode, either way) - carries 100 oil to a refinery, pumps 10% of any oil field, cannot build, bursts into flames when destroyed loaded (BUILD switches back once the oil is delivered); can hide in a full-health main building (right-click it) |
 | oil tanker (Support Ship) | Support Ship | Support Barge | harbor | 1000 / 900 | 800 / 680 | medium | 38 / 42 | **Ship** (sails on water only, slower than every vehicle). **TANKER MODE (G)**, changed only at an own Main Dock: **Tanker** hauls the oil of a Sea Oil Rig to a refinery standing in the water (1000 oil; right-click the rig, then the refinery; it then shuttles by itself), **up to 20% slower when loaded**, bursts like a loaded harvester when destroyed with oil on board; **Constructor** carries no oil (the switch is refused while oil is aboard: unload it first) but raises a crane that builds the Sea Oil Rig, **Cannon Towers in the water**, **Concrete Sea Walls**, a **Main Dock** on a shore, a **Refinery** (partly in the water, or on land next to open water) and **Oil Reservoirs in the water**, **repairs own buildings** (right-click a damaged one: 20 hp/s for a little oil) and **repairs own ships** within 3 tiles by itself (15 hp/s each, a little oil; not itself). Trophy System protects it |
 | corvette | Corvette (Coalition only) | - | harbor | 1800 / - | 650 / - | medium | 44 / - | **Ship**. A normal shell cannon (ground targets) that takes the **150mm Cannon** and **Advanced Artillery Shells** upgrades (SHELL button) and bombards sniper marks while sailing (FIRE AT MARK, rings 4 - 18.8 tiles). **MODULE (G)**, changed only at an own Main Dock: **Mining** - with **Sea Mines** it lays up to 3 sea mines, one at a time (**LAY MINE**, `;`), reloading costs **500 oil per mine**; **Auxiliary** - carries one **Longbow** or **Bastion** on the stern (right-click the corvette with it while the corvette touches a shore; **UNLOAD (U)** or **Alt+right-click** land puts it back ashore): a Longbow adds a vertical launcher (AA rocket against aircraft, ground rockets only on designated targets), a Bastion a second turret (its main cannon). The vehicle keeps its hit points and veterancy and goes down with the ship; back to Mining only with an empty deck. Trophy System protects it. Slower than any vehicle |
-| u boat | - | Dredger Sub (Raiders only) | harbor | - / 990 | - / 468 | medium | - / 45 | **Submarine**: hidden under water and out of reach of ships. The first homing torpedo (ships and waterside buildings only) is fired submerged, then it surfaces (2 s) and fires on; **DIVE / SURFACE** (`'`) takes 2 s and stops the fire; it dives by itself after 7 s without a target. Found only by a recon scanner box or a sea mine |
+| u boat | - | Dredger Sub (Raiders only) | harbor | - / 990 | - / 468 | medium | - / 45 | **Submarine**: hidden under water and out of reach of ships. On the surface it also fires a **deck rocket** at ground and air targets: it launches straight up and reaches 12.6 tiles, as far as a fortified Artillery. The first homing torpedo (ships and waterside buildings only) is fired submerged, then it surfaces (2 s) and fires on; **DIVE / SURFACE** (`'`) takes 2 s and stops the fire; it dives by itself after 7 s without a target. Found only by a recon scanner box or a sea mine |
+| speed boat | - | Speed Boat (Raiders only) | harbor | - / 720 | - / 323 | medium | - / 83 | **Fastest ship** by far (the other ships do 43-49). Auto cannon as on the IFV: ground, ships and aircraft. For raids on tankers and against helicopters over the water. |
 | landing craft | Landing Craft | Scrap Ferry | harbor | 1200 / 1200 | 1000 / 850 | medium | 42 / 47 | **Ship, transport.** Carries **5 vehicles or 20 infantry** (a vehicle takes the room of 4 soldiers, so e.g. 3 vehicles + 8 infantry); vehicles keep their own riders. Loads and unloads only at a **shore**: right-click it with ground units (or select it and right-click own units) - it sails to the shore nearest them and they get in there; **UNLOAD (U)** where it touches a shore, **Alt+right-click** land: sails to the nearest shore and puts everyone ashore. **Unarmed**; the Trophy System protects it. Everyone on board goes down with it |
 | harvester | Oil Harvester | Guzzler | factory | 1000 / 1000 | 900 / 765 | heavy / medium (Guzzler) | 60 / 67 | Carries 500 oil; crushes infantry; **explodes** when destroyed with oil on board (full load: 250 dmg at the centre, 2.5 tiles, blast warhead, own units too; a short fire); a loaded harvester right beside it (about 1.5 tiles) explodes as well - a chain reaction |
 | soldier | Trooper | Raider | barracks | 100 / 90 | 60 / 51 | infantry | 36 / 40 | Assault Rifle (8 dmg, 4.5 tiles, ground) |
@@ -831,13 +872,13 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | medic | Field Medic | - (Coalition only) | barracks | 150 | 45 | infantry | 38 | Heals 10 hp/s within 2.5 tiles (Advanced Medic Training: x1.6, 40% faster); Sidearm (3.2 dmg, 4 tiles, ground) |
 | sniper (Coalition only) | Sniper | - | barracks (needs com station) | 800 / 720 | 40 / 34 | infantry | 34 / 38 | Sniper Rifle (70 dmg, 13.5 tiles, ground, every 3 s; sniper warhead: deadly to infantry only); sight 14 tiles; hidden while standing still; **Mark** (2.5 tiles, stays until replaced or cleared) for fortified artillery; **Designate** one enemy ground unit within 20 tiles for a homing cruise missile (red laser dot; follows the target out of range) |
 | engineer | Combat Engineer | Wrecker | barracks | 500 / 450 | 50 / 42 | infantry | 36 / 40 | Sidearm (3.2 dmg, 4 tiles, ground); field repair of own vehicles 7.5 hp/s (free); **Sabotage**: destroys an enemy building after 5 s next to it (main building: -40% hp) |
-| buggy (Raiders only) | - | Dune Buggy | factory (one at the start) | - / 360 | - / 153 | light | - / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
+| buggy (Raiders only) | - | Dune Buggy | factory (one at the start) | - / 300 | - / 153 | light | - / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
 | patrol jeep (Coalition only) | Patrol Jeep | - | factory (one at the start) | 450 / - | 220 / - | light | 112 / - | Roof Machine Gun (10 dmg, 5 tiles, ground, turret); carries **2 infantry** (any type; bail out with half their health when it is destroyed); **MedVehicle** with exactly 2 medics on board + Advanced Medic Training: heals up to 5 own infantry within 3 tiles at 22.4 hp/s each; does not crush infantry |
 | cannon truck (artillery, Coalition only) | Artillery | - | factory (needs com station) | 900 / - | 420 / - | medium | 70 / - | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 2.1x range (12.6 tiles), half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 27 tiles, shells scatter over the mark (25% tighter than on a plain spot); **Stop Firing** toggle; crushes infantry |
-| aa jeep (Raiders only) | - | Flak Jeep | factory (needs com station) | - / 540 | - / 221 | light | - / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
-| heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1600 / 1080 | 800 / 680 | heavy / medium (Scrap Crawler) | 50 / 56 | C: Heavy Cannon (100 dmg, 8.45 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 8.45 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
+| aa jeep (Raiders only) | - | Flak Jeep | factory (needs com station) | - / 600 | - / 221 | light | - / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
+| heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1600 / 1500 | 800 / 680 | heavy / medium (Scrap Crawler) | 50 / 56 | C: Heavy Cannon (100 dmg, 8.45 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 8.45 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
 | light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 187 | Chin Gun (9 dmg, 6.5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop (Coalition only): one scanner box; **Tank Destroyer Kit** (Coalition Hawk only, researched at the heliport): on a pad it switches to 10 tank rockets (70 dmg, 7.5 tiles, ground only, no scanner drop, no fire at aircraft) - at a sniper-designated target +20 % damage and +50 % range |
-| rocket truck | **Longbow Rocket Tank** (tracked, same speed as the Bastion Tank) | Screamer Truck | factory (needs com station) | 800 / 720 | 420 / 357 (Raiders truck 320 / 272) | medium | 50 / 80 | Coalition: one **Heavy Rocket** (130 dmg, small blast, **9.6 tiles**, ground only, reload 4.5 s, no salvo); fires at **designated** targets (+50 % range, **+25 % damage**) and **marks** like artillery (up to 14 tiles, FIRE AT MARK while mobile); **fortified** (3 s) it only shoots **air** (AA Rocket 9.6 tiles, +50 %: 14.4 tiles); crushes infantry. Raiders: Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s |
+| rocket truck | **Longbow Rocket Tank** (tracked, same speed as the Bastion Tank) | Screamer Truck | factory (needs com station) | 800 / 700 | 420 / 357 (Raiders truck 320 / 272) | medium | 50 / 80 | Coalition: one **Heavy Rocket** (130 dmg, small blast, **9.6 tiles**, ground only, reload 4.5 s, no salvo); fires at **designated** targets (+50 % range, **+25 % damage**) and **marks** like artillery (up to 14 tiles, FIRE AT MARK while mobile); **fortified** (3 s) it only shoots **air** (AA Rocket 9.6 tiles, +50 %: 14.4 tiles); crushes infantry. Raiders: Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s |
 | heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; the mode is switched on a heliport (also with bombs loaded) |
 | gunship | - | Gunship (Raiders only) | airfield (+ science center) | - / 4000 (flat) | - / 935 | medium | - / 103 | **Heavy four-engine propeller aircraft** (a classic plane: it needs the runway, no vertical take-off) with a **incendiary** side cannon (69 dmg, small blast, the ground burns on for 3 s; Napalm strengthens it) and a gatling gun, both **ground units, buildings and ships only - never aircraft**. Ordered anywhere (move, attack-move, attack) it **circles that point** (or the attacked unit) on a circle of 12 tiles and shoots everything in reach. Its guns reach as far as a **fortified Artillery (12.6 tiles)**, so the centre of the circle is always covered. **AUTO ATTACK (P)**: off, the guns stay cold on the way out and open fire once the plane is in the battle zone (1.5 x the circle radius around the point); on, it also shoots whatever it meets on the way out and back. **144 s of fuel** and 420 rounds: it turns back by itself at 15 % fuel (earlier when far from home), lands on its airfield and **refuels for 800 oil** (the order is kept: it flies out again). **RELOAD (R)** sends it home early (it stays there until ordered out again); it has no LAND button. It may fly past the map edge and comes back. **2 flares** (20 s reload each) decoy rockets and missiles aimed at it. Take-off: 3 s taxi to the runway + 3 s roll to lift-off. Medium armour (machine guns do little, rockets and flak hurt); snipers can designate it. Out of fuel in the air (or with no airfield left) it crashes; a sandstorm calls it home. |
 | ifv (Coalition only) | IFV | - | factory (listed next to the Patrol Jeep) | 700 / - | 520 / - | medium | 80 / - | IFV Cannon (12 dmg, 6.5 tiles, air + ground; the cannon sits on the turret, the 2x2 rocket launcher on its side) and an anti-air rocket (60 dmg, 5.5 tiles, reloads in 4 s, air only); carries 5 infantry |
@@ -845,7 +886,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | (map feature) | Watch Post / Fortified House / Bunker Tower (Coalition), Lookout Shack / Scrap Fort / Junk Citadel (Raiders) | - | neutral ruins drawn as fortified concrete buildings with a grey banner | - | - | building | 700 / 1100 / 1600 | Any infantry (incl. snipers and Sand Mutants) can move in by right-clicking a marked ruin: 5 / 8 / 12 per building. The garrison shoots out with its own weapons; EVACUATE (Q) lets it out; if the building falls the occupants get out hurt. An enemy-held ruin cannot be entered |
 | flamethrower (Raiders only) | - | Torcher | barracks | - / 270 | - / 60 | infantry (immune to flame) | - / 38 | Flamethrower (12 dmg every 0.3 s, 2.5 tiles, ground, flame warhead); leaves burning patches (0.75 tiles, 2.5 s); attacking an oil rig sets it on fire |
 | catapult truck (Raiders only) | - | Barrel Slinger | factory | - / 900 | - / 255 | light | - / 65 | Burning Oil Barrel (70 dmg, 3 to 11 tiles, ground incl. buildings, every 5.5 s, splash 48 px); leaves a burning field (2 tiles, 8 s); crushes infantry |
-| flame tank (Raiders only) | - | Flame Tank | factory (needs science center) | - / 1000 | - / 323 | light | - / 67 | Flame Cannon (16 dmg every 0.25 s, 4 tiles, ground only): a **constant 3 s stream**, then a 4 s rest; the ground burns for just 1 s afterwards; Napalm makes it worse |
+| flame tank (Raiders only) | - | Flame Tank | factory (needs science center) | - / 1200 | - / 323 | light | - / 67 | Flame Cannon (16 dmg every 0.25 s, 4 tiles, ground only): a **constant 3 s stream**, then a 4 s rest; the ground burns for just 1 s afterwards; Napalm makes it worse |
 | recon scanner | Recon Scanner | - (Coalition only) | dropped by a Hawk (Recon Drop) | - | 60 / 51 | light | - | Reveals 7 tiles around it for 4 min (also when dropped into water), then expires |
 
 ### Buildings
@@ -1026,6 +1067,9 @@ wasteland/
   menus.py                title, new game, pause, save/load, settings, game over
   preview.py              New Game map preview: picture of a map + background generation cache
   saveload.py             gzip JSON save games with a version number
+  net.py                  multiplayer: encrypted connection, LAN game search, lobby, lockstep turns
+  netcrypto.py            X25519 + ChaCha20-Poly1305 in plain Python (no extra dependency)
+  multiplayer.py          game browser, lobby, networked game scene, chat and map markers
   sound.py                synthesised sound effects (cached PCM bank, mixing, loops)
   music.py                procedurally composed background music + MusicPlayer
   ui_widgets.py           theme, fonts, buttons, sliders, dropdowns, Scene base class

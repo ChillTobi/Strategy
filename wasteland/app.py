@@ -131,13 +131,18 @@ def sanitize_players(raw, map_size: str, faction: str = "coalition",
     out = []
     for i, s in enumerate(slots):
         fac = resolve_faction(s.get("faction"), seed, i)
+        # team (section 80): kept when valid, else a team of its own (free-for-all)
+        team = s.get("team")
+        if isinstance(team, bool) or not isinstance(team, int) or not 0 <= team < len(slots):
+            team = i
         if i == 0:
-            out.append({"faction": fac, "ai": False, "difficulty": None})
+            out.append({"faction": fac, "ai": False, "difficulty": None, "team": team})
             continue
         dif = s.get("difficulty")
         out.append({"faction": fac, "ai": True,
                     "difficulty": dif if dif in DIFFICULTIES else (
-                        difficulty if difficulty in DIFFICULTIES else "normal")})
+                        difficulty if difficulty in DIFFICULTIES else "normal"),
+                    "team": team})
     return out
 
 
@@ -372,7 +377,7 @@ class GameScene(Scene):
                 self._player_defeated(ev.get("pid"))
             elif t == "game_over" and self.game_over_t is None:
                 self.game_over_t = GAME_OVER_DELAY
-                won = ev.get("winner") == self.pid
+                won = self.world.has_won(self.pid)
                 self.notify("Victory!" if won else "Your base has been destroyed", "good" if won else "bad")
         return events
 
@@ -396,7 +401,10 @@ class GameScene(Scene):
         self.acc += dt
         steps = 0
         while self.acc >= SIM_DT - 1e-9 and steps < MAX_SIM_STEPS:
-            self.sim_tick()
+            if self.sim_tick() is False:
+                # network game (section 81): the next turn has not arrived yet
+                self.acc = min(self.acc, SIM_DT)
+                break
             self.acc -= SIM_DT
             steps += 1
         if steps >= MAX_SIM_STEPS:
@@ -423,7 +431,7 @@ class GameScene(Scene):
             self.game_over_t -= dt
             if self.game_over_t <= 0:
                 self.game_over_shown = True
-                won = self.world.winner == self.pid and not self.world.players[self.pid].defeated
+                won = self.world.has_won(self.pid)
                 self.app.push(GameOverScene(self.app, won))
 
     # ------------------------------------------------------------------
@@ -485,10 +493,12 @@ class LoadingScene(Scene):
     ``(world, ais, meta)`` from :func:`saveload.load_game`.
     """
 
-    def __init__(self, app, new_game: Optional[dict] = None, loaded=None):
+    def __init__(self, app, new_game: Optional[dict] = None, loaded=None, net=None):
         super().__init__(app)
         self.new_game = new_game
         self.loaded = loaded
+        #: the multiplayer session of a network game (section 81), else None
+        self.net = net
         self.stage = "Preparing"
         self.progress = 0.0
         self.tip = random.choice(TIPS)
@@ -506,6 +516,8 @@ class LoadingScene(Scene):
             now = time.perf_counter()
             if now - self._last_refresh > 1.0 / 30:
                 self._last_refresh = now
+                if self.net is not None:
+                    self.net.pump()          # keep the connection alive while loading
                 self.app.refresh()
         return cb
 
@@ -525,6 +537,11 @@ class LoadingScene(Scene):
             ais = [make_ai(world, p.id, p.difficulty or world.difficulty)
                    for p in world.players if p.is_ai]
             meta = {"human_pid": 0}
+            if self.net is not None:
+                meta["human_pid"] = self.net.pid
+                for p, nick in zip(world.players, self.net.player_names()):
+                    if not p.is_ai:
+                        p.nick = nick
         else:
             world, ais, meta = self.loaded
         self._set("Surveying the terrain", 0.08)
@@ -551,7 +568,11 @@ class LoadingScene(Scene):
             app.sprites.warm_colors(extra, progress_cb=self._cb(0.92, 0.94))
         self._set("Deploying forces", 0.94)
         yield
-        game = GameScene(app, world, ais, terrain, meta)
+        if self.net is not None:
+            from .multiplayer import NetGameScene
+            game = NetGameScene(app, world, ais, terrain, meta, self.net)
+        else:
+            game = GameScene(app, world, ais, terrain, meta)
         game.hud.warm_icons()
         self._set("Ready", 1.0)
         yield
@@ -570,6 +591,14 @@ class LoadingScene(Scene):
         self.app.backdrop.update(dt, self.app.screen.get_size())
         if self.done:
             return
+        if self.net is not None:
+            self.net.pump()
+            if self.net.closed:
+                self.done = True
+                self.app.go_main_menu()
+                self.app.push(MessageScene(self.app, "Multiplayer", self.net.error
+                                           or "The connection was lost."))
+                return
         try:
             next(self._job)
         except StopIteration:
@@ -767,6 +796,17 @@ class App:
     def open_new_game(self) -> None:
         self.push(NewGameScene(self))
 
+    def open_multiplayer(self) -> None:
+        """The game browser: host or join a network game (section 81)."""
+        from .multiplayer import MultiplayerScene
+        self.push(MultiplayerScene(self))
+
+    def start_network_game(self, session) -> None:
+        """Load the battle the lobby's host just started."""
+        from .multiplayer import game_options
+        self.set_root(LoadingScene(self, new_game=game_options(session.start_info or {}),
+                                   net=session))
+
     def open_new_game_from_game(self) -> None:
         self.go_main_menu()
         self.open_new_game()
@@ -896,6 +936,9 @@ class App:
             self.running = False
             return False
         top.update(dt)
+        for s in self.scenes[:-1]:
+            if getattr(s, "runs_in_background", False):
+                s.update_background(dt)     # a network game goes on under a menu
         self.update_music(dt)
         self.draw()
         pygame.display.flip()

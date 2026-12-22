@@ -142,9 +142,9 @@ PROFILES: Dict[str, dict] = {
         navy_after=960.0,       # earliest harbor off Islands maps (once a navy is useful)
         warship_gap=420.0,      # least time between losing a warship and replacing it
         navy_reach=False,       # a harbor for water near the enemy base (not only after ships)
-        navy_shared=40.0,       # section 80: ... or water that comes this near (tiles) to an enemy start
+        navy_shared=40.0,       # section 84: ... or water that comes this near (tiles) to an enemy start
         navy_save=120.0,        # s after ``navy_after`` from which the harbor is saved for
-        # -- section 80: the Scrap Airfield and its Gunships (Raiders only)
+        # -- section 84: the Scrap Airfield and its Gunships (Raiders only)
         gunships=1,             # gunships kept
         airfield_after=1200.0,  # earliest airfield (needs the com station and the science center)
         gunship_hp=0.6,        # a sortie is broken off below this share of the hp
@@ -152,7 +152,7 @@ PROFILES: Dict[str, dict] = {
         navy_sweep=False,       # section 69: ready ships patrol toward the enemy for targets
         outposts=0,             # section 69: Recon Outposts spotting for the artillery
         aa_posts=1,             # section 69: Longbows fortified as anti-air at the base
-        aa_after=1080.0,        # section 80: from here one stands guard even without aircraft seen
+        aa_after=1080.0,        # section 84: from here one stands guard even without aircraft seen
         convoy_escorts=0,       # warships escorting the oil tankers at most (section 62)
         convoy_always=False,    # escort the tankers with spare ships even without a threat
         # -- section 71: the Corvette's Auxiliary module (Longbow / Bastion on deck)
@@ -503,7 +503,7 @@ NAVY_MIN_WATER = 80
 #: enemy buildings whose nearness to the home water makes a navy useful
 NAVY_KEY_ROLES = ("main_building", "refinery", "vehicle_factory", "power_plant", "barracks",
                   "oil_rig", "sea_oil_rig", "harbor", "science_center", "com_station")
-# -- section 80: gunships ----------------------------------------------------
+# -- section 84: gunships ----------------------------------------------------
 #: the first harbor / warship / airfield / gunship no longer waits for the army after this
 BIG_WAIT_S = 200.0
 #: the airfield is saved for this long after ``airfield_after``
@@ -539,7 +539,7 @@ FLEET_SWEEP_LEG = 150.0         # s: a leg is given up after this long
 FLEET_SWEEP_PAUSE = 45.0        # s at home between two patrols
 # section 69: the Recon Outpost (Patrol Jeep + 2 snipers) spotting for the artillery
 AA_POST_KEEP = 240.0            # s after the last enemy aircraft all ``aa_posts`` Longbows stay
-                                # fortified (later one stands guard: section 80)
+                                # fortified (later one stands guard: section 84)
 AA_TRAIN_GAP = 45.0             # s between two Longbows trained for the posts
 #: known enemy buildings that send aircraft: one Longbow stands guard at once
 AIR_BASES = ("heliport", "airfield")
@@ -1294,7 +1294,7 @@ class AIController:
         #: counters (statistics / tests)
         self.navy = {k: (-1.0 if k.endswith("_t") else 0) for k in NAVY_COUNTERS}
         self._hw_cache = None                        # (key, {water body: size})
-        # --- section 80: gunships ---
+        # --- section 84: gunships ---
         #: gunship id -> its sortie [building id (-1: none), x, y, start time]
         self.gs_jobs: Dict[int, list] = {}
         self.gs_ids: set = set()                     # own gunships (ids)
@@ -1368,7 +1368,12 @@ class AIController:
         return float(self.world.time)
 
     def _enemy_pids(self) -> List[int]:
-        return [p.id for p in self.world.players if p.id != self.pid and not p.defeated]
+        """Players this AI fights: everyone still in the game who is not an
+        ally (section 80: team mates are never targets or threats)."""
+        w = self.world
+        allied = getattr(w, "allied", None)
+        return [p.id for p in w.players if p.id != self.pid and not p.defeated
+                and not (allied is not None and allied(p.id, self.pid))]
 
     def _hq(self):
         for b in self.world.buildings_of(self.pid):
@@ -1405,6 +1410,8 @@ class AIController:
         for p in players:
             if p.id == self.pid or p.defeated or not 0 <= p.id < len(starts):
                 continue
+            if w.allied(p.id, self.pid):
+                continue        # an ally's start is no enemy base (section 80)
             sx, sy = starts[p.id]
             if unexplored:
                 exp = w.players[self.pid].explored
@@ -1688,7 +1695,7 @@ class AIController:
             elif d.can_harvest:
                 harvesters.append(u)
             elif d.gunship is not None:
-                continue                # section 80: flown by _manage_gunships only
+                continue                # section 84: flown by _manage_gunships only
             elif (u.weapons or d.can_heal) and not d.is_object and not d.naval:
                 # (ships - the landing craft of section 54 - are no army)
                 if d.fortify_seat or (self.mortar_jeep is not None
@@ -1940,7 +1947,7 @@ class AIController:
                 # (any own building or unit that is hit, not only workers: an
                 # attacked guard or outpost counts too; 16 tiles reach artillery
                 # and rocket trucks as well)
-                if att is not None and att.alive and att.owner != self.pid and \
+                if att is not None and att.alive and w.hostile(att.owner, self.pid) and \
                         _dist(att.x, att.y, e.x, e.y) < 16 * TILE and self._in_zone(att):
                     if att.kind == "unit" and att.hidden:
                         # a camouflaged sniper: its position is unknown, the
@@ -2250,7 +2257,7 @@ class AIController:
                 mdef.missile.cost / 2 if mdef.missile is not None else 0))
             if due or self.world.players[self.pid].oil >= rich:
                 want.append(("missile_launcher", due))
-        # section 80: the Raiders' airfield (saved for once the economy runs)
+        # section 84: the Raiders' airfield (saved for once the economy runs)
         if self._airfield_due(c) and not under_fire:
             want.append(("airfield", t >= p["airfield_after"] + AIRFIELD_SAVE_S and pumping >= 2
                          and self._save_for_big(p["airfield_after"])))
@@ -2856,7 +2863,7 @@ class AIController:
             d = _dist(h.x, h.y, b["x"], b["y"])
             if d >= bd or not self._reach_ok(h.x, h.y, b["x"], b["y"]):
                 continue
-            if any(e.owner != self.pid and e.kind == "unit" and not e.defn.is_object
+            if any(w.hostile(e.owner, self.pid) and e.kind == "unit" and not e.defn.is_object
                    and _dist(e.x, e.y, b["x"], b["y"]) < 9 * TILE and w.is_visible_to(e, self.pid)
                    for e in w.entities_in_radius(b["x"], b["y"], 9 * TILE)):
                 continue
@@ -2947,7 +2954,7 @@ class AIController:
         # warships since section 69: the naval refinery brings no free one) ---
         if self._train_sea_tankers(reserve, defending, queued, free_producer):
             return
-        # --- a Longbow for an anti-air post (section 80) ---
+        # --- a Longbow for an anti-air post (section 84) ---
         if self._train_aa_tank(combat, reserve, defending, queued, free_producer):
             return
         # --- landing craft (Islands, section 54) ---
@@ -2962,7 +2969,7 @@ class AIController:
         # --- a Mortar Team (section 77) ---
         if self._train_mortar(combat, player.oil - reserve, defending, queued, free_producer):
             return
-        # --- gunships (section 80) ---
+        # --- gunships (section 84) ---
         if self._train_gunship(reserve, defending, queued, free_producer):
             return
         # --- heavy helicopters (bombers / transports) from spare oil ---
@@ -3809,7 +3816,7 @@ class AIController:
         """May a burning barrel come down at (x, y)?  Not where own ground
         units (heavy armour aside: it barely burns) stand in the field."""
         for e in self.world.entities_in_radius(x, y, BARREL_SAFE_TILES * TILE):
-            if e.owner == self.pid and e.kind == "unit" and not e.is_air and \
+            if self.world.allied(e.owner, self.pid) and e.kind == "unit" and not e.is_air and \
                     e.armor != "heavy" and e.carried_by is None and not e.defn.is_object:
                 return False
         return True
@@ -5809,7 +5816,7 @@ class AIController:
             self.bomb_t = self.time
             self.bomb_runs += n
 
-    # -- gunships (section 80) ---------------------------------------------------
+    # -- gunships (section 84) ---------------------------------------------------
     def _airfield_due(self, c) -> bool:
         return (data.building_available(self.faction, "airfield") and
                 int(self.prof.get("gunships", 0)) > 0 and c.get("airfield", 0) == 0
@@ -5903,7 +5910,7 @@ class AIController:
         return best
 
     def _manage_gunships(self, threatened: bool) -> None:
-        """Fly the gunships (section 80): over attackers of the base, else a sortie
+        """Fly the gunships (section 84): over attackers of the base, else a sortie
         over an enemy building; home to be repaired when shot up or without a target.
         They turn back for fuel and ammunition by themselves and then resume."""
         w = self.world
@@ -7349,7 +7356,7 @@ class AIController:
         touches the home land, or a ship hit an own unit / building from such
         water, or (b) (``navy_reach``: normal / hard) that water comes within
         ``NAVY_REACH_TILES`` of a known enemy key building, or (c) near an enemy
-        start (``_navy_shared``, section 80).  Reads the world only; on maps without such water nothing changes."""
+        start (``_navy_shared``, section 84).  Reads the world only; on maps without such water nothing changes."""
         if self.navy_on or self._warship_role() is None or self._hq() is None:
             return
         w = self.world
@@ -7527,7 +7534,7 @@ class AIController:
         cost = data.unit_def(self.faction, role).cost
         spare = w.players[self.pid].oil - reserve
         if self.sea_crane is not None and any(self._sea_rig_of(f) is None for f in self.sea_fids):
-            # (section 80: the crane is up for a sea oil rig - the income comes first)
+            # (section 84: the crane is up for a sea oil rig - the income comes first)
             spare -= data.building_def(self.faction, "sea_oil_rig").cost
         if have + q < min(FLEET_RAID_MIN, want) and (
                 self._army_ready() or (have + q == 0 and self.navy["warships_built"] == 0 and
@@ -10534,7 +10541,7 @@ class AIController:
     def _aa_posts_wanted(self) -> int:
         """Longbows to keep fortified now: all ``aa_posts`` while enemy aircraft
         were seen lately; one once the enemy is known to fly (aircraft seen
-        before, an air base known) or from ``aa_after`` on (section 80)."""
+        before, an air base known) or from ``aa_after`` on (section 84)."""
         want = int(self.prof.get("aa_posts", 0))
         if want <= 0 or self.time - self.air_seen_t < AA_POST_KEEP:
             return want
@@ -12072,7 +12079,7 @@ class AIController:
                 continue
             val = 0.0
             for e in w.entities_in_radius(t.x, t.y, wpn.splash):
-                if e.owner == self.pid or not w.is_visible_to(e, self.pid) or (
+                if w.allied(e.owner, self.pid) or not w.is_visible_to(e, self.pid) or (
                         e.kind == "unit" and (e.is_air or e.carried_by is not None)):
                     continue
                 if e.owner is None or e.owner < 0:
@@ -12133,7 +12140,7 @@ class AIController:
                 continue
             val = 0.0
             for e in w.entities_in_radius(c.x, c.y, radius):
-                if e.owner == self.pid or (e.kind == "unit" and (
+                if w.allied(e.owner, self.pid) or (e.kind == "unit" and (
                         e.is_air or e.carried_by is not None)):
                     continue
                 if not w.is_visible_to(e, self.pid):
@@ -12709,7 +12716,7 @@ def _load_islands(ai: "AIController", d: dict) -> None:
 
 
 def _load_gunships(ai: "AIController", n) -> None:
-    """Gunship state (section 80); older or broken saves load the defaults."""
+    """Gunship state (section 84); older or broken saves load the defaults."""
     if not isinstance(n, dict):
         return
 

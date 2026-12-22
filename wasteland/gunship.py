@@ -609,7 +609,7 @@ def _aim(u, world, scan: bool, allowed: bool, follow) -> None:
     if t is not None and (not t.alive or not u.can_attack(t)
                           or not world.is_visible_to(t, u.owner)):
         u.target_id = t = None
-    if follow is not None and follow.alive and follow.owner != u.owner \
+    if follow is not None and follow.alive and world.hostile(follow.owner, u.owner) \
             and u.can_attack(follow) and world.is_visible_to(follow, u.owner):
         u.target_id = follow.id
         u.auto_target = False
@@ -634,7 +634,7 @@ def flare_defence(world, gunships: Iterable) -> None:
         best = None
         bd = 1e18
         for p in world.projectiles:
-            if not p.alive or p.owner == u.owner or p.target_id != u.id:
+            if not p.alive or p.target_id != u.id or world.allied(p.owner, u.owner):
                 continue
             if p.kind not in ("rocket", "missile"):
                 continue

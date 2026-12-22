@@ -1,4 +1,4 @@
-"""Section 81: helicopters spread over the free pads near the one they were sent to;
+"""Section 85: helicopters spread over the free pads near the one they were sent to;
 the U-Boat's hull shows up 2 s after its first shot, not with it."""
 import math
 import types

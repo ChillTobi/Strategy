@@ -154,7 +154,7 @@ def test_longbows_fortify_as_anti_air_while_aircraft_are_about():
     assert sum(t.fortified for t in tanks) == 3, "three posts, the fourth stays mobile"
     d = json.loads(json.dumps(ai.to_dict()))
     assert AIController.from_dict(w, d).aa_posts == ai.aa_posts
-    # no aircraft for a while: one stands guard (section 80), the others fold up
+    # no aircraft for a while: one stands guard (section 84), the others fold up
     ai.air_seen_t = 0.0
     w.time = 300.0
     run(w, ai, 15, lambda: sum(bool(t.fortify_state) for t in tanks) == 1)

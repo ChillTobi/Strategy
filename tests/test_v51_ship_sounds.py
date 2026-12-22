@@ -18,8 +18,11 @@ def test_ship_sounds_are_in_the_bank(sbank):
     # every ship of every faction has the ship engine
     ships = [d for d in data.UNITS.values() if d.naval]
     assert ships
-    for d in ships:
-        assert sound._loop_of(d, d.role) == sound.SHIP_LOOP
+    for d in ships:           # (the U-Boat has its own water bed since section 82)
+        want = sound.SUB_LOOP if d.submarine or d.role == "corvette" else \
+            sound.TANKER_LOOP if d.role == "oil_tanker" else \
+            sound.SPEEDBOAT_LOOP if d.role == "speed_boat" else sound.SHIP_LOOP
+        assert sound._loop_of(d, d.role) == want
     # the horn and the sinking ship are low and dark, the splash bright
     rate = sound.RATE
 
@@ -42,10 +45,10 @@ def test_a_ship_sent_off_is_heard_and_answers_with_its_horn(mixer):
             clock.t += 1 / 30
             sm.update_world(w, 0, 1 / 30)
     run(10)
-    assert sm.loop_volume(sound.SHIP_LOOP) == 0.0
+    assert sm.loop_volume(sound.TANKER_LOOP) == 0.0
     ship.goal = (2000.0, 450.0)
     run(20)
-    assert sm.loop_volume(sound.SHIP_LOOP) > 0.0
+    assert sm.loop_volume(sound.TANKER_LOOP) > 0.0
     assert sm.loop_volume("loop_dozer") == 0.0          # (it used the bulldozer's engine)
     # ordering it: the horn, also when a vehicle is ordered along with it
     sel = {1, 2}

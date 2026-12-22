@@ -139,6 +139,10 @@ class UserSettings:
     num_players: int = 2
     #: the computer players of the last setup: [{"faction", "difficulty"}, ...]
     ai_slots: list = field(default_factory=list)
+    #: multiplayer (section 81): the name shown to other players and the
+    #: last host address typed into the game browser
+    player_name: str = "Commander"
+    last_host: str = ""
 
     @classmethod
     def path(cls) -> str:
@@ -187,6 +191,11 @@ class UserSettings:
             return v if v in DIFFICULTIES else None
         if name == "map_size":
             return v if isinstance(v, str) and v in MAP_SIZES else None
+        if name in ("player_name", "last_host"):
+            if not isinstance(v, str):
+                return None
+            v = "".join(ch for ch in v if ch.isprintable()).strip()
+            return (v[:16] or None) if name == "player_name" else v[:40]
         if name == "resources":
             return v if isinstance(v, str) and v in RESOURCE_LEVELS else None
         if name == "map_type":

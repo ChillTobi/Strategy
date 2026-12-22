@@ -46,7 +46,7 @@ def lake(m):
 
 def lake_arena(difficulty="normal", pid=0, shared=False):
     """A connected map with a lake between the bases; the AI is ``pid``.  Without
-    ``shared`` the section 80 rule (water near an enemy start) is off."""
+    ``shared`` the section 84 rule (water near an enemy start) is off."""
     w = World(11, "small", fog_of_war=False, _empty=True, generator=1)
     lake(w.map)
     w.water = "normal"
