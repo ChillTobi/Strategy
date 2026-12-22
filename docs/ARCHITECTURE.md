@@ -5918,3 +5918,36 @@ gunship's home base is the airfield it was built at.
 * **Gunship home:** already the rule of section 71 (`gs_home` is set in
   `on_spawn` and only replaced by the nearest airfield once the home is
   gone); now pinned by a test.
+
+## 83. Raiders' Speed Boat
+
+Request: "The rust raider now have a speed boat which has a auto cannon,
+like the ifv. It's a faster and has medium armor."
+
+Unit `speed_boat` (Raiders only, built at the harbor): naval, medium
+armour, base 380 hp / speed 74 / cost 800 (Raiders: 323 hp, 83, 720 oil),
+weapon `ifv_cannon` (the IFV's auto cannon: ground and air). Every other
+ship does 43-49, so it is nearly twice as fast, and still slower than an
+IFV or a buggy on land. Model `models._speed_boat` (planing hull, open
+cockpit, two outboards, a foredeck turret); it uses the ship engine loop
+and horn. The AI does not build it (`WARSHIP_ROLES` is unchanged).
+
+### 83.1 Raiders prices set by hand
+Request: "Cost: Scrap Crawler 1500. Flametank 1200. Flak jeep 600. Screamer
+Truck 700. Buggy 300." `data._RAIDER_COSTS` holds the Raiders' final oil
+price per role and is applied last in the unit build loop, after the faction
+discount (was 1080 / 1000 / 540 / 720 / 360). Coalition prices are unchanged.
+
+### 83.2 Water bed for the Corvette, a mix for the tanker, ping only when dived
+Request: "The uboat loop is also good for the corvette and tanker. And dived
+it should be the ping only. The tanker has also the current sound so mix it."
+`_loop_of`: Corvette -> `SUB_LOOP` (it keeps its horn), Oil Tanker ->
+`TANKER_LOOP` (`_tanker_loop`: ship diesel + water bed, horn kept). A
+submerged U-Boat starts no move burst any more: only `sub_ping` answers.
+Landing craft and Speed Boat keep the diesel loop.
+
+### 83.3 Speed Boat engine
+Request: "speed boat shall have of course a sound of a faster boat".
+`SPEEDBOAT_LOOP` (`_speedboat_loop`): two detuned high-revving outboards,
+spray and the hull slapping the waves; played as the usual move burst, no
+horn.

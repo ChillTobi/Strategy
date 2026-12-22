@@ -2435,6 +2435,52 @@ def _u_boat(f, P) -> UnitModel:
                      variants={"sub": sub.scale(S, S, S)}, lazy_variants=("sub",))
 
 
+def _speed_boat(f, P) -> UnitModel:
+    """The Raiders' Speed Boat (section 83): a short, low planing hull with a
+    sharp bow, an open cockpit behind a raked windscreen and a roll bar, two
+    big outboard engines with exhaust stacks at the stern and a small auto
+    cannon turret on the foredeck."""
+    coal = f == "coalition"
+    rng = random.Random(5741)
+    m = Model()
+    hullc = _NV_GREY if coal else P.rust2
+    H = _Hull(m, xs=-10.5, xq=2.0, xf=4.5, xb=13.5, half=4.4, zd=2.8, rise=0.6,
+              hullc=hullc, deckc=_NV_NONSKID if coal else (104, 86, 66),
+              bootc=_NV_BOOT if coal else _NV_FOUL, nose=0.4)
+    _weather(H, rng, coal, 2, -9.0, 3.0)
+    dz = H.dz
+    for s in (-1, 1):
+        H.side(-9.6, 3.6, H.zd - 0.8, H.zd - 0.25, s, (0, 0, 0), out=0.12, th=0.1, team=True)
+    # cockpit: a low coaming, the raked windscreen, seats and a roll bar
+    cab = _NV_GREY2 if coal else P.rust3
+    m.add(tapered_box(5.2, 5.8, 3.8, 4.6, 1.8, cab, x=-3.4, z=dz))
+    m.add(box_at(-1.3, -2.3, dz + 1.0, -1.1, 2.3, dz + 2.3, P.glass, shine=0.9, outline=False))
+    for s in (-1, 1):
+        m.add(box_at(-4.4, s * 1.2 - 0.6, dz + 1.8, -3.2, s * 1.2 + 0.6, dz + 2.5, P.dark,
+                     outline=False))
+        m.add(cyl_between((-5.8, s * 2.5, dz), (-5.8, s * 2.5, dz + 3.6), 0.2, 4, P.dark,
+                          outline=False))
+    m.add(box_at(-6.0, -2.6, dz + 3.5, -5.6, 2.6, dz + 3.8, P.dark))
+    m.add(cyl_between((-5.8, 0.0, dz + 3.8), (-6.6, 0.0, dz + 6.4), 0.1, 4, P.metal2,
+                      outline=False, fragile=True))
+    # two outboard engines with red cowlings, exhaust stacks
+    for s in (-1, 1):
+        m.add(box_at(-11.8, s * 2.0 - 0.95, 0.8, -9.4, s * 2.0 + 0.95, dz + 1.5, _NV_SOOT))
+        m.add(box_at(-11.6, s * 2.0 - 0.8, dz + 1.5, -9.7, s * 2.0 + 0.8, dz + 2.0,
+                     (150, 34, 28)))
+        m.add(cyl_between((-8.4, s * 1.3, dz), (-9.0, s * 1.3, dz + 2.6), 0.3, 5, P.gun))
+    # the auto cannon turret on the foredeck
+    tz = H.fz
+    t = Model()
+    t.add(cylinder(1.9, 0.6, 8, P.gun, z=tz))
+    t.add(box_at(-1.5, -1.3, tz + 0.6, 1.3, 1.3, tz + 2.0, _NV_GREY3 if coal else P.rust3))
+    t.add(box_at(-1.4, -0.9, tz + 2.0, -0.3, 0.9, tz + 2.2, (0, 0, 0), team=True))
+    t.add(cyl_between((1.3, 0, tz + 1.4), (6.2, 0, tz + 1.6), 0.28, 5, P.gun))
+    t.add(cyl_between((5.4, 0, tz + 1.58), (6.4, 0, tz + 1.62), 0.42, 5, P.gun))
+    return UnitModel(body=m, turret=t, turret_mount=(6.2, 0.0), muzzle=(12.6, tz + 1.6),
+                     waterline=H.outline)
+
+
 def _landing_craft(f, P) -> UnitModel:
     """Transport boat (sections 52, 57): a flat-bottomed hull with high, ribbed
     side walls round an open well deck (anti-skid grid, tie-downs), a raised
@@ -2910,6 +2956,7 @@ _UNIT_BUILDERS = {
 
 
     "landing_craft": _landing_craft,
+    "speed_boat": _speed_boat,
     "flame_tank": _flame_tank,
     "bulldozer": _bulldozer,
     "harvester": _harvester,
