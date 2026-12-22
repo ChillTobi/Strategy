@@ -588,7 +588,10 @@ The context panel shows:
   elsewhere, type their address into "Host address". Over the internet the
   host has to forward TCP port 47623 on their router (or use a VPN); there
   is no central server.
-- **Lobby:** every player picks a faction and a team. Players on the same
+- **Lobby:** it looks like the New Game screen - players, map size, map
+  type, water, resources, weather, fog of war, seed and the map preview -
+  with the chat next to it. Only the host changes the map and the slots
+  (open, closed, computer player); every player picks a faction and a team. Players on the same
   team do not shoot each other, share what they see, and win together. The
   lobby chat is encrypted like all the game's network traffic; both sides
   see the same three-word *safety code* if nobody sits in between.

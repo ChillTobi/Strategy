@@ -19,6 +19,7 @@ functions so the tests can drive them directly.
 from __future__ import annotations
 
 import math
+import random
 import socket
 import struct
 import traceback
@@ -29,11 +30,14 @@ import pygame
 
 from . import data, net
 from .app import GameScene, make_ai
-from .menus import ConfirmScene, MessageScene, OverlayMenu, SettingsScene
-from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPES, RESOURCE_LEVELS, SIM_DT, WATER_LEVELS,
+from .menus import (FACTION_CHOICES, MAP_TYPE_TIP, WATER_TIP, WEATHER_TIP, ConfirmScene,
+                    MessageScene, OverlayMenu, SettingsScene, slot_colors)
+from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPE_NAMES, MAP_TYPES, MAX_PLAYERS,
+                       RESOURCE_LEVELS, SIM_DT, WATER_LEVELS, WATER_NAMES, WEATHER_NAMES,
                        WEATHERS)
-from .ui_widgets import (Button, Dropdown, TextInput, Theme, Toggle, WidgetGroup, blit_text,
-                         fit_text, inset_panel, text, wrap_text)
+from .ui_widgets import (Button, Dropdown, Segmented, TextInput, Theme, Toggle, WidgetGroup,
+                         blit_text, dim_overlay, draw_tooltip, fit_text, inset_panel, text,
+                         wrap_text)
 
 #: seconds a chat line stays on the battlefield / a map marker pulses
 CHAT_LIFETIME = 14.0
@@ -393,19 +397,42 @@ _OPTION_ROWS = (("map_size", "Map size", [(k, k.capitalize()) for k in MAP_SIZES
 
 
 class LobbyScene(OverlayMenu):
-    """The room before the battle, for the host and for the guests."""
+    """The room before the battle: the New Game screen for several people
+    (player table, map options, seed, live map preview) with the encrypted
+    chat next to it.  The host sets the map and the slots, everybody picks
+    their own faction and team; the guests see the same screen read-only."""
 
-    title = "Game Lobby"
-    window_size = (980, 660)
-    SLOT_H = 36
+    title = "Multiplayer Game"
+    window_size = (1240, 680)
+    #: seconds after the last change before a new preview map is requested
+    DEBOUNCE = 0.25
 
     def __init__(self, app, session: net.Session):
+        from .preview import PreviewCache
         self.session = session
         self.log: List[Tuple[str, tuple]] = []
         self.chat_input: Optional[TextInput] = None
+        self.seed_input: Optional[TextInput] = None
+        self.start_button: Optional[Button] = None
+        #: the guests' copies of the map option widgets: drawn, never clicked
+        self.readonly: list = []
         self._sig = None
         self.handed_over = False
         self.address = lan_address() if session.is_host else ""
+        self.t = 0.0
+        cache = getattr(app, "preview_cache", None)
+        if cache is None:
+            cache = PreviewCache()
+            try:
+                app.preview_cache = cache        # shared with the New Game screen
+            except AttributeError:
+                pass
+        self.cache = cache
+        self._want = None
+        self._key = None
+        self._debounce = 0.0
+        self._shown: Optional[pygame.Surface] = None
+        self.L: dict = {}
         super().__init__(app)
         if session.is_host:
             self._say("Game created. Others on your network find it under MULTIPLAYER.",
@@ -420,68 +447,193 @@ class LobbyScene(OverlayMenu):
         s = self.session
         return (repr(s.lobby), s.my_slot, getattr(s, "state", "lobby"), self.size)
 
+    def options(self) -> dict:
+        return self.session.lobby.get("options") or {}
+
+    def slots(self) -> list:
+        return self.session.lobby.get("slots") or []
+
+    def used(self) -> list:
+        """The slots that become players (in player order)."""
+        return [sl for sl in self.slots() if sl["kind"] in ("human", "ai")]
+
+    def num_players(self) -> int:
+        return max(2, len(self.used()))
+
+    def seed(self) -> Optional[int]:
+        try:
+            return int(self.options().get("seed"))
+        except (TypeError, ValueError):
+            return None
+
+    def colors(self) -> list:
+        """The in-game colour of every player (rows and preview markers)."""
+        facs = [sl["faction"] for sl in self.used()]
+        facs += ["random"] * (2 - len(facs))
+        return slot_colors(facs, self.seed())
+
+    def map_key(self):
+        """Preview cache key of the lobby's map (None before the lobby arrived)."""
+        from .preview import make_key
+        o = self.options()
+        seed = self.seed()
+        if seed is None or o.get("map_size") not in MAP_SIZES:
+            return None
+        return make_key(seed, o["map_size"], self.num_players(), o.get("resources", "mid"),
+                        o.get("map_type", "mixed"), o.get("water", "normal"))
+
+    def preview_state(self):
+        """("none" | "pending" | "error" | "ready", map or error text)."""
+        if self._want is None:
+            return "none", None
+        if self._debounce > 0 or self._key != self._want:
+            return "pending", None
+        m = self.cache.get(self._key)
+        if m is not None:
+            return "ready", m
+        err = self.cache.error(self._key)
+        return ("error", err) if err else ("pending", None)
+
     # -- layout ----------------------------------------------------------------
     def build(self) -> None:
         self.ui.clear()
+        self.readonly = []
         s = self.session
+        host = s.is_host
+        o = self.options()
         c = self.content_rect()
+        L = self.L = {}
         self._sig = self._signature()
-        left_w = int(c.w * 0.58)
-        self.slots_rect = pygame.Rect(c.x, c.y + 22, left_w, 6 * self.SLOT_H + 6)
-        self.opts_rect = pygame.Rect(c.x + left_w + 16, c.y + 22, c.w - left_w - 16,
-                                     self.slots_rect.h)
-        chat_top = self.slots_rect.bottom + 30
-        self.chat_rect = pygame.Rect(c.x, chat_top, c.w, max(60, c.bottom - 56 - 40 - chat_top))
+        btn_h = 40
+        bottom = c.bottom - btn_h - 12
+        H = bottom - c.y
+        # right column: map preview, two caption lines, the chat
+        R = int(c.w * 0.34)
+        P = max(150, min(R, H - 250))
+        rx = c.right - R
+        L["preview"] = pygame.Rect(rx + (R - P) // 2, c.y, P, P)
+        L["caption"] = pygame.Rect(rx, c.y + P + 2, R, 18)
+        L["water_cap"] = pygame.Rect(rx, c.y + P + 21, R, 18)
+        chat_top = c.y + P + 44 + 22
+        L["chat_hdr"] = pygame.Rect(rx, chat_top - 22, R, 22)
+        L["chat"] = pygame.Rect(rx, chat_top, R, max(40, bottom - chat_top - 36))
         old = self.chat_input
-        self.chat_input = TextInput((c.x, self.chat_rect.bottom + 6, c.w, 32),
+        self.chat_input = TextInput((rx, L["chat"].bottom + 4, R, 32),
                                     old.value if old else "", max_len=net.MAX_CHAT,
                                     placeholder="Press Enter to write a message")
         self.chat_input.focused = old.focused if old else False
-        slots = s.lobby.get("slots") or []
-        n = len(slots)
-        teams = [(i, f"Team {i + 1}") for i in range(n)]
-        x0 = self.slots_rect.x + 6
-        w_fac, w_team, w_kind = 150, 100, 118
-        x_kind = self.slots_rect.right - 6 - w_kind
-        x_team = (x_kind - 8 if s.is_host else self.slots_rect.right - 6) - w_team
-        x_fac = x_team - 8 - w_fac
-        self.name_w = x_fac - x0 - 40
-        self._slot_cols = (x0, x_fac, x_team, x_kind)
-        for i, sl in enumerate(slots):
-            y = self.slots_rect.y + 4 + i * self.SLOT_H
-            mine = i == s.my_slot
-            used = sl["kind"] in ("human", "ai")
-            if used and (mine or (s.is_host and sl["kind"] == "ai")):
-                self.ui.add(Dropdown((x_fac, y, w_fac, 30), "", FACTION_LABELS, sl["faction"],
-                                     lambda v, i=i: self._set_attr(i, faction=v), label_w=0))
-                self.ui.add(Dropdown((x_team, y, w_team, 30), "", teams, sl["team"],
+        # left column: the player table, then the map options (as in New Game)
+        x = c.x
+        lw = rx - 24 - x
+        base = 30 + 18 + 6 * 30 + 12 + 4 * 38
+        extra = max(0, H - base)
+        row_h = 30 + min(10, extra // 12)
+        extra -= 6 * (row_h - 30)
+        opt_h = 38 + min(10, extra // 6)
+        extra -= 4 * (opt_h - 38)
+        gap = 12 + extra
+        y = c.y
+        L["players_hdr"] = pygame.Rect(x, y, lw, 30)
+        y += 30
+        kind_w, team_w = 132, 104
+        kind_x = x + lw - kind_w
+        team_x = kind_x - 10 - team_w
+        fac_x = x + 34 + 170
+        fac_w = team_x - 10 - fac_x
+        L["col_hdr"] = pygame.Rect(x, y, lw, 18)
+        L["fac_col"] = pygame.Rect(fac_x, y, fac_w, 18)
+        L["team_col"] = pygame.Rect(team_x, y, team_w, 18)
+        L["kind_col"] = pygame.Rect(kind_x, y, kind_w, 18)
+        y += 18
+        slots = self.slots()
+        teams = [(i, f"Team {i + 1}") for i in range(max(2, len(slots)))]
+        rows = []
+        for i in range(MAX_PLAYERS):
+            ry = y + i * row_h
+            rows.append(pygame.Rect(x, ry, lw, row_h))
+            if i >= len(slots):
+                continue
+            sl = slots[i]
+            if sl["kind"] in ("human", "ai") and (i == s.my_slot or (host and sl["kind"] == "ai")):
+                self.ui.add(Dropdown((fac_x, ry + 1, fac_w, row_h - 2), "", FACTION_CHOICES,
+                                     sl["faction"], lambda v, i=i: self._set_attr(i, faction=v),
+                                     label_w=0))
+                self.ui.add(Dropdown((team_x, ry + 1, team_w, row_h - 2), "", teams, sl["team"],
                                      lambda v, i=i: self._set_attr(i, team=v), label_w=0))
-            if s.is_host and i > 0:
+            if host and i > 0:
                 if sl["kind"] == "human":
-                    self.ui.add(Button((x_kind, y, w_kind, 30), "REMOVE",
-                                       lambda i=i: s.set_slot(i, "open"), size=14))
+                    self.ui.add(Button((kind_x, ry + 1, kind_w, row_h - 2), "REMOVE",
+                                       lambda i=i: s.set_slot(i, "open"), size=14,
+                                       tooltip="Remove this player from the game"))
                 else:
                     cur = "ai:" + (sl["difficulty"] or "normal") if sl["kind"] == "ai" \
                         else sl["kind"]
-                    self.ui.add(Dropdown((x_kind, y, w_kind, 30), "", _SLOT_KINDS, cur,
+                    self.ui.add(Dropdown((kind_x, ry + 1, kind_w, row_h - 2), "", _SLOT_KINDS, cur,
                                          lambda v, i=i: self._set_kind(i, v), label_w=0))
-        if s.is_host:
-            o = s.lobby["options"]
-            r = self.opts_rect
-            for j, (key, label, choices) in enumerate(_OPTION_ROWS):
-                self.ui.add(Dropdown((r.x + 6, r.y + 4 + j * 34, r.w - 12, 30), label, choices,
-                                     o.get(key), lambda v, key=key: s.set_option(key, v),
-                                     label_w=110))
-            self.ui.add(Toggle((r.x + 6, r.y + 4 + 5 * 34, r.w - 12, 30), "Fog of war",
-                               bool(o.get("fog_of_war", True)),
-                               lambda v: s.set_option("fog_of_war", v)))
-        by = c.bottom - 46
-        self.ui.add(Button((c.x, by, 200, 44), "LEAVE", self.back, size=18))
+        L["rows"] = rows
+        y += MAX_PLAYERS * row_h
+        L["sep"] = pygame.Rect(x, y + gap // 2, lw, 1)
+        y += gap
+
+        def add(w, tip=""):
+            if tip:
+                w.tooltip = tip
+            if host:
+                self.ui.add(w)
+            else:
+                self.readonly.append(w)
+            return w
+
+        def opt(key):
+            return lambda v: s.set_option(key, v)
+        wh = opt_h - 6
+        add(Segmented((x, y, lw, wh), "Map size",
+                      [(k, f"{k.title()} {v}") for k, v in MAP_SIZES.items()],
+                      o.get("map_size"), opt("map_size"), label_w=100))
+        y += opt_h
+        wa_w = 212
+        add(Segmented((x, y, lw - wa_w - 16, wh), "Map type",
+                      [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
+                      o.get("map_type"), opt("map_type"), label_w=90), MAP_TYPE_TIP)
+        add(Dropdown((x + lw - wa_w, y, wa_w, wh), "Water",
+                     [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], o.get("water"),
+                     opt("water"), tooltip=WATER_TIP, label_w=64))
+        y += opt_h
+        half = (lw - 20) // 2
+        x2 = x + half + 20
+        add(Segmented((x, y, half, wh), "Resources", [(k, k.title()) for k in RESOURCE_LEVELS],
+                      o.get("resources"), opt("resources"), label_w=100))
+        add(Segmented((x2, y, x + lw - x2, wh), "Weather",
+                      [(k, WEATHER_NAMES.get(k, k.title())) for k in WEATHERS], o.get("weather"),
+                      opt("weather"), label_w=80), WEATHER_TIP)
+        y += opt_h
+        add(Toggle((x, y, half, wh), "Fog of war", bool(o.get("fog_of_war", True)),
+                   opt("fog_of_war"),
+                   tooltip="Off: the whole map is visible from the start."))
+        L["seed_label"] = pygame.Rect(x2, y, 80, wh)
+        in_w = max(80, x + lw - x2 - 80 - 8 - 118)
+        L["seed_value"] = pygame.Rect(x2 + 80, y, in_w, wh)
+        old = self.seed_input
+        self.seed_input = None
+        if host:
+            typing = old is not None and old.focused
+            self.seed_input = self.ui.add(TextInput(
+                L["seed_value"], old.value if typing else str(o.get("seed", "")), 9,
+                numeric=True, on_change=opt("seed"), placeholder="seed"))
+            self.seed_input.focused = typing
+            bx = x2 + 80 + in_w + 8
+            self.ui.add(Button((bx, y, x + lw - bx, wh), "RANDOMISE", self._randomise, size=14,
+                               tooltip="Roll a new map seed"))
+        by = c.bottom - btn_h
+        self.ui.add(Button((c.x, by, 150, btn_h), "LEAVE", self.back, size=18))
         self.start_button = None
-        if s.is_host:
-            self.start_button = Button((c.right - 260, by, 260, 44), "START THE BATTLE",
-                                       self._start, style="primary", size=18)
-            self.ui.add(self.start_button)
+        sw = 0
+        if host:
+            sw = 250
+            self.start_button = self.ui.add(Button((c.right - sw, by, sw, btn_h),
+                                                   "START THE BATTLE", self._start,
+                                                   style="primary", size=20))
+        L["status"] = pygame.Rect(c.x + 166, by, c.w - 166 - (sw + 16 if sw else 0), btn_h)
 
     def _set_attr(self, i: int, faction=None, team=None) -> None:
         s = self.session
@@ -493,6 +645,11 @@ class LobbyScene(OverlayMenu):
     def _set_kind(self, i: int, v: str) -> None:
         kind, _, dif = str(v).partition(":")
         self.session.set_slot(i, kind, dif or "normal")
+
+    def _randomise(self) -> None:
+        if self.seed_input is not None:
+            self.seed_input.focused = False
+        self.session.set_option("seed", random.randrange(1, 999999))
 
     def _start(self) -> None:
         ok, why = self.session.can_start()
@@ -518,6 +675,10 @@ class LobbyScene(OverlayMenu):
 
     def handle_event(self, ev) -> None:
         ci = self.chat_input
+        seed = self.seed_input
+        if ev.type == pygame.KEYDOWN and seed is not None and seed.focused:
+            seed.handle_event(ev)            # typing the seed (Enter / Esc leave it)
+            return
         if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
             if ci.focused:
                 self._send_chat()
@@ -545,6 +706,7 @@ class LobbyScene(OverlayMenu):
     # -- update --------------------------------------------------------------------
     def update(self, dt: float) -> None:
         super().update(dt)
+        self.t += dt
         self.chat_input.update(dt)
         self.app.backdrop.update(dt, self.size)
         s = self.session
@@ -573,6 +735,23 @@ class LobbyScene(OverlayMenu):
             ok, why = s.can_start()
             self.start_button.enabled = ok
             self.start_button.tooltip = why
+        # the map preview follows the lobby
+        want = self.map_key()
+        if want != self._want:
+            self._want = want
+            self._debounce = self.DEBOUNCE
+        if self._debounce > 0:
+            self._debounce -= dt
+            if self._debounce <= 0:
+                self._request()
+        elif self._key is not None and not self.cache.pending(self._key) \
+                and self.cache.get(self._key) is None and not self.cache.error(self._key):
+            self._request()                  # dropped from the cache meanwhile
+
+    def _request(self) -> None:
+        self._debounce = 0.0
+        want = self._want
+        self._key = None if want is None else self.cache.request(*want)
 
     # -- drawing ---------------------------------------------------------------------
     def draw(self, surf) -> None:
@@ -580,72 +759,194 @@ class LobbyScene(OverlayMenu):
         super().draw(surf)
         self.chat_input.draw(surf)
         self.ui.draw(surf)              # pop-ups above the chat field
+        if any(w.visible and w.popup_open for w in self.ui.widgets):
+            return
+        tip = self.ui.hovered_tooltip()
+        if tip:
+            mx, my = self.app.mouse_pos
+            draw_tooltip(surf, (mx, my + 60), [(tip, Theme.TEXT)], width=330)
 
     def draw_content(self, surf, c) -> None:
+        from .preview import draw_start_marker
         s = self.session
-        lobby = s.lobby
         state = getattr(s, "state", "lobby")
         if not s.is_host and state != "lobby":
             blit_text(surf, "Connecting" + "." * (1 + int(self.app.time * 2) % 3), c.center, 20,
                       Theme.TEXT_DIM, anchor="center")
             return
-        blit_text(surf, fit_text(lobby.get("name") or "", self.slots_rect.w, 15, True),
-                  (c.x, c.y + 8), 15, Theme.AMBER, bold=True, anchor="midleft")
-        blit_text(surf, "MAP", (self.opts_rect.x, c.y + 8), 15, Theme.AMBER, bold=True,
-                  anchor="midleft")
-        for r in (self.slots_rect, self.opts_rect, self.chat_rect):
-            surf.blit(inset_panel(r.w, r.h), r)
-        x0, x_fac, x_team, x_kind = self._slot_cols
-        fac_names = dict(FACTION_LABELS)
-        for i, sl in enumerate(lobby.get("slots") or []):
-            cy = self.slots_rect.y + 4 + i * self.SLOT_H + 15
-            mine = i == s.my_slot
-            blit_text(surf, str(i + 1), (x0 + 8, cy), 15, Theme.TEXT_DIM, anchor="center")
-            if sl["kind"] == "human":
-                label, col = sl["name"] + ("  (you)" if mine else ""), Theme.TEXT
-            elif sl["kind"] == "ai":
-                label, col = f"AI ({(sl['difficulty'] or 'normal').capitalize()})", Theme.INFO
-            else:
-                label, col = ("Open" if sl["kind"] == "open" else "Closed"), Theme.TEXT_DISABLED
-            blit_text(surf, fit_text(label, self.name_w, 16, mine), (x0 + 26, cy), 16, col,
-                      bold=mine, anchor="midleft")
-            if sl["kind"] in ("human", "ai") and not (mine or (s.is_host and sl["kind"] == "ai")):
-                blit_text(surf, fac_names.get(sl["faction"], "Random"), (x_fac + 8, cy), 15,
-                          Theme.TEXT_DIM, anchor="midleft")
-                blit_text(surf, f"Team {sl['team'] + 1}", (x_team + 8, cy), 15, Theme.TEXT_DIM,
-                          anchor="midleft")
-        o = lobby.get("options") or {}
-        r = self.opts_rect
-        if not s.is_host:
-            rows = [(label, str(o.get(key, "")).capitalize()) for key, label, _c in _OPTION_ROWS]
-            rows.append(("Fog of war", "On" if o.get("fog_of_war", True) else "Off"))
-            for j, (label, value) in enumerate(rows):
-                cy = r.y + 19 + j * 34
-                blit_text(surf, label, (r.x + 12, cy), 16, Theme.TEXT_DIM, anchor="midleft")
-                blit_text(surf, value, (r.x + 122, cy), 16, Theme.TEXT, anchor="midleft")
-        elif self.address:
+        L = self.L
+        host = s.is_host
+        o = self.options()
+        slots = self.slots()
+        cols = self.colors()
+        # header: the game's name, the size limit, the host's address
+        hdr = L["players_hdr"]
+        tr = blit_text(surf, fit_text(s.lobby.get("name") or "", hdr.w // 2, 17, True),
+                       (hdr.x, hdr.y + 13), 17, Theme.AMBER, bold=True, anchor="midleft")
+        hint = f"{len(slots)} players max on a {o.get('map_size', '')} map"
+        right = hdr.right
+        if self.address:
             port = "" if s.port == net.GAME_PORT else f":{s.port}"
-            blit_text(surf, f"Your address: {self.address}{port}", (r.right, c.y + 8), 14,
-                      Theme.TEXT_DIM, anchor="midright")
-        # chat
-        cr = self.chat_rect
-        lock = "ENCRYPTED CHAT"
+            ar = blit_text(surf, f"Your address: {self.address}{port}", (hdr.right, hdr.y + 13),
+                           14, Theme.TEXT_DIM, anchor="midright")
+            right = ar.x - 12
+        blit_text(surf, fit_text(hint, max(10, right - tr.right - 14), 14),
+                  (tr.right + 14, hdr.y + 13), 14, Theme.TEXT_DIM, anchor="midleft")
+        hy = L["col_hdr"].centery
+        for text, px in (("PLAYER", L["col_hdr"].x + 34), ("FACTION", L["fac_col"].x + 2),
+                         ("TEAM", L["team_col"].x + 2), ("SLOT", L["kind_col"].x + 2)):
+            blit_text(surf, text, (px, hy), 12, Theme.AMBER_DIM, bold=True, anchor="midleft")
+        fac_names = dict(FACTION_CHOICES)
+        kinds = dict(_SLOT_KINDS)
+        name_w = L["fac_col"].x - 12 - (hdr.x + 34)
+        k = 0
+        for i, row in enumerate(L["rows"]):
+            cy = row.centery
+            sl = slots[i] if i < len(slots) else None
+            if sl is None or sl["kind"] not in ("human", "ai"):
+                pygame.draw.circle(surf, (70, 64, 56), (row.x + 13, cy), 10, 1)
+                blit_text(surf, str(i + 1), (row.x + 13, cy), 12, (96, 90, 80), anchor="center")
+                if sl is None:
+                    msg = "more players need a larger map (Medium 4, Large+ 6)" \
+                        if i == len(slots) else ""
+                elif sl["kind"] == "open":
+                    msg = "open - waiting for a player"
+                else:
+                    msg = "closed"
+                blit_text(surf, msg, (row.x + 34, cy), 14, (110, 102, 90), anchor="midleft")
+                if sl is not None and not host:
+                    blit_text(surf, kinds.get(sl["kind"], ""), (L["kind_col"].x + 8, cy), 14,
+                              (110, 102, 90), anchor="midleft")
+                continue
+            if k % 2 == 0:
+                surf.blit(dim_overlay((row.w, row.h), 60), row)
+            draw_start_marker(surf, (row.x + 13, cy), 10, cols[k] if k < len(cols) else
+                              Theme.TEXT_DIM, k + 1)
+            k += 1
+            mine = i == s.my_slot
+            if sl["kind"] == "human":
+                label, col = sl["name"] + ("  (you)" if mine else ""), \
+                    (Theme.AMBER if mine else Theme.TEXT)
+            else:
+                label, col = "Computer", Theme.INFO
+            blit_text(surf, fit_text(label, name_w, 17, mine), (row.x + 34, cy), 17, col,
+                      bold=mine, anchor="midleft")
+            if not (mine or (host and sl["kind"] == "ai")):
+                blit_text(surf, fac_names.get(sl["faction"], "Random"),
+                          (L["fac_col"].x + 8, cy), 15, Theme.TEXT_DIM, anchor="midleft")
+                blit_text(surf, f"Team {sl['team'] + 1}", (L["team_col"].x + 8, cy), 15,
+                          Theme.TEXT_DIM, anchor="midleft")
+            if i == 0:
+                kind = "Host"
+            elif sl["kind"] == "ai":
+                kind = "" if host else kinds.get("ai:" + (sl["difficulty"] or "normal"), "AI")
+            else:
+                kind = "" if host else "Player"
+            if kind:
+                blit_text(surf, kind, (L["kind_col"].x + 8, cy), 14, Theme.TEXT_DIM,
+                          anchor="midleft")
+        sep = L["sep"]
+        pygame.draw.line(surf, Theme.AMBER_DIM, sep.topleft, sep.topright)
+        for w in self.readonly:
+            w.draw(surf)
+        sl_ = L["seed_label"]
+        blit_text(surf, "Seed", (sl_.x, sl_.centery), 17, Theme.TEXT, anchor="midleft")
+        if not host:
+            sv = L["seed_value"]
+            surf.blit(inset_panel(sv.w, sv.h), sv)
+            blit_text(surf, str(o.get("seed", "")), (sv.x + 10, sv.centery), 17, Theme.TEXT_DIM,
+                      anchor="midleft")
+        self._draw_preview(surf)
+        self._draw_chat(surf)
+        # status line between the buttons
+        st = L["status"]
+        if host:
+            ok, why = s.can_start()
+            text = self._summary() if ok else why
+        else:
+            text = self._summary() + " - waiting for the host to start"
+        blit_text(surf, fit_text(text, st.w, 15), st.center, 15, Theme.TEXT_DIM, anchor="center")
+
+    def _summary(self) -> str:
+        used = self.used()
+        humans = sum(1 for sl in used if sl["kind"] == "human")
+        ais = len(used) - humans
+        teams = len({sl["team"] for sl in used})
+        parts = [f"{humans} player{'s' if humans != 1 else ''}"]
+        if ais:
+            parts.append(f"{ais} AI{'s' if ais != 1 else ''}")
+        text = " + ".join(parts) + (f" in {teams} teams" if teams < len(used) else
+                                    " - everybody against everybody")
+        o = self.options()
+        if o.get("weather") == "sandstorm":
+            text += " - sandstorms"
+        if not o.get("fog_of_war", True):
+            text += " - no fog of war"
+        return text
+
+    def _draw_chat(self, surf) -> None:
+        s = self.session
+        cr = self.L["chat"]
+        hd = self.L["chat_hdr"]
+        blit_text(surf, "ENCRYPTED CHAT", (hd.x, hd.centery), 14, Theme.GOOD, bold=True,
+                  anchor="midleft")
         codes = [s.safety] if not s.is_host else sorted(
             {p.safety for p in s.peers.values() if p.joined and p.safety})
-        blit_text(surf, lock, (cr.x, cr.y - 12), 15, Theme.GOOD, bold=True, anchor="midleft")
         if codes and codes[0]:
-            blit_text(surf, "safety code: " + " / ".join(codes[:3]), (cr.right, cr.y - 12), 13,
-                      Theme.TEXT_DIM, anchor="midright")
+            blit_text(surf, fit_text("code: " + " / ".join(codes[:2]), hd.w - 150, 12),
+                      (hd.right, hd.centery), 12, Theme.TEXT_DIM, anchor="midright")
+        surf.blit(inset_panel(cr.w, cr.h), cr)
         lines: List[Tuple[str, tuple]] = []
         for line, col in self.log[-40:]:
-            for part in wrap_text(line, cr.w - 20, 15):
+            for part in wrap_text(line, cr.w - 18, 14):
                 lines.append((part, col))
-        rows = max(1, (cr.h - 10) // 19)
+        rows = max(1, (cr.h - 8) // 18)
         for j, (part, col) in enumerate(lines[-rows:]):
-            blit_text(surf, part, (cr.x + 10, cr.y + 6 + j * 19), 15, col)
-        if not s.is_host:
-            blit_text(surf, "Waiting for the host to start", (c.right, c.bottom - 24), 15,
-                      Theme.TEXT_DIM, anchor="midright")
+            blit_text(surf, part, (cr.x + 9, cr.y + 5 + j * 18), 14, col)
+
+    def _draw_preview(self, surf) -> None:
+        from .preview import WATER_CAPTION, caption, water_caption
+        o = self.options()
+        fr = self.L["preview"]
+        surf.blit(inset_panel(fr.w, fr.h), fr)
+        inner = fr.inflate(-8, -8)
+        state, val = self.preview_state()
+        n = self.num_players()
+        img = None
+        if state == "ready":
+            img = self.cache.surface(self._key, inner.w, self.colors(), n)
+        if img is not None:
+            surf.blit(img, inner)
+            self._shown = img
+        else:
+            old = self._shown
+            if old is not None and old.get_size() == inner.size:
+                surf.blit(old, inner)
+                surf.blit(dim_overlay(inner.size, 170), inner)
+            cx, cy = inner.center
+            if state == "error":
+                blit_text(surf, "Map generation failed", (cx, cy), 16, Theme.BAD, bold=True,
+                          anchor="center")
+            elif state != "none":
+                for j in range(8):
+                    br = 0.25 + 0.75 * (((j - self.t * 8.0) % 8) / 8.0)
+                    col = tuple(int(v * br) for v in Theme.AMBER)
+                    pygame.draw.circle(surf, col, (int(cx + 16 * math.cos(j * math.pi / 4)),
+                                                   int(cy - 14 + 16 * math.sin(j * math.pi / 4))),
+                                       3)
+                blit_text(surf, "Generating" + "." * (1 + int(self.t * 3) % 3),
+                          (cx - 46, cy + 18), 16, Theme.AMBER, bold=True, anchor="midleft")
+        cap = self.L["caption"]
+        text1 = caption(o.get("map_size", "medium"), o.get("map_type", "mixed"), n)
+        blit_text(surf, fit_text(text1, cap.w, 14), cap.center, 14, Theme.TEXT, anchor="center")
+        wc = self.L["water_cap"]
+        if state == "ready":
+            text2, col = water_caption(getattr(val, "water", o.get("water", "normal")),
+                                       getattr(val, "water_layout", "")), WATER_CAPTION
+        else:
+            text2, col = water_caption(o.get("water", "normal"), ""), Theme.TEXT_DIM
+        if text2:
+            blit_text(surf, fit_text(text2, wc.w, 14), wc.center, 14, col, anchor="center")
 
 
 # ---------------------------------------------------------------------------

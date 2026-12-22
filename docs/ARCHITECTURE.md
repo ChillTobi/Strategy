@@ -5827,6 +5827,14 @@ Host calls: `set_option`, `set_slot` (open / closed / AI, removes a guest),
 world's players (`game_options` turns it into `World(...)` arguments, with
 `team`, section 80), teams renumbered from 0.
 
+`LobbyScene` is laid out like `NewGameScene` (request: "a new multiplayer
+game looks like a new game, with additional chat"): player table (faction,
+team, slot kind / AI difficulty), the same map option widgets, seed with
+RANDOMISE, and the live map preview from the shared `app.preview_cache`
+(`map_key()` follows the lobby, 0.25 s debounce); the chat sits under the
+preview. Guests get the option widgets in `readonly` (drawn, never given
+events).
+
 ### 81.4 Lockstep
 * A turn is `TURN_TICKS` = 3 ticks. Before the first tick of turn *k*
   `NetGameScene.sim_tick` asks `session.can_run(k)`: a client may if it
