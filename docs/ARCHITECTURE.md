@@ -2269,7 +2269,7 @@ STARTING_OIL = 3500
 FIELD_LOAD_FACTOR = 0.5          # scooping a shallow field: x HARVEST_LOAD_RATE
 SURFACE_OIL_SHARE = 0.3          # share of a field's capacity harvesters may scoop
 AMMO_MIN_EFF = 0.3               # ammo-limited units never AUTO-target below this
-DESIGNATE_RANGE_MULT = 1.5       # x the sniper's weapon range (20.25 tiles)
+DESIGNATE_RANGE_MULT = 1.2       # x the sniper's weapon range (16.2 tiles)
 DESIGNATE_FOLLOW_STOP = 0.8      # a following sniper closes in to this share of it
 ```
 
@@ -3669,7 +3669,7 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   stealth units within `detect_px` (5 tiles) are `reveal(0.6)`d; FORTIFY (the existing
   `cmd_fortify`, `deploy_time` 4 s) makes it `outpost_ready`: `hidden` unless an enemy is within
   `reveal_px` (3 tiles) or it shot (`reveal_time`, 2 s), `can_mark` / `mark_range_px` use
-  `outpost_range` (24.3 tiles, section 91) and refuse "Fortify the Recon Outpost first"; `outpost_blips(pid)` lists
+  `outpost_range` (19.4 tiles, section 91) and refuse "Fortify the Recon Outpost first"; `outpost_blips(pid)` lists
   enemies within `blip_px` (12 tiles) that the owner cannot see (markers only, drawn by
   `view._draw_outpost_overlays`, which also draws the selected outpost's radii).
   The passengers beyond the first two snipers (`outpost_extras`) shoot via
@@ -6093,12 +6093,12 @@ mask differently; it is world-anchored now.
 ## 91. Recon Outpost sight, proximity fuse of the sea mines
 
 - A Recon Outpost marks and designates `Unit.outpost_range`: `OutpostDef.crew_mult` (1.2) x the
-  designate reach of its sniper crew with their upgrades, at least `mark_range` (24.3 tiles =
-  1.2 x 20.25). It sees `sight_mult` (1.2) x that while FORTIFIED: 29.2 tiles
+  designate reach of its sniper crew with their upgrades, at least `mark_range` (19.44 tiles =
+  1.2 x 16.2). It sees `sight_mult` (1.2) x that while FORTIFIED: 23.3 tiles
   (`Entity.sight_tiles`; high ground and the sandstorm act on it as on any sight). Unfortified
   it keeps the jeep's 8 tiles.
 - `_update_mines` measures from the mine to the ship's hull (centre distance - `radius`):
   proximity fuse `MINE_TRIGGER` 2 tiles, blast `MINE_BLAST` 3 tiles, `MINE_DAMAGE` falling to
   half at its rim (a ship that trips the fuse takes about two thirds of it).
 - `outpost_blips` skips a submerged U-Boat: neither a Recon Outpost nor a sniper finds one
-  (not seen, sensed, uncovered or designated); a recon scanner box or a sea mine still does.
+  (not seen, sensed, uncovered or designated; on the surface it is designated like any ship); a recon scanner box or a sea mine still does.

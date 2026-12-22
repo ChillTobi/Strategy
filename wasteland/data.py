@@ -816,7 +816,7 @@ class OutpostDef:
     deploy_time: float = 4.0
     detect_radius: float = 5.0
     blip_radius: float = 12.0
-    mark_range: float = 24.3        # at least; = crew_mult x a sniper's designate reach (20.25)
+    mark_range: float = 19.44       # at least; = crew_mult x a sniper's designate reach (16.2)
     crew_mult: float = 1.2          # marks / designates this x its sniper crew's reach (section 91)
     sight_mult: float = 1.2         # fortified: it sees this x its mark range (section 91)
     reveal_range: float = 3.0
@@ -2202,7 +2202,7 @@ FIELD_LOAD_FACTOR = 0.5
 SURFACE_OIL_SHARE = 0.3
 #: a sniper designates (laser-marks) enemy ground units for the cruise missile
 #: within this multiple of its weapon range (section 14)
-DESIGNATE_RANGE_MULT = 1.5
+DESIGNATE_RANGE_MULT = 1.2
 #: a designating sniper that follows its target closes in to this share of
 #: the designation range before it stops again
 DESIGNATE_FOLLOW_STOP = 0.8

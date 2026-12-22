@@ -144,7 +144,7 @@ mountains are extruded, and everything casts shadows.
 * **Sniper** (Coalition): hidden while standing still, one-shots infantry
   from 13.5 tiles and sets an **artillery mark** that stays until it is
   replaced or cleared. It can also **DESIGNATE** a single enemy vehicle or
-  soldier (up to ~20 tiles, 1.5x its range) for the cruise missile: a red
+  soldier (up to ~16 tiles, 1.2x its range) for the cruise missile: a red
   laser dot marks the target (its owner sees it too), the sniper follows it
   when it gets out of range, and a missile launched at it tracks it. A
   sniper either marks or designates: a new mark ends its designation and a
@@ -757,8 +757,8 @@ sits the storm out.
   (antenna mast, dish and camouflage netting; its name changes). It shows
   hidden enemy units within **5 tiles**, **FORTIFY** (F, **4 s** each way,
   the jeep then cannot move) hides it: it can **mark** targets for artillery
-  and **designate** them up to **24.3 tiles** away (20% more than its snipers on foot,
-  whose upgrades count), **sees** 20% further than that (**29 tiles**) and senses hidden enemies within **12
+  and **designate** them up to **19.4 tiles** away (20% more than its snipers on foot,
+  whose upgrades count), **sees** 20% further than that (**23 tiles**) and senses hidden enemies within **12
   tiles** (only a red marker, nothing is revealed), but never a submerged U-Boat. It has FIRE ON
   SIGHT (V, only the machine gun) and **two extra seats** (4 in total) whose
   riders shoot out of it while it is fortified and FIRE ON SIGHT is on. Enemy
