@@ -84,7 +84,7 @@ def test_main_menu_buttons(app):
     mm = app.top
     assert isinstance(mm, MainMenuScene)
     labels = [w.label for w in mm.ui.widgets]
-    assert labels == ["NEW GAME", "LOAD GAME", "SETTINGS", "EXIT"]
+    assert labels == ["NEW GAME", "MULTIPLAYER", "LOAD GAME", "SETTINGS", "EXIT"]
     assert not button(mm, "LOAD GAME").enabled      # no saves yet
     click(app, button(mm, "SETTINGS").rect.center)
     assert isinstance(app.top, SettingsScene)

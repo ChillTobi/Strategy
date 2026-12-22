@@ -5735,3 +5735,96 @@ Request: "Make better engine sound for the buggy and helicopters and aircraft." 
   step so the drone beats, plus exhaust bark and air. It is a bed, not a 2 s burst: `_scan_units`
   keeps it on while `gs_state in gunship.AIRBORNE`. `gunship_taxi` plays the new `prop_runup`
   (engines start one after the other and run up). Before, the gunship used the helicopter rotor.
+
+## 81. Multiplayer
+
+Request: a multiplayer mode behind its own main-menu button; create a game
+(server) or search the lobby for one; an encrypted lobby chat; in-game
+messages to team-mates or all (Enter opens the box and sends, default
+team-mates); map markings for notification or help.
+
+### 81.1 Modules
+| module | content |
+|---|---|
+| `netcrypto.py` | X25519 (RFC 7748), ChaCha20-Poly1305 (RFC 8439), HKDF-SHA256, `session_keys`, `Cipher` (counter nonce). Plain Python, checked against the RFC vectors. |
+| `net.py` | `Conn` (non-blocking TCP, 4-byte length frames, JSON, zlib above 400 bytes, sealed after the hello), `LanBrowser` (UDP query on port 47624), `Session` -> `HostSession` / `ClientSession`. No pygame, no threads: `pump()` once a frame. |
+| `multiplayer.py` | `MultiplayerScene` (browser), `LobbyScene`, `NetPauseScene`, `NetGameScene`; the window-free helpers `world_hash`, `WorldProxy`, `apply_command`, `snapshot` / `restore`, `game_options`. |
+
+`App.open_multiplayer()` pushes the browser; `App.start_network_game(session)`
+loads the battle through `LoadingScene(new_game=..., net=session)`, which
+pumps the session while it works, names the players (`Player.nick`, shown
+by `Player.label`) and builds a `NetGameScene` with `human_pid = session.pid`.
+`App.step` calls `update_background(dt)` of a game scene with
+`runs_in_background` that is covered by a menu, so the battle never pauses.
+`GameScene.update` stops its step loop when `sim_tick()` returns False.
+
+### 81.2 Connection and encryption
+1. Client -> host, plain: `{"hello": "wasteland", "v": PROTO, "pub": hex}`;
+   host answers the same with its own fresh public key.
+2. Both compute the X25519 secret; `session_keys(secret, host_pub,
+   client_pub, password)` gives one ChaCha20-Poly1305 key per direction
+   (HKDF, the SHA-256 of the password is part of the input key) and the
+   three-word safety code (derived without the password).
+3. Every later frame is `seal(counter nonce, flag byte + JSON)`. A wrong
+   password, a changed, replayed or reordered frame fails to open and
+   closes the connection.
+Idle connections send `{"t": "ka"}` every `KEEPALIVE` s; `TIMEOUT` is 45 s
+(a client may block for a while when it builds its sprites).
+
+### 81.3 Lobby
+The host owns `lobby = {"name", "options", "slots"}` and sends it to every
+joined client after each change (`{"t": "lobby"}`). A slot is `{"kind":
+"human" | "ai" | "open" | "closed", "name", "cid", "faction", "team",
+"difficulty"}`; there are `max_players(map_size)` of them, slot 0 is the
+host. Client messages: `join`, `chat`, `slot` (own faction / team), `leave`.
+Host calls: `set_option`, `set_slot` (open / closed / AI, removes a guest),
+`set_slot_attr`, `start()` (needs two players on two teams). `start` sends
+`{"t": "start", options, players, pid}`: the used slots in order are the
+world's players (`game_options` turns it into `World(...)` arguments, with
+`team`, section 80), teams renumbered from 0.
+
+### 81.4 Lockstep
+* A turn is `TURN_TICKS` = 3 ticks. Before the first tick of turn *k*
+  `NetGameScene.sim_tick` asks `session.can_run(k)`: a client may if it
+  holds the command list of *k*; the host may unless a client is not loaded
+  or more than `MAX_LAG_TURNS` behind ("Waiting for ..."), and on entering
+  *k* it closes the list of turn *k* + `INPUT_DELAY` (2) and sends it.
+* `GameScene.world` is a `WorldProxy`: reads go to the real world
+  (`NetGameScene.sim`), a `cmd_*` call is sent (`session.send_cmd`) and
+  returns a prediction (the list length, True, or `attack_action` for
+  `cmd_attack_at`). HUD and input need no change.
+* `apply_command(world, [pid, name, args, kwargs], allowed)` runs a command
+  on every computer: only `cmd_*` names, the first argument reduced to the
+  entities `pid` owns (dropped when none is left), exceptions swallowed.
+  Computer players run on every computer from the same seed.
+* `[pid, "_left", [], {}]` (a lost connection) turns the player into a
+  normal-difficulty AI in the same tick everywhere.
+* Clients behind the host add up to 4 extra ticks per frame.
+
+### 81.5 Drift repair
+Every `HASH_EVERY` (20) turns each computer reports `world_hash` (tick,
+entity ids / owners, positions and health rounded to 1/16, oil, defeats).
+On a difference the host, at its next turn start, sends `snapshot()` (the
+save-game dict of world and AIs, about 30 kB compressed) with a new epoch
+and loads it itself; clients load it and continue from that turn with the
+command lists they already hold (kept for 60 turns). Reports of an older
+epoch are ignored. `NetGameScene._load` swaps the world in place
+(`renderer.set_world`, `terrain.map`, `camera.set_map`). Float results of
+`math` functions can differ between operating systems, so this is what
+keeps a Windows / Linux game together.
+
+### 81.6 Chat and markers
+Not part of the simulation. `{"t": "gc", text, scope}` and `{"t": "pg",
+x, y, kind}` go to the host, which relays them to the sender's team
+(`scope == "team"`, all markers) or to everybody. `NetGameScene` keeps
+`chat_log` (lines fade after `CHAT_LIFETIME`) and `pings` (`PING_LIFETIME`,
+drawn on the battlefield and the minimap). Keys: Enter opens / sends, Tab
+switches the scope, Esc cancels, Shift+Enter opens "to all"; Alt + left /
+right click sets an "attention" / "help" marker. While the box is open
+no key reaches the game. Default scope: team if a human ally exists.
+
+### 81.7 Limits
+No central server (LAN search or address); no saving, loading or pausing;
+nobody can join a running battle; the host leaving ends the game; the
+plain-Python cipher is not constant-time. All players need the same game
+version (`PROTO` only guards the wire format).

@@ -238,7 +238,11 @@ class Player:
 
     @property
     def label(self) -> str:
-        """Short UI name: "You" for the human, "AI 3 (Hard)" for a computer player."""
+        """Short UI name: "You" for the human, "AI 3 (Hard)" for a computer player;
+        in a network game the player's name (``nick``, section 81)."""
+        nick = getattr(self, "nick", None)
+        if nick:
+            return nick
         if not self.is_ai:
             return "You" if self.id == 0 else f"Player {self.number}"
         return f"AI {self.number} ({(self.difficulty or 'normal').capitalize()})"

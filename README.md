@@ -571,6 +571,43 @@ The context panel shows:
 | Esc | Cancel building or wall placement, a target mode (and a locked missile target), a sell confirmation or a selection box, otherwise open the pause menu |
 | P, Pause, F10 | Pause menu |
 | F5 / F9 | Quick-save / quick-load (F9 also works on the victory/defeat screen) |
+| Enter | Multiplayer: open the chat box, Enter again sends (Shift+Enter: write to everybody) |
+| Tab | Multiplayer chat box: switch between "to team" and "to all" |
+| Alt + left click | Multiplayer: mark a spot on the map or minimap for your team |
+| Alt + right click | Multiplayer: call for help at that spot (red marker) |
+
+## Multiplayer
+
+**MULTIPLAYER** in the main menu opens the game browser.
+
+- **Host a game:** type your name (and a password if you want one) and press
+  HOST A GAME. You get the lobby: set the map, add computer players, close
+  slots, and start the battle when everybody is in.
+- **Join a game:** games on your local network appear in the list by
+  themselves - pick one and press JOIN (or double-click it). For a host
+  elsewhere, type their address into "Host address". Over the internet the
+  host has to forward TCP port 47623 on their router (or use a VPN); there
+  is no central server.
+- **Lobby:** every player picks a faction and a team. Players on the same
+  team do not shoot each other, share what they see, and win together. The
+  lobby chat is encrypted like all the game's network traffic; both sides
+  see the same three-word *safety code* if nobody sits in between.
+- **In the battle:**
+  - **Enter** opens the chat box and Enter sends the message. It goes to
+    your team by default; **Tab** switches to everybody (Shift+Enter opens
+    it that way). In a game where you have no human team-mate it starts on
+    "all".
+  - **Alt + left click** on the map or the minimap sets a yellow marker
+    your team sees for a few seconds; **Alt + right click** is the red
+    "needs help" marker. Both also appear as a chat line.
+  - The menu (Esc) does not pause the game. Network games cannot be saved.
+  - A player who leaves or loses the connection is replaced by a computer
+    player. If the host leaves, the game ends.
+  - A defeated player can stay and watch while their team fights on.
+- The computers play in lockstep: only commands are sent, so a 56k line is
+  enough, and every order takes about 0.2 s to start. If two computers ever
+  disagree about the battle, the host's state is copied to everybody
+  ("Connection resynchronised"). Everybody needs the same game version.
 
 ## Gameplay
 
@@ -1024,6 +1061,9 @@ wasteland/
   menus.py                title, new game, pause, save/load, settings, game over
   preview.py              New Game map preview: picture of a map + background generation cache
   saveload.py             gzip JSON save games with a version number
+  net.py                  multiplayer: encrypted connection, LAN game search, lobby, lockstep turns
+  netcrypto.py            X25519 + ChaCha20-Poly1305 in plain Python (no extra dependency)
+  multiplayer.py          game browser, lobby, networked game scene, chat and map markers
   sound.py                synthesised sound effects (cached PCM bank, mixing, loops)
   music.py                procedurally composed background music + MusicPlayer
   ui_widgets.py           theme, fonts, buttons, sliders, dropdowns, Scene base class

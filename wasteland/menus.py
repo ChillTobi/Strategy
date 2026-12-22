@@ -655,16 +655,17 @@ class OverlayMenu(MenuScene):
 # ---------------------------------------------------------------------------
 
 class MainMenuScene(MenuScene):
-    """Title screen: New Game, Load Game, Settings, Exit."""
+    """Title screen: New Game, Multiplayer, Load Game, Settings, Exit."""
 
     def build(self) -> None:
         self.ui.clear()
         w, h = self.size
-        bw, bh, gap = 320, 50, 14
+        bw, bh, gap = 320, 48, 12
         x = w // 2 - bw // 2
-        y = int(h * 0.44)
+        y = int(h * 0.42)
         has_saves = bool(saveload.list_saves())
         items = [("NEW GAME", self.app.open_new_game, pygame.K_n, True),
+                 ("MULTIPLAYER", self.app.open_multiplayer, pygame.K_m, True),
                  ("LOAD GAME", lambda: self.app.push(SaveLoadScene(self.app, "load")), pygame.K_l,
                   has_saves),
                  ("SETTINGS", lambda: self.app.push(SettingsScene(self.app)), pygame.K_s, True),
