@@ -5975,4 +5975,7 @@ Drill improvement 3000. Seamines 2000." Science Center 1500 -> 3000, flat for
 both factions; `MissileDef.cost` 3000 -> 3500 (per shot, the launcher stays at
 2000); 150mm Cannon 1500 and Advanced Artillery Shells 1800 -> 2500; Special
 Force Training 1500 -> 2000; Drill Improvement 1000 -> 3000 (both factions);
-Sea Mines 1200 -> 2000. The AI reads its budgets from these numbers.
+Sea Mines 1200 -> 2000. The AI reads its budgets from these numbers. With the
+dearer upgrades a normal Coalition AI never got to its missile launcher, so
+research now waits (`_launcher_first`) from two upgrades on while a due
+launcher or its first missile is unpaid, for `LAUNCHER_FIRST_TIME` at most.

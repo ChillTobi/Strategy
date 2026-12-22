@@ -937,7 +937,8 @@ def test_broke_ai_keeps_the_refunds_for_its_economy():
     oil = w.players[1].oil
     assert oil < ref_cost + 600
     ai._think_production()
-    assert not bar.queue and w.players[1].oil == oil    # no soldiers from the refund
+    # no soldiers from the refinery's price (since section 86 the refund is larger than it)
+    assert oil > ref_cost and w.players[1].oil >= ref_cost
     w.players[1].oil = ref_cost + 2000.0
     ai._emergency_sell(w.buildings_of(1), dozers)
     assert ai.sold == 1                             # enough oil: nothing more is sold
