@@ -71,8 +71,9 @@ def test_a_rocket_in_its_climb_survives_a_save():
 def test_the_uboat_has_its_own_sounds():
     ub = data.unit_def("raiders", "u_boat")
     assert sound._loop_of(ub, "u_boat") == sound.SUB_LOOP != sound.SHIP_LOOP
-    # section 83.2: the Corvette shares the water bed, the tanker mixes it with its diesel
-    assert sound._loop_of(data.unit_def("coalition", "corvette"), "corvette") == sound.SUB_LOOP
+    # section 83.4: the Corvette keeps its diesel; the tanker mixes diesel and water
+    assert sound._loop_of(data.unit_def("coalition", "corvette"), "corvette") == sound.SHIP_LOOP
+    assert data.unit_def("coalition", "corvette").armor == "heavy"
     assert sound._loop_of(data.unit_def("coalition", "oil_tanker"), "oil_tanker") == \
         sound.TANKER_LOOP
     recipes = sound.recipes() if hasattr(sound, "recipes") else sound._recipes()

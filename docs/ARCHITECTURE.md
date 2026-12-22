@@ -5951,3 +5951,8 @@ Request: "speed boat shall have of course a sound of a faster boat".
 `SPEEDBOAT_LOOP` (`_speedboat_loop`): two detuned high-revving outboards,
 spray and the hull slapping the waves; played as the usual move burst, no
 horn.
+
+### 83.4 Corvette: diesel again, heavy armour
+Request: "Thd corvette keeps it's diesel sound and has heavy armor." The
+Corvette is back on `SHIP_LOOP` (`_WATER_BED_ROLES` is empty) and its armour
+class is `heavy` (was medium); hp unchanged.
