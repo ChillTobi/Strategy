@@ -223,7 +223,7 @@ TANKER_LOOP = "loop_tanker"
 #: the Raiders' Speed Boat (section 83.3): screaming outboards and spray
 SPEEDBOAT_LOOP = "loop_speedboat"
 #: ships that use the water bed instead of the diesel (user request)
-_WATER_BED_ROLES = ("corvette",)
+_WATER_BED_ROLES = ()        # (the Corvette went back to its diesel, section 83.4)
 LOOP_NAMES = ("loop_light", "loop_truck", "loop_heavy", "loop_dozer", "loop_harvester",
               SHIP_LOOP, SUB_LOOP, TANKER_LOOP, SPEEDBOAT_LOOP, "rotor_light", "rotor_heavy", PROP_LOOP, STORM_LOOP,
               GEIGER_LOOP)

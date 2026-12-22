@@ -19,7 +19,7 @@ def test_ship_sounds_are_in_the_bank(sbank):
     ships = [d for d in data.UNITS.values() if d.naval]
     assert ships
     for d in ships:           # (the U-Boat has its own water bed since section 82)
-        want = sound.SUB_LOOP if d.submarine or d.role == "corvette" else \
+        want = sound.SUB_LOOP if d.submarine else \
             sound.TANKER_LOOP if d.role == "oil_tanker" else \
             sound.SPEEDBOAT_LOOP if d.role == "speed_boat" else sound.SHIP_LOOP
         assert sound._loop_of(d, d.role) == want
