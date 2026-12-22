@@ -112,7 +112,9 @@ def test_availability_is_per_faction():
     assert not data.upgrade_available("raiders", "trophy_system")
     assert data.upgrade_available("coalition", "cannon_150mm")
     assert not data.upgrade_available("raiders", "cannon_150mm")     # (no 150mm for the Raiders)
-    for uid in ("drill_improvement", "recon_drop"):
+    assert data.upgrade_available("coalition", "recon_drop")
+    assert not data.upgrade_available("raiders", "recon_drop")
+    for uid in ("drill_improvement",):
         assert data.upgrade_available("raiders", uid) and data.upgrade_available("coalition", uid)
     # the Medic and Medic Training are Coalition only
     assert data.unit_available("coalition", "medic") and not data.unit_available("raiders", "medic")

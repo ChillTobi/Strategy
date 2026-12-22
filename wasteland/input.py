@@ -1052,7 +1052,7 @@ class InputController:
             return [u for u in units if self.can_patrol(u)]
         if mode == "land":
             return [u for u in units if u.is_air and "land" in u.defn.abilities
-                    and not u.has_cargo and getattr(u, "carried_by", None) is None]
+                    and u.defn.gunship is None and not u.has_cargo and getattr(u, "carried_by", None) is None]
         return []
 
     @staticmethod
@@ -1067,6 +1067,9 @@ class InputController:
         """Enter target mode ``mode`` (needs selected entities that can use it)."""
         if mode == "salvo":
             return self.begin_salvo()
+        if mode == "land" and self._send_gunships_home() and not self.target_actors(mode):
+            self.cancel_target_mode()
+            return True                      # Gunships only: nothing to pick
         if mode not in TARGET_MODES or not self.target_actors(mode):
             return False
         if mode == "recon":
@@ -1100,6 +1103,16 @@ class InputController:
         self.cancel_placement()
         self.cancel_drag()
         self.target_mode = "salvo"
+        return True
+
+    def _send_gunships_home(self) -> bool:
+        """LAND for a Gunship means "return to base": it goes straight to its airfield."""
+        ids = [u.id for u in self.own_units() if u.defn.gunship is not None]
+        if not ids or not self.world.cmd_land(ids):
+            return False
+        self.cancel_placement()
+        self.cancel_drag()
+        self._ui_sound()
         return True
 
     def cancel_target_mode(self) -> None:
@@ -1639,22 +1652,28 @@ class InputController:
     def store_group(self, n: int, add: bool = False) -> None:
         """Ctrl+n: the selection becomes control group ``n``; ``add``
         (Ctrl+Shift+n) keeps the group's members and adds the selection.
-        A unit may be in several groups at once."""
+        A unit is only ever in one group: it leaves its old one."""
         ids = self.own_unit_ids()
         if not ids:
             b = self.selected_building()
             ids = [b.id] if b is not None and b.owner == self.pid else []
-        if ids:
-            if add:
-                w = self.world
-                old = [i for i in self.groups.get(n, [])
-                       if w.get(i) is not None or self._carried(i)]
-                ids = old + [i for i in ids if i not in old]
-                self.groups[n] = ids
-                self.game.notify(f"Group {n}: {len(ids)} units", "info")
-                return
-            self.groups[n] = list(ids)
-            self.game.notify(f"Group {n} assigned ({len(ids)})", "info")
+        if not ids:
+            return
+        moved = set(ids)
+        for k in list(self.groups):
+            if k != n:
+                self.groups[k] = [i for i in self.groups[k] if i not in moved]
+                if not self.groups[k]:
+                    del self.groups[k]
+        if add:
+            w = self.world
+            old = [i for i in self.groups.get(n, [])
+                   if w.get(i) is not None or self._carried(i)]
+            self.groups[n] = old + [i for i in ids if i not in old]
+            self.game.notify(f"Group {n}: {len(self.groups[n])} units", "info")
+            return
+        self.groups[n] = list(ids)
+        self.game.notify(f"Group {n} assigned ({len(ids)})", "info")
 
     def recall_group(self, n: int, shift: bool = False) -> None:
         """Select control group ``n``; ``shift`` adds it to the selection.
@@ -2480,7 +2499,7 @@ class InputController:
         surf.set_clip(old)
 
     def group_labels(self) -> Dict[int, str]:
-        """``{id: "2,5"}``: the control group number(s) of every selected own
+        """``{id: "2"}``: the control group number of every selected own
         entity that is in a group (empty while nothing is selected); the
         renderer shows them at the corner of the selection brackets."""
         if not self.groups or not self.selection:

@@ -784,7 +784,7 @@ def test_real_world_v3_scene_renders_fast(bank, faction):
         if i == 10:
             assert w.cmd_mark(sn.id, _T(12), _T(14))
             assert w.cmd_recon(com.id, _T(16), _T(12))
-        if i == 20:
+        if i == 20 and faction == "coalition":     # the Raiders have no scanner
             assert w.drop_scanner(helis[1], _T(18), _T(15)) is not None
         if i == 40:
             assert w.cmd_sell(sold.id) > 0
@@ -797,7 +797,8 @@ def test_real_world_v3_scene_renders_fast(bank, faction):
             wr.draw(screen, cam, 0, {pad.id, ct.id, sn.id})
             frames += 1
     per_frame = (time.perf_counter() - t0) / frames
-    assert {"mark", "recon", "scanner_drop", "sold", "fortify"} <= seen
+    assert {"mark", "recon", "sold", "fortify"} <= seen
+    assert ("scanner_drop" in seen) == (faction == "coalition")
     assert ct.fortify_state == "fortified"
     # generous bound (sim + draw + effects); catches pathological per-frame costs
     assert per_frame < 0.25, per_frame

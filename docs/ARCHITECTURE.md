@@ -515,8 +515,8 @@ to work when the sale is no longer needed.
   but not commanded); left-drag box selects multiple own units (no buildings);
   Shift adds; double-click selects all on-screen own units of that type, and
   Shift + double-click adds them to the current selection. Ctrl+n stores a
-  control group, Ctrl+Shift+n adds the selection to it; a unit can be in any
-  number of groups.
+  control group, Ctrl+Shift+n adds the selection to it; a unit or building is
+  only ever in one group (storing it in another removes it from the old one; emptied groups are deleted).
   Right-click: `cmd_smart` for selected own units; for a selected own
   producing building sets its rally point. In placement mode (after clicking a
   construction button with a dozer selected) a ghost follows the mouse snapped
@@ -924,7 +924,7 @@ at once):
 |---|---|---|---|---|---|
 | `cannon_150mm` | 150mm Cannon / Big Bore Barrels | science center | 1500 | 60 s | `roles` cannon_tower, heavy, cannon_truck: damage x1.25, range x1.2 (all their weapons, so the Raider heavy's rocket pods too) [P1] |
 | `drill_improvement` | Drill Improvement / Deep Drill Bits | science center | 1000 | 45 s | oil rigs on **deep** fields pump x1.6 (20 → 32 oil/s) [P1] |
-| `recon_drop` | Recon Drop / Junk Scanner Drop | science center | 800 | 40 s | `unlocks` "scanner" for light_heli [P1 grants the box, P2 the drop] |
+| `recon_drop` | Recon Drop (Coalition only) | science center | 800 | 40 s | `unlocks` "scanner" for light_heli [P1 grants the box, P2 the drop] |
 | `medic_training` | Advanced Medic Training (Coalition only; the Raiders have no Medic) | **barracks**, `requires` science_center | 600 | 30 s | medics heal x1.6 per tick and x1.4 faster (10 → 22.4 hp/s) [P1] |
 | `trophy_system` | Trophy System / Rocket Swatter | science center | 1200 | 50 s | `unlocks` "trophy" for heavy, cannon_truck [P3] |
 
@@ -2704,7 +2704,7 @@ units only matter for new games.
   `"patrol"`: Shift+click adds a point, a plain click / Enter / right-click starts.
   `InputController.patrol_points` holds the pending route.  Routes of selected
   patrolling units and the pending route are drawn dashed with numbered points.
-* Control group numbers: `InputController.group_labels()` gives `{id: "2,5"}` for
+* Control group numbers: `InputController.group_labels()` gives `{id: "2"}` for
   the selected own entities that are in a group; the game scene hands it to
   `Renderer.group_labels` and `Renderer._group_label` draws a small white number at
   the bottom right corner of the selection brackets (units and buildings), only
@@ -2740,9 +2740,11 @@ units only matter for new games.
 
 Raiders-only overrides in `data._build_units` (`_RAIDER_ARMOR`, `_RAIDER_IMMUNE`): the Scrap Crawler (`heavy`) and the Guzzler (`harvester`) are **medium** armour, the Barrel Slinger (`catapult_truck`) is **light**. The Coalition keeps heavy armour for its Bastion Tank and Oil Harvester; the Screamer Truck and the Scrap Dozer were already medium. `UnitDef.immune_warheads`: the Torcher (`flamethrower`) takes no flame damage, from direct hits (`World.warhead_factor` returns 0) or from burning ground (`World._burn` skips it).
 
-### 19.w Scrap Condor recon drop
+### 19.w Recon drop is Coalition only
 
-Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy helicopter (Scrap Condor) gets `abilities` + `"scanner"` and a `ScannerDef`, and the Raiders' `recon_drop` upgrade lists `heavy_heli` in its `roles`. The Coalition's Atlas and its Recon Drop are unchanged.
+The Rust Raiders have no scanner: `recon_drop` and the unit `recon_scanner` are `factions=("coalition",)`, the Raiders'
+light and heavy helicopters have no `"scanner"` ability or `ScannerDef`, and the Science Center does not offer them the
+research.  Roles stay defined, so older saves still load (a researched Junk Scanner Drop has no effect).
 
 ### 19.v Coalition IFV
 
@@ -5534,7 +5536,7 @@ to reload (at most 5) - and they block the Gunships' parking.
 
 * **Data** (`data.py`): `GunshipDef` (`fuel` 120, `refuel_cost` 800, `refuel_time` 8, `orbit_radius`
   3.4 tiles, `taxi_time` 3, `roll_time` 3, `flares` 2, `flare_reload` 20, `flare_range` 5 tiles,
-  `bingo` 22 s) on `UnitDef.gunship`; weapons `gunship_cannon` (60 dmg, 8 tiles, 1.8 s, blast)
+  `bingo` 22 s) on `UnitDef.gunship`; weapons `gunship_cannon` (69 dmg, 8 tiles, 1.8 s, blast)
   and `gunship_gatling` (8 dmg, 6.5 tiles, 0.14 s, autocannon), both `targets_air=False`;
   the unit `gunship` (`armor="medium"`, `flying`, `ammo` 420, `factions=("raiders",)`); the
   building `airfield` (footprint `AIRFIELD_FOOTPRINT` 5 x 4, barracks, -50 power, `produces`
@@ -5582,6 +5584,12 @@ to reload (at most 5) - and they block the Gunships' parking.
   taxi lane, five apron spots, control tower, hangar); `flare`, `gunship_*` sounds / effects.
 * The AI does not build or fly gunships (it builds no airfield); its helicopters may land on an
   airfield like on a heliport.
+* **Helicopters and repair**: the airfield also builds the Raiders' helicopters (`produces`
+  gunship, light_heli, heavy_heli; for the Raiders `produced_at` = heliport or airfield).  A damaged
+  gunship is repaired on the apron (`GunshipDef.repair_rate` 30 hp/s, `repair_cost` 0.25: a full
+  repair costs a quarter of its price; after the refuel is paid).  It stays until repaired
+  (`gs_wait == "repair"`) after a landing; without oil nothing holds it back.  The Repair Depot
+  does not take gunships.
 * Tests: `tests/test_v71_airfield_gunship.py` (the file name predates the section number).
 * Model: `_gunship` is a straight-winged propeller plane - fuselage with nose glazing, high
   wing with four engines and forward propeller blades (static, no rotor), T-tail, tricycle gear;

@@ -164,6 +164,8 @@ def _gunship_lines(gs: dict) -> list:
         out.append(("Waiting for the runway", Theme.WARN))
     elif wt == "storm":
         out.append(("Sandstorm - stays on the ground", Theme.WARN))
+    elif wt == "repair":
+        out.append(("Repairing on the airfield", Theme.AMBER))
     elif gs.get("refuel"):
         out.append(("bar", gs["refuel"]))
     return out
@@ -3384,6 +3386,12 @@ class Sidebar:
             lines.append((key.strip(), D))
             return "Unload"
         if b.role == "land":
+            units = self._ability_units("land")
+            if units and all(u.defn.gunship is not None for u in units):
+                lines.append(("Return to base: the Gunship flies to its airfield and stays "
+                              "there, refuelling and repairing.", T))
+                lines.append((key.strip(), D))
+                return "Return to base"
             lines.append(("Land on the ground at the spot you click and stay there, for "
                           "example to sit out a sandstorm: a helicopter that is already down "
                           "is not forced to land by the storm. Clicking an own heliport lands "

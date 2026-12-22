@@ -328,7 +328,9 @@ def _face(u, a: Tuple[float, float], b: Tuple[float, float]) -> None:
 # -- ground handling ---------------------------------------------------------
 def _update_parked(u, world, home, d, dt: float) -> None:
     u.z = float(data.LANDED_ALTITUDE)
+    repairing = _repair(u, world, d, dt)   # damaged on the ground: the crew patches it up
     if not u.gs_go:
+        u.gs_wait = "repair" if repairing else ""
         return
     if world.storm_on:
         u.gs_wait = "storm"
@@ -413,7 +415,10 @@ def _update_refuel(u, world, home, d, dt: float) -> None:
     u.z = float(data.LANDED_ALTITUDE)
     need = u.gs_fuel < d.fuel - 0.5 or u.ammo < u.ammo_max
     if not need:
-        _finish_refuel(u, world, d)
+        if _repair(u, world, d, dt):
+            u.gs_wait = "repair"
+        else:
+            _finish_refuel(u, world, d)
         return
     p = world.players[u.owner]
     if not u.gs_paid:
@@ -425,8 +430,31 @@ def _update_refuel(u, world, home, d, dt: float) -> None:
         u.gs_wait = ""
         world.emit("gunship_refuel", pid=u.owner, id=u.id, x=u.x, y=u.y, cost=d.refuel_cost)
     u.gs_t += dt
+    repairing = _repair(u, world, d, dt)   # after the refuel is paid: it must not eat that oil
     if u.gs_t >= d.refuel_time:
-        _finish_refuel(u, world, d)
+        if repairing:
+            u.gs_wait = "repair"
+        else:
+            _finish_refuel(u, world, d)
+
+
+def _repair(u, world, d, dt: float) -> bool:
+    """Repair on the apron, paying oil.  True while damaged and still being repaired
+    (False: undamaged, or no oil left - then nothing holds it back)."""
+    if u.hp >= u.max_hp - 1e-6:
+        return False
+    p = world.players[u.owner]
+    if p.oil <= 1e-9:
+        return False
+    f = data.LOW_POWER_REPAIR_FACTOR if p.low_power else 1.0
+    gain = min(d.repair_rate * f * dt, u.max_hp - u.hp)
+    per_hp = u.defn.cost / max(1.0, u.max_hp) * d.repair_cost
+    cost = gain * per_hp
+    if cost > p.oil:
+        gain, cost = p.oil / per_hp, p.oil
+    p.oil -= cost
+    u.hp = min(u.max_hp, u.hp + gain)
+    return u.hp < u.max_hp - 1e-6
 
 
 def _finish_refuel(u, world, d) -> None:

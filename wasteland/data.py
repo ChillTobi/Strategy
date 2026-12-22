@@ -261,7 +261,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
     WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
     # Gunship (section 71): side-mounted cannon and gatling, ground and ships only
-    WeaponDef("gunship_cannon", "Side Cannon", 60, GUNSHIP_GUN_RANGE, 1.8, "cannon", "shell", 520,
+    WeaponDef("gunship_cannon", "Side Cannon", 69, GUNSHIP_GUN_RANGE, 1.8, "cannon", "shell", 520,
               splash=26, turret=True, homing=False, splash_falloff=0.8),
     WeaponDef("gunship_gatling", "Gatling", 8, GUNSHIP_GUN_RANGE, 0.14, "autocannon", "bullet", 1000,
               turret=True),
@@ -620,6 +620,8 @@ class GunshipDef:
     fuel: float = 120.0             # s of flight
     refuel_cost: int = 800          # oil per landing refuel
     refuel_time: float = 8.0        # s on the apron
+    repair_rate: float = 30.0       # hp / s repaired on the apron (like the repair station)
+    repair_cost: float = 0.25       # oil for a full repair, as a fraction of the price
     orbit_radius: float = 12.0      # tiles (just inside the gun range: the centre is always in reach)
     taxi_time: float = 3.0          # s: apron -> runway
     roll_time: float = 3.0          # s: runway -> lift-off (and the landing roll)
@@ -1258,6 +1260,7 @@ _UNIT_BASE = {
                                     "double soldier damage. Needs a {science_center}."),
     # recon scanner box dropped by a helicopter (upgrade "recon_drop"); not produced
     "recon_scanner": dict(category="object", armor="light", hp=60, speed=0, turn_rate=0.0,
+                          factions=("coalition",),
                           sight=7, cost=0, build_time=0, produced_at=(), radius=6,
                           lifetime=240.0,
                           description="Recon scanner: reveals the area around it for 4 min "
@@ -1391,15 +1394,17 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                 kw["armor"] = _RAIDER_ARMOR.get(role, kw["armor"])
                 kw["immune_warheads"] = tuple(kw.get("immune_warheads", ())) + \
                     _RAIDER_IMMUNE.get(role, ())
-                if role == "heavy_heli":
-                    kw["abilities"] = tuple(kw.get("abilities", ())) + ("scanner",)
-                    kw["scanner"] = ScannerDef()
+                if role == "light_heli":      # no Junk Scanner for the Raiders
+                    kw["abilities"] = tuple(a for a in kw["abilities"] if a != "scanner")
+                    kw["scanner"] = None
             kw["hp"] = round(kw["hp"] * hp_m)
             kw["speed"] = kw["speed"] * sp_m
             if role not in _FLAT_COST_UNITS:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
             kw["damage_mult"] = dmg_m
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
+            if role in ("light_heli", "heavy_heli") and fid == "raiders":
+                kw["produced_at"] = ("heliport", "airfield")   # the Scrap Airfield builds them too
             if role == "light_heli" and fid == "raiders":     # the Vulture is 10 % faster than the Hawk
                 kw["speed"] = _UNIT_BASE["light_heli"]["speed"] * 1.10
             if role == "heavy":
@@ -1640,10 +1645,10 @@ _BUILDING_BASE = {
                                  "pad to rearm, reload or switch mode. Requires {barracks}."),
     # -- airfield (section 71) -----------------------------------------------
     "airfield": dict(footprint=AIRFIELD_FOOTPRINT, hp=1800, cost=3000, build_time=34, power=-50,
-                     sight=7, prereqs=("barracks",), produces=("gunship",),
+                     sight=7, prereqs=("barracks",), produces=("gunship", "light_heli", "heavy_heli"),
                      factions=("raiders",), rearms_aircraft=True, heli_spots=AIRFIELD_HELI_SPOTS,
                      description="Runway and apron, five times the size of a heliport. Builds "
-                                 "and houses Gunships: they take off after a taxi and a "
+                                 "helicopters and Gunships, which it houses and repairs: they take off after a taxi and a "
                                  "take-off roll, and land here to refuel for 800 oil. "
                                  "Helicopters can land on its apron to reload too (up to "
                                  "5 at once) but they take up the room the Gunships need "
@@ -2164,6 +2169,7 @@ _UPGRADE_BASE = {
                               description="{oil_rig}s on deep oil fields pump 60 % more "
                                           "oil."),
     "recon_drop": dict(cost=800, time=40.0, researched_at="science_center",
+                       factions=("coalition",),
                        roles=("light_heli",), unlocks=("scanner",),
                        description="Each Hawk carries one recon scanner box: dropped on a "
                                    "spot it reveals the area for 2 min. Reloaded on a "
@@ -2275,13 +2281,10 @@ _UPGRADE_DESC = {
     ("raiders", "sea_mines"): "Not available to the Rust Raiders.",
     ("raiders", "special_forces"): "Not available to the Rust Raiders.",
     ("raiders", "medic_training"): "Not available to the Rust Raiders.",
+    ("raiders", "recon_drop"): "Not available to the Rust Raiders.",
     ("coalition", "hollow_point"): "Not available to the Iron Coalition.",
     ("coalition", "uranium_ammo"): "Not available to the Iron Coalition.",
 }
-
-
-# Raiders: the Scrap Condor carries scanner boxes too (Junk Scanner Drop)
-_RAIDER_UPGRADE_ROLES = {"recon_drop": ("light_heli", "heavy_heli")}
 
 
 def _build_upgrades() -> Dict[Tuple[str, str], UpgradeDef]:
@@ -2289,8 +2292,6 @@ def _build_upgrades() -> Dict[Tuple[str, str], UpgradeDef]:
     for fid in FACTION_IDS:
         for uid, base in _UPGRADE_BASE.items():
             kw = dict(base)
-            if fid == "raiders" and uid in _RAIDER_UPGRADE_ROLES:
-                kw["roles"] = _RAIDER_UPGRADE_ROLES[uid]
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             kw["description"] = _faction_text(
                 fid, _UPGRADE_DESC.get((fid, uid), kw.get("description", "")))
