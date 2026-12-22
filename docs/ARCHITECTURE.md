@@ -5702,3 +5702,21 @@ empty. Profile keys: `mortar_teams` (easy 0, normal 1, hard 2), `mortar_jeeps` (
 * Limits: the team walks alone to an attack post (speed 28); posts need a known target position and known towers
   (`known_buildings`); only towers count as enemy reach, not flak guns, sandbags or HQ; `MORTAR_ATK` posts are chosen once
   per target (a new one only after the target moves 12 tiles).
+
+## 78. Cannon, artillery, rocket and explosion sounds
+Request: "Improve the explosion and firing sounds off the cannons, artillery and rockets (incl.
+Launches)". Sound only; `SYNTH_VERSION` 19. Measured before: cannon shots had ~77% of their energy
+in one 100-300 Hz hump and 5% in 300-1000 Hz; rockets were mostly hiss above 1 kHz.
+- `_layers`: noise in bands, each with its own level (RMS), decay and attack, so highs die first and
+  lows roll on. `_shock`: pressure wave plus small extra fronts. `_thud`: low boom with overtones.
+  `_outdoors`: ground slap, diffuse tail, blurred echoes off the hills.
+- `_heavy_gun(size, ...)` makes `cannon`, `tank_cannon`, `tower_cannon`, `naval_cannon` (new) and
+  `artillery`: muzzle gas push, shell tearing the air, breech and case after the shot.
+- `_launch(size, ...)` replaces `_rocket`: tube bang, motor in four bands, exhaust crackle, sliding
+  ground reflection (`_doubled`). New `heavy_rocket` (Longbow) and `torpedo`; the cruise missile
+  launch uses it too.
+- `_boom` (hits, explosions, bombs) uses the same layers plus a second fuel-air push and thumping
+  wreckage. New `shell_burst` for Artillery and gunship shells.
+- Routing: `impact` events carry `weapon`; `_WEAPON_IMPACT` picks a heavier hit per weapon.
+- Fixed: `artillery` had no category (it was mixed as a UI sound) and no loudness entry; the
+  Corvette's cannon still used the autocannon sound.

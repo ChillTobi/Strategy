@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 18
+SYNTH_VERSION = 19
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -61,7 +61,8 @@ PEAK = 0.89
 #: minimum seconds between two plays of the same sound
 _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocannon": 0.07,
             "hq_cannon": 0.08, "flak": 0.08, "sniper": 0.3, "cannon": 0.12, "tank_cannon": 0.14,
-            "tower_cannon": 0.14, "mortar": 0.2, "shell_whistle": 0.3, "rocket": 0.1, "guided_rocket": 0.1,
+            "tower_cannon": 0.14, "mortar": 0.2, "artillery": 0.16, "naval_cannon": 0.14, "heavy_rocket": 0.14,
+            "torpedo": 0.3, "shell_burst": 0.08, "shell_whistle": 0.3, "rocket": 0.1, "guided_rocket": 0.1,
             "rocket_pods": 0.12, "salvo_rocket": 0.06, "rocket_hit": 0.06, "flak_burst": 0.06,
             "ricochet": 0.12, "explosion_small": 0.06, "explosion_medium": 0.1,
             "explosion_large": 0.15, "collapse": 0.4, "crumble": 0.15, "click": 0.03,
@@ -82,7 +83,8 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocan
 #: maximum simultaneous instances of one sound
 _MAX_VOICES = {"mg": 4, "rifle": 4, "pistol": 2, "heli_mg": 3, "autocannon": 3, "hq_cannon": 2,
                "flak": 3, "sniper": 2, "cannon": 3, "tank_cannon": 3, "tower_cannon": 2,
-               "mortar": 3, "rocket": 3, "guided_rocket": 3, "rocket_pods": 2, "salvo_rocket": 4,
+               "mortar": 3, "artillery": 3, "naval_cannon": 3, "heavy_rocket": 3,
+               "shell_burst": 3, "rocket": 3, "guided_rocket": 3, "rocket_pods": 2, "salvo_rocket": 4,
                "rocket_hit": 3, "flak_burst": 3, "ricochet": 2, "explosion_small": 3,
                "explosion_medium": 3, "explosion_large": 3, "impact": 3, "bomb": 4,
                "bomb_whistle": 3, "crush": 3, "zap": 3, "barrel_impact": 3, "death": 3,
@@ -92,12 +94,13 @@ _DEFAULT_VOICES = 2
 #: per-sound base loudness (multiplies the channel volume)
 _GAIN = {"mg": 0.42, "rifle": 0.38, "pistol": 0.3, "heli_mg": 0.4, "autocannon": 0.5,
          "hq_cannon": 0.55, "flak": 0.5, "sniper": 0.62, "cannon": 0.78, "tank_cannon": 0.85,
-         "tower_cannon": 0.8, "mortar": 0.65, "shell_whistle": 0.4, "rocket": 0.6, "guided_rocket": 0.6,
-         "rocket_pods": 0.6, "salvo_rocket": 0.45, "rocket_hit": 0.6, "flak_burst": 0.42,
+         "tower_cannon": 0.8, "mortar": 0.65, "artillery": 0.95, "naval_cannon": 0.88, "heavy_rocket": 0.8,
+         "torpedo": 0.65, "shell_burst": 0.8, "shell_whistle": 0.4, "rocket": 0.7,
+         "guided_rocket": 0.68, "rocket_pods": 0.68, "salvo_rocket": 0.5, "rocket_hit": 0.7, "flak_burst": 0.42,
          "ricochet": 0.3, "explosion_small": 0.6, "explosion_medium": 0.8,
          "explosion_large": 0.95, "collapse": 0.6, "crumble": 0.5, "click": 0.5,
          "unit_ready": 0.55, "complete": 0.6, "build_complete": 0.62, "placed": 0.6, "alert": 0.6, "error": 0.5,
-         "power_down": 0.6, "heal": 0.5, "impact": 0.55, "salvo": 0.7, "bomb_whistle": 0.4,
+         "power_down": 0.6, "heal": 0.5, "impact": 0.65, "salvo": 0.7, "bomb_whistle": 0.4,
          "bomb": 1.0, "winch": 0.5, "clunk": 0.6, "repair": 0.45, "repaired": 0.55,
          "reloaded": 0.5, "radar_on": 0.5, "radar_off": 0.5, "cash": 0.55, "switch_on": 0.45,
          "switch_off": 0.45, "research": 0.6, "sonar": 0.5, "beacon": 0.45, "mark": 0.45,
@@ -123,9 +126,11 @@ for _cat, _names in (
         ("boom", ("explosion_small", "explosion_medium", "explosion_large", "bomb",
                   "missile_blast", "barrel_impact", "ignite", "collapse", "missile_launch",
                   "ship_sink")),
-        ("cannon", ("cannon", "tank_cannon", "tower_cannon", "mortar", "impact", "shell_whistle",
+        ("cannon", ("cannon", "tank_cannon", "tower_cannon", "naval_cannon", "artillery", "mortar",
+                    "impact", "shell_burst", "shell_whistle",
                     "sniper", "crumble")),
-        ("rocket", ("rocket", "guided_rocket", "rocket_pods", "salvo_rocket", "salvo",
+        ("rocket", ("rocket", "guided_rocket", "heavy_rocket", "torpedo", "rocket_pods",
+                    "salvo_rocket", "salvo",
                     "rocket_hit", "bomb_whistle", "missile_incoming", "barrel_throw")),
         ("gun", ("mg", "rifle", "pistol", "heli_mg", "autocannon", "hq_cannon", "flak",
                  "flak_burst", "ricochet", "flame")),
@@ -159,22 +164,29 @@ _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_
                  "tower_mg": "autocannon", "hq_machine_cannon": "hq_cannon", "aa_cannon": "flak",
                  "ifv_cannon": "hq_cannon",
                  "tower_flak": "flak", "boat_flak": "flak", "sniper_rifle": "sniper", "truck_cannon": "artillery",
-                 "heavy_cannon": "tank_cannon", "tower_cannon": "tower_cannon", "harbor_cannon": "tank_cannon",
+                 "heavy_cannon": "tank_cannon", "tower_cannon": "tower_cannon", "harbor_cannon": "naval_cannon",
                  "rocket_launcher": "rocket", "guided_rocket": "guided_rocket",
                  "rocket_pods": "rocket_pods", "ifv_rocket": "rocket", "salvo_rocket": "salvo_rocket",
                  "flamethrower": "flame", "tower_flame": "flame", "tank_flame": "flame",
-                 "fire_barrel": "barrel_throw", "corvette_cannon": "autocannon",
-                 "torpedo": "rocket",
+                 "fire_barrel": "barrel_throw", "corvette_cannon": "naval_cannon",
+                 "torpedo": "torpedo", "gunship_cannon": "tank_cannon",
+                 "tank_rocket": "heavy_rocket", "tank_rocket_aa": "heavy_rocket",
+                 "tank_rocket_dz_air": "heavy_rocket", "tank_rocket_dz_ground": "heavy_rocket",
                  "mutant_rifle": "rifle", "mortar_grenade": "mortar"}
 #: fallback by warhead for weapons not listed above
 _WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "cannon": "cannon",
                   "rocket": "rocket", "flak": "flak", "he": "salvo_rocket", "flame": "flame",
-                  "fire": "barrel_throw", "sniper": "sniper", "torpedo": "rocket"}
+                  "fire": "barrel_throw", "sniper": "sniper", "torpedo": "torpedo"}
 #: quietest a missile blast gets, however far from the camera (it shakes the map)
 _BLAST_MIN_VOLUME = 0.35
 #: impact sounds by warhead (bombs have their own "bomb_explode" event)
 _IMPACT_SOUND = {"cannon": ("impact", 0.8), "rocket": ("rocket_hit", 0.75),
                  "he": ("explosion_small", 0.8), "mortar": ("explosion_small", 0.75)}
+#: heavier shells and rockets burst louder than the rest of their warhead
+_WEAPON_IMPACT = {"truck_cannon": ("shell_burst", 0.9), "gunship_cannon": ("shell_burst", 0.7),
+                  "tank_rocket": ("explosion_small", 0.95),
+                  "tank_rocket_dz_ground": ("explosion_small", 0.95),
+                  "torpedo": ("explosion_small", 0.9)}
 #: bullet impacts sometimes ricochet
 _RICOCHET_WARHEADS = ("mg", "autocannon", "sniper")
 _RICOCHET_CHANCE = 0.12
@@ -681,7 +693,7 @@ def _blast(rng: random.Random, *, dur: float = 1.0, crack: float = 0.6, crack_fc
 
 def _boom(rng: random.Random, size: float, *, crunch: float = 0.0, fire: float = 0.0,
           fragments: int = 0, debris: int = 0, echoes: int = 2,
-          drive: float = 1.25) -> List[float]:
+          drive: float = 1.4) -> List[float]:
     """An explosion built like a recording, not a burst of noise (section 63.2).
 
     ``size`` 0 (a shell hit) .. 1 (a cruise missile) scales every layer:
@@ -689,12 +701,12 @@ def _boom(rng: random.Random, size: float, *, crunch: float = 0.0, fire: float =
     - an N-wave: a sharp positive spike and its slower negative undershoot - the
       shock front that makes a blast "snap" (it sets the peak; all else sits below,
       so the sound keeps its dynamics instead of a flat, saturated block);
-    - the fireball: brown-pink noise whose low-pass closes from ~7 kHz to a few
-      hundred Hz, centred in the 300-1500 Hz band small speakers really play;
-    - a low boom with its 2nd and 3rd harmonics: laptop speakers cannot play
+    - the fireball: noise in five bands with their own decays (``_layers``), and for
+      bigger charges a second push when the fuel catches up;
+    - a low boom with its overtones (``_thud``): laptop speakers cannot play
       40 Hz, the ear rebuilds it from 80-150 Hz;
     - a rolling rumble with slow random swells (the blast rolling over the land);
-    - discrete terrain echoes, each later, darker and quieter, then a diffuse tail;
+    - the ground slap, a diffuse tail and echoes off the hills (``_outdoors``);
     - optional crunch (ground and metal torn up), fragments, debris and fire.
     """
     s = max(0.0, min(1.0, size))
@@ -702,27 +714,20 @@ def _boom(rng: random.Random, size: float, *, crunch: float = 0.0, fire: float =
     n = _n(dur)
     out = [0.0] * n
     # N-wave shock front
-    up, dn = _n(0.0008 + 0.0012 * s), _n(0.004 + 0.01 * s)
-    nw = [i / up for i in range(up)] + [1.0 - 1.6 * (i / dn) for i in range(dn)] + \
-        [-0.6 * math.exp(-i / _n(0.006 + 0.01 * s)) for i in range(_n(0.04))]
-    _mix(out, _hp(nw, 25.0), 0, 1.0)
-    _mix(out, _crack(rng, 0.002 + 0.002 * s, 2600.0), 0, 0.55)
-    # fireball roar
-    tau_f = 0.05 + 0.22 * s
-    nf = min(n, _n(tau_f * 7.0))
-    brown = _lp(_noise(rng, nf), 900.0)
-    pink = _add(_norm(brown, 1.0), _norm(_noise(rng, nf), 1.0), 0.35)
-    fb = _lp_sweep(pink, 7000.0 - 2500.0 * s, 420.0 - 200.0 * s)
-    env = _decay(nf, tau_f, 0.003 + 0.012 * s)
-    fb = _mul(_norm(fb, 1.0), _mul(env, _am(rng, nf, 18.0, 0.35)))
-    _mix(out, _norm(_bandpass(fb, 700.0 - 250.0 * s, 0.5), 1.0), _n(0.002), 0.55)
-    _mix(out, _norm(fb, 1.0), _n(0.002), 0.45)
-    # low boom + harmonics (heard on small speakers too)
-    f0 = 68.0 - 32.0 * s
-    nb = min(n, _n(0.18 + 0.5 * s))
-    benv = _decay(nb, 0.07 + 0.2 * s, 0.003)
-    for h, g in ((1, 0.55), (2, 0.3), (3, 0.16)):
-        _mix(out, _mul(_sweep(f0 * h * 1.9, f0 * h, nb, rng.random() * TAU), benv), 0, g)
+    _mix(out, _shock(rng, s), 0, 1.0)
+    # the fireball: five bands, each dying at its own speed (section 78)
+    _mix(out, _layers(rng, n, (
+        (3000.0, 11000.0, 0.3, 0.018 + 0.03 * s, 0.0005),
+        (1000.0, 3000.0, 0.55, 0.045 + 0.08 * s, 0.001),
+        (350.0, 1000.0, 0.75, 0.085 + 0.2 * s, 0.002 + 0.004 * s),
+        (130.0, 380.0, 0.28, 0.13 + 0.32 * s, 0.003 + 0.008 * s),
+        (32.0, 130.0, 0.2 + 0.04 * s, 0.2 + 0.5 * s, 0.006 + 0.012 * s)), 0.55), 0, 0.85)
+    _mix(out, _thud(n, 64.0 - 30.0 * s, 0.07 + 0.13 * s), 0, 0.42)
+    if s >= 0.15:                   # the charge's second push: fuel and air catching up
+        nb2 = _n(0.25 + 0.4 * s)
+        _mix(out, _layers(rng, nb2, ((90.0, 420.0, 0.35, 0.06 + 0.12 * s, 0.025),
+                                     (420.0, 1600.0, 0.3, 0.05 + 0.08 * s, 0.018)), 0.6),
+             _n(0.035 + 0.05 * s), 0.45 + 0.3 * s)
     # rolling rumble
     _mix(out, _rumble(rng, n, 220.0 + 120.0 * s, 0.25 + 0.9 * s, 0.02 + 0.06 * s, 3.0, 0.75),
          _n(0.01), 0.22 + 0.25 * s)
@@ -742,7 +747,10 @@ def _boom(rng: random.Random, size: float, *, crunch: float = 0.0, fire: float =
                   [(1.0 - abs(2.0 * i / m - 1.0)) ** 2 for i in range(m)])
         _mix(out, wz, at, 0.05 + 0.06 * rng.random())
     if debris:
-        _mix(out, _debris(rng, dur, debris, 0.12 + 0.2 * s, dur * 0.55), 0, 0.22)
+        _mix(out, _debris(rng, dur, debris, 0.12 + 0.2 * s, dur * 0.55), 0, 0.16)
+        # clods and wreckage thumping down again: darker and later than the clicks
+        _mix(out, _debris(rng, dur, 4 + debris // 3, 0.22 + 0.25 * s, dur * 0.6, 140.0, 600.0),
+             0, 0.2)
     if fire:
         st = _n(0.05)
         nfi = n - st
@@ -752,56 +760,7 @@ def _boom(rng: random.Random, size: float, *, crunch: float = 0.0, fire: float =
         _mix(out, _mul(roar, fenv), st, fire * 0.16)
         _mix(out, _mul(_pops(rng, nfi, max(6, int(dur * 26)), 0.04), fenv), st, fire * 0.3)
     out = _sat(_norm(out, 1.0), drive)
-    # terrain echoes: discrete, later = darker and quieter
-    dry = out[:]
-    for k in range(echoes):
-        d = (0.07 + 0.11 * s) * (k + 1) + 0.03 * rng.random()
-        g = (0.32 + 0.12 * s) * (0.62 ** k)
-        _mix(out, _lp(dry, 1800.0 / (k + 1.5)), _n(d), g)
-    out = _room(out, rng, 0.2 + 0.22 * s, 0.25, 1400.0, 0.03)
-    return _finish(out)
-
-
-def _rocket(rng: random.Random, *, dur: float = 0.8, pop: float = 0.7, pop_tau: float = 0.03,
-            thump_hz: float = 90.0, motor: float = 1.0, fc0: float = 4500.0, fc1: float = 900.0,
-            attack: float = 0.03, hold: float = 0.12, tau: float = 0.3, crackle: float = 0.5,
-            whine: float = 0.0, w0: float = 1800.0, w1: float = 900.0,
-            tail: float = 0.15, whump: float = 0.0, sizzle: float = 0.0) -> List[float]:
-    """Rocket launch: back-blast pop, then a hissing motor that recedes (its
-    low-pass closes as it flies away) with crackle (+ an optional whine)."""
-    n = _n(dur)
-    out = [0.0] * n
-    np_ = _n(pop_tau * 6.0)
-    pb = _norm(_mul(_lp(_noise(rng, np_), 1800.0), _decay(np_, pop_tau, 0.0008)), 1.0)
-    _mix(out, pb, 0, pop)
-    _mix(out, _mul(_sweep(thump_hz * 2.0, thump_hz, np_), _decay(np_, pop_tau * 1.5, 0.001)),
-         0, pop * 0.8)
-    _mix(out, _crack(rng, 0.002, 2500.0), 0, pop * 0.5)
-    mo = _lp_sweep(_hp(_noise(rng, n), 250.0), fc0, fc1)
-    env = [0.0] * n
-    a, h = _n(attack), _n(attack + hold)
-    m = math.exp(-1.0 / (tau * RATE))
-    e = 1.0
-    for i in range(n):
-        if i < a:
-            env[i] = i / a
-        elif i < h:
-            env[i] = 1.0
-        else:
-            env[i] = e
-            e *= m
-    mo = _mul(_mul(_norm(mo, 1.0), env), _am(rng, n, 45.0, crackle))
-    _mix(out, mo, _n(0.01), motor)
-    if whine:
-        _mix(out, _mul(_sweep(w0, w1, n), env), _n(0.01), whine)
-    if whump:                       # the motor lighting: a soft low "whump" under the pop
-        nw = min(n, _n(0.18))
-        _mix(out, _mul(_sweep(70.0, 38.0, nw), _decay(nw, 0.07, 0.012)), _n(0.004), whump)
-    if sizzle:                      # the smoke trail hissing away behind it
-        ns = n - _n(0.06)
-        sz = _mul(_norm(_hp(_noise(rng, ns), 4200.0), 1.0), _am(rng, ns, 70.0, 0.6))
-        _mix(out, _mul(sz, env[_n(0.06):]), _n(0.06), sizzle * 0.3)
-    out = _room(_sat(_norm(out, 1.0), 1.6), rng, 0.15, tail, 2000.0)
+    out = _outdoors(rng, out, size=s, tail=0.28, hills=echoes, delay=0.17 + 0.2 * s)
     return _finish(out)
 
 
@@ -940,18 +899,198 @@ def _fizzle(rng: random.Random) -> List[float]:
     return _finish(out, 0.6)
 
 
+# -- the big-gun engine (section 78): every frequency band has its own decay ---
+
+def _layers(rng: random.Random, n: int, bands: Sequence[tuple], grit: float = 0.0
+            ) -> List[float]:
+    """Noise built from ``(lo, hi, level, tau, attack)`` bands.  In a recorded blast the
+    highs die within ms while the lows roll on; one noise under one envelope (the old
+    recipes) sounds flat.  Levels are RMS based, so the spectrum is what the numbers
+    say.  ``grit``: ragged amplitude of the first moments (torn, not smooth)."""
+    out = [0.0] * n
+    for lo, hi, level, tau, attack in bands:
+        m = min(n, _n(tau * 7.0 + attack))
+        x = _lp(_lp(_noise(rng, m), hi), hi)
+        x = _hp(_hp(x, lo), lo)
+        rms = math.sqrt(sum(v * v for v in x) / m) or 1.0
+        x = _mul(x, _decay(m, tau, attack))
+        if grit:
+            x = _mul(x, _am(rng, m, 55.0 if lo > 300.0 else 14.0, grit))
+        _mix(out, x, 0, level / rms)
+    return out
+
+
+def _shock(rng: random.Random, size: float) -> List[float]:
+    """The pressure wave: a steep spike, its slower undershoot and two or three smaller
+    fronts within the next ms (a big charge never burns as one clean click)."""
+    up, dn = _n(0.0005 + 0.0007 * size), _n(0.003 + 0.007 * size)
+    wave = [i / up for i in range(up)] + [1.0 - 1.7 * i / dn for i in range(dn)]
+    wave += [-0.7 * math.exp(-i / _n(0.005 + 0.01 * size)) for i in range(_n(0.05))]
+    out = _hp(wave, 22.0)
+    _mix(out, _crack(rng, 0.003, 2200.0), 0, 0.6)
+    for _ in range(2 + (rng.random() < 0.5)):
+        _mix(out, _crack(rng, 0.0025, 1500.0 + 2500.0 * rng.random()),
+             _n(0.002 + 0.012 * rng.random()), 0.2 + 0.25 * rng.random())
+    return out
+
+
+def _thud(n: int, hz: float, tau: float) -> List[float]:
+    """Low falling boom with overtones: small speakers play the overtones and the ear
+    adds the missing fundamental."""
+    m = min(n, _n(tau * 6.0))
+    env = _decay(m, tau, 0.002)
+    out = [0.0] * m
+    for h, g in ((1.0, 1.0), (2.0, 0.55), (3.1, 0.3)):
+        _mix(out, _mul(_sweep(hz * h * 2.4, hz * h, m), env), 0, g)
+    return _norm(_sat(out, 1.5), 1.0)
+
+
+def _outdoors(rng: random.Random, x: List[float], *, size: float, tail: float,
+              hills: int, delay: float) -> List[float]:
+    """The place around the shot: the slap off the ground, a diffuse tail and echoes off
+    hills and ruins, each later, darker, softer-edged and quieter."""
+    dry = x
+    out = list(x)
+    dark = _lp(dry, 2200.0)
+    for k in range(3):                                          # ground and walls close by
+        _mix(out, dark, _n(0.009 + 0.011 * k + 0.006 * rng.random()), 0.3 * 0.7 ** k)
+    out = _room(out, rng, 0.16 + 0.3 * size, tail, 1500.0, 0.025)
+    for k in range(hills):
+        fc = 1300.0 / (k + 1.0)
+        e = _lp(_lp(dry, fc), fc)
+        at = delay * (k + 1) * (0.92 + 0.16 * rng.random())
+        g = 0.42 * 0.6 ** k
+        for j in range(3):                                      # a hillside is no mirror
+            _mix(out, e, _n(at + 0.017 * j + 0.01 * rng.random()), g * (0.8 - 0.22 * j))
+    return out
+
+
+def _heavy_gun(rng: random.Random, size: float, *, hz: float = 52.0, bright: float = 1.0,
+               brake: float = 0.5, breech: float = 0.0, breech_at: float = 0.32,
+               tear: float = 0.25, tail: float = 0.3, hills: int = 2, delay: float = 0.3,
+               drive: float = 2.0, dur: Optional[float] = None) -> List[float]:
+    """A gun that throws shells: shock front, propellant blast in five bands, the
+    second push of gas out of the muzzle (``brake``), the shell tearing the air
+    (``tear``), the thud, the breech working afterwards (``breech``) and the land
+    answering.  ``size`` 0 (a light gun) .. 1 (the Artillery)."""
+    z = max(0.0, min(1.0, size))
+    n = _n(dur if dur else 0.8 + 1.1 * z)
+    out = [0.0] * n
+    _mix(out, _shock(rng, z), 0, 1.0)
+    _mix(out, _layers(rng, n, (
+        (3200.0, 12000.0, 0.36 * bright, 0.014 + 0.012 * z, 0.0004),
+        (1100.0, 3200.0, 0.62 * bright, 0.034 + 0.03 * z, 0.0006),
+        (380.0, 1100.0, 0.80, 0.07 + 0.08 * z, 0.001),
+        (140.0, 420.0, 0.26, 0.12 + 0.16 * z, 0.002),
+        (35.0, 140.0, 0.18 + 0.08 * z, 0.2 + 0.4 * z, 0.006)), 0.5), 0, 0.9)
+    if brake:
+        nb = _n(0.16 + 0.14 * z)
+        gas = _layers(rng, nb, ((260.0, 1500.0, 0.4, 0.035 + 0.045 * z, 0.012),), 0.6)
+        _mix(out, gas, _n(0.014 + 0.012 * z), brake)
+    _mix(out, _thud(n, hz, 0.07 + 0.11 * z), 0, 0.5)
+    if tear:
+        nt = min(n, _n(0.3 + 0.35 * z))
+        air = _mul(_bandpass(_noise(rng, nt), 1500.0, 0.8), _am(rng, nt, 90.0, 0.7))
+        air = _lp_sweep(_mul(air, _decay(nt, 0.09 + 0.13 * z, 0.03)), 5000.0, 500.0)
+        _mix(out, _norm(air, 1.0), _n(0.02), tear)
+    out = _sat(_norm(out, 1.0), drive)
+    if breech:                      # the bolt slams back and the case hits the floor
+        for at, g, fs in ((breech_at, 1.0, (310.0, 690.0, 1240.0)),
+                          (breech_at + 0.13, 0.55, (880.0, 1910.0, 3150.0))):
+            k = _n(0.16)
+            hit = _metal([f * (0.97 + 0.06 * rng.random()) for f in fs], k, 0.035, rng)
+            _mix(hit, _mul(_lp(_noise(rng, _n(0.02)), 1800.0), _decay(_n(0.02), 0.005)), 0, 1.0)
+            _mix(out, _norm(hit, 1.0), _n(at), breech * g)
+    return _finish(_outdoors(rng, out, size=z, tail=tail, hills=hills, delay=delay))
+
+
+def _doubled(x: List[float], d0: float, d1: float, g: float) -> List[float]:
+    """``x`` plus its reflection off the ground, whose delay glides from ``d0`` to ``d1``
+    s: the hollow, sliding "whoosh" of something flying off."""
+    n = len(x)
+    out = list(x)
+    a, b = d0 * RATE, (d1 - d0) * RATE / max(1, n)
+    for i in range(int(max(d0, d1) * RATE) + 2, n):
+        q = i - a - b * i
+        j = int(q)
+        v = x[j]
+        out[i] += g * (v + (x[j + 1] - v) * (q - j))
+    return out
+
+
+def _launch(rng: random.Random, size: float, *, dur: float = 1.0, bang: float = 0.8,
+            burn: float = 0.16, fade: float = 0.28, crackle: float = 0.5, guide: float = 0.0,
+            hiss: float = 1.0, tail: float = 0.22, hills: int = 1) -> List[float]:
+    """A rocket leaving: the igniter's bang in the tube, a motor with a real body (a low
+    roar, a tearing middle and hiss on top; the highs are gone first as it flies away),
+    the crackle of the exhaust, the sliding ground reflection and an optional
+    seeker / servo whine (``guide``)."""
+    z = max(0.0, min(1.0, size))
+    n = _n(dur)
+    out = [0.0] * n
+    _mix(out, _shock(rng, 0.3 * z), 0, bang)
+    nb = min(n, _n(0.3))
+    _mix(out, _layers(rng, nb, ((900.0, 5000.0, 0.3, 0.012, 0.0005),
+                                (250.0, 1000.0, 0.4, 0.03 + 0.03 * z, 0.001),
+                                (70.0, 260.0, 0.3, 0.05 + 0.06 * z, 0.002)), 0.4), 0, bang)
+    _mix(out, _thud(nb, 74.0 - 28.0 * z, 0.05 + 0.06 * z), 0, bang * 0.6)
+    motor = [0.0] * n
+    for lo, hi, level, keep, attack in ((55.0, 240.0, 0.3 + 0.2 * z, 1.5, 0.05),
+                                        (240.0, 900.0, 0.5, 1.15, 0.035),
+                                        (900.0, 3000.0, 0.42, 0.8, 0.02),
+                                        (3000.0, 11000.0, 0.22 * hiss, 0.55, 0.012)):
+        x = _hp(_hp(_lp(_lp(_noise(rng, n), hi), hi), lo), lo)
+        rms = math.sqrt(sum(v * v for v in x) / n) or 1.0
+        a, h = _n(attack), _n(attack + burn)
+        m = math.exp(-1.0 / (fade * keep * RATE))
+        e, env = 1.0, [0.0] * n
+        for i in range(n):
+            if i < a:
+                env[i] = i / a
+            else:
+                env[i] = e
+                if i >= h:
+                    e *= m
+        _mix(motor, _mul(x, env), 0, level / rms)
+    motor = _mul(motor, _am(rng, n, 38.0, 0.55))
+    if crackle:                     # steep little shocks in the jet: the ripping sound
+        t = 0.02
+        while t < dur * 0.75:
+            k = _n(0.0015 + 0.0035 * rng.random())
+            g = math.exp(-t / (fade * 1.2)) * (0.4 + 0.6 * rng.random())
+            _mix(motor, [(1.0 - i / k) ** 2 for i in range(k)], _n(t), crackle * g)
+            t += 0.004 + 0.02 * rng.random()
+    motor = _doubled(motor, 0.0009, 0.0055, 0.55)[:n]
+    _mix(out, _hp(motor, 40.0), _n(0.006), 0.6)
+    if guide:
+        w = _mul(_sweep(1500.0, 760.0, n), _decay(n, fade, 0.05))
+        _mix(out, _mul(w, _am(rng, n, 25.0, 0.5)), _n(0.03), guide * 0.4)
+    out = _sat(_norm(out, 1.0), 1.7)
+    return _finish(_outdoors(rng, out, size=0.3 * z, tail=tail, hills=hills, delay=0.24))
+
+
+def _torpedo(rng: random.Random) -> List[float]:
+    """A torpedo tube: compressed air slams out, the water swallows it and the screws
+    whirr away."""
+    n = _n(1.3)
+    out = _layers(rng, n, ((60.0, 240.0, 0.45, 0.12, 0.004), (240.0, 900.0, 0.4, 0.09, 0.008),
+                           (900.0, 4000.0, 0.22, 0.16, 0.03)), 0.5)
+    _mix(out, _thud(n, 58.0, 0.12), 0, 1.0)
+    _mix(out, _norm(_splash(rng), 1.0), _n(0.12), 0.7)
+    k = _n(0.95)
+    screws = _mul(_norm(_bandpass(_noise(rng, k), 420.0, 1.5), 1.0),
+                  [0.5 + 0.5 * math.sin(TAU * 27.0 * i / RATE) for i in range(k)])
+    _mix(out, _mul(screws, _decay(k, 0.32, 0.12)), _n(0.3), 0.45)
+    return _finish(_room(_sat(_norm(out, 1.0), 1.6), rng, 0.2, 0.2, 1000.0))
+
+
 def _missile_launch(rng: random.Random) -> List[float]:
-    """Cruise missile: booster bang, then a long, receding, crackling roar."""
-    n = _n(2.6)
-    out = _blast(rng, dur=0.8, crack=0.7, blast=1.0, blast_tau=0.05, fc0=4000.0, fc1=500.0,
-                 sub=1.0, sub_hz=45.0, sub_tau=0.15, roll=0.3, drive=1.8, tail=0.0)
-    roar = _lp_sweep(_hp(_noise(rng, n), 60.0), 2200.0, 500.0)
-    a8 = _n(0.08)
-    env = [min(1.0, i / a8) * (1.0 - i / n) ** 1.3 for i in range(n)]
-    roar = _mul(_mul(_norm(roar, 1.0), env), _am(rng, n, 30.0, 0.55))
-    _mix(out, roar, _n(0.04), 1.0)
-    _mix(out, _mul(_sweep(48.0, 38.0, n), env), _n(0.04), 0.5)
-    return _finish(_room(_sat(_norm(out, 1.0), 1.5), rng, 0.4, 0.2, 1200.0))
+    """Cruise missile: the booster's bang, then a long, crackling roar that climbs away."""
+    out = _launch(rng, 1.0, dur=2.5, bang=1.0, burn=0.75, fade=0.6, crackle=0.8, hiss=0.7,
+                  tail=0.25, hills=2)
+    n = _n(2.0)
+    low = _mul(_rumble(rng, n, 130.0, 0.8, 0.12, 7.0, 0.5), _fade(n, 0.1, 0.4))
+    return _finish(_mix(out, low, _n(0.05), 0.4))
 
 
 def _missile_incoming(rng: random.Random) -> List[float]:
@@ -1888,19 +2027,12 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                                    tail_tau=0.35, tail=0.3, tail_fc=2000.0, echo=0.3,
                                    echo_delay=0.32), 2, _P2)
     # -- cannons -----------------------------------------------------------------
-    add("cannon", lambda r: _blast(r, dur=0.9, crack=0.8, blast_tau=0.05, fc0=5000.0, fc1=450.0,
-                                   sub=0.9, sub_hz=62.0, sub_tau=0.1, roll=0.45, roll_tau=0.3,
-                                   whoosh=0.22, ring=0.1, ring_hz=(420.0, 960.0), ring_tau=0.12,
-                                   ring_at=0.05, tail=0.22, tail_tau=0.3, echo=0.15,
-                                   echo_delay=0.35), 2, _P3)
-    # artillery: a deep, drawn-out boom that rolls over the hills and comes back twice
-    add("artillery", lambda r: _blast(r, dur=2.2, crack=0.85, crack_fc=2000.0, blast_tau=0.11,
-                                      fc0=3600.0, fc1=170.0, sub=1.0, sub_hz=36.0, sub_tau=0.26,
-                                      roll=0.75, roll_fc=240.0, roll_tau=0.8, roll_attack=0.05,
-                                      whoosh=0.3, whoosh_dur=0.6, ring=0.14,
-                                      ring_hz=(210.0, 470.0, 910.0), ring_tau=0.3, ring_at=0.06,
-                                      tail=0.3, tail_tau=0.5, echo=0.3, echo_delay=0.5,
-                                      echo_repeats=2, drive=2.0), 2, _P3)
+    add("cannon", lambda r: _heavy_gun(r, 0.2, hz=62.0, bright=1.1, tear=0.22, delay=0.24), 2,
+        _P3)
+    # artillery: a deep, drawn-out boom that rolls over the hills and comes back
+    add("artillery", lambda r: _heavy_gun(r, 1.0, hz=36.0, bright=0.8, brake=0.75, breech=0.1,
+                                          breech_at=0.75, tear=0.35, tail=0.4, hills=3,
+                                          delay=0.42, drive=2.2), 2, _P3)
     # mortar (section 75): the hollow "thunk" of a charge kicking the grenade out of the tube,
     # a short metallic ring of the barrel and a thin echo - far lighter than the artillery
     add("mortar", lambda r: _blast(r, dur=0.8, crack=0.45, crack_fc=1500.0, blast_tau=0.05,
@@ -1909,36 +2041,33 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                                    whoosh_dur=0.3, ring=0.28, ring_hz=(520.0, 1180.0),
                                    ring_tau=0.16, ring_at=0.02, tail=0.18, tail_tau=0.25,
                                    echo=0.2, echo_delay=0.4, drive=1.8), 2, _P3)
-    add("tank_cannon", lambda r: _blast(r, dur=1.2, crack=0.9, blast_tau=0.07, fc0=4200.0,
-                                        fc1=300.0, sub=1.0, sub_hz=45.0, sub_tau=0.16, roll=0.6,
-                                        roll_tau=0.45, ring=0.2, ring_hz=(330.0, 790.0, 1480.0),
-                                        ring_tau=0.22, ring_at=0.04, whoosh=0.25,
-                                        tail=0.25, tail_tau=0.3, echo=0.18,
-                                        echo_delay=0.42, drive=2.0), 2, _P3)
-    add("tower_cannon", lambda r: _blast(r, dur=1.2, crack=1.0, blast_tau=0.045, fc0=6000.0,
-                                         fc1=500.0, sub=0.8, sub_hz=58.0, sub_tau=0.1, roll=0.4,
-                                         roll_tau=0.3, ring=0.3,
-                                         ring_hz=(540.0, 1270.0, 2210.0), ring_tau=0.25,
-                                         tail=0.25, tail_tau=0.3, echo=0.15, echo_delay=0.3),
-        2, _P2)
+    add("tank_cannon", lambda r: _heavy_gun(r, 0.5, hz=46.0, brake=0.65, breech=0.14,
+                                            breech_at=0.36, tail=0.32, delay=0.33), 2, _P3)
+    # the tower's gun: harder and brighter, its steel mount rings
+    add("tower_cannon", lambda r: _heavy_gun(r, 0.35, hz=56.0, bright=1.35, brake=0.35,
+                                             breech=0.2, breech_at=0.27, tail=0.28,
+                                             delay=0.27), 2, _P2)
+    # naval guns: a round, open boom that skips far over the water
+    add("naval_cannon", lambda r: _heavy_gun(r, 0.6, hz=42.0, bright=0.85, brake=0.8, tear=0.3,
+                                             tail=0.42, hills=3, delay=0.38), 2, _P3)
     add("shell_whistle", lambda r: _whistle(r, 1.0, 1900.0, 650.0, vib_hz=9.0, vib=0.008,
                                             air=0.45, rise=1.8), 2, _P2)
     # -- rockets -----------------------------------------------------------------
-    add("rocket", lambda r: _rocket(r, dur=0.95, pop=0.8, fc0=5000.0, fc1=1100.0, tau=0.3,
-                                    crackle=0.65, whump=0.5, sizzle=0.7), 2, _P3)
-    add("guided_rocket", lambda r: _rocket(r, dur=0.95, pop=0.6, fc0=4000.0, fc1=1400.0,
-                                           hold=0.25, tau=0.35, whine=0.25, w0=2100.0,
-                                           w1=1300.0, whump=0.4, sizzle=0.6), 2, _P3)
+    add("rocket", lambda r: _launch(r, 0.35, dur=1.05, bang=0.9, crackle=0.5), 2, _P3)
+    add("guided_rocket", lambda r: _launch(r, 0.4, dur=1.2, bang=0.65, burn=0.28, fade=0.32,
+                                           guide=0.35, crackle=0.4), 2, _P3)
+    # the big single rockets (Longbow): a longer burn with much more low end
+    add("heavy_rocket", lambda r: _launch(r, 0.85, dur=1.6, bang=1.0, burn=0.32, fade=0.4,
+                                          crackle=0.7, hiss=0.8, tail=0.3, hills=2), 2, _P3)
 
     def pods(r):
-        out = _rocket(r, dur=0.7, pop=0.7, fc0=4500.0, fc1=1000.0, tau=0.22, whump=0.4,
-                      sizzle=0.5)
-        return _finish(_mix(list(out), _rocket(r, dur=0.7, pop=0.7, fc0=4500.0, fc1=1000.0,
-                                               tau=0.22, sizzle=0.5), _n(0.13), 0.85))
+        out = _launch(r, 0.2, dur=0.8, bang=0.8, burn=0.09, fade=0.2)
+        return _finish(_mix(list(out), _launch(r, 0.2, dur=0.8, bang=0.8, burn=0.09, fade=0.2),
+                            _n(0.13), 0.85))
     add("rocket_pods", pods, 2, _P2)
-    add("salvo_rocket", lambda r: _rocket(r, dur=0.55, pop=0.6, pop_tau=0.02, fc0=5500.0,
-                                          fc1=1500.0, hold=0.05, tau=0.16, tail=0.1, sizzle=0.4),
-        2, _P4)
+    add("salvo_rocket", lambda r: _launch(r, 0.25, dur=0.7, bang=0.7, burn=0.06, fade=0.16,
+                                          crackle=0.45, tail=0.15), 2, _P4)
+    add("torpedo", _torpedo, 2, _P2)
 
     def salvo(r):
         # the launcher slews onto the target, then the first rockets ignite
@@ -1947,7 +2076,7 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
         out = _norm(_lp(_sat(servo, 3.0), 2500.0), 0.3)
         _mix(out, _norm(_mul(_lp(_noise(r, n), 1500.0), _decay(n, 0.1)), 0.15), 0)
         for k in range(3):
-            _mix(out, _rocket(r, dur=0.6, pop=0.7, fc0=5000.0, fc1=1500.0, tau=0.2),
+            _mix(out, _launch(r, 0.25, dur=0.7, bang=0.8, burn=0.07, fade=0.18),
                  _n(0.4 + k * 0.15), 0.9 - 0.1 * k)
         return _finish(out)
     add("salvo", salvo)
@@ -1955,6 +2084,9 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     add("barrel_throw", _barrel_throw, 2, _P2)
     # -- impacts and explosions -----------------------------------------------------
     add("impact", lambda r: _boom(r, 0.0, crunch=1.0, fragments=3, debris=8, echoes=2), 3, _P3)
+    # an Artillery shell bursting: more earth and a longer roll than a tank shell
+    add("shell_burst", lambda r: _boom(r, 0.38, crunch=0.8, fragments=6, debris=24, echoes=3),
+        2, _P3)
     add("rocket_hit", lambda r: _boom(r, 0.12, crunch=0.4, fire=0.8, fragments=3, debris=6,
                                       echoes=2), 3, _P3)
     add("flak_burst", lambda r: _blast(r, dur=0.45, crack=1.0, crack_fc=3500.0, blast_tau=0.02,
@@ -2744,7 +2876,7 @@ class SoundManager:
                 self._destroyed(event)
             elif t == "impact":
                 w = event.get("warhead")
-                snd = _IMPACT_SOUND.get(w)
+                snd = _WEAPON_IMPACT.get(event.get("weapon")) or _IMPACT_SOUND.get(w)
                 if event.get("water") and w in _SPLASH_LEVEL:
                     # a hit in open water throws up a splash (section 45: ships)
                     self.play("splash", _SPLASH_LEVEL[w], x, y)

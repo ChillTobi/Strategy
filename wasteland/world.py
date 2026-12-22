@@ -8477,6 +8477,7 @@ class World(StormMixin, BridgeMixin):
             self.damage_bridges(p.x, p.y, splash, p.damage, w.warhead, p.owner,
                                 direct=p.target_id is None, falloff=w.splash_falloff)
         self.emit("impact", x=p.x, y=p.y, z=p.z, warhead=w.warhead, splash=splash,
+                  weapon=w.id,
                   water=p.z < 4.0 and self.open_water_at(p.x, p.y))
         if p.kind == "bomb":
             self.emit("bomb_explode", pid=p.owner, x=p.x, y=p.y, radius=w.splash)
