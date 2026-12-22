@@ -194,17 +194,17 @@ def test_h1_passengers_or_a_vehicle_block_the_bomber_mode():
 # H2: troop transport and landing
 # ---------------------------------------------------------------------------
 
-def test_infantry_board_a_landed_transport_up_to_eight():
+def test_infantry_board_a_landed_transport_up_to_ten():
     w = arena()
     enemy_alive(w)
     w.spawn_building(0, "power_plant", 2, 2)
     h = transport(w, T(20), T(20))
-    men = squad(w, 9, T(30), T(30)) + [w.spawn_unit(0, "medic", T(29), T(31))]
-    assert data.unit_def("coalition", "heavy_heli").troop_capacity == 8
+    men = squad(w, 11, T(30), T(30)) + [w.spawn_unit(0, "medic", T(29), T(31))]
+    assert data.unit_def("coalition", "heavy_heli").troop_capacity == 10
     assert w.cmd_load([h.id], [m.id for m in men]) == 1
-    assert h.order == "pickup" and len(h.load_ids) == 8
+    assert h.order == "pickup" and len(h.load_ids) == 10
     boarding = [m for m in men if m.order == "board"]
-    assert len(boarding) == 8 and all(m.board_id == h.id for m in boarding)
+    assert len(boarding) == 10 and all(m.board_id == h.id for m in boarding)
     # nobody boards before it has landed
     run(w, 0.5)
     assert h.passengers == [] and not h.touchdown
@@ -213,7 +213,7 @@ def test_infantry_board_a_landed_transport_up_to_eight():
     def landed_and_full():
         if h.touchdown:
             seen_touchdown.append(h.z)
-        return len(h.passengers) == 8
+        return len(h.passengers) == 10
     assert run_until(w, landed_and_full, 40)
     assert seen_touchdown and min(seen_touchdown) <= data.LANDED_ALTITUDE + 0.5
     for m in boarding:
@@ -224,7 +224,7 @@ def test_infantry_board_a_landed_transport_up_to_eight():
     # it takes off again
     assert run_until(w, lambda: h.order == "idle" and h.z >= data.HELI_ALTITUDE - 0.5, 10)
     st = w.ability_state(h.id)["heli"]
-    assert st["passengers"] == 8 and st["capacity"] == 8 and len(st["passenger_roles"]) == 8
+    assert st["passengers"] == 10 and st["capacity"] == 10 and len(st["passenger_roles"]) == 10
     assert "Hovering" in h.status_text()
 
 
@@ -272,7 +272,7 @@ def test_unload_lands_and_lets_the_passengers_out_around_it():
     men = squad(w, 5, T(22), T(22), role="engineer")
     for p in men:
         w.board(h, p)
-    assert len(h.passengers) == 5 and h.cargo_room == 3
+    assert len(h.passengers) == 5 and h.cargo_room == 5
     w.drain_events()
     w.cmd_unload([h.id], T(40), T(30))
     assert h.order == "unload" and h.carry_state == "to_drop"
@@ -335,7 +335,7 @@ def test_cmd_board_and_the_right_click_on_the_transport():
     assert run_until(w2, lambda: s.carried_by == h2.id, 30)
     # full: refused with a notice
     h3 = transport(w2, T(40), T(20))
-    for p in squad(w2, 8, T(44), T(44)):
+    for p in squad(w2, 10, T(44), T(44)):
         w2.board(h3, p)
     extra = w2.spawn_unit(0, "soldier", T(40), T(24))
     w2.drain_events()

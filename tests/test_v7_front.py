@@ -373,7 +373,7 @@ def test_infantry_board_a_landed_atlas_and_unload(make_app):
     assert run_until(app, lambda: len(atlas.passengers) == 8, 60)
     select(app, [atlas])
     lines = info(g, atlas)
-    assert "Passengers 8/8" in lines
+    assert "Passengers 8/10" in lines
     app.draw()                                   # passenger badge
     u = abil(g, "unload")
     assert u is not None and u.enabled

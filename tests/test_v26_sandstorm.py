@@ -272,7 +272,7 @@ def test_designation_and_mark_range_are_halved():
     far = sn.sight_px * 0.75
     assert w.can_mark(sn.id, sn.x + far, sn.y) == (False, "Out of sight")
     assert w.can_mark(sn.id, sn.x + sn.sight_px * 0.45, sn.y)[0]
-    foe = w.spawn_unit(1, "soldier", sn.x + full * 0.8, sn.y)
+    foe = w.spawn_unit(1, "buggy", sn.x + full * 0.8, sn.y)
     assert w.can_designate(sn.id, foe.id)[0] is False
     end_storm(w)
     assert w.can_designate(sn.id, foe.id)[0] is True

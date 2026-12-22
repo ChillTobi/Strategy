@@ -34,7 +34,7 @@ def test_a_designated_unit_is_seen_in_the_fog_while_in_range():
     enemy_alive(w)
     w.fog_of_war = True
     sn = w.spawn_unit(0, "sniper", T(10), T(20))
-    foe = w.spawn_unit(1, "soldier", T(10), T(28))
+    foe = w.spawn_unit(1, "buggy", T(10), T(28))
     w.players[0].visible[:] = bytearray([1] * len(w.players[0].visible))
     assert w.cmd_designate(sn.id, foe.id)
     w.players[0].visible[:] = bytearray(len(w.players[0].visible))      # the fog closes

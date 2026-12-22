@@ -6109,3 +6109,5 @@ mask differently; it is world-anchored now.
   the Raiders pay their usual 90 % (180 / 220). The Atlas (`heavy_heli`) carries 10 infantry.
 - `_designatable` refuses infantry (`DESIGNATE_TARGET_REASON`): snipers, Recon Outposts, AUTO
   DESIGNATE and the AI laser only vehicles, ships and aircraft.
+- Fix: a save made between choosing a wave's flank waypoint and planning its route lost the
+  waypoint on loading (`_load_approach`); index -1 (not planned yet) is now kept.

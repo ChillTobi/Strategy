@@ -13138,8 +13138,10 @@ def _load_approach(ai: "AIController", d: dict) -> None:
         len(wp) == 2 and _num(wp[0]) and _num(wp[1]) else None
     wpi = d.get("wave_wp_i", -1)
     ai.wave_wp_i = int(wpi) if _num(wpi) else -1
-    if ai.wave_wp is None or not ai.wave_route or \
-            not 0 <= ai.wave_wp_i <= len(ai.wave_route) - 1:
+    if ai.wave_wp is None:
+        ai.wave_wp_i = -1
+    elif ai.wave_wp_i != -1 and (not ai.wave_route or     # (-1: its route is not planned yet)
+                                 not 0 <= ai.wave_wp_i <= len(ai.wave_route) - 1):
         ai.wave_wp_i = -1
         ai.wave_wp = None
     for k, default, cast in (("wave_wp_t", 0.0, float), ("wave_replans", 0, int),

@@ -11,7 +11,7 @@ def test_an_idle_sniper_designates_the_most_valuable_enemy_in_reach():
     w = arena()
     sn = w.spawn_unit(0, "sniper", T(20), T(20))
     sn.fire_on_sight = False                             # (it would shoot the soldier dead)
-    cheap = w.spawn_unit(1, "soldier", T(20), T(26))
+    cheap = w.spawn_unit(1, "buggy", T(20), T(26))
     rich = w.spawn_unit(1, "heavy", T(23), T(26))
     for e in (cheap, rich):
         e.hold_fire = True
