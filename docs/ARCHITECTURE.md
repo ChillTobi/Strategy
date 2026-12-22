@@ -5582,6 +5582,12 @@ to reload (at most 5) - and they block the Gunships' parking.
   taxi lane, five apron spots, control tower, hangar); `flare`, `gunship_*` sounds / effects.
 * The AI does not build or fly gunships (it builds no airfield); its helicopters may land on an
   airfield like on a heliport.
+* **Helicopters and repair**: the airfield also builds the Raiders' helicopters (`produces`
+  gunship, light_heli, heavy_heli; for the Raiders `produced_at` = heliport or airfield).  A damaged
+  gunship is repaired on the apron (`GunshipDef.repair_rate` 30 hp/s, `repair_cost` 0.25: a full
+  repair costs a quarter of its price; after the refuel is paid).  It stays until repaired
+  (`gs_wait == "repair"`) after a landing; without oil nothing holds it back.  The Repair Depot
+  does not take gunships.
 * Tests: `tests/test_v71_airfield_gunship.py` (the file name predates the section number).
 * Model: `_gunship` is a straight-winged propeller plane - fuselage with nose glazing, high
   wing with four engines and forward propeller blades (static, no rotor), T-tail, tricycle gear;

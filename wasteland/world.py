@@ -3971,6 +3971,8 @@ class World(StormMixin, BridgeMixin):
             return False
         if u is None:
             return True
+        if u.defn.gunship is not None:
+            return False            # a Gunship is repaired on its airfield
         return u.owner == st.owner and u.defn.category in st.defn.repairs
 
     def repair_step(self, st: Building, u: Unit, dt: float) -> bool:

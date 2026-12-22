@@ -620,6 +620,8 @@ class GunshipDef:
     fuel: float = 120.0             # s of flight
     refuel_cost: int = 800          # oil per landing refuel
     refuel_time: float = 8.0        # s on the apron
+    repair_rate: float = 30.0       # hp / s repaired on the apron (like the repair station)
+    repair_cost: float = 0.25       # oil for a full repair, as a fraction of the price
     orbit_radius: float = 12.0      # tiles (just inside the gun range: the centre is always in reach)
     taxi_time: float = 3.0          # s: apron -> runway
     roll_time: float = 3.0          # s: runway -> lift-off (and the landing roll)
@@ -1400,6 +1402,8 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                 kw["cost"] = _round_cost(kw["cost"] * cost_m)
             kw["damage_mult"] = dmg_m
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
+            if role in ("light_heli", "heavy_heli") and fid == "raiders":
+                kw["produced_at"] = ("heliport", "airfield")   # the Scrap Airfield builds them too
             if role == "light_heli" and fid == "raiders":     # the Vulture is 10 % faster than the Hawk
                 kw["speed"] = _UNIT_BASE["light_heli"]["speed"] * 1.10
             if role == "heavy":
@@ -1640,10 +1644,10 @@ _BUILDING_BASE = {
                                  "pad to rearm, reload or switch mode. Requires {barracks}."),
     # -- airfield (section 71) -----------------------------------------------
     "airfield": dict(footprint=AIRFIELD_FOOTPRINT, hp=1800, cost=3000, build_time=34, power=-50,
-                     sight=7, prereqs=("barracks",), produces=("gunship",),
+                     sight=7, prereqs=("barracks",), produces=("gunship", "light_heli", "heavy_heli"),
                      factions=("raiders",), rearms_aircraft=True, heli_spots=AIRFIELD_HELI_SPOTS,
                      description="Runway and apron, five times the size of a heliport. Builds "
-                                 "and houses Gunships: they take off after a taxi and a "
+                                 "helicopters and Gunships, which it houses and repairs: they take off after a taxi and a "
                                  "take-off roll, and land here to refuel for 800 oil. "
                                  "Helicopters can land on its apron to reload too (up to "
                                  "5 at once) but they take up the room the Gunships need "

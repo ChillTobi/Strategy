@@ -164,6 +164,8 @@ def _gunship_lines(gs: dict) -> list:
         out.append(("Waiting for the runway", Theme.WARN))
     elif wt == "storm":
         out.append(("Sandstorm - stays on the ground", Theme.WARN))
+    elif wt == "repair":
+        out.append(("Repairing on the airfield", Theme.AMBER))
     elif gs.get("refuel"):
         out.append(("bar", gs["refuel"]))
     return out
