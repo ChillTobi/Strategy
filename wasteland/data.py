@@ -1394,7 +1394,7 @@ _RAIDER_IMMUNE = {"flamethrower": ("flame",)}
 #: 1.5x as far, +25 % damage) and bombards sniper marks, fortified (3 s) it shoots air targets
 #: only (and designated ground ones), 1.5x as far; both rockets reach 9.6 tiles (+20 %, the mark reach stays ~14.4 tiles)
 _COALITION_ROCKET_TANK = dict(
-    hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
+    cost=1000, hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
     abilities=("fortify", "hold_fire"), crushes=True, designated_fire=True,
     fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa", "tank_rocket_dz_ground"),
                        mark_range_mult=1.5, mark_when="mobile", mark_precision=0.5,

@@ -36,7 +36,7 @@ def test_coalition_rocket_tank_data():
     h = data.unit_def("coalition", "heavy")
     assert d.name == "Longbow Rocket Tank" and d.armor == "medium"
     assert d.speed == h.speed and d.salvo is None and not d.can_salvo
-    assert d.weapons == ("tank_rocket", "tank_rocket_dz_air") and "com_station" in d.prereqs and d.cost == 800
+    assert d.weapons == ("tank_rocket", "tank_rocket_dz_air") and "com_station" in d.prereqs and d.cost == 1000
     w = data.WEAPONS["tank_rocket"]
     assert w.targets_ground and not w.targets_air
     assert w.damage > data.WEAPONS["guided_rocket"].damage

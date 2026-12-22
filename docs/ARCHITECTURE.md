@@ -5963,3 +5963,7 @@ any scene (game, menus, chat box) and `App.step` saves the frame just drawn
 with `save_screenshot` to `settings.screenshots_dir()` (time-stamped PNG, a
 counter for several within one second). The confirmation is drawn after the
 capture, so it never shows up in a picture.
+
+## 85. Longbow price
+Request: "The longbow cost now 1000". `_COALITION_ROCKET_TANK["cost"]` (was
+800); the Raiders' Screamer Truck stays at 700.
