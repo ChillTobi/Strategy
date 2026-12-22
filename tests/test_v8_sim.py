@@ -397,12 +397,12 @@ def _designation_setup(fog=True, dist=12):
     return w, sn, tank
 
 
-def test_a_sniper_designates_a_ground_unit_within_1_5x_its_range():
+def test_a_sniper_designates_a_unit_within_1_2x_its_range():
     w, sn, tank = _designation_setup(fog=False)
-    assert w.designate_range(sn) == pytest.approx(13.5 * TILE * 1.5)
+    assert w.designate_range(sn) == pytest.approx(13.5 * TILE * 1.2)
     heli = w.spawn_unit(1, "light_heli", T(24), T(30))
     hq = w.spawn_building(1, "power_plant", 26, 26)
-    assert not w.can_designate(sn.id, heli.id)[0]
+    assert w.can_designate(sn.id, heli.id)[0]        # aircraft too (section 62), no buildings
     assert not w.can_designate(sn.id, hq.id)[0]
     far = w.spawn_unit(1, "buggy", T(20) + 22 * TILE, T(34))
     assert w.can_designate(sn.id, far.id) == (False, DESIGNATE_RANGE_REASON)
@@ -426,7 +426,7 @@ def test_a_sniper_designates_a_ground_unit_within_1_5x_its_range():
 
 
 def test_the_designated_target_is_visible_and_followed():
-    w, sn, tank = _designation_setup(fog=True, dist=17)
+    w, sn, tank = _designation_setup(fog=True, dist=15)
     w.spawn_unit(0, "soldier", T(20) + 13 * TILE, T(30))      # a spotter
     run(w, 0.5)
     assert w.is_visible_to(tank, 0)

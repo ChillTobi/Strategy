@@ -1396,7 +1396,8 @@ class TerrainRenderer:
         """Per-pixel emboss lighting of a noise height field inside a half-res mask."""
         w, h = half.get_size()
         H = pygame.Surface((w, h), pygame.SRCALPHA)
-        H.blit(self._noise_at(120, px * 2 + 311, py * 2 + 97, w, h), (0, 0),
+        # (world-anchored 1:1, so the relief runs on across a chunk border)
+        H.blit(self._noise_at(120, px + 311, py + 97, w, h), (0, 0),
                special_flags=pygame.BLEND_RGBA_ADD)
         H.blit(half, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
         nw = pygame.Surface((w, h), pygame.SRCALPHA)
@@ -1468,7 +1469,9 @@ class TerrainRenderer:
         raised = self._chunk_raised(tx0, ty0, tiles_w, tiles_h)
         ext = min(TILE, self.px_h - Y0 - chh) if raised else 0
         ground = self._compose_ground(X0, Y0, cw, chh + ext)
-        surf = ground.subsurface((0, 0, cw, chh)).copy() if ext else ground
+        # (always a copy under a plateau: on the map's bottom row ``ext`` is 0, and a wall
+        # drawn into the ground itself would be copied up as the plateau's top)
+        surf = ground.subsurface((0, 0, cw, chh)).copy() if raised else ground
         if raised:
             self._draw_plateaus(surf, ground, X0, Y0, cw, chh)
         if self._has_shallow:

@@ -268,6 +268,9 @@ class Entity:
         if self._storm is not None and self._storm[0] != 1.0:
             mr /= self._storm[0]        # the storm halves sight on its own (weather.sight_tiles_of)
         s = max(self.defn.sight, mr / TILE * data.SIGHT_RANGE_MARGIN)
+        op = getattr(self.defn, "outpost", None)
+        if op is not None and self.outpost_ready:       # fortified Recon Outpost (section 91)
+            s = max(s, self.outpost_range / TILE * op.sight_mult)
         if self._lv is not None:
             lv = self.terrain_level
             if lv > 0:
@@ -1143,6 +1146,20 @@ class Unit(Entity):
         op = self.defn.outpost
         extra = op.extra_slots if op is not None and self.outpost_active else 0
         return self.defn.troop_capacity + extra
+
+    @property
+    def outpost_range(self) -> float:
+        """How far (px, clear weather) a Recon Outpost marks and designates:
+        ``crew_mult`` x the designate reach of its snipers with their
+        upgrades, never less than ``mark_range`` (section 91)."""
+        op = self.defn.outpost
+        r = op.mark_range_px
+        for p in self.passengers:
+            if p.alive and p.defn.can_designate:
+                storm = p._storm[0] if p._storm is not None else 1.0
+                r = max(r, p.ground_range() / (storm or 1.0) * data.DESIGNATE_RANGE_MULT
+                        * op.crew_mult)
+        return r
 
     @property
     def outpost_ready(self) -> bool:

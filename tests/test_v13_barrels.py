@@ -75,13 +75,9 @@ def test_a_tanker_loads_a_barrel_and_must_bring_the_oil_to_the_refinery():
     assert len(ev) == 1 and abs(ev[0]["oil"] - take) < 1e-6 and ev[0]["pid"] == 0
 
 
-def test_a_full_tanker_waits_the_barrel_out_and_harvesters_do_not_take_barrels():
+def test_a_full_tanker_waits_the_barrel_out():
     w = world()
     b = w.barrels[0]
-    h = w.spawn_unit(0, "harvester", b["x"], b["y"])
-    run(w, 2)
-    assert b in w.barrels                                 # a harvester does not take it
-    w.kill(h)
     t = _tanker(w, b["x"], b["y"])
     t.cargo = float(t.defn.cargo_capacity)                 # full: it cannot load more
     w.players[0].oil = 100.0
@@ -89,7 +85,45 @@ def test_a_full_tanker_waits_the_barrel_out_and_harvesters_do_not_take_barrels()
     assert b in w.barrels and b["oil"] > 0
 
 
-def test_only_tankers_pick_up_and_the_fog_hides_unseen_barrels():
+@pytest.mark.parametrize("oil", [300.0, 900.0])
+def test_a_harvester_sent_to_a_barrel_loads_it_and_brings_the_oil_home(oil):
+    w = world()
+    hq = next(x for x in w.buildings_of(0) if x.role == "main_building")
+    ref = w.spawn_building(0, "refinery", int(hq.x // TILE) + 4, int(hq.y // TILE) + 2)
+    b = w.barrels[0]
+    b["x"], b["y"], b["oil"] = ref.dock[0] + 4 * TILE, ref.dock[1] + 6 * TILE, oil
+    h = w.spawn_unit(0, "harvester", b["x"] - 4 * TILE, b["y"])
+    cap = h.defn.cargo_capacity
+    w.players[0].oil = 100.0
+    assert w.smart_action([h.id], b["x"], b["y"]) == "harvest"
+    w.cmd_smart([h.id], b["x"], b["y"])
+    for _ in range(30 * 20):
+        w.update(1 / 30)
+        if h.cargo > 0:
+            break
+    assert h.cargo == min(oil, cap) and w.players[0].oil == 100.0
+    assert (b in w.barrels) == (oil > cap) and (oil <= cap or b["oil"] == oil - cap)
+    for _ in range(30 * 40):                              # it is not left standing there
+        w.update(1 / 30)
+        if w.players[0].oil >= 100.0 + min(oil, cap) - 1:
+            break
+    assert w.players[0].oil >= 100.0 + min(oil, cap) - 1
+
+
+def test_a_harvester_driving_past_loads_the_barrel_and_keeps_its_order():
+    w = world()
+    b = w.barrels[0]
+    b["oil"] = 200.0
+    h = w.spawn_unit(0, "harvester", b["x"] - 3 * TILE, b["y"])
+    w.cmd_move([h.id], b["x"] + 4 * TILE, b["y"])
+    for _ in range(30 * 20):
+        w.update(1 / 30)
+        if h.cargo > 0:
+            break
+    assert h.cargo == 200.0 and b not in w.barrels and h.order == "move"
+
+
+def test_only_oil_vehicles_pick_up_and_the_fog_hides_unseen_barrels():
     w = world(fog=True)
     b = w.barrels[0]
     s = w.spawn_unit(0, "soldier", b["x"], b["y"])

@@ -816,7 +816,9 @@ class OutpostDef:
     deploy_time: float = 4.0
     detect_radius: float = 5.0
     blip_radius: float = 12.0
-    mark_range: float = 18.0
+    mark_range: float = 19.44       # at least; = crew_mult x a sniper's designate reach (16.2)
+    crew_mult: float = 1.2          # marks / designates this x its sniper crew's reach (section 91)
+    sight_mult: float = 1.2         # fortified: it sees this x its mark range (section 91)
     reveal_range: float = 3.0
     reveal_time: float = 2.0
     name: str = "Recon Outpost"
@@ -1980,8 +1982,9 @@ HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
 BARREL_OIL = (200, 1000)         # oil in a barrel: random, multiples of 10
 # naval update 2 (section 51): sea mines and the U-Boat's dive
 MINE_DAMAGE = 260.0              # blast on every ship in range
-MINE_BLAST = 2.2                 # tiles
-MINE_TRIGGER = 1.4               # tiles: an enemy ship this close sets it off
+# (both measured from the mine to the ship's hull, section 91)
+MINE_BLAST = 3.0                 # tiles
+MINE_TRIGGER = 2.0               # tiles: proximity fuse, an enemy ship this close sets it off
 MINE_ARM_TIME = 2.0              # s after laying
 MINE_STOCK = 3                  # mines a Corvette carries; it reloads at an own Main Dock
 MINE_MAX_PER_SHIP = MINE_STOCK  # (old name)
@@ -2199,7 +2202,7 @@ FIELD_LOAD_FACTOR = 0.5
 SURFACE_OIL_SHARE = 0.3
 #: a sniper designates (laser-marks) enemy ground units for the cruise missile
 #: within this multiple of its weapon range (section 14)
-DESIGNATE_RANGE_MULT = 1.5
+DESIGNATE_RANGE_MULT = 1.2
 #: a designating sniper that follows its target closes in to this share of
 #: the designation range before it stops again
 DESIGNATE_FOLLOW_STOP = 0.8
@@ -2342,7 +2345,7 @@ _UPGRADE_BASE = {
                       factions=("coalition",),
                       description="The Corvette can lay sea mines (MINE button), up to 3 per "
                                   "ship, one at a time. Mines are invisible to the enemy, "
-                                  "blow up under any enemy ship that comes close - U-Boats "
+                                  "blow up when an enemy ship comes within 2 tiles - U-Boats "
                                   "included - and show up under radar detection."),
     "advanced_shells": dict(cost=2500, time=75.0, researched_at="science_center",
                             roles=("cannon_truck", "corvette"), unlocks=("shells",),

@@ -3205,10 +3205,10 @@ class InputController:
         b = self.world.barrel_at(wx, wy, self.pid)
         if b is None:
             return False
-        harv = any(u.defn.can_harvest and u.tanker for u in self.own_units())
+        harv = any(self.world.takes_barrels(u) for u in self.own_units())
         lines = [(f"Oil barrel  +{int(b['oil'])}", 13, Theme.AMBER_GLOW, True),
-                 ("Right-click with a tanker to collect (bring it to a refinery)" if harv
-                  else "A tanker (bulldozer, G) loads 100 per trip - unload at a refinery", 11,
+                 ("Right-click to collect it (unload at a refinery)" if harv
+                  else "Send a harvester or a tanker (bulldozer, G: 100 per trip)", 11,
                   Theme.GOOD if harv else Theme.TEXT_DIM, False),
                  ("Explodes when hit!", 11, Theme.WARN, False)]
         self._plate(surf, pos, lines, below=22)
