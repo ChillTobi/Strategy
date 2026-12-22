@@ -1062,7 +1062,7 @@ _UNIT_BASE = {
                                    "slower when full; bursts when destroyed with oil on "
                                    "board. Built at the {harbor}."),
     # naval update 2 (section 51): the Coalition's Corvette and the Raiders' U-Boat
-    "corvette": dict(category="vehicle", armor="medium", hp=650, speed=44, turn_rate=1.6,
+    "corvette": dict(category="vehicle", armor="heavy", hp=650, speed=44, turn_rate=1.6,
                      sight=8, cost=1800, build_time=20, produced_at=("harbor",),
                      weapons=("corvette_cannon",), radius=16, naval=True, shells=True,
                      abilities=("mine", "module"), factions=("coalition",),

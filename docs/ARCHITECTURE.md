@@ -5966,6 +5966,11 @@ Request: "speed boat shall have of course a sound of a faster boat".
 spray and the hull slapping the waves; played as the usual move burst, no
 horn.
 
+### 83.4 Corvette: diesel again, heavy armour
+Request: "Thd corvette keeps it's diesel sound and has heavy armor." The
+Corvette is back on `SHIP_LOOP` (`_WATER_BED_ROLES` is empty) and its armour
+class is `heavy` (was medium); hp unchanged.
+
 ## 84. AI: airfield and Gunships, earlier navy, Longbow air defence
 Requests: "Let the AI build the airfield and gunship. Improve the AI to also build ships in the
 game. Currently on normal it doesn't do it", "I also see no longbow fortified for air defense".
