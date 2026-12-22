@@ -6078,3 +6078,12 @@ moving or shooting, not crushed or burnt. No free ground: they stay on board
 on an oil rig), saved under `"fire_bombers"`. The airfield no longer waits for the science
 center; `_plane_fits` never builds more planes than the aprons hold, hard adds a second
 airfield.
+
+## 90. Texture cuts at chunk borders
+
+Two causes of straight cuts in the baked ground (`terrain.py`). On the map's bottom
+chunk row there is no extra tile row to compose (`ext == 0`), so `_build_chunk` drew the
+plateau walls into `ground` itself and copied them up as the plateau's top; under a
+plateau `surf` is now always a copy. And `_ground_relief` sampled its noise at twice the
+world position, so the relief of rocky ground jumped wherever two chunks cropped their
+mask differently; it is world-anchored now.
