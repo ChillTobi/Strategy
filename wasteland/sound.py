@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 20
+SYNTH_VERSION = 22
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -76,7 +76,7 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocan
             "crackle": 1.4, "ignite": 0.8, "fizzle": 0.8, "missile_launch": 1.0,
             "missile_incoming": 0.8, "missile_blast": 0.5, "missile_alarm": 3.0,
             "missile_ready": 1.0, "lock": 0.15, "death": 0.12, "medic": 1.6, "wrench": 1.3,
-            "construct": 2.2, "heli_land": 0.8, "heli_takeoff": 0.8, "prop_runup": 2.0, "rev_light": 0.3,
+            "construct": 2.2, "heli_land": 0.8, "heli_takeoff": 0.8, "prop_runup": 2.0, "prop_takeoff": 2.0, "rev_light": 0.3,
             "rev_truck": 0.3, "rev_heavy": 0.3, "rev_dozer": 0.3, "storm_gust": 3.0,
             "geiger_burst": 2.0, "uranium_charge": 1.0, "ship_horn": 1.0, "splash": 0.06,
             "ship_sink": 0.5, "sub_ping": 1.2, "sub_dive": 0.6, "sub_surface": 0.6}
@@ -109,7 +109,7 @@ _GAIN = {"mg": 0.42, "rifle": 0.38, "pistol": 0.3, "heli_mg": 0.4, "autocannon":
          "crackle": 0.4, "ignite": 0.8, "fizzle": 0.45, "missile_launch": 0.95,
          "missile_incoming": 0.55, "missile_blast": 1.0, "missile_alarm": 0.55,
          "missile_ready": 0.6, "lock": 0.45, "death": 0.5, "medic": 0.4, "wrench": 0.4,
-         "construct": 0.42, "heli_land": 0.55, "heli_takeoff": 0.55, "prop_runup": 0.6, "rev_light": 0.45,
+         "construct": 0.42, "heli_land": 0.55, "heli_takeoff": 0.55, "prop_runup": 0.6, "prop_takeoff": 0.7, "rev_light": 0.45,
          "rev_truck": 0.5, "rev_heavy": 0.55, "rev_dozer": 0.5, "storm_gust": 0.6,
          "geiger_burst": 0.45, "uranium_charge": 0.6, "ship_horn": 0.6, "splash": 0.5,
          "ship_sink": 0.85, "sub_ping": 0.6, "sub_dive": 0.7, "sub_surface": 0.75}
@@ -136,8 +136,8 @@ for _cat, _names in (
                  "flak_burst", "ricochet", "flame")),
         ("voice", ("death",)),
         ("fx", ("crackle", "crush", "zap", "fizzle", "medic", "wrench", "construct", "winch",
-                "clunk", "repair", "hydraulic", "heli_land", "heli_takeoff", "prop_runup", "dry_fire",
-                "beacon", "tick", "splash", "sub_dive", "sub_surface")),
+                "clunk", "repair", "hydraulic", "heli_land", "heli_takeoff", "prop_runup", "prop_takeoff",
+                "dry_fire", "beacon", "tick", "splash", "sub_dive", "sub_surface")),
         ("engine", ("rev_light", "rev_truck", "rev_heavy", "rev_dozer", "ship_horn",
                     "sub_ping"))):
     for _n_ in _names:
@@ -214,8 +214,11 @@ STORM_LOOP = "storm_wind"
 GEIGER_LOOP = "geiger"
 #: ships (section 45 of main's naval update): a slow diesel under hull wash
 SHIP_LOOP = "loop_ship"
-#: the gunship's four propellers (section 79): a bed for as long as it is in the air
+#: the gunship's four propellers (section 79): a bed for as long as its engines run
 PROP_LOOP = "prop_plane"
+#: level of that bed by flight state; parked / refuelling: engines off
+_PROP_LEVEL = {gunship.TAXI_OUT: 0.45, gunship.ROLL: 1.0, gunship.AIR: 1.0, gunship.RETURN: 1.0,
+               gunship.HOLD: 1.0, gunship.FINAL: 0.8, gunship.ROLLIN: 0.6, gunship.TAXI_IN: 0.4}
 #: the U-Boat (section 82): no diesel and no horn - water pushed aside by the hull
 SUB_LOOP = "loop_sub"
 #: the oil tanker (section 83.2): its diesel mixed with the water it pushes
@@ -230,7 +233,7 @@ LOOP_NAMES = ("loop_light", "loop_truck", "loop_heavy", "loop_dozer", "loop_harv
 _LOOP_GAIN = {"loop_light": 0.2, "loop_truck": 0.22, "loop_heavy": 0.28, "loop_dozer": 0.22,
               "loop_harvester": 0.16, SHIP_LOOP: 0.3, SUB_LOOP: 0.34, TANKER_LOOP: 0.32, SPEEDBOAT_LOOP: 0.26,
               "rotor_light": 0.26, "rotor_heavy": 0.32,
-              PROP_LOOP: 0.3,
+              PROP_LOOP: 0.5,
               STORM_LOOP: 0.42, GEIGER_LOOP: 0.3}
 _LOOP_FADE = 1.6            # volume change per second (fade in / out)
 #: section 14 (R6): rotors are no continuous bed any more - a helicopter given
@@ -1768,6 +1771,40 @@ def _prop_runup(rng: random.Random, dur: float = 3.3) -> List[float]:
     return _finish(_mul(_hp(_sat(_norm(out, 1.0), 1.8), 45.0), _fade(n, 0.03, 0.5)))
 
 
+def _prop_takeoff(rng: random.Random, dur: float = 3.55) -> List[float]:
+    """Full throttle: the four propellers howl up during the 3 s take-off roll, peak at
+    lift-off and settle back to the notes of the flight drone."""
+    n = _n(dur)
+    out = [0.0] * n
+    lift = 2.9
+
+    def pitch(t: float) -> float:
+        if t < lift:
+            return 0.85 + 0.4 * (t / lift) ** 0.8
+        return 1.0 + 0.25 * math.exp(-(t - lift) / 0.5)
+
+    bend = [pitch(i / RATE) for i in range(n)]
+    for k, f1 in enumerate(_PROP_HZ):
+        ph = [0.0] * n
+        acc = 0.0
+        for i in range(n):
+            acc += TAU * f1 * bend[i] / RATE
+            ph[i] = acc
+        eng = [0.0] * n
+        for h, a in enumerate(_PROP_AMPS[:10], 1):
+            o = rng.random() * TAU
+            for i in range(n):
+                eng[i] += a * math.sin(h * ph[i] + o)
+        _mix(out, eng, 0, 1.0 - 0.12 * k)
+    out = _norm(out, 1.0)
+    swell = [min(1.0, 0.45 + 0.55 * i / (lift * RATE)) for i in range(n)]
+    _mix(out, _mul(_norm(_hp(_lp(_noise(rng, n), 4500.0), 600.0), 1.0), swell), 0, 0.35)
+    ground = [1.0 if i < lift * RATE else math.exp(-(i / RATE - lift) / 0.12) for i in range(n)]
+    _mix(out, _mul(_rumble(rng, n, 180.0, 3.0, 0.3, 11.0, 0.5), ground), 0, 0.5)   # the wheels
+    out = _mul(_sat(_norm(out, 1.0), 2.0), swell)
+    return _finish(_mul(_hp(out, 45.0), _fade(n, 0.25, 0.7)))
+
+
 # ---------------------------------------------------------------------------
 # recipes: voices (formant synthesis - garbled radio chatter, no real words)
 # ---------------------------------------------------------------------------
@@ -2469,6 +2506,7 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                                              wash=0.42, alt=0.2))
     add(PROP_LOOP, _prop_loop)
     add("prop_runup", _prop_runup)
+    add("prop_takeoff", _prop_takeoff)
     add("rev_light", _buggy_rev, 2, _P2)
     add("rev_truck", lambda r: _engine_rev(r, dur=1.1, idle=24.0, top=55.0, hiss=0.05), 2, _P2)
     add("rev_heavy", lambda r: _engine_rev(r, dur=1.4, idle=18.0, top=40.0, tau=0.016, fc=700.0,
@@ -2859,6 +2897,7 @@ class SoundManager:
         #: section 14 (R6): last destination of each helicopter, and per rotor
         #: class [burst start, burst end, attenuation, pan]
         self._heli_goal: Dict[int, Optional[tuple]] = {}
+        self._plane_state: Dict[int, str] = {}      # gunship flight state at the last scan
         self._rotor_burst: Dict[str, list] = {n: [-1e9, -1e9, 0.0, 0.0] for n in BURST_LOOPS}
         self._ack_t = -1e9
         self._seq = 0
@@ -3550,6 +3589,7 @@ class SoundManager:
         targets = {n: [0, 0.0, 0.0, 0.0] for n in BURST_LOOPS + (PROP_LOOP,)}  # count, best att, sum x*a, sum a
         seen: Dict[int, bool] = {}
         goals: Dict[int, Optional[tuple]] = {}
+        planes: Dict[int, str] = {}
         now = self._clock()
         work = {}
         if lr is not None:
@@ -3565,9 +3605,15 @@ class SoundManager:
                 if e.owner != pid and not world.is_visible_to(e, pid):
                     continue
                 cls = _loop_of(d, e.role)
+                level = 1.0
                 if cls == PROP_LOOP:
-                    # the gunship drones on for as long as it flies (no burst)
-                    active = getattr(e, "gs_state", None) in gunship.AIRBORNE
+                    # the gunship drones on from the taxi to the apron (no burst)
+                    st = getattr(e, "gs_state", None)
+                    level = _PROP_LEVEL.get(st, 0.0)
+                    active = level > 0.0
+                    planes[e.id] = st
+                    if st == gunship.ROLL and self._plane_state.get(e.id, st) != st:
+                        self.play("prop_takeoff", 1.0, e.x, e.y)
                 elif d.category == "air":
                     landed = bool(e.landed) or e.z < 2.0
                     rotor = cls if cls in ROTOR_LOOPS else "rotor_light"
@@ -3601,7 +3647,7 @@ class SoundManager:
                         self._rotor_start(cls, e.x, e.y, now)
                     active = False
                 if cls is not None and active:
-                    a = self._attenuation(e.x, e.y)
+                    a = self._attenuation(e.x, e.y) * level
                     if a > 0.0:
                         t = targets[cls]
                         t[0] += 1
@@ -3621,6 +3667,7 @@ class SoundManager:
                     work.setdefault("construct", e)
         self._heli_landed = seen
         self._heli_goal = goals
+        self._plane_state = planes
         for name, (start, end, att, pan) in self._rotor_burst.items():
             if now < end:
                 t = targets[name]

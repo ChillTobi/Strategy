@@ -643,9 +643,12 @@ def test_empty_hawk_is_sent_to_rearm():
 
 def test_hawk_drops_its_scanner_on_the_unknown_enemy_base():
     w, ai, hq = _setup(fog=True)
-    w.complete_research(1, "recon_drop")
+    # (the Coalition's AI: the Raiders have no scanner any more)
+    ai = AIController(w, 0, ai.difficulty)
+    hq = next(b for b in w.buildings_of(0) if b.role == "main_building")
+    w.complete_research(0, "recon_drop")
     hx, hy = _open_spot(w, hq.x, hq.y + 4 * TILE)
-    hawk = w.spawn_unit(1, "light_heli", hx, hy)
+    hawk = w.spawn_unit(0, "light_heli", hx, hy)
     assert hawk.scanners == 1
     ai._manage_scanners([hawk])
     assert hawk.order == "drop_scanner" and ai.scanner_drops == 1

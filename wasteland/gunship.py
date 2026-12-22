@@ -49,7 +49,11 @@ FINAL_SPEED = 0.8            # speed factor on the final approach
 APPROACH_TILES = 4.0         # the approach point lies this far west of the runway start
 #: it counts as "in the battle zone" within this many orbit radii of the circle's centre
 ENGAGE_FACTOR = 1.5
-HOLD_RADIUS = 2.0            # tiles: the waiting circle (its north point is the approach point)
+#: tiles: the waiting circle (the approach point lies on it).  It must stay wider than the
+#: gunship's turning circle (speed / turn_rate, about 3 tiles) or it can never fly it
+HOLD_RADIUS = 3.5
+#: tiles it may fly past the map's edge: more than a circle around a point on the edge needs
+EDGE_TILES = 24.0
 ORBIT_STEP = 0.55            # rad ahead on the circle the unit aims at
 
 
@@ -92,7 +96,8 @@ def slot_xy(b, s: int) -> Tuple[float, float]:
 
 def approach_point(b) -> Tuple[float, float]:
     x, y = runway_start(b)
-    return (x - APPROACH_TILES * TILE, y)
+    # (near the west edge: as far in as the waiting circle needs)
+    return (max(x - APPROACH_TILES * TILE, (HOLD_RADIUS + 0.5) * TILE), y)
 
 
 def is_airfield(b) -> bool:
@@ -246,7 +251,7 @@ def cmd_land(world, u, back: bool = False) -> bool:
 
 def _must_return(u, world) -> bool:
     d = u.defn.gunship
-    return u.gs_fuel <= d.bingo or u.ammo <= 0
+    return u.gs_fuel <= d.bingo * d.fuel or u.ammo <= 0
 
 
 # ---------------------------------------------------------------------------
@@ -270,7 +275,10 @@ def update(u, world, dt: float, scan: bool) -> None:
             u.gs_orbit = (u.x, u.y)
     u.moving = st in AIRBORNE
     if st in AIRBORNE:
-        u.gs_fuel -= dt
+        # cleared to land (lining up with a free runway and bay, or gliding in): no fuel used
+        if not (st == FINAL or (st == HOLD and not runway_busy(world, home, u)
+                                and free_slot(world, home, u) is not None)):
+            u.gs_fuel -= dt
         if u.gs_fuel <= 0.0:
             u.gs_fuel = 0.0
             world.emit("gunship_crash", pid=u.owner, id=u.id, x=u.x, y=u.y, z=u.z)
@@ -478,7 +486,10 @@ def _steer(u, world, tx: float, ty: float, dt: float, speed: float = 1.0) -> Non
     sp = u.defn.speed * speed
     u.x += math.cos(u.angle) * sp * dt
     u.y += math.sin(u.angle) * sp * dt
-    u.x, u.y = world.clamp_point(u.x, u.y)
+    # it alone may fly past the map's edge and comes back (held at the edge it got stuck)
+    m = world.map
+    u.x = min(max(u.x, -EDGE_TILES * TILE), (m.width + EDGE_TILES) * TILE)
+    u.y = min(max(u.y, -EDGE_TILES * TILE), (m.height + EDGE_TILES) * TILE)
 
 
 def _climb(u, dt: float) -> None:
@@ -486,13 +497,15 @@ def _climb(u, dt: float) -> None:
         u.z = min(float(data.HELI_ALTITUDE), u.z + CLIMB * dt)
 
 
-def _circle_point(u, cx: float, cy: float, r: float) -> Tuple[float, float]:
+def _circle_point(u, cx: float, cy: float, r: float, turn: int = 1) -> Tuple[float, float]:
+    """The point to aim at on the circle (``turn`` 1: clockwise, -1: the other way round)."""
     dx, dy = u.x - cx, u.y - cy
     dist = math.hypot(dx, dy)
     if dist > 1.8 * r:
         return cx, cy                       # far away: head for the middle first
     phi = math.atan2(dy, dx) if dist > 1.0 else u.angle
-    return cx + r * math.cos(phi + ORBIT_STEP), cy + r * math.sin(phi + ORBIT_STEP)
+    phi += turn * ORBIT_STEP
+    return cx + r * math.cos(phi), cy + r * math.sin(phi)
 
 
 def _update_air(u, world, home, d, dt: float, scan: bool) -> None:
@@ -517,12 +530,12 @@ def _update_air(u, world, home, d, dt: float, scan: bool) -> None:
 
 
 def _fuel_short(u, home, d) -> bool:
-    """Not enough fuel left for the way home plus the ``bingo`` reserve?"""
+    """So far out that the way home needs more than the ``bingo`` share of the fuel?"""
     if home is None:
         return False
     ax, ay = approach_point(home)
     eta = math.hypot(ax - u.x, ay - u.y) / max(1.0, u.defn.speed)
-    return u.gs_fuel <= d.bingo + eta
+    return u.gs_fuel <= d.home_reserve + eta
 
 
 def _update_return(u, world, home, d, dt: float, scan: bool) -> None:
@@ -538,8 +551,9 @@ def _update_return(u, world, home, d, dt: float, scan: bool) -> None:
 
 
 def _update_hold(u, world, home, d, dt: float, scan: bool) -> None:
-    """Circle (clockwise, its north point is the approach point, flying east there) until
-    the runway and a parking slot are free, then turn in along the runway."""
+    """Circle south of the approach point (north of it near the map's south edge), flying
+    east through it, until the runway and a parking slot are free, then turn in along the
+    runway."""
     from .entities import angdiff
     _climb(u, dt)
     ax, ay = approach_point(home)
@@ -553,7 +567,8 @@ def _update_hold(u, world, home, d, dt: float, scan: bool) -> None:
             u.gs_state = FINAL
             u.gs_t = max(1.0, math.hypot(bx - u.x, by - u.y))   # the glide path length
             return
-    tx, ty = _circle_point(u, ax, ay + r, r)
+    side = 1 if ay + 2.0 * r + TILE <= world.map.height * TILE else -1
+    tx, ty = _circle_point(u, ax, ay + side * r, r, side)
     _steer(u, world, tx, ty, dt)
     _aim(u, world, scan, u.gs_auto, None)
 
