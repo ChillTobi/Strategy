@@ -2204,7 +2204,7 @@ class AIController:
                 t >= p["science_after"] and not heli_first:
             want.append(("science_center", not under_fire))
         # faction update: a rich Coalition AI adds a cruise missile launcher
-        # (only from spare oil: the missiles cost another 3000 each)
+        # (only from spare oil: the missiles cost another 3500 each)
         # (normal / hard AIs save for it a while after it became due)
         if data.building_available(self.faction, "missile_launcher") and \
                 c.get("missile_launcher", 0) == 0 and c["science_center"] and \

@@ -727,8 +727,8 @@ def test_destroyed_or_sold_research_building_refunds():
     w.cmd_research(sc.id, "recon_drop")
     run(w, 3.0)
     oil = p.oil
-    assert w.cmd_sell(sc.id) == round(sc.paid * data.SELL_RATIO) == 1200
-    assert p.oil == oil + up.cost + 1200          # research refunded in full
+    assert w.cmd_sell(sc.id) == round(sc.paid * data.SELL_RATIO) == 2400
+    assert p.oil == oil + up.cost + 2400          # research refunded in full
 
 
 def test_same_upgrade_is_not_researched_twice_at_once():

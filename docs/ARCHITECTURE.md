@@ -5967,3 +5967,12 @@ capture, so it never shows up in a picture.
 ## 85. Longbow price
 Request: "The longbow cost now 1000". `_COALITION_ROCKET_TANK["cost"]` (was
 800); the Raiders' Screamer Truck stays at 700.
+
+## 86. Prices: Science Center, cruise missile, upgrades
+Request: "Science center cost now 3000. And the cruise missle cost 3500. The
+upgrade, cannon, artillery shells cost 2500. Special force training cost 2000.
+Drill improvement 3000. Seamines 2000." Science Center 1500 -> 3000, flat for
+both factions; `MissileDef.cost` 3000 -> 3500 (per shot, the launcher stays at
+2000); 150mm Cannon 1500 and Advanced Artillery Shells 1800 -> 2500; Special
+Force Training 1500 -> 2000; Drill Improvement 1000 -> 3000 (both factions);
+Sea Mines 1200 -> 2000. The AI reads its budgets from these numbers.

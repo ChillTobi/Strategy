@@ -825,7 +825,7 @@ class MissileDef:
     oil, it loads ``load_time`` s (paused while the launcher is disabled or
     unpowered), then it can be launched at any VISIBLE map point."""
     weapon: str = "cruise_missile"  # WEAPONS key (damage, blast radius, speed)
-    cost: int = 3000
+    cost: int = 3500
     load_time: float = 300.0        # s
 
     @property
@@ -1352,7 +1352,7 @@ _FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank", "landing_craft", "
 _RAIDER_COSTS = {"heavy": 1500, "flame_tank": 1200, "aa_jeep": 600, "rocket_truck": 700,
                  "buggy": 300}
 _FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir", "harbor",
-                        "sea_oil_rig", "sea_wall", "airfield")
+                        "sea_oil_rig", "sea_wall", "airfield", "science_center")
 
 # faction-unique heavy weapons
 _HEAVY_WEAPONS = {"coalition": ("heavy_cannon",), "raiders": ("rocket_pods",)}
@@ -1766,7 +1766,7 @@ _BUILDING_BASE = {
                                          "hurts every ground unit nearby. A bulldozer can "
                                          "take uranium from it: +200 energy for good per "
                                          "load delivered to a main building or power plant."),
-    "science_center": dict(footprint=(3, 3), hp=1200, cost=1500, build_time=24, power=-50,
+    "science_center": dict(footprint=(3, 3), hp=1200, cost=3000, build_time=24, power=-50,
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
                                        "trophy_system", "napalm", "heavy_armor", "dozer_blade",
@@ -1779,7 +1779,7 @@ _BUILDING_BASE = {
     "missile_launcher": dict(footprint=(2, 2), hp=900, cost=2000, build_time=30, power=-60,
                              sight=5, prereqs=("science_center",), abilities=("missile",),
                              missile=MissileDef(), factions=("coalition",),
-                             description="Cruise missile: buy one for 3000 oil, it loads for "
+                             description="Cruise missile: buy one for 3500 oil, it loads for "
                                          "5 min, then strike any spot you can see - or a unit "
                                          "a sniper designates (the missile tracks it). "
                                          "Destroys a {power_plant}, {heliport} or "
@@ -2184,13 +2184,13 @@ class UpgradeDef:
 _INFANTRY_ROLES = tuple(r for r, b in _UNIT_BASE.items() if b["category"] == "infantry")
 
 _UPGRADE_BASE = {
-    "cannon_150mm": dict(cost=1500, time=60.0, researched_at="science_center",
+    "cannon_150mm": dict(cost=2500, time=60.0, researched_at="science_center",
                          roles=("cannon_tower", "heavy", "cannon_truck", "corvette"),
                          damage_mult=1.25, range_mult=1.2, shell_speed_mult=1.15,
                          factions=("coalition",),
                          description="+25 % damage, +20 % range and 15 % faster shells for the "
                                      "{cannon_tower}, the heavy tank and the artillery."),
-    "drill_improvement": dict(cost=1000, time=45.0, researched_at="science_center",
+    "drill_improvement": dict(cost=3000, time=45.0, researched_at="science_center",
                               roles=("oil_rig",), pump_mult=1.6,
                               description="{oil_rig}s on deep oil fields pump 60 % more "
                                           "oil."),
@@ -2256,20 +2256,20 @@ _UPGRADE_BASE = {
                          description="Depleted-uranium rounds: +10 % damage for every machine "
                                      "gun and cannon of the Rust Raiders."),
     # section 75: every infantry unit of both factions
-    "special_forces": dict(cost=1500, time=60.0, researched_at="science_center",
+    "special_forces": dict(cost=2000, time=60.0, researched_at="science_center",
                            roles=_INFANTRY_ROLES, speed_mult=1.10, range_mult=1.10,
                            factions=("coalition",),
                            description="Elite drill for all infantry: they move 10 % faster "
                                        "and their weapons reach 10 % further (the mortar "
                                        "too; sight is unchanged)."),
-    "sea_mines": dict(cost=1200, time=60.0, researched_at="science_center",
+    "sea_mines": dict(cost=2000, time=60.0, researched_at="science_center",
                       roles=("corvette",), unlocks=("mine",),
                       factions=("coalition",),
                       description="The Corvette can lay sea mines (MINE button), up to 3 per "
                                   "ship, one at a time. Mines are invisible to the enemy, "
                                   "blow up under any enemy ship that comes close - U-Boats "
                                   "included - and show up under radar detection."),
-    "advanced_shells": dict(cost=1800, time=75.0, researched_at="science_center",
+    "advanced_shells": dict(cost=2500, time=75.0, researched_at="science_center",
                             roles=("cannon_truck", "corvette"), unlocks=("shells",),
                             factions=("coalition",),
                             description="The Artillery can switch its shells (SHELL button). "
