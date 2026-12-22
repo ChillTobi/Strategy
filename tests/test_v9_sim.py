@@ -110,7 +110,7 @@ def test_patrol_jeep_stats():
     assert d.med_vehicle.range == 3.0 and d.med_vehicle.medics == 2
     # the Atlas stays an air transport
     a = data.unit_def("coalition", "heavy_heli")
-    assert a.can_transport and not a.ground_transport and a.troop_capacity == 8
+    assert a.can_transport and not a.ground_transport and a.troop_capacity == 10
 
 
 def test_factory_locks_per_faction():

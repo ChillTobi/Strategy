@@ -3535,7 +3535,7 @@ class Sidebar:
             units = self._ability_units("designate")
             rng = self.game.world.ability_state(units[0].id).get("designate", {}).get(
                 "range", 0.0) if units else 0.0
-            lines.append(("Laser-designate one enemy vehicle, soldier or aircraft (not "
+            lines.append(("Laser-designate one enemy vehicle, ship or aircraft (no infantry, not "
                           "buildings) for your cruise missile: a red dot marks it - its owner "
                           "sees it too - and it stays visible to you. LAUNCH at it (or "
                           "TARGET DESIGNATED at the launcher) for a homing missile.", T))

@@ -1933,7 +1933,7 @@ situations reuse `landed`, `pickup`, `unload`, `impact`, `explosion`, `shot`,
 | Fortified artillery | 1.5x range | 1.5x range **and a 4-tile dead zone** (`FortifyDef.min_range`); the heavy tank's fortify is unchanged |
 | ATTACK (A) | enemy = attack, ground = attack-move | **force attack**: any entity (enemy, own, neutral) or a ground point; ground = fire at that point (`cmd_attack_move` still exists for scripts / the AI, no key) |
 | Atlas mode switch | only landed on the pad | landed on an own pad **or hovering idle within 2.5 tiles of a free own pad** (it then lands there); bombs loaded never block it |
-| Atlas transport | hooks one vehicle while hovering | **one vehicle XOR up to 8 infantry**; loading and unloading need a **landing** on a clear spot; landed it is a ground target; passengers die with it |
+| Atlas transport | hooks one vehicle while hovering | **one vehicle XOR up to 10 infantry**; loading and unloading need a **landing** on a clear spot; landed it is a ground target; passengers die with it |
 | Harvester | dies | with oil on board it **explodes** (area damage to everyone + a short fire) |
 | Bulldozer | builds / repairs | also **rams buildings** on order (I2); Raiders upgrade **Scrap Plating** (`heavy_armor`) |
 
@@ -1951,7 +1951,7 @@ BLAST_FIRE = FireDef(kind="blast", radius=1.75, duration=5, intensity=1)
 HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
 DAMAGE_TABLE["ram"]   = infantry 0, light 1.0, medium 0, heavy 0, building 1.0, air 0
 DAMAGE_TABLE["blast"] = 1.0 / 1.0 / 0.85 / 0.65 / building 0.8 / air 0
-UnitDef.troop_capacity (heavy_heli 8), .ram (bulldozer RamDef()), .blast (harvester)
+UnitDef.troop_capacity (heavy_heli 10), .ram (bulldozer RamDef()), .blast (harvester)
 UnitDef.can_ram, .can_carry_troops; can_attack_cmd now includes the ram (bulldozers
     get the ATTACK button)
 UpgradeDef.armor_mult (damage taken), .ram_mult (ram damage)
@@ -5633,7 +5633,7 @@ Request: "Improve the naval, gunship and airport graphics". Drawing only; no rul
 
 ## 76. Mortar Team and Special Force Training
 
-* **Mortar Team** (`mortar_team`, Coalition only, barracks, needs a factory (`vehicle_factory`), 350 oil, 12 s, 120 hp, speed 28,
+* **Mortar Team** (`mortar_team`, Coalition only, barracks, needs a factory (`vehicle_factory`), 250 oil, 12 s, 120 hp, speed 28,
   radius 6). No weapon while mobile; `FortifyDef(deploy_time=3, range_mult=1, fortified_weapons=("mortar_grenade",))`,
   so `Unit.sync_weapons` arms it once fortified (the default fortify damage resistance vs bullets also applies).
   `UnitDef.can_attack_cmd` is also true for units with fortified weapons.
@@ -6102,3 +6102,12 @@ mask differently; it is world-anchored now.
   half at its rim (a ship that trips the fuse takes about two thirds of it).
 - `outpost_blips` skips a submerged U-Boat: neither a Recon Outpost nor a sniper finds one
   (not seen, sensed, uncovered or designated; on the surface it is designated like any ship); a recon scanner box or a sea mine still does.
+
+## 92. Infantry costs, Atlas seats, no designation of infantry
+
+- Costs: `rocket_soldier` 200 (was 250), `mortar_team` 250 (was 350), `engineer` 250 (was 500);
+  the Raiders pay their usual 90 % (180 / 220). The Atlas (`heavy_heli`) carries 10 infantry.
+- `_designatable` refuses infantry (`DESIGNATE_TARGET_REASON`): snipers, Recon Outposts, AUTO
+  DESIGNATE and the AI laser only vehicles, ships and aircraft.
+- Fix: a save made between choosing a wave's flank waypoint and planning its route lost the
+  waypoint on loading (`_load_approach`); index -1 (not planned yet) is now kept.

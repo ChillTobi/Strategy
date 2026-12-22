@@ -1171,12 +1171,12 @@ _UNIT_BASE = {
                     weapons=("rifle",), radius=5,
                     description="Basic infantry with an assault rifle. Good vs infantry."),
     "rocket_soldier": dict(category="infantry", armor="infantry", hp=50, speed=32, turn_rate=8.0,
-                           sight=6, cost=250, build_time=8, produced_at=("barracks",),
+                           sight=6, cost=200, build_time=8, produced_at=("barracks",),
                            weapons=("rocket_launcher",), radius=5,
                            description="Anti-tank and anti-air rockets."),
     # section 75: Coalition mortar crew - no weapon on the move, a lobbed grenade once fortified
     "mortar_team": dict(category="infantry", armor="infantry", hp=120, speed=28, turn_rate=8.0,
-                        sight=6, cost=350, build_time=12, produced_at=("barracks",),
+                        sight=6, cost=250, build_time=12, produced_at=("barracks",),
                         prereqs=("vehicle_factory",), weapons=(), radius=6,
                         abilities=("fortify", "hold_fire"), factions=("coalition",),
                         fortify=FortifyDef(deploy_time=3.0, range_mult=1.0,
@@ -1267,9 +1267,9 @@ _UNIT_BASE = {
     "heavy_heli": dict(category="air", armor="air", hp=650, speed=120, turn_rate=2.4,
                        sight=9, cost=1500, build_time=26, produced_at=("heliport",),
                        radius=18, flying=True, abilities=("transport", "bomb", "land"),
-                       bomb_load=BombDef(), troop_capacity=8, factions=("coalition",),
+                       bomb_load=BombDef(), troop_capacity=10, factions=("coalition",),
                        description="Heavy helicopter. Transport: carries one vehicle or up "
-                                   "to 8 infantry (lands to load and unload; infantry can "
+                                   "to 10 infantry (lands to load and unload; infantry can "
                                    "also jump by parachute in a fly-by). Bomber: drops "
                                    "6 bombs in a line, rearms at a heliport. The mode is "
                                    "switched on a heliport."),
@@ -1311,12 +1311,12 @@ _UNIT_BASE = {
                    description="Long-range rifle that kills infantry with a single shot; "
                                "useless vs vehicles, buildings and aircraft. Hidden while "
                                "standing still. Mark: target area fortified artillery "
-                               "can bombard. Designate: laser-marks an enemy vehicle or "
-                               "soldier for a homing cruise missile. FIRE ON SIGHT "
+                               "can bombard. Designate: laser-marks an enemy vehicle, "
+                               "ship or aircraft for a homing cruise missile. FIRE ON SIGHT "
                                "(on by default): off, it never fires by itself and "
                                "stays hidden until ordered."),
     "engineer": dict(category="infantry", armor="infantry", hp=50, speed=36, turn_rate=8.0,
-                     sight=6, cost=500, build_time=10, produced_at=("barracks",),
+                     sight=6, cost=250, build_time=10, produced_at=("barracks",),
                      weapons=("sidearm",), radius=5,
                      abilities=("field_repair", "sabotage"),
                      field_repair_rate=7.5, field_repair_range=1.5, sabotage=SabotageDef(),

@@ -414,7 +414,7 @@ def test_airlift_job_order():
     assert hs[0].carry_target_id == tank.id
     inf = [h for h in hs if h.carry_target_id is None]
     assert len(inf) == 1 and inf[0].order == "pickup"
-    assert 1 <= len(inf[0].load_ids) <= 8
+    assert 1 <= len(inf[0].load_ids) <= 10
     assert set(inf[0].load_ids) <= {s.id for s in soldiers}
 
 

@@ -100,7 +100,7 @@ OFFSHORE_OIL_REASON = "Offshore oil - needs a Sea Oil Rig"
 OFFSHORE_FIELD_NOTE = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Support Ship)"
 #: sniper designation refusals (section 14)
 DESIGNATE_RANGE_REASON = "Out of range"
-DESIGNATE_TARGET_REASON = "Designate an enemy vehicle, soldier or aircraft"
+DESIGNATE_TARGET_REASON = "Designate an enemy vehicle, ship or aircraft"
 #: nothing can be built inside a nuclear plant's radiation zone (section 46)
 RADIATION_BUILD_REASON = "Radiation - cannot build here"
 URANIUM_CRATE_BUILD_REASON = "A uranium crate lies here"
@@ -5030,7 +5030,8 @@ class World(StormMixin, BridgeMixin):
             return "Fortify the Recon Outpost first"
         if t is None or not t.alive or t.kind != "unit" or t.carried_by is not None:
             return DESIGNATE_TARGET_REASON
-        if self.allied(t.owner, u.owner) or t.defn.is_object:
+        if self.allied(t.owner, u.owner) or t.defn.is_object \
+                or t.defn.category == "infantry":
             return DESIGNATE_TARGET_REASON
         if t.hidden:
             return "Target not visible"
@@ -5038,7 +5039,7 @@ class World(StormMixin, BridgeMixin):
 
     def can_designate(self, sniper_id, target_id) -> Tuple[bool, str]:
         """May sniper ``sniper_id`` designate unit ``target_id``?  A VISIBLE
-        enemy ground unit (no aircraft, no buildings) within
+        enemy vehicle, ship or aircraft (no infantry, no buildings) within
         :meth:`designate_range`."""
         u = self.get(sniper_id)
         if u is None or u.kind != "unit" or not (u.defn.can_designate

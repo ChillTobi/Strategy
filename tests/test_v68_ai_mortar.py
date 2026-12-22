@@ -128,9 +128,9 @@ def test_no_team_without_a_factory_or_oil_or_while_overrun():
     w.players[0].oil = 2000.0
     combat = ai._classify_units()[2]
     barracks = [b for b in w.buildings_of(0) if b.role == "barracks"][0]
-    assert not ai._train_mortar(combat, 600.0, False, lambda r: 0, lambda r: barracks), \
-        "350 oil and 300 to spare"
-    assert ai._train_mortar(combat, 700.0, False, lambda r: 0, lambda r: barracks)
+    assert not ai._train_mortar(combat, 500.0, False, lambda r: 0, lambda r: barracks), \
+        "250 oil and 300 to spare"
+    assert ai._train_mortar(combat, 600.0, False, lambda r: 0, lambda r: barracks)
     w, ai = arena("hard")
     soldiers(w, 2)                          # an empty army, under attack
     w.spawn_unit(1, "soldier", T(14), T(48))
