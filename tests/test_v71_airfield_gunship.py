@@ -12,6 +12,8 @@ from wasteland import data, gunship
 from wasteland.settings import SIM_DT, TILE
 from wasteland.world import World
 from tests.test_v3_air import arena, run, run_until, T
+from test_content_ui import bank  # noqa: F401
+from test_v7_front import make_app  # noqa: F401
 
 # player 0 = Iron Coalition, player 1 = Rust Raiders in the test arena
 
@@ -40,7 +42,7 @@ def test_airfield_and_gunship_definitions():
     assert af.available and not data.building_def("coalition", "airfield").available
     assert af.cost == 3000                                         # flat: no Raiders discount
     assert af.footprint[0] * af.footprint[1] == 5 * hp.footprint[0] * hp.footprint[1]
-    assert af.produces == ("gunship",)
+    assert af.produces == ("gunship", "light_heli", "heavy_heli")
     assert af.heli_spots == 5 and af.rearms_aircraft
     g = data.unit_def("raiders", "gunship")
     assert g.available and not data.unit_def("coalition", "gunship").available
@@ -501,3 +503,55 @@ def test_auto_attack_state_is_saved_and_in_the_status():
     g2 = w2.entities[g.id]
     assert g2.gs_auto is True and g2.gs_engaged is True
     st = w2.unit_status(g2) if hasattr(w2, "unit_status") else None
+
+
+def test_a_damaged_gunship_is_repaired_on_the_airfield_for_oil():
+    w = arena()
+    a, g = field(w)
+    g.hp = g.max_hp - 300
+    before = w.players[1].oil
+    run(w, 5.0)
+    assert g.gs_state == "parked" and g.gs_wait == "repair"
+    assert g.max_hp - 300 < g.hp < g.max_hp
+    run(w, 20.0)                                   # (low power slows it)
+    assert g.hp == g.max_hp and g.gs_wait == ""
+    assert before - w.players[1].oil == pytest.approx(300 * g.defn.cost / g.max_hp * 0.25, abs=1)
+
+
+def test_no_oil_no_repair_and_no_trip_to_the_repair_station():
+    w = arena()
+    a, g = field(w, oil=0)
+    g.hp = 100.0
+    run(w, 3.0)
+    assert g.hp == 100.0 and g.gs_wait == ""
+    st = w.spawn_building(1, "repair_station", 30, 30)
+    assert not w.repair_usable(st, g) and w.cmd_repair([g.id], st.id) == 0
+
+
+def test_the_airfield_builds_helicopters():
+    w = arena()
+    a, _ = field(w, oil=9000)
+    w.spawn_building(1, "power_plant", 2, 6)
+    for role in ("light_heli", "heavy_heli"):
+        assert w.can_produce(1, role)[0]
+        assert w.cmd_train(a.id, role)
+    helis = lambda: [u for u in w.units_of(1) if u.role.endswith("_heli")]
+    assert run_until(w, lambda: len(helis()) == 2, 120.0)
+    assert data.unit_def("coalition", "light_heli").produced_at == ("heliport",)
+
+
+def test_the_land_button_sends_a_gunship_home_without_picking_a_spot(make_app):  # noqa: F811
+    from test_v7_front import select
+    app = make_app("raiders")
+    g, w = app.top, app.top.world
+    hq = next(b for b in w.buildings_of(0) if b.role == "main_building")
+    a = w.spawn_building(0, "airfield", hq.tx + 6, hq.ty + 6)
+    u = w.spawn_unit(0, "gunship", a.x, a.y)
+    gunship.on_spawn(w, u, a)
+    w.cmd_move([u.id], hq.x + 900, hq.y)
+    run(w, 9.0)
+    assert u.gs_state == "air"
+    select(app, [u])
+    assert g.input.begin_target("land")
+    assert g.input.target_mode is None
+    assert u.gs_state == "return"
