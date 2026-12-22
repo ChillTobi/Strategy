@@ -1260,6 +1260,7 @@ _UNIT_BASE = {
                                     "double soldier damage. Needs a {science_center}."),
     # recon scanner box dropped by a helicopter (upgrade "recon_drop"); not produced
     "recon_scanner": dict(category="object", armor="light", hp=60, speed=0, turn_rate=0.0,
+                          factions=("coalition",),
                           sight=7, cost=0, build_time=0, produced_at=(), radius=6,
                           lifetime=240.0,
                           description="Recon scanner: reveals the area around it for 4 min "
@@ -1393,9 +1394,9 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
                 kw["armor"] = _RAIDER_ARMOR.get(role, kw["armor"])
                 kw["immune_warheads"] = tuple(kw.get("immune_warheads", ())) + \
                     _RAIDER_IMMUNE.get(role, ())
-                if role == "heavy_heli":
-                    kw["abilities"] = tuple(kw.get("abilities", ())) + ("scanner",)
-                    kw["scanner"] = ScannerDef()
+                if role == "light_heli":      # no Junk Scanner for the Raiders
+                    kw["abilities"] = tuple(a for a in kw["abilities"] if a != "scanner")
+                    kw["scanner"] = None
             kw["hp"] = round(kw["hp"] * hp_m)
             kw["speed"] = kw["speed"] * sp_m
             if role not in _FLAT_COST_UNITS:
@@ -2168,6 +2169,7 @@ _UPGRADE_BASE = {
                               description="{oil_rig}s on deep oil fields pump 60 % more "
                                           "oil."),
     "recon_drop": dict(cost=800, time=40.0, researched_at="science_center",
+                       factions=("coalition",),
                        roles=("light_heli",), unlocks=("scanner",),
                        description="Each Hawk carries one recon scanner box: dropped on a "
                                    "spot it reveals the area for 2 min. Reloaded on a "
@@ -2279,13 +2281,10 @@ _UPGRADE_DESC = {
     ("raiders", "sea_mines"): "Not available to the Rust Raiders.",
     ("raiders", "special_forces"): "Not available to the Rust Raiders.",
     ("raiders", "medic_training"): "Not available to the Rust Raiders.",
+    ("raiders", "recon_drop"): "Not available to the Rust Raiders.",
     ("coalition", "hollow_point"): "Not available to the Iron Coalition.",
     ("coalition", "uranium_ammo"): "Not available to the Iron Coalition.",
 }
-
-
-# Raiders: the Scrap Condor carries scanner boxes too (Junk Scanner Drop)
-_RAIDER_UPGRADE_ROLES = {"recon_drop": ("light_heli", "heavy_heli")}
 
 
 def _build_upgrades() -> Dict[Tuple[str, str], UpgradeDef]:
@@ -2293,8 +2292,6 @@ def _build_upgrades() -> Dict[Tuple[str, str], UpgradeDef]:
     for fid in FACTION_IDS:
         for uid, base in _UPGRADE_BASE.items():
             kw = dict(base)
-            if fid == "raiders" and uid in _RAIDER_UPGRADE_ROLES:
-                kw["roles"] = _RAIDER_UPGRADE_ROLES[uid]
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             kw["description"] = _faction_text(
                 fid, _UPGRADE_DESC.get((fid, uid), kw.get("description", "")))

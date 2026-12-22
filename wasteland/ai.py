@@ -9595,7 +9595,7 @@ class AIController:
             scored.append((2.0 + 0.3 * trophies + 0.2 * min(rockets, 10), "trophy_system"))
         if roles["medic"] >= 1:
             scored.append((1.5 + 0.4 * roles["medic"], "medic_training"))
-        if roles["light_heli"] >= 1:
+        if roles["light_heli"] >= 1 and data.upgrade_available(self.faction, "recon_drop"):
             scored.append((1.2 + 0.4 * roles["light_heli"], "recon_drop"))
         if self._special_forces_due(own_u, roles):
             scored.append((3.5, "special_forces"))

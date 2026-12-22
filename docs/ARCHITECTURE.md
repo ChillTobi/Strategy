@@ -924,7 +924,7 @@ at once):
 |---|---|---|---|---|---|
 | `cannon_150mm` | 150mm Cannon / Big Bore Barrels | science center | 1500 | 60 s | `roles` cannon_tower, heavy, cannon_truck: damage x1.25, range x1.2 (all their weapons, so the Raider heavy's rocket pods too) [P1] |
 | `drill_improvement` | Drill Improvement / Deep Drill Bits | science center | 1000 | 45 s | oil rigs on **deep** fields pump x1.6 (20 → 32 oil/s) [P1] |
-| `recon_drop` | Recon Drop / Junk Scanner Drop | science center | 800 | 40 s | `unlocks` "scanner" for light_heli [P1 grants the box, P2 the drop] |
+| `recon_drop` | Recon Drop (Coalition only) | science center | 800 | 40 s | `unlocks` "scanner" for light_heli [P1 grants the box, P2 the drop] |
 | `medic_training` | Advanced Medic Training (Coalition only; the Raiders have no Medic) | **barracks**, `requires` science_center | 600 | 30 s | medics heal x1.6 per tick and x1.4 faster (10 → 22.4 hp/s) [P1] |
 | `trophy_system` | Trophy System / Rocket Swatter | science center | 1200 | 50 s | `unlocks` "trophy" for heavy, cannon_truck [P3] |
 
@@ -2740,9 +2740,11 @@ units only matter for new games.
 
 Raiders-only overrides in `data._build_units` (`_RAIDER_ARMOR`, `_RAIDER_IMMUNE`): the Scrap Crawler (`heavy`) and the Guzzler (`harvester`) are **medium** armour, the Barrel Slinger (`catapult_truck`) is **light**. The Coalition keeps heavy armour for its Bastion Tank and Oil Harvester; the Screamer Truck and the Scrap Dozer were already medium. `UnitDef.immune_warheads`: the Torcher (`flamethrower`) takes no flame damage, from direct hits (`World.warhead_factor` returns 0) or from burning ground (`World._burn` skips it).
 
-### 19.w Scrap Condor recon drop
+### 19.w Recon drop is Coalition only
 
-Raiders only (`data._build_units`, `data._build_upgrades`): the Raiders' heavy helicopter (Scrap Condor) gets `abilities` + `"scanner"` and a `ScannerDef`, and the Raiders' `recon_drop` upgrade lists `heavy_heli` in its `roles`. The Coalition's Atlas and its Recon Drop are unchanged.
+The Rust Raiders have no scanner: `recon_drop` and the unit `recon_scanner` are `factions=("coalition",)`, the Raiders'
+light and heavy helicopters have no `"scanner"` ability or `ScannerDef`, and the Science Center does not offer them the
+research.  Roles stay defined, so older saves still load (a researched Junk Scanner Drop has no effect).
 
 ### 19.v Coalition IFV
 
