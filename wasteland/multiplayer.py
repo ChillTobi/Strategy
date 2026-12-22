@@ -711,7 +711,10 @@ class NetGameScene(GameScene):
     # -- commands ------------------------------------------------------------
     def _send(self, name: str, args, kwargs) -> None:
         if not self.sim.players[self.pid].defeated and not self.session.closed:
-            self.session.send_cmd(name, args, kwargs)
+            try:
+                self.session.send_cmd(name, args, kwargs)
+            except (TypeError, ValueError):
+                traceback.print_exc()         # an order that cannot travel is dropped
 
     def player_name(self, pid: int) -> str:
         players = self.sim.players

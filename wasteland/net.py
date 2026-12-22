@@ -371,8 +371,16 @@ class Session:
         self.closed = True
 
 
+def _plain(o):
+    if isinstance(o, (set, frozenset)):
+        return sorted(o)
+    return list(o)                      # any other sequence; else TypeError
+
+
 def _json_safe(v):
-    return json.loads(json.dumps(v))
+    """``v`` as it arrives on the other computers (tuples and sets become
+    lists).  Raises TypeError for something that cannot travel."""
+    return json.loads(json.dumps(v, default=_plain))
 
 
 # ---------------------------------------------------------------------------
