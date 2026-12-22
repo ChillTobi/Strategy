@@ -124,13 +124,14 @@ def test_marks_only_when_fortified_and_with_a_longer_range():
     assert not ok
 
 
-def test_blips_show_enemies_in_the_fog_as_markers_only():
+def test_blips_show_hidden_enemies_as_markers_only():
     w = arena(fog=True)
     j = outpost(w)
     fortify(w, j)
-    e = w.spawn_unit(1, "soldier", j.x + 11 * TILE, j.y)
+    e = w.spawn_unit(1, "sniper", j.x + 11 * TILE, j.y)
     e.hold_fire = True
-    run(w, 0.3)
+    run(w, 10)
+    assert e.hidden and not w.is_visible_to(e, 0)
     assert any(b[2] == e.id for b in w.outpost_blips(0))
     e.x = j.x + 30 * TILE
     run(w, 0.3)

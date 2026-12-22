@@ -757,8 +757,9 @@ sits the storm out.
   (antenna mast, dish and camouflage netting; its name changes). It shows
   hidden enemy units within **5 tiles**, **FORTIFY** (F, **4 s** each way,
   the jeep then cannot move) hides it: it can **mark** targets for artillery
-  from **18 tiles** (sniper: 11) and senses enemies within **12 tiles** even
-  in the fog of war (only a red marker, nothing is revealed). It has FIRE ON
+  and **designate** them up to **24.3 tiles** away (20% more than its snipers on foot,
+  whose upgrades count), **sees** 20% further than that (**29 tiles**) and senses hidden enemies within **12
+  tiles** (only a red marker, nothing is revealed), but never a submerged U-Boat. It has FIRE ON
   SIGHT (V, only the machine gun) and **two extra seats** (4 in total) whose
   riders shoot out of it while it is fortified and FIRE ON SIGHT is on. Enemy
   units within 3 tiles, or a shot, give it away for 2 s. It turns back into
@@ -948,7 +949,7 @@ cancelled research is refunded in full.
 | Hollow Point Load (Raiders only) | science center | 1500 | 90 s | the Scrap Crawler's rocket pods do +40 % to heavy and +15 % to medium armour, nothing extra to light |
 | Uranium Ammunition (Raiders only) | science center | 1800 | 75 s | +10 % damage for all Raiders machine guns, autocannons and cannons (not rockets) |
 | Advanced Artillery Shells (Coalition only) | science center | 2500 | 75 s | unlocks the SHELL button (`/`) on the Artillery: **long-range shells** (+50 % range, -15 % damage, no blast, tighter on sniper marks, mark reach x3) or **blast shells** (+15 % blast damage) |
-| Sea Mines (Coalition only) | science center | 2000 | 60 s | unlocks LAY MINE on the Corvette (it carries 3 mines; when they are used up it must sail back to an own Main Dock - RELOAD, `R` - which loads one mine every 2.5 s for 500 oil each, waiting while the oil runs short; Mining module only): mines are invisible to the enemy, blow up under any enemy ship (U-Boats too), hurt every ship in the blast (260 damage, 2.2 tiles) and show up under radar detection (main building / Harbor detector) |
+| Sea Mines (Coalition only) | science center | 2000 | 60 s | unlocks LAY MINE on the Corvette (it carries 3 mines; when they are used up it must sail back to an own Main Dock - RELOAD, `R` - which loads one mine every 2.5 s for 500 oil each, waiting while the oil runs short; Mining module only): mines are invisible to the enemy, blow up as soon as an enemy ship (U-Boats too) comes within 2 tiles, hurt every ship in the blast (up to 260 damage, 3 tiles) and show up under radar detection (main building / Harbor detector) |
 | Drill Improvement | science center | 3000 | 45 s | oil rigs on deep oil fields pump 60% more |
 | Recon Drop | science center | 800 | 40 s | every Hawk carries one recon scanner box (DROP SCANNER, C), reloaded on a heliport |
 | Trophy System (Coalition only) | science center | 3000 | 50 s | fortified heavy tanks and artillery, and the Corvette, Support Ship and Landing Craft (no fortify needed), shoot down an incoming rocket within 1.5 tiles, then reload for 3 s |

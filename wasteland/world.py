@@ -5005,23 +5005,14 @@ class World(StormMixin, BridgeMixin):
     def designate_range(self, u: Unit, t: Optional[Entity] = None) -> float:
         """How far (px, gap) sniper ``u`` designates: ``DESIGNATE_RANGE_MULT``
         x its weapon range (x the high-ground factor against target ``t``,
-        section 45).  A Recon Outpost: its mark range (``OutpostDef.mark_range``)
-        or its sniper crew's reach, whichever is longer."""
+        section 45).  A Recon Outpost: its mark range (``Unit.outpost_range``)."""
         op = u.defn.outpost
         if op is not None and not u.defn.can_designate:
-            r = op.mark_range_px
+            r = u.outpost_range
             if t is not None and self.levels is not None:
                 r *= u.elev_mult(t)
             if self.storm_hinders(u):
                 r *= data.STORM_MARK_RANGE_MULT
-            for p in u.passengers:
-                if p.alive and p.defn.can_designate:
-                    rc = p.ground_range() * data.DESIGNATE_RANGE_MULT
-                    if t is not None and self.levels is not None:
-                        rc *= u.elev_mult(t)
-                    if self.storm_hinders(p):
-                        rc *= data.STORM_MARK_RANGE_MULT / data.STORM_RANGE_MULT
-                    r = max(r, rc)
             return r
         r = u.ground_range() * data.DESIGNATE_RANGE_MULT
         if t is not None and self.levels is not None:
@@ -7662,7 +7653,7 @@ class World(StormMixin, BridgeMixin):
                 "needed": op.crew, "upgrade": self.has_upgrade(u.owner, op.upgrade),
                 "upgrade_name": self._upgrade_name(u.owner, op.upgrade),
                 "ready": u.outpost_ready, "hidden": u.hidden,
-                "mark_range": op.mark_range_px, "detect_radius": op.detect_px,
+                "mark_range": u.outpost_range, "detect_radius": op.detect_px,
                 "blip_radius": op.blip_px, "extras": len(self.outpost_extras(u)) if active else 0}
 
     def outposts(self, pid: Optional[int] = None, ready: Optional[bool] = None) -> List[Unit]:
@@ -7675,12 +7666,14 @@ class World(StormMixin, BridgeMixin):
     def outpost_blips(self, pid: int) -> List[Tuple[float, float, int]]:
         """Markers (x, y, id) of enemy entities that fortified outposts of ``pid`` sense
         within their blip radius although the owner cannot see them (fog of war or
-        hidden): only a marker, nothing else is revealed."""
+        hidden): only a marker, nothing else is revealed.  Never a submerged
+        U-Boat (section 91)."""
         out = {}
         for u in self.outposts(pid, ready=True):
             for e in self.entities_in_radius(u.x, u.y, u.defn.outpost.blip_px):
                 if (e.alive and e.owner != pid and e.id not in out and e.kind in ("unit", "building")
-                        and not (e.kind == "unit" and e.defn.is_object)
+                        and not (e.kind == "unit" and (e.defn.is_object
+                                                       or (e.defn.submarine and e.hidden)))
                         and not self.is_visible_to(e, pid)):
                     out[e.id] = (e.x, e.y, e.id)
         return list(out.values())
@@ -9610,20 +9603,23 @@ class World(StormMixin, BridgeMixin):
         return False
 
     def _update_mines(self) -> None:
-        """Armed mines blow up under an enemy ship (any ship in the blast is hurt)."""
+        """Armed mines have a proximity fuse: an enemy ship whose hull comes within
+        ``MINE_TRIGGER`` sets one off (any ship in the blast is hurt)."""
         arm = data.MINE_ARM_TIME
         trig = data.MINE_TRIGGER * TILE
         blast = data.MINE_BLAST * TILE
+        hull = 32.0                     # more than the largest ship's radius
         keep = []
         for m in self.mines:
             if self.time - m["t0"] < arm:
                 keep.append(m)
                 continue
             hit = False
-            for e in self.entities_in_radius(m["x"], m["y"], trig):
+            for e in self.entities_in_radius(m["x"], m["y"], trig + hull):
                 if (e.kind == "unit" and e.alive and e.defn.naval
                         and self.hostile(e.owner, m["owner"])
-                        and e.carried_by is None):
+                        and e.carried_by is None
+                        and math.hypot(e.x - m["x"], e.y - m["y"]) - e.radius <= trig):
                     hit = True
                     break
             if not hit:
@@ -9633,9 +9629,11 @@ class World(StormMixin, BridgeMixin):
                 continue
             self.emit("mine_blast", pid=m["owner"], x=m["x"], y=m["y"], radius=blast)
             self.emit("explosion", x=m["x"], y=m["y"], z=0.0, size="large", air=False)
-            for e in self.entities_in_radius(m["x"], m["y"], blast):
+            for e in self.entities_in_radius(m["x"], m["y"], blast + hull):
                 if e.kind == "unit" and e.alive and e.defn.naval:
-                    d = math.hypot(e.x - m["x"], e.y - m["y"])
+                    d = max(0.0, math.hypot(e.x - m["x"], e.y - m["y"]) - e.radius)
+                    if d > blast:
+                        continue
                     self.damage(e, data.MINE_DAMAGE * (1.0 - 0.5 * min(1.0, d / blast)),
                                 by_pid=m["owner"])
         self.mines = keep

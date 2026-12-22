@@ -192,7 +192,7 @@ class StormMixin:
         r = u.sight_px
         op = getattr(u.defn, "outpost", None)
         if op is not None:
-            r = op.mark_range_px             # a fortified Recon Outpost marks from far away
+            r = u.outpost_range             # a fortified Recon Outpost marks from far away
         if self.storm_hinders(u):
             r *= data.STORM_MARK_RANGE_MULT
         return r

@@ -3669,7 +3669,7 @@ destroyed. New Game option **Water** (`settings.WATER_LEVELS`: `"normal"` | `"hi
   stealth units within `detect_px` (5 tiles) are `reveal(0.6)`d; FORTIFY (the existing
   `cmd_fortify`, `deploy_time` 4 s) makes it `outpost_ready`: `hidden` unless an enemy is within
   `reveal_px` (3 tiles) or it shot (`reveal_time`, 2 s), `can_mark` / `mark_range_px` use
-  `mark_range` (18 tiles) and refuse "Fortify the Recon Outpost first"; `outpost_blips(pid)` lists
+  `outpost_range` (24.3 tiles, section 91) and refuse "Fortify the Recon Outpost first"; `outpost_blips(pid)` lists
   enemies within `blip_px` (12 tiles) that the owner cannot see (markers only, drawn by
   `view._draw_outpost_overlays`, which also draws the selected outpost's radii).
   The passengers beyond the first two snipers (`outpost_extras`) shoot via
@@ -4479,8 +4479,8 @@ weapon `torpedo`). Both are slower than any vehicle.
   world, old saves: none). The Sea Mines upgrade (Science Center, 1200 oil, Coalition only)
   unlocks the `mine` ability: `cmd_lay_mine` lays one mine where the Corvette floats (3 per
   ship, `MINE_COOLDOWN` 3 s between two). `_update_mines`: after `MINE_ARM_TIME` an enemy
-  ship (`naval`, a different owner) within `MINE_TRIGGER` (1.4 tiles) sets it off; every
-  ship in `MINE_BLAST` (2.2 tiles, any owner) takes up to `MINE_DAMAGE` (260). A submerged
+  ship (`naval`, a different owner) within `MINE_TRIGGER` (2 tiles from its hull, section 91) sets it off; every
+  ship in `MINE_BLAST` (3 tiles, any owner) takes up to `MINE_DAMAGE` (260). A submerged
   U-Boat triggers and is hurt by mines too - the only thing that can harm it besides its
   own kind of detection. `mine_visible_to`: own mines are drawn; enemy mines only while
   `cmd_detect` (main building / Harbor detector) lists them in `rev` (for the detector's
@@ -6089,3 +6089,16 @@ plateau walls into `ground` itself and copied them up as the plateau's top; unde
 plateau `surf` is now always a copy. And `_ground_relief` sampled its noise at twice the
 world position, so the relief of rocky ground jumped wherever two chunks cropped their
 mask differently; it is world-anchored now.
+
+## 91. Recon Outpost sight, proximity fuse of the sea mines
+
+- A Recon Outpost marks and designates `Unit.outpost_range`: `OutpostDef.crew_mult` (1.2) x the
+  designate reach of its sniper crew with their upgrades, at least `mark_range` (24.3 tiles =
+  1.2 x 20.25). It sees `sight_mult` (1.2) x that while FORTIFIED: 29.2 tiles
+  (`Entity.sight_tiles`; high ground and the sandstorm act on it as on any sight). Unfortified
+  it keeps the jeep's 8 tiles.
+- `_update_mines` measures from the mine to the ship's hull (centre distance - `radius`):
+  proximity fuse `MINE_TRIGGER` 2 tiles, blast `MINE_BLAST` 3 tiles, `MINE_DAMAGE` falling to
+  half at its rim (a ship that trips the fuse takes about two thirds of it).
+- `outpost_blips` skips a submerged U-Boat: neither a Recon Outpost nor a sniper finds one
+  (not seen, sensed, uncovered or designated); a recon scanner box or a sea mine still does.

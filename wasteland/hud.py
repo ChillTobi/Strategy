@@ -4558,8 +4558,8 @@ class Sidebar:
                 if op.get("ready"):
                     lines.append(("Recon Outpost - fortified" + (", hidden" if op.get("hidden")
                                   else ", spotted"), Theme.GOOD))
-                    lines.append((f"Marks targets up to {op.get('mark_range', 0) / TILE:g} "
-                                  f"tiles, senses enemies within "
+                    lines.append((f"Marks targets up to {op.get('mark_range', 0) / TILE:.3g} "
+                                  f"tiles, sees 20% further, senses within "
                                   f"{op.get('blip_radius', 0) / TILE:g} tiles", Theme.TEXT_DIM))
                 else:
                     lines.append((f"Recon Outpost - uncovers hidden units within "
