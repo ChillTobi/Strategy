@@ -40,7 +40,7 @@ def test_raiders_lamp_tower_has_a_shorter_flame_instead_of_the_mg():
 
 def test_flame_tank_stats():
     d = data.unit_def("raiders", "flame_tank")
-    assert d.available and d.cost == 1000 and d.armor == "light"
+    assert d.available and d.cost == 1200 and d.armor == "light"     # 1200 since section 83
     assert "science_center" in d.prereqs and "vehicle_factory" in d.produced_at
     assert not data.unit_def("coalition", "flame_tank").available
     wp = data.WEAPONS["tank_flame"]

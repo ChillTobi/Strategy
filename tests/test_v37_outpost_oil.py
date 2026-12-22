@@ -48,9 +48,9 @@ def test_folded_outpost_releases_the_snipers_again():
 
 
 # ------------------------------------------------------- Bastion tank price
-def test_bastion_tank_costs_1600_and_the_scrap_crawler_keeps_its_price():
+def test_bastion_tank_costs_1600_and_the_scrap_crawler_1500():
     assert data.unit_def("coalition", "heavy").cost == 1600
-    assert data.unit_def("raiders", "heavy").cost == 1080
+    assert data.unit_def("raiders", "heavy").cost == 1500      # section 83
 
 
 def test_150mm_cannon_makes_shells_15_percent_faster():

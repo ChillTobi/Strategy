@@ -218,11 +218,18 @@ SHIP_LOOP = "loop_ship"
 PROP_LOOP = "prop_plane"
 #: the U-Boat (section 82): no diesel and no horn - water pushed aside by the hull
 SUB_LOOP = "loop_sub"
+#: the oil tanker (section 83.2): its diesel mixed with the water it pushes
+TANKER_LOOP = "loop_tanker"
+#: the Raiders' Speed Boat (section 83.3): screaming outboards and spray
+SPEEDBOAT_LOOP = "loop_speedboat"
+#: ships that use the water bed instead of the diesel (user request)
+_WATER_BED_ROLES = ("corvette",)
 LOOP_NAMES = ("loop_light", "loop_truck", "loop_heavy", "loop_dozer", "loop_harvester",
-              SHIP_LOOP, SUB_LOOP, "rotor_light", "rotor_heavy", PROP_LOOP, STORM_LOOP,
+              SHIP_LOOP, SUB_LOOP, TANKER_LOOP, SPEEDBOAT_LOOP, "rotor_light", "rotor_heavy", PROP_LOOP, STORM_LOOP,
               GEIGER_LOOP)
 _LOOP_GAIN = {"loop_light": 0.2, "loop_truck": 0.22, "loop_heavy": 0.28, "loop_dozer": 0.22,
-              "loop_harvester": 0.16, SHIP_LOOP: 0.3, SUB_LOOP: 0.34, "rotor_light": 0.26, "rotor_heavy": 0.32,
+              "loop_harvester": 0.16, SHIP_LOOP: 0.3, SUB_LOOP: 0.34, TANKER_LOOP: 0.32, SPEEDBOAT_LOOP: 0.26,
+              "rotor_light": 0.26, "rotor_heavy": 0.32,
               PROP_LOOP: 0.3,
               STORM_LOOP: 0.42, GEIGER_LOOP: 0.3}
 _LOOP_FADE = 1.6            # volume change per second (fade in / out)
@@ -246,10 +253,11 @@ _AMBIENT_EVERY = 0.15       # s between two scans of the units near the camera
 #: engine "rev" played when vehicles of this loop class are ordered to move
 _REV_OF_LOOP = {"loop_light": "rev_light", "loop_truck": "rev_truck",
                 "loop_heavy": "rev_heavy", "loop_dozer": "rev_dozer",
-                "loop_harvester": "rev_heavy", SHIP_LOOP: "ship_horn"}
+                "loop_harvester": "rev_heavy", SHIP_LOOP: "ship_horn",
+                TANKER_LOOP: "ship_horn"}
 #: order of preference when a group of vehicles is ordered (the last one wins)
 _REV_RANK = ("loop_light", "loop_truck", "loop_dozer", "loop_harvester", "loop_heavy",
-             SHIP_LOOP)
+             SPEEDBOAT_LOOP, SHIP_LOOP, SUB_LOOP, TANKER_LOOP)
 #: impacts in open water: splash level by warhead (bullets only plink)
 _SPLASH_LEVEL = {"mg": 0.35, "autocannon": 0.45, "sniper": 0.3, "cannon": 0.8, "rocket": 0.75,
                  "he": 0.9, "bomb": 1.0, "missile": 1.0, "flak": 0.4}
@@ -257,8 +265,12 @@ _SPLASH_LEVEL = {"mg": 0.35, "autocannon": 0.45, "sniper": 0.3, "cannon": 0.8, "
 
 def _loop_of(defn, role: str) -> Optional[str]:
     """Engine / rotor loop class of a unit (None: silent)."""
-    if getattr(defn, "submarine", False):
+    if getattr(defn, "submarine", False) or role in _WATER_BED_ROLES:
         return SUB_LOOP
+    if role == "oil_tanker":
+        return TANKER_LOOP
+    if role == "speed_boat":
+        return SPEEDBOAT_LOOP
     if getattr(defn, "naval", False):
         return SHIP_LOOP
     cls = _LOOP_OF_ROLE.get(role)
@@ -1407,6 +1419,37 @@ def _sub_loop(rng: random.Random, length: float = 2.0) -> List[float]:
     return _norm(_sat(_norm(out, 1.0), 1.2), PEAK)
 
 
+def _speedboat_loop(rng: random.Random, length: float = 2.0) -> List[float]:
+    """Seamless Speed Boat bed: two high-revving outboards (a fast, snarling
+    buzz, slightly detuned so they beat) over the hiss of spray and the hull
+    slapping from wave to wave."""
+    L = _n(length)
+    e1 = _engine_loop(rng, length=length, fire_hz=92.0, tau=0.006, fc=2400.0, jitter=0.06,
+                      res_hz=184.0, res=0.7, rumble_fc=160.0, rumble=0.2, hiss=0.05,
+                      drive=2.2)
+    e2 = _engine_loop(rng, length=length, fire_hz=97.0, tau=0.006, fc=2200.0, jitter=0.06,
+                      res_hz=194.0, res=0.6, rumble_fc=160.0, rumble=0.15, hiss=0.05,
+                      drive=2.2)
+    spray = _norm(_cyclic(_lp, _cyclic(_hp, _noise(rng, L), 1200.0), 5200.0), 1.0)
+    wash = _norm(_cyclic(_lp, _cyclic(_hp, _noise(rng, L), 200.0), 900.0), 1.0)
+    out = [0.0] * L
+    p1 = rng.uniform(0, TAU)
+    for i in range(L):
+        a = TAU * i / L
+        slap = max(0.0, math.sin(7 * a + p1)) ** 3          # the hull hitting each wave
+        rev = 0.85 + 0.15 * math.sin(2 * a)
+        out[i] = ((e1[i] * 0.5 + e2[i] * 0.42) * rev
+                  + spray[i] * (0.22 + 0.3 * slap) + wash[i] * (0.25 + 0.25 * slap))
+    return _norm(_sat(_norm(out, 1.0), 1.4), PEAK)
+
+
+def _tanker_loop(rng: random.Random, length: float = 2.0) -> List[float]:
+    """Seamless tanker bed: the ship's diesel mixed with the water bed."""
+    a = _ship_loop(rng, length)
+    b = _sub_loop(rng, length)
+    return _norm([x * 0.6 + y * 0.6 for x, y in zip(a, b)], PEAK)
+
+
 def _sub_ping(rng: random.Random) -> List[float]:
     """A sonar ping: one clear, ringing tone and its echoes coming back out
     of the deep, over a bed of dark water."""
@@ -2448,6 +2491,8 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     add(SHIP_LOOP, _ship_loop)
     add("ship_horn", _ship_horn, 2, _P2)
     add(SUB_LOOP, _sub_loop)
+    add(TANKER_LOOP, _tanker_loop)
+    add(SPEEDBOAT_LOOP, _speedboat_loop)
     add("sub_ping", _sub_ping, 2, _P2)
     add("sub_dive", _sub_dive, 2)
     add("sub_surface", _sub_surface, 2)
@@ -3547,6 +3592,9 @@ class SoundManager:
                         else getattr(e, "goal", None)
                     goals[e.id] = goal
                     old = self._heli_goal.get(e.id)
+                    if getattr(e, "sub_state", "surf") in ("sub", "diving") and \
+                            getattr(d, "submarine", False):
+                        cls = None           # dived: the sonar ping only, no water bed
                     if (cls is not None and goal is not None and e.id in self._heli_goal
                             and (old is None or math.hypot(goal[0] - old[0], goal[1] - old[1])
                                  > ROTOR_NEW_POS)):
@@ -3727,9 +3775,13 @@ class SoundManager:
             name = _REV_OF_LOOP.get(cls, "rev_truck")
             if cls == SUB_LOOP:
                 # a U-Boat has no horn: submerged it answers with a sonar ping, on the
-                # surface only the water it pushes is heard (its move burst)
-                name = "sub_ping" if any(getattr(u, "sub_state", "") in ("sub", "diving")
-                                         for u in units) else None
+                # surface only the water it pushes is heard (its move burst); a
+                # Corvette shares the water bed but keeps its horn
+                subs = [u for u in units if getattr(u.defn, "submarine", False)]
+                if any(getattr(u, "sub_state", "") in ("sub", "diving") for u in subs):
+                    name = "sub_ping"
+                else:
+                    name = None if subs else "ship_horn"
         else:
             fac = speaker.faction if speaker.faction in data.FACTION_IDS else \
                 data.FACTION_IDS[0]
