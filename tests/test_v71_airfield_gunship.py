@@ -52,7 +52,8 @@ def test_airfield_and_gunship_definitions():
     assert all(not data.WEAPONS[w].targets_air and data.WEAPONS[w].targets_ground
                for w in g.weapons)
     d = g.gunship
-    assert (d.fuel, d.refuel_cost, d.flares, d.flare_reload) == (120.0, 800, 2, 20.0)
+    assert (d.fuel, d.refuel_cost, d.flares, d.flare_reload) == (144.0, 800, 2, 20.0)
+    assert d.bingo == 0.15
     assert (d.taxi_time, d.roll_time) == (3.0, 3.0)
     assert g.ammo > 0
     assert "gunship" in data.construction_menu("raiders") or \
@@ -117,7 +118,7 @@ def test_it_circles_the_point_and_shoots_ground_and_ships_but_never_aircraft():
     cx, cy = g.gs_orbit
     r = math.hypot(g.x - cx, g.y - cy)
     assert r < 14 * TILE                                 # circling (radius 12), not flying away
-    assert g.gs_fuel < 120.0 - 15
+    assert g.gs_fuel < 144.0 - 15
 
 
 def test_attack_order_circles_the_target():
@@ -151,7 +152,8 @@ def test_low_fuel_sends_it_home_to_refuel_for_800_oil_and_back_out():
     w = arena()
     af, g = field(w, oil=5000)
     w.cmd_move([g.id], T(26), T(12))
-    state_at(w, g, gunship.RETURN, 120)                  # the reserve is reached
+    state_at(w, g, gunship.RETURN, 140)                  # the reserve is reached
+    assert g.gs_fuel == pytest.approx(0.15 * 144.0, abs=0.2)
     assert g.gs_fuel > 12 and g.gs_back is not None      # it remembers the circle
     oil0 = w.players[1].oil
     state_at(w, g, gunship.REFUEL, 60)
@@ -159,7 +161,7 @@ def test_low_fuel_sends_it_home_to_refuel_for_800_oil_and_back_out():
     run(w, 1.0)
     assert w.players[1].oil == oil0 - 800
     state_at(w, g, gunship.PARKED, 20)
-    assert g.gs_fuel == 120.0 and g.ammo == g.ammo_max
+    assert g.gs_fuel == 144.0 and g.ammo == g.ammo_max
     state_at(w, g, gunship.TAXI_OUT, 5)                  # and out again to its circle
     state_at(w, g, gunship.AIR, 12)
     assert g.gs_orbit == pytest.approx((T(26), T(12)), abs=2.0)
@@ -175,7 +177,7 @@ def test_it_waits_on_the_apron_without_oil_and_resumes_when_paid():
     assert g.gs_state == gunship.REFUEL and g.gs_wait == "oil" and g.gs_fuel == 5.0
     w.players[1].oil = 900
     state_at(w, g, gunship.PARKED, 12)
-    assert g.gs_fuel == 120.0 and w.players[1].oil == 100
+    assert g.gs_fuel == 144.0 and w.players[1].oil == 100
 
 
 def test_land_button_parks_it_and_reload_flies_it_back_out():
@@ -540,18 +542,53 @@ def test_the_airfield_builds_helicopters():
     assert data.unit_def("coalition", "light_heli").produced_at == ("heliport",)
 
 
-def test_the_land_button_sends_a_gunship_home_without_picking_a_spot(make_app):  # noqa: F811
-    from test_v7_front import select
+def test_a_gunship_has_reload_but_no_land_button(make_app):  # noqa: F811
+    from test_v7_front import abil, select
     app = make_app("raiders")
     g, w = app.top, app.top.world
     hq = next(b for b in w.buildings_of(0) if b.role == "main_building")
     a = w.spawn_building(0, "airfield", hq.tx + 6, hq.ty + 6)
     u = w.spawn_unit(0, "gunship", a.x, a.y)
     gunship.on_spawn(w, u, a)
-    w.cmd_move([u.id], hq.x + 900, hq.y)
-    run(w, 9.0)
-    assert u.gs_state == "air"
     select(app, [u])
-    assert g.input.begin_target("land")
-    assert g.input.target_mode is None
-    assert u.gs_state == "return"
+    assert abil(g, "land") is None and abil(g, "rearm") is not None
+    assert not g.input.begin_target("land")
+    heli = w.spawn_unit(0, "light_heli", a.x, a.y + 90)
+    select(app, [u, heli])                                    # helicopters keep it
+    assert abil(g, "land") is not None
+    assert g.input.begin_target("land") and g.input.target_actors("land") == [heli]
+
+
+def test_far_from_home_it_turns_back_before_15_percent():
+    w = arena()
+    af, g = field(w)
+    g.gs_state = gunship.AIR
+    g.x, g.y, g.z = af.x + 3000.0, af.y, float(data.HELI_ALTITUDE)
+    d = g.defn.gunship
+    g.gs_fuel = 0.15 * d.fuel + 3.0
+    assert gunship._fuel_short(g, af, d) and not gunship._must_return(g, w)
+
+
+def test_the_flares_are_seen():
+    from wasteland.effects import Effects
+    fx = Effects(seed=1)
+    fx.flares(100.0, 100.0, 40.0, 90.0, 0.0, (160.0, 100.0))
+    for _ in range(30):
+        fx.update(1 / 30)
+    assert sum(1 for p in fx.particles if p.kind == "glow") >= 8       # still burning after 1 s
+
+
+@pytest.mark.parametrize("tx,ty", [(30, 30), (2, 2), (3, 58), (58, 58)])
+def test_it_lands_from_every_direction(tx, ty):
+    """The waiting circle is wide enough to be flown, also at the edges of the map."""
+    d = data.unit_def("raiders", "gunship")
+    assert gunship.HOLD_RADIUS * TILE > d.speed / d.turn_rate
+    for k in range(0, 12, 2):
+        w = arena()
+        af, g = field(w, tx, ty)
+        a = k * math.tau / 12
+        g.gs_state, g.z, g.angle = gunship.RETURN, float(data.HELI_ALTITUDE), a * 5
+        g.x, g.y = w.clamp_point(af.x + 700 * math.cos(a), af.y + 700 * math.sin(a))
+        ax, ay = gunship.approach_point(af)
+        g.gs_fuel = math.hypot(ax - g.x, ay - g.y) / d.speed + d.gunship.home_reserve
+        state_at(w, g, gunship.ROLLIN, 40)

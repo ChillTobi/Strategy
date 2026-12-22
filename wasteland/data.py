@@ -617,7 +617,7 @@ class GunshipDef:
     ground unit and ship in reach.  It burns ``fuel`` s of flight, then must land on its
     airfield, which refuels and reloads it for ``refuel_cost`` oil.  ``flares`` charges
     decoy incoming rockets; each reloads in ``flare_reload`` s."""
-    fuel: float = 120.0             # s of flight
+    fuel: float = 144.0             # s of flight
     refuel_cost: int = 800          # oil per landing refuel
     refuel_time: float = 8.0        # s on the apron
     repair_rate: float = 30.0       # hp / s repaired on the apron (like the repair station)
@@ -628,7 +628,8 @@ class GunshipDef:
     flares: int = 2                 # charges
     flare_reload: float = 20.0      # s per charge
     flare_range: float = 5.0        # tiles: a rocket this close is decoyed
-    bingo: float = 22.0             # s of fuel left (plus the way home) at which it turns back
+    bingo: float = 0.15             # share of the fuel left at which it turns back ...
+    home_reserve: float = 15.0      # ... or earlier: the flight time home plus this (s; landing takes up to 13)
 
     @property
     def orbit_px(self) -> float:
@@ -1214,7 +1215,7 @@ _UNIT_BASE = {
                     gunship=GunshipDef(), factions=("raiders",),
                     description="Heavy four-engine propeller aircraft (a classic plane, no vertical take-off) with a side cannon and a gatling "
                                 "gun. Ordered to a point it circles it and shoots every "
-                                "ground unit and ship in reach (no aircraft). 120 s of fuel "
+                                "ground unit and ship in reach (no aircraft). 144 s of fuel "
                                 "and limited ammunition: it lands on its airfield and "
                                 "refuels for 800 oil. Medium armour; 2 flares (20 s reload "
                                 "each) decoy incoming rockets. Rocket and flak fire hurts it."),

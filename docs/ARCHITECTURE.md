@@ -5529,14 +5529,14 @@ still follow. A sniper holding a mark never auto-designates. The button shows
 
 Request: a Raiders-only *airfield* (5 x the size of a heliport, 3000 oil) that houses a new
 heavy aircraft, the *Gunship* (4000 oil; both prices flat, no Raiders discount): four propeller engines (a classic aircraft, no vertical take-off), a
-cannon and a gatling; limited flight time (120 s, first 90 s, raised on request) and ammunition; circles a point and attacks
+cannon and a gatling; limited flight time (144 s, raised twice on request) and ammunition; circles a point and attacks
 every unit or ship; medium armour; 2 flares against rockets (20 s reload each); can be
 designated; 3 s taxi + 3 s roll before lift-off. Follow-up: helicopters may land on the airfield
 to reload (at most 5) - and they block the Gunships' parking.
 
-* **Data** (`data.py`): `GunshipDef` (`fuel` 120, `refuel_cost` 800, `refuel_time` 8, `orbit_radius`
+* **Data** (`data.py`): `GunshipDef` (`fuel` 144, `refuel_cost` 800, `refuel_time` 8, `orbit_radius`
   3.4 tiles, `taxi_time` 3, `roll_time` 3, `flares` 2, `flare_reload` 20, `flare_range` 5 tiles,
-  `bingo` 22 s) on `UnitDef.gunship`; weapons `gunship_cannon` (69 dmg, 8 tiles, 1.8 s, blast)
+  `bingo` 0.15 = the share of the fuel at which it turns back, `home_reserve` 15 s) on `UnitDef.gunship`; weapons `gunship_cannon` (69 dmg, 8 tiles, 1.8 s, blast)
   and `gunship_gatling` (8 dmg, 6.5 tiles, 0.14 s, autocannon), both `targets_air=False`;
   the unit `gunship` (`armor="medium"`, `flying`, `ammo` 420, `factions=("raiders",)`); the
   building `airfield` (footprint `AIRFIELD_FOOTPRINT` 5 x 4, barracks, -50 power, `produces`
@@ -5553,8 +5553,8 @@ to reload (at most 5) - and they block the Gunships' parking.
   gunship is a ground target and flak / AA fire cannot hit it there.
 * **Flight**: the unit steers itself (turn rate limited) around `gs_orbit`, aiming at the point
   `ORBIT_STEP` ahead on the circle; `_aim` picks the followed target or `find_target`. Fuel
-  runs down while airborne; at `bingo` + the flight time home (or an empty magazine) it turns
-  back (`gs_back` keeps its circle). `hold` circles clockwise around the approach point (its
+  runs down while airborne; at `bingo` (or earlier: flight time home + `home_reserve`; or with an
+  empty magazine) it turns back (`gs_back` keeps its circle). `hold` circles clockwise around the approach point (its
   north point is the approach point, flying east) until the runway and a bay are free, then
   `final` glides straight to the runway start. Fuel 0 in the air: `gunship_crash` and `kill`.
   No airfield left: it circles on until the fuel is out; parked / taxiing ones die with the
@@ -5578,12 +5578,17 @@ to reload (at most 5) - and they block the Gunships' parking.
   normal pad queue. Production of a gunship waits (`item["wait"] = "room"`) while no three
   neighbouring spots are free, and a returning gunship circles in `hold` until a bay is free.
 * **UI**: the sidebar shows the state, a fuel bar, the flares and what it waits for
-  (`world.ability_state` -> `"gunship"`, `hud._gunship_lines`); LAND / RELOAD work (RELOAD
-  reads "TO AIRFIELD"); no PATROL button; a fuel bar and one pip per flare charge under the
+  (`world.ability_state` -> `"gunship"`, `hud._gunship_lines`); no LAND button, RELOAD
+  reads "TO AIRFIELD"; no PATROL button; a fuel bar and one pip per flare charge under the
   unit; models `_gunship` (four lift props, side cannon, gatling) and `_airfield` (runway,
   taxi lane, five apron spots, control tower, hangar); `flare`, `gunship_*` sounds / effects.
 * The AI does not build or fly gunships (it builds no airfield); its helicopters may land on an
   airfield like on a heliport.
+* **Waiting circle**: `HOLD_RADIUS` 3.5 tiles must exceed the turning circle (speed / turn_rate,
+  about 3 tiles); with the old 2 tiles a gunship coming from the south or east never lined up and
+  crashed.  Near the south edge the circle lies north of the approach point, near the west edge the
+  approach point moves in.
+* **Flare effect** (`Effects.flares`): four pairs of burning stars with smoke trails.
 * **Helicopters and repair**: the airfield also builds the Raiders' helicopters (`produces`
   gunship, light_heli, heavy_heli; for the Raiders `produced_at` = heliport or airfield).  A damaged
   gunship is repaired on the apron (`GunshipDef.repair_rate` 30 hp/s, `repair_cost` 0.25: a full

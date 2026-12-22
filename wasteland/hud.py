@@ -1726,7 +1726,7 @@ class Sidebar:
                 out.add("fire_mark")
             if d.shells and world.ability_unlocked(pid, u.role, "shells"):
                 out.add("shell")
-            if "land" in d.abilities and u.is_air:
+            if "land" in d.abilities and u.is_air and d.gunship is None:     # (it has RELOAD)
                 out.add("land")
             if (d.scanner is not None and not u.td
                     and world.ability_unlocked(pid, u.role, "scanner")):
@@ -1871,7 +1871,8 @@ class Sidebar:
         if ability == "fire_mark":
             return [u for u in units if world.is_artillery(u)]
         if ability == "land":
-            return [u for u in units if "land" in u.defn.abilities and u.is_air]
+            return [u for u in units if "land" in u.defn.abilities and u.is_air
+                    and u.defn.gunship is None]
         if ability == "rearm":
             return [u for u in units if (u.defn.naval and "mine" in u.defn.abilities
                                          and u.ship_module == "mining") or
@@ -3386,12 +3387,6 @@ class Sidebar:
             lines.append((key.strip(), D))
             return "Unload"
         if b.role == "land":
-            units = self._ability_units("land")
-            if units and all(u.defn.gunship is not None for u in units):
-                lines.append(("Return to base: the Gunship flies to its airfield and stays "
-                              "there, refuelling and repairing.", T))
-                lines.append((key.strip(), D))
-                return "Return to base"
             lines.append(("Land on the ground at the spot you click and stay there, for "
                           "example to sit out a sandstorm: a helicopter that is already down "
                           "is not forced to land by the storm. Clicking an own heliport lands "

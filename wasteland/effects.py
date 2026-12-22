@@ -994,21 +994,31 @@ class Effects:
                           spread=8)
         self.shake(x, y, 6.0, 0.8)
 
-    def flares(self, x: float, y: float, z: float) -> None:
-        """A gunship fires its decoy flares: two bright, hot streaks fall away to both sides
-        and trail white smoke (the rocket follows one and burns out)."""
+    def flares(self, x: float, y: float, z: float, vx: float = 0.0, vy: float = 0.0,
+               rocket=None) -> None:
+        """A gunship fires its decoy flares: four pairs of burning stars, one after the other
+        along its path (``vx``, ``vy``), fall away to both sides and trail white smoke;
+        the ``rocket`` (x, y) burns out."""
         rng = self.rng
-        for sgn in (-1, 1):
-            p = Particle("tracer", x, y, z, 0.0, 0.9, "spark", L_GLOW)
-            p.vx, p.vy, p.vz = (sgn * rng.uniform(40, 70), rng.uniform(-30, 30),
-                                -rng.uniform(25, 45))
-            p.ex, p.ey, p.ez = x, y, z
-            self._add(p)
-            self._add(Particle("glow", x + sgn * 4, y, z, 0.7, 10, "white", L_GLOW,
-                               vx=sgn * 50, vz=-30))
-            self._add(Particle("puff", x + sgn * 3, y, z, 1.6, 2.4, "smoke", L_SMOKE,
-                               vx=sgn * 38, vz=-20, grow=3.0, drag=1.0, alpha=0.45))
-        self._add(Particle("glow", x, y, z, 0.2, 14, "fire", L_GLOW))
+        sp = math.hypot(vx, vy)
+        sx, sy = (-vy / sp, vx / sp) if sp > 1.0 else (1.0, 0.0)      # sideways
+        for k in range(4):
+            d = 0.13 * k
+            px, py = x + vx * d, y + vy * d
+            self._add(Particle("glow", px, py, z, 0.16, 16, "fire", L_GLOW, delay=d))
+            for sgn in (-1, 1):
+                v = sgn * rng.uniform(45, 65)
+                fx, fy = sx * v + vx * 0.35, sy * v + vy * 0.35
+                fall = rng.uniform(10, 18)
+                for size, col in ((13, "fire"), (6, "white")):
+                    self._add(Particle("glow", px, py, z, 1.5, size, col, L_GLOW, vx=fx, vy=fy,
+                                       vz=-fall, delay=d))
+                for i in range(6):              # the smoke it leaves behind
+                    t = 0.18 * i
+                    self._add(Particle("puff", px + fx * t, py + fy * t, z - fall * t, 1.5, 2.2,
+                                       "smoke", L_SMOKE, grow=3.0, alpha=0.5, delay=d + t))
+        if rocket is not None:
+            self._add(Particle("glow", rocket[0], rocket[1], z, 0.3, 14, "fire", L_GLOW))
 
     def intercept(self, x: float, y: float, z: float, src=None) -> None:
         """Trophy system kill: a white flash and shrapnel where the rocket
@@ -1342,7 +1352,10 @@ class Effects:
             u = self._entity(ev.get("id"))
             ux, uy, uz = ((u.x, u.y, getattr(u, "z", 40.0)) if u is not None
                           else (float(ev["x"]), float(ev["y"]), float(ev.get("z", 40.0))))
-            self.flares(ux, uy, uz)
+            sp = u.defn.speed if u is not None else 0.0
+            ang = getattr(u, "angle", 0.0)
+            self.flares(ux, uy, uz, math.cos(ang) * sp, math.sin(ang) * sp,
+                        (float(ev["px"]), float(ev["py"])) if "px" in ev else None)
         elif t == "gunship_crash":
             self.explosion(float(ev["x"]), float(ev["y"]), "large", float(ev.get("z", 0.0)))
         elif t == "scanner_drop":
