@@ -70,9 +70,10 @@ mountains are extruded, and everything casts shadows.
   directly without a rig (half the load rate, only the first 30% of a
   field's capacity); **deep** fields always need a rig. Fields run dry over
   time. **Oil barrels** lie scattered over the map (200-1000 oil each, in
-  mirrored pairs so both sides get the same): a **tanker** (a bulldozer in
-  tanker mode, G) drives over one (or right-click it) and loads up to 100 oil;
-  bring it to a refinery to bank it (what does not fit stays in the barrel).
+  mirrored pairs so both sides get the same): a **harvester**
+  (up to 500 oil) or a **tanker** (a bulldozer in tanker mode, G; up to 100 oil)
+  drives over one (or right-click it) and loads it; the oil counts once it is
+  unloaded at a refinery (what does not fit stays in the barrel).
   Barrels are fragile: shells, bullets, fire and burning wrecks set them
   off, and a big one blows up nearby units and buildings, and its
   neighbours too.
@@ -714,9 +715,10 @@ sits the storm out.
   Improvement their rigs pump 60% more. Harvesters can scoop the **shallow**
   fields without a rig, at half the speed of a rig, until 30% of the field
   is gone ("Surface oil depleted - build an oil rig"); a rig pumps the rest.
-* Select a tanker (bulldozer, G) and move the mouse over a barrel: the cursor turns
-  into an oil drop with a plus, a plate shows its oil, and a right-click sends the
-  tanker to load it (100 per trip, then it drives to the refinery by itself). Oil
+* Select a harvester or a tanker (bulldozer, G) and move the mouse over a barrel: the
+  cursor turns into an oil drop with a plus, a plate shows its oil, and a right-click
+  sends it to load the oil. With the barrel empty it goes back to work by itself, a
+  full one drives to the refinery first. Oil
   barrels only show once you have explored their tile. Watch for enemies: the AI
   sends its spare tankers to barrels too.
 * Each oil field holds 30,000 oil, so a rig runs dry after about 25 minutes.

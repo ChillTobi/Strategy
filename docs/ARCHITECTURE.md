@@ -2665,9 +2665,11 @@ units only matter for new games.
   oil 200-1000 in steps of 10. Barrels are not entities (owners are always
   players): `World.barrels` holds dicts `id, x, y, oil, hp, burn[, fuse]`
   and is saved as `"barrels"` / `"next_barrel_id"` (old saves have none).
-* A harvester within `BARREL_PICKUP` px takes the oil at once
-  (`players[pid].oil += oil`, event `barrel_collected`). `cmd_collect_barrel`
-  is a move; `cmd_smart` picks it for harvesters clicking near a seen barrel.
+* A harvester or a bulldozer in tanker mode (`World.takes_barrels`, no ships) within
+  `BARREL_PICKUP` px loads the oil into its tank (event `barrel_collected`; the rest
+  stays in the barrel); it counts once unloaded at a refinery. `cmd_collect_barrel`
+  is a move; `cmd_smart` picks it for them on a click near a seen barrel. One sent to
+  a barrel goes back to work when it is empty, one driving past keeps its order.
 * Barrels take damage from this tick's `impact` / blast `explosion` events
   and from fire (`BARREL_FIRE_FUSE`). A barrel at zero hp or with a spent
   fuse explodes (`_explode_barrel`, event `barrel_explode` plus a blast
