@@ -5757,3 +5757,47 @@ Request: "Make better engine sound for the buggy and helicopters and aircraft." 
   take-off roll and in the air, off when parked). The change to `ROLL` plays `prop_takeoff` (full
   throttle, peak at lift-off, then down to the drone's notes; `SYNTH_VERSION` 21). `gunship_taxi` plays the new `prop_runup`
   (engines start one after the other and run up). Before, the gunship used the helicopter rotor.
+
+## 80. AI: airfield and Gunships, earlier navy, Longbow air defence
+Requests: "Let the AI build the airfield and gunship. Improve the AI to also build ships in the
+game. Currently on normal it doesn't do it", "I also see no longbow fortified for air defense".
+All in `wasteland/ai.py`; no rule of the simulation changed. Tests: `tests/test_v80_ai_gunship_navy.py`.
+
+* **Earlier navy** (`_navy_shared`, `navy_why = "shared"`): off Islands maps a navy used to wait until
+  an enemy ship or shore building had been scouted. Now a home water that also comes within
+  `navy_shared` (40) tiles of an enemy start latches it at once, on every difficulty. Checked after
+  "ships" / "attacked" / "reach"; a lone lake next to the base still brings no navy, so most Normal
+  water maps stay without ships. Like "reach" it gives way to the sea oil field's water.
+  `navy_after` normal 330 s (was 420); the harbor is saved for `navy_save` s later.
+* **`_save_for_big`**: the first harbor / warship / airfield / gunship is saved for once the army stands,
+  or `BIG_WAIT_S` after it became due (attack waves kept the army small, so it was put off for ever).
+  A warship leaves the price of a sea oil rig alone while the crane waits for it.
+* **Airfield** (Raiders; `gunships` 1 / 1 / 2, `airfield_after` 1200 / 780 / 600 s): after the com station
+  and the science center, sited behind the base. Other aircraft are never built there (its apron belongs
+  to the gunships), it gets no rally point.
+* **Gunships** (`_train_gunship`, `_manage_gunships`): not in the army lists. Over ground attackers of
+  the base first, else a sortie to the best known building whose `_air_danger` stays below
+  `bomb_danger * GUNSHIP_DANGER` (patience raises it, an own wave there halves it), `GUNSHIP_JOB_S` per
+  target; only with the oil for the refuel. Below `gunship_hp` it goes home for repairs and avoids that
+  spot for `GUNSHIP_RETRY`. Home before a sandstorm. State saved under `gunships`.
+* **Longbow anti-air posts** (section 70 extended): `aa_posts` 1 / 2 / 3 (was 0 / 1 / 2). `_aa_posts_wanted`:
+  all while aircraft were seen in the last `AA_POST_KEEP` s, one once the enemy is known to fly
+  (aircraft seen before, a heliport / airfield known) or from `aa_after` (1080 / 660 / 480 s) on.
+  `_train_aa_tank` trains the missing ones (before, only a Longbow that happened to be at home was used).
+
+## 81. Helicopters use every free pad; the U-Boat's hull comes up 2 s after the shot
+Requests: "When helicopters land to change mode or reload they shall use every free port nearby. Not
+just the one was selected", "The uboat does appear 2s after the shot on the surface". Tests:
+`tests/test_v81_pads_uboat.py`.
+
+* `World.pad_open(pad, u)`: a landing slot is free and not already claimed by another own helicopter on
+  its way (airfields count their spots). `free_pad_near(pad, u, x, y)`: the nearest open pad within
+  `PAD_SPREAD_TILES` (24) of `pad`.
+* `cmd_land(ids, pad_id)`: the nearest helicopter gets the clicked pad, the others the open pads around
+  it; the rest queue at the clicked one. One already landed elsewhere stays when that pad is taken.
+  `nearest_rearm_pad` (RELOAD, automatic rearming) prefers an open pad the same way, `_switch_pad` (mode
+  switch beside a pad) one nobody else heads for.
+* `Unit._update_rearm`: on every scan a helicopter whose pad is taken changes over to an open one nearby,
+  so nobody hovers beside a free pad.
+* U-Boat: the simulation already kept it hidden for `SUB_SURFACE_TIME` (2 s) after the first torpedo, but
+  the renderer drew the hull as soon as it fired. `WorldRenderer._submerged` now covers `"surfacing"` too.

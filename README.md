@@ -46,8 +46,8 @@ mountains are extruded, and everything casts shadows.
   aircraft show up over its waters, or a Bastion for shore raids, and back to
   Mining once that is over - easy ones only late and with one corvette). On the other
   layouts a computer player builds a Main Dock and warships only when the water
-  is worth it: enemy ships showed up on the water next to its base, or (normal
-  and hard) that water reaches the enemy base. Bridges can be blown up and rebuilt by
+  is worth it: enemy ships showed up on the water next to its base, or that
+  water also comes near an enemy start. Bridges can be blown up and rebuilt by
   bulldozers. Some bridges are high (a tall steel arch on pillars: ships
   will pass under them), others low (a flat deck just above the water: it
   blocks ships until it is blown up). The preview names the layout the seed
@@ -186,7 +186,8 @@ mountains are extruded, and everything casts shadows.
   **Islands** maps it is the only way across and comes out in transport
   mode; Alt + right-click the ground with loaded transports selected
   (**UNLOAD AT**) to fly there and set the cargo down.
-* **Heliports** have one landing slot: helicopters queue up to land, rearm,
+* **Heliports** have one landing slot; helicopters sent to a taken one use any
+  free heliport nearby (within 24 tiles) and only queue up when there is none. They land, rearm,
   reload or switch mode one after another (LAND, L).
 * **Airfield and Gunship (Rust Raiders)**: the Scrap Airfield (3000 oil) has a
   runway and five parking spots. It builds helicopters and the **Gunship** (4000
@@ -1071,9 +1072,14 @@ On normal and hard the computer opponent now:
 * **keeps a Recon Outpost** (Coalition, after Recon Drop): two snipers board
   a Patrol Jeep, it hides a little ahead of the home artillery, fortifies and
   marks targets for artillery strikes. Badly damaged it drives home.
-* **deploys Longbows as anti-air.** While enemy aircraft are about, one
-  (normal) or two (hard) Longbows fortify next to the base; they fold up
-  again a few minutes after the last aircraft was seen.
+* **deploys Longbows as anti-air.** One (easy), two (normal) or three (hard)
+  Longbows fortify next to the base while enemy aircraft are about; one stays
+  on guard once the enemy is known to fly, and from about 18 / 11 / 8 minutes in
+  any case. Missing ones are trained for the job.
+* **flies Gunships** (Rust Raiders): it builds the Scrap Airfield (from about
+  20 / 13 / 10 minutes) and keeps one Gunship (hard: two). They attack whoever
+  attacks its base, else enemy buildings that are not too well defended
+  against aircraft, and go home for repairs when shot up.
 * **deploys more artillery** at the front of its base (normal 2, hard 3).
 
 The easy opponent does none of this.

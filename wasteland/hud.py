@@ -3680,8 +3680,10 @@ class Sidebar:
                           "until ordered out again.", T))
             lines.append((key.strip(), D))
             return "Reload"
-        lines.append(("Fly back to the nearest heliport, reload ammunition, bombs and the "
-                      "scanner box, then return to where you left off.", T))
+        what = "ammunition, bombs and the scanner box" if any(
+            u.defn.scanner is not None for u in units) else "ammunition and bombs"
+        lines.append((f"Fly back to the nearest heliport, reload {what}, then return to "
+                      "where you left off.", T))
         lines.append(("LAND instead sets the helicopter down on a heliport pad and keeps "
                       "it there.", D))
         lines.append((key.strip(), D))

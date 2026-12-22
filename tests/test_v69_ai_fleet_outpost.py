@@ -24,9 +24,9 @@ def land_ai(difficulty="hard"):
 
 
 def test_profiles_scale_with_the_difficulty():
-    for key in ("outposts", "aa_posts"):
-        n = [PROFILES[d][key] for d in ("easy", "normal", "hard")]
-        assert n[0] == 0 and n[1] >= 1 and n[2] >= n[1]
+    n = [PROFILES[d]["outposts"] for d in ("easy", "normal", "hard")]
+    assert n[0] == 0 and n[1] >= 1 and n[2] >= n[1]
+    assert [PROFILES[d]["aa_posts"] for d in ("easy", "normal", "hard")] == [1, 2, 3]
     assert not PROFILES["easy"]["navy_sweep"] and PROFILES["hard"]["navy_sweep"]
     art = [PROFILES[d]["artillery"] for d in ("easy", "normal", "hard")]
     assert art == sorted(art) and art[2] >= 3
@@ -144,17 +144,22 @@ def test_longbows_fortify_as_anti_air_while_aircraft_are_about():
     w, ai = land_ai("hard")
     hq = ai._hq()
     tanks = [w.spawn_unit(0, "rocket_truck", hq.x + (3 + 2 * i) * TILE, hq.y + 5 * TILE)
-             for i in range(3)]
+             for i in range(4)]
     assert all(ai._is_aa_tank(t) and not ai._is_artillery_truck(t) for t in tanks)
     run(w, ai, 10)
     assert not ai.aa_posts and not any(t.fortify_state for t in tanks)
     ai.air_seen_t = ai.time
-    run(w, ai, 60, lambda: sum(t.fortified for t in tanks) >= 2)
-    assert len(ai.aa_posts) == ai.prof["aa_posts"] == 2
-    assert sum(t.fortified for t in tanks) == 2, "two posts, the third stays mobile"
+    run(w, ai, 60, lambda: sum(t.fortified for t in tanks) >= 3)
+    assert len(ai.aa_posts) == ai.prof["aa_posts"] == 3
+    assert sum(t.fortified for t in tanks) == 3, "three posts, the fourth stays mobile"
     d = json.loads(json.dumps(ai.to_dict()))
     assert AIController.from_dict(w, d).aa_posts == ai.aa_posts
-    # no aircraft for a while: they fold up again
+    # no aircraft for a while: one stands guard (section 80), the others fold up
+    ai.air_seen_t = 0.0
+    w.time = 300.0
+    run(w, ai, 15, lambda: sum(bool(t.fortify_state) for t in tanks) == 1)
+    assert len(ai.aa_posts) == 1 == sum(bool(t.fortify_state) for t in tanks)
+    # the enemy never flew: none
     ai.air_seen_t = -1e9
     run(w, ai, 15, lambda: not any(t.fortify_state for t in tanks))
     assert not ai.aa_posts and not any(t.fortify_state for t in tanks)

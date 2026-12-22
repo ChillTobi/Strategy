@@ -72,6 +72,8 @@ BAIL_SEARCH_TILES = 6
 #: a heavy helicopter hovering within this many tiles of a free own heliport
 #: pad may switch Bomb / Transport mode (it then lands on the pad; H1)
 PAD_SWITCH_TILES = 2.5
+#: helicopters sent to a busy pad take a free one within this many tiles of it (section 81)
+PAD_SPREAD_TILES = 24.0
 #: refusal reasons of the force attack / artillery bombardment (section 13)
 MIN_RANGE_REASON = "Too close - inside the minimum range"
 NO_BRIDGE_DAMAGE_REASON = "Cannot damage bridges"
@@ -3080,6 +3082,7 @@ class World(StormMixin, BridgeMixin):
         if u.order != "idle" and u.rearm_state not in ("waiting", "to_pad", "no_pad", ""):
             return None
         reach = PAD_SWITCH_TILES * TILE
+        taken = None
         for b in self.entities.values():
             if (b.kind != "building" or b.owner != u.owner
                     or not self.rearm_pad_usable(b, u.owner)):
@@ -3088,8 +3091,10 @@ class World(StormMixin, BridgeMixin):
                 continue
             px, py = b.pad_point()
             if math.hypot(px - u.x, py - u.y) <= reach:
-                return b
-        return None
+                if self.pad_open(b, u):
+                    return b
+                taken = taken or b      # (another helicopter is about to land there)
+        return taken
 
     def cmd_bomb(self, ids, x: float, y: float, target_id: Optional[int] = None) -> int:
         """Bomb run of heavy helicopters (bomber mode, loaded) on a target / spot.
@@ -3156,7 +3161,9 @@ class World(StormMixin, BridgeMixin):
     def cmd_land(self, ids, pad_id: Optional[int] = None) -> int:
         """Helicopters fly to a heliport (``pad_id`` or the best one), queue
         for its landing slot, land, reload and stay landed (order ``"land"``)
-        until ordered away or another helicopter waits for the pad.
+        until ordered away or another helicopter waits for the pad.  A pad
+        takes the nearest helicopter; the others spread over the free pads
+        around it (section 81) and only queue when none is left.
 
         Helicopters already landed just stay.  Returns the number ordered.
         """
@@ -3174,6 +3181,8 @@ class World(StormMixin, BridgeMixin):
         # take the order (they stay there)
         units = [u for u in units if u.landed] + self._airworthy(
             [u for u in units if not u.landed])
+        if pad is not None:
+            units.sort(key=lambda u: (not u.landed, math.hypot(u.x - pad.x, u.y - pad.y), u.id))
         for u in units:
             if "land" not in u.defn.abilities or not u.is_air:
                 continue
@@ -3184,7 +3193,16 @@ class World(StormMixin, BridgeMixin):
                 u.order = "land"
                 u.rearm_return = None
                 continue
-            target = pad if pad is not None else self.nearest_rearm_pad(u.owner, u.x, u.y, u)
+            if pad is None:
+                target = self.nearest_rearm_pad(u.owner, u.x, u.y, u)
+            elif self.pad_open(pad, u):
+                target = pad
+            elif u.landed and self.rearm_pad_usable(self.get(u.dock_id), u.owner):
+                u.order = "land"        # that one is taken: it stays on its own pad
+                u.rearm_return = None
+                continue
+            else:
+                target = self.free_pad_near(pad, u, pad.x, pad.y) or pad
             u.clear_orders(self)
             u.order = "land"
             if target is None:
@@ -4085,12 +4103,7 @@ class World(StormMixin, BridgeMixin):
         pads = [e for e in self.entities.values() if self.rearm_pad_usable(e, pid)]
         if not pads:
             return None
-        heading: Dict[int, int] = {}
-        if len(pads) > 1:
-            for e in self.entities.values():
-                if (e.kind == "unit" and e is not u and e.owner == pid and e.rearm_id is not None
-                        and e.order in ("rearm", "land") and e.dock_id != e.rearm_id):
-                    heading[e.rearm_id] = heading.get(e.rearm_id, 0) + 1
+        heading = self._pads_heading(pid, u) if len(pads) > 1 else {}
         best = None
         bestd = 1e18
         for e in pads:
@@ -4102,6 +4115,44 @@ class World(StormMixin, BridgeMixin):
                 d += 8 * TILE
             d += 6 * TILE * heading.get(e.id, 0)
             if d < bestd:
+                best, bestd = e, d
+        if best is not None and len(pads) > 1 and not self.pad_open(best, u):
+            return self.free_pad_near(best, u, x, y) or best
+        return best
+
+    def _pads_heading(self, pid: int, u: Optional[Unit]) -> Dict[int, int]:
+        """Heliport id -> own helicopters (not ``u``) flying to / queued at it."""
+        out: Dict[int, int] = {}
+        for e in self.entities.values():
+            if (e.kind == "unit" and e is not u and e.owner == pid and e.rearm_id is not None
+                    and e.order in ("rearm", "land") and e.dock_id != e.rearm_id):
+                out[e.rearm_id] = out.get(e.rearm_id, 0) + 1
+        return out
+
+    def _pad_room(self, pad: Building, u: Optional[Unit]) -> int:
+        """Landing slots of ``pad`` no other helicopter stands on."""
+        if pad.defn.heli_spots:
+            return len(data.AIRFIELD_SPOTS) - len(gunship.spots_used(self, pad, u))
+        return 1 if self.dock_free(pad, u) else 0
+
+    def pad_open(self, pad: Building, u: Optional[Unit] = None) -> bool:
+        """Would ``u`` get a landing slot of ``pad`` without waiting: more free
+        ones than other helicopters already on their way there?"""
+        room = self._pad_room(pad, u)
+        return room > 0 and room > self._pads_heading(pad.owner, u).get(pad.id, 0)
+
+    def free_pad_near(self, pad: Building, u: Optional[Unit], x: float,
+                      y: float) -> Optional[Building]:
+        """The open heliport (:meth:`pad_open`) nearest to (x, y) among those
+        within ``PAD_SPREAD_TILES`` of ``pad`` (not ``pad`` itself), or None."""
+        heading = self._pads_heading(pad.owner, u)
+        best, bestd = None, 1e18
+        for e in self.entities.values():
+            if (e is pad or not self.rearm_pad_usable(e, pad.owner)
+                    or math.hypot(e.x - pad.x, e.y - pad.y) > PAD_SPREAD_TILES * TILE):
+                continue
+            d = math.hypot(e.x - x, e.y - y)
+            if d < bestd and self._pad_room(e, u) > heading.get(e.id, 0):
                 best, bestd = e, d
         return best
 
