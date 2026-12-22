@@ -5741,5 +5741,7 @@ Request: "Make better engine sound for the buggy and helicopters and aircraft." 
   tones, octave, jet hiss) and downwash in sharp pulses.
 - **Gunship:** new loop `prop_plane` (`_prop_loop`): four propellers at `_PROP_HZ`, slightly out of
   step so the drone beats, plus exhaust bark and air. It is a bed, not a 2 s burst: `_scan_units`
-  keeps it on while `gs_state in gunship.AIRBORNE`. `gunship_taxi` plays the new `prop_runup`
+  keeps it on from the taxi out to the taxi in, at the level `_PROP_LEVEL[gs_state]` (full in the
+  take-off roll and in the air, off when parked). The change to `ROLL` plays `prop_takeoff` (full
+  throttle, peak at lift-off, then down to the drone's notes; `SYNTH_VERSION` 21). `gunship_taxi` plays the new `prop_runup`
   (engines start one after the other and run up). Before, the gunship used the helicopter rotor.
