@@ -182,7 +182,7 @@ def test_balance_numbers_of_the_request():
     nap = data.upgrade_def("raiders", "napalm")
     assert nap.fire_damage_mult == 1.4 and nap.fire_duration_mult == 1.5
     md = data.building_def("coalition", "missile_launcher").missile
-    assert md.cost == 3000 and md.load_time == 300.0
+    assert md.cost == 3500 and md.load_time == 300.0
     cm = data.WEAPONS[md.weapon]
     assert cm.projectile == "missile" and cm.splash == 2.5 * TILE
     for f in data.FACTION_IDS:
@@ -711,7 +711,7 @@ def test_buying_and_loading_a_missile():
     evs = []
     assert w.cmd_buy_missile(lau.id)
     evs += w.drain_events()
-    assert w.players[0].oil == 7000.0 and of(evs, "missile_bought")[0]["cost"] == 3000
+    assert w.players[0].oil == 6500.0 and of(evs, "missile_bought")[0]["cost"] == 3500
     assert lau.missile_state == "loading"
     assert w.can_buy_missile(lau.id) == (False, "Loading 0%")
     assert not w.cmd_buy_missile(lau.id)                   # one missile at a time
@@ -746,28 +746,28 @@ def test_buying_and_loading_a_missile():
 
 def test_missile_purchase_needs_oil_and_cancel_refunds():
     w, lau = missile_base()
-    w.players[0].oil = 2999.0
+    w.players[0].oil = 3499.0
     ok, reason = w.can_buy_missile(lau.id)
-    assert not ok and reason == "Needs 3000 oil"
+    assert not ok and reason == "Needs 3500 oil"
     assert not w.cmd_buy_missile(lau.id)
     assert of(w.drain_events(), "insufficient_oil")
-    w.players[0].oil = 3000.0
+    w.players[0].oil = 3500.0
     assert w.cmd_buy_missile(lau.id)
     run(w, 10.0)
-    assert w.cmd_cancel_missile(lau.id) == 3000
-    assert w.players[0].oil == 3000.0 and lau.missile_state == ""
+    assert w.cmd_cancel_missile(lau.id) == 3500
+    assert w.players[0].oil == 3500.0 and lau.missile_state == ""
     # selling refunds a bought missile in full, destruction only the unloaded part
     assert w.cmd_buy_missile(lau.id)
     oil = w.players[0].oil
     value = w.sell_value(lau.id)
     w.cmd_sell(lau.id)
-    assert w.players[0].oil == pytest.approx(oil + value + 3000)
+    assert w.players[0].oil == pytest.approx(oil + value + 3500)
     w2, lau2 = missile_base()
     w2.cmd_buy_missile(lau2.id)
     lau2.missile_progress = 0.25
     oil = w2.players[0].oil
     w2.kill(lau2)
-    assert w2.players[0].oil == pytest.approx(oil + 2250)
+    assert w2.players[0].oil == pytest.approx(oil + 2625)
 
 
 def test_launch_only_at_a_visible_point():
@@ -870,7 +870,7 @@ def test_fire_and_missile_state_survive_a_save():
     assert r2.burning and r2.burn_t == rig.burn_t and r2.burn_by == 0
     l2 = w2.get(lau.id)
     assert l2.missile_state == "loading" and l2.missile_progress == lau.missile_progress
-    assert l2.missile_paid == 3000
+    assert l2.missile_paid == 3500
     assert len(w2.missiles_in_flight(0)) == 1
     assert w2.get(hv.id).fire_t == hv.fire_t
     # both continue alike (the arena's flattened terrain is not saved, so

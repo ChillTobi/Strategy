@@ -134,7 +134,7 @@ mountains are extruded, and everything casts shadows.
   catapult truck lobs burning oil barrels that leave a burning field. Fire
   hurts everyone on the ground, own units too, and slows heavy armour; all
   ground units path around burning areas.
-* **Cruise missile** (Coalition): buy a missile for 3000 oil, it loads for 5
+* **Cruise missile** (Coalition): buy a missile for 3500 oil, it loads for 5
   minutes, then strike any spot you can currently see. It cannot be shot
   down and destroys a power plant, heliport or repair station in one hit;
   the main building survives. The enemy is warned at the launch. Fired at a
@@ -440,7 +440,7 @@ The context panel shows:
   right-click cancels the last queued unit of that type with a full refund.
   Up to 10 units per queue (the strip under the buttons shows all 10 slots).
 * **Cruise missile launcher selected** (Coalition): **BUY MISSILE** (B,
-  3000 oil; its tooltip says why it is unavailable: not enough oil, a missile
+  3500 oil; its tooltip says why it is unavailable: not enough oil, a missile
   is loading or already loaded; right-click cancels a loading missile with a
   full refund) and **LAUNCH** (N) with READY or the load time left (mm:ss).
   The panel shows the load progress; loading pauses while the launcher is
@@ -572,6 +572,7 @@ The context panel shows:
 | Delete | Sell the selected building, or the unit parked on the repair pad (press twice) |
 | Esc | Cancel building or wall placement, a target mode (and a locked missile target), a sell confirmation or a selection box, otherwise open the pause menu |
 | P, Pause, F10 | Pause menu |
+| F12 | **Screenshot**: saves the screen as a PNG in `~/.wasteland_command/screenshots` (works in menus too) |
 | F5 / F9 | Quick-save / quick-load (F9 also works on the victory/defeat screen) |
 | Enter | Multiplayer: open the chat box, Enter again sends (Shift+Enter: write to everybody) |
 | Tab | Multiplayer chat box: switch between "to team" and "to all" |
@@ -846,7 +847,7 @@ exist for one side only:
 |---|---|---|
 | Barracks | **Sniper**: hidden while standing still, one-shots infantry, marks areas for artillery | **Torcher** (flamethrower): devastating against infantry and buildings, sets oil rigs on fire, leaves small fires; **Sand Mutant** (needs a Science Center) |
 | Factory | **Artillery** (cannon truck): fortifies to 2.1x range, bombards sniper marks; **Patrol Jeep**: roof MG, carries 2 infantry, MedVehicle with 2 medics | **Barrel Slinger** (catapult truck): lobs burning oil barrels, area damage and a burning field; **Dune Buggy**: fast MG buggy |
-| Buildings | **Cruise Missile Launcher**: 3000 oil per missile, 5 min load, strikes any visible spot | - |
+| Buildings | **Cruise Missile Launcher**: 3500 oil per missile, 5 min load, strikes any visible spot | - |
 | Science center | **Trophy System**: fortified heavy tanks and artillery, Corvettes, Support Ships and Landing Craft shoot down rockets | **Napalm**: fires do 40% more damage and burn 50% longer; **Scrap Plating**: armoured bulldozers |
 | Character | more hit points and firepower, pricier | 90% cost, 112% speed, 85% hit points |
 
@@ -878,7 +879,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | aa jeep (Raiders only) | - | Flak Jeep | factory (needs com station) | - / 600 | - / 221 | light | - / 106 | AA Cannon (18 dmg, 7 tiles, ground+air) |
 | heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1600 / 1500 | 800 / 680 | heavy / medium (Scrap Crawler) | 50 / 56 | C: Heavy Cannon (100 dmg, 8.45 tiles, ground)<br>R: Twin Rocket Pods (2 x 34 dmg, 8.45 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
 | light heli | Hawk Helicopter | Vulture Copter | heliport | 900 / 810 | 220 / 187 | air | 170 / 187 | Chin Gun (9 dmg, 6.5 tiles, ground+air), 40 rounds, rearms on a heliport in 4 s; Recon Drop (Coalition only): one scanner box; **Tank Destroyer Kit** (Coalition Hawk only, researched at the heliport): on a pad it switches to 10 tank rockets (70 dmg, 7.5 tiles, ground only, no scanner drop, no fire at aircraft) - at a sniper-designated target +20 % damage and +50 % range |
-| rocket truck | **Longbow Rocket Tank** (tracked, same speed as the Bastion Tank) | Screamer Truck | factory (needs com station) | 800 / 700 | 420 / 357 (Raiders truck 320 / 272) | medium | 50 / 80 | Coalition: one **Heavy Rocket** (130 dmg, small blast, **9.6 tiles**, ground only, reload 4.5 s, no salvo); fires at **designated** targets (+50 % range, **+25 % damage**) and **marks** like artillery (up to 14 tiles, FIRE AT MARK while mobile); **fortified** (3 s) it only shoots **air** (AA Rocket 9.6 tiles, +50 %: 14.4 tiles); crushes infantry. Raiders: Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s |
+| rocket truck | **Longbow Rocket Tank** (tracked, same speed as the Bastion Tank) | Screamer Truck | factory (needs com station) | 1000 / 700 | 420 / 357 (Raiders truck 320 / 272) | medium | 50 / 80 | Coalition: one **Heavy Rocket** (130 dmg, small blast, **9.6 tiles**, ground only, reload 4.5 s, no salvo); fires at **designated** targets (+50 % range, **+25 % damage**) and **marks** like artillery (up to 14 tiles, FIRE AT MARK while mobile); **fortified** (3 s) it only shoots **air** (AA Rocket 9.6 tiles, +50 %: 14.4 tiles); crushes infantry. Raiders: Guided Rocket (48 dmg, 8 tiles, ground+air); **Salvo**: 8 x Salvo Rocket (75 dmg, splash 28 px) on a ground area, 12 tiles, reload 28 s |
 | heavy heli | Atlas Heavy Copter | Scrap Condor | heliport | 1500 / 1350 | 650 / 552 | air | 120 / 134 | **Bomber**: 6 x Heavy Bomb (110 dmg, splash 40 px, ground) in a line, rearms at a heliport; **Transport**: carries one vehicle or up to 8 infantry, lands to load and unload; the mode is switched on a heliport (also with bombs loaded) |
 | gunship | - | Gunship (Raiders only) | airfield (+ science center) | - / 4000 (flat) | - / 935 | medium | - / 103 | **Heavy four-engine propeller aircraft** (a classic plane: it needs the runway, no vertical take-off) with a **incendiary** side cannon (69 dmg, small blast, the ground burns on for 3 s; Napalm strengthens it) and a gatling gun, both **ground units, buildings and ships only - never aircraft**. Ordered anywhere (move, attack-move, attack) it **circles that point** (or the attacked unit) on a circle of 12 tiles and shoots everything in reach. Its guns reach as far as a **fortified Artillery (12.6 tiles)**, so the centre of the circle is always covered. **AUTO ATTACK (P)**: off, the guns stay cold on the way out and open fire once the plane is in the battle zone (1.5 x the circle radius around the point); on, it also shoots whatever it meets on the way out and back. **144 s of fuel** and 420 rounds: it turns back by itself at 15 % fuel (earlier when far from home), lands on its airfield and **refuels for 800 oil** (the order is kept: it flies out again). **RELOAD (R)** sends it home early (it stays there until ordered out again); it has no LAND button. It may fly past the map edge and comes back. **2 flares** (20 s reload each) decoy rockets and missiles aimed at it. Take-off: 3 s taxi to the runway + 3 s roll to lift-off. Medium armour (machine guns do little, rockets and flak hurt); snipers can designate it. Out of fuel in the air (or with no airfield left) it crashes; a sandstorm calls it home. |
 | ifv (Coalition only) | IFV | - | factory (listed next to the Patrol Jeep) | 700 / - | 520 / - | medium | 80 / - | IFV Cannon (12 dmg, 6.5 tiles, air + ground; the cannon sits on the turret, the 2x2 rocket launcher on its side) and an anti-air rocket (60 dmg, 5.5 tiles, reloads in 4 s, air only); carries 5 infantry |
@@ -911,8 +912,8 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | flak tower | Flak Tower | Sky Shredder | 1x1 | 600 / 540 | 600 / 540 | -20 | com station | Flak Battery (2 x 24 dmg, 9 tiles, air, splash 16 px); needs power to fire |
 | concrete wall | Concrete Wall | Scrap Wall | 1x1 | 30 / 30 | 600 / 540 | 0 | - | blocks ground units (not aircraft); placed as a dragged line of up to 24 segments |
 | sea wall | Concrete Sea Wall | Scrap Sea Wall | 1x1 | 70 / 70 | 700 / 630 | 0 | - | water only, built by a Support Ship in Constructor mode (dragged line like the land wall); blocks ships, the enemy can shoot it down |
-| science center | Science Center | Tinker Lab | 3x3 | 1500 / 1350 | 1200 / 1080 | -50 | factory | researches the upgrades below; unlocks the heavy tank; research halts while disabled or on low power |
-| missile launcher (Coalition only) | Cruise Missile Launcher | - | 2x2 | 2000 / - | 900 / - | -60 | science center | BUY MISSILE (3000 oil, loads 5 min, paused while disabled or on low power), then LAUNCH at any visible spot: Cruise Missile (1300 dmg at the centre, blast 2.5 tiles with falloff, 1100 px/s, cannot be intercepted); destroys a power plant, heliport or repair station in one hit, the main building only loses about 40% |
+| science center | Science Center | Tinker Lab | 3x3 | 3000 / 3000 | 1200 / 1080 | -50 | factory | researches the upgrades below; unlocks the heavy tank; research halts while disabled or on low power |
+| missile launcher (Coalition only) | Cruise Missile Launcher | - | 2x2 | 2000 / - | 900 / - | -60 | science center | BUY MISSILE (3500 oil, loads 5 min, paused while disabled or on low power), then LAUNCH at any visible spot: Cruise Missile (1300 dmg at the centre, blast 2.5 tiles with falloff, 1100 px/s, cannot be intercepted); destroys a power plant, heliport or repair station in one hit, the main building only loses about 40% |
 
 Every building except the main building can be sold for 80% of the price
 paid (a site under construction: 80% of what was spent so far; a foundation
@@ -929,16 +930,16 @@ cancelled research is refunded in full.
 
 | Upgrade | Bought at | Cost | Time | Effect |
 |---|---|---|---|---|
-| 150mm Cannon (Coalition only) | science center | 1500 | 60 s | +25% damage, +20% range and 15% faster shells for the cannon tower, the heavy tank and the artillery |
+| 150mm Cannon (Coalition only) | science center | 2500 | 60 s | +25% damage, +20% range and 15% faster shells for the cannon tower, the heavy tank and the artillery |
 | Hollow Point Load (Raiders only) | science center | 1500 | 90 s | the Scrap Crawler's rocket pods do +40 % to heavy and +15 % to medium armour, nothing extra to light |
 | Uranium Ammunition (Raiders only) | science center | 1800 | 75 s | +10 % damage for all Raiders machine guns, autocannons and cannons (not rockets) |
-| Advanced Artillery Shells (Coalition only) | science center | 1800 | 75 s | unlocks the SHELL button (`/`) on the Artillery: **long-range shells** (+50 % range, -15 % damage, no blast, tighter on sniper marks, mark reach x3) or **blast shells** (+15 % blast damage) |
-| Sea Mines (Coalition only) | science center | 1200 | 60 s | unlocks LAY MINE on the Corvette (it carries 3 mines; when they are used up it must sail back to an own Main Dock - RELOAD, `R` - which loads one mine every 2.5 s for 500 oil each, waiting while the oil runs short; Mining module only): mines are invisible to the enemy, blow up under any enemy ship (U-Boats too), hurt every ship in the blast (260 damage, 2.2 tiles) and show up under radar detection (main building / Harbor detector) |
-| Drill Improvement | science center | 1000 | 45 s | oil rigs on deep oil fields pump 60% more |
+| Advanced Artillery Shells (Coalition only) | science center | 2500 | 75 s | unlocks the SHELL button (`/`) on the Artillery: **long-range shells** (+50 % range, -15 % damage, no blast, tighter on sniper marks, mark reach x3) or **blast shells** (+15 % blast damage) |
+| Sea Mines (Coalition only) | science center | 2000 | 60 s | unlocks LAY MINE on the Corvette (it carries 3 mines; when they are used up it must sail back to an own Main Dock - RELOAD, `R` - which loads one mine every 2.5 s for 500 oil each, waiting while the oil runs short; Mining module only): mines are invisible to the enemy, blow up under any enemy ship (U-Boats too), hurt every ship in the blast (260 damage, 2.2 tiles) and show up under radar detection (main building / Harbor detector) |
+| Drill Improvement | science center | 3000 | 45 s | oil rigs on deep oil fields pump 60% more |
 | Recon Drop | science center | 800 | 40 s | every Hawk carries one recon scanner box (DROP SCANNER, C), reloaded on a heliport |
 | Trophy System (Coalition only) | science center | 3000 | 50 s | fortified heavy tanks and artillery, and the Corvette, Support Ship and Landing Craft (no fortify needed), shoot down an incoming rocket within 1.5 tiles, then reload for 3 s |
 | Advanced Medic Training | barracks (needs a science center) | 600 | 30 s | medics heal 60% more per tick and 40% faster; a Coalition Patrol Jeep with 2 medics on board becomes a MedVehicle |
-| Special Force Training (Coalition only) | science center | 1500 | 60 s | every infantry unit moves 10% faster and its weapons reach 10% further (the fortified mortar too) |
+| Special Force Training (Coalition only) | science center | 2000 | 60 s | every infantry unit moves 10% faster and its weapons reach 10% further (the fortified mortar too) |
 | Napalm (Raiders only) | science center | 1200 | 45 s | fires of Torchers, Barrel Slingers and burning oil rigs do 40% more damage and burn 50% longer |
 | Scrap Plating (Raiders only) | science center | 1000 | 40 s | every Raiders bulldozer takes 40% less damage, rams buildings 50% harder and can also ram light vehicles (buggies, jeeps) on order; plated bulldozers carry welded armour plates |
 

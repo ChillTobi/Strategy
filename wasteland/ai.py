@@ -782,6 +782,10 @@ REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
 #: with this much oil the AI also buys upgrades it has no special use for
 #: (in this order)
 SPARE_OIL = 4000.0
+#: section 88: upgrades cost up to 3000 - with this many researched, a due cruise
+#: missile launcher and its first missile come first, for this long (s) at most
+LAUNCHER_FIRST_UPGRADES = 2
+LAUNCHER_FIRST_TIME = 900.0
 SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "napalm", "medic_training", "recon_drop")
 SPECIAL_FORCES_EASY_S = 1200.0  # easy: Special Force Training after 20 min, when rich
 #: -- section 77: Mortar Teams, the Mortar Jeep, Special Force Training
@@ -2243,7 +2247,7 @@ class AIController:
                 t >= p["science_after"] and not heli_first:
             want.append(("science_center", not under_fire))
         # faction update: a rich Coalition AI adds a cruise missile launcher
-        # (only from spare oil: the missiles cost another 3000 each)
+        # (only from spare oil: the missiles cost another 3500 each)
         # (normal / hard AIs save for it a while after it became due)
         if data.building_available(self.faction, "missile_launcher") and \
                 c.get("missile_launcher", 0) == 0 and c["science_center"] and \
@@ -9914,6 +9918,15 @@ class AIController:
         teams = sum(1 for u in own_u if u.alive and u.role == "mortar_team")
         return inf >= 6 or teams >= 1
 
+    def _launcher_first(self, own_b) -> bool:
+        """Research waits: a cruise missile launcher is due and it, or its
+        first missile, is not paid for yet (section 88)."""
+        due = self.prof["launcher_after"] + self.prof["launcher_wait"]
+        return (data.building_available(self.faction, "missile_launcher")
+                and due <= self.world.time < due + LAUNCHER_FIRST_TIME
+                and self.missiles_bought == 0
+                and any(b.role == "science_center" for b in own_b))
+
     def _manage_research(self, own_b) -> None:
         """Buy upgrades at the science center / barracks from spare oil."""
         w = self.world
@@ -9930,6 +9943,8 @@ class AIController:
             return
         running = sum(1 for b in labs if b.research)
         if running >= self.prof["research_slots"]:
+            return
+        if counted >= LAUNCHER_FIRST_UPGRADES and self._launcher_first(own_b):
             return
         if self.time - self.research_t < self.prof["research_pause"] or \
                 self.time - self.threat_t < 10.0:

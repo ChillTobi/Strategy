@@ -6014,3 +6014,26 @@ just the one was selected", "The uboat does appear 2s after the shot on the surf
   so nobody hovers beside a free pad.
 * U-Boat: the simulation already kept it hidden for `SUB_SURFACE_TIME` (2 s) after the first torpedo, but
   the renderer drew the hull as soon as it fired. `WorldRenderer._submerged` now covers `"surfacing"` too.
+
+## 86. Screenshots with F12
+Request: "Screenshots can be made with f12". `App.dispatch` catches F12 before
+any scene (game, menus, chat box) and `App.step` saves the frame just drawn
+with `save_screenshot` to `settings.screenshots_dir()` (time-stamped PNG, a
+counter for several within one second). The confirmation is drawn after the
+capture, so it never shows up in a picture.
+
+## 87. Longbow price
+Request: "The longbow cost now 1000". `_COALITION_ROCKET_TANK["cost"]` (was
+800); the Raiders' Screamer Truck stays at 700.
+
+## 88. Prices: Science Center, cruise missile, upgrades
+Request: "Science center cost now 3000. And the cruise missle cost 3500. The
+upgrade, cannon, artillery shells cost 2500. Special force training cost 2000.
+Drill improvement 3000. Seamines 2000." Science Center 1500 -> 3000, flat for
+both factions; `MissileDef.cost` 3000 -> 3500 (per shot, the launcher stays at
+2000); 150mm Cannon 1500 and Advanced Artillery Shells 1800 -> 2500; Special
+Force Training 1500 -> 2000; Drill Improvement 1000 -> 3000 (both factions);
+Sea Mines 1200 -> 2000. The AI reads its budgets from these numbers. With the
+dearer upgrades a normal Coalition AI never got to its missile launcher, so
+research now waits (`_launcher_first`) from two upgrades on while a due
+launcher or its first missile is unpaid, for `LAUNCHER_FIRST_TIME` at most.

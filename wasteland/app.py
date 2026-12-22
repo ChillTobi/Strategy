@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import random
 import sys
 import time
@@ -47,7 +48,7 @@ from .menus import (TIPS, Backdrop, GameOverScene, MainMenuScene, MessageScene, 
                     PauseScene, draw_loading)
 from .settings import (DIFFICULTIES, FPS, GAME_TITLE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
                        RESOURCE_LEVELS, SIM_DT, TILE, WATER_LEVELS, WEATHERS, UserSettings,
-                       max_players)
+                       max_players, screenshots_dir)
 from .music import CombatMeter, MusicPlayer
 from .sound import SoundManager
 from .ui_widgets import Scene, Theme, Widget, blit_text
@@ -673,6 +674,8 @@ class App:
         self.sprites_ready = bool(getattr(sprites, "_app_warm", False))
         self.last_faction = "coalition"
         self.show_cursor = True
+        self._shot_pending = False      # F12 pressed: save the next drawn frame
+        self._shot_note = ("", 0.0)     # text, shown until (app time)
         if self.args.quickstart:
             fac = self.args.quickstart if self.args.quickstart in data.FACTIONS else "coalition"
             self.last_faction = fac
@@ -891,6 +894,11 @@ class App:
             self.running = False
             return
         if ev.type == pygame.KEYDOWN:
+            if ev.key == pygame.K_F12:          # everywhere: game, menus, chat box
+                if ev.key not in self.keys_down:
+                    self._shot_pending = True
+                self.keys_down.add(ev.key)
+                return
             self.keys_down.add(ev.key)
         elif ev.type == pygame.KEYUP:
             self.keys_down.discard(ev.key)
@@ -941,8 +949,35 @@ class App:
                 s.update_background(dt)     # a network game goes on under a menu
         self.update_music(dt)
         self.draw()
+        if self._shot_pending:
+            self._shot_pending = False
+            self.save_screenshot()
+        self._draw_shot_note()
         pygame.display.flip()
         return self.running
+
+    def save_screenshot(self) -> Optional[str]:
+        """Write the frame just drawn as a PNG (F12); returns its path or None."""
+        path = None
+        try:
+            stem = os.path.join(screenshots_dir(), time.strftime("wasteland_%Y-%m-%d_%H-%M-%S"))
+            path, n = stem + ".png", 1
+            while os.path.exists(path):         # several within one second
+                n += 1
+                path = f"{stem}_{n}.png"
+            pygame.image.save(self.screen, path)
+            msg = f"Screenshot saved: {path}"
+        except (OSError, pygame.error) as exc:
+            path, msg = None, f"Screenshot failed: {exc}"
+        self._shot_note = (msg, self.time + 3.0)
+        return path
+
+    def _draw_shot_note(self) -> None:
+        """The confirmation, drawn after the capture so it is never in a picture."""
+        msg, until = self._shot_note
+        if msg and self.time < until:
+            blit_text(self.screen, msg, (12, self.screen.get_height() - 12), 14,
+                      Theme.BAD if "failed" in msg else Theme.GOOD, anchor="bottomleft")
 
     def refresh(self) -> None:
         """Redraw now (used from long loading callbacks); handles QUIT."""

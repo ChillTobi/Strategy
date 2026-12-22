@@ -358,15 +358,15 @@ def test_launcher_panel_buy_cancel_load_and_ready(make_app):
     assert roles(g) == ["buy_missile", "launch", "power", "sell"]
     p.oil = 1000
     b = abil(g, "buy_missile")
-    assert not b.enabled and b.reason == "Not enough oil (3000 needed)"
-    assert b.status == "3000 OIL"
+    assert not b.enabled and b.reason == "Not enough oil (3500 needed)"
+    assert b.status == "3500 OIL"
     lb = abil(g, "launch")
     assert not lb.enabled and lb.status == "NO MISSILE" and lb.reason == "Buy a missile first"
     press(app, pygame.K_n)                       # nothing to launch: no target mode
     assert g.input.target_mode is None
     p.oil = 8000
     press(app, pygame.K_b)
-    assert p.oil == 5000 and ml.missile_state == "loading"
+    assert p.oil == 4500 and ml.missile_state == "loading"
     fast_forward(app, 3.0)
     assert any(t.startswith("Missile bought - loading (05:00)") for t in notes(g))
     b = abil(g, "buy_missile")
@@ -380,7 +380,7 @@ def test_launcher_panel_buy_cancel_load_and_ready(make_app):
     click(app, abil(g, "buy_missile").rect.center, button=3)
     assert ml.missile_state == "" and p.oil == 8000
     fast_forward(app, 0.2)
-    assert any(t.startswith("Missile cancelled: +3000") for t in notes(g))
+    assert any(t.startswith("Missile cancelled: +3500") for t in notes(g))
     # buy again and let it finish
     click(app, abil(g, "buy_missile").rect.center)
     assert ml.missile_state == "loading"

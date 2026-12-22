@@ -212,7 +212,7 @@ def test_special_force_training_effects():
     sol = w.spawn_unit(0, "soldier", T(20), T(20))
     m = fortified_team(w, 30, 30)
     s_up = data.upgrade_def("coalition", "special_forces")
-    assert s_up.cost == 1500 and s_up.researched_at == "science_center" and s_up.name == "Special Force Training"
+    assert s_up.cost == 2000 and s_up.researched_at == "science_center" and s_up.name == "Special Force Training"
     for r in ("soldier", "mortar_team", "medic", "engineer", "sniper", "rocket_soldier"):
         assert r in s_up.roles
     r0, sp0 = sol.range_vs(m), sol.defn.speed * sol.upgrade_speed

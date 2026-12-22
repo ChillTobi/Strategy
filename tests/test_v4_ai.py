@@ -134,8 +134,10 @@ def duel_medium():
     the refineries the Raiders burn down and buys the missile at ~26 min.
     Seed 13 since the second balance pass (section 25): the Raiders spend
     their banked oil and build more Scrap Crawlers, and on seed 14 they now
-    break the Coalition's economy before the launcher is due."""
-    return V4Duel(13, "medium", "normal", "normal", faction="raiders").run(28)
+    break the Coalition's economy before the launcher is due.  Back to seed
+    14 with the prices of section 88: on 13 the launcher stands at 20 min,
+    then the Coalition loses its rigs before it can pay 3500 for a missile."""
+    return V4Duel(14, "medium", "normal", "normal", faction="raiders").run(28)
 
 
 # ---------------------------------------------------------------------------
@@ -609,13 +611,13 @@ def test_missile_is_bought_from_spare_oil_once_the_army_stands():
     p = PROFILES["hard"]
     for i in range(10):
         w.spawn_unit(0, "soldier", T(10 + i % 5), T(12 + i // 5))
-    w.players[0].oil = 3000.0 + p["missile_reserve"] - 1.0
+    w.players[0].oil = 3500.0 + p["missile_reserve"] - 1.0
     ai._manage_missiles(False)
     assert lau.missile_state == "" and ai.missile_save == 0.0   # army still small
     for i in range(int(p["army_cap"] * 0.75) - 10 + 1):
         w.spawn_unit(0, "soldier", T(10 + i % 8), T(15 + i // 8))
     ai._manage_missiles(False)                      # big army: production saves up
-    assert lau.missile_state == "" and ai.missile_save == 3000.0 + p["missile_reserve"]
+    assert lau.missile_state == "" and ai.missile_save == 3500.0 + p["missile_reserve"]
     w.players[0].oil += 2.0
     ai._manage_missiles(True)                       # not while the base is attacked
     assert lau.missile_state == ""
@@ -640,7 +642,7 @@ def test_an_empty_launcher_is_fed_after_a_while_with_a_smaller_army():
     ai._manage_missiles(True)                       # never while attacked
     assert ai.missile_save == 0.0
     ai._manage_missiles(False)
-    assert ai.missile_save == 3000.0 + p["missile_reserve"]
+    assert ai.missile_save == 3500.0 + p["missile_reserve"]
     # the timer is saved
     ai2 = AIController.from_dict(w, json.loads(json.dumps(ai.to_dict())))
     assert ai2.launcher_empty_t == ai.launcher_empty_t
