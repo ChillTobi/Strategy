@@ -393,9 +393,15 @@ class Entity:
         world = self._dzw
         return world is not None and world.is_designated(target.id, self.owner)
 
+    def _stowed(self, w: data.WeaponDef) -> bool:
+        """A surface-only weapon of a submarine that is not on the surface."""
+        return w.surface_only and getattr(self, "sub_state", "surf") != "surf"
+
     def weapon_hits(self, w: data.WeaponDef, target: "Entity") -> bool:
         """Can weapon ``w`` hit ``target`` (air/ground layer)?"""
         if w.naval_only and not self._wet(target):
+            return False
+        if w.surface_only and self._stowed(w):
             return False
         if w.designated_only and not self._dz_ok(w, target):
             return False
@@ -407,6 +413,8 @@ class Entity:
         for w in self.weapons:
             if w.naval_only and not self._wet(target):
                 continue
+            if w.surface_only and self._stowed(w):
+                continue
             if (w.targets_air if air else w.targets_ground) and self._dz_ok(w, target):
                 return True
         return False
@@ -417,6 +425,8 @@ class Entity:
         air = target.air_layer
         for w in self.weapons:
             if w.naval_only and not self._wet(target):
+                continue
+            if w.surface_only and self._stowed(w):
                 continue
             if ((w.targets_air if air else w.targets_ground) and w.range_px > best
                     and self._dz_ok(w, target)):
@@ -535,7 +545,7 @@ class Entity:
             aligned = abs(angdiff(self.angle, desired)) < cone
         if self.kind == "unit" and self.defn.submarine and self.sub_state not in ("sub", "surf"):
             can_fire = False            # coming up / diving: no torpedo (section 51)
-        if not can_fire or not aligned:
+        if not can_fire or not (aligned or any(w.boost > 0.0 for w in self.weapons)):
             return
         magazine = self.ammo_max
         # high ground (section 45): the reach into a ground point of a lower level
@@ -543,6 +553,10 @@ class Entity:
                  if point is not None and self._lv is not None else 1.0)
         for i, w in enumerate(self.weapons):
             if cds[i] > 0.0:
+                continue
+            if not aligned and w.boost <= 0.0:
+                continue        # (a vertically launched rocket needs no aim)
+            if w.surface_only and self._stowed(w):
                 continue
             if target is not None:
                 if (not self.weapon_hits(w, target)
@@ -4830,6 +4844,10 @@ class Building(Entity):
 # Projectile
 # ---------------------------------------------------------------------------
 
+#: climb rate (px/s) of a vertically launched rocket (``WeaponDef.boost``)
+BOOST_CLIMB = 170.0
+
+
 class Projectile:
     """A flying bullet / shell / rocket / flak round.
 
@@ -4841,11 +4859,12 @@ class Projectile:
     _FIELDS = ("x", "y", "z", "angle", "kind", "owner", "alive", "weapon_id", "target_id",
                "tx", "ty", "tz", "speed", "damage", "shooter_id", "sx", "sy", "sz", "air",
                "travelled", "total", "fall_t", "fall_time", "force", "splash",
-               "track_id", "track_pid", "aim_dx", "aim_dy", "scatter", "blast_mult")
+               "track_id", "track_pid", "aim_dx", "aim_dy", "scatter", "blast_mult",
+               "boost_t")
     #: fields added after the first release: (name, default) for old saves
     _DEFAULTS = {"fall_t": 0.0, "fall_time": 0.0, "force": False, "splash": None,
                  "track_id": None, "track_pid": None, "aim_dx": 0.0, "aim_dy": 0.0,
-                 "scatter": 0.0, "blast_mult": 1.0}
+                 "scatter": 0.0, "blast_mult": 1.0, "boost_t": 0.0}
 
     def __init__(self, x: float, y: float, z: float, weapon: data.WeaponDef, owner: int,
                  target: Optional[Entity], tx: float, ty: float, tz: float,
@@ -4888,6 +4907,8 @@ class Projectile:
         self.scatter = 0.0
         #: blast shells (section 35): factor on the SPLASH damage only
         self.blast_mult = 1.0
+        #: vertical launch (section 82): s it still climbs straight up
+        self.boost_t = weapon.boost
 
     @property
     def weapon(self) -> data.WeaponDef:
@@ -4897,6 +4918,12 @@ class Projectile:
         """Fly toward the (homing) target; impact when it is reached."""
         if self.fall_time > 0.0:
             self._fall(world, dt)
+            return
+        if self.boost_t > 0.0:
+            # vertical launch: straight up out of the tube, then it turns to the target
+            self.boost_t -= dt
+            self.z += BOOST_CLIMB * dt
+            self.sz = self.z
             return
         t = world.get(self.target_id) if self.target_id is not None else None
         if t is not None:

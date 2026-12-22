@@ -18,8 +18,8 @@ def test_ship_sounds_are_in_the_bank(sbank):
     # every ship of every faction has the ship engine
     ships = [d for d in data.UNITS.values() if d.naval]
     assert ships
-    for d in ships:
-        assert sound._loop_of(d, d.role) == sound.SHIP_LOOP
+    for d in ships:           # (the U-Boat has its own water bed since section 82)
+        assert sound._loop_of(d, d.role) == (sound.SUB_LOOP if d.submarine else sound.SHIP_LOOP)
     # the horn and the sinking ship are low and dark, the splash bright
     rate = sound.RATE
 
