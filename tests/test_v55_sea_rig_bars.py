@@ -127,10 +127,10 @@ def test_hawk_ammo_bar_follows_the_weapon_mode():
 
 
 def test_repairs_are_drawn_with_a_crane():
-    # (section 94: the flat side-view sketch ``WorldRenderer._crane`` is gone - the Main
+    # (section 95: the flat side-view sketch ``WorldRenderer._crane`` is gone - the Main
     # Dock and the support ship carry a slewing crane model the view animates.  This
     # used to pin the sketch's source text; it now checks what the player sees.  More
-    # in test_v94_repair_crane.py.)
+    # in test_v95_repair_crane.py.)
     import math
     import pygame
     from test_view import StubTerrain, camera, make_world

@@ -131,7 +131,7 @@ class _Remembered:
 
 
 class _CraneAnim:
-    """The pose of one slewing repair crane (section 94): view state only, kept per
+    """The pose of one slewing repair crane (section 95): view state only, kept per
     owner (the Main Dock, a support ship) and advanced by the effects clock."""
 
     __slots__ = ("ang", "vel", "ext", "ext_v", "drop", "focus", "dwell", "travel", "zwork",
@@ -168,7 +168,7 @@ class _CraneAnim:
 
 
 class _CraneRig:
-    """One crane in view this frame (section 94): its owner, model, pose, the map
+    """One crane in view this frame (section 95): its owner, model, pose, the map
     point below its slewing axis (``px``, ``py``; ``mx``, ``my`` from the owner's
     sprite origin), the hull heading ``base``, its jobs, sprite colour keywords and
     dimming; ``sx`` / ``sy``: the screen pixel of that point once the owner is drawn."""
@@ -194,7 +194,7 @@ class WorldRenderer:
     #: section 45: the map with levels (None: flat; also for renderers built
     #: without ``__init__`` in tests)
     _lmap = None
-    #: section 94: crane poses per owner id (None for renderers built without
+    #: section 95: crane poses per owner id (None for renderers built without
     #: ``__init__`` in tests: created on first use)
     _cranes = None
     _crane_wt = None
@@ -270,7 +270,7 @@ class WorldRenderer:
         self._bridge_shadows = {}
         #: section 57: waterfront decals of buildings in the water, per building
         self._waterfronts = {}
-        #: section 94: the poses of the slewing repair cranes, per owner id
+        #: section 95: the poses of the slewing repair cranes, per owner id
         self._cranes = {}
         self._crane_wt = None
         self._crane_done = {}
@@ -747,7 +747,7 @@ class WorldRenderer:
                           (g.tx + g.w) * TILE < wx0 or (g.ty + g.h) * TILE < wy0)]
 
         drawn: Dict[int, pygame.Rect] = {}     # entity id -> screen rect of its sprite
-        # ---- slewing repair cranes (section 94): this frame's poses -------------
+        # ---- slewing repair cranes (section 95): this frame's poses -------------
         rigs = self._crane_rigs(buildings, ghosts, ground, viewer_pid,
                                 amb_dt if fx_time is not None else None)
 
@@ -776,6 +776,8 @@ class WorldRenderer:
         for u in ground:
             if self._submerged(u):
                 continue                # under the water: no shadow (section 57)
+            if self._dig_stage(u):
+                continue                # flat in the sand: the scrape is shaded itself
             s, (ax, ay) = sp.unit_shadow(u.faction, u.role, u.angle)
             surf.blit(s, (u.x + ox + ax, u.y + oy + ay - self._ulift(u)))
 
@@ -792,7 +794,7 @@ class WorldRenderer:
             else:
                 drawn[e.id] = self._draw_unit(surf, e, ox, oy)
             if rigs:
-                # section 94: a parked crane is drawn with its dock / ship ...
+                # section 95: a parked crane is drawn with its dock / ship ...
                 rig = rigs.get(e.id)
                 if rig is not None:
                     self._crane_placed(surf, rig, amb_dt, late)
@@ -1059,6 +1061,8 @@ class WorldRenderer:
 
     #: alpha of an own sniper while it is hidden from the enemy
     HIDDEN_ALPHA = 140
+    #: ... and of an own hidden mutant in its scrape (the sand itself stays solid)
+    DUG_ALPHA = 215
     #: s a dropped scanner box hangs under its parachute
     SCANNER_FALL = 1.1
     SCANNER_DROP_Z = 34.0
@@ -1074,6 +1078,11 @@ class WorldRenderer:
         fs = getattr(u, "fortify_state", "")
         if fs:
             variant = self._fortify_stage(u)
+        dig = self._dig_stage(u)
+        if dig:
+            variant = dig               # Sand Mutant in the sand (section 94)
+            if dig == "dug" and getattr(u, "moving", False):
+                variant = "crawl1" if int(self.anim_time * 2.2 + u.id) % 2 else "crawl2"
         if getattr(u, "td", False):
             variant = "td"              # tank rockets instead of the chin gun (section 33)
         if (getattr(u.defn, "crane", False) and getattr(u.defn, "naval", False)
@@ -1109,6 +1118,17 @@ class WorldRenderer:
         if extras:
             variant += "+" + "+".join(extras)
         return variant
+
+    @staticmethod
+    def _dig_stage(u) -> str:
+        """"" / "dig1" / "dig2" / "dug": how deep a Sand Mutant sits in the sand."""
+        ds = getattr(u, "dig_state", "")
+        if ds in ("", "dug"):
+            return ds
+        total = max(0.01, u.defn.dig.dig_time)
+        left = max(0.0, min(1.0, u.dig_t / total))
+        deep = 1.0 - left if ds == "digging" else left
+        return "dig1" if deep < 0.45 else "dig2" if deep < 0.88 else "dug"
 
     @staticmethod
     def _fortify_stage(u) -> str:
@@ -1156,6 +1176,11 @@ class WorldRenderer:
         if u.defn.category == "infantry" and getattr(u, "moving", False):
             frame = (0, 1, 0, 2)[int(anim * 7.0) % 4]
         variant = self._body_variant(u)
+        dig = self._dig_stage(u)
+        if dig:
+            frame = 0
+            s, (ax, ay) = sp.scrape(u.angle, "crawl" if variant.startswith("crawl") else dig)
+            surf.blit(s, (sx + ax, sy + ay))
         ckw = self._ckw(u)
         if variant:
             spr = sp.unit_body(u.faction, u.role, u.angle, frame, variant, **ckw)
@@ -1163,7 +1188,7 @@ class WorldRenderer:
             spr = sp.unit_body(u.faction, u.role, u.angle, frame, **ckw)
         hidden = getattr(u, "hidden", False) and hasattr(sp, "translucent")
         if hidden:
-            spr = sp.translucent(spr, self.HIDDEN_ALPHA)
+            spr = sp.translucent(spr, self.DUG_ALPHA if dig else self.HIDDEN_ALPHA)
         s, (ax, ay) = spr
         surf.blit(s, (sx + ax, sy + ay))
         self._org = (int(sx + ax) - ax, int(sy + ay) - ay)
@@ -1684,7 +1709,7 @@ class WorldRenderer:
                         fx.repair_sparks(ex, ey, uz)
 
     # ------------------------------------------------------------------
-    # slewing repair cranes (section 94): the Main Dock's tower crane and the
+    # slewing repair cranes (section 95): the Main Dock's tower crane and the
     # support ship's deck crane.  Pre-rendered model parts (the top per heading,
     # the trolley / boom sections sliding along it, the hook block) drawn on the
     # mast / pedestal of the building / hull sprite; the cable, the lights and the
@@ -2290,7 +2315,7 @@ class WorldRenderer:
                 ex, ey = self._edge_point(b, u.x + math.cos(u.angle) * u.defn.radius,
                                           u.y + math.sin(u.angle) * u.defn.radius)
                 if u.id in self._crane_done:
-                    continue        # a support ship welds with its deck crane (section 94)
+                    continue        # a support ship welds with its deck crane (section 95)
                 for k in range(2):
                     if math.sin(self.anim_time * 11.0 + k * 2.4 + u.id) < -0.2:
                         continue
@@ -2632,6 +2657,14 @@ class WorldRenderer:
                 fx.emit_flame(u.x + rng.uniform(-r, r), u.y + rng.uniform(-r, r) * 0.6,
                               rng.uniform(2.0, 7.0), 2.0 if cat == "infantry" else 2.6)
             if cat == "infantry":
+                ds = getattr(u, "dig_state", "")
+                if ds in ("digging", "undigging") and rng.random() < dt * 22.0:
+                    # sand thrown out on all sides (section 94)
+                    t = rng.uniform(0.0, 2 * math.pi)
+                    fx.emit_dust(u.x + math.cos(t) * 8.0, u.y + math.sin(t) * 6.0, 2.2)
+                elif ds == "dug" and getattr(u, "moving", False) and rng.random() < dt * 3.0:
+                    fx.emit_dust(u.x - math.cos(u.angle) * 12.0, u.y - math.sin(u.angle) * 12.0,
+                                 1.6)
                 continue
             if getattr(u, "moving", False):
                 acc = self._dust_acc.get(u.id, 0.0) + dt
@@ -3726,8 +3759,7 @@ class WorldRenderer:
     def _draw_mutant_overlays(self, surf, selection, pid, ox, oy, vr) -> None:
         """Sand Mutant (section 21), the viewer's own: a blinking charge with a
         countdown on every rigged building, the remote range ring around a
-        vehicle carrying a remote charge (green while the mutant is in range)
-        and a sand mound under every dug-in mutant."""
+        vehicle carrying a remote charge (green while the mutant is in range)."""
         pulse = 0.5 + 0.5 * math.sin(self.anim_time * 10.0)
         for c in self._query("charges_of", pid):
             try:
@@ -3769,18 +3801,6 @@ class WorldRenderer:
             pygame.draw.circle(surf, (20, 8, 6), (int(p[0]), int(p[1]) - 18), 6)
             pygame.draw.circle(surf, (255, int(60 + 120 * pulse), 40),
                                (int(p[0]), int(p[1]) - 18), 4)
-        for e in self.world.entities.values():
-            if (e.kind != "unit" or e.owner != pid or not e.alive
-                    or getattr(e, "dig_state", "") not in ("digging", "dug", "undigging")):
-                continue
-            p = (int(e.x + ox), int(e.y + oy - self._ulift(e)))
-            if not vr.inflate(40, 40).collidepoint(p):
-                continue
-            k = 1.0 if e.dig_state == "dug" else 0.5
-            w, h = int(22 * k) + 4, int(10 * k) + 2
-            pygame.draw.ellipse(surf, (122, 98, 58), (p[0] - w // 2, p[1] - h // 2 + 3, w, h))
-            pygame.draw.ellipse(surf, (170, 140, 86), (p[0] - w // 2 + 2, p[1] - h // 2 + 3,
-                                                        w - 4, max(2, h - 4)))
 
     def _draw_stealth_ranges(self, surf, selection, pid, ox, oy, vr) -> None:
         """Selected own snipers (and other camouflaged shooters): a dashed

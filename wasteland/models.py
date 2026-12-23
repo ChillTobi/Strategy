@@ -84,7 +84,7 @@ class UnitModel:
     #: propeller aircraft (section 75): ``(x, y, z, radius)`` of every propeller, facing
     #: forward; the view draws them spinning (:meth:`SpriteBank.prop`)
     props: List[Tuple[float, float, float, float]] = field(default_factory=list)
-    #: a support ship's slewing deck crane (section 94): drawn by the view on the
+    #: a support ship's slewing deck crane (section 95): drawn by the view on the
     #: pedestal of the ``"crane"`` variant (Constructor mode)
     crane: Optional["CraneModel"] = None
 
@@ -123,13 +123,13 @@ class BuildingModel:
     tool_points: List[Tuple[float, float, float]] = field(default_factory=list)
     overlays: Dict[str, Model] = field(default_factory=dict)
     fire_points: List[Tuple[float, float, float]] = field(default_factory=list)
-    #: the Main Dock's slewing repair crane (section 94), drawn by the view on its mast
+    #: the Main Dock's slewing repair crane (section 95), drawn by the view on its mast
     crane: Optional["CraneModel"] = None
 
 
 @dataclass
 class CraneSlide:
-    """A part that travels along a crane's boom (section 94): ``model`` at its inner
+    """A part that travels along a crane's boom (section 95): ``model`` at its inner
     stop, moved out by ``share`` of the extension.  ``over``: it rides on the boom
     (a trolley saddle, drawn over the top) instead of sliding out of it (a
     telescopic section, drawn under it).  ``shade`` is a plain stand-in whose
@@ -142,7 +142,7 @@ class CraneSlide:
 
 @dataclass
 class CraneModel:
-    """A slewing repair crane on a building or a ship's deck (section 94, view only).
+    """A slewing repair crane on a building or a ship's deck (section 95, view only).
 
     ``top`` is the rotating superstructure (house, cab, counterweight, boom), its
     slewing axis at (0, 0) and the boom along ``+x`` - rendered per rotation like a
@@ -392,12 +392,6 @@ def _humanoid(f, P, kind: str, stride: float = 0.0, kneel: bool = False) -> Mode
         _ghillie(m, P, coal, hip, top)
     elif kind == "flame":
         _fuel_tanks(m, P, coal, hip, top)
-    elif kind == "mutant":
-        # sand-coloured bedroll and charge satchel on the back
-        m.add(box_at(-3.4, -2.0, hip + 0.8, -1.3, 2.0, top - 0.3, mix(P.cloth, P.khaki, 0.5)))
-        m.add(box_at(-3.7, -1.2, hip + 0.4, -3.3, 1.2, hip + 2.6, P.rust3))
-        for y in (-1.0, 1.0):
-            m.add(_spike((-3.4, y, top - 0.8), (-5.0, y * 1.5, top + 0.6), 0.5, P.metal2))
     else:
         m.add(box_at(-2.6, -1.6, hip + 1.2, -1.3, 1.6, top - 0.3, P.dark if coal else P.cloth))
     # neck + head
@@ -430,13 +424,6 @@ def _humanoid(f, P, kind: str, stride: float = 0.0, kneel: bool = False) -> Mode
             # welding mask flipped up over the forehead
             m.add(box_at(0.4, -1.2, top + 2.2, 1.6, 1.2, top + 3.3, P.gun))
             m.add(box_at(1.45, -0.8, top + 2.5, 1.7, 0.8, top + 2.9, (60, 130, 90), shine=0.6))
-        elif kind == "mutant":
-            # bald, sand-grey head with bone horns and heavy goggles
-            m.add(box_at(-1.0, -1.1, top + 2.3, 1.0, 1.1, top + 2.6, mix(P.skin, P.khaki, 0.5)))
-            for y in (-1.0, 1.0):
-                m.add(_spike((0.0, y, top + 2.4), (-0.4, y * 1.5, top + 4.2), 0.55, P.white))
-            m.add(box_at(1.0, -1.3, top + 1.0, 1.6, 1.3, top + 1.9, (30, 26, 20)))
-            m.add(box_at(1.5, -1.0, top + 1.2, 1.75, 1.0, top + 1.7, (200, 150, 40), shine=0.7))
         elif kind != "flame":
             m.add(box_at(-1.0, -0.35, top + 2.4, 1.0, 0.35, top + 3.6, P.dark))
         m.add(box_at(1.05, -0.9, top + 1.2, 1.3, 0.9, top + 1.6, (40, 40, 40), shine=0.6))
@@ -473,11 +460,6 @@ def _humanoid(f, P, kind: str, stride: float = 0.0, kneel: bool = False) -> Mode
     elif kind == "flame":
         _gas_mask(m, P, top)
         _flame_gun(m, P, coal, top)
-    elif kind == "mutant":
-        # crude heavy rifle and a long knife on the belt
-        m.add(beam((-0.6, 1.5, top - 2.0), (6.4, 1.2, top - 2.3), 1.0, 1.3, P.gun))
-        m.add(box_at(1.0, 1.0, top - 3.6, 2.2, 1.7, top - 2.4, P.rust3))
-        m.add(beam((1.0, -2.4, hip + 0.7), (2.6, -2.7, hip - 1.9), 0.5, 0.3, P.metal2))
     elif kind == "mortar":
         # the mortar carried on the move: tube slung over the shoulder, baseplate on the back
         m.add(beam((-0.4, 1.5, top - 2.0), (4.6, 1.3, top - 2.2), 0.7, 0.9, P.gun))
@@ -638,9 +620,168 @@ def _infantry(f, P, kind) -> UnitModel:
     body = _humanoid(f, P, kind, kneel=kind == "sniper").scale(k)
     walk = [_humanoid(f, P, kind, 0.45).scale(k), _humanoid(f, P, kind, -0.45).scale(k)]
     mx, mz = {"soldier": (6.0, 7.6), "rocket": (6.0, 11.0), "medic": (4.2, 8.0),
-              "engineer": (4.2, 7.9), "sniper": (8.1, 6.5), "flame": (7.0, 7.6),
-              "mutant": (6.4, 7.6)}[kind]
+              "engineer": (4.2, 7.9), "sniper": (8.1, 6.5), "flame": (7.0, 7.6)}[kind]
     return UnitModel(body=body, walk=walk, muzzle=(mx * k, mz * k))
+
+
+# -- Sand Mutant (section 94) ---------------------------------------------------
+
+_MUT_SKIN = (164, 158, 112)         # sallow, sand-grey hide
+_MUT_SKIN2 = (132, 122, 84)
+_MUT_CLOAK = (204, 168, 112)        # sun-bleached rags, close to the sand
+_MUT_CLOAK2 = (166, 132, 84)
+_MUT_EYE = (255, 186, 60)
+
+
+def _mutant_head(m: Model, P, x: float, z: float) -> None:
+    """Heavy-jawed head at (x, 0, z): horns, glowing goggles, a filter mask, team head wrap."""
+    m.add(hull([(x + dx, y, z + dz) for dx, w, dz in ((-1.5, 1.2, 0.2), (1.2, 1.1, 0.0),
+                                                      (-1.6, 1.4, 1.9), (1.4, 1.35, 1.8),
+                                                      (-0.9, 0.9, 3.1), (0.8, 0.9, 2.9))
+                for y in (-w, w)], _MUT_SKIN, outline=False))
+    m.add(box_at(x - 1.7, -1.45, z + 1.9, x + 0.5, 1.45, z + 2.7, (0, 0, 0), team=True,
+                 outline=False))
+    for s in (-1, 1):
+        m.add(_part_flat(cyl_between((x - 0.5, s * 1.1, z + 2.3), (x - 0.7, s * 2.5, z + 3.3),
+                                     0.62, 5, P.bone, r1=0.45)))
+        m.add(_part_flat(_spike((x - 0.7, s * 2.5, z + 3.2), (x + 0.5, s * 2.9, z + 5.4), 0.5,
+                                P.bone)))
+        m.add(box_at(x + 1.2, s * 0.75 - 0.5, z + 1.25, x + 1.85, s * 0.75 + 0.5, z + 2.1,
+                     _MUT_EYE, emissive=True, outline=False))
+    m.add(box_at(x + 0.9, -0.8, z - 0.1, x + 2.1, 0.8, z + 0.9, (74, 66, 54), outline=False))
+
+
+def _part_flat(p: Part) -> Part:
+    """``p`` without edge lines (small details turn black with them)."""
+    p.outline = False
+    return p
+
+
+def _mutant_rifle(m: Model, P, x: float, y: float, z: float, pitch: float = 0.0) -> None:
+    """The crude heavy rifle: rag-wrapped barrel, drum magazine, scrap muzzle brake."""
+    def at(d, h=0.0):
+        return (x + d, y, z + h + d * pitch)
+    m.add(_part_flat(beam(at(-3.0), at(1.4), 1.0, 1.5, P.wood)))
+    m.add(_part_flat(beam(at(1.0, 0.1), at(7.0, 0.1), 0.8, 0.9, (78, 74, 70))))
+    m.add(_part_flat(beam(at(3.0, 0.1), at(4.9, 0.1), 1.15, 1.25, _MUT_CLOAK2)))
+    m.add(_part_flat(beam(at(6.6, 0.1), at(8.0, 0.1), 1.4, 1.3, P.rust3)))
+    m.add(_part_flat(cyl_between((x + 1.6, y - 0.7, z - 1.0 + 1.6 * pitch),
+                                 (x + 1.6, y + 0.7, z - 1.0 + 1.6 * pitch), 1.15, 7, P.rust)))
+
+
+def _mutant_figure(P, stride: float = 0.0) -> Model:
+    """The Sand Mutant upright, facing +x: a hunched hulk in a ragged desert cloak, one arm
+    swollen and grown with bone spurs."""
+    m = Model()
+    hip = 5.2
+    for s, swing in ((-1, stride), (1, -stride)):
+        dx = math.sin(swing) * hip
+        knee = (0.9 + dx * 0.55, s * 1.7, 2.9)
+        foot = (dx, s * 1.8, 0.6)
+        m.add(_part_flat(beam((-0.3, s * 1.4, hip + 0.4), knee, 2.1, 2.2, P.pants)))
+        m.add(_part_flat(beam(knee, foot, 1.5, 1.6, _MUT_CLOAK2)))
+        m.add(box_at(dx - 1.1, s * 1.8 - 1.0, 0.0, dx + 1.8, s * 1.8 + 1.0, 1.2, (70, 54, 40),
+                     outline=False))
+    # barrel chest leaning forward
+    m.add(hull([(x, y, z) for x, w, z in ((-1.5, 1.9, hip), (1.4, 1.9, hip),
+                                          (-1.8, 3.0, hip + 4.4), (2.2, 2.7, hip + 3.8),
+                                          (-0.6, 2.3, hip + 5.6), (1.6, 2.0, hip + 5.2))
+                for y in (-w, w)], _MUT_SKIN))
+    m.add(box_at(-1.7, -2.1, hip - 0.1, 1.6, 2.1, hip + 1.0, (92, 66, 42), outline=False))
+    m.add(_part_flat(beam((1.9, -2.2, hip + 4.4), (1.5, 1.7, hip + 0.8), 0.9, 0.5, P.rust3)))
+    # ragged cloak over the back, three torn tails
+    m.add(hull([(-1.2, -2.9, hip + 5.0), (-1.2, 2.9, hip + 5.0), (0.2, -2.0, hip + 5.9),
+                (0.2, 2.0, hip + 5.9), (-3.4, -2.7, hip + 3.2), (-3.4, 2.7, hip + 3.2),
+                (-2.8, -2.6, hip + 0.2), (-2.8, 2.6, hip + 0.2)], _MUT_CLOAK))
+    for i, y in enumerate((-1.9, 0.0, 1.9)):
+        m.add(hull([(-2.5, y - 0.95, hip + 0.6), (-2.5, y + 0.95, hip + 0.6),
+                    (-3.3, y - 0.9, hip + 0.8), (-3.3, y + 0.9, hip + 0.8),
+                    (-3.6 - stride * (i - 1), y, hip - (3.0, 3.8, 2.4)[i])],
+                   _MUT_CLOAK2 if i % 2 else _MUT_CLOAK, outline=False))
+    m.add(box_at(-4.3, -1.3, hip + 1.6, -3.2, 1.3, hip + 3.4, P.rust, outline=False))   # charges
+    m.add(box_at(-4.5, -0.4, hip + 2.2, -4.2, 0.4, hip + 2.9, (255, 80, 50), emissive=True,
+                 outline=False))
+    top = hip + 4.9
+    # the swollen arm (-y) with bone spurs and a team-coloured band
+    m.add(_part_flat(dome(2.0, 1.8, 8, 2, _MUT_SKIN2, x=0.0, y=-3.3, z=top - 1.0)))
+    m.add(_part_flat(beam((0.1, -3.5, top - 0.4), (1.7, -3.4, top - 3.2), 2.0, 2.0, _MUT_SKIN2)))
+    m.add(_part_flat(beam((1.6, -3.4, top - 3.0), (4.4, -0.6, top - 3.0), 1.8, 1.8, _MUT_SKIN)))
+    m.add(box_at(-1.2, -4.75, top - 1.7, 1.5, -2.6, top - 0.8, (0, 0, 0), team=True,
+                 outline=False))
+    for x, z1 in ((-0.9, 2.6), (0.5, 2.3)):
+        m.add(_part_flat(_spike((x, -3.6, top + 0.4), (x - 0.5, -4.8, top + z1), 0.6, P.bone)))
+    # the other arm on the grip, a scrap shoulder plate
+    m.add(_part_flat(beam((0.0, 2.9, top - 0.3), (0.9, 3.0, top - 2.9), 1.4, 1.4, _MUT_SKIN)))
+    m.add(_part_flat(beam((0.9, 3.0, top - 2.8), (2.2, 1.7, top - 3.0), 1.3, 1.3, _MUT_SKIN)))
+    m.add(box_at(-1.3, 2.2, top - 0.5, 1.3, 4.0, top + 0.5, P.plate, outline=False))
+    _mutant_head(m, P, 1.7, top + 0.1)
+    _mutant_rifle(m, P, 0.6, 1.4, top - 2.9)
+    return m
+
+
+def _mutant_prone(P, reach: float = 0.0) -> Model:
+    """Dug in: flat in its scrape under a sand-strewn cloak - only the horned head, the
+    shoulders, the elbows and the rifle on the lip stick out.  ``reach`` (-1..1) moves the
+    elbows for the crawl."""
+    m = Model()
+    # the cloak: from the shoulders down into the sand
+    m.add(hull([(2.2, -2.9, 0.3), (2.2, 2.9, 0.3), (1.6, -1.9, 2.9), (1.6, 1.9, 2.9),
+                (-1.6, -3.3, 0.0), (-1.6, 3.3, 0.0), (-1.8, 0.0, 3.0), (-6.8, -2.0, 0.0),
+                (-6.8, 2.0, 0.0), (-5.6, 0.0, 1.3)], _MUT_CLOAK, outline=False))
+    for x, y, r, h in ((-0.4, -1.6, 1.2, 3.2), (-2.8, 1.0, 1.4, 2.8), (-4.4, -0.8, 1.2, 2.0)):
+        m.add(_part_flat(hull([(x - r, y, h - 1.2), (x + r, y, h - 1.0), (x, y - r * 0.8, h - 1.1),
+                               (x, y + r * 0.8, h - 1.1), (x, y, h + 0.1)],
+                              _MUT_CLOAK2)))
+    m.add(box_at(-0.7, -2.2, 2.2, 0.3, 2.2, 3.15, (0, 0, 0), team=True, outline=False))
+    for s in (-1, 1):
+        d = reach * s * 1.3
+        m.add(_part_flat(beam((1.4, s * 2.6, 1.6), (3.4 + d, s * 3.5, 0.6), 1.6, 1.5,
+                              _MUT_SKIN2 if s < 0 else _MUT_SKIN)))
+        m.add(_part_flat(beam((3.4 + d, s * 3.5, 0.7), (6.0 + d * 0.6, s * 1.2, 1.1), 1.3, 1.3,
+                              _MUT_SKIN)))
+    for x in (0.0, 1.3):
+        m.add(_part_flat(_spike((x, -2.4, 2.0), (x - 0.7, -3.7, 3.9), 0.6, P.bone)))
+    _mutant_head(m, P, 3.0, 1.2)
+    _mutant_rifle(m, P, 5.2, 1.3, 1.5, 0.03)
+    return _sunk(m, 0.0)
+
+
+def _sunk(model: Model, depth: float) -> Model:
+    """``model`` lowered by ``depth`` and cut off at the ground (a figure half in the sand)."""
+    out = Model()
+    for p in model.move(0.0, 0.0, -depth).parts:
+        zs = [v[2] for v in p.verts]
+        if max(zs) <= 0.15:
+            continue
+        if min(zs) >= 0.0:
+            out.add(p)
+            continue
+        pts = [v for v in p.verts if v[2] >= 0.0]
+        for face in p.faces:
+            for i, a in enumerate(face):
+                va, vb = p.verts[a], p.verts[face[(i + 1) % len(face)]]
+                if va[2] * vb[2] < 0.0:
+                    t = va[2] / (va[2] - vb[2])
+                    pts.append((va[0] + (vb[0] - va[0]) * t, va[1] + (vb[1] - va[1]) * t, 0.0))
+        out.add(hull(pts, p.color, team=p.team, shine=p.shine, emissive=p.emissive,
+                     outline=p.outline))
+    return out
+
+
+def _sand_mutant(f, P) -> UnitModel:
+    """Sand Mutant (section 94).  Variants: ``dug`` (lying in its scrape), ``crawl1`` /
+    ``crawl2`` (moving dug in), ``dig1`` / ``dig2`` (knee / waist deep while it digs)."""
+    k = 1.15
+    stand = _mutant_figure(P)
+    return UnitModel(body=stand.scale(k),
+                     walk=[_mutant_figure(P, s).scale(k) for s in (0.5, -0.5)],
+                     muzzle=(8.6 * k, 7.3 * k),
+                     variants={"dug": _mutant_prone(P).scale(k),
+                               "crawl1": _mutant_prone(P, 1.0).scale(k),
+                               "crawl2": _mutant_prone(P, -1.0).scale(k),
+                               "dig1": _sunk(stand, 3.0).scale(k),
+                               "dig2": _sunk(stand, 6.4).scale(k)},
+                     lazy_variants=("crawl1", "crawl2", "dig1", "dig2"))
 
 
 def _mortar_team(f, P) -> UnitModel:
@@ -2238,7 +2379,7 @@ def _tyres(H: _Hull, xs: List[float], z: float) -> None:
 
 
 # ---------------------------------------------------------------------------
-# slewing repair cranes (section 94): the Main Dock's tower crane, the support
+# slewing repair cranes (section 95): the Main Dock's tower crane, the support
 # ship's telescopic deck crane
 # ---------------------------------------------------------------------------
 
@@ -2329,7 +2470,7 @@ def _lattice(m: Model, xa: float, xb: float, half: float, zb: float, za: float, 
 
 
 def _dock_crane(f, P) -> CraneModel:
-    """The Main Dock's repair crane (section 94): a tower crane top - machinery
+    """The Main Dock's repair crane (section 95): a tower crane top - machinery
     house, counter-jib with its ballast, cab, tower head with tie rods and a lattice
     jib with a telescopic outer length: the trolley runs out, the inner jib slides
     out of the outer one under it, and the hook comes down over the ship.
@@ -2451,7 +2592,7 @@ DECK_BOOM_STEP = 10.6
 
 
 def _deck_crane(f, P, zp: float) -> CraneModel:
-    """The support ship's deck crane (section 94): a slewing house with a cab, a
+    """The support ship's deck crane (section 95): a slewing house with a cab, a
     counterweight and an A-frame on the pedestal (top at ``zp``) and a four-section
     telescopic boom, stowed along the catwalk and run out over the work.
     Coalition: hazard yellow and white sections with dark collars, a red head;
@@ -2582,7 +2723,7 @@ def _oil_tanker(f, P) -> UnitModel:
             m.add(cyl_between((cx - 2.2, cy, dz + r), (cx + 2.2, cy, dz + r), r, 8, col))
         m.add(_barrel(-7.2, 5.6, dz, P, P.olive, r=1.1, h=2.4))
         m.add(_barrel(-7.0, 3.4, dz, P, r=1.1, h=2.4))
-    # deck crane (section 94): in Constructor mode (variant "crane", section 69) the
+    # deck crane (section 95): in Constructor mode (variant "crane", section 69) the
     # pedestal on the centreline carries the slewing crane the view draws
     # (``UnitModel.crane``); in Tanker mode a low, capped pedestal stub
     craneb = P.hazard if coal else P.rust3
@@ -3114,7 +3255,7 @@ def _harbor(f, P):
     kerbs, bollards and tyre fenders, sand drifting onto it, a warehouse with a
     corrugated roof and roller door, stacked containers, the lattice mast of the
     slewing repair crane in the middle of the yard (its top turns: ``crane``,
-    section 94), a repair berth with a boat on keel blocks, plate stacks and gas
+    section 95), a repair berth with a boat on keel blocks, plate stacks and gas
     bottles, fuel drums; the cannon turret on its plinth.  Raiders: rust, patch
     panels and scrap.  The view adds the
     water's foam, the fenders' shade and the sand spilling onto the land round
@@ -3438,7 +3579,7 @@ _UNIT_BUILDERS = {
     "engineer": lambda f, P: _infantry(f, P, "engineer"),
     "recon_scanner": _recon_scanner,
     "flamethrower": lambda f, P: _infantry(f, P, "flame"),
-    "sand_mutant": lambda f, P: _infantry(f, P, "mutant"),
+    "sand_mutant": _sand_mutant,
     "catapult_truck": _catapult_truck,
 }
 

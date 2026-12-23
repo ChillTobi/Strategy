@@ -528,7 +528,7 @@ class Entity:
             if turret and self.kind == "unit":
                 self.turret_angle = turn_toward(self.turret_angle, self.angle, 4.0 * dt)
             elif turret and self.rest_angle is not None:
-                # the Main Dock's cannon swings back to face outside (section 95)
+                # the Main Dock's cannon swings back to face outside (section 96)
                 self.turret_angle = turn_toward(self.turret_angle, self.rest_angle,
                                                 BUILDING_REST_RATE * dt)
             return
@@ -4763,7 +4763,7 @@ class Building(Entity):
         self.free_unit_given = False
         self.free_unit_id: Optional[int] = None   # the free unit it spawned (refinery)
         self.in_water = False       # stands (partly) in the water: dock for ships (section 45)
-        #: Main Dock: where its idle cannon points (``world.dock_rest_angle``, section 95)
+        #: Main Dock: where its idle cannon points (``world.dock_rest_angle``, section 96)
         self.rest_angle: Optional[float] = None
         self.scan_t = (eid % 12) * SIM_DT   # repair station: next look for idle units on the pad
         # -- feature update 3 (ARCHITECTURE.md section 10) ---------------------
@@ -4813,7 +4813,7 @@ class Building(Entity):
                "garrison_t",
                # naval update (section 45)
                "in_water",
-               # the dock cannon's resting direction (section 95)
+               # the dock cannon's resting direction (section 96)
                "rest_angle")
     _TUPLE_FIELDS = ("rally", "dock")
 

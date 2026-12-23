@@ -1,4 +1,4 @@
-"""Section 94: the slewing repair cranes - the Main Dock's tower crane and the support
+"""Section 95: the slewing repair cranes - the Main Dock's tower crane and the support
 ship's telescopic deck crane are model parts (rendered per heading like a turret) the
 view animates: slew with easing, run out, lower the hook, weld, hoist, park.  View
 state only: nothing of it is in the simulation."""

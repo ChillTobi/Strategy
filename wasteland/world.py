@@ -711,7 +711,7 @@ class World(StormMixin, BridgeMixin):
         return b
 
     def dock_rest_angle(self, b: Building) -> float:
-        """Where the Main Dock's idle cannon points (section 95): away from the dock.
+        """Where the Main Dock's idle cannon points (section 96): away from the dock.
 
         It stands in the north-east corner, so only north, north-east and east keep the
         barrel off the yard and the roof; of these the one with the most water in front
@@ -10842,7 +10842,7 @@ class World(StormMixin, BridgeMixin):
                 b = Building.from_dict(ed)
                 w.entities[b.id] = b
                 w._occupy(b)
-                if b.role == "harbor" and b.rest_angle is None:     # (a save before section 95)
+                if b.role == "harbor" and b.rest_angle is None:     # (a save before section 96)
                     b.rest_angle = w.dock_rest_angle(b)
             else:
                 u = Unit.from_dict(ed)

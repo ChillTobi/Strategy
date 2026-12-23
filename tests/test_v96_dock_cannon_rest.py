@@ -1,4 +1,4 @@
-"""Section 95: the Main Dock's idle cannon points away from the dock, to the water."""
+"""Section 96: the Main Dock's idle cannon points away from the dock, to the water."""
 import json
 import math
 

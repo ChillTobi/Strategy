@@ -4804,12 +4804,12 @@ at the Dock (call it now Main Dock)".
   stays `harbor` (saves, tests, AI).
 - `World.harbor_repair` stores `Building.dock_fix_ids` / `dock_fix_t` (not saved) for the ships it
   mended this tick; `view._draw_dock_repairs` draws two welding arcs from the dock's roof to each
-  such ship plus glow and sparks, for `REPAIR_FLASH` seconds after the last tick. (Since section 94 the
+  such ship plus glow and sparks, for `REPAIR_FLASH` seconds after the last tick. (Since section 95 the
   dock's slewing crane does this.)
 Tests: `tests/test_v55_sea_rig_bars.py` (the last two tests).
 
 ### 59.2 Repairs with a crane
-(Replaced by the slewing crane models of section 94.)
+(Replaced by the slewing crane models of section 95.)
 Request: "Use a crane for repair". `view._crane` draws a tower crane: a lattice mast, a horizontal jib with counter-jib,
 counterweight and cab, a trolley and a cable down to the hook. The Main
 Dock's crane stands on its roof, its jib reaches over each ship it is mending and the hook comes down, where the
@@ -5360,7 +5360,7 @@ the Trophy System also protects ships. Role ids stay (`oil_tanker`, `corvette`, 
   (`TANK_MODE_HARBOR_REASON`). `UnitDef.crane_ship_repair` (15 hp/s): `World.crane_ship_repair`
   heals own damaged ships (not itself) within `CRANE_SHIP_REPAIR_RANGE` (3 tiles) for
   `CRANE_SHIP_REPAIR_COST` of the harbor repair price; `Unit.crane_fix_ids` drives the view's
-  welding beams (`_draw_ship_crane_repairs`; since section 94 the deck crane of the view).
+  welding beams (`_draw_ship_crane_repairs`; since section 95 the deck crane of the view).
 * **Cannon Tower in the water**: `BuildingDef.water_mode = "dual"`: a naval builder (the crane)
   places it on all-water tiles like `"sea"`, a bulldozer on land as before. `naval_cost` = cost +
   `WATER_TOWER_EXTRA` (300) per faction. Placement refuses a land builder on water
@@ -6216,14 +6216,33 @@ Open:
   `test_v59_ai_convoy` (seed 5) fail since section 89, with and without it: the Coalition builds no
   naval refinery and so no sea oil rig in 15 minutes.
 
-## 94. Repair cranes of the Main Dock and the support ship
+## 94. Sand Mutant graphics
+
+Drawing only; no rule, save or AI change.
+
+- **Figure** (`models._mutant_figure`, `_sand_mutant`): its own model instead of the shared
+  `_humanoid`: hunched, sand-grey hide, ragged cloak, one swollen arm with bone spurs, horns,
+  glowing goggles, team-coloured head wrap and arm band. Small parts have no edge lines
+  (`_part_flat`), which would turn them black at game size.
+- **Dug in**: variant `dug` is a lying pose (`_mutant_prone`) under a sand-strewn cloak;
+  `crawl1` / `crawl2` move the elbows while it crawls. `dig1` / `dig2` are the standing figure
+  sunk into the ground (`_sunk` cuts the model off at z = 0). `WorldRenderer._dig_stage` picks
+  the stage from `dig_t`, in reverse when it climbs out.
+- **Sand** (`sprites.scrape_sprite`, `SpriteBank.scrape`): a small height field per rotation - a
+  scooped-out bed in an uneven rim, lit from the terrain's light, with soft edges; `crawl` adds the
+  furrow behind. It is drawn under the body for everybody who sees the unit (the old flat mound
+  was an overlay for the owner only). A dug-in mutant casts no figure shadow.
+- An own hidden mutant is drawn at `DUG_ALPHA` in the sand (`HIDDEN_ALPHA` otherwise). Digging
+  throws up dust, crawling leaves a little.
+
+## 95. Repair cranes of the Main Dock and the support ship
 
 Request: "The repair crane of the dock and tanker looks weird improve the graphics and animation".
 The crane of section 59.2 (`view._crane`) was a flat side elevation drawn with 1 px lines on the
 top-down scene, and only while something was repaired. It is replaced by a real model part,
 rendered by `render3d` like a turret, and animated by the view. View only: no rule, no saved state
 and nothing of the lockstep simulation changed (`world.py` / `entities.py` are untouched).
-Tests: `tests/test_v94_repair_crane.py`, `tests/test_v55_sea_rig_bars.py` (the last test).
+Tests: `tests/test_v95_repair_crane.py`, `tests/test_v55_sea_rig_bars.py` (the last test).
 
 **What is model** (`models.CraneModel` / `CraneSlide`, `BuildingModel.crane`, `UnitModel.crane`):
 `top` is the rotating superstructure with the boom along `+x` and the slewing axis at the origin,
@@ -6328,7 +6347,7 @@ completion / the mode switch without an erecting animation (beacon only); the ji
 by anything on the ground and flies under aircraft; its shadow is projected on the ground plane,
 so on roofs and decks it lies a little off.
 
-## 95. The Main Dock's cannon faces outside
+## 96. The Main Dock's cannon faces outside
 
 Request: "The cannon of the dock shall point always outside". A building turret kept the direction
 of its last shot, and a new one always started pointing down the screen, over the yard. The dock's cannon
@@ -6337,4 +6356,4 @@ directions in which the barrel leaves the dock), whichever has the largest share
 7 tiles; north-east on a tie. `Building.rest_angle` holds it (saved; computed on load for older
 saves). `spawn_building` starts the turret there, and without a target it turns back at
 `BUILDING_REST_RATE`. While it has a target it aims at it, whatever the direction. Other building
-turrets are unchanged (`rest_angle` None). Tests: `tests/test_v95_dock_cannon_rest.py`.
+turrets are unchanged (`rest_angle` None). Tests: `tests/test_v96_dock_cannon_rest.py`.
