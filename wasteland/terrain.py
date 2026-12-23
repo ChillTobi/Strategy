@@ -29,6 +29,7 @@ import pygame
 from .mapgen import (BRIDGE, CLIFF, RAMP, DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
                      GameMap, Ruin)
 from .mapgen import (LEVEL_LIFT, LEVEL_Z, MAX_LEVEL, RAMP_E, RAMP_N, RAMP_S, RAMP_W)
+from .mapgen import SCENERY_DUNE, SCENERY_FOREST, SCENERY_WRECKS
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
 CHUNK = 512                 # chunk size in px (multiple of TILE)
@@ -59,6 +60,12 @@ MINIMAP_COLORS = {
     BRIDGE: (52, 92, 104),  # the deck is drawn as a sprite over the water
     CLIFF: (92, 80, 66), RAMP: (140, 118, 88),
 }
+#: scenery on the minimap / preview (section 102): (colour, share of it over the tile's own)
+SCENERY_COLORS = {SCENERY_DUNE: ((232, 204, 146), 0.6), SCENERY_FOREST: ((74, 72, 46), 0.6),
+                  SCENERY_WRECKS: ((112, 58, 38), 0.55)}
+
+#: decals that lie flat on the ground (under every standing one, section 102)
+FLAT_DECALS = frozenset(("crater", "scorch"))
 
 #: tiles drawn as water: a bridge deck (standing or fallen) is a dynamic
 #: sprite of view.py over the water, so its fall / rebuild never touches the
@@ -323,6 +330,11 @@ def plateau_shade(k: float, tt: int, lv, i: int, w: int, h: int) -> float:
     return k * (1.0 + 0.10 * L)
 
 
+def scenery_tint(c, kind: int) -> Color:
+    """Minimap / preview colour of a tile coloured ``c`` under scenery ``kind``."""
+    return _mix(c, *SCENERY_COLORS[kind]) if kind in SCENERY_COLORS else c
+
+
 def _scale_color(c, k: float) -> Color:
     return (max(0, min(255, int(c[0] * k))), max(0, min(255, int(c[1] * k))),
             max(0, min(255, int(c[2] * k))))
@@ -512,6 +524,13 @@ class TerrainRenderer:
         self._has_shallow = any(getattr(game_map, "shallow", b""))
         self._init_landmarks()
         self._place_decals(random.Random(self._rng_seed))
+        #: section 102: dunes, dead forests and wreck fields (generator 8)
+        self._scenery = bytes(game_map.scenery)
+        self._has_dunes = SCENERY_DUNE in self._scenery
+        self._scenery_ground = any(k in self._scenery for k in (SCENERY_FOREST, SCENERY_WRECKS))
+        self._decal_reach = 64          # px a decal may reach from its anchor
+        if self._has_dunes or self._scenery_ground:
+            self._place_scenery_decals()
 
     # ------------------------------------------------------------------
     # public API
@@ -1007,11 +1026,13 @@ class TerrainRenderer:
             pygame.draw.circle(s, (*rng.choice(((120, 60, 30), (20, 18, 16))), 120), (x, y), rng.randint(1, 3))
         return s, (-int(c), -int(c) - 8)
 
-    def _make_tree(self, rng):
-        """Dead, leafless tree with its shadow."""
-        s = pygame.Surface((64, 64), pygame.SRCALPHA)
-        bx, by = 26, 52
-        hgt = rng.uniform(20, 30)
+    def _make_tree(self, rng, size: float = 0.0):
+        """Dead, leafless tree with its shadow (``size``: the trees of a dead forest, of this
+        relative height and with a stouter trunk; 0 = the classic scattered ones)."""
+        k = 32 if size else 0
+        s = pygame.Surface((64 + k, 64 + k), pygame.SRCALPHA)
+        bx, by = 26 + k // 2, 52 + k * 3 // 4
+        hgt = rng.uniform(20, 30) * (size or 1.0)
         segs = []
 
         def branch(x, y, z, ang, ln, width, depth):
@@ -1028,6 +1049,8 @@ class TerrainRenderer:
         # fix the trunk to grow straight up
         (x, y, _), (x2, y2, z2), wdt = segs[0]
         segs[0] = ((bx, by, 0), (bx + rng.uniform(-2, 2), by, hgt * 0.55), 3)
+        if k:
+            segs[0] = ((bx, by, 0), (x2, y2, z2), 4)    # right up to its branches
         for (a, b, wdt) in segs:  # shadow on the ground
             pa = (a[0] + a[2] * SHADOW_DX * 1.4, a[1] + a[2] * SHADOW_DY * 1.4)
             pb = (b[0] + b[2] * SHADOW_DX * 1.4, b[1] + b[2] * SHADOW_DY * 1.4)
@@ -1099,6 +1122,78 @@ class TerrainRenderer:
                 pygame.draw.polygon(s, _scale_color(col, 0.7), top, 1)
                 pygame.draw.line(s, _scale_color(col, 0.6), (x - r, y - 4), (x + r, y - 4), 1)
         return s, (-20, -26)
+
+    def _make_log(self, rng):
+        """A stump or a fallen trunk (dead forests)."""
+        s = pygame.Surface((48, 32), pygame.SRCALPHA)
+        cx, cy = 24, 18
+        col = rng.choice(((92, 76, 58), (104, 90, 74), (76, 64, 54)))
+        if rng.random() < 0.4:                  # a stump
+            pygame.draw.ellipse(s, (0, 0, 0, 70), (cx - 3, cy - 2, 13, 8))
+            pygame.draw.rect(s, _scale_color(col, 0.75), (cx - 3, cy - 5, 7, 7))
+            pygame.draw.ellipse(s, _scale_color(col, 1.45), (cx - 3, cy - 7, 7, 5))
+            pygame.draw.ellipse(s, _scale_color(col, 0.9), (cx - 2, cy - 6, 4, 2))
+            return s, (-cx, -cy)
+        a, ln = rng.uniform(-0.6, 0.6), rng.uniform(9, 15)
+        dx, dy = math.cos(a) * ln, math.sin(a) * ln * 0.7
+        p, q = (cx - dx, cy - dy), (cx + dx, cy + dy)
+        pygame.draw.line(s, (0, 0, 0, 75), (p[0] + 2, p[1] + 3), (q[0] + 3, q[1] + 3), 4)
+        pygame.draw.line(s, _scale_color(col, 0.8), p, q, 4)
+        pygame.draw.line(s, _scale_color(col, 1.4), (p[0], p[1] - 1), (q[0], q[1] - 1), 1)
+        for f in (0.3, 0.7):                    # broken branches
+            x, y = p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f
+            pygame.draw.line(s, col, (x, y), (x + rng.uniform(-5, 5), y - rng.uniform(3, 7)), 1)
+        return s, (-cx, -cy)
+
+    def _make_hulk(self, rng):
+        """Burnt-out tank: a wide hull on its tracks, the turret askew or blown off."""
+        s = pygame.Surface((72, 72), pygame.SRCALPHA)
+        c = 36
+        ang = rng.uniform(0, 2 * math.pi)
+        body = _mix(rng.choice(((94, 62, 42), (86, 80, 58), (74, 66, 58))), (32, 29, 27), 0.45)
+
+        def rect(lx0, ly0, lx1, ly1, a, ox=0.0, oy=0.0):
+            ca, sa = math.cos(a), math.sin(a)
+            return [(c + ox + x * ca - y * sa, c + 6 + oy + x * sa + y * ca)
+                    for x, y in ((lx0, ly0), (lx1, ly0), (lx1, ly1), (lx0, ly1))]
+        s.blit(_radial(26, (14, 12, 10), 150, 1.1), (c - 27, c - 20))
+        L, W = rng.uniform(14, 16), rng.uniform(8.5, 9.5)
+        pygame.draw.polygon(s, (0, 0, 0, 85), [(x + 5, y + 5) for x, y in rect(-L, -W, L, W, ang)])
+        for side in (-1, 1):                    # tracks (one may be thrown off)
+            y0, y1 = sorted((side * W, side * (W - 4)))
+            draw_prism(s, rect(-L, y0, L, y1, ang), 0, 6.0, (38, 35, 33))
+        draw_prism(s, rect(-L * 0.92, -W + 3.5, L * 0.92, W - 3.5, ang), 2, 9.0, body)
+        blown = rng.random() < 0.4
+        ta = ang + rng.uniform(-1.2, 1.2)
+        ox, oy, z = (rng.uniform(-9, 9), 13.0, 0.0) if blown else (0.0, 0.0, 9.0)
+        if blown:
+            hole = [(x, y - 9 * HEIGHT_SCALE) for x, y in rect(-4, -4, 4, 4, ang)]
+            pygame.draw.polygon(s, (12, 11, 10), hole)
+        draw_prism(s, rect(-6, -5, 6, 5, ta, ox, oy), z, z + 6.0, _scale_color(body, 0.95))
+        gx, gy = c + ox + math.cos(ta) * 6, c + 6 + oy + math.sin(ta) * 6 - (z + 3) * HEIGHT_SCALE
+        pygame.draw.line(s, _scale_color(body, 0.6), (gx, gy),
+                         (gx + math.cos(ta) * 13, gy + math.sin(ta) * 13 + 2), 2)
+        for _ in range(5):                      # rust and soot
+            pygame.draw.circle(s, (*rng.choice(((122, 62, 32), (18, 16, 15))), 110),
+                               (c + rng.uniform(-10, 10), c + rng.uniform(-6, 6)), rng.randint(1, 3))
+        return s, (-c, -c - 6)
+
+    def _make_debris(self, rng):
+        """Loose scrap: bent plates, a wheel, shards."""
+        s = pygame.Surface((44, 36), pygame.SRCALPHA)
+        for _ in range(rng.randint(4, 8)):
+            x, y, r = rng.uniform(6, 38), rng.uniform(7, 30), rng.uniform(1.2, 3.6)
+            a = rng.uniform(0, math.pi)
+            pts = [(x + math.cos(a + k * 1.57) * r * rng.uniform(0.7, 1.4),
+                    y + math.sin(a + k * 1.57) * r * rng.uniform(0.5, 0.9)) for k in range(4)]
+            pygame.draw.polygon(s, (0, 0, 0, 70), [(p[0] + 1.5, p[1] + 2) for p in pts])
+            draw_prism(s, pts, 0, rng.uniform(1, 2.5),
+                       rng.choice(((96, 56, 34), (70, 66, 62), (52, 47, 43), (118, 80, 48))))
+        if rng.random() < 0.6:                  # a wheel
+            x, y = rng.uniform(10, 34), rng.uniform(10, 27)
+            pygame.draw.ellipse(s, (22, 20, 19), (x - 4, y - 3, 8, 6))
+            pygame.draw.ellipse(s, (92, 84, 76), (x - 2, y - 1, 3, 2))
+        return s, (-22, -18)
 
     # -- shading ---------------------------------------------------------
     def _compute_shading(self, rng: random.Random) -> None:
@@ -1594,6 +1689,12 @@ class TerrainRenderer:
             big.fill((255, 236, 200, 255), special_flags=pygame.BLEND_RGBA_MULT)
             surf.blit(big, (org, org), special_flags=pygame.BLEND_RGB_ADD)
 
+        # 2b. scenery (section 102): dune ridges, the ground of groves and wreck fields
+        if self._scenery_ground:
+            self._draw_scenery_ground(surf, tx0, ty0, tiles_w, tiles_h, X0, Y0)
+        if self._has_dunes:
+            self._draw_dunes(surf, tx0, ty0, tiles_w, tiles_h, X0, Y0)
+
         # 3. crude oil pools, per-tile detail stamps, road markings
         self._draw_oil(surf, gx, gy, gw, gh, X0, Y0)
         self._draw_details(surf, tx0, ty0, tiles_w, tiles_h, X0, Y0)
@@ -1818,12 +1919,133 @@ class TerrainRenderer:
 
     def _draw_decals(self, surf, X0, Y0, cw, chh) -> None:
         sprites = self.decal_sprites
-        rect = pygame.Rect(X0 - 64, Y0 - 64, cw + 128, chh + 128)
+        reach = self._decal_reach
+        rect = pygame.Rect(X0 - reach, Y0 - reach, cw + 2 * reach, chh + 2 * reach)
         for kind, var, x, y in self._decals:
             if rect.collidepoint(x, y):
                 lst = sprites[kind]
                 spr, (ax, ay) = lst[var % len(lst)]
                 surf.blit(spr, (int(x) + ax - X0, int(y) + ay - Y0))
+
+    # -- scenery (generator 8, ARCHITECTURE.md section 102) ----------------
+    def _scenery_mask(self, kind: int, tx0: int, ty0: int, tw: int, th: int):
+        """Blurred cover of scenery ``kind`` round a chunk: (values, x, y, w, h) in tiles, or
+        None.  The window is 3 tiles larger than the chunk, so the soft edges, the noise and the
+        light run on across a chunk border."""
+        sc = self._scenery
+        x, y, w, h = tx0 - 3, ty0 - 3, tw + 6, th + 6
+        vals, on = self._window_vals(x, y, w, h, lambda _x, _y, i: 255 if sc[i] == kind else 0)
+        return (_blur121(vals, w, h), x, y, w, h) if on else None
+
+    def _draw_scenery_ground(self, surf, tx0, ty0, tw, th, X0, Y0) -> None:
+        """The ground below a grove (dark litter) and a wreck field (sooty, oil stained)."""
+        for kind, col in ((SCENERY_FOREST, (50, 42, 26, 150)), (SCENERY_WRECKS, (44, 36, 30, 95))):
+            win = self._scenery_mask(kind, tx0, ty0, tw, th)
+            if win is not None:
+                half, px, py = self._mask(*win, 70, 150, 1)
+                if half is not None:
+                    self._paint(surf, col, half, px, py, X0, Y0)
+
+    def _draw_dunes(self, surf, tx0, ty0, tw, th, X0, Y0) -> None:
+        """Raised sand ridges: smooth hills over the dune tiles, lit on the side that faces the
+        sun, shaded on the other, with a soft shadow beyond the foot."""
+        win = self._scenery_mask(SCENERY_DUNE, tx0, ty0, tw, th)
+        if win is None:
+            return
+        half, px, py = self._mask(*win, 60, 90, 2)
+        if half is None:
+            return
+        # (the foot of the dune in the shade, the sand of the dune itself a little paler)
+        sh = self._full(half)
+        sh.fill((60, 40, 24, 70), special_flags=pygame.BLEND_RGBA_MULT)
+        surf.blit(sh, (px - X0 + 7, py - Y0 + 8))
+        self._paint(surf, self.tex[SAND], half, px, py, X0, Y0)
+        layer = self._full(half)                # wind ripples along the crests
+        surf.blit(self._texturize(self._dune_ripples, layer, px, py), (px - X0, py - Y0))
+        # the height field under the mask, lit like _ground_relief (blurred twice: the middle
+        # of a dune is its crest, not a flat top)
+        vals, wx, wy, ww, wh = win
+        hill = _upscale(_gray_surface(_blur121(vals, ww, wh), ww, wh), HALF)
+        H = pygame.Surface(half.get_size(), pygame.SRCALPHA)
+        H.blit(hill, (wx * HALF + HALF // 2 - px // 2, wy * HALF + HALF // 2 - py // 2),
+               special_flags=pygame.BLEND_RGBA_ADD)
+        H.blit(self._noise_at(26, px + 157, py + 401, *H.get_size()), (0, 0),
+               special_flags=pygame.BLEND_RGBA_ADD)
+        shift = pygame.Surface(H.get_size(), pygame.SRCALPHA)
+        shift.blit(H, (4, 4), special_flags=pygame.BLEND_RGBA_ADD)
+        lit = H.copy()
+        lit.blit(shift, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+        shift.blit(H, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+        for s, col, flag in ((lit, (255, 226, 176, 255), pygame.BLEND_RGB_ADD),
+                             (shift, (214, 220, 206, 255), pygame.BLEND_RGB_SUB)):
+            _double(s, 1)
+            s.blit(half, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            s.fill(col, special_flags=pygame.BLEND_RGBA_MULT)
+            surf.blit(_upscale(s, 2), (px - X0, py - Y0), special_flags=flag)
+
+    def _place_scenery_decals(self) -> None:
+        """Fill the groves and wreck fields with decals, from a random stream of their own (the
+        scattered decals stay as they are on maps without scenery; elsewhere they make room)."""
+        sc, w = self._scenery, self.w
+        rng = random.Random(f"wasteland-scenery-decals:{self.map.seed}:{w}")
+        # wind ripples of the dunes: short wavy lines across the map's wind (tileable)
+        from .mapscenery import wind
+        a = wind(self.map) + math.pi / 2
+        ca, sa = math.cos(a), math.sin(a)
+        rip = pygame.Surface((TEX, TEX), pygame.SRCALPHA)
+        rip.fill((214, 182, 130, 0))
+        for _ in range(1500):
+            x, y, ln, ph = rng.uniform(0, TEX), rng.uniform(0, TEX), rng.randint(8, 18), rng.uniform(0, 6)
+            pts = [(x + k * 2 * ca - math.sin(k * 0.5 + ph) * sa, y + k * 2 * sa + math.sin(k * 0.5 + ph) * ca)
+                   for k in range(ln)]
+            for ox in (-TEX, 0, TEX) if not 40 < x < TEX - 40 else (0,):
+                for oy in (-TEX, 0, TEX) if not 40 < y < TEX - 40 else (0,):
+                    pygame.draw.lines(rip, (112, 82, 50, 44), False, [(p + ox + 1, q + oy + 1) for p, q in pts])
+                    pygame.draw.lines(rip, (246, 222, 174, 44), False, [(p + ox, q + oy) for p, q in pts])
+        self._dune_ripples = rip
+        sp = self.decal_sprites
+        sp["deadwood"] = [self._make_tree(rng, 0.75 + 0.05 * k) for k in range(12)]
+        sp["log"] = [self._make_log(rng) for _ in range(6)]
+        sp["hulk"] = [self._make_hulk(rng) for _ in range(5)]
+        sp["debris"] = [self._make_debris(rng) for _ in range(6)]
+        self._decal_reach = 96
+        flat = [d for d in self._decals if not sc[int(d[3]) // TILE * w + int(d[2]) // TILE]]
+        out = [d for d in flat if d[0] not in FLAT_DECALS]
+        flat = [d for d in flat if d[0] in FLAT_DECALS]
+        for i, kind in enumerate(sc):
+            if kind not in (SCENERY_FOREST, SCENERY_WRECKS):
+                continue
+            x0, y0 = i % w * TILE, i // w * TILE
+
+            def put(name: str, lst=out) -> None:
+                lst.append((name, rng.randrange(len(sp[name])), x0 + rng.uniform(2, 30),
+                            y0 + rng.uniform(2, 30)))
+            if kind == SCENERY_FOREST:
+                put("deadwood")
+                if rng.random() < 0.3:
+                    put("deadwood")
+                if rng.random() < 0.5:
+                    put("bush")
+                if rng.random() < 0.25:
+                    put("log")
+            else:
+                r = rng.random()
+                if r < 0.42:
+                    put("wreck")
+                elif r < 0.52:
+                    put("hulk")
+                elif r < 0.6:
+                    put("barrels")
+                if rng.random() < 0.45:
+                    put("debris")
+                r = rng.random()
+                if r < 0.35:
+                    put("scorch", flat)
+                elif r < 0.55:
+                    put("crater", flat)
+        flat.sort(key=lambda d: d[3])
+        out.sort(key=lambda d: d[3])
+        self._decals = flat + out
 
     # -- oil -------------------------------------------------------------
     def _draw_oil(self, surf, gx, gy, gw, gh, X0, Y0) -> None:
@@ -2656,6 +2878,8 @@ class TerrainRenderer:
                 k = 0.75 + heights[i] / 64.0 * 0.55
             elif tt == WATER or tt == BRIDGE:
                 k = 1.0 - min(4, self._water_depth[i]) * 0.07
+            if self._scenery[i]:
+                c = scenery_tint(c, self._scenery[i])
             if self._has_shallow and self.map.shallow[i]:
                 wc = MINIMAP_COLORS[WATER]      # section 67: a ford reads as water
                 c = ((c[0] + 2 * wc[0]) // 3, (c[1] + 2 * wc[1]) // 3, (c[2] + 2 * wc[2]) // 3)
