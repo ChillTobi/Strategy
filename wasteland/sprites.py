@@ -766,6 +766,60 @@ def outlined(sprite: Sprite, alpha: int = 120) -> Sprite:
     return out, (ax - 1, ay - 1)
 
 
+#: the Sand Mutant's scrape (section 94): half length / half width of its sand rim (px)
+SCRAPE_STAGES = {"dig1": (8.5, 7.5, 0.7), "dig2": (10.0, 8.5, 1.0), "dug": (13.0, 9.5, 1.0),
+                 "crawl": (13.0, 9.5, 1.0)}
+
+
+def scrape_sprite(yaw: float, stage: str = "dug") -> Sprite:
+    """The hollow a Sand Mutant digs, drawn under it: a scooped-out bed inside an uneven rim
+    of thrown-up sand, lit like the terrain, its edges melting into whatever ground it lies
+    on; ``crawl`` adds the furrow it drags behind.  Deterministic for (yaw, stage)."""
+    a, b, amp = SCRAPE_STAGES[stage]
+    ca, sa = math.cos(yaw), math.sin(yaw)
+    tail = 15.0 if stage == "crawl" else 0.0
+    rng = random.Random(93)
+    waves = [(rng.uniform(0, _TWO_PI), rng.uniform(0.015, 0.05)) for _ in range(5)]
+    lumps = [(q, rng.uniform(0, _TWO_PI)) for q in (3, 5, 8, 11)]
+    r = int(a * 1.7 + tail) + 3
+    n = 2 * r
+    surf = pygame.Surface((n, n), pygame.SRCALPHA)
+
+    def height(wx: float, wy: float) -> float:
+        x, y = wx * ca + wy * sa, -wx * sa + wy * ca
+        d = math.hypot(x / a, y / b)
+        t = math.atan2(y / b, x / a)
+        d *= 1.0 + sum(k * math.sin((i + 2) * t + p) for i, (p, k) in enumerate(waves))
+        # (the rim is heaped highest in front, as cover, and at the sides)
+        # and is steep inside, running out flat outside
+        lump = sum(math.sin(q * t + p) for q, p in lumps) / len(lumps)
+        rim = (3.0 + 1.1 * math.cos(t) + 1.7 * lump) * math.exp(
+            -((d - 0.9) / (0.20 if d < 0.9 else 0.36)) ** 2)
+        h = rim - 2.4 * math.exp(-(d / 0.66) ** 4)
+        if tail and x < -a * 0.6:
+            q = max(0.0, 1.0 + (x + a * 0.6) / tail)
+            v = abs(y) / b
+            h += q * (2.2 * math.exp(-((v - 0.66) / 0.22) ** 2) - 2.2 * math.exp(-(v / 0.42) ** 2))
+        return h * amp
+    grain = random.Random(931)
+    lx, ly = -LIGHT[0] / LIGHT[2], -LIGHT[1] / LIGHT[2]
+    hs = [[height(px - r - 0.5, py - r - 0.5) for px in range(n + 2)] for py in range(n + 2)]
+    for py in range(n):
+        up, row, dn = hs[py], hs[py + 1], hs[py + 2]
+        for px in range(n):
+            g = grain.uniform(-1.0, 1.0)
+            h = row[px + 1]
+            if abs(h) < 0.06:
+                continue
+            # slope towards the light (screen x / y are world x / y)
+            sl = ((row[px + 2] - row[px]) * lx + (dn[px + 1] - up[px + 1]) * ly) * 0.5
+            lum = 0.92 + 0.55 * sl + 0.07 * g + (0.17 * h if h < 0 else 0.02 * h)
+            lum = max(0.34, min(1.22, lum))
+            surf.set_at((px, py), (int(150 * lum), int(124 * lum), int(84 * lum),
+                                   int(235 * min(1.0, abs(h) / 1.6))))
+    return surf, (-r, -r)
+
+
 def _turret_roles() -> set:
     out = set()
     for (f, role), u in data.UNITS.items():
@@ -888,8 +942,9 @@ class SpriteBank:
         col = self.team_color(faction, color)
         key = ("body", faction, role, frame) if not variant else ("body", faction, role, variant)
         key = self._tk(key, faction, color)
+        edge = 45 if variant in ("dug", "crawl1", "crawl2") else 120    # melts into the sand
         return self._cached_rot(key, self.rot_index(angle),
-                                self.ROTATIONS, lambda a: outlined(render(model, a, col)))
+                                self.ROTATIONS, lambda a: outlined(render(model, a, col), edge))
 
     def ship_water(self, faction: str, role: str, angle: float, mode: str = "idle",
                    phase: int = 0) -> Optional[Sprite]:
@@ -911,6 +966,11 @@ class SpriteBank:
         return self._cached_rot(key, self.rot_index(angle), self.ROTATIONS,
                                 lambda a: ship_water_sprite(um.waterline, a, mode, phase,
                                                             point))
+
+    def scrape(self, angle: float, stage: str = "dug") -> Sprite:
+        """A Sand Mutant's sand scrape (:func:`scrape_sprite`), cached per rotation."""
+        return self._cached_rot(("scrape", stage), self.rot_index(angle), self.ROTATIONS,
+                                lambda a: scrape_sprite(a, stage))
 
     def sea_mine(self) -> Sprite:
         """The sea mine (section 57, :func:`models.sea_mine_model`), cached; anchor
