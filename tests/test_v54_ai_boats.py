@@ -574,7 +574,8 @@ def test_whole_islands_game_with_harbors_boats_and_a_sealift():
     # no harbor was built anywhere but on the shore, and nothing else stands in the water
     for b in w.entities.values():
         if b.kind == "building" and b.in_water:
-            assert b.role == "harbor", b.role
+            # (or sea oil: the naval refinery, the rig - sections 61, 99)
+            assert b.role in ("harbor", "refinery", "sea_oil_rig"), b.role
     # the game goes on: waves launched, no stuck lift
     assert all(a.attacks_launched >= 2 for a in ais)
     for a in ais:

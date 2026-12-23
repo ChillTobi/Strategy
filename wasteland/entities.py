@@ -693,6 +693,7 @@ class Unit(Entity):
         self.chase_t = 0.0
         self.chase_pos: Optional[Tuple[float, float]] = None
         self.lost_t = 0.0
+        self.garrison_t = 0.0       # s until the soldiers riding inside look for targets again
         # order targets
         self.build_id: Optional[int] = None
         self.heal_id: Optional[int] = None
@@ -924,7 +925,7 @@ class Unit(Entity):
         #: world.time when the radiation pass last hurt it (``World.in_radiation``)
         self.rad_t = -1e9
 
-    _FIELDS = ("order", "path", "moving", "anim", "cargo", "harvest_state", "goal",
+    _FIELDS = ("order", "garrison_t", "path", "moving", "anim", "cargo", "harvest_state", "goal",
                "path_pending", "move_queue", "patrol_pts", "patrol_i", "patrol_wait",
                "guard_pos", "stuck_t", "repaths", "last_pos",
                "chase_t", "chase_pos", "lost_t", "build_id", "heal_id", "rig_id",
@@ -1014,10 +1015,13 @@ class Unit(Entity):
         if d.get("deck") and u.defn.naval and "module" in u.defn.abilities:
             u.deck = cls.from_dict(d["deck"])
             u.deck.carried_by = u.id
+        cds, tid = u.cooldowns, u.target_id
         if u.td:
             u.apply_td(True)            # weapons are not saved: swap them back
         else:
             u.sync_weapons()            # a fortified Rocket Tank keeps its air rockets
+        if len(cds) == len(u.weapons):
+            u.cooldowns, u.target_id = cds, tid     # (no change of weapons: the reload goes on)
         while len(u.cooldowns) < len(u.weapons):
             u.cooldowns.append(0.0)     # (an older save: the Hawk had no missiles yet)
         u.path = [_tup(p) for p in u.path]

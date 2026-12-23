@@ -4960,8 +4960,8 @@ lowers the crane again and hauls the rig's oil to the naval refinery. Everything
 - `_pick_sea_field`: an offshore field with oil and no foreign rig whose water (`_field_waters`:
   the npf components round it) is a **home water** (`_home_waters`, section 60) and, once they
   stand, the water of the own harbor and naval refinery (`_sea_need`: one harbor per AI); within
-  `SEA_FIELD_TILES` (40) of the main building and not farther than 1.1 x its distance to the
-  enemy base. Score: distance to the base - 0.25 x distance to the enemy, +30 tiles when a known
+  `SEA_FIELD_TILES` (100, section 99) of the main building and not farther than 1.1 x its distance to
+  the nearest enemy start. Score: the way by water (section 99) - 0.25 x distance to the enemy, +30 tiles when a known
   enemy building stands within `SEA_EXPOSED_TILES` (12), +20 tiles for a rig lost there in the
   last 4 minutes. A field with `SEA_FIELD_LOSSES` (3) lost rigs / failed build orders rests for
   `SEA_BAD_S` (600 s).
@@ -6214,7 +6214,7 @@ Open:
   medium oil: 92 s with `_warship_first` true and nothing ordered). Same order as before the fix.
 * Not part of this change: the whole-game Islands tests of `test_v58_ai_sea_oil` and
   `test_v59_ai_convoy` (seed 5) fail since section 89, with and without it: the Coalition builds no
-  naval refinery and so no sea oil rig in 15 minutes.
+  naval refinery and so no sea oil rig in 15 minutes. (Fixed by section 99.)
 
 ## 94. Sand Mutant graphics
 
@@ -6392,3 +6392,42 @@ Tests: `tests/test_v97_airfield_planes.py`.
 `Unit._update_fix` sent a ship to `World.build_spot` (land tiles), so a building standing in open
 water, e.g. a cannon tower, was "unreachable" unless the ship happened to be next to it. Ships now
 use `ship_build_spot`, as for construction. Tests: `tests/test_v98_ship_repair.py`.
+
+## 99. AI: sea oil rigs in ordinary games
+Request: "The Ai still does not build sea oil rigs in normal." All in `wasteland/ai.py`
+(section 61's code); no rule of the simulation changed. Tests: `tests/test_v99_ai_sea_oil_normal.py`.
+
+Measured first (normal against normal, 25 game minutes, 14 games on High / Lakes / Islands maps,
+plus one hard and one easy game): only 4 of 32 computer players built a sea rig, on one Medium and
+two Small maps. Now 28 of 32 do, mostly between minute 9 and 16 (and 9 of 10 in five more games).
+
+* **Fields were "too far"**: only fields within 40 tiles of the main building counted; on Medium and
+  larger maps they lie 42 to 90 tiles away. `SEA_FIELD_TILES` is 100 now: the ship hauls from the
+  refinery at the shore, not from the base.
+* **The way by water decides** (`_sail_map`, `_sail_way`, `_sail_starts`): a flood over the water
+  path finder from the field (cached until the water changes, never saved). A way longer than
+  `SEA_SAIL_TILES` (120) rules a field out, one passing within `SEA_WAY_DANGER_TILES` (26) of the
+  enemy base costs `SEA_WAY_DANGER_SCORE`. By the crow's flight a ship was sent round the whole
+  lake past the enemy, again and again.
+* **Enemy's side**: measured from the enemy start positions, not `_enemy_base()`, whose guess
+  wanders with every building seen.
+* **Far shores** (`_site_tiles`): no open water within `HARBOR_SITE_TILES` (34)? Then up to
+  `SHORE_FAR_TILES` (56), on maps with offshore fields only.
+* **Sites**: a harbor for the sea oil alone and the naval refinery stay near the base with a short
+  way to the field, and neither is started with armed enemies seen within
+  `SHORE_SITE_CALM_TILES` (16, beyond siege range; `_shore_calm`, also for the navy's harbor, where enemy ships do not count). A
+  navy for "reach" / "shared" no longer pulls the harbor to the enemy's shore: it stands at the
+  home shore too, on the sea field's water when one is planned.
+* **Saving**: once the harbor stands the naval refinery is saved for at once (the army standing, or
+  `BIG_WAIT_S` after `sea_oil_after`), at its price in the water; land oil that is gone counts as short; normal waits for two
+  land rigs instead of three.
+* **Lost crane ships** count against the field like a lost rig (`SEA_FIELD_LOSSES`); ship and
+  unfinished rig lost together are one try (`_sea_loss`). A field taken up again after its rest
+  stays planned.
+
+* **Saves** (found by the whole-game tests): the scan timer of soldiers riding in a vehicle
+  (`Unit.garrison_t`) and the AI's marking, re-planning, "HQ quiet" and crusher state are saved
+  now, a unit with swapped weapons (Mortar Jeep, tank-hunting Hawk, fortified Rocket Tank) keeps
+  its reload, and a patrol that turned into a raid drops its patrol legs.
+
+Open: on some Lakes maps only one field is within reach of both sides; the first to build gets it.
