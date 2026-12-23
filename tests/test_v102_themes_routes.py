@@ -173,10 +173,10 @@ def test_no_plateau_or_landmark_across_a_route(monkeypatch):
         mask = seen[-1].route_mask
         for lm in m.landmarks:
             if lm.kind != "nuclear":
-                on = sum(mask[y * m.width + x] for y in range(lm.ty - 1, lm.ty + lm.h + 1)
+                on = sum(mask[y * m.width + x] > 0 for y in range(lm.ty - 1, lm.ty + lm.h + 1)
                          for x in range(lm.tx - 1, lm.tx + lm.w + 1))
                 assert on <= 0.3 * (lm.w + 2) * (lm.h + 2)
-        assert not any(a and b for a, b in zip(mask, m.levels))
+        assert not any(a > 1 and b for a, b in zip(mask, m.levels))
 
 
 def test_canyon_shape():

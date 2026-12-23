@@ -1645,12 +1645,13 @@ class _Generator:
         self.lake_gaps = 0
         #: section 68: planned bridges over channels that had to cut the land
         self._channel_crossings: List[List[Tuple[int, int, bool]]] = []
-        #: generator 8 (mapthemes): 1 = corridor of a route between the bases (no plateau,
-        #: ruin or landmark on it) / ground the map theme needs (no plateau, no small city);
+        #: generator 8 (mapthemes): corridors of the routes between the bases, 1 = edge (no
+        #: ruin, a landmark only clips it), 2 = core (no plateau either)
+        self.route_mask: Optional[bytearray] = None
+        #: ... 1 = ground the map theme needs for itself (no plateau, no small city)
+        self.theme_keep: Optional[bytearray] = None
         #: the big city (cx, cy, half width, half height) of the "city" theme ("islands": one
         #: on every player's island)
-        self.route_mask: Optional[bytearray] = None
-        self.theme_keep: Optional[bytearray] = None
         self.big_cities: List[Tuple[int, int, int, int]] = []
 
     # helpers ---------------------------------------------------------------
@@ -5225,7 +5226,7 @@ class _Generator:
         """Generator 8: a plateau at one of ``centres`` would cover a corridor or theme ground
         (a cheap test before any planning; ``r``: radius every plan of the shape fills)."""
         n, rm, tk = self.n, self.route_mask, self.theme_keep
-        return any(rm[y * n + x] or tk[y * n + x] for cx, cy, _a in centres
+        return any(rm[y * n + x] > 1 or tk[y * n + x] for cx, cy, _a in centres
                    for x, y in self._plateau_core(cx, cy, max(r, 0.8)))
 
     def _reserve_stations(self) -> None:
@@ -5358,7 +5359,7 @@ class _Generator:
             if not (5 <= x < n - 5 and 5 <= y < n - 5):
                 return False
             i = y * n + x
-            if prot[i] or kw[i] or pk[i] or sk[i] or rm is not None and (rm[i] or tk[i]):
+            if prot[i] or kw[i] or pk[i] or sk[i] or rm is not None and (rm[i] > 1 or tk[i]):
                 return False
         return True
 
@@ -5498,7 +5499,7 @@ class _Generator:
             if not (5 <= x < n - 5 and 5 <= y < n - 5):
                 return False
             i = y * n + x
-            if prot[i] or kw[i] or pk[i] or sk[i] or rm is not None and (rm[i] or tk[i]):
+            if prot[i] or kw[i] or pk[i] or sk[i] or rm is not None and (rm[i] > 1 or tk[i]):
                 return False
             if (self.dist_to_starts(x + 0.5, y + 0.5) < PLATEAU_START_KEEP
                     or math.hypot(x + 0.5 - c, y + 0.5 - c) < PLATEAU_CENTRE_KEEP):
@@ -5659,7 +5660,8 @@ class _Generator:
         self.sat_bad = self._sat(bad)
         self.sat_rail = self._sat(self.rail)
         self.sat_mnt = self._sat(mnt)
-        self.sat_route = self._sat(self.route_mask) if self.route_mask is not None else None
+        self.sat_route = (self._sat([r > 0 for r in self.route_mask])
+                          if self.route_mask is not None else None)
         self.sat_reach = self._sat(self.lm_reached)
 
     def _sat(self, vals) -> List[int]:
@@ -6546,7 +6548,7 @@ class _Generator:
                         or self.keep_water[i] or self.levels[i] or self.rail[i]):
                     return False
                 if route is not None:
-                    on_route += route[i]
+                    on_route += route[i] > 0
                 reach += self.lm_reached[i]
                 mnt += tt == MOUNTAIN
         if not reach or mnt > mnt_max * (W + 2) * (H + 2):

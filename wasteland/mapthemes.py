@@ -54,6 +54,8 @@ ROUTE_MARGIN = 5
 ROUTE_BAND = 11
 #: ... and other routes keep this far away (tiles), except near the bases
 ROUTE_APART = 11.0
+#: a plateau may stand on the edge of a flank, but not this near its middle line (tiles)
+ROUTE_CORE = 2.3
 #: a pond of at most this many tiles in the way dries up; larger water is bridged
 ROUTE_POND = 45
 
@@ -151,7 +153,7 @@ def apply_theme(g) -> None:
     """Shape the terrain of generator ``g`` for its map type (settings.MAP_THEMES)."""
     n = g.n
     g.theme_keep = bytearray(n * n)     # 1: no plateau, no ordinary city (the theme's own)
-    g.route_mask = bytearray(n * n)     # 1: corridor of a route (carve_routes)
+    g.route_mask = bytearray(n * n)     # corridors of the routes: 1 edge, 2 core (carve_routes)
     #: open dry ground round the map centre, for the oil in it (radius in tiles; 0: none)
     g.centre_clear = 0.0
     #: a route between two bases stays this far from the centre (0: no matter)
@@ -830,7 +832,7 @@ def _open_disc(g, x: float, y: float, r: float) -> None:
     n, t = g.n, g.t
     for i, (d, _k) in _brush(n, [(x, y)], r + 2.0).items():
         if d <= r + (g.detail[i] - 0.5) * 3.0 and not g.keep_water[i]:
-            g.route_mask[i] = 1
+            g.route_mask[i] = 2
             if t[i] == MOUNTAIN:
                 t[i] = _ground(g, i, d > r - 1.0)
 
@@ -865,7 +867,7 @@ def _carve_route(g, rng: random.Random, copies, width: float) -> None:
             r = max(1.5, radius[s] + (det[i] - 0.5) * 2.2)
             if d > r or kw[i] or _in_city(g, i % n + 0.5, i // n + 0.5):
                 continue
-            mask[i] = 1
+            mask[i] = 2 if d <= ROUTE_CORE else 1
             if t[i] == MOUNTAIN:
                 t[i] = _ground(g, i, d > r - 1.0)
     # network crossings lie at the same point of every copy: one group, built all or none;
