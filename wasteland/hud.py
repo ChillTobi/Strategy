@@ -55,12 +55,12 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: tank), D the sniper's DESIGNATE (W / D no longer scroll the camera while
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
 ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "shell", "mark", "clear_mark",
-                 "designate", "fire_on_sight", "gun_run", "barrels", "mode", "td", "unload", "paradrop", "rearm", "land", "scanner", "repair", "sabotage",
+                 "designate", "fire_on_sight", "gun_run", "barrels", "mode", "td", "unload", "paradrop", "rearm", "home", "land", "scanner", "repair", "sabotage",
                  "dig", "knife", "remote", "detonate", "tanker", "shipmode", "module", "mine", "dive", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell", "auto_attack")
 ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f, "fortify": pygame.K_f,
                 "mark": pygame.K_m, "mode": pygame.K_g, "td": pygame.K_PERIOD, "unload": pygame.K_u,
-                "rearm": pygame.K_r, "land": pygame.K_l, "scanner": pygame.K_c,
+                "rearm": pygame.K_r, "home": pygame.K_HOME, "land": pygame.K_l, "scanner": pygame.K_c,
                 "repair": pygame.K_k, "sabotage": pygame.K_j, "sell_unit": pygame.K_DELETE,
                 "buy_missile": pygame.K_b, "launch": pygame.K_n,
                 "recon": pygame.K_r, "power": pygame.K_o, "sell": pygame.K_DELETE,
@@ -76,7 +76,7 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 # section 89 (shared: V with the sniper's, P with the gunship's toggle)
                 "gun_run": pygame.K_v, "barrels": pygame.K_b, "paradrop": pygame.K_p}
 ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F", "mark": "M", "mode": "G", "td": ".",
-                     "unload": "U", "rearm": "R", "land": "L", "scanner": "C", "repair": "K",
+                     "unload": "U", "rearm": "R", "home": "Home", "land": "L", "scanner": "C", "repair": "K",
                      "sabotage": "J", "sell_unit": "Del", "buy_missile": "B", "launch": "N",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
                      "clear_mark": "X", "shell": "/", "stop_fire": "W", "designate": "D", "auto_attack": "P", "fire_on_sight": "V", "stance": ",",
@@ -138,6 +138,8 @@ _GUNSHIP_STATE_TEXT = {
     "roll": "Take-off roll", "air": "On patrol", "return": "Returning to the airfield",
     "hold": "Waiting for the runway", "final": "On final approach",
     "rollin": "Landing roll", "taxi_in": "Taxiing to the apron", "refuel": "Refuelling",
+    "field_in": "Lining up to land in the open", "field_final": "Landing in the open",
+    "field_roll": "Landing roll", "field": "Landed in the open", "field_out": "Taking off",
 }
 
 
@@ -181,12 +183,16 @@ def _gunship_wait(gs: dict) -> list:
         out.append((f"Waiting for {gs.get('cost', 800)} oil to refuel", Theme.BAD))
     elif wt == "runway":
         out.append(("Waiting for the runway", Theme.WARN))
+    elif wt == "strip":
+        out.append(("No free strip to take off", Theme.WARN))
     elif wt == "storm":
         out.append(("Sandstorm - stays on the ground", Theme.WARN))
     elif wt == "repair":
         out.append(("Repairing on the airfield", Theme.AMBER))
     elif gs.get("refuel"):
         out.append(("bar", gs["refuel"]))
+    elif gs.get("state") == "field":
+        out.append(("Harvester refuels it, no ammo", Theme.TEXT_DIM))
     return out
 
 
@@ -680,6 +686,15 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
         for x in (cx - 4, cx + 4):
             pygame.draw.line(surf, col, (x, cy - 5), (x, cy + 5), 2)
         pygame.draw.line(surf, col, (cx - 4, cy), (cx + 4, cy), 2)
+        return
+    if kind == "home":
+        roof = [(cx - 11, cy), (cx, cy - 10), (cx + 11, cy)]
+        body = pygame.Rect(cx - 7, cy, 15, 9)
+        pygame.draw.polygon(surf, dark, [(x, y - 1) for x, y in roof])
+        pygame.draw.rect(surf, dark, body.inflate(2, 2))
+        pygame.draw.polygon(surf, col, roof, 2)
+        pygame.draw.rect(surf, col, body, 2)
+        pygame.draw.rect(surf, col, (cx - 1, cy + 3, 4, 6))
         return
     if kind == "scanner":
         box = pygame.Rect(cx - 7, cy - 1, 14, 10)
@@ -1293,6 +1308,11 @@ class Sidebar:
             self.notify("Insufficient oil", "warn")
         elif t == "low_power":
             self.notify("Low power - build more power plants", "warn")
+        elif t == "gunship_divert":
+            self.notify(f"{self._uname(pid, ev.get('role', 'gunship'))} low on fuel - landing in "
+                        "the open", "bad")
+        elif t == "plane_fuelled":
+            self.notify("Plane refuelled - ready to take off", "good")
         elif t in ("cannot_build", "cannot_move"):
             self.notify(str(ev.get("reason", "Cannot build" if t == "cannot_build"
                                    else "Cannot move")), "warn")
@@ -1780,8 +1800,10 @@ class Sidebar:
                 out.add("fire_mark")
             if d.shells and world.ability_unlocked(pid, u.role, "shells"):
                 out.add("shell")
-            if "land" in d.abilities and u.is_air and d.gunship is None:     # (it has RELOAD)
+            if "land" in d.abilities and u.is_air:
                 out.add("land")
+                if all(x.is_air for x in units):    # (a mixed group has buttons enough)
+                    out.add("home")
             if (d.scanner is not None and not u.td
                     and world.ability_unlocked(pid, u.role, "scanner")):
                 out.add("scanner")
@@ -1863,6 +1885,9 @@ class Sidebar:
                 b.enabled, b.reason = world.can_produce(pid, b.role)
                 if b.enabled and len(q) >= data.MAX_QUEUE:
                     b.enabled, b.reason = False, "Queue is full"
+                full = world.apron_problem(subj, b.role) if b.enabled else ""
+                if full:                # section 97: every parking spot is spoken for
+                    b.enabled, b.reason = False, full
                 b.affordable = player.oil >= d.cost
                 b.count = sum(1 for it in q if it.get("role") == b.role)
                 b.progress = float(q[0].get("progress", 0.0)) if q and q[0].get("role") == b.role else None
@@ -1926,9 +1951,8 @@ class Sidebar:
                     and (u.defn.outpost is None or u.outpost_ready)]
         if ability == "fire_mark":
             return [u for u in units if world.is_artillery(u)]
-        if ability == "land":
-            return [u for u in units if "land" in u.defn.abilities and u.is_air
-                    and u.defn.gunship is None]
+        if ability in ("land", "home"):
+            return [u for u in units if "land" in u.defn.abilities and u.is_air]
         if ability == "rearm":
             return [u for u in units if (u.defn.naval and "mine" in u.defn.abilities
                                          and u.ship_module == "mining") or
@@ -2344,6 +2368,15 @@ class Sidebar:
     def _refresh_land(self, b: ActionButton, units) -> None:
         world = self.game.world
         b.name, b.glyph = "LAND", "land"
+        planes = [u for u in units if u.defn.gunship is not None]
+        if planes and len(planes) == len(units):
+            if any(u.gs_state in ("field_in", "field_final", "field_roll") for u in planes):
+                b.status, b.status_col = "LANDING", Theme.AMBER
+            elif all(u.gs_state == "field" for u in planes):
+                b.status, b.status_col = "LANDED", Theme.GOOD
+            else:
+                b.status = "SET DOWN"
+            return
         st = [world.ability_state(u.id).get("land", {}) for u in units]
         states = [s.get("state", "") for s in st]
         if st and all(s.get("landed") or s.get("field_down") for s in st) \
@@ -2365,6 +2398,20 @@ class Sidebar:
             b.status, b.status_col = "NO PAD", Theme.BAD
         else:
             b.status = "SET DOWN"
+
+    def _refresh_home(self, b: ActionButton, units) -> None:
+        """RETURN HOME: to the airfield / a heliport, reload, repair and stay (section 97)."""
+        b.name, b.glyph = "RETURN HOME", "home"
+        going = [u for u in units if u.gs_state in ("return", "hold", "final") and u.gs_back is None
+                 or u.gs_homebound or (u.order == "land" and u.rearm_state in ("to_pad", "waiting"))]
+        there = [u for u in units if u.gs_state in ("parked", "refuel", "taxi_in", "rollin")
+                 or (u.order == "land" and u.landed)]
+        if units and len(there) == len(units):
+            b.status, b.status_col = "AT BASE", Theme.GOOD
+        elif going:
+            b.status, b.status_col = "ON THE WAY", Theme.AMBER
+        else:
+            b.status = "AND STAY"
 
     def _refresh_shell(self, b: ActionButton, units) -> None:
         """SHELL: switches the Artillery between blast and long-range shells (section 35)."""
@@ -2859,6 +2906,8 @@ class Sidebar:
                 refuse(b.reason or "Not available")
                 return
             world.cmd_rearm([u.id for u in units], back=True)    # (ships: cmd_mine_reload)
+        elif b.role == "home":
+            world.cmd_land([u.id for u in units])
         elif b.role == "fortify":
             deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
             world.cmd_fortify([u.id for u in units], not deployed)
@@ -3491,6 +3540,19 @@ class Sidebar:
                               "down.", D))
             lines.append((key.strip(), D))
             return "Unload"
+        if b.role == "home":
+            lines.append(("Fly back to the airfield / heliport, refuel, reload and stay there "
+                          "until ordered out again. An airfield also repairs, for oil.", T))
+            lines.append((key.strip(), D))
+            return "Return home"
+        if b.role == "land" and any(u.defn.gunship is not None
+                                    for u in self._ability_units("land")):
+            lines.append(("Land in the open near the spot you click: it needs a free, flat "
+                          "strip 4 tiles long. A loaded harvester or tanker right-clicked on "
+                          "the plane fills its tanks; ammunition is only loaded at the "
+                          "airfield. Clicking the own airfield returns there.", T))
+            lines.append((f"{key}then left-click the map. {cancel}", D))
+            return "Land"
         if b.role == "land":
             lines.append(("Land on the ground at the spot you click and stay there, for "
                           "example to sit out a sandstorm: a helicopter that is already down "
@@ -3781,8 +3843,9 @@ class Sidebar:
             return "Recon"
         units = self._ability_units("rearm")
         if units and all(u.defn.gunship is not None for u in units):
-            lines.append(("Return to the airfield, refuel, reload and repair, and stay there "
-                          "until ordered out again.", T))
+            lines.append(("Return to the airfield, refuel, reload and repair, then fly back to "
+                          "the battle zone.", T))
+            lines.append(("RETURN HOME instead stays at the airfield.", D))
             lines.append((key.strip(), D))
             return "Reload"
         what = "ammunition, bombs and the scanner box" if any(

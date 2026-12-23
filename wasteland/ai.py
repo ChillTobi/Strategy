@@ -630,7 +630,7 @@ FLEET_TARGET_VALUE = {"harbor": 6.0, "sea_oil_rig": 5.0, "oil_tanker": 4.0, "lan
 #: a ground scout is not ordered again within this long (island mode)
 # -- section 61: sea oil (naval refinery, sea oil rigs, oil tankers)
 #: offshore fields farther than this from the main building are not pumped
-#: (section 97: was 40, which left out nearly every field of a Medium or larger
+#: (section 99: was 40, which left out nearly every field of a Medium or larger
 #: map; the tanker hauls from the refinery at the shore, not from the base)
 SEA_FIELD_TILES = 100
 #: harbor / naval refinery sites are looked for this far out when no open water
@@ -1342,6 +1342,7 @@ class AIController:
         # --- section 89: Fire Bombers ---
         self.fb_ids: set = set()                     # own ones (ids)
         self.fb_next_t = 0.0                         # earliest replacement order
+        self.fb_rescue_t = 0.0                       # next look after planes in the open
         self.fb_look_t = 0.0                         # next look for a target
         self.fb_wait_t: Optional[float] = None       # no target since
         self.fb_stats = {k: 0 for k in BOMBER_STATS}
@@ -5955,7 +5956,7 @@ class AIController:
                 not self._save_for_big(self.prof["airfield_after"]):
             return False
         b = free_producer("gunship")
-        if b is None or not gunship.room(self.world, b) or \
+        if b is None or self.world.apron_problem(b, "gunship") or \
                 not self._plane_fits("gunship", queued):
             return False
         cost = data.unit_def(self.faction, "gunship").cost
@@ -5979,13 +5980,32 @@ class AIController:
             return False
         b = free_producer("bomber")
         ud = data.unit_def(self.faction, "bomber")
-        if b is None or not gunship.room(self.world, b, ud) or \
+        if b is None or self.world.apron_problem(b, "bomber") or \
                 not self._plane_fits("bomber", queued):
             return False
         spare = self.world.players[self.pid].oil - reserve
         if spare < ud.cost + (ud.gunship.refuel_cost if have else 0):
             return have == 0            # save up for the first one
         return bool(self.world.cmd_train(b.id, "bomber"))
+
+    def _rescue_plane(self, u) -> None:
+        """A plane that had to land in the open: home if the fuel lasts, else the nearest
+        loaded harvester brings oil (section 97)."""
+        w = self.world
+        if u.gs_state != gunship.FIELD or u.gs_go or self.time < self.fb_rescue_t:
+            return
+        self.fb_rescue_t = self.time + 3.0
+        home = gunship.nearest_airfield(w, u)
+        if home is None:
+            return
+        need = _dist(u.x, u.y, *gunship.approach_point(home)) / u.defn.speed + 15.0
+        if u.gs_fuel >= need:
+            w.cmd_land([u.id])
+            return
+        crews = [h for h in w.units_of(self.pid) if w.can_fuel_plane(h, u)]
+        if crews and not any(h.order == "fuel_plane" and h.fix_id == u.id for h in crews):
+            h = min(crews, key=lambda e: (-(e.cargo >= 150), _dist(e.x, e.y, u.x, u.y), e.id))
+            w.cmd_fuel_plane([h.id], u.id)
 
     def _sync_fire_bombers(self) -> list:
         planes = [u for u in self.world.units_of(self.pid)
@@ -6074,6 +6094,7 @@ class AIController:
         if look:
             self.fb_look_t = now + BOMBER_LOOK
         for u in planes:
+            self._rescue_plane(u)
             if not clear:
                 if u.gs_state == gunship.AIR or u.gs_go:
                     w.cmd_rearm([u.id])
@@ -6169,6 +6190,7 @@ class AIController:
         fuel_oil = ships[0].defn.gunship.refuel_cost
         threat = self._gunship_threat() if threatened else None
         for u in ships:
+            self._rescue_plane(u)
             st = u.gs_state
             job = self.gs_jobs.get(u.id)
             if st == gunship.AIR and u.hp < self.prof["gunship_hp"] * u.max_hp:
@@ -7124,7 +7146,7 @@ class AIController:
             sea = self._sea_goal()          # (section 61: the water of the sea oil field)
             # one harbor serves both: the sea oil field's water unless the navy
             # is there to meet enemy ships (a navy for "reach" only gives way;
-            # section 97: on the same water too, else it stood at the enemy's door)
+            # section 99: on the same water too, else it stood at the enemy's door)
             if sea and (not goal or self.navy_why in ("reach", "shared")):
                 goal = sea
                 sail = self._sail_map(m.field_by_id(self.sea_fids[0]))
@@ -7159,7 +7181,7 @@ class AIController:
                 score = _dist(cx, cy, (gx + 0.5) * TILE, (gy + 0.5) * TILE) + \
                     0.5 * _dist(cx, cy, hx, hy)
                 if sail is not None:
-                    # (section 97: for the sea oil alone it stays near the base)
+                    # (section 99: for the sea oil alone it stays near the base)
                     way = self._sail_ring(sail, tx, ty, bw, bh)
                     if way < 0:
                         continue
@@ -7169,15 +7191,19 @@ class AIController:
                 cands.append((score, ty, tx))
         cands.sort()
         for _s, ty, tx in cands[:40]:
-            if w.can_place(self.pid, "harbor", tx, ty) and self._shore_calm(tx, ty, bw, bh):
+            if w.can_place(self.pid, "harbor", tx, ty) and \
+                    self._shore_calm(tx, ty, bw, bh, ships=sail is not None):
                 return (tx, ty)
         return None
 
-    def _shore_calm(self, tx: int, ty: int, bw: int, bh: int) -> bool:
+    def _shore_calm(self, tx: int, ty: int, bw: int, bh: int, ships: bool = True) -> bool:
         """No armed enemy is seen near this harbor / naval refinery site: a site
-        started under fire only burns its price (section 97)."""
-        return not self._enemy_armed_near((tx + bw / 2.0) * TILE, (ty + bh / 2.0) * TILE,
-                                          SHORE_SITE_CALM_TILES * TILE)
+        started under fire only burns its price (section 99).  Not ``ships``:
+        enemy ships do not count (a harbor against them is worth the risk)."""
+        return not any(e.kind == "unit" and e.weapons and (ships or not e.defn.naval)
+                       for e in self.world.visible_enemies(
+                           self.pid, (tx + bw / 2.0) * TILE, (ty + bh / 2.0) * TILE,
+                           SHORE_SITE_CALM_TILES * TILE))
 
     def _pier(self, harbor, boat):
         """``(berth, shore)`` of the harbor's pier: the shore tile of the home
@@ -7595,7 +7621,7 @@ class AIController:
     def _site_tiles(self) -> int:
         """How far (tiles) from the main building harbors and naval refineries
         may stand: ``HARBOR_SITE_TILES``, ``SHORE_FAR_TILES`` when the shore is
-        farther away (section 97)."""
+        farther away (section 99)."""
         self._home_waters()
         return self._hw_cache[3] if self._hw_cache is not None else HARBOR_SITE_TILES
 
@@ -8388,6 +8414,8 @@ class AIController:
         got = self._fleet_target(sweepers)
         if got is not None:
             f.update(kind="raid", tid=got[0], spot=[got[1], got[2]], t=now)
+            for k in ("pts", "i", "wt"):    # the sweep is over (a loaded raid has none)
+                f.pop(k, None)
             self.navy["raids"] += 1
             return ready                # (the raid drives them in this think)
         pts = f.get("pts") or [f["spot"]]
@@ -9087,7 +9115,7 @@ class AIController:
         if t < 0.5 * after or t - self.threat_t < SEA_QUIET_S:
             return False
         land = self._sea_land_rigs(own_b)
-        # (section 97: also with no land rig left at all - then it is needed most)
+        # (section 99: also with no land rig left at all - then it is needed most)
         short = bool(p.get("sea_early", True)) and ((land > 0 and self._oil_running_low()) or (
             t >= SEA_SHORT_AFTER and self._rig_candidate(own_b, expansion=False) is None
             and self._rig_candidate(own_b, expansion=True) is None))
@@ -9112,7 +9140,7 @@ class AIController:
         need = self._sea_need(own_b)
         bx, by = hq.x, hq.y
         ex, ey = self._enemy_base()
-        # (section 97: ``_enemy_base`` wanders with every building seen, which put
+        # (section 99: ``_enemy_base`` wanders with every building seen, which put
         # fields between the bases on the enemy's side; the starts stand still)
         foes = self._enemy_starts() or [(ex, ey)]
         enemies = set(self._enemy_pids())
@@ -9138,7 +9166,7 @@ class AIController:
             d_enemy = min(_dist(fx, fy, x, y) for x, y in foes)
             if d_own > SEA_FIELD_TILES * TILE or d_own > d_enemy * EXPANSION_RATIO_LOW_OIL:
                 continue
-            # (section 97: the way the ships really sail counts, not the crow's)
+            # (section 99: the way the ships really sail counts, not the crow's)
             way, near = self._sail_way(f, starts)
             if way < 0 or way > SEA_SAIL_TILES:
                 continue
@@ -9245,7 +9273,7 @@ class AIController:
         t = self.time
         land = self._sea_land_rigs(own_b)
         if self._harbor() is not None:
-            return True             # (section 97: the dear part stands, the rest makes it pay)
+            return True             # (section 99: the dear part stands, the rest makes it pay)
         due = t >= float(self.prof.get("sea_oil_after", 99999.0)) + SEA_SAVE_S
         return (due and land >= 2) or self._oil_running_low()
 
@@ -9353,7 +9381,7 @@ class AIController:
                 self.sea["tanker_losses"] += 1
                 self.sea_next_t = self.time + SEA_TANKER_GAP
                 if i == self.sea_crane:
-                    # section 97: sunk on the way to build a rig: counts against
+                    # section 99: sunk on the way to build a rig: counts against
                     # that field like a lost rig, so it does not go for ever
                     for fid in self.sea_fids:
                         rig = self._sea_rig_of(fid)
@@ -12729,6 +12757,10 @@ class AIController:
             "threats": list(self.threats),
             "threat_pos": list(self.threat_pos) if self.threat_pos else None,
             "threat_t": self.threat_t,
+            # (section 99: a loaded game forgot these timers and played on differently)
+            "mark_t": [[int(i), t] for i, t in sorted(self._mark_t.items())],
+            "replan_t": self._replan_t, "hq_quiet_t": self.hq_quiet_t,
+            "crushers": [int(i) for i in self._crushers],
             "dry_threat_t": self.dry_threat_t,
             "med_t": self.med_t,
             "enemy_guess": list(self.enemy_guess),
@@ -12945,6 +12977,10 @@ class AIController:
         ai.threats = [int(i) for i in d.get("threats", [])]
         ai.threat_pos = tup(d.get("threat_pos"))
         ai.threat_t = float(d.get("threat_t", -1e9))
+        ai._mark_t = {int(i): float(t) for i, t in d.get("mark_t") or []}     # (old saves: none)
+        ai._replan_t = float(d.get("replan_t", -1e9))
+        ai.hq_quiet_t = float(d.get("hq_quiet_t", -1e9))
+        ai._crushers = _ids(d.get("crushers"))
         ai.dry_threat_t = float(d.get("dry_threat_t", ai.threat_t))
         ai.med_t = float(d.get("med_t", 0.0))
         ai.enemy_guess = tup(d.get("enemy_guess")) or ai.enemy_guess

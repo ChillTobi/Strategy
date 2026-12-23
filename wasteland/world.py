@@ -81,7 +81,7 @@ FORTIFY_FIRST_REASON = "Fortify first"
 MARK_RANGE_REASON = "Out of range - place between the rings and fortify"
 #: right-click actions shown with an existing cursor (``World.smart_action``)
 _SMART_ALIASES = {"park": "repair", "board": "pickup", "deck": "pickup", "bombard": "attack", "ram": "attack",
-                  "harvest_field": "harvest", "collect": "harvest", "remote": "sabotage",
+                  "harvest_field": "harvest", "fuel_plane": "harvest", "collect": "harvest", "remote": "sabotage",
                   "garrison": "pickup", "take_uranium": "collect",
                   "deliver_uranium": "unload", "haul": "harvest", "tank_unload": "harvest"}
 #: px added to a target's score (``World.target_score``) when the weapons
@@ -2319,6 +2319,8 @@ class World(StormMixin, BridgeMixin):
             self.cmd_resume_build(ids_of("build"), target.id)
         if plan.get("heal"):
             self.cmd_heal(ids_of("heal"), target.id)
+        if plan.get("fuel_plane"):
+            self.cmd_fuel_plane(ids_of("fuel_plane"), target.id)
         if plan.get("field_repair"):
             self.cmd_field_repair(ids_of("field_repair"), target.id)
         if plan.get("garrison"):
@@ -2508,6 +2510,10 @@ class World(StormMixin, BridgeMixin):
         if len(b.queue) >= data.MAX_QUEUE:
             self.emit("cannot_build", pid=pid, reason="Queue is full")
             return False
+        reason = self.apron_problem(b, unit_role)
+        if reason:
+            self.emit("cannot_build", pid=pid, reason=reason)
+            return False
         cost = data.unit_def(p.faction, unit_role).cost
         if p.oil < cost:
             self.emit("insufficient_oil", pid=pid)
@@ -2515,6 +2521,34 @@ class World(StormMixin, BridgeMixin):
         p.oil -= cost
         b.queue.append({"role": unit_role, "progress": 0.0, "cost": cost})
         return True
+
+    def apron_problem(self, b: Building, role: str) -> str:
+        """Why airfield ``b`` cannot take another plane ``role`` ("" if it can, or no plane)."""
+        ud = data.unit_def(b.faction, role)
+        if ud.gunship is None or gunship.can_order(self, b, ud):
+            return ""
+        n = ud.gunship.bay
+        return f"Airfield full: needs {n} free parking spot{'s' if n > 1 else ''}"
+
+    def can_fuel_plane(self, u: Unit, v: Optional[Entity]) -> bool:
+        """May tanker ``u`` (a harvester, a bulldozer in tanker mode) with oil on board fill
+        up plane ``v`` standing in the open (section 97)?"""
+        return (v is not None and v.kind == "unit" and v.owner == u.owner
+                and u.defn.can_harvest and u.cargo > 1e-6 and gunship.wants_oil(v))
+
+    def cmd_fuel_plane(self, ids, uid: int) -> int:
+        """Tankers drive to own plane ``uid`` in the open and pump their oil into its tanks
+        (fuel only: ammunition is loaded at the airfield).  Returns the number sent."""
+        v = self.get(uid)
+        n = 0
+        for u in self._units(ids):
+            if self.can_fuel_plane(u, v):
+                u.clear_orders(self)
+                u.order = "fuel_plane"
+                u.fix_id = v.id
+                u.fix_state = "to_site"
+                n += 1
+        return n
 
     def cmd_cancel_train(self, building_id: int, index: int = -1) -> None:
         """Remove a queue entry (default: the last one) and refund its cost."""
@@ -3312,8 +3346,8 @@ class World(StormMixin, BridgeMixin):
         ``back`` (the RELOAD button): they fly back to where they were when
         ordered; without it they leave the pad and stay beside it."""
         guns, ids = self.split_gunships(ids)
-        for g in guns:                  # section 71: to the airfield, refuel and stay there
-            if not gunship.cmd_land(self, g, back=False):
+        for g in guns:                  # section 71: to the airfield (``back``: and out again)
+            if not gunship.cmd_land(self, g, back=back):
                 self.emit("cannot_move", pid=g.owner, id=g.id, ids=[g.id],
                           reason="No airfield to land on")
         self.cmd_mine_reload([u.id for u in self._units(ids) if u.defn.naval])
@@ -3396,17 +3430,24 @@ class World(StormMixin, BridgeMixin):
         but a helicopter already down when a sandstorm hits is left alone: no
         forced-landing roll.  A transport carrying cargo unloads instead.
         Returns the number ordered; ``cannot_move`` explains a refusal."""
+        guns, ids = self.split_gunships(ids)
+        n = 0
+        for g in guns:                  # section 97: a plane needs a free strip
+            why = gunship.cmd_land_at(self, g, x, y)
+            if why:
+                self.emit("cannot_move", pid=g.owner, id=g.id, ids=[g.id], reason=why)
+            else:
+                n += 1
         fliers = [u for u in self._units(ids) if u.defn.flying and "land" in u.defn.abilities
                   and u.carried_by is None and not u.has_cargo]
         units = self._airworthy(fliers)             # (section 27)
         if not units:
-            return 0
+            return n
         taken = [e.land_pos for e in self.entities.values()
                  if e.kind == "unit" and e.alive and e.order == "land"
                  and e.rearm_state == "field" and e.land_pos is not None
                  and e.id not in {u.id for u in units}]
         taken += [(px, py) for px, py, _r in self._grounded_aircraft(None)]
-        n = 0
         no_room = []
         for u in sorted(units, key=lambda e: e.id):
             spot = self._storm_landing_spot(u, taken, at=(x, y))
@@ -4595,7 +4636,7 @@ class World(StormMixin, BridgeMixin):
             k = ((n + 1) // 2) * (1 if n % 2 else -1) * u.defn.bomber.lane * TILE
             if gunship.cmd_run(self, u, kind, x - math.sin(a) * k, y + math.cos(a) * k, a):
                 n += 1
-            else:
+            elif gunship.load_of(u, kind) <= 0:     # (else it said itself why not)
                 empty.append(u)
         if empty:
             what = "machine cannon rounds" if kind == "guns" else "barrels"
@@ -7908,7 +7949,7 @@ class World(StormMixin, BridgeMixin):
                      "haul", "tank_unload",
                      "rebuild_bridge", "repair_bridge", "collect", "deliver_uranium",
                      "take_uranium", "harvest_field", "build", "repair_building", "heal",
-                     "field_repair", "sabotage",
+                     "fuel_plane", "field_repair", "sabotage",
                      "garrison", "remote", "bombard", "ram", "attack"):
             if plan.get(kind):
                 return _SMART_ALIASES.get(kind, kind)
@@ -8142,6 +8183,11 @@ class World(StormMixin, BridgeMixin):
                 if dz:
                     plan["repair_building"] = dz
                     rest = [u for u in rest if u not in dz]
+        elif target.kind == "unit" and any(self.can_fuel_plane(u, target) for u in rest):
+            # section 97: loaded tankers right-clicking an own plane in the open
+            tk = [u for u in rest if self.can_fuel_plane(u, target)]
+            plan["fuel_plane"] = tk
+            rest = [u for u in rest if u not in tk]
         elif (target.kind == "unit" and "module" in target.defn.abilities
               and any(self.deck_reason(target, u) != "-" for u in rest)):
             # a Longbow / Bastion right-clicking an own Corvette: onto its stern (section 69)
@@ -9223,7 +9269,7 @@ class World(StormMixin, BridgeMixin):
         self.emit("unit_ready", pid=b.owner, id=u.id, role=u.role)
         if udef.gunship is not None:
             gunship.on_spawn(self, u, b)    # parked on the apron, fuelled and armed
-            if b.rally is not None:
+            if b.rally is not None and udef.bomber is None:     # (a Fire Bomber stays parked)
                 gunship.cmd_orbit(self, u, *b.rally)
             return
         if b.rally is not None:

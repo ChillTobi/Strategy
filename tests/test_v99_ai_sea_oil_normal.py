@@ -1,4 +1,4 @@
-"""Normal computer players really build sea oil rigs (ARCHITECTURE.md section 97).
+"""Normal computer players really build sea oil rigs (ARCHITECTURE.md section 99).
 
 Before, a field more than 40 tiles from the base was ignored - on Medium and
 larger maps that is nearly every offshore field - a shore more than 34 tiles
@@ -163,6 +163,40 @@ def test_the_navy_harbor_stands_at_home_not_at_the_enemys_door():
                 ai.sea_fids = fids
                 x, y = ((t + 1.5) * TILE for t in ai._harbor_spot(own))
                 assert A._dist(x, y, hq.x, hq.y) < 0.8 * A._dist(x, y, ex, ey)
+
+
+def test_the_scan_timer_of_soldiers_riding_in_a_vehicle_is_saved():
+    # (it was lost: the riders of a loaded game looked for targets at once)
+    w, _ai = world(5, "small", "islands")
+    hq = _ai._hq()
+    u = w.spawn_unit(0, "ifv", hq.x + 5 * TILE, hq.y)
+    u.garrison_t = 0.2
+    w2 = World.from_dict(json.loads(json.dumps(w.to_dict())))
+    assert w2.get(u.id).garrison_t == 0.2
+
+
+def test_reload_and_ai_timers_survive_a_save():
+    w, ai = world(5, "small", "islands")
+    hq = ai._hq()
+    jeep = w.spawn_unit(0, "patrol_jeep", hq.x + 5 * TILE, hq.y)
+    jeep.mortar_active = True                   # a Mortar Jeep: other weapons than its type's
+    jeep.sync_weapons()
+    hawk = w.spawn_unit(0, "light_heli", hq.x + 6 * TILE, hq.y)
+    hawk.apply_td(True)
+    for u in (jeep, hawk):
+        u.cooldowns = [1.5] * len(u.weapons)
+    ai._mark_t, ai._replan_t, ai.hq_quiet_t, ai._crushers = {jeep.id: 3.0}, 4.0, 5.0, [hawk.id]
+    w2 = World.from_dict(json.loads(json.dumps(w.to_dict())))
+    for u in (jeep, hawk):
+        v = w2.get(u.id)
+        assert v.weapons == u.weapons and v.cooldowns == u.cooldowns
+    d = json.loads(json.dumps(ai.to_dict()))
+    ai2 = AIController.from_dict(w2, d)
+    assert (ai2._mark_t, ai2._replan_t, ai2.hq_quiet_t, ai2._crushers) == \
+        (ai._mark_t, 4.0, 5.0, [hawk.id])
+    for k in ("mark_t", "replan_t", "hq_quiet_t", "crushers"):
+        del d[k]                                # an older save
+    assert AIController.from_dict(w2, d)._mark_t == {}
 
 
 def test_whole_normal_game_both_players_pump_sea_oil():

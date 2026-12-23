@@ -4960,8 +4960,8 @@ lowers the crane again and hauls the rig's oil to the naval refinery. Everything
 - `_pick_sea_field`: an offshore field with oil and no foreign rig whose water (`_field_waters`:
   the npf components round it) is a **home water** (`_home_waters`, section 60) and, once they
   stand, the water of the own harbor and naval refinery (`_sea_need`: one harbor per AI); within
-  `SEA_FIELD_TILES` (100, section 97) of the main building and not farther than 1.1 x its distance to
-  the nearest enemy start. Score: the way by water (section 97) - 0.25 x distance to the enemy, +30 tiles when a known
+  `SEA_FIELD_TILES` (100, section 99) of the main building and not farther than 1.1 x its distance to
+  the nearest enemy start. Score: the way by water (section 99) - 0.25 x distance to the enemy, +30 tiles when a known
   enemy building stands within `SEA_EXPOSED_TILES` (12), +20 tiles for a rig lost there in the
   last 4 minutes. A field with `SEA_FIELD_LOSSES` (3) lost rigs / failed build orders rests for
   `SEA_BAD_S` (600 s).
@@ -6214,7 +6214,7 @@ Open:
   medium oil: 92 s with `_warship_first` true and nothing ordered). Same order as before the fix.
 * Not part of this change: the whole-game Islands tests of `test_v58_ai_sea_oil` and
   `test_v59_ai_convoy` (seed 5) fail since section 89, with and without it: the Coalition builds no
-  naval refinery and so no sea oil rig in 15 minutes. (Fixed by section 97.)
+  naval refinery and so no sea oil rig in 15 minutes. (Fixed by section 99.)
 
 ## 94. Sand Mutant graphics
 
@@ -6358,9 +6358,44 @@ saves). `spawn_building` starts the turret there, and without a target it turns 
 `BUILDING_REST_RATE`. While it has a target it aims at it, whatever the direction. Other building
 turrets are unchanged (`rest_angle` None). Tests: `tests/test_v96_dock_cannon_rest.py`.
 
-## 97. AI: sea oil rigs in ordinary games
+## 97. Airfield slots, fuel range, planes landing in the open
+
+**Slots.** The Fire Bomber's `GunshipDef.bay` is 1; `free_slot` hands single spots out from the
+far end (`AIRFIELD_STAGGER` moves them up / down so wings overlap less), so spots 0-2 stay free
+for a gunship; a parked bomber in the way moves over (`_update_parked`). `gunship.spots_booked`
+counts the planes whose home it is (also airborne), queued planes and helicopters on the apron;
+`World.apron_problem` refuses another plane in `cmd_train`, on the HUD button and for the AI.
+A finished Fire Bomber ignores the rally point; a Gunship still flies there.
+
+**Repair.** `gunship.repair_helicopter`: a helicopter on the apron is repaired at the planes'
+rate and price; a RELOAD waits for it.
+
+**RELOAD / RETURN HOME.** `cmd_rearm(back=True)` keeps `gs_back`; an empty Fire Bomber also
+comes back (not the AI's, which plans its own runs). `cmd_land` (button `home`) stays;
+`gs_homebound` turns a plane that is already taking off round.
+
+**Range.** `range_check`: `"far"` (not even with full tanks: refused) or `"fuel"` (refuel
+first). `_fuel_short` adds `QUEUE_RESERVE` per other plane on its way to the runway.
+
+**In the open.** States `field_in`, `field_final`, `field_roll`, `field`, `field_out`; the strip
+is `gs_strip` (saved). `find_strip` looks for `STRIP_TILES` of free ground on one level in 8
+directions. With less than `DIVERT_FUEL` s and the runway out of reach (or blocked, or gone)
+`_divert` does the same by itself; with no strip either it crashes as before. On the ground it is
+a ground target and does not burn with its airfield. `World.cmd_fuel_plane` (order `fuel_plane`,
+right-click) pumps a tanker's cargo in at `refuel_cost / fuel` oil per second of flight: fuel
+only. The AI flies a stranded plane home or sends a loaded harvester (`_rescue_plane`).
+
+Tests: `tests/test_v97_airfield_planes.py`.
+
+## 98. A support ship repairs from the water
+
+`Unit._update_fix` sent a ship to `World.build_spot` (land tiles), so a building standing in open
+water, e.g. a cannon tower, was "unreachable" unless the ship happened to be next to it. Ships now
+use `ship_build_spot`, as for construction. Tests: `tests/test_v98_ship_repair.py`.
+
+## 99. AI: sea oil rigs in ordinary games
 Request: "The Ai still does not build sea oil rigs in normal." All in `wasteland/ai.py`
-(section 61's code); no rule of the simulation changed. Tests: `tests/test_v97_ai_sea_oil_normal.py`.
+(section 61's code); no rule of the simulation changed. Tests: `tests/test_v99_ai_sea_oil_normal.py`.
 
 Measured first (normal against normal, 25 game minutes, 14 games on High / Lakes / Islands maps,
 plus one hard and one easy game): only 4 of 32 computer players built a sea rig, on one Medium and
@@ -6380,7 +6415,7 @@ two Small maps. Now 28 of 32 do, mostly between minute 9 and 16 (and 9 of 10 in 
   `SHORE_FAR_TILES` (56), on maps with offshore fields only.
 * **Sites**: a harbor for the sea oil alone and the naval refinery stay near the base with a short
   way to the field, and neither is started with armed enemies seen within
-  `SHORE_SITE_CALM_TILES` (16, beyond siege range; `_shore_calm`, also for the navy's harbor). A
+  `SHORE_SITE_CALM_TILES` (16, beyond siege range; `_shore_calm`, also for the navy's harbor, where enemy ships do not count). A
   navy for "reach" / "shared" no longer pulls the harbor to the enemy's shore: it stands at the
   home shore too, on the sea field's water when one is planned.
 * **Saving**: once the harbor stands the naval refinery is saved for at once (the army standing, or
@@ -6389,5 +6424,10 @@ two Small maps. Now 28 of 32 do, mostly between minute 9 and 16 (and 9 of 10 in 
 * **Lost crane ships** count against the field like a lost rig (`SEA_FIELD_LOSSES`); ship and
   unfinished rig lost together are one try (`_sea_loss`). A field taken up again after its rest
   stays planned.
+
+* **Saves** (found by the whole-game tests): the scan timer of soldiers riding in a vehicle
+  (`Unit.garrison_t`) and the AI's marking, re-planning, "HQ quiet" and crusher state are saved
+  now, a unit with swapped weapons (Mortar Jeep, tank-hunting Hawk, fortified Rocket Tank) keeps
+  its reload, and a patrol that turned into a raid drops its patrol legs.
 
 Open: on some Lakes maps only one field is within reach of both sides; the first to build gets it.
