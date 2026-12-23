@@ -1042,6 +1042,16 @@ def carve_routes(g: "_Generator") -> None:
     carve(g)
 
 
+def place_route_bridges(g: "_Generator") -> None:
+    from .mapthemes import place_route_bridges as place
+    place(g)
+
+
+def build_big_city(g: "_Generator", city: Tuple[int, int, int, int]) -> None:
+    from .mapthemes import build_big_city as build
+    build(g, city)
+
+
 def place_barrels(m: GameMap) -> None:
     """Scatter loose oil barrels over the map (``GameMap.barrels``).
 
@@ -1244,10 +1254,10 @@ MAP_TYPE_TERRAIN: Dict[str, Tuple[float, float, float, float]] = {
     "open": (0.3, 0.7, 0.90, 0.72),
     "mountain": (2.6, 0.9, 0.86, 0.74),
     # themes (generator 8, section 102): the noise below the theme's own shapes
-    "canyon": (1.0, 0.5, 0.86, 0.74),
-    "crater": (0.6, 0.7, 0.86, 0.74),
-    "city": (0.5, 0.7, 0.88, 0.74),
-    "riverbed": (0.6, 0.5, 0.88, 0.70),
+    "canyon": (0.3, 0.5, 0.90, 0.80),
+    "crater": (0.6, 0.7, 0.88, 0.80),
+    "city": (0.5, 0.7, 0.88, 0.76),
+    "riverbed": (0.4, 0.5, 0.92, 0.88),
 }
 
 #: rounds of the classic ``ensure_connectivity`` loop (kept for "mixed" maps
@@ -1353,7 +1363,8 @@ OIL_RING_LAND = 2
 
 # generator 4: plateaus (see _Generator.place_plateaus)
 #: share of the map the plateaus aim for, per map type
-PLATEAU_SHARE = {"open": 0.07, "mixed": 0.06, "mountain": 0.05}
+PLATEAU_SHARE = {"open": 0.07, "mixed": 0.06, "mountain": 0.05,
+                 "canyon": 0.02, "crater": 0.035, "city": 0.035, "riverbed": 0.03}
 #: every plateau tile keeps this far (tiles) from every start centre
 PLATEAU_START_KEEP = 17.0
 #: ... and from the map centre (room for the nuclear plant, radius ~9)
@@ -1432,6 +1443,10 @@ _LM_BAD_LUT = bytes(0 if t in _LM_GOOD else 1 for t in range(256))
 _LM_MOUNTAIN_MAX = 0.35
 #: a station may cut through more mountain (like its railway)
 STATION_MOUNTAIN_MAX = 0.6
+#: generator 8 (section 102): a compound / a station may clip the edge of a route between the
+#: bases with at most this share of its rect and ring (too little to stand across a pass)
+_LM_ROUTE_MAX = 0.2
+STATION_ROUTE_MAX = 0.3
 #: jitter (tiles) a symmetric copy may move to a free spot
 _PLATEAU_JITTER = ((0, 0), (2, 0), (-2, 0), (0, 2), (0, -2), (2, 2), (-2, -2), (2, -2), (-2, 2),
                    (3, 0), (-3, 0), (0, 3), (0, -3))
@@ -1756,6 +1771,14 @@ class _Generator:
         self.lake_gaps = 0
         #: section 68: planned bridges over channels that had to cut the land
         self._channel_crossings: List[List[Tuple[int, int, bool]]] = []
+        #: generator 8 (mapthemes): corridors of the routes between the bases, 1 = edge (no
+        #: ruin, a landmark only clips it), 2 = core (no plateau either)
+        self.route_mask: Optional[bytearray] = None
+        #: ... 1 = ground the map theme needs for itself (no plateau, no small city)
+        self.theme_keep: Optional[bytearray] = None
+        #: the big city (cx, cy, half width, half height) of the "city" theme ("islands": one
+        #: on every player's island)
+        self.big_cities: List[Tuple[int, int, int, int]] = []
 
     # helpers ---------------------------------------------------------------
     def idx(self, x: int, y: int) -> int:
@@ -1835,6 +1858,9 @@ class _Generator:
         m_mult, w_mult, r_pct, d_pct = MAP_TYPE_TERRAIN[self.map_type]
         if water_mult != 1.0:
             w_mult *= water_mult
+        if self.generator >= 8 and self.map_type in ("mixed", "mountain"):
+            # (section 102: the routes cut a bigger share out of a small map's mountains)
+            m_mult *= 1.0 + max(0.0, (112 - n) / 160.0)
         # (x * 1.0 == x exactly: "mixed" thresholds are the classic ones)
         m_thr = _percentile(mscore, 1.0 - rng.uniform(0.07, 0.10) * m_mult)
         wscore = [(1.0 - e) * 0.85 + d * 0.15 for e, d in zip(self.elev, self.detail)]
@@ -1969,6 +1995,10 @@ class _Generator:
             n, (2, 3) if n < 112 else (3, 4))
         count = rng.randint(lo, hi)
         centres: List[Tuple[int, int, int, int]] = []
+        keep = self.theme_keep
+        if self.big_cities:               # section 102: a huge city, the usual ones round it
+            centres += self.big_cities
+            count += len(centres)
         tries = 0
         while len(centres) < count and tries < 400:
             tries += 1
@@ -1984,13 +2014,17 @@ class _Generator:
             bad = 0
             for y in range(cy - hh, cy + hh + 1):
                 for x in range(cx - hw, cx + hw + 1):
-                    if self.t[self.idx(x, y)] in (WATER, MOUNTAIN):
+                    if (self.t[self.idx(x, y)] in (WATER, MOUNTAIN)
+                            or keep is not None and keep[self.idx(x, y)]):
                         bad += 1
             if bad > (2 * hw + 1) * (2 * hh + 1) * (0.12 if tries < 250 else 0.3):
                 continue
             centres.append((cx, cy, hw, hh))
         for c in centres:
-            self.build_city(*c)
+            if c in self.big_cities:
+                build_big_city(self, c)
+            else:
+                self.build_city(*c)
         self.city_rects = [(cx - hw, cy - hh, 2 * hw + 1, 2 * hh + 1) for cx, cy, hw, hh in centres]
         # broken highways between neighbouring cities
         for i in range(1, len(centres)):
@@ -2084,7 +2118,7 @@ class _Generator:
                 self.fill_block(bx0, by0, bx1, by1, density((bx0 + bx1) // 2, (by0 + by1) // 2))
 
     def fill_block(self, bx0: int, by0: int, bx1: int, by1: int, dn: float) -> None:
-        rng = self.rng
+        rng, route = self.rng, self.route_mask
         if dn < 0.12 or rng.random() > 0.35 + dn:
             return
         bw, bh = bx1 - bx0 + 1, by1 - by0 + 1
@@ -2104,7 +2138,9 @@ class _Generator:
                         break
                     i = self.idx(xx, yy)
                     inside = x <= xx < x + w and y <= yy < y + h
-                    if self.t[i] == RUIN or (inside and (self.protect[i] or self.t[i] in (WATER, ROAD))):
+                    if self.t[i] == RUIN or (inside and (
+                            self.protect[i] or self.t[i] in (WATER, ROAD)
+                            or route is not None and route[i])):
                         ok = False
                         break
                 if not ok:
@@ -2980,7 +3016,8 @@ class _Generator:
             self._connect_regions()
             return
         if (self.map_type == "mixed" and _point_mirrored(self.np)
-                and self.n <= _LEGACY_MAX_SIZE and self.water != "high"):
+                and self.n <= _LEGACY_MAX_SIZE and self.water != "high"
+                and self.generator < 8):
             if self.generator >= 2:
                 self._connect_home_fields()
             self._connect_classic()
@@ -3385,6 +3422,10 @@ class _Generator:
            everything else may cross water by a "link" bridge, a muddy ford
            only where no straight span fits), dead-end bridges pruned
         8. ruins, heights; ``GameMap.bridges`` filled
+
+        Generator 8 (section 102, :mod:`wasteland.mapthemes`): after step 3 the shapes of the
+        map theme and the routes between the bases (cities, plateaus and landmarks keep off
+        them); their river crossings are the first planned bridges of step 6.
         """
         n = self.n
         high = self.water == "high"
@@ -3410,16 +3451,17 @@ class _Generator:
             self._shores()
         if self.generator >= 8:
             apply_theme(self)           # section 102: canyon, crater, riverbed (and the city)
+            carve_routes(self)          # ... and several ways between the bases
         if self.generator >= 4:
             self.place_plateaus()
         self.place_cities()
-        if self.generator >= 8:
-            carve_routes(self)          # section 102: several ways between the bases
         self.clear_starts()
         self.place_oil()
         self.cleanup_fragments()
         self.fill_shore_spits()
         self._measure_land()
+        if self.generator >= 8:
+            place_route_bridges(self)
         if high:
             self.place_river_bridges()
         elif self.deepw is not None:
@@ -3920,14 +3962,19 @@ class _Generator:
                 k, a0 = 2, math.atan2(sy - c, sx - c) + math.pi / 2
             bay = rr.random() < 0.5
             rmax = SEA_HALF + rr.uniform(0.0, 3.0)
+            shore = 6.0
+            if self.generator >= 8 and n >= 96:
+                # section 102: no bay, but room for a way along the map edge
+                bay, shore = False, 8.0
+                rmax = min(rmax, SEA_HALF + 0.03 * (n - 96))
             wob = rr.uniform(0, 2 * math.pi)
             # inner tips: >= 8 tiles of land between neighbouring tips and a
             # hub for the plant
             ra = (2 * (rmax + 2.0) + 8.0) / (2 * math.sin(math.pi / max(k, 2)))
             ra = max(ra, rmax + 2.0 + 9.0)
-            if n / 2.0 - rmax - 6.0 < ra + 6.0:
+            if n / 2.0 - rmax - shore < ra + 6.0:
                 bay = True
-            rb = n * 0.75 if bay else n / 2.0 - rmax - 6.0
+            rb = n * 0.75 if bay else n / 2.0 - rmax - shore
             snap = (bytes(self.t), bytes(self.keep_water))
             whole = False
             for _retry in range(6):
@@ -5621,6 +5668,9 @@ class _Generator:
                    or self.pkeep[int(y) * n + int(x)] or self.protect[int(y) * n + int(x)]
                    for x, y, _a in centres):
                 continue
+            if self.route_mask is not None and self._on_routes(
+                    centres, shape.rin * 0.8 if exact else shape.rin - 3.5):
+                continue
             plans = self._plateau_plans(shape, cx, cy, centres, angles, width, two, ph2, exact, k)
             if plans is None:
                 continue
@@ -5629,6 +5679,13 @@ class _Generator:
             placed += sum(len(p.tiles) for p in plans)
             self.plateau_groups += 1
         return placed
+
+    def _on_routes(self, centres, r: float) -> bool:
+        """Generator 8: a plateau at one of ``centres`` would cover a corridor or theme ground
+        (a cheap test before any planning; ``r``: radius every plan of the shape fills)."""
+        n, rm, tk = self.n, self.route_mask, self.theme_keep
+        return any(rm[y * n + x] > 1 or tk[y * n + x] for cx, cy, _a in centres
+                   for x, y in self._plateau_core(cx, cy, max(r, 0.8)))
 
     def _reserve_stations(self) -> None:
         """Keep the ground where the stations will go (half way out on every
@@ -5755,11 +5812,12 @@ class _Generator:
         protected, not on the river network, not kept for oil / stations."""
         n = self.n
         prot, pk, kw, sk = self.protect, self.pkeep, self.keep_water, self.station_keep
+        rm, tk = self.route_mask, self.theme_keep
         for (x, y) in tiles:
             if not (5 <= x < n - 5 and 5 <= y < n - 5):
                 return False
             i = y * n + x
-            if prot[i] or kw[i] or pk[i] or sk[i]:
+            if prot[i] or kw[i] or pk[i] or sk[i] or rm is not None and (rm[i] > 1 or tk[i]):
                 return False
         return True
 
@@ -5893,12 +5951,13 @@ class _Generator:
         n, c = self.n, self.n / 2.0
         prot, pk, kw, sk = self.protect, self.pkeep, self.keep_water, self.station_keep
         crowded = self.plateau_crowded
+        rm, tk = self.route_mask, self.theme_keep
         tiles = plan.tiles
         for (x, y) in tiles:
             if not (5 <= x < n - 5 and 5 <= y < n - 5):
                 return False
             i = y * n + x
-            if prot[i] or kw[i] or pk[i] or sk[i]:
+            if prot[i] or kw[i] or pk[i] or sk[i] or rm is not None and (rm[i] > 1 or tk[i]):
                 return False
             if (self.dist_to_starts(x + 0.5, y + 0.5) < PLATEAU_START_KEEP
                     or math.hypot(x + 0.5 - c, y + 0.5 - c) < PLATEAU_CENTRE_KEEP):
@@ -6059,6 +6118,8 @@ class _Generator:
         self.sat_bad = self._sat(bad)
         self.sat_rail = self._sat(self.rail)
         self.sat_mnt = self._sat(mnt)
+        self.sat_route = (self._sat([r > 0 for r in self.route_mask])
+                          if self.route_mask is not None else None)
         self.sat_reach = self._sat(self.lm_reached)
 
     def _sat(self, vals) -> List[int]:
@@ -6106,6 +6167,9 @@ class _Generator:
         if not self._sat_sum(self.sat_reach, x0, y0, w, h):
             return False
         if self._sat_sum(self.sat_mnt, x0, y0, w, h) > _LM_MOUNTAIN_MAX * w * h:
+            return False
+        if (self.sat_route is not None
+                and self._sat_sum(self.sat_route, x0, y0, w, h) > _LM_ROUTE_MAX * w * h):
             return False
         for bx0, by0, bx1, by1 in self.lm_boxes:
             if x0 < bx1 and bx0 < x0 + w and y0 < by1 and by0 < y0 + h:
@@ -6930,10 +6994,10 @@ class _Generator:
         """Rect plus ring may take a compound (tile by tile, before the SAT
         exists): good ground, mountains <= 35%, something reached, no
         protect / oil / network / plateau / landmark / rail, far enough."""
-        n, t = self.n, self.t
+        n, t, route = self.n, self.t, self.route_mask
         if tx < 3 or ty < 3 or tx + W > n - 3 or ty + H > n - 3:
             return False
-        reach = mnt = 0
+        reach = mnt = on_route = 0
         for y in range(ty - 1, ty + H + 1):
             for x in range(tx - 1, tx + W + 1):
                 i = y * n + x
@@ -6941,9 +7005,13 @@ class _Generator:
                 if (_LM_BAD_LUT[tt] or self.protect[i] or self.oil_mark[i] or self.lm_mask[i]
                         or self.keep_water[i] or self.levels[i] or self.rail[i]):
                     return False
+                if route is not None:
+                    on_route += route[i] > 0
                 reach += self.lm_reached[i]
                 mnt += tt == MOUNTAIN
         if not reach or mnt > mnt_max * (W + 2) * (H + 2):
+            return False
+        if on_route > STATION_ROUTE_MAX * (W + 2) * (H + 2):
             return False
         return self._lm_far_enough(tx, ty, W, H)
 
