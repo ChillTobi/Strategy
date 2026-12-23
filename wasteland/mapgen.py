@@ -86,6 +86,8 @@ RAIL_SPEED_MULT = 1.2
 SCENERY_NONE, SCENERY_DUNE, SCENERY_FOREST, SCENERY_WRECKS = range(4)
 SCENERY_NAMES: Dict[int, str] = {SCENERY_DUNE: "dunes", SCENERY_FOREST: "dead forest",
                                  SCENERY_WRECKS: "wreck field"}
+#: the tiles scenery lies on
+SCENERY_GROUND = frozenset((SAND, DIRT, ROCK))
 #: ground speed factor per scenery kind, on top of the tile's own
 SCENERY_SPEED: Tuple[float, ...] = (1.0, 0.8, 0.75, 0.7)
 
@@ -539,6 +541,8 @@ class GameMap:
         self.variant = 0
         #: scenery overlay per tile (SCENERY_*), see :data:`SCENERY_SPEED`
         self.scenery = bytearray(width * height)
+        #: "riverbed" theme: 1 = floor of the dry bed (dead trees stand along it)
+        self.dry_bed: Optional[bytearray] = None
         self.generator = 1              # see GENERATOR_VERSION
         self.bridges: List[Bridge] = []
         self._bridge_of = [-1] * (width * height)
@@ -601,8 +605,9 @@ class GameMap:
     def speed_mult(self, tx: int, ty: int) -> float:
         if 0 <= tx < self.width and 0 <= ty < self.height and self.rail[ty * self.width + tx]:
             return RAIL_SPEED_MULT
-        v = SPEED_MULT.get(self.tile(tx, ty), 1.0)
-        if 0 <= tx < self.width and 0 <= ty < self.height:
+        t = self.tile(tx, ty)
+        v = SPEED_MULT.get(t, 1.0)
+        if t in SCENERY_GROUND and 0 <= tx < self.width and 0 <= ty < self.height:
             s = self.scenery[ty * self.width + tx]
             if s:
                 v *= SCENERY_SPEED[s]
@@ -976,7 +981,7 @@ class GameMap:
 #: level, and the score (mapfair.score) that ends the search at once
 FAIR_CANDIDATES = {"normal": {64: 6, 96: 7, 128: 6, 160: 6, 196: 5},
                    "high": {64: 6, 96: 5, 128: 5, 160: 5, 196: 4},
-                   "lakes": {64: 4, 96: 2, 128: 2, 160: 2, 196: 2},
+                   "lakes": {64: 4, 96: 2, 128: 2, 160: 2, 196: 1},
                    "islands": {64: 6, 96: 5, 128: 6, 160: 6, 196: 5}}
 FAIR_ENOUGH = 20
 #: a candidate without a rich field (no dry site in the middle) counts as this much less fair
@@ -988,7 +993,7 @@ def candidate_count(size: int, num_players: int, water: str) -> int:
     biggest maps, which take longer to build."""
     table = FAIR_CANDIDATES.get(water, FAIR_CANDIDATES["normal"])
     k = table[min(table, key=lambda s: (abs(s - size), s))]
-    return max(2, k - 1) if num_players > 4 and size > 128 else k
+    return max(min(k, 2), k - 1) if num_players > 4 and size > 128 else k
 
 
 def variant_seed(seed: int, variant: int) -> int:
@@ -1940,10 +1945,14 @@ class _Generator:
             corners[0], corners[1] = corners[1], corners[0]
             corners[2], corners[3] = corners[3], corners[2]
         starts = []
+        jit: Optional[Tuple[int, int]] = None
         for p in range(self.np):
             rx, by = corners[p]
             mx = 7 + rng.randint(0, 2)
             my = 7 + rng.randint(0, 2)
+            if self.generator >= 8:         # section 102: the same for everybody, turned
+                jit = jit or (mx, my)
+                mx, my = jit if rx == by else jit[::-1]
             sx = n - mx - 3 if rx else mx
             sy = n - my - 3 if by else my
             starts.append((sx, sy))
@@ -1964,9 +1973,12 @@ class _Generator:
         c = n / 2.0
         radius = c - self.RING_MARGIN - 1.5
         starts = []
+        jit: Optional[float] = None
         for p in range(self.np):
             a = rot + 2.0 * math.pi * p / self.np
             r = radius - rng.randint(0, 2)
+            if self.generator >= 8:
+                jit = r = r if jit is None else jit
             cx = c + math.cos(a) * r
             cy = c + math.sin(a) * r
             sx = int(round(cx - 1.5))

@@ -452,6 +452,7 @@ def _riverbed(g, rng: random.Random) -> None:
             if i not in bed or d < bed[i][0]:
                 bed[i] = (d, s, line)
     made = []
+    floor = g.m.dry_bed = bytearray(n * n)
     for i in sorted(bed):
         if kw[i]:
             continue
@@ -464,7 +465,7 @@ def _riverbed(g, rng: random.Random) -> None:
         h += dt * 1.6
         w = (wa if left else wb) + dt * 1.8
         if d <= h:
-            keep[i] = 1
+            keep[i] = floor[i] = 1
             if pool + d < 6.0 and math.hypot(pool, d) < 2.6 + 2.2 * dt \
                     and g.dist_to_starts(x, y) > 14.0:
                 t[i] = WATER            # a leftover puddle

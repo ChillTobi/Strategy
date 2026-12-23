@@ -13,7 +13,7 @@ from typing import Dict, List, Tuple
 
 from .mapgen import (_WATER_SURFACE_LUT, BRIDGE, CLIFF, DIRT, MOUNTAIN, OIL, PASSABLE_TILES, RAMP,
                      ROAD, ROCK, RUIN, SAND, SCENERY_DUNE, SCENERY_FOREST, SCENERY_WRECKS, GameMap,
-                     _rotations)
+                     _rotations, variant_seed)
 
 #: share of the walkable land under scenery (drawn per map) and how the kinds split it:
 #: (dunes, dead forest, wreck fields) per map type
@@ -42,7 +42,8 @@ Shape = Tuple[int, int, int, int]           # bits (at the origin), w, h, tiles
 def wind(m: GameMap) -> float:
     """Direction the prevailing wind of ``m`` blows to (radians, x right / y down).  Within 50
     degrees of the axis of the sun light, so the crests across it have a lit and a dark side."""
-    rng = random.Random(f"wasteland-wind:{m.seed}:{m.width}")
+    # (the renderer asks again on the finished map, which carries the plain seed)
+    rng = random.Random(f"wasteland-wind:{variant_seed(m.seed, m.variant)}:{m.width}")
     return math.pi / 4 + math.radians(rng.uniform(-50, 50)) + (math.pi if rng.random() < 0.5 else 0.0)
 
 
@@ -244,7 +245,7 @@ def place_scenery(m: GameMap) -> None:
     order = sorted(hs[i] for i in range(0, n * n, 7) if t[i] in (SAND, DIRT))
     low_z = order[len(order) * 3 // 10] if order else 0.0
     low = b.of(bytes(1 if v <= low_z else 0 for v in hs))
-    bed = getattr(m, "dry_bed", None)           # optional bytes, 1 = river bed (mapthemes)
+    bed = m.dry_bed                             # (mapthemes: the riverbed theme)
     damp = b.grow(b.of(t.translate(_WATER_SURFACE_LUT)) | (b.of(bytes(bed)) if bed else 0), 5)
     near_road = b.grow(roads, 3) | b.grow(ruins, 5)
 

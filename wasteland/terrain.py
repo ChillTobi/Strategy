@@ -2902,6 +2902,10 @@ class TerrainRenderer:
                 from .preview import draw_offshore_field
                 draw_offshore_field(mm, (x, y), rad)
                 continue
+            if getattr(f, "rich", False):
+                from .preview import draw_rich_field
+                draw_rich_field(mm, (x, y), rad)
+                continue
             pygame.draw.circle(mm, (210, 180, 90), (x, y), rad + 1)
             pygame.draw.circle(mm, (10, 10, 10), (x, y), rad)
         if self._lms or self._rail_lines:
