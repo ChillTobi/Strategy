@@ -2833,9 +2833,11 @@ class WorldRenderer:
             for i in range(getattr(u, "bombs_max", 0) if u.defn.bomber is not None else 0):
                 pygame.draw.circle(surf, (255, 130, 50) if i < u.bombs else (70, 62, 52),
                                    (r.centerx - 14 + i * 4, r.bottom + 10), 1)
-            for i in range(gd.flares):
+            # (a Fire Bomber's below its row of barrels)
+            fy = r.bottom + (15 if u.defn.bomber is not None else 10)
+            for i in range(u.flares_max):
                 pygame.draw.circle(surf, (255, 236, 160) if i < u.gs_flares else (70, 62, 52),
-                                   (r.centerx - 4 + i * 8, r.bottom + 10), 2)
+                                   (r.centerx - 4 * (u.flares_max - 1) + i * 8, fy), 2)
         fs = getattr(u, "fortify_state", "")
         if fs in ("deploying", "undeploying"):
             fd = getattr(u.defn, "fortify", None)

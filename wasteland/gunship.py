@@ -11,7 +11,7 @@ state machine of its own, independent of the heliport machinery (``Unit.dock_id`
 
 Ordered to a point it circles it (``air``) and shoots every ground unit and ship in reach
 (never aircraft).  It carries ``GunshipDef.fuel`` seconds of flight; refuelling on the
-apron costs ``refuel_cost`` oil and reloads the magazine.  Two flares (20 s reload each)
+apron costs ``refuel_cost`` oil and reloads the magazine.  With the upgrade two flares (20 s reload each)
 decoy rockets aimed at it.  A sandstorm calls it home; a gunship that runs out of fuel in
 the air crashes; one without an airfield circles until then.
 
@@ -643,11 +643,11 @@ def update(u, world, dt: float, scan: bool) -> None:
 
 
 def _tick_flares(u, d, dt: float) -> None:
-    if u.gs_flares < d.flares:
+    if u.gs_flares < u.flares_max:
         u.gs_flare_t -= dt
         if u.gs_flare_t <= 0.0:
             u.gs_flares += 1
-            u.gs_flare_t = d.flare_reload if u.gs_flares < d.flares else 0.0
+            u.gs_flare_t = d.flare_reload if u.gs_flares < u.flares_max else 0.0
 
 
 def _ease(t: float) -> float:
@@ -1251,7 +1251,7 @@ def flare_defence(world, gunships: Iterable) -> None:
                 best, bd = p, dist
         if best is not None:
             best.alive = False
-            if u.gs_flares >= d.flares:
+            if u.gs_flares >= u.flares_max:
                 u.gs_flare_t = d.flare_reload
             u.gs_flares -= 1
             world.emit("flare", pid=u.owner, id=u.id, x=u.x, y=u.y, z=u.z,

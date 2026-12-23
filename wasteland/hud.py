@@ -152,7 +152,11 @@ def _gunship_lines(gs: dict) -> list:
     out.append(("bar", f / fm))
     n, nm = gs.get("flares", 0), gs.get("flares_max", 0)
     run = gs.get("bomber")
-    if run:                                     # Fire Bomber (section 89): no flares
+    txt = f"Flares {n}/{nm}"
+    if n < nm:
+        txt += f" - next in {int(math.ceil(gs.get('flare_left', 0.0)))} s"
+    flares = [(txt, Theme.TEXT if n else Theme.WARN)] if nm else []     # (an upgrade: section 99)
+    if run:                                     # Fire Bomber (section 89)
         n = run.get("barrels", 0)
         out.append((f"Fire barrels {n}/{run.get('barrels_max', 0)}",
                     Theme.TEXT if n else Theme.WARN))
@@ -160,11 +164,8 @@ def _gunship_lines(gs: dict) -> list:
             out.append((("Gun run" if run["run"] == "guns" else "Barrel run")
                         + (" - attacking" if run.get("phase") == "attack" else " - lining up"),
                         Theme.GOOD))
-        return out + _gunship_wait(gs)
-    txt = f"Flares {n}/{nm}"
-    if n < nm:
-        txt += f" - next in {int(math.ceil(gs.get('flare_left', 0.0)))} s"
-    out.append((txt, Theme.TEXT if n else Theme.WARN))
+        return out + flares + _gunship_wait(gs)
+    out += flares
     if gs.get("state") in ("air", "return", "hold"):
         if gs.get("auto"):
             out.append(("Auto attack: shoots all the way", Theme.GOOD))
@@ -4397,7 +4398,8 @@ class Sidebar:
                         else "Unarmed (transport)"
                 else:
                     # the weapons it carries now (a Hawk's tank rockets replace its chin gun)
-                    cur = tuple(w.id for w in e.weapons)
+                    cur = tuple(w.id for w in e.weapons
+                                if not w.surface_only or getattr(e, "deck_rocket", False))
                     wpn = weapon_text(d, cur)
                 lines.append((f"Weapon: {wpn}", Theme.TEXT))
                 lines.append((f"Armour: {d.armor}  |  Speed: {int(d.speed)}", Theme.TEXT_DIM))

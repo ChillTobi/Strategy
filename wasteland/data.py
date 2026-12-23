@@ -672,7 +672,7 @@ class GunshipDef:
     orbit_radius: float = 12.0      # tiles (just inside the gun range: the centre is always in reach)
     taxi_time: float = 3.0          # s: apron -> runway
     roll_time: float = 3.0          # s: runway -> lift-off (and the landing roll)
-    flares: int = 2                 # charges
+    flares: int = 2                 # charges (with the Flare Launcher upgrade, section 99)
     flare_reload: float = 20.0      # s per charge
     flare_range: float = 5.0        # tiles: a rocket this close is decoyed
     bingo: float = 0.15             # share of the fuel left at which it turns back ...
@@ -1132,8 +1132,9 @@ _UNIT_BASE = {
                    description="Submarine, hidden under water and out of reach of ships. Its "
                                "first torpedo is fired submerged, then it surfaces (2 s) and "
                                "keeps firing homing torpedoes at ships and waterside "
-                               "buildings. On the surface it also fires a deck rocket at "
-                               "ground and air targets: it launches straight up and reaches "
+                               "buildings. With the Deck Rocket Launcher upgrade "
+                               "({science_center}) it also fires a rocket at ground and "
+                               "air targets on the surface: it launches straight up and reaches "
                                "as far as a fortified Artillery. DIVE takes 2 s and stops "
                                "the fire. Only a recon scanner box or a sea mine finds it. "
                                "Built at the {harbor}."),
@@ -1286,15 +1287,16 @@ _UNIT_BASE = {
                                 "gun. Ordered to a point it circles it and shoots every "
                                 "ground unit and ship in reach (no aircraft). 144 s of fuel "
                                 "and limited ammunition: it lands on its airfield and "
-                                "refuels for 800 oil. Medium armour; 2 flares (20 s reload "
-                                "each) decoy incoming rockets. Rocket and flak fire hurts it. "
+                                "refuels for 800 oil. Medium armour; with the Flare "
+                                "Launcher upgrade ({airfield}) 2 flares (20 s reload each) "
+                                "decoy incoming rockets. Rocket and flak fire hurts it. "
                                 "Requires {science_center}."),
     # -- fire bomber (section 89): lives on the airfield like the Gunship, 30 % faster ------
     "bomber": dict(category="air", armor="medium", hp=650, speed=120, turn_rate=1.6,
                    sight=10, cost=2000, build_time=28, produced_at=("airfield",),
                    weapons=("bomber_cannon",), radius=17, flying=True,
-                   ammo=60, ammo_reload=8.0, abilities=("land",),
-                   gunship=GunshipDef(fuel=300.0, refuel_cost=200, refuel_time=6.0, flares=0,
+                   ammo=60, ammo_reload=8.0, abilities=("land", "flares"),
+                   gunship=GunshipDef(fuel=300.0, refuel_cost=200, refuel_time=6.0, flares=1,
                                       orbit_radius=6.0, bay=1),
                    bomber=BomberDef(), factions=("raiders",),
                    description="Twin-engine propeller bomber. One load per sortie: 8 burning "
@@ -1302,7 +1304,8 @@ _UNIT_BASE = {
                                "GUN RUN and BARRELS: press on the ground, hold and turn the "
                                "attack line, release. Weak against buildings, cannot hit "
                                "aircraft. 5 min of fuel; refuels and reloads on its airfield "
-                               "for 200 oil. Napalm makes the barrels burn hotter."),
+                               "for 200 oil. Napalm makes the barrels burn hotter, the "
+                               "Flare Launcher upgrade ({airfield}) adds one flare."),
     # -- feature update 3 ----------------------------------------------------
     "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
                    sight=14, cost=800, build_time=12, produced_at=("barracks",),
@@ -1746,7 +1749,7 @@ _BUILDING_BASE = {
                                  "pad to rearm, reload or switch mode. Requires {barracks}."),
     # -- airfield (section 71) -----------------------------------------------
     "airfield": dict(footprint=AIRFIELD_FOOTPRINT, hp=1800, cost=3000, build_time=34, power=-50,
-                     sight=7, prereqs=("barracks", "com_station"), produces=("gunship", "bomber", "light_heli"),
+                     sight=7, prereqs=("barracks", "com_station"), produces=("gunship", "bomber", "light_heli"), researches=("flares",),
                      factions=("raiders",), rearms_aircraft=True, heli_spots=AIRFIELD_HELI_SPOTS,
                      description="Runway and apron, five times the size of a heliport. Builds "
                                  "helicopters, Fire Bombers and Gunships. The planes live and are "
@@ -1849,7 +1852,7 @@ _BUILDING_BASE = {
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
                                        "trophy_system", "napalm", "heavy_armor", "dozer_blade",
-                                       "hollow_point", "uranium_ammo", "advanced_shells", "sea_mines",
+                                       "hollow_point", "uranium_ammo", "advanced_shells", "sea_mines", "deck_rocket",
                                        "special_forces"),
                            description="Researches upgrades. Research halts while it is "
                                        "disabled or the base is low on power. "
@@ -2353,6 +2356,16 @@ _UPGRADE_BASE = {
                                   "ship, one at a time. Mines are invisible to the enemy, "
                                   "blow up when an enemy ship comes within 2 tiles - U-Boats "
                                   "included - and show up under radar detection."),
+    # section 99
+    "deck_rocket": dict(cost=1500, time=50.0, researched_at="science_center",
+                        roles=("u_boat",), unlocks=("deck_rocket",), factions=("raiders",),
+                        description="A launcher on the deck of every submarine: on the surface "
+                                    "it also fires a guided rocket at ground and air targets, "
+                                    "as far as a fortified Artillery reaches."),
+    "flares": dict(cost=1000, time=40.0, researched_at="airfield",
+                   roles=("gunship", "bomber"), unlocks=("flares",), factions=("raiders",),
+                   description="Flares decoy incoming rockets by themselves: 2 for every "
+                               "Gunship, 1 for every Fire Bomber. Each reloads in 20 s."),
     "advanced_shells": dict(cost=2500, time=75.0, researched_at="science_center",
                             roles=("cannon_truck", "corvette"), unlocks=("shells",),
                             factions=("coalition",),
@@ -2372,14 +2385,16 @@ _UPGRADE_NAMES = {
                       heavy_armor="Heavy Armor", tank_destroyer="Tank Destroyer Kit",
                       dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
                       uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells",
-                      special_forces="Special Force Training", sea_mines="Sea Mines"),
+                      special_forces="Special Force Training", sea_mines="Sea Mines",
+                      deck_rocket="Deck Rocket Launcher", flares="Flare Launcher"),
     "raiders": dict(cannon_150mm="Big Bore Barrels", drill_improvement="Deep Drill Bits",
                     recon_drop="Junk Scanner Drop", medic_training="Field Surgery",
                     trophy_system="Rocket Swatter", napalm="Napalm",
                     heavy_armor="Scrap Plating", tank_destroyer="Rocket Rack",
                     dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
                     uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells",
-                    special_forces="Special Force Training", sea_mines="Sea Mines"),
+                    special_forces="Special Force Training", sea_mines="Sea Mines",
+                      deck_rocket="Deck Rocket Launcher", flares="Flare Launcher"),
 }
 
 
@@ -2392,6 +2407,8 @@ _UPGRADE_DESC = {
     ("raiders", "special_forces"): "Not available to the Rust Raiders.",
     ("raiders", "medic_training"): "Not available to the Rust Raiders.",
     ("raiders", "recon_drop"): "Not available to the Rust Raiders.",
+    ("coalition", "deck_rocket"): "Not available to the Iron Coalition.",
+    ("coalition", "flares"): "Not available to the Iron Coalition.",
     ("coalition", "hollow_point"): "Not available to the Iron Coalition.",
     ("coalition", "uranium_ammo"): "Not available to the Iron Coalition.",
 }

@@ -6392,3 +6392,12 @@ Tests: `tests/test_v97_airfield_planes.py`.
 `Unit._update_fix` sent a ship to `World.build_spot` (land tiles), so a building standing in open
 water, e.g. a cannon tower, was "unreachable" unless the ship happened to be next to it. Ships now
 use `ship_build_spot`, as for construction. Tests: `tests/test_v98_ship_repair.py`.
+
+## 99. Deck Rocket Launcher and Flare Launcher (Raiders upgrades)
+
+`deck_rocket` (science center, 1500 oil, 50 s) unlocks the U-Boat's `sub_rocket`:
+`World.apply_upgrades` caches `Entity.deck_rocket`, without it `_stowed` treats the weapon like one
+under water. `flares` (airfield, 1000 oil, 40 s) sets `Unit.flares_max` to `GunshipDef.flares`
+(Gunship 2, Fire Bomber 1), else 0; charges are fitted loaded, also to planes in the air. In older
+saves both are locked until researched. The AI buys them once it owns a U-Boat / a plane.
+Tests: `tests/test_v99_rocket_flare_upgrades.py`.

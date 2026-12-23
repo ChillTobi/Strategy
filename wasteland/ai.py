@@ -10223,6 +10223,12 @@ class AIController:
         if roles["corvette"] >= 1 and self.prof.get("sea_mines", 0) > 0 and \
                 data.upgrade_available(self.faction, "sea_mines"):
             scored.append((4.5, "sea_mines"))
+        # section 99: the submarines' deck rocket and the planes' flares
+        if roles["u_boat"] >= 1 and data.upgrade_available(self.faction, "deck_rocket"):
+            scored.append((3.0 + 0.6 * min(roles["u_boat"], 4), "deck_rocket"))
+        planes = roles["gunship"] + roles["bomber"]
+        if planes >= 1 and data.upgrade_available(self.faction, "flares"):
+            scored.append((3.2 + 0.5 * planes, "flares"))
         scored.sort(key=lambda t: -t[0])
         return [uid for _, uid in scored]
 
