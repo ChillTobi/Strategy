@@ -4448,6 +4448,9 @@ class Sidebar:
                             lines.append(("Offshore field", Theme.AMBER_GLOW))
                         elif getattr(f, "deep", False):
                             lines.append(("Deep field", Theme.AMBER_GLOW))
+                        if getattr(f, "rich", False):       # section 102
+                            lines.append((f"Rich oil field: +{data.RICH_FIELD_PUMP_MULT - 1:.0%}"
+                                          " pumping", Theme.AMBER_GLOW))
                     except (IndexError, AttributeError):
                         pass
                     lines.append(("bar", e.stored_oil / max(1, d.storage)))

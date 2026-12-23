@@ -3892,7 +3892,8 @@ class WorldRenderer:
     def _draw_deep_fields(self, surf, pid, ox, oy, vr) -> None:
         """Deep oil fields (``OilField.deep``): a subtle ring of gas bubbles
         on a free tile of the field; brighter once the viewer owns the Drill
-        Improvement upgrade (they pump more then)."""
+        Improvement upgrade (they pump more then).  Rich fields (section 102):
+        gold glints on the oil (:meth:`_rich_glints`)."""
         world = self.world
         m = getattr(world, "map", None)
         fields = getattr(m, "oil_fields", None)
@@ -3917,10 +3918,15 @@ class WorldRenderer:
             except (AttributeError, IndexError, KeyError, TypeError):
                 boosted = False
         for f in fields:
-            if not getattr(f, "deep", False) or getattr(f, "reserve", 1.0) <= 0:
+            deep, rich = getattr(f, "deep", False), getattr(f, "rich", False)
+            if not (deep or rich) or getattr(f, "reserve", 1.0) <= 0:
                 continue
             cx, cy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
             if not (x0 - 64 < cx < x1 + 64 and y0 - 64 < cy < y1 + 64):
+                continue
+            if rich:
+                self._rich_glints(surf, f, explored, W, grid, ents, ox, oy)
+            if not deep:
                 continue
             spot = None
             for tx, ty in sorted(f.tiles, key=lambda t: (t[0] - f.cx) ** 2 + (t[1] - f.cy) ** 2):
@@ -4090,6 +4096,28 @@ class WorldRenderer:
                                 (rect.x, rect.y - 2, w, 5))                  # lid
             if b["oil"] >= 800:
                 pygame.draw.circle(surf, (255, 200, 60), (sx, rect.y + h // 2 + 1), 2)
+
+    def _rich_glints(self, surf, f, explored, W, grid, ents, ox, oy) -> None:
+        """A rich oil field: on every free explored tile a small gold star twinkles now
+        and then, each at its own spot and time."""
+        for tx, ty in f.tiles:
+            i = ty * W + tx
+            if (explored is not None and not explored[i]) or (
+                    grid is not None and ents.get(grid[i]) is not None):
+                continue
+            h = (tx * 73 + ty * 151 + f.id * 37) % 101
+            t = (self.anim_time * 0.4 + h / 101.0) % 1.0
+            if t > 0.6:
+                continue
+            k = math.sin(t / 0.6 * math.pi)
+            x = int((tx + 0.2 + 0.6 * (h % 10) / 9.0) * TILE + ox)
+            y = int((ty + 0.2 + 0.6 * (h // 10) / 10.0) * TILE + oy)
+            r = int(1 + 5 * k)
+            col = (int(90 + 165 * k), int(66 + 138 * k), int(24 + 50 * k))
+            pygame.draw.line(surf, col, (x - r, y), (x + r, y), 1)
+            pygame.draw.line(surf, col, (x, y - r), (x, y + r), 1)
+            if k > 0.5:
+                pygame.draw.circle(surf, (255, 236, 160), (x, y), 2)
 
     def _deep_marker(self, surf, sx: float, sy: float, boosted: bool, seed: int) -> None:
         base = (64, 150, 140) if boosted else (52, 96, 92)

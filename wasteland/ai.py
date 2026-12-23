@@ -722,6 +722,12 @@ LOW_RESERVE_PER_RIG = 3000.0
 #: only uncontested fields are claimed, with dwindling oil up to the wider ratio
 EXPANSION_RATIO = 0.9
 EXPANSION_RATIO_LOW_OIL = 1.1
+#: rich fields (section 102): this many tiles nearer in the site score; once the army
+#: stands they are claimed up to the wider ratio early; rigs beyond ``max_rigs`` on a map
+#: that has some, per difficulty; best fields tried (else the 4 best)
+RICH_FIELD_BONUS = 12
+RICH_EXTRA_RIGS = {"easy": 0, "normal": 1, "hard": 2}
+RICH_FIELDS_TRIED = 8
 #: from this time (seconds) on contested fields are claimed in any case
 CONTEST_FIELDS_AFTER = 900.0
 #: escort size for a rig on a contested field
@@ -2185,6 +2191,22 @@ class AIController:
             return False
         return self.time >= CONTEST_FIELDS_AFTER or self._oil_running_low()
 
+    def _rich_fields(self) -> bool:
+        """Does the map have a rich oil field that still holds oil? (section 102)"""
+        return any(f.rich and f.reserve > 0 for f in self.world.map.land_fields())
+
+    def _max_rigs(self) -> int:
+        """Oil rigs the AI wants: more on maps with rich fields (section 102)."""
+        n = int(self.prof["max_rigs"])
+        return n + RICH_EXTRA_RIGS.get(self.difficulty, 0) if self._rich_fields() else n
+
+    def _rig_rate(self, b) -> float:
+        """Oil / s to expect from rig ``b`` when sharing out harvesters."""
+        f = self.world.map.field_by_id(b.field_id) if b.field_id is not None else None
+        if f is not None and f.rich:
+            return self.world.pump_rate(b)
+        return b.defn.pump_rate
+
     def _oil_running_low(self) -> bool:
         """The fields the AI pumps are nearly exhausted (time to contest more)."""
         m = self.world.map
@@ -2226,13 +2248,14 @@ class AIController:
         t = self.time
         under_fire = self.time - self.threat_t < 10.0
         near_rig = self._rig_candidate(own_b, expansion=False) is not None
+        max_rigs = self._max_rigs()
         want: List[Tuple[str, bool]] = []
         # rigs first: they pump into their storage while the refinery is built
         if rigs == 0 and near_rig:
             want.append(("oil_rig", True))
         if c["refinery"] == 0:
             want.append(("refinery", True))
-        if near_rig and rigs < max(2, p["max_rigs"]):
+        if near_rig and rigs < max(2, max_rigs):
             # free fields next to the base are cheap, safe income (rebuilt too)
             want.append(("oil_rig", True))       # (the power check adds a plant first)
         if c["power_plant"] == 0:
@@ -2248,7 +2271,7 @@ class AIController:
         if self._far_rig(own_b) is not None and c["refinery"] < 3:
             # a refinery next to a distant rig comes with its own harvester
             want.append(("refinery", expand_now))
-        if rigs < p["max_rigs"] and self._rig_candidate(own_b, expansion=True) is not None:
+        if rigs < max_rigs and self._rig_candidate(own_b, expansion=True) is not None:
             want.append(("oil_rig", expand_now))
         island = self._island_mode()
         heli_after = p["heliport_after"]
@@ -2586,6 +2609,10 @@ class AIController:
         ratio = EXPANSION_RATIO
         if expansion and self._contest_fields():
             ratio = EXPANSION_RATIO_LOW_OIL
+        rich = self._rich_fields()
+        # (section 102: rich fields lie in the middle - worth a fight, with an army)
+        rich_ratio = EXPANSION_RATIO_LOW_OIL if rich and self.time >= 420.0 \
+            and self._army_ready() else ratio
         island = self._island_mode()
         roads = self._road_fields()
         for f in w.map.land_fields():         # (offshore fields: naval units later)
@@ -2602,7 +2629,7 @@ class AIController:
                 d_enemy = max(d_enemy, self._field_dist(roads[1], fx, fy))
             if not expansion and d_own > 17 * TILE:
                 continue
-            if expansion and d_own > d_enemy * ratio:
+            if expansion and d_own > d_enemy * (rich_ratio if f.rich else ratio):
                 continue
             if expansion and d_own > NEAR_EXPANSION_TILES * TILE and self.time < 420.0:
                 continue            # distant fields only once the base stands
@@ -2614,9 +2641,11 @@ class AIController:
             score = d_own - 0.25 * d_enemy
             if d_own > d_enemy * EXPANSION_RATIO:
                 score += 20 * TILE          # safe fields first
+            if f.rich:
+                score -= RICH_FIELD_BONUS * TILE
             fields.append((score, f))
         fields.sort(key=lambda t: t[0])
-        for _, f in fields[:4]:
+        for _, f in fields[:RICH_FIELDS_TRIED if rich else 4]:
             spots = self._rig_spots(f, bx, by)
             if spots:
                 hq = self._hq()
@@ -2887,7 +2916,7 @@ class AIController:
         def rate(h, r) -> float:
             """Oil per second delivered by a trip of ``h`` via rig ``r``."""
             travel = self._road(h.x, h.y, r.dock[0], r.dock[1], road) / speed
-            avail = r.stored_oil + r.defn.pump_rate * travel - claimed[r.id]
+            avail = r.stored_oil + self._rig_rate(r) * travel - claimed[r.id]
             if getattr(h, "rig_id", None) == r.id and h.order == "harvest":
                 avail += cap - h.cargo       # its own claim
             get = max(0.0, min(cap - h.cargo, avail))
@@ -2969,7 +2998,7 @@ class AIController:
             udef = data.unit_def(self.faction, "harvester")
             cycle = 2 * d / udef.speed + udef.cargo_capacity / data.HARVEST_LOAD_RATE \
                 + udef.cargo_capacity / data.HARVEST_UNLOAD_RATE + 10.0
-            need += 0.3 + b.defn.pump_rate * cycle / udef.cargo_capacity
+            need += 0.3 + self._rig_rate(b) * cycle / udef.cargo_capacity
         if n == 0:
             return 1
         return max(1, min(n * 2, int(math.ceil(need))))

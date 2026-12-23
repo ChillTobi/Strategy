@@ -522,6 +522,27 @@ class LoadingScene(Scene):
                 self.app.refresh()
         return cb
 
+    def _new_map(self, o: dict):
+        """The map of a new game, from the preview's background thread: the New Game
+        screen or the lobby usually had it drawn already, and while the thread is still
+        comparing maps (section 102) the window and the network connection stay alive.
+        None if that failed (the world then generates it itself)."""
+        from .preview import PreviewCache
+        app = self.app
+        cache = getattr(app, "preview_cache", None) or PreviewCache()
+        key = cache.request(int(o["seed"]), o.get("map_size", "medium"),
+                            len(o.get("players") or ()) or 2, o.get("resources", "mid"),
+                            o.get("map_type", "mixed"), o.get("water", "normal"))
+        while app.running:
+            m = cache.take(key, 0.05)
+            if m is not None or not cache.pending(key):
+                return m
+            self.progress += (0.075 - self.progress) * 0.02
+            if self.net is not None:
+                self.net.pump()
+            app.refresh()
+        return None
+
     def _work(self):
         from .terrain import TerrainRenderer
         from .world import World
@@ -530,9 +551,13 @@ class LoadingScene(Scene):
             o = self.new_game
             self._set("Generating the wasteland", 0.02)
             yield
+            game_map = self._new_map(o)
+            if not app.running:
+                return                      # the window was closed meanwhile
             world = World(int(o["seed"]), o.get("map_size", "medium"),
                           o.get("faction", "coalition"), o.get("difficulty", "normal"),
-                          bool(o.get("fog_of_war", True)), resources=o.get("resources", "mid"),
+                          bool(o.get("fog_of_war", True)), _map=game_map,
+                          resources=o.get("resources", "mid"),
                           players=o.get("players"), map_type=o.get("map_type", "mixed"),
                           weather=o.get("weather", "clear"), water=o.get("water", "normal"))
             ais = [make_ai(world, p.id, p.difficulty or world.difficulty)
