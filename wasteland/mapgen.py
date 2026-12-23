@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import math
 import random
+import threading
 from collections import deque
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -114,6 +115,14 @@ assert MAX_LIFT <= TILE
 #: same distance for everybody, more and rich mid-map fields, several routes between the
 #: bases, map themes, scenery (dunes, dead forests, wreck fields) (section 102).
 GENERATOR_VERSION = 8
+#: generator 8 oil (section 102), by map size: distance (tiles) of the expansion field from
+#: its start, mid-map fields with two players and per player with more; every mid-map field
+#: keeps V8_FIELD_GAP tiles from the others; ways that differ by V8_EVEN percent are even
+V8_EXPANSION = {64: (16.0, 21.0), 96: (20.0, 26.0), 128: (21.0, 29.0)}
+V8_MID_FIELDS = {64: 3, 96: 5, 128: 7, 160: 10, 196: 14}
+V8_PER_PLAYER = {64: 1.5, 96: 1.75, 128: 2.0, 160: 2.0, 196: 2.0}
+V8_FIELD_GAP = 9.0
+V8_EVEN = 4
 #: section 68: "lakes" ponds smaller than this (tiles, not of the lake /
 #: river network) dry up; channels are this wide (disc radius, tiles), keep
 #: this far from the starts and get this many tries round a land cut
@@ -169,6 +178,9 @@ class OilField:
         self.deep = False
         #: rich field (generator 8, section 102): a bigger reserve, pumped faster
         self.rich = False
+        #: generator 8: number of the symmetric group the field was placed in (-1 = home
+        #: field, or an older generator); derived, never saved
+        self.group = -1
         tile_set = set(self.tiles)
         #: top-left tiles where a 2x2 oil rig fits entirely on this field
         self.rig_spots: List[Tuple[int, int]] = [
@@ -890,35 +902,129 @@ class GameMap:
         and lakes (about 10-15% water; see :meth:`_Generator._run_v2`).
         Generator 3 picks a layout per seed (``GameMap.water_layout``) and
         adds the water levels "lakes" and "islands" (``WATER_GEN3``, played
-        as "normal" by older generators)."""
+        as "normal" by older generators).
+
+        Generator 8 (section 102) builds several candidate maps and returns the fairest;
+        ``GameMap.variant`` says which one.  ``variant`` (a loaded save passes the stored
+        one) builds exactly that candidate without comparing; older generators ignore it."""
         if isinstance(size, str):
             size = MAP_SIZES[size]
         size = int(size)
         num_players = max(1, min(MAX_PLAYERS, int(num_players)))
         if map_type not in MAP_TYPES:
             map_type = "mixed"
-        m = cls(size, size, seed)
-        m.num_players = num_players
-        m.resources = resources if resources in RESOURCE_LEVELS else "mid"
-        m.map_type = map_type
         if resources not in RESOURCE_LEVELS:
             resources = "mid"
         generator = max(1, min(GENERATOR_VERSION, int(generator)))
         if generator < 8 and map_type in MAP_THEMES:
-            map_type = m.map_type = "mixed"
+            map_type = "mixed"
         if generator == 1 or water not in WATER_LEVELS:
             water = "normal"
         if generator < 4 and water in WATER_GEN3:
             water = "normal"
+        args = (seed, size, num_players, resources, map_type, water, generator)
+        if generator < 8:
+            return cls._build(*args)
+        if variant is None:
+            variant = _VARIANTS.get(args)
+        if variant is None:
+            return cls._fairest(args)
+        return cls._build(*args, variant=max(0, int(variant)))
+
+    @classmethod
+    def _build(cls, seed: int, size: int, num_players: int, resources: str, map_type: str,
+               water: str, generator: int, variant: int = 0) -> "GameMap":
+        """The one map of these (checked) arguments.  Variant ``k`` is the map of the derived
+        seed :func:`variant_seed`; afterwards the map carries the given seed."""
+        built = variant_seed(seed, variant)
+        m = cls(size, size, built)
+        m.num_players = num_players
+        m.resources = resources
+        m.map_type = map_type
         m.generator = generator
         m.water = water
-        _Generator(m, random.Random(seed), num_players, resources, map_type,
+        _Generator(m, random.Random(built), num_players, resources, map_type,
                    water=water, generator=generator).run()
         mark_deep_fields(m)
         place_barrels(m)
         if generator >= 8:
             place_scenery(m)
+        m.seed, m.variant = seed, variant
         return m
+
+    @classmethod
+    def _fairest(cls, args: tuple) -> "GameMap":
+        """Section 102: build candidate maps (variant 0, 1, ...) and keep the one with the
+        lowest ``mapfair.score`` (the first of equal ones).  Their number is fixed
+        (:func:`candidate_count`), never a time limit: every machine must find the same map."""
+        from . import mapfair
+        best, best_score, water = None, 0, args[5]
+        for k in range(candidate_count(args[1], args[2], water)):
+            m = cls._build(*args, variant=k)
+            v = mapfair.score(m)
+            if water != "islands" and not any(f.rich for f in m.oil_fields):
+                v += NO_RICH_PENALTY
+            if best is None or v < best_score:
+                best, best_score = m, v
+            if v <= FAIR_ENOUGH:
+                break
+        _VARIANTS.put(args, best.variant)
+        return best
+
+
+#: generator 8 (section 102): candidate maps per size the fairness check compares, by water
+#: level, and the score (mapfair.score) that ends the search at once
+FAIR_CANDIDATES = {"normal": {64: 6, 96: 7, 128: 6, 160: 6, 196: 5},
+                   "high": {64: 6, 96: 5, 128: 5, 160: 5, 196: 4},
+                   "lakes": {64: 4, 96: 2, 128: 2, 160: 2, 196: 2},
+                   "islands": {64: 6, 96: 5, 128: 6, 160: 6, 196: 5}}
+FAIR_ENOUGH = 20
+#: a candidate without a rich field (no dry site in the middle) counts as this much less fair
+NO_RICH_PENALTY = 40
+
+
+def candidate_count(size: int, num_players: int, water: str) -> int:
+    """How many candidate maps are compared (at most); fewer for five or six players on the
+    biggest maps, which take longer to build."""
+    table = FAIR_CANDIDATES.get(water, FAIR_CANDIDATES["normal"])
+    k = table[min(table, key=lambda s: (abs(s - size), s))]
+    return max(2, k - 1) if num_players > 4 and size > 128 else k
+
+
+def variant_seed(seed: int, variant: int) -> int:
+    """The seed candidate ``variant`` of a map is built with (0: the map's own seed)."""
+    if not variant:
+        return seed
+    return random.Random(f"wasteland-variant:{seed}:{variant}").getrandbits(40)
+
+
+class _VariantCache:
+    """The variant the fairness check chose for the last few argument tuples, so that the
+    game started after the preview does not compare again.  The preview works in a background
+    thread: every access is locked."""
+
+    def __init__(self, size: int = 64):
+        self.size = size
+        self._lock = threading.Lock()
+        self._chosen: Dict[tuple, int] = {}
+
+    def get(self, key: tuple) -> Optional[int]:
+        with self._lock:
+            return self._chosen.get(key)
+
+    def put(self, key: tuple, variant: int) -> None:
+        with self._lock:
+            self._chosen.pop(key, None)
+            while len(self._chosen) >= self.size:       # (dicts keep the order: oldest first)
+                del self._chosen[next(iter(self._chosen))]
+            self._chosen[key] = variant
+
+    def clear(self) -> None:
+        with self._lock:
+            self._chosen.clear()
+
+
+_VARIANTS = _VariantCache()
 
 
 def place_scenery(m: GameMap) -> None:
@@ -943,10 +1049,10 @@ def place_barrels(m: GameMap) -> None:
     stream, so the terrain, cities and oil fields are exactly as before.
     Barrels lie on open ground away from the starts and oil fields, in
     pairs mirrored through the map centre with the same amount (fair).
-    With 3, 5 or 6 players (a ring of starts) they come in groups of
-    ``num_players`` rotated about the centre instead (see :func:`_rotations`).
+    With 3, 5 or 6 players (a ring of starts; generator 8: also with 4) they come in groups
+    of ``num_players`` rotated about the centre instead (see :func:`_rotations`).
     """
-    rng = random.Random(f"wasteland-barrels:{m.seed}:{m.width}")
+    rng = random.Random(f"wasteland-barrels:{variant_seed(m.seed, m.variant)}:{m.width}")
     n = m.width
     pairs = max(1, int(round(n * n * data.BARREL_PER_TILE / 2.0)))
     starts = [(sx + 1.5, sy + 1.5) for sx, sy in m.start_positions[:m.num_players]]
@@ -977,7 +1083,7 @@ def place_barrels(m: GameMap) -> None:
 
     lo, hi = data.BARREL_OIL
     tries = 0
-    if not _point_mirrored(m.num_players):
+    if not _point_mirrored(m.num_players) or (m.generator >= 8 and m.num_players == 4):
         k = m.num_players
         groups = max(1, int(round(2 * pairs / k)))
         while len(out) < groups * k and tries < 4000:
@@ -1079,7 +1185,8 @@ def mark_deep_fields(m: GameMap) -> None:
     (each field draws from its own string-seeded ``random.Random``), so the
     map itself is exactly the same as before the flag existed.  Fair: of the
     two fields nearest to every start, exactly one is deep; of the remaining
-    fields ``data.DEEP_FIELD_SHARE`` (rounded) are.
+    fields ``data.DEEP_FIELD_SHARE`` (rounded) are.  Generator 8 decides for whole groups:
+    the same one of the two home fields for everybody, a mid-map group all or none.
     """
     for f in m.oil_fields:
         f.deep = False
@@ -1087,7 +1194,26 @@ def mark_deep_fields(m: GameMap) -> None:
     fields = [f for f in m.oil_fields if not f.offshore]
     if not fields:
         return
-    key = {f.id: random.Random(f"wasteland-deep:{m.seed}:{m.width}:{f.id}:{f.cx}:{f.cy}")
+    seed = variant_seed(m.seed, m.variant)
+    if any(f.group >= 0 for f in fields):
+        rng = random.Random(f"wasteland-deep:{seed}:{m.width}")
+        first = rng.randrange(2)
+        groups: Dict[int, List[OilField]] = {}
+        for f in fields:
+            if f.group < 0:         # (home fields: ids 2p and 2p + 1)
+                f.deep = f.id % 2 == first
+            else:
+                groups.setdefault(f.group, []).append(f)
+        order = sorted(groups)
+        rng.shuffle(order)
+        left_ = data.DEEP_FIELD_SHARE * sum(len(g) for g in groups.values())
+        for j in order:
+            if left_ >= len(groups[j]) / 2.0:
+                left_ -= len(groups[j])
+                for f in groups[j]:
+                    f.deep = True
+        return
+    key = {f.id: random.Random(f"wasteland-deep:{seed}:{m.width}:{f.id}:{f.cx}:{f.cy}")
            .random() for f in fields}
     left = {f.id: f for f in fields}
     for (sx, sy) in m.start_positions:
@@ -2079,6 +2205,9 @@ class _Generator:
             # field never goes on an islet (see :meth:`_land_site_ok`)
             comp_of, sizes = self._label(_LAND_LUT)
             self._land_area = [sizes[ci] if ci >= 0 else 0 for ci in comp_of]
+        if self.generator >= 8:
+            self._place_oil_v8()
+            return
 
         for p in range(self.np):
             scx, scy = self.start_centre(p)
@@ -2242,6 +2371,331 @@ class _Generator:
 
     #: mid-map fields keep this far (tiles) from every start
     MID_FIELD_KEEP = 20
+
+    # -- oil of generator 8 (section 102) -------------------------------------
+    #: set by mapthemes: 1 = corridor of a route between the bases; radius (tiles) of the open
+    #: floor of the "crater" theme
+    route_mask: Optional[bytearray] = None
+    centre_clear = 0.0
+    #: centres of the basins :meth:`_offshore_basins` dug (high water)
+    offshore_basins: Sequence[Tuple[int, int]] = ()
+
+    def _place_oil_v8(self) -> None:
+        """Generator 8 oil: everything in symmetric groups (``OilField.group``), one share for
+        everybody, from a random stream of its own, so that the resources option leaves the
+        terrain, the home fields and the first groups as they are.
+
+        1. Two home fields per player at the same offsets from every start, turned with it
+           (:meth:`_start_group`; a map without such a pair: every start on its own, as before).
+        2. The expansion: a third field for every player, ``V8_EXPANSION`` tiles from the start.
+        3. Rich fields in the contested middle (:meth:`_rich_groups`).
+        4. More groups all over the map (:meth:`_spread_group`) up to ``V8_MID_FIELDS`` or
+           ``V8_PER_PLAYER``; "low" one group less (if there is none: no rich fields), "high"
+           one more."""
+        from . import mapfair
+        n, np_ = self.n, self.np
+        self._orng = random.Random(f"wasteland-oil8:{self.m.seed}:{n}:{np_}")
+        #: ground way (tenths of a tile) from every start as far as the middle; NO_WAY behind
+        #: rivers and ridges, which are only bridged and carved later
+        grid = mapfair.Grid(self.m)
+        reach = int(mapfair.STEP * (0.85 * n if np_ <= 2 else 45))
+        self._way = [grid.ways(grid.at(sx + 1, sy + 1), reach) for sx, sy in self.m.start_positions]
+        self._way_at, self._no_way = grid.at, mapfair.INF
+        self.m.oil_fields = []
+        self._oil_groups = 0
+        self._home_fields_v8()
+        lo, hi = V8_EXPANSION[min(V8_EXPANSION, key=lambda s: (abs(s - n), s))]
+        spots = self._start_group(lo, hi, 0.95, [], 240, V8_FIELD_GAP)
+        if spots:
+            self._commit_group(spots)
+        rich = self._rich_groups()
+        have = len(self.m.oil_fields) - 2 * np_ + sum(len(g) for g in rich)
+        k = max(2, np_)
+        size = min(V8_MID_FIELDS, key=lambda s: (abs(s - n), s))
+        want = max(V8_MID_FIELDS[size], V8_PER_PLAYER[size] * np_)
+        groups = max(0, int((want - have) / k + 0.5))
+        if self.water == "islands" and not spots:
+            groups = max(1, groups)     # (an island without a third field: at least try)
+        more = RESOURCE_EXTRA_FIELDS[self.resources]
+        groups += (more > 0) - (more < 0)
+        if groups >= 0:
+            for g in rich:
+                self._commit_group(g, rich=True)
+        for _ in range(groups):
+            spots = self._spread_group(k)
+            if not spots:
+                break
+            self._commit_group(spots)
+        self.drop_broken_ruins()
+
+    def _commit_group(self, spots: Sequence[Tuple[int, int]], home: bool = False,
+                      rich: bool = False) -> None:
+        fields = self.m.oil_fields
+        for x, y in spots:
+            f = self.commit_field([(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)], len(fields),
+                                  rich)
+            if not home:
+                f.group = self._oil_groups
+            fields.append(f)
+        if not home:
+            self._oil_groups += 1
+
+    def _oil_site_ok(self, fx: int, fy: int, hard: bool = False) -> bool:
+        """A 2x2 field fits at (fx, fy): off other fields, plateaus, start buildings, the water
+        network and islets, on open ground (``hard``: a ridge or ruin may give way) and not in
+        a route between the bases, which a rig would plug (``hard``: but for the open middle)."""
+        n, t = self.n, self.t
+        if not (4 <= fx <= n - 6 and 4 <= fy <= n - 6):
+            return False
+        for i in (fy * n + fx, fy * n + fx + 1, fy * n + n + fx, fy * n + n + fx + 1):
+            if self.oil_mark[i] or t[i] == WATER or (not hard and t[i] in (MOUNTAIN, RUIN)):
+                return False
+            if self.route_mask is not None and self.route_mask[i] and not (
+                    hard and math.hypot(fx + 1 - n / 2.0, fy + 1 - n / 2.0) < 12.0):
+                return False
+        if any(sx - 3 <= fx <= sx + 4 and sy - 3 <= fy <= sy + 4
+               for sx, sy in self.m.start_positions):
+            return False
+        # (high water: the basins dug for the offshore fields, which keep off land oil)
+        if any(math.hypot(fx + 1 - x, fy + 1 - y) < OFFSHORE_BASIN_LAND_KEEP + 1.0
+               for x, y in self.offshore_basins):
+            return False
+        core = ((fx, fy), (fx + 1, fy), (fx, fy + 1), (fx + 1, fy + 1))
+        return self._land_site_ok(fx, fy) and not self._near_network(core)
+
+    def _oil_way(self, p: int, spot: Tuple[int, int]) -> int:
+        """Ground way from start ``p`` to the field at ``spot`` (``_no_way``: none yet)."""
+        way, i = self._way[p], self._way_at(*spot)
+        w = self.n + 2
+        return min(way[i], way[i + 1], way[i + w], way[i + w + 1])
+
+    def _field_gap(self, spot: Tuple[int, int]) -> float:
+        """Distance (tiles) from a field at ``spot`` to the nearest one placed so far."""
+        x, y = spot
+        return min((math.hypot(x - f.tiles[0][0], y - f.tiles[0][1]) for f in self.m.oil_fields),
+                   default=math.inf)
+
+    def _start_turns(self) -> List[Tuple[float, float]]:
+        """(cos, sin) of the turn from start 0 to every start: exact quarter turns for the
+        corner layouts."""
+        if not _point_mirrored(self.np):
+            return [(math.cos(math.tau * p / self.np), math.sin(math.tau * p / self.np))
+                    for p in range(self.np)]
+        c = self.n / 2.0
+        quad = []
+        for p in range(self.np):
+            x, y = self.start_centre(p)
+            quad.append({(True, True): 0, (False, True): 1, (False, False): 2,
+                         (True, False): 3}[(x < c, y < c)])
+        return [((1, 0), (0, 1), (-1, 0), (0, -1))[(q - quad[0]) % 4] for q in quad]
+
+    def _start_group(self, d0: float, d1: float, spread: float, used: List[float], tries: int,
+                     apart: float = 0.0) -> Optional[List[Tuple[int, int]]]:
+        """One field per start, all at the same offset (``d0`` .. ``d1`` tiles, at most
+        ``spread`` off the direction to the map centre, 0.7 off the angles ``used`` so far)
+        turned with the start: all or nothing.  Of the offsets tried the one whose ground ways
+        differ least; the first that is even to ``V8_EVEN`` percent ends the search.  The last
+        third of the tries takes ridges and ruins, and ways the connectivity pass must open."""
+        n, rng = self.n, self._orng
+        turns = self._start_turns()
+        cs = [self.start_centre(p) for p in range(self.np)]
+        to_c = math.atan2(n / 2.0 - cs[0][1], n / 2.0 - cs[0][0])
+        reg = self.region if self.water == "islands" else None
+        best: Tuple[int, Optional[List[Tuple[int, int]]], float] = (1000, None, 0.0)
+        for j in range(tries):
+            hard = 3 * j >= 2 * tries
+            if hard and best[1]:
+                break
+            rel = rng.uniform(-spread, spread)
+            d = rng.uniform(d0, d1)
+            if any(abs(rel - a) < 0.7 for a in used):
+                continue
+            # (whole tiles plus a half: a field's centre is a tile corner, a start's a tile centre)
+            dx = math.floor(math.cos(to_c + rel) * d) + 0.5
+            dy = math.floor(math.sin(to_c + rel) * d) + 0.5
+            if not d0 - 0.5 <= math.hypot(dx, dy) <= d1 + 0.5:
+                continue
+            spots = [(int(math.floor(cx + dx * ca - dy * sa - 0.5)),
+                      int(math.floor(cy + dx * sa + dy * ca - 0.5)))
+                     for (cx, cy), (ca, sa) in zip(cs, turns)]
+            if not all(self._oil_site_ok(x, y, hard) and self._field_gap((x, y)) >= apart
+                       for x, y in spots):
+                continue
+            if any(math.hypot(x + 1 - cx, y + 1 - cy) < 1.4 * d
+                   for p, (x, y) in enumerate(spots) for q, (cx, cy) in enumerate(cs) if q != p):
+                continue
+            if reg is not None and any(
+                    reg[self.idx(x + 1, y + 1)] != reg[self.idx(int(cx), int(cy))]
+                    for (x, y), (cx, cy) in zip(spots, cs)):
+                continue
+            ways = [self._oil_way(p, s) for p, s in enumerate(spots)]
+            if max(ways) >= self._no_way:
+                gap = 900
+            else:       # (a detour counts too, but less: it is the same for everybody)
+                gap = 100 * (max(ways) - min(ways)) // max(ways) + int(max(0.0, max(ways) / d - 15))
+            if gap <= V8_EVEN or gap < best[0]:
+                best = (gap, spots, rel)
+                if gap <= V8_EVEN:
+                    break
+        if best[1]:
+            used.append(best[2])
+        return best[1]
+
+    def _home_fields_v8(self) -> None:
+        """Two home fields per player (ids 2p and 2p + 1), see :meth:`_place_oil_v8`."""
+        fields = self.m.oil_fields
+        t_save, mark_save = bytes(self.t), bytes(self.oil_mark)
+        for spread in (1.25, 2.6):
+            used: List[float] = []
+            groups = []
+            for _ in range(2):
+                spots = self._start_group(7.5, 11.5, spread, used, 300)
+                if not spots:
+                    break
+                groups.append(spots)
+                self._commit_group(spots, home=True)
+            del fields[:]
+            if len(groups) == 2:
+                self.t[:], self.oil_mark[:] = t_save, mark_save
+                for p in range(self.np):
+                    self._commit_group([groups[0][p], groups[1][p]], home=True)
+                return
+            self.t[:], self.oil_mark[:] = t_save, mark_save
+        # no common pair (crowded starts): each start on its own, as the older generators
+        for p in range(self.np):
+            scx, scy = self.start_centre(p)
+            to_c = math.atan2(self.n / 2 - scy, self.n / 2 - scx)
+            made = 0
+            for attempt in range(300):
+                if made >= 2:
+                    break
+                ang = to_c + self._orng.uniform(-2.6, 2.6)
+                d = self._orng.uniform(7.5, 11.5)
+                f = self.try_field(int(round(scx + math.cos(ang) * d - 0.5)),
+                                   int(round(scy + math.sin(ang) * d - 0.5)),
+                                   len(fields), near_start=p, strict=attempt < 200)
+                if f:
+                    fields.append(f)
+                    made += 1
+            while made < 2:
+                fields.append(self.force_field(scx, scy, len(fields)))
+                made += 1
+
+    def _turned_spots(self, x: float, y: float, k: int) -> List[Tuple[int, int]]:
+        """Top-left tiles of the fields centred on (x, y) and its ``k - 1`` rotations about
+        the map centre."""
+        c = self.n / 2.0
+        out = []
+        for j in range(k):
+            dx, dy = self._rot(x - c, y - c, j, k, k in (2, 4))
+            out.append((int(round(c + dx)) - 1, int(round(c + dy)) - 1))
+        return out
+
+    def _rich_groups(self) -> List[List[Tuple[int, int]]]:
+        """Sites of the rich fields, equally far from everybody (not committed yet): one up to
+        medium size, one or two (three with a free centre) on bigger maps for two players.
+        For more players one between every other pair of neighbours (4 and 6) or between all of
+        them.  The nuclear plant keeps the exact centre (nothing can be built in its radiation
+        anyway), so they lie round it; a layout without plant ground but dry in the middle
+        gets one at the centre itself.  The "crater" theme has one or two whole groups inside
+        its ring.  On "islands" only on the plant's island."""
+        n, np_, rng, c = self.n, self.np, self._orng, self.n / 2.0
+        pick = rng.random()             # (drawn on every map)
+        rad = data.RAD_RADIUS.get(n) or data.RAD_RADIUS[
+            min(data.RAD_RADIUS, key=lambda s: (abs(s - n), s))]
+        isl = self.water == "islands"
+        if isl and self.centre_region < 0:
+            return []
+        out: List[List[Tuple[int, int]]] = []
+        want = 1 if n <= 112 or isl else 2
+        if not self.has_plant_spot and not isl:
+            for r in range(4):
+                x, y = int(c) - 1 + rng.randint(-r, r), int(c) - 1 + rng.randint(-r, r)
+                if self._oil_site_ok(x, y, hard=r > 1):
+                    out.append([(x, y)])
+                    if n < 160:
+                        return out
+                    break
+        elif n <= 144 and pick < 0.5:
+            want = 1
+        scx, scy = self.start_centre(0)
+        base = math.atan2(scy - c, scx - c) + math.pi / max(2, np_)
+        # (copies about the centre, angle they may be off the middle between two players)
+        whole = (np_, 0.8 * math.pi / max(2, np_))      # (rivers often run between neighbours)
+        if np_ <= 2:
+            plans = ((1, 0.06), (2, 0.35))[::1 if want == 1 else -1]
+        else:
+            plans = ((np_ // 2, 0.06), whole) if np_ in (4, 6) else (whole,)
+        r0 = rad + 2.3 if isl else (rad + 4.0 if self.has_plant_spot else 5.0)
+        r_max = 0.35 * n
+        crater = self.map_type == "crater" and self.centre_clear >= r0 + 1.0
+        if crater:
+            # the crater is all about its oil: a group for everybody, two on bigger maps
+            r_max = self.centre_clear
+            plans = ((max(2, np_), whole[1] * 0.75),) * (2 if np_ <= 3 and n > 112 else 1)
+        for k, free in plans:
+            best: Tuple[int, Optional[List[Tuple[int, int]]]] = (1000, None)
+            for j in range(160):
+                r = min(r_max, r0 + rng.random() * (1.6 if isl else (0.08 + 0.12 * j / 160) * n))
+                a = base + rng.uniform(-free, free)
+                if rng.random() < 0.5 and k < 3:        # (the other side of the middle)
+                    a += math.pi
+                spots = self._turned_spots(c + math.cos(a) * r, c + math.sin(a) * r, k)
+                if not all(self._oil_site_ok(x, y, j >= 110)
+                           and self._field_gap((x, y)) >= V8_FIELD_GAP
+                           and self.dist_to_starts(x + 1, y + 1) >= self.MID_FIELD_KEEP
+                           and (not isl
+                                or self.region[self.idx(x + 1, y + 1)] == self.centre_region)
+                           and all(math.hypot(x - gx, y - gy) >= V8_FIELD_GAP
+                                   for g in out for gx, gy in g) for x, y in spots):
+                    continue
+                ways = [min(self._oil_way(p, s) for s in spots) for p in range(np_)]
+                if np_ > 2 or min(ways) >= self._no_way:
+                    gap = 0
+                elif max(ways) >= self._no_way:
+                    gap = 100
+                else:
+                    gap = 100 * (max(ways) - min(ways)) // max(ways)
+                if gap < best[0]:
+                    best = (gap, spots)
+                    if gap <= V8_EVEN:
+                        break
+            if best[1]:
+                out.append(best[1])
+                if not crater:
+                    break
+        return out
+
+    def _spread_group(self, k: int) -> Optional[List[Tuple[int, int]]]:
+        """``k`` more fields, one random spot and its rotations about the centre, well apart
+        from every other field (less so the longer it takes).  "islands": one on every player
+        island or a mirrored set on the neutral ones, never on the plant's."""
+        n, c, rng = self.n, self.n / 2.0, self._orng
+        reg = self.region if self.water == "islands" else None
+        home = set(self._start_regions(reg)) if reg is not None else set()
+        r_max = c - 6.0 if _point_mirrored(self.np) else c - 7.0
+        plant = (data.RAD_RADIUS.get(n, 6.0) + 3.0) if self.has_plant_spot else 4.0
+        tries = 500
+        for j in range(tries):
+            x, y = rng.randint(6, n - 7), rng.randint(6, n - 7)
+            r = math.hypot(x - c, y - c)
+            if r < plant or (r > r_max and not _point_mirrored(self.np)):
+                continue
+            apart = max(V8_FIELD_GAP, 0.2 * n * (1.0 - 1.25 * j / tries))
+            if 2 * r * math.sin(math.pi / k) < apart:
+                continue
+            spots = self._turned_spots(x, y, k)
+            if not all(self._field_gap(s) >= apart and self._oil_site_ok(*s, hard=j > 0.8 * tries)
+                       and self.dist_to_starts(s[0] + 1, s[1] + 1) >= self.MID_FIELD_KEEP
+                       for s in spots):
+                continue
+            if reg is not None:
+                regs = {reg[self.idx(sx + 1, sy + 1)] for sx, sy in spots}
+                if (len(regs) < k or min(regs) < 0 or self.centre_region in regs
+                        or len({q in home for q in regs}) > 1):
+                    continue
+            return spots
+        return None
 
     def place_offshore(self) -> None:
         """Generator 4: offshore oil fields (``OilField.offshore``) for the
@@ -2419,7 +2873,8 @@ class _Generator:
                     land += 1
         return land >= OIL_RING_LAND and self._land_area[fy * n + fx] >= OIL_ISLET_AREA
 
-    def commit_field(self, tiles: List[Tuple[int, int]], fid: int) -> OilField:
+    def commit_field(self, tiles: List[Tuple[int, int]], fid: int, rich: bool = False
+                     ) -> OilField:
         if self.generator >= 3:
             tiles = list(tiles)[:4]     # a field is exactly the 2x2 an oil rig covers (section 37)
         n = self.n
@@ -2442,8 +2897,11 @@ class _Generator:
                         self.t[yy * n + xx] = ROCK
         cx = int(round(sum(x for x, _ in tiles) / len(tiles)))
         cy = int(round(sum(y for _, y in tiles) / len(tiles)))
-        return OilField(fid, cx, cy, tiles,
-                        reserve=data.OIL_FIELD_RESERVE * RESOURCE_RESERVE_MULT[self.resources])
+        f = OilField(fid, cx, cy, tiles,
+                     reserve=data.OIL_FIELD_RESERVE * RESOURCE_RESERVE_MULT[self.resources]
+                     * (data.RICH_FIELD_RESERVE_MULT if rich else 1.0))
+        f.rich = rich
+        return f
 
     def force_field(self, scx: float, scy: float, fid: int) -> OilField:
         """Fallback: carve a field near a start regardless of terrain."""
