@@ -53,6 +53,8 @@ BUILD_REACH_PX = TILE * 1.05
 MAX_BUILD_TRIES = 4
 #: turret rotation speed (rad/s) for buildings
 BUILDING_TURRET_RATE = 4.5
+#: turn rate (rad/s) of a building turret going back to its resting direction
+BUILDING_REST_RATE = 1.5
 #: veterancy thresholds (kills) and damage bonus per level
 VETERANCY_KILLS = (3, 7, 12)
 VETERANCY_BONUS = 0.12
@@ -525,6 +527,10 @@ class Entity:
                 self.stream_t = [0.0] * len(self.stream_t)      # a lost target ends the stream
             if turret and self.kind == "unit":
                 self.turret_angle = turn_toward(self.turret_angle, self.angle, 4.0 * dt)
+            elif turret and self.rest_angle is not None:
+                # the Main Dock's cannon swings back to face outside (section 95)
+                self.turret_angle = turn_toward(self.turret_angle, self.rest_angle,
+                                                BUILDING_REST_RATE * dt)
             return
         if target is not None:
             tx, ty = target.x, target.y
@@ -4757,6 +4763,8 @@ class Building(Entity):
         self.free_unit_given = False
         self.free_unit_id: Optional[int] = None   # the free unit it spawned (refinery)
         self.in_water = False       # stands (partly) in the water: dock for ships (section 45)
+        #: Main Dock: where its idle cannon points (``world.dock_rest_angle``, section 95)
+        self.rest_angle: Optional[float] = None
         self.scan_t = (eid % 12) * SIM_DT   # repair station: next look for idle units on the pad
         # -- feature update 3 (ARCHITECTURE.md section 10) ---------------------
         self.enabled = True         # DISABLE button: False = switched off (no energy, idle)
@@ -4804,7 +4812,9 @@ class Building(Entity):
                # garrison scan timer (section 22; unsaved it broke save/load determinism)
                "garrison_t",
                # naval update (section 45)
-               "in_water")
+               "in_water",
+               # the dock cannon's resting direction (section 95)
+               "rest_angle")
     _TUPLE_FIELDS = ("rally", "dock")
 
     @classmethod

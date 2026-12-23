@@ -6327,3 +6327,14 @@ Open: a ship farther than the reach is only pointed at; the cranes appear with t
 completion / the mode switch without an erecting animation (beacon only); the jib is never hidden
 by anything on the ground and flies under aircraft; its shadow is projected on the ground plane,
 so on roofs and decks it lies a little off.
+
+## 95. The Main Dock's cannon faces outside
+
+Request: "The cannon of the dock shall point always outside". A building turret kept the direction
+of its last shot, and a new one always started pointing down the screen, over the yard. The dock's cannon
+stands in the north-east corner, so `World.dock_rest_angle` picks north, north-east or east (the
+directions in which the barrel leaves the dock), whichever has the largest share of water within
+7 tiles; north-east on a tie. `Building.rest_angle` holds it (saved; computed on load for older
+saves). `spawn_building` starts the turret there, and without a target it turns back at
+`BUILDING_REST_RATE`. While it has a target it aims at it, whatever the direction. Other building
+turrets are unchanged (`rest_angle` None). Tests: `tests/test_v95_dock_cannon_rest.py`.
