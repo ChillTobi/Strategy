@@ -756,8 +756,14 @@ def weather_tip() -> str:
 
 
 WEATHER_TIP = weather_tip()
-MAP_TYPE_TIP = ("Open land: very few mountains, wide open desert. Mountain: about a quarter "
-                "of the map is ridges, crossed by passes. Mixed: the classic map.")
+MAP_TYPE_TIP = "\n".join((             # (one line each)
+    "Open land: wide desert, few mountains",
+    "Mountain: ridges, crossed by passes",
+    "Mixed: the classic map",
+    "Canyon: rock walls and narrow passes",
+    "Crater: rich oil inside a ring of rock",
+    "Ruined city: a big dead city in the middle",
+    "Dry riverbed: an open river bed runs across"))
 WATER_TIP = ("Normal: lakes as usual, a few bridges. High: rivers and bridges cut the map "
              "(the river layout changes with the seed). Lakes: great lakes too wide to "
              "shoot across, and rivers with bridges; every base is still reachable by "
@@ -809,6 +815,16 @@ def slot_colors(factions: Sequence[str], seed: Optional[int] = None,
     for (i, _), col in zip(conc, cols):
         out[i] = tuple(col)
     return out
+
+
+#: under "Generating..." on the map preview: why it can take a moment (section 102)
+GENERATING_NOTE = "looking for a fair map"
+
+
+def map_type_dropdown(rect, value, on_change) -> Dropdown:
+    """The "Map type" option (New Game screen and multiplayer lobby)."""
+    return Dropdown(rect, "Map type", [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
+                    value, on_change, tooltip=MAP_TYPE_TIP, label_w=100)
 
 
 class NewGameScene(OverlayMenu):
@@ -1038,20 +1054,16 @@ class NewGameScene(OverlayMenu):
             self.map_size, self._set_size, label_w=100))
         y += opt_h
         # "Map type" and "Water" share a row (a fifth option row does not fit
-        # at 1024 x 600; four water levels need a Dropdown in the 212 px slot)
-        wa_w = 212
-        mt = Segmented((x, y, lw - wa_w - 16, wh), "Map type",
-                       [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
-                       self.map_type, self._set_map_type, label_w=90)
-        mt.tooltip = MAP_TYPE_TIP
-        self.type_seg = self.ui.add(mt)
-        wa = Dropdown((x + lw - wa_w, y, wa_w, wh), "Water",
-                      [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], self.water,
-                      self._set_water, tooltip=WATER_TIP, label_w=64)
-        self.water_dd = self.ui.add(wa)
-        y += opt_h
+        # at 1024 x 600), both as a Dropdown: four levels, seven types (section 102)
         half = (lw - 20) // 2
         x2 = x + half + 20
+        self.type_seg = self.ui.add(map_type_dropdown((x, y, half, wh), self.map_type,
+                                                      self._set_map_type))
+        wa = Dropdown((x2, y, x + lw - x2, wh), "Water",
+                      [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], self.water,
+                      self._set_water, tooltip=WATER_TIP, label_w=80)
+        self.water_dd = self.ui.add(wa)
+        y += opt_h
         self.res_seg = self.ui.add(Segmented((x, y, half, wh), "Resources",
                                              [(k, k.title()) for k in RESOURCE_LEVELS],
                                              self.resources, self._set_resources, label_w=100))
@@ -1339,6 +1351,8 @@ class NewGameScene(OverlayMenu):
                                        3)
                 blit_text(surf, "Generating" + "." * (1 + int(self.t * 3) % 3), (cx - 46, cy + 18),
                           16, Theme.AMBER, bold=True, anchor="midleft")
+                blit_text(surf, GENERATING_NOTE, (cx, cy + 38), 13, Theme.TEXT_DIM,
+                          anchor="center")
         cap = self.L["caption"]
         text1 = caption(self.map_size, self.map_type, self.num_players)
         size1 = 14 if font(14).size(text1)[0] <= cap.w else 13

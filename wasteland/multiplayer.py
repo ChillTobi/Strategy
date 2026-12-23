@@ -30,9 +30,9 @@ import pygame
 
 from . import data, net
 from .app import GameScene, make_ai
-from .menus import (FACTION_CHOICES, MAP_TYPE_TIP, WATER_TIP, WEATHER_TIP, ConfirmScene,
-                    MessageScene, OverlayMenu, SettingsScene, slot_colors)
-from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPE_NAMES, MAP_TYPES, MAX_PLAYERS,
+from .menus import (FACTION_CHOICES, GENERATING_NOTE, WATER_TIP, WEATHER_TIP, ConfirmScene,
+                    MessageScene, OverlayMenu, SettingsScene, map_type_dropdown, slot_colors)
+from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
                        RESOURCE_LEVELS, SIM_DT, WATER_LEVELS, WATER_NAMES, WEATHER_NAMES,
                        WEATHERS)
 from .ui_widgets import (Button, Dropdown, Segmented, TextInput, Theme, Toggle, WidgetGroup,
@@ -389,11 +389,6 @@ class MultiplayerScene(OverlayMenu):
 
 _SLOT_KINDS = (("open", "Open"), ("closed", "Closed"), ("ai:easy", "AI - Easy"),
                ("ai:normal", "AI - Normal"), ("ai:hard", "AI - Hard"))
-_OPTION_ROWS = (("map_size", "Map size", [(k, k.capitalize()) for k in MAP_SIZES]),
-                ("map_type", "Landscape", [(k, k.capitalize()) for k in MAP_TYPES]),
-                ("water", "Water", [(k, k.capitalize()) for k in WATER_LEVELS]),
-                ("resources", "Resources", [(k, k.capitalize()) for k in RESOURCE_LEVELS]),
-                ("weather", "Weather", [(k, k.capitalize()) for k in WEATHERS]))
 
 
 class LobbyScene(OverlayMenu):
@@ -591,16 +586,13 @@ class LobbyScene(OverlayMenu):
                       [(k, f"{k.title()} {v}") for k, v in MAP_SIZES.items()],
                       o.get("map_size"), opt("map_size"), label_w=100))
         y += opt_h
-        wa_w = 212
-        add(Segmented((x, y, lw - wa_w - 16, wh), "Map type",
-                      [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
-                      o.get("map_type"), opt("map_type"), label_w=90), MAP_TYPE_TIP)
-        add(Dropdown((x + lw - wa_w, y, wa_w, wh), "Water",
-                     [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], o.get("water"),
-                     opt("water"), tooltip=WATER_TIP, label_w=64))
-        y += opt_h
         half = (lw - 20) // 2
         x2 = x + half + 20
+        add(map_type_dropdown((x, y, half, wh), o.get("map_type"), opt("map_type")))
+        add(Dropdown((x2, y, x + lw - x2, wh), "Water",
+                     [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], o.get("water"),
+                     opt("water"), tooltip=WATER_TIP, label_w=80))
+        y += opt_h
         add(Segmented((x, y, half, wh), "Resources", [(k, k.title()) for k in RESOURCE_LEVELS],
                       o.get("resources"), opt("resources"), label_w=100))
         add(Segmented((x2, y, x + lw - x2, wh), "Weather",
@@ -936,6 +928,8 @@ class LobbyScene(OverlayMenu):
                                        3)
                 blit_text(surf, "Generating" + "." * (1 + int(self.t * 3) % 3),
                           (cx - 46, cy + 18), 16, Theme.AMBER, bold=True, anchor="midleft")
+                blit_text(surf, GENERATING_NOTE, (cx, cy + 38), 13, Theme.TEXT_DIM,
+                          anchor="center")
         cap = self.L["caption"]
         text1 = caption(o.get("map_size", "medium"), o.get("map_type", "mixed"), n)
         blit_text(surf, fit_text(text1, cap.w, 14), cap.center, 14, Theme.TEXT, anchor="center")

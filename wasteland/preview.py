@@ -5,13 +5,14 @@ Two parts, both independent of the simulation (no ``world`` / ``entities``):
 * :func:`render_preview` draws a small top-down picture of a
   :class:`~wasteland.mapgen.GameMap`: the minimap tile colours with light hill
   shading, oil fields as dark dots (offshore fields as dark squares with a
-  rusty rim on the water) and a numbered marker in the player's colour on
+  rusty rim on the water, rich ones in a gold ring) and a numbered marker in the player's colour on
   every start.  Costs a few milliseconds, so it runs on the UI
   thread.
 * :class:`PreviewCache` generates the maps themselves in a background thread
-  (``GameMap.generate`` takes 0.03 s on a small map and up to ~0.4 s on a
-  giant one, too long for the UI thread), keeps the last few in an LRU and
-  never raises into the UI.
+  (``GameMap.generate`` compares several candidate maps since generator 8,
+  section 102: up to some seconds on a giant one, too long for the UI
+  thread), keeps the last few in an LRU and never raises into the UI.  A game
+  that starts takes its map from here too (:meth:`PreviewCache.take`).
 
 Typical use (the caller debounces option changes itself)::
 
@@ -49,6 +50,8 @@ BRIDGE_EDGE = (30, 27, 24)
 #: colour of an oil field dot (with a light rim so it shows on dark ground)
 OIL_DOT = (12, 10, 10)
 OIL_RIM = (210, 180, 90)
+#: ring and heart of a rich oil field (section 102)
+RICH_OIL = (255, 204, 40)
 #: an offshore oil field (section 48): a dark oil slick on the water with a
 #: rusty rim (no light rim: it is not a land field)
 OFFSHORE_OIL = (34, 26, 20)
@@ -133,6 +136,9 @@ def render_preview(game_map: GameMap, size_px: int,
         if getattr(f, "offshore", False):
             draw_offshore_field(surf, (x, y), rad)
             continue
+        if getattr(f, "rich", False):
+            draw_rich_field(surf, (x, y), rad)
+            continue
         pygame.draw.circle(surf, OIL_RIM, (int(x), int(y)), rad + 1)
         pygame.draw.circle(surf, OIL_DOT, (int(x), int(y)), rad)
     # start markers
@@ -145,6 +151,17 @@ def render_preview(game_map: GameMap, size_px: int,
         col = tuple(pal[p % len(pal)]) if pal else (220, 220, 220)
         draw_start_marker(surf, (int((sx + 1.5) * sc), int((sy + 1.5) * sc)), mr, col, p + 1)
     return surf
+
+
+def draw_rich_field(surf: pygame.Surface, pos: Tuple[float, float], rad: int) -> None:
+    """A rich oil field marker (section 102): a bigger dot in a bright gold ring with a
+    gold heart (a plain field: a small dot with a thin sand rim)."""
+    p = (int(pos[0]), int(pos[1]))
+    rad += 1
+    pygame.draw.circle(surf, OIL_DOT, p, rad + 3)
+    pygame.draw.circle(surf, RICH_OIL, p, rad + 2)
+    pygame.draw.circle(surf, OIL_DOT, p, rad)
+    pygame.draw.circle(surf, RICH_OIL, p, max(1, rad - 2))
 
 
 def draw_offshore_field(surf: pygame.Surface, pos: Tuple[float, float], rad: int) -> None:
@@ -291,7 +308,7 @@ class PreviewCache:
       same key tries again.
 
     The cached maps are shared: callers must not change them (a game started
-    from the menu must generate or copy its own map).
+    from the menu takes its map out of the cache with :meth:`take`).
     """
 
     def __init__(self, max_maps: int = 6,
@@ -408,6 +425,15 @@ class PreviewCache:
                 or (key != self._running and key != self._queued), timeout)
             return self._maps.get(key)
 
+    def take(self, key: Key, timeout: float = 0.0) -> Optional[GameMap]:
+        """The map for ``key``, taken *out* of the cache: the caller (a game that
+        starts) owns it and may change it.  Waits up to ``timeout`` s; None while it is
+        still pending (:meth:`pending`), or if it failed."""
+        with self._done:
+            self._done.wait_for(lambda: key in self._maps or (
+                key != self._running and key != self._queued), timeout)
+            return self._maps.pop(key, None)
+
     def surface(self, key: Key, size_px: int, colors: Optional[Sequence[Color]] = None,
                 num_players: Optional[int] = None) -> Optional[pygame.Surface]:
         """:func:`render_preview` of the map for ``key`` (None until it is
@@ -479,4 +505,4 @@ def water_caption(water: str, layout: str = "") -> str:
 __all__ = ["render_preview", "draw_start_marker", "draw_bridges", "draw_landmarks", "PreviewCache", "make_key",
            "key_water", "caption", "water_caption", "WATER_LAYOUT_TEXT", "WATER_CAPTION",
            "OIL_DOT", "OIL_RIM", "BRIDGE_DECK", "BRIDGE_DECK_HIGH", "OFFSHORE_OIL", "OFFSHORE_RIM",
-           "draw_offshore_field"]
+           "draw_offshore_field", "draw_rich_field", "RICH_OIL"]

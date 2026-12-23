@@ -139,6 +139,9 @@ BRIDGE_LOW_TEXT = "Low bridge - blocks ships"
 BRIDGE_LOW_DOWN_TEXT = "Low bridge - fallen, ships can pass"
 #: section 48: the hover plate of an offshore oil field
 OFFSHORE_FIELD_TEXT = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Support Ship)"
+#: section 102: title and extra line of a rich oil field
+RICH_FIELD_TITLE = "Rich oil field"
+RICH_FIELD_NOTE = f"rigs pump {data.RICH_FIELD_PUMP_MULT - 1.0:.0%} faster here"
 
 
 # ---------------------------------------------------------------------------
@@ -3383,6 +3386,8 @@ class InputController:
         harvester can use it until naval units come)."""
         lines = [(OFFSHORE_FIELD_TEXT, 13, Theme.AMBER, True),
                  (f"Reserve {int(field.reserve):,}", 11, Theme.TEXT_DIM, False)]
+        if getattr(field, "rich", False):
+            lines.append((f"{RICH_FIELD_TITLE}: {RICH_FIELD_NOTE}", 11, Theme.AMBER_GLOW, False))
         old = surf.get_clip()
         surf.set_clip(self.camera.view_rect)
         self._plate(surf, pos, lines, below=26)
@@ -3416,9 +3421,12 @@ class InputController:
         if field is None or not w.players[self.pid].explored[ty * m.width + tx]:
             return
         deep = bool(getattr(field, "deep", False))
-        lines = [("Deep field" if deep else "Shallow field", 13,
-                  Theme.AMBER_GLOW if deep else Theme.AMBER, True),
+        rich = bool(getattr(field, "rich", False))      # (section 102)
+        lines = [(RICH_FIELD_TITLE if rich else "Deep field" if deep else "Shallow field", 13,
+                  Theme.AMBER_GLOW if deep or rich else Theme.AMBER, True),
                  (f"Reserve {int(field.reserve):,}", 11, Theme.TEXT_DIM, False)]
+        if rich:
+            lines.append((RICH_FIELD_NOTE, 11, Theme.AMBER_GLOW, False))
         # section 14: can harvesters scoop it directly (shallow, surface oil left)?
         note_fn = getattr(w, "oil_field_note", None)
         note = note_fn(field.id) if note_fn is not None else ""
