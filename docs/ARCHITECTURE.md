@@ -6213,3 +6213,22 @@ Open:
 * Not part of this change: the whole-game Islands tests of `test_v58_ai_sea_oil` and
   `test_v59_ai_convoy` (seed 5) fail since section 89, with and without it: the Coalition builds no
   naval refinery and so no sea oil rig in 15 minutes.
+
+## 94. Sand Mutant graphics
+
+Drawing only; no rule, save or AI change.
+
+- **Figure** (`models._mutant_figure`, `_sand_mutant`): its own model instead of the shared
+  `_humanoid`: hunched, sand-grey hide, ragged cloak, one swollen arm with bone spurs, horns,
+  glowing goggles, team-coloured head wrap and arm band. Small parts have no edge lines
+  (`_part_flat`), which would turn them black at game size.
+- **Dug in**: variant `dug` is a lying pose (`_mutant_prone`) under a sand-strewn cloak;
+  `crawl1` / `crawl2` move the elbows while it crawls. `dig1` / `dig2` are the standing figure
+  sunk into the ground (`_sunk` cuts the model off at z = 0). `WorldRenderer._dig_stage` picks
+  the stage from `dig_t`, in reverse when it climbs out.
+- **Sand** (`sprites.scrape_sprite`, `SpriteBank.scrape`): a small height field per rotation - a
+  scooped-out bed in an uneven rim, lit from the terrain's light, with soft edges; `crawl` adds the
+  furrow behind. It is drawn under the body for everybody who sees the unit (the old flat mound
+  was an overlay for the owner only). A dug-in mutant casts no figure shadow.
+- An own hidden mutant is drawn at `DUG_ALPHA` in the sand (`HIDDEN_ALPHA` otherwise). Digging
+  throws up dust, crawling leaves a little.
