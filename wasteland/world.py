@@ -704,9 +704,34 @@ class World(StormMixin, BridgeMixin):
             f = self.map.field_at(b.tx, b.ty) or self.map.offshore_at(b.tx, b.ty)
             b.field_id = f.id if f is not None else None   # (a sea rig: the offshore field)
         b.in_water = any(self.map.tile(x, y) == WATER for (x, y) in b.tiles())
+        if role == "harbor":
+            b.rest_angle = b.turret_angle = self.dock_rest_angle(b)
         self._buckets_dirty = True
         self._refresh_docks()
         return b
+
+    def dock_rest_angle(self, b: Building) -> float:
+        """Where the Main Dock's idle cannon points (section 96): away from the dock.
+
+        It stands in the north-east corner, so only north, north-east and east keep the
+        barrel off the yard and the roof; of these the one with the most water in front
+        (north-east on a tie)."""
+        cx, cy = b.tx + b.w - 1, b.ty
+        best, best_share = -math.pi / 4, -1.0
+        for ang in (-math.pi / 4, -math.pi / 2, 0.0):
+            ux, uy = math.cos(ang), math.sin(ang)
+            wet = n = 0
+            for dy in range(-7, 8):
+                for dx in range(-7, 8):
+                    d = math.hypot(dx, dy)
+                    if 1.0 <= d <= 7.0 and dx * ux + dy * uy >= 0.9 * d:
+                        n += 1
+                        x, y = cx + dx, cy + dy
+                        if self.map.in_bounds(x, y) and self.map.tile(x, y) == WATER:
+                            wet += 1
+            if wet / n > best_share + 1e-9:
+                best, best_share = ang, wet / n
+        return best
 
     def _occupy(self, b: Building) -> None:
         """Put a building on the grid: all footprint tiles, blocking all but its pad."""
@@ -10817,6 +10842,8 @@ class World(StormMixin, BridgeMixin):
                 b = Building.from_dict(ed)
                 w.entities[b.id] = b
                 w._occupy(b)
+                if b.role == "harbor" and b.rest_angle is None:     # (a save before section 96)
+                    b.rest_angle = w.dock_rest_angle(b)
             else:
                 u = Unit.from_dict(ed)
                 w.entities[u.id] = u
