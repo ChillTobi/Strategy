@@ -915,6 +915,32 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | flame tank (Raiders only) | - | Flame Tank | factory (needs science center) | - / 1200 | - / 323 | medium | - / 67 | Flame Cannon (16 dmg every 0.25 s, 4 tiles, ground only): a **constant 3 s stream**, then a 4 s rest; the ground burns for just 1 s afterwards; Napalm makes it worse |
 | recon scanner | Recon Scanner | - (Coalition only) | dropped by a Hawk (Recon Drop) | - | 60 / 51 | light | - | Reveals 7 tiles around it for 4 min (also when dropped into water), then expires |
 
+### Unit gallery
+
+Every unit of both factions, drawn with the game's own 3D models (the same pictures as the
+sidebar buttons). The `role` in code is shown under each name. Regenerate the pictures with
+`python tools/render_unit_gallery.py`.
+
+#### Iron Coalition (19 units)
+
+| | | | |
+|:-:|:-:|:-:|:-:|
+| <img src="docs/units/coalition/bulldozer.png" width="150" alt="Dozer"><br>**Dozer**<br><sub>`bulldozer`</sub> | <img src="docs/units/coalition/oil_tanker.png" width="150" alt="Support Ship"><br>**Support Ship**<br><sub>`oil_tanker`</sub> | <img src="docs/units/coalition/corvette.png" width="150" alt="Corvette"><br>**Corvette**<br><sub>`corvette`</sub> | <img src="docs/units/coalition/landing_craft.png" width="150" alt="Landing Craft"><br>**Landing Craft**<br><sub>`landing_craft`</sub> |
+| <img src="docs/units/coalition/harvester.png" width="150" alt="Oil Harvester"><br>**Oil Harvester**<br><sub>`harvester`</sub> | <img src="docs/units/coalition/soldier.png" width="150" alt="Trooper"><br>**Trooper**<br><sub>`soldier`</sub> | <img src="docs/units/coalition/rocket_soldier.png" width="150" alt="Rocket Trooper"><br>**Rocket Trooper**<br><sub>`rocket_soldier`</sub> | <img src="docs/units/coalition/mortar_team.png" width="150" alt="Mortar Team"><br>**Mortar Team**<br><sub>`mortar_team`</sub> |
+| <img src="docs/units/coalition/medic.png" width="150" alt="Field Medic"><br>**Field Medic**<br><sub>`medic`</sub> | <img src="docs/units/coalition/engineer.png" width="150" alt="Combat Engineer"><br>**Combat Engineer**<br><sub>`engineer`</sub> | <img src="docs/units/coalition/sniper.png" width="150" alt="Sniper"><br>**Sniper**<br><sub>`sniper`</sub> | <img src="docs/units/coalition/ifv.png" width="150" alt="IFV"><br>**IFV**<br><sub>`ifv`</sub> |
+| <img src="docs/units/coalition/patrol_jeep.png" width="150" alt="Patrol Jeep"><br>**Patrol Jeep**<br><sub>`patrol_jeep`</sub> | <img src="docs/units/coalition/cannon_truck.png" width="150" alt="Artillery"><br>**Artillery**<br><sub>`cannon_truck`</sub> | <img src="docs/units/coalition/heavy.png" width="150" alt="Bastion Tank"><br>**Bastion Tank**<br><sub>`heavy`</sub> | <img src="docs/units/coalition/light_heli.png" width="150" alt="Hawk Helicopter"><br>**Hawk Helicopter**<br><sub>`light_heli`</sub> |
+| <img src="docs/units/coalition/rocket_truck.png" width="150" alt="Longbow Rocket Tank"><br>**Longbow Rocket Tank**<br><sub>`rocket_truck`</sub> | <img src="docs/units/coalition/heavy_heli.png" width="150" alt="Atlas Heavy Copter"><br>**Atlas Heavy Copter**<br><sub>`heavy_heli`</sub> | <img src="docs/units/coalition/recon_scanner.png" width="150" alt="Recon Scanner"><br>**Recon Scanner**<br><sub>`recon_scanner`</sub> |  |
+
+#### Rust Raiders (20 units)
+
+| | | | |
+|:-:|:-:|:-:|:-:|
+| <img src="docs/units/raiders/bulldozer.png" width="150" alt="Scrap Dozer"><br>**Scrap Dozer**<br><sub>`bulldozer`</sub> | <img src="docs/units/raiders/oil_tanker.png" width="150" alt="Support Barge"><br>**Support Barge**<br><sub>`oil_tanker`</sub> | <img src="docs/units/raiders/u_boat.png" width="150" alt="Dredger Sub (U-Boat)"><br>**Dredger Sub (U-Boat)**<br><sub>`u_boat`</sub> | <img src="docs/units/raiders/speed_boat.png" width="150" alt="Speed Boat"><br>**Speed Boat**<br><sub>`speed_boat`</sub> |
+| <img src="docs/units/raiders/landing_craft.png" width="150" alt="Scrap Ferry"><br>**Scrap Ferry**<br><sub>`landing_craft`</sub> | <img src="docs/units/raiders/harvester.png" width="150" alt="Guzzler"><br>**Guzzler**<br><sub>`harvester`</sub> | <img src="docs/units/raiders/soldier.png" width="150" alt="Raider"><br>**Raider**<br><sub>`soldier`</sub> | <img src="docs/units/raiders/rocket_soldier.png" width="150" alt="Tube Gunner"><br>**Tube Gunner**<br><sub>`rocket_soldier`</sub> |
+| <img src="docs/units/raiders/buggy.png" width="150" alt="Dune Buggy"><br>**Dune Buggy**<br><sub>`buggy`</sub> | <img src="docs/units/raiders/aa_jeep.png" width="150" alt="Flak Jeep"><br>**Flak Jeep**<br><sub>`aa_jeep`</sub> | <img src="docs/units/raiders/heavy.png" width="150" alt="Scrap Crawler"><br>**Scrap Crawler**<br><sub>`heavy`</sub> | <img src="docs/units/raiders/light_heli.png" width="150" alt="Vulture Copter"><br>**Vulture Copter**<br><sub>`light_heli`</sub> |
+| <img src="docs/units/raiders/rocket_truck.png" width="150" alt="Screamer Truck"><br>**Screamer Truck**<br><sub>`rocket_truck`</sub> | <img src="docs/units/raiders/gunship.png" width="150" alt="Gunship"><br>**Gunship**<br><sub>`gunship`</sub> | <img src="docs/units/raiders/bomber.png" width="150" alt="Fire Bomber"><br>**Fire Bomber**<br><sub>`bomber`</sub> | <img src="docs/units/raiders/engineer.png" width="150" alt="Wrecker"><br>**Wrecker**<br><sub>`engineer`</sub> |
+| <img src="docs/units/raiders/sand_mutant.png" width="150" alt="Sand Mutant"><br>**Sand Mutant**<br><sub>`sand_mutant`</sub> | <img src="docs/units/raiders/flamethrower.png" width="150" alt="Torcher"><br>**Torcher**<br><sub>`flamethrower`</sub> | <img src="docs/units/raiders/catapult_truck.png" width="150" alt="Barrel Slinger"><br>**Barrel Slinger**<br><sub>`catapult_truck`</sub> | <img src="docs/units/raiders/flame_tank.png" width="150" alt="Flame Tank"><br>**Flame Tank**<br><sub>`flame_tank`</sub> |
+
 ### Buildings
 
 | Role | Iron Coalition | Rust Raiders | Size | Cost (C / R) | HP (C / R) | Power | Requires | Produces / function |
