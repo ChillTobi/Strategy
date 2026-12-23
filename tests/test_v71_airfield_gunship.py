@@ -78,9 +78,10 @@ def test_the_airfield_builds_gunships_and_waits_for_room():
     assert g.gs_state == gunship.PARKED and g.gs_home == af.id and g.gs_slot == 0
     assert not g.air_layer and g.z <= data.LANDED_ALTITUDE + 0.1       # a ground target
     assert abs(g.x - gunship.slot_xy(af, 0)[0]) < 1 and abs(g.y - gunship.slot_xy(af, 0)[1]) < 1
-    # a gunship is a big plane and takes three of the five spots: the next finished one
-    # waits in the queue
-    assert w.cmd_train(af.id, "gunship")
+    # a gunship is a big plane and takes three of the five spots: no second one can be
+    # ordered (section 97); one queued in an older save waits
+    assert not w.cmd_train(af.id, "gunship")
+    af.queue.append({"role": "gunship", "progress": 0.0, "cost": 4000})
     run(w, data.unit_def("raiders", "gunship").build_time + 10)
     gs = [u for u in w.entities.values() if u.kind == "unit" and u.role == "gunship"]
     assert len(gs) == 1 and len(af.queue) == 1 and af.queue[0].get("wait") == "room"
@@ -195,11 +196,10 @@ def test_land_button_parks_it_and_reload_flies_it_back_out():
     w.cmd_move([g.id], T(26), T(12))                     # a new order sends it out again
     state_at(w, g, gunship.AIR, 15)
     g.ammo = 50
-    w.cmd_rearm([g.id], back=True)                       # RELOAD: home, refuel, stay
-    state_at(w, g, gunship.PARKED, 60)
-    assert g.ammo == g.ammo_max
-    run(w, 10)
-    assert g.gs_state == gunship.PARKED
+    w.cmd_rearm([g.id], back=True)                       # RELOAD: home, refuel, back out
+    state_at(w, g, gunship.REFUEL, 60)
+    state_at(w, g, gunship.AIR, 40)
+    assert g.ammo == g.ammo_max and g.gs_orbit == (T(26), T(12))
 
 
 def test_empty_magazine_also_calls_it_home():
@@ -373,7 +373,8 @@ def test_helicopters_on_the_apron_block_the_gunship_bays():
     w.spawn_building(1, "barracks", 2, 2)
     w.spawn_building(1, "power_plant", 2, 6)
     w.spawn_building(1, "power_plant", 6, 6)
-    assert w.cmd_train(af.id, "gunship")
+    assert not w.cmd_train(af.id, "gunship")                      # (section 97)
+    af.queue.append({"role": "gunship", "progress": 0.0, "cost": 4000})
     run(w, data.unit_def("raiders", "gunship").build_time + 3)
     assert af.queue and af.queue[0].get("wait") == "room"
     # the helicopter on spot 2 leaves: spots 0 - 2 are free again, room for a gunship
@@ -545,7 +546,7 @@ def test_the_airfield_builds_helicopters():
     assert data.unit_def("coalition", "light_heli").produced_at == ("heliport",)
 
 
-def test_a_gunship_has_reload_but_no_land_button(make_app):  # noqa: F811
+def test_a_gunship_has_reload_land_and_return_home(make_app):  # noqa: F811
     from test_v7_front import abil, select
     app = make_app("raiders")
     g, w = app.top, app.top.world
@@ -554,12 +555,11 @@ def test_a_gunship_has_reload_but_no_land_button(make_app):  # noqa: F811
     u = w.spawn_unit(0, "gunship", a.x, a.y)
     gunship.on_spawn(w, u, a)
     select(app, [u])
-    assert abil(g, "land") is None and abil(g, "rearm") is not None
-    assert not g.input.begin_target("land")
+    assert all(abil(g, k) is not None for k in ("land", "home", "rearm"))   # (section 97)
     heli = w.spawn_unit(0, "light_heli", a.x, a.y + 90)
-    select(app, [u, heli])                                    # helicopters keep it
+    select(app, [u, heli])
     assert abil(g, "land") is not None
-    assert g.input.begin_target("land") and g.input.target_actors("land") == [heli]
+    assert g.input.begin_target("land") and set(g.input.target_actors("land")) == {u, heli}
 
 
 def test_far_from_home_it_turns_back_before_15_percent():
@@ -569,7 +569,7 @@ def test_far_from_home_it_turns_back_before_15_percent():
     g.x, g.y, g.z = af.x + 3000.0, af.y, float(data.HELI_ALTITUDE)
     d = g.defn.gunship
     g.gs_fuel = 0.15 * d.fuel + 10.0
-    assert gunship._fuel_short(g, af, d) and not gunship._must_return(g, w)
+    assert gunship._fuel_short(g, af, d, w) and not gunship._must_return(g, w)
 
 
 def test_the_flares_are_seen():

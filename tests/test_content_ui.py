@@ -409,7 +409,7 @@ def test_heavy_heli_mode_toggle_pickup_and_unload(app):
     heli, truck = _heli_and_truck(app)
     assert heli.heli_mode == "bomber"
     # feature update 3: bombers attack (A) and every helicopter can LAND (L)
-    assert [b.role for b in g.hud.ability_buttons] == ["attack", "patrol", "mode", "rearm", "land"]
+    assert [b.role for b in g.hud.ability_buttons] == ["attack", "patrol", "mode", "rearm", "home", "land"]
     mode = ability(g, "mode")
     assert mode.name == "BOMBER" and mode.pips == (heli.bombs_max, heli.bombs_max)
     assert f"Bombs: {heli.bombs_max}/{heli.bombs_max}" in lines_of(g, heli)
@@ -421,7 +421,7 @@ def test_heavy_heli_mode_toggle_pickup_and_unload(app):
     key(app, pygame.K_g)
     assert heli.heli_mode == "transport"
     assert "Transport mode" in g.hud.notifications.texts()
-    assert [b.role for b in g.hud.ability_buttons] == ["patrol", "mode", "unload", "land"]
+    assert [b.role for b in g.hud.ability_buttons] == ["patrol", "mode", "unload", "home", "land"]
     assert not ability(g, "unload").enabled
     assert "Mode: Transport" in lines_of(g, heli)
     # pickup through a right click (context cursor first)

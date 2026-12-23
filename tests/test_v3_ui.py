@@ -361,7 +361,7 @@ def test_atlas_mode_buttons_disabled_while_airborne_then_land(app):
     h = hq(w)
     heli = w.spawn_unit(0, "heavy_heli", h.x + 200, h.y - 120)
     select(app, [heli])
-    assert roles(g) == ["attack", "patrol", "mode", "rearm", "land"]
+    assert roles(g) == ["attack", "patrol", "mode", "rearm", "home", "land"]
     mode = abil(g, "mode")
     assert not mode.enabled and "Land on a Heliport" in mode.reason
     motion(app, mode.rect.center)
@@ -393,7 +393,7 @@ def test_hawk_ammo_land_queue_and_scanner_drop(app):
     hawk = w.spawn_unit(0, "light_heli", h.x + 120, h.y - 80)
     hawk.ammo = 12
     select(app, [hawk])
-    assert roles(g) == ["attack", "patrol", "stance", "rearm", "land"]         # no scanner before the upgrade
+    assert roles(g) == ["attack", "patrol", "stance", "rearm", "home", "land"]         # no scanner before the upgrade
     assert abil(g, "rearm").name == "RELOAD" and abil(g, "rearm").enabled     # ammo is low
     assert abil(g, "attack").status == f"AMMO 12/{hawk.ammo_max}"
     assert f"Ammo 12/{hawk.ammo_max}" in info(g, hawk)

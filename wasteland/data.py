@@ -696,8 +696,10 @@ AIRFIELD_RUNWAY_X0 = 0.6        # tiles from the left: where the take-off roll s
 AIRFIELD_RUNWAY_X1 = 4.4        # tiles from the left: the end of the runway (lift-off)
 AIRFIELD_APRON_Y = 2.8          # tiles from the top: the parking row
 #: the five parking spots on the apron (tiles from the left): a helicopter that lands to
-#: reload takes one, a gunship two side by side - helicopters block the gunships' bays
+#: reload takes one, a Fire Bomber one, a gunship three - helicopters block the planes' bays
 AIRFIELD_SPOTS = (0.65, 1.575, 2.5, 3.425, 4.35)
+#: tiles up / down a Fire Bomber stands off the parking row on each spot (staggered wings)
+AIRFIELD_STAGGER = (-0.3, 0.3, -0.3, 0.3, -0.3)
 AIRFIELD_HELI_SPOTS = 5         # helicopters that can sit on the apron at once
 
 
@@ -1293,7 +1295,7 @@ _UNIT_BASE = {
                    weapons=("bomber_cannon",), radius=17, flying=True,
                    ammo=60, ammo_reload=8.0, abilities=("land",),
                    gunship=GunshipDef(fuel=300.0, refuel_cost=200, refuel_time=6.0, flares=0,
-                                      orbit_radius=6.0, bay=2),
+                                      orbit_radius=6.0, bay=1),
                    bomber=BomberDef(), factions=("raiders",),
                    description="Twin-engine propeller bomber. One load per sortie: 8 burning "
                                "oil barrels, and two machine cannons that go through armour. "
@@ -1754,7 +1756,9 @@ _BUILDING_BASE = {
                                  "Helicopters can land on its apron to reload too (up to "
                                  "5 at once) but they take up the room the planes need "
                                  "(a Gunship takes three of the five spots, a Fire Bomber "
-                                 "two, a helicopter one). Requires {com_station}."),
+                                 "and a helicopter one each); with every spot spoken for no "
+                                 "more planes can be ordered. Helicopters are repaired here "
+                                 "too, for oil. Requires {com_station}."),
     # -- content update ------------------------------------------------------
     "com_station": dict(footprint=(2, 2), hp=900, cost=800, build_time=16, power=-40, sight=10,
                         prereqs=("barracks",), provides_radar=True,
@@ -2017,6 +2021,8 @@ BARREL_BLAST_RADIUS = 2.6        # tiles for a full barrel (1000 oil)
 BARREL_BLAST_MIN_RADIUS = 1.1    # tiles for the smallest one
 BARREL_BLAST_DAMAGE = 230.0      # at the centre of a full barrel; linear falloff
 HARVEST_UNLOAD_RATE = 150.0      # oil / s unloaded at a refinery
+FUEL_PLANE_RATE = 60.0           # oil / s a tanker pumps into a plane in the open (section 97)
+FUEL_PLANE_RANGE = 0.8           # tiles between the two
 
 # -- plateaus / high ground (generator 4 maps, ARCHITECTURE.md section 45) ----
 MAX_TERRAIN_LEVEL = 2

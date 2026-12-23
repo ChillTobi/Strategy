@@ -52,7 +52,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import pygame
 
-from . import data
+from . import data, gunship
 from .entities import gap
 from .mapgen import OIL, WATER
 from .settings import TILE
@@ -1062,7 +1062,7 @@ class InputController:
             return [u for u in units if self.can_patrol(u)]
         if mode == "land":
             return [u for u in units if u.is_air and "land" in u.defn.abilities
-                    and u.defn.gunship is None and not u.has_cargo and getattr(u, "carried_by", None) is None]
+                    and not u.has_cargo and getattr(u, "carried_by", None) is None]
         if mode in RUN_MODES:
             return [u for u in units if u.defn.bomber is not None]
         if mode == "paradrop":
@@ -1581,6 +1581,14 @@ class InputController:
         self._add_marker(wx, wy, "land")
         self._ui_sound()
         return True
+
+    def _strip_preview(self, plane, wx: float, wy: float):
+        """The strip LAND would use (looked up again per tile and twice a second)."""
+        key = (plane.id, int(wx // TILE), int(wy // TILE), self.world.tick // 15)
+        if getattr(self, "_strip_key", None) != key:
+            self._strip_key = key
+            self._strip_seen = gunship.find_strip(self.world, plane, wx, wy)
+        return self._strip_seen
 
     def _target_scanner(self, wx: float, wy: float) -> bool:
         ids = [u.id for u in self.target_actors("scanner")]
@@ -2916,6 +2924,19 @@ class InputController:
             t = self._target_entity(wx, wy)
             pad = (t is not None and t.kind == "building" and t.owner == self.pid
                    and w.rearm_pad_usable(t, self.pid))
+            plane = next((u for u in acts if u.defn.gunship is not None), None)
+            if plane is not None and not pad:
+                strip = self._strip_preview(plane, wx, wy)
+                if strip is None:
+                    lines.append(("NO ROOM FOR A PLANE", 13, Theme.BAD, True))
+                    lines.append(("needs a free, flat strip", 11, dim, False))
+                else:
+                    a, b = cam.ground_to_screen(*strip[:2]), cam.ground_to_screen(*strip[2:])
+                    _dashed_line(surf, (110, 210, 255), a, b)
+                    pygame.draw.circle(surf, (110, 210, 255), (int(b[0]), int(b[1])), 9, 2)
+                    lines.append(("LAND ON THIS STRIP", 13, (130, 215, 255), True))
+                    lines.append(("fuel only by tanker, no ammo", 11, dim, False))
+                return lines
             self._area(surf, pos, 1.2 * TILE, (110, 210, 255),
                        w.map.in_bounds(int(wx // TILE), int(wy // TILE)))
             lines.append(("LAND ON THE PAD" if pad else "LAND HERE", 13, (130, 215, 255), True))

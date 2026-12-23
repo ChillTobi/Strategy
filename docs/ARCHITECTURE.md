@@ -6357,3 +6357,38 @@ directions in which the barrel leaves the dock), whichever has the largest share
 saves). `spawn_building` starts the turret there, and without a target it turns back at
 `BUILDING_REST_RATE`. While it has a target it aims at it, whatever the direction. Other building
 turrets are unchanged (`rest_angle` None). Tests: `tests/test_v96_dock_cannon_rest.py`.
+
+## 97. Airfield slots, fuel range, planes landing in the open
+
+**Slots.** The Fire Bomber's `GunshipDef.bay` is 1; `free_slot` hands single spots out from the
+far end (`AIRFIELD_STAGGER` moves them up / down so wings overlap less), so spots 0-2 stay free
+for a gunship; a parked bomber in the way moves over (`_update_parked`). `gunship.spots_booked`
+counts the planes whose home it is (also airborne), queued planes and helicopters on the apron;
+`World.apron_problem` refuses another plane in `cmd_train`, on the HUD button and for the AI.
+A finished Fire Bomber ignores the rally point; a Gunship still flies there.
+
+**Repair.** `gunship.repair_helicopter`: a helicopter on the apron is repaired at the planes'
+rate and price; a RELOAD waits for it.
+
+**RELOAD / RETURN HOME.** `cmd_rearm(back=True)` keeps `gs_back`; an empty Fire Bomber also
+comes back (not the AI's, which plans its own runs). `cmd_land` (button `home`) stays;
+`gs_homebound` turns a plane that is already taking off round.
+
+**Range.** `range_check`: `"far"` (not even with full tanks: refused) or `"fuel"` (refuel
+first). `_fuel_short` adds `QUEUE_RESERVE` per other plane on its way to the runway.
+
+**In the open.** States `field_in`, `field_final`, `field_roll`, `field`, `field_out`; the strip
+is `gs_strip` (saved). `find_strip` looks for `STRIP_TILES` of free ground on one level in 8
+directions. With less than `DIVERT_FUEL` s and the runway out of reach (or blocked, or gone)
+`_divert` does the same by itself; with no strip either it crashes as before. On the ground it is
+a ground target and does not burn with its airfield. `World.cmd_fuel_plane` (order `fuel_plane`,
+right-click) pumps a tanker's cargo in at `refuel_cost / fuel` oil per second of flight: fuel
+only. The AI flies a stranded plane home or sends a loaded harvester (`_rescue_plane`).
+
+Tests: `tests/test_v97_airfield_planes.py`.
+
+## 98. A support ship repairs from the water
+
+`Unit._update_fix` sent a ship to `World.build_spot` (land tiles), so a building standing in open
+water, e.g. a cannon tower, was "unreachable" unless the ship happened to be next to it. Ships now
+use `ship_build_spot`, as for construction. Tests: `tests/test_v98_ship_repair.py`.

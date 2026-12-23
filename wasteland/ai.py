@@ -1328,6 +1328,7 @@ class AIController:
         # --- section 89: Fire Bombers ---
         self.fb_ids: set = set()                     # own ones (ids)
         self.fb_next_t = 0.0                         # earliest replacement order
+        self.fb_rescue_t = 0.0                       # next look after planes in the open
         self.fb_look_t = 0.0                         # next look for a target
         self.fb_wait_t: Optional[float] = None       # no target since
         self.fb_stats = {k: 0 for k in BOMBER_STATS}
@@ -5940,7 +5941,7 @@ class AIController:
                 not self._save_for_big(self.prof["airfield_after"]):
             return False
         b = free_producer("gunship")
-        if b is None or not gunship.room(self.world, b) or \
+        if b is None or self.world.apron_problem(b, "gunship") or \
                 not self._plane_fits("gunship", queued):
             return False
         cost = data.unit_def(self.faction, "gunship").cost
@@ -5964,13 +5965,32 @@ class AIController:
             return False
         b = free_producer("bomber")
         ud = data.unit_def(self.faction, "bomber")
-        if b is None or not gunship.room(self.world, b, ud) or \
+        if b is None or self.world.apron_problem(b, "bomber") or \
                 not self._plane_fits("bomber", queued):
             return False
         spare = self.world.players[self.pid].oil - reserve
         if spare < ud.cost + (ud.gunship.refuel_cost if have else 0):
             return have == 0            # save up for the first one
         return bool(self.world.cmd_train(b.id, "bomber"))
+
+    def _rescue_plane(self, u) -> None:
+        """A plane that had to land in the open: home if the fuel lasts, else the nearest
+        loaded harvester brings oil (section 97)."""
+        w = self.world
+        if u.gs_state != gunship.FIELD or u.gs_go or self.time < self.fb_rescue_t:
+            return
+        self.fb_rescue_t = self.time + 3.0
+        home = gunship.nearest_airfield(w, u)
+        if home is None:
+            return
+        need = _dist(u.x, u.y, *gunship.approach_point(home)) / u.defn.speed + 15.0
+        if u.gs_fuel >= need:
+            w.cmd_land([u.id])
+            return
+        crews = [h for h in w.units_of(self.pid) if w.can_fuel_plane(h, u)]
+        if crews and not any(h.order == "fuel_plane" and h.fix_id == u.id for h in crews):
+            h = min(crews, key=lambda e: (-(e.cargo >= 150), _dist(e.x, e.y, u.x, u.y), e.id))
+            w.cmd_fuel_plane([h.id], u.id)
 
     def _sync_fire_bombers(self) -> list:
         planes = [u for u in self.world.units_of(self.pid)
@@ -6059,6 +6079,7 @@ class AIController:
         if look:
             self.fb_look_t = now + BOMBER_LOOK
         for u in planes:
+            self._rescue_plane(u)
             if not clear:
                 if u.gs_state == gunship.AIR or u.gs_go:
                     w.cmd_rearm([u.id])
@@ -6154,6 +6175,7 @@ class AIController:
         fuel_oil = ships[0].defn.gunship.refuel_cost
         threat = self._gunship_threat() if threatened else None
         for u in ships:
+            self._rescue_plane(u)
             st = u.gs_state
             job = self.gs_jobs.get(u.id)
             if st == gunship.AIR and u.hp < self.prof["gunship_hp"] * u.max_hp:
