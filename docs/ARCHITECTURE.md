@@ -6111,3 +6111,105 @@ mask differently; it is world-anchored now.
   DESIGNATE and the AI laser only vehicles, ships and aircraft.
 - Fix: a save made between choosing a wave's flank waypoint and planning its route lost the
   waypoint on loading (`_load_approach`); index -1 (not planned yet) is now kept.
+
+## 93. Coalition AI: the navy comes back
+
+Request: "Fix the coalition AI issue": on Islands maps the hard Coalition AI built no Corvette in
+time any more (`test_whole_islands_game_with_corvettes_and_u_boats`, seed 4). All in
+`wasteland/ai.py`; no rule of the simulation changed, no price, no value in `PROFILES`. The new
+rules need a harbor: games without one play as before. Tests: `tests/test_v93_ai_navy_fix.py`.
+
+Cause (traced in the seed 4 game): since sections 82 and 84 the Raiders' U-Boats are out early and
+shoot a harbor with the deck rocket from 12.6 tiles. In that game the Coalition's harbor is finished
+at 539 s and under fire from 559 s (54 % of its hp at 570 s). Nothing in the build order answered
+that:
+
+* the first two warships were only saved for "once the army stands"; any other one needed spare oil
+  on top of the building being saved for, and all of them waited for the first landing craft;
+* a ship that shoots at the harbor is a threat, so the base "defends" while U-Boats are there, and no
+  ship was ever ordered while defending: the oil went to army units that cannot reach a U-Boat;
+* both landing craft were sunk (613 s, 671 s), and "the landing craft come first" then blocked the
+  warships until the lost landing craft could be replaced (from 822 s; three were built first).
+
+The first Corvette was ready at 902 s, six minutes after the harbor (in other games never: seed 2
+with medium oil lost four harbors and a site in 20 minutes without a single Corvette).
+
+Fix:
+
+* **Enemy ships at the harbor** (`_watch_harbor`, every think from `_detect_threats`):
+  `navy["foe_t"]` is the last time an enemy ship shot at an own harbor (a site counts; seen by the hp
+  it lost, the attacker still afloat and within `FLEET_GUARD_TILES` - `last_attacker` outlives the
+  shot) or an armed enemy ship was seen within `FLEET_GUARD_TILES` of it. `_harbor_raided()`: within
+  the last `HARBOR_RAID_KEEP` (180 s). `foe_t` is one of the `NAVY_COUNTERS` and saved with them.
+* **The first warship first** (`_warship_first`): the harbor is raided, the AI has not had a warship
+  yet (`navy["warships_built"] == 0`, none on order) and the profile's `navy_after` has passed. Then
+  the first warship comes before the landing craft (`_train_boats` steps back) and is saved for at
+  once (the army waits), as the first landing craft always was. A building that is being saved for
+  keeps its oil as before. While the base defends itself the warship is still ordered / saved for if
+  nothing but ships threatens it (`dry_threat_t`: last threat that was no ship - a ground unit, an
+  aircraft, a building, a hidden sniper, also when ships threaten the base in the same look; a
+  U-Boat that hits out of the deep is a ship; saved, older saves take `threat_t`) and at least 4
+  fighters stand. Every later warship follows the old rules (never while defending, after the
+  landing craft, `warship_gap`), so the army waits for this only until the AI has had its first
+  warship.
+* **Landing craft rule**: "the landing craft come first" no longer blocks the warships while a lost
+  landing craft cannot be replaced yet (`boat_next_t`).
+* **Harbor repair** (`_rescue_harbor`, first thing for the idle bulldozers in `_think_economy`): a
+  finished harbor below `HARBOR_URGENT_HP` (0.5) is repaired at once, before the next building is
+  started and although one is being saved for. Up to `HARBOR_CREWS` (2) bulldozers, one always stays
+  free (a lone bulldozer is never taken). Not without `BUILDING_REPAIR_MIN_OIL`, not with an armed
+  enemy seen within 8 tiles, not within `HARBOR_CALM_S` (10 s) of an enemy ship at the harbor. The
+  harbor also has a `REPAIR_IMPORTANCE` (2.0) for ordinary repairs now. The rule acts rarely: in
+  six 20-minute games the harbor was below half hp in 537 economy thinks, 494 of them inside
+  `HARBOR_CALM_S` (ships still there), and one bulldozer was sent. That one saved the harbor (seed
+  1, medium oil: lost without the rule); the seed 4 and seed 2 games play the same without it.
+
+Both factions use the rules (a Raiders AI answers Corvettes at its harbor with a U-Boat).
+
+In the seed 4 test game now: the Corvette is ordered a quarter of a minute after the U-Boats' first
+hit and ready at 594 s, and the harbor stands (20 minutes: three Corvettes, the harbor is never
+lost). Either production rule alone is enough for that game (only the landing craft rule: the
+Corvette is ready at 722 s).
+
+Measured on 14 Islands games (small maps, hard against hard, 20 minutes; seeds 1, 2, 3, 4, 6, 7, 9, 13
+with plenty of oil, 1, 2, 5, 7, 8, 9 with medium oil), the Coalition before -> after: games without
+any Corvette 2 -> 1 (seed 9, medium oil: the harbor stands 25 s both times), Corvettes built
+43 -> 55 (sunk 38 -> 40), landing craft 60 -> 53, finished harbors lost 17 -> 15, harbor sites lost
+6 -> 11, seconds with a harbor 7370 -> 7284, buildings lost 143 -> 139, ground fighters alive after
+10 / 15 / 19 minutes 226 / 195 / 169 -> 221 / 191 / 166; Raiders' U-Boats built 112 -> 119, sunk
+76 -> 80. Three of the games (no enemy ship at the harbor before the first warship) play exactly as
+before. Single games still go either way (seed 4 with plenty of oil: five Corvettes from 902 s
+before, three from 594 s after; seed 8 with medium oil: two before, one after).
+
+Tried and dropped:
+
+* A harbor lost to enemy ships not rebuilt at once (150 s wait per harbor lost that way, 450 s at
+  most, unless an own warship is afloat). In the same 14 games it cost a fifth of the time with a
+  harbor (5795 s against 7349 s without the wait), ten Corvettes (43 against 53) and eight landing
+  craft, for seven harbors / sites fewer lost.
+* Longbows for anti-air posts only where the base has room for a post (section 84 buys them also
+  for a post that is never manned at a base at the map's edge). It is no part of the navy, changes
+  land games, and two duel tests that pass without it failed with it
+  (`test_rocket_trucks_scale_with_difficulty`, `test_games_still_end`). Still open.
+* The first warship (and landing craft) not waiting for a dearer planned building: the Corvette
+  came 21 s earlier, was sunk 160 s earlier and the harbor fell; with medium oil on seed 1 the
+  Coalition lost twice as many buildings.
+* The first-warship rule for every lost fleet and while aircraft attack, with a latch that never
+  ran out: more Corvettes, but the army's production then also waited while aircraft attacked the
+  base and again for every lost fleet.
+
+Open:
+
+* A site is placed and paid when the order is given, not when the bulldozer arrives, and the AI does
+  not escort it. U-Boats that wait under water still sink a new site (seed 2 with plenty of oil: a
+  harbor and five sites).
+* One Corvette against several U-Boats is often lost (40 of 55 in the 14 games). The second one is
+  only saved for once the army stands.
+* While nothing but ships threatens the base and the first warship is not paid for, the army's
+  production waits, until the AI has had its first warship (seed 4 test game: about 15 s).
+* With little oil the first warship is still late: the Longbow saving of section 84
+  (`_train_aa_tank`) runs before the ship trainers and holds the production turn (seed 4 with
+  medium oil: 92 s with `_warship_first` true and nothing ordered). Same order as before the fix.
+* Not part of this change: the whole-game Islands tests of `test_v58_ai_sea_oil` and
+  `test_v59_ai_convoy` (seed 5) fail since section 89, with and without it: the Coalition builds no
+  naval refinery and so no sea oil rig in 15 minutes.
