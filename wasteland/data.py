@@ -672,7 +672,7 @@ class GunshipDef:
     orbit_radius: float = 12.0      # tiles (just inside the gun range: the centre is always in reach)
     taxi_time: float = 3.0          # s: apron -> runway
     roll_time: float = 3.0          # s: runway -> lift-off (and the landing roll)
-    flares: int = 2                 # charges (with the Flare Launcher upgrade, section 99)
+    flares: int = 2                 # charges (with the Flare Launcher upgrade, section 100)
     flare_reload: float = 20.0      # s per charge
     flare_range: float = 5.0        # tiles: a rocket this close is decoyed
     bingo: float = 0.15             # share of the fuel left at which it turns back ...
@@ -2356,7 +2356,7 @@ _UPGRADE_BASE = {
                                   "ship, one at a time. Mines are invisible to the enemy, "
                                   "blow up when an enemy ship comes within 2 tiles - U-Boats "
                                   "included - and show up under radar detection."),
-    # section 99
+    # section 100
     "deck_rocket": dict(cost=1500, time=50.0, researched_at="science_center",
                         roles=("u_boat",), unlocks=("deck_rocket",), factions=("raiders",),
                         description="A launcher on the deck of every submarine: on the surface "

@@ -11,7 +11,7 @@ from tests.test_v51_corvette_uboat_mines import _sea, _ship, _world
 
 
 def _surfaced(w, sub):
-    w.complete_research(sub.owner, "deck_rocket")       # (section 99)
+    w.complete_research(sub.owner, "deck_rocket")       # (section 100)
     w.cmd_dive([sub.id])
     for _ in range(int(3 / SIM_DT)):
         w.update(SIM_DT)

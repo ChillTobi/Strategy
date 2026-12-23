@@ -472,7 +472,8 @@ def test_whole_islands_game_with_corvettes_and_u_boats():
     assert all(a.attacks_launched >= 2 for a in ais), "the land war goes on"
     for b in w.entities.values():
         if b.kind == "building" and b.in_water:
-            assert b.role == "harbor", b.role
+            # (or sea oil: the naval refinery, the rig - sections 61, 99)
+            assert b.role in ("harbor", "refinery", "sea_oil_rig"), b.role
     assert w.winner is not None or w.time >= MINUTES * 60 - 1
     assert wall < 110.0, f"too slow: {wall:.0f} s"
     # the saved game continues exactly as the original did

@@ -1,4 +1,4 @@
-"""Section 99: the U-Boat's deck rocket and the planes' flares are upgrades."""
+"""Section 100: the U-Boat's deck rocket and the planes' flares are upgrades."""
 import json
 import os
 

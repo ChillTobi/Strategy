@@ -155,7 +155,7 @@ def _gunship_lines(gs: dict) -> list:
     txt = f"Flares {n}/{nm}"
     if n < nm:
         txt += f" - next in {int(math.ceil(gs.get('flare_left', 0.0)))} s"
-    flares = [(txt, Theme.TEXT if n else Theme.WARN)] if nm else []     # (an upgrade: section 99)
+    flares = [(txt, Theme.TEXT if n else Theme.WARN)] if nm else []     # (an upgrade: section 100)
     if run:                                     # Fire Bomber (section 89)
         n = run.get("barrels", 0)
         out.append((f"Fire barrels {n}/{run.get('barrels_max', 0)}",

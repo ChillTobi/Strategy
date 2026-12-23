@@ -272,7 +272,7 @@ def test_a_sandstorm_calls_a_gunship_home_and_keeps_it_parked():
 def test_flares_decoy_rockets_and_reload_in_20_seconds():
     w = arena()
     af, g = field(w)
-    w.complete_research(1, "flares")                     # (section 99)
+    w.complete_research(1, "flares")                     # (section 100)
     ifv = w.spawn_unit(0, "ifv", T(24), T(20))           # a rocket that hits aircraft
     ifv.weapons = [x for x in ifv.weapons if x.id == "ifv_rocket"]    # (not its cannon)
     ifv.cooldowns = [0.0] * len(ifv.weapons)

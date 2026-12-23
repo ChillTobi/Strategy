@@ -2606,7 +2606,7 @@ class World(StormMixin, BridgeMixin):
         e.upgrade_range = self.upgrade_factor(pid, role, "range_mult")
         e.upgrade_shell_speed = self.upgrade_factor(pid, role, "shell_speed_mult")
         if e.kind == "unit":
-            # section 99: the Deck Rocket Launcher and the planes' flares are upgrades
+            # section 100: the Deck Rocket Launcher and the planes' flares are upgrades
             if e.defn.submarine:
                 e.deck_rocket = self.ability_unlocked(pid, role, "deck_rocket")
             if e.defn.gunship is not None:
