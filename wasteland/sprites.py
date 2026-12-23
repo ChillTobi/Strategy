@@ -799,6 +799,7 @@ class SpriteBank:
         self._combo_models: Dict[tuple, Optional[Tuple[str, Model]]] = {}
         self._wall_sprites: Dict[tuple, Sprite] = {}
         self._filtered: Dict[tuple, Tuple[pygame.Surface, pygame.Surface]] = {}
+        self._crane_models: Dict[tuple, object] = {}
 
     # ------------------------------------------------------------------
     # helpers
@@ -1203,6 +1204,22 @@ class SpriteBank:
             self._building_sprites[key] = spr
         return spr
 
+    def building_whole(self, faction: str, role: str, color=None) -> Sprite:
+        """The complete building as one sprite with what the view draws on it as a
+        part of its own: the Main Dock with its crane parked on the mast (section
+        94) - for the placement ghost and the sold building sinking into the
+        ground.  Every other building: :meth:`building`."""
+        crane = self.crane_parked(faction, role)
+        if crane is None:
+            return self.building(faction, role, "complete", color)
+        key = self._tk(("bw", faction, role), faction, color)
+        spr = self._building_sprites.get(key)
+        if spr is None:
+            spr = _fin(render(Model([self._building_model(faction, role, "complete"), crane]),
+                              0.0, self.team_color(faction, color)))
+            self._building_sprites[key] = spr
+        return spr
+
     #: team colour of an unoccupied (neutral) garrison building: light grey, no team
     NEUTRAL_COLOR = (206, 204, 196)
 
@@ -1256,6 +1273,98 @@ class SpriteBank:
         w, h = bm.footprint
         mx, my = bm.spinner_mount
         return surf, (ax + int(round(mx - w * TILE / 2)), ay + int(round(my - h * TILE / 2)))
+
+    # -- slewing repair cranes (section 94) -----------------------------------
+    #: alpha of a crane's soft shadow (lattice jibs cast a plain stand-in) and the
+    #: most headings it is rendered at (it is blurred: half the long jib's will do)
+    CRANE_SHADOW_ALPHA = 62
+    CRANE_SHADOW_ROTATIONS = 96
+
+    def crane(self, faction: str, role: str):
+        """The :class:`models.CraneModel` of a building (the Main Dock) or of a
+        ship with a deck crane (the support ship), None for everything else."""
+        key = ("crane", faction, role)
+        try:
+            return self._crane_models[key]
+        except KeyError:
+            pass
+        cm = None
+        try:
+            if (faction, role) in data.BUILDINGS:
+                cm = models.building_model(faction, role).crane
+            elif (faction, role) in data.UNITS:
+                cm = models.unit_model(faction, role).crane
+        except KeyError:
+            cm = None
+        self._crane_models[key] = cm
+        return cm
+
+    def crane_angle(self, faction: str, role: str, angle: float) -> float:
+        """``angle`` snapped to the heading the crane's sprites are rendered at
+        (``CraneModel.rotations``: finer than ``ROTATIONS`` - a long jib sweeps a
+        lot of ground per step)."""
+        cm = self.crane(faction, role)
+        n = cm.rotations if cm is not None else self.ROTATIONS
+        return (int(round(angle / _TWO_PI * n)) % n) * _TWO_PI / n
+
+    def crane_part(self, faction: str, role: str, part: int, angle: float,
+                   color=None) -> Optional[Sprite]:
+        """A crane's rotating part at ``angle`` (the boom's heading on the map):
+        ``part`` -1 is the top, 0.. the slides along its boom at their inner stop.
+        Anchor relative to the screen position of the slewing axis at height 0."""
+        cm = self.crane(faction, role)
+        if cm is None or part >= len(cm.slides):
+            return None
+        model = cm.top if part < 0 else cm.slides[part].model
+        col = self.team_color(faction, color)
+        key = self._tk(("crane", faction, role, part), faction, color)
+        n = cm.rotations
+        if cm.outline:
+            return self._cached_rot(key, self.rot_index(angle, n), n,
+                                    lambda a: outlined(render(model, a, col), cm.outline))
+        return self._cached_rot(key, self.rot_index(angle, n), n,
+                                lambda a: render(model, a, col))
+
+    def crane_shadow(self, faction: str, role: str, part: int, angle: float) -> Optional[Sprite]:
+        """Soft ground shadow of :meth:`crane_part` (anchor relative to the ground
+        point below the slewing axis)."""
+        cm = self.crane(faction, role)
+        if cm is None or part >= len(cm.slides):
+            return None
+        if part < 0:
+            model = cm.shade or cm.top
+        else:
+            model = cm.slides[part].shade or cm.slides[part].model
+        n = min(cm.rotations, self.CRANE_SHADOW_ROTATIONS)
+        return self._cached_rot(("craneshadow", faction, role, part), self.rot_index(angle, n),
+                                n, lambda a: render_shadow(model, a,
+                                                           alpha=self.CRANE_SHADOW_ALPHA))
+
+    def crane_parked(self, faction: str, role: str) -> Optional[Model]:
+        """The whole crane in its parked pose as one model in the owner's coordinates
+        (top and slides on the mount, the hook hoisted): for the building's icon
+        and its placement ghost.  None without a crane."""
+        cm = self.crane(faction, role)
+        if cm is None:
+            return None
+        mx, my = cm.mount
+        m = Model([cm.top])
+        for sl in cm.slides:
+            m.add(sl.model)
+        m.add(cm.hook.move(cm.reach0, 0.0, cm.tip_z0 - 1.2))
+        return m.rot_z(cm.park).move(mx, my)
+
+    def crane_hook(self, faction: str, role: str) -> Optional[Sprite]:
+        """The crane's hook block (anchor relative to the end of its cable)."""
+        cm = self.crane(faction, role)
+        if cm is None:
+            return None
+        key = ("cranehook", faction, role)
+        spr = self._building_sprites.get(key)
+        if spr is None:
+            spr = _fin(outlined(render(cm.hook, 0.5, None), 150))
+            self._building_sprites[key] = spr
+        return spr
 
     def building_overlay(self, faction: str, role: str, stage: str,
                          color=None) -> Optional[Sprite]:
@@ -1447,7 +1556,7 @@ class SpriteBank:
         key = (faction, role)
         g = self._ghosts.get(key)
         if g is None:
-            surf, anchor = self.building(faction, role, "complete")
+            surf, anchor = self.building_whole(faction, role)
             s2 = surf.copy()
             s2.fill((255, 255, 255, 150), special_flags=pygame.BLEND_RGBA_MULT)
             g = (s2, anchor)
@@ -1502,6 +1611,8 @@ class SpriteBank:
         if bm.spinner is not None:
             mx, my = bm.spinner_mount
             m.add(bm.spinner.rot_z(0.5).move(mx, my))
+        if bm.crane is not None:
+            m.add(self.crane_parked(faction, role))    # the dock's crane (section 94)
         return m, 0.0
 
     def _make_icon(self, faction: str, role: str, size: Tuple[int, int]) -> pygame.Surface:
@@ -1583,6 +1694,8 @@ class SpriteBank:
                                         self.unit_turret(f, r, a, variant=v))
                 if um.rotor is not None:
                     jobs.append(lambda f=f, r=role: self.rotors(f, r, 0.0, 0.0))
+                if um.crane is not None:
+                    jobs.extend(self._crane_jobs(f, role, um.crane))
                 jobs.append(lambda f=f, r=role: self.icon(f, r, self.ICON_SIZE))
             for role in data.BUILDING_ROLES:
                 if not data.building_available(f, role):
@@ -1591,6 +1704,8 @@ class SpriteBank:
                     jobs.append(lambda f=f, r=role, st=st: self.building(f, r, st))
                     jobs.append(lambda f=f, r=role, st=st: self.building_shadow(f, r, st))
                 bm = models.building_model(f, role)
+                if bm.crane is not None:
+                    jobs.extend(self._crane_jobs(f, role, bm.crane))
                 for stage in bm.overlays:
                     jobs.append(lambda f=f, r=role, st=stage: self.building_overlay(f, r, st))
                     jobs.append(lambda f=f, r=role, st=stage:
@@ -1615,13 +1730,40 @@ class SpriteBank:
             if progress_cb is not None and (i % step == 0 or i == total - 1):
                 progress_cb((i + 1) / total)
 
+    #: how many headings of a crane the warmup renders (evenly spread, like
+    #: ``ROTATIONS``): what a parked dock crane and a boom stowed on a ship at any of
+    #: its headings show.  The headings in between (the dock's jib has 192) render
+    #: on first use, while it slews: about 1.5 ms a heading for the dock, well
+    #: under a frame - warming them all cost a third of a second a faction
+    CRANE_WARM = 32
+
+    def _crane_jobs(self, faction: str, role: str, cm, color=None) -> List[Callable[[], object]]:
+        """Warmup jobs of a slewing crane (section 94): its top and slides and their
+        shadows at ``CRANE_WARM`` headings and at the parked one, the hook.  With
+        ``color`` (another player's): the coloured top and slides only (the shadows
+        and the hook are shared)."""
+        jobs: List[Callable[[], object]] = []
+        n = cm.rotations
+        step = max(1, n // self.CRANE_WARM)
+        idx = set(range(0, n, step))
+        idx.add(self.rot_index(cm.park, n))
+        for i in sorted(idx):
+            a = i * _TWO_PI / n
+            for part in range(-1, len(cm.slides)):
+                jobs.append(lambda a=a, p=part: self.crane_part(faction, role, p, a, color))
+                if color is None:
+                    jobs.append(lambda a=a, p=part: self.crane_shadow(faction, role, p, a))
+        if color is None:
+            jobs.append(lambda: self.crane_hook(faction, role))
+        return jobs
+
     def warm_colors(self, pairs: Iterable[Tuple[str, Tuple[int, int, int]]],
                     progress_cb: Optional[Callable[[float], None]] = None) -> None:
         """Pre-render the team-coloured sprites of extra player colours
         (section 26): for each ``(faction, colour)`` the unit bodies / walk
         frames / variants / turrets, the buildings with their overlays, guns
-        and antennas, and the walls.  Shadows, rotors, wrecks and icons do not
-        depend on the colour and are shared.  Already cached sprites cost
+        and antennas, the slewing cranes (section 94) and the walls.  Shadows,
+        rotors, wrecks and icons do not depend on the colour and are shared.  Already cached sprites cost
         nothing, so calling it again for the same colours is cheap."""
         jobs: List[Callable[[], object]] = []
         n = self.ROTATIONS
@@ -1656,12 +1798,16 @@ class SpriteBank:
                         if var not in um.lazy_variants:
                             jobs.append(lambda f=f, r=role, a=a, v=var, c=col:
                                         self.unit_turret(f, r, a, variant=v, color=c))
+                if um.crane is not None:
+                    jobs.extend(self._crane_jobs(f, role, um.crane, col))
             for role in data.BUILDING_ROLES:
                 if not data.building_available(f, role):
                     continue
                 for st in BUILDING_STATES:
                     jobs.append(lambda f=f, r=role, st=st, c=col: self.building(f, r, st, c))
                 bm = models.building_model(f, role)
+                if bm.crane is not None:
+                    jobs.extend(self._crane_jobs(f, role, bm.crane, col))
                 for stage in bm.overlays:
                     jobs.append(lambda f=f, r=role, st=stage, c=col:
                                 self.building_overlay(f, r, st, color=c))

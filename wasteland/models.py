@@ -34,7 +34,7 @@ from .render3d import (Model, Part, beam, box, box_at, cone, cyl_between, cylind
                        dome, frustum, hull, mix, prism_x, prism_y, prism_z, tapered_box)
 from .settings import HEIGHT_SCALE, TILE
 
-__all__ = ["UnitModel", "BuildingModel", "unit_model", "building_model", "model_key",
+__all__ = ["UnitModel", "BuildingModel", "CraneModel", "CraneSlide", "unit_model", "building_model", "model_key",
            "palette", "wall_model", "wall_mask", "WALL_DIRS", "WALL_EW", "CATAPULT_POSES",
            "LAUNCHER_STAGES", "launcher_stage", "bridge_model", "BRIDGE_STATES",
            "OLD_WORLD", "landmark_scenery", "landmark_emitters", "sea_mine_model",
@@ -84,6 +84,9 @@ class UnitModel:
     #: propeller aircraft (section 75): ``(x, y, z, radius)`` of every propeller, facing
     #: forward; the view draws them spinning (:meth:`SpriteBank.prop`)
     props: List[Tuple[float, float, float, float]] = field(default_factory=list)
+    #: a support ship's slewing deck crane (section 94): drawn by the view on the
+    #: pedestal of the ``"crane"`` variant (Constructor mode)
+    crane: Optional["CraneModel"] = None
 
     @property
     def rotors(self) -> List[Tuple[float, float, float, float, int]]:
@@ -120,6 +123,68 @@ class BuildingModel:
     tool_points: List[Tuple[float, float, float]] = field(default_factory=list)
     overlays: Dict[str, Model] = field(default_factory=dict)
     fire_points: List[Tuple[float, float, float]] = field(default_factory=list)
+    #: the Main Dock's slewing repair crane (section 94), drawn by the view on its mast
+    crane: Optional["CraneModel"] = None
+
+
+@dataclass
+class CraneSlide:
+    """A part that travels along a crane's boom (section 94): ``model`` at its inner
+    stop, moved out by ``share`` of the extension.  ``over``: it rides on the boom
+    (a trolley saddle, drawn over the top) instead of sliding out of it (a
+    telescopic section, drawn under it).  ``shade`` is a plain stand-in whose
+    shadow is cast (None: the model's own)."""
+    model: Model
+    share: float
+    over: bool = False
+    shade: Optional[Model] = None
+
+
+@dataclass
+class CraneModel:
+    """A slewing repair crane on a building or a ship's deck (section 94, view only).
+
+    ``top`` is the rotating superstructure (house, cab, counterweight, boom), its
+    slewing axis at (0, 0) and the boom along ``+x`` - rendered per rotation like a
+    turret (``rotations`` headings) and drawn on ``mount`` ((x, y) in footprint /
+    body coordinates; the pedestal below it belongs to the building / body model).
+    ``slides`` are the parts that travel along the boom (:class:`CraneSlide`: a
+    jib's trolley, the sections of a telescopic boom), the innermost section first.
+    The hook hangs on its cable from the outermost slide: at the radius ``reach0``
+    and the height ``tip_z0`` all the way in, ``reach1`` / ``tip_z1`` all the way
+    out.  ``hook`` is the hook block, its origin where the cable ends.  ``park`` is
+    the parked boom angle (a building: on the map; a ship: from its bow), ``lamp``
+    the (x, y, z) of the beacon on the top, ``slew`` the top slewing speed in
+    rad / s and ``gate`` the heading error (rad) under which the boom runs out
+    (a telescopic boom swings round short and reaches out when it points there).
+    ``outline`` is the alpha of the soft dark outline of its sprites (ships have
+    one, buildings do not) and ``shade`` a plain stand-in of the top for its shadow.
+    """
+    top: Model
+    mount: Tuple[float, float]
+    slides: List[CraneSlide]
+    hook: Model
+    reach0: float
+    reach1: float
+    tip_z0: float
+    tip_z1: float
+    park: float = 0.0
+    lamp: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    slew: float = 1.2
+    gate: float = 9.0
+    rotations: int = 96
+    outline: int = 0
+    shade: Optional[Model] = None
+    #: how far the hook block reaches below the end of its cable
+    hook_len: float = field(init=False, default=0.0)
+    #: indices of the slides drawn under / over the top
+    under: Tuple[int, ...] = field(init=False, default=())
+    over: Tuple[int, ...] = field(init=False, default=())
+
+    def __post_init__(self):
+        self.hook_len = max(0.0, -self.hook.bounds()[2])
+        self.under = tuple(i for i, sl in enumerate(self.slides) if not sl.over)
+        self.over = tuple(i for i, sl in enumerate(self.slides) if sl.over)
 
 
 def model_key(faction: str, role: str) -> str:
@@ -2172,6 +2237,293 @@ def _tyres(H: _Hull, xs: List[float], z: float) -> None:
                                 fragile=True))
 
 
+# ---------------------------------------------------------------------------
+# slewing repair cranes (section 94): the Main Dock's tower crane, the support
+# ship's telescopic deck crane
+# ---------------------------------------------------------------------------
+
+def _hook_block(P, coal: bool, s: float = 1.0) -> Model:
+    """A crane's hook block: sheave housing with a hazard band and the hook below
+    (origin: where the cable ends)."""
+    m = Model()
+    body = P.hazard if coal else P.rust3
+    m.add(box_at(-1.3 * s, -1.0 * s, -2.6 * s, 1.3 * s, 1.0 * s, 0.0, body))
+    m.add(box_at(-1.4 * s, -1.1 * s, -1.6 * s, 1.4 * s, 1.1 * s, -1.0 * s, P.black,
+                 outline=False))
+    m.add(cylinder(0.55 * s, 1.5 * s, 6, P.gun, z=-4.1 * s))
+    m.add(box_at(-0.3 * s, -1.2 * s, -4.4 * s, 0.9 * s, 1.2 * s, -3.7 * s, P.gun))
+    return m
+
+
+#: the Main Dock's crane: mast centre in footprint coordinates and the height of
+#: its slewing ring
+DOCK_CRANE_MOUNT = (48.0, 50.0)
+DOCK_CRANE_Z = 29.0
+#: its jib: the length of the fixed outer jib from the mast, how far the inner jib
+#: slides out of it, and the parked heading (over the repair berth, inside the quay)
+DOCK_JIB = 55.0
+DOCK_JIB_OUT = 40.0
+DOCK_CRANE_PARK = math.radians(42.0)
+#: pixel fit of the jib's slim chords (0.9 px): the top sits this much above the
+#: mast's ring and ``DOCK_JIB_OFF`` beside the slewing axis, so that the chords of
+#: a jib along the screen's rows or columns fall on whole pixels - straddling two
+#: each, they washed out from hazard yellow to olive at those headings
+DOCK_CRANE_LIFT = 0.5 / HEIGHT_SCALE
+DOCK_JIB_OFF = 0.5
+
+
+def _dock_crane_mast(m: Model, P, coal: bool, rng) -> None:
+    """The fixed part of the Main Dock's crane: a concrete foot, a lattice mast with
+    a ladder and the slewing ring (part of the building model)."""
+    cx, cy = DOCK_CRANE_MOUNT
+    zq, zt = 2.6, DOCK_CRANE_Z
+    post = P.hazard if coal else P.rust3
+    brace = mix(post, (30, 26, 20), 0.35)
+    m.add(box_at(cx - 6.0, cy - 6.0, zq, cx + 6.0, cy + 6.0, zq + 1.4,
+                 P.concrete2 if coal else P.concrete3))
+    for k in range(4):                                         # warning corners
+        sx, sy = (-1, 1, 1, -1)[k], (-1, -1, 1, 1)[k]
+        m.add(box_at(cx + sx * 6.0 - 1.2, cy + sy * 6.0 - 1.2, zq + 1.4, cx + sx * 6.0 + 1.2,
+                     cy + sy * 6.0 + 1.2, zq + 1.6, P.hazard if k % 2 == 0 else P.black,
+                     outline=False))
+    h = 3.4
+    corners = [(-h, -h), (h, -h), (h, h), (-h, h)]
+    for x, y in corners:
+        m.add(box_at(cx + x - 0.7, cy + y - 0.7, zq + 1.4, cx + x + 0.7, cy + y + 0.7, zt - 1.2,
+                     post if coal else _rusty(rng, post)))
+    n = 4
+    for i in range(n):
+        z0 = zq + 1.4 + (zt - 2.6 - zq) * i / n
+        z1 = zq + 1.4 + (zt - 2.6 - zq) * (i + 1) / n
+        for k in range(4):
+            a, b = corners[k], corners[(k + 1) % 4]
+            if (i + k) % 2:
+                a, b = b, a
+            m.add(beam((cx + a[0], cy + a[1], z0), (cx + b[0], cy + b[1], z1), 0.55, 0.55, brace,
+                       outline=False))
+            m.add(beam((cx + a[0], cy + a[1], z1), (cx + b[0], cy + b[1], z1), 0.5, 0.5, brace,
+                       outline=False))
+    m.add(box_at(cx - 0.5, cy + h + 0.5, zq + 1.4, cx + 0.5, cy + h + 0.9, zt - 1.2,   # ladder
+                 P.metal2, outline=False))
+    m.add(box_at(cx - 4.4, cy - 4.4, zt - 1.2, cx + 4.4, cy + 4.4, zt - 0.5, P.dark))
+    m.add(cylinder(4.0, 0.5, 12, P.gun, x=cx, y=cy, z=zt - 0.5))
+
+
+def _lattice(m: Model, xa: float, xb: float, half: float, zb: float, za: float, ze: float,
+             n: int, chord, brace, w: float = 0.9, top=None) -> None:
+    """A triangular lattice girder along +x from ``xa`` to ``xb``: two bottom chords
+    at ``zb`` (``half`` apart from the middle), a top chord falling from ``za`` to
+    ``ze`` and ``n`` bays of diagonals."""
+    for sy in (-1, 1):
+        m.add(beam((xa, sy * half, zb), (xb, sy * half, zb), w, w, chord, outline=False))
+    m.add(beam((xa, 0.0, za), (xb, 0.0, ze), w, w, top or chord, outline=False))
+    for i in range(n):
+        x0 = xa + (xb - xa) * i / n
+        x1 = xa + (xb - xa) * (i + 1) / n
+        xm = (x0 + x1) / 2
+        zm = za + (ze - za) * (xm - xa) / (xb - xa)
+        for sy in (-1, 1):
+            m.add(beam((x0, sy * half, zb), (xm, 0.0, zm), 0.5, 0.5, brace, outline=False))
+            m.add(beam((xm, 0.0, zm), (x1, sy * half, zb), 0.5, 0.5, brace, outline=False))
+        m.add(beam((x1, -half, zb), (x1, half, zb), 0.5, 0.5, brace, outline=False))
+
+
+def _dock_crane(f, P) -> CraneModel:
+    """The Main Dock's repair crane (section 94): a tower crane top - machinery
+    house, counter-jib with its ballast, cab, tower head with tie rods and a lattice
+    jib with a telescopic outer length: the trolley runs out, the inner jib slides
+    out of the outer one under it, and the hook comes down over the ship.
+    Coalition: clean hazard-yellow steel, a white inner jib with a red tip;
+    Raiders: a rusty jib with barrier stripes and a bright top chord, a salvaged
+    yellow inner jib with a bare-metal tip, oil-drum ballast, sheet roofs."""
+    coal = f == "coalition"
+    rng = random.Random(5751 if coal else 5752)
+    z0 = DOCK_CRANE_Z + DOCK_CRANE_LIFT
+    jc = P.hazard if coal else P.rust3
+    jd = mix(jc, (30, 26, 20), 0.4)
+    jt = jc if coal else mix(P.rust3, (255, 226, 170), 0.45)      # top chord (Raiders: lit edge)
+    t = Model()
+    sh = Model()                                                  # plain stand-in for the shadow
+    t.add(cylinder(4.2, 1.0 + DOCK_CRANE_LIFT, 12, P.dark, z=DOCK_CRANE_Z))     # turntable
+    t.add(box_at(-17.5, -2.7, z0 + 1.0, 5.0, 2.7, z0 + 1.8, P.metal if coal else P.rust2))
+    sh.add(box_at(-17.5, -3.3, z0 - 1.0, 5.0, 3.3, z0 + 5.6, P.dark))
+    # machinery house on the counter-jib
+    house = P.white if coal else P.rust
+    t.add(box_at(-11.5, -3.1, z0 + 1.8, -3.5, 3.1, z0 + 5.6, house))
+    t.add(box_at(-11.7, -3.25, z0 + 3.2, -3.3, 3.25, z0 + 4.2, (0, 0, 0), team=True,
+                 outline=False))
+    if coal:
+        t.add(box_at(-11.0, -2.6, z0 + 5.6, -4.0, 2.6, z0 + 6.0, P.concrete2))
+        t.add(cylinder(0.8, 0.7, 6, P.metal2, x=-9.0, y=-1.2, z=z0 + 6.0))
+    else:
+        for i in range(4):                                                      # sheet roof
+            x = -11.9 + i * 2.2
+            t.add(box_at(x, -3.5, z0 + 5.6, x + 1.5, 3.5, z0 + 6.1, _rusty(rng, P.rust)))
+        t.add(cylinder(0.5, 2.6, 5, P.gun, x=-10.0, y=2.0, z=z0 + 6.1))         # exhaust
+    # ballast at the tail
+    if coal:
+        for i in range(3):
+            x = -17.6 + i * 1.9
+            t.add(box_at(x, -3.3, z0 - 1.4, x + 1.6, 3.3, z0 + 3.6,
+                         P.concrete if i % 2 == 0 else P.concrete2))
+    else:
+        for (x, c) in ((-17.4, P.red), (-14.6, P.blue)):
+            t.add(cyl_between((x + 1.2, -3.4, z0 + 0.4), (x + 1.2, 3.4, z0 + 0.4), 1.5, 8,
+                              _rusty(rng, c)))
+        t.add(cyl_between((-14.8, -3.0, z0 + 2.8), (-14.8, 3.0, z0 + 2.8), 1.4, 8,
+                          _rusty(rng, P.olive)))
+    # cab slung beside the mast, glazed to the front
+    cabc = P.white if coal else P.metal
+    t.add(box_at(0.5, 2.9, z0 - 2.0, 6.0, 6.8, z0 + 2.0, cabc))
+    t.add(box_at(6.0, 3.3, z0 - 0.6, 6.3, 6.4, z0 + 1.5, P.glass, shine=0.9, outline=False))
+    t.add(box_at(2.6, 6.8, z0 - 0.4, 5.6, 7.05, z0 + 1.5, P.glass, shine=0.6, outline=False))
+    t.add(box_at(0.3, 2.7, z0 + 2.0, 6.3, 7.0, z0 + 2.4, P.hazard))
+    sh.add(box_at(0.5, 2.9, z0 - 2.0, 6.0, 6.8, z0 + 2.0, P.dark))
+    # tower head and tie rods
+    apex = (0.0, 0.0, z0 + 12.5)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            t.add(beam((sx * 2.6, sy * 2.2, z0 + 1.8), apex, 0.8, 0.8, jc, outline=False))
+    t.add(box_at(-0.8, -0.8, z0 + 11.8, 0.8, 0.8, z0 + 13.2, jc))
+    # the outer jib (fixed): two bottom chords, a top chord, lattice diagonals
+    x0, x1 = 3.0, DOCK_JIB
+    zb = z0 + 1.6
+    zr, ze = zb + 3.6, zb + 2.9                    # top chord height at the root / the end
+    half = 2.0
+    _lattice(t, x0, x1, half, zb, zr, ze, 9, jc, jd, top=jt)
+    sh.add(box_at(x0, -half, zb, x1, half, zb + 0.6, P.dark))
+    for k, xh in enumerate((x0 + 10.0, x0 + 31.0)):  # warning bands (Raiders: off a road barrier)
+        if coal and k == 0:
+            continue
+        t.add(box_at(xh - 1.4, -half - 0.5, zb - 0.45, xh + 1.4, half + 0.5, zb + 0.6,
+                     P.black if coal else P.hazard))
+        t.add(box_at(xh - 0.45, -half - 0.55, zb - 0.5, xh + 0.45, half + 0.55, zb + 0.65,
+                     P.hazard if coal else P.black, outline=False))
+    # the collar the inner jib slides through
+    t.add(box_at(x1 - 1.0, -half - 0.5, zb - 0.6, x1 + 0.6, half + 0.5, zb + 0.4,
+                 P.dark if coal else P.gun))
+    for sy in (-1, 1):
+        t.add(beam((x1 - 0.2, sy * (half + 0.2), zb), (x1 - 0.2, 0.0, ze + 0.4), 0.7, 0.7,
+                   P.dark if coal else P.gun, outline=False))
+    rod = P.gun
+    for xr in (27.0, x1 - 3.0):
+        zc = zr + (ze - zr) * (xr - x0) / (x1 - x0)
+        t.add(cyl_between(apex, (xr, 0.0, zc), 0.28, 4, rod, outline=False))
+    for sy in (-1, 1):
+        t.add(cyl_between(apex, (-16.0, sy * 2.4, z0 + 1.8), 0.28, 4, rod, outline=False))
+    # the inner jib: a slimmer lattice that slides out of the outer one
+    inner = Model()
+    ic = P.white if coal else P.hazard
+    idk = mix(ic, (30, 26, 20), 0.45)
+    xa, xb = DOCK_JIB - 44.0, DOCK_JIB + 3.0
+    _lattice(inner, xa, xb, 1.15, zb + 0.35, zb + 2.5, zb + 2.2, 8, ic, idk, w=0.8)
+    inner.add(box_at(xb - 0.3, -1.9, zb - 0.3, xb + 1.3, 1.9, zb + 2.9,
+                     P.red if coal else mix(P.metal2, (255, 255, 255), 0.35)))
+    inner_sh = Model([box_at(xa, -1.2, zb + 0.3, xb + 1.3, 1.2, zb + 0.9, P.dark)])
+    # the trolley: a saddle over the jib (cheeks outside the chords, a bridge with
+    # the hoist drum over the top chord), so it shows from above
+    tr = Model()
+    r0, r1 = 11.0, DOCK_JIB + DOCK_JIB_OUT
+    trc = P.red if coal else P.hazard
+    for sy in (-1, 1):
+        tr.add(box_at(r0 - 2.3, sy * 3.3 - 0.6, zb - 1.9, r0 + 2.3, sy * 3.3 + 0.6, zb + 4.2,
+                      P.dark if coal else P.gun))
+    tr.add(box_at(r0 - 1.8, -3.9, zb + 4.2, r0 + 1.8, 3.9, zb + 5.0, trc))
+    tr.add(cyl_between((r0, -1.6, zb + 5.7), (r0, 1.6, zb + 5.7), 0.9, 6, P.gun))
+    # (see DOCK_JIB_OFF)
+    t, sh, inner, inner_sh, tr = (x.move(0.0, DOCK_JIB_OFF)
+                                  for x in (t, sh, inner, inner_sh, tr))
+    return CraneModel(top=t, mount=DOCK_CRANE_MOUNT,
+                      slides=[CraneSlide(inner, DOCK_JIB_OUT / (r1 - r0), shade=inner_sh),
+                              CraneSlide(tr, 1.0, over=True)],
+                      hook=_hook_block(P, coal, 1.25), reach0=r0, reach1=r1,
+                      tip_z0=zb - 1.9, tip_z1=zb - 1.9, park=DOCK_CRANE_PARK,
+                      lamp=(0.0, 0.0, z0 + 13.6), slew=1.1, gate=1.1, rotations=192,
+                      shade=sh)
+
+
+#: the support ship's deck crane: pedestal position in body space and its height
+#: above the deck
+DECK_CRANE_MOUNT = (6.6, 0.0)
+DECK_CRANE_H = 6.2
+#: how far each of its three inner boom sections runs out of the one around it
+DECK_BOOM_STEP = 10.6
+
+
+def _deck_crane(f, P, zp: float) -> CraneModel:
+    """The support ship's deck crane (section 94): a slewing house with a cab, a
+    counterweight and an A-frame on the pedestal (top at ``zp``) and a four-section
+    telescopic boom, stowed along the catwalk and run out over the work.
+    Coalition: hazard yellow and white sections with dark collars, a red head;
+    Raiders: rust, bare metal and a salvaged yellow section, a bright head."""
+    coal = f == "coalition"
+    rng = random.Random(5761 if coal else 5762)
+    bc = P.hazard if coal else P.rust3
+    lite = mix(P.metal2, (255, 250, 235), 0.4)
+    t = Model()
+    t.add(cylinder(2.1, 0.7, 8, P.dark if coal else P.gun, z=zp))
+    t.add(box_at(-2.9, -2.1, zp + 0.7, 1.5, 2.1, zp + 3.5, bc if coal else _rusty(rng, P.rust)))
+    t.add(box_at(-4.6, -1.9, zp + 0.5, -2.9, 1.9, zp + 3.0, P.dark if coal else P.gun))  # ballast
+    t.add(box_at(1.5, 0.3, zp + 1.6, 1.75, 1.9, zp + 3.1, P.glass, shine=0.9, outline=False))
+    t.add(box_at(-0.4, 2.1, zp + 1.7, 1.2, 2.3, zp + 3.1, P.glass, shine=0.6, outline=False))
+    t.add(box_at(-2.6, -2.25, zp + 1.5, -0.6, -2.1, zp + 2.5, (0, 0, 0), team=True,
+                 outline=False))
+    # roof: hazard stripes (Coalition) / a rusty sheet with one barrier board
+    t.add(box_at(-2.7, -1.9, zp + 3.5, 1.3, 1.9, zp + 3.8, bc if coal else P.metal2))
+    for x in ((-2.4, -0.9) if coal else (-1.8,)):
+        t.add(box_at(x, -1.95, zp + 3.8, x + 0.7, 1.95, zp + 3.9, P.black if coal else P.hazard,
+                     outline=False))
+    # telescopic boom along (ca, 0, sa) from the hinge behind the cab
+    e = math.radians(10.0)
+    ca, sa = math.cos(e), math.sin(e)
+    hx, hz = -0.6, zp + 3.9
+
+    def at(s_: float, dz: float = 0.0):
+        return (hx + s_ * ca, 0.0, hz + s_ * sa + dz)
+
+    def collar(m_: Model, s_: float, w: float, col) -> None:
+        p0, p1 = at(s_ - 0.9), at(s_)
+        m_.add(beam(p0, p1, w, w, col, outline=False))
+
+    # A-frame over the house and its pendant to the boom, the luffing ram
+    apex = (-2.6, 0.0, zp + 7.0)
+    for sy in (-1, 1):
+        t.add(beam((-3.2, sy * 1.7, zp + 3.5), apex, 0.5, 0.5, P.dark if coal else P.gun,
+                   outline=False))
+    # (two pendants to the boom's flanks near its root: one along the middle would
+    # lie over the whole boom and blacken it whenever it points up or down the screen)
+    px_, _, pz_ = at(3.6, 0.2)
+    for sy in (-1, 1):
+        t.add(cyl_between(apex, (px_, sy * 1.1, pz_), 0.2, 4, P.gun, outline=False))
+    t.add(cyl_between((1.3, 0.0, zp + 1.6), at(6.5, -0.8), 0.45, 5, P.metal2, outline=False))
+    # sections: the outer one on the top, three sliding out of it
+    cols = ((bc, P.white, bc, P.white) if coal else
+            (mix(P.rust3, (255, 214, 150), 0.4), lite, P.hazard, lite))
+    wid = (2.3, 1.8, 1.4, 1.05)
+    step = DECK_BOOM_STEP
+    t.add(beam(at(0.0), at(12.6), wid[0], wid[0] - 0.2, cols[0]))
+    collar(t, 12.6, wid[0] + 0.25, P.black if coal else P.gun)
+    secs = []
+    for k in (1, 2, 3):
+        s0, s1 = 0.8 * k, 12.6 + 0.9 * k
+        # (no dark edges: a section this slim would be all edge at 1x)
+        mk = Model([beam(at(s0), at(s1), wid[k], wid[k] - 0.1, cols[k], outline=False)])
+        if k < 3:
+            collar(mk, s1, wid[k] + 0.25, P.black if coal else P.gun)
+        secs.append(mk)
+    tip = at(12.6 + 0.9 * 3)
+    secs[2].add(box_at(tip[0] - 1.0, -1.0, tip[2] - 1.1, tip[0] + 0.8, 1.0, tip[2] + 0.8,
+                       P.red if coal else P.hazard))
+    ext = 3 * step
+    return CraneModel(top=t, mount=DECK_CRANE_MOUNT,
+                      slides=[CraneSlide(secs[2], 1.0), CraneSlide(secs[1], 2.0 / 3.0),
+                              CraneSlide(secs[0], 1.0 / 3.0)],
+                      hook=_hook_block(P, coal, 0.8), reach0=tip[0], reach1=tip[0] + ext * ca,
+                      tip_z0=tip[2] - 1.1, tip_z1=tip[2] - 1.1 + ext * sa, park=math.pi,
+                      lamp=(-2.6, 0.0, zp + 7.4), slew=1.7, gate=0.45, rotations=96,
+                      outline=110)
+
+
 def _oil_tanker(f, P) -> UnitModel:
     """Oil tanker (section 57): a long flat-decked hull with a flared, raised
     forecastle, a stern accommodation block with a bridge and wings, funnel,
@@ -2230,20 +2582,23 @@ def _oil_tanker(f, P) -> UnitModel:
             m.add(cyl_between((cx - 2.2, cy, dz + r), (cx + 2.2, cy, dz + r), r, 8, col))
         m.add(_barrel(-7.2, 5.6, dz, P, P.olive, r=1.1, h=2.4))
         m.add(_barrel(-7.0, 3.4, dz, P, r=1.1, h=2.4))
-    # deck crane at the manifold: only in Constructor mode (variant "crane", section
-    # 69); in Tanker mode a low, stowed crane pedestal with a hatch cover
+    # deck crane (section 94): in Constructor mode (variant "crane", section 69) the
+    # pedestal on the centreline carries the slewing crane the view draws
+    # (``UnitModel.crane``); in Tanker mode a low, capped pedestal stub
     craneb = P.hazard if coal else P.rust3
+    px, py = DECK_CRANE_MOUNT
     crane = Model()
-    crane.add(cylinder(1.2, 5.0, 8, craneb, x=6.0, y=-5.0, z=dz))
-    crane.add(box_at(5.0, -6.0, dz + 5.0, 7.4, -4.0, dz + 6.4, P.dark if coal else P.rust2))
-    crane.add(beam((6.4, -5.0, dz + 6.2), (13.0, -2.0, dz + 9.0), 0.9, 0.9, craneb))
-    crane.add(cyl_between((13.0, -2.0, dz + 9.0), (13.0, -2.0, dz + 3.0), 0.12, 4, P.black,
-                          outline=False))
-    crane.add(box_at(12.4, -2.6, dz + 2.2, 13.6, -1.4, dz + 3.0, P.hazard))
-    # (Constructor) welding gear and a spare-parts rack beside the crane
+    crane.add(cylinder(2.2, 0.8, 8, P.dark if coal else P.rust2, x=px, y=py, z=dz))
+    crane.add(cylinder(1.5, DECK_CRANE_H - 0.8, 8, craneb, x=px, y=py, z=dz + 0.8))
+    crane.add(cylinder(1.9, 0.6, 8, P.dark if coal else P.gun, x=px, y=py,
+                       z=dz + DECK_CRANE_H - 0.6))
+    # (Constructor) welding gear and a spare-parts rack by the rail
     crane.add(box_at(3.0, -6.8, dz, 5.0, -5.4, dz + 1.6, P.dark))
     crane.add(cylinder(0.5, 1.8, 6, P.red if coal else P.hazard, x=4.4, y=-6.2, z=dz))
-    m.add(cylinder(1.3, 1.0, 8, P.dark if coal else P.rust2, x=6.0, y=-5.0, z=dz))
+    crane.add(box_at(6.0, -6.9, dz, 9.0, -5.3, dz + 0.5, (150, 62, 42) if coal else P.metal))
+    crane.add(box_at(6.2, -6.7, dz + 0.5, 8.8, -5.5, dz + 0.9, P.metal2, outline=False))
+    m.add(cylinder(1.6, 2.4, 8, P.dark if coal else P.rust2, x=px, y=py, z=dz))
+    m.add(cylinder(1.2, 0.3, 8, P.hazard, x=px, y=py, z=dz + 2.4, outline=False))
     # accommodation block + bridge
     sup = P.white if coal else P.rust3
     sup2 = mix(sup, P.concrete, 0.4) if coal else P.plate
@@ -2286,6 +2641,7 @@ def _oil_tanker(f, P) -> UnitModel:
         H.rail(-8.0, 9.6, s, dz, P.metal2 if coal else P.rust3, posts=3)
     return UnitModel(body=m, muzzle=(20.0, 6.0), waterline=H.outline,
                      variants={"crane": Model([m, crane])},
+                     crane=_deck_crane(f, P, dz + DECK_CRANE_H),
                      extras={"trophy": _trophy(P, coal, -12.8, -3.2, dz + 11.25)})
 
 
@@ -2756,9 +3112,11 @@ def _container(m: Model, rng, x0, y0, x1, y1, z, col, coal: bool) -> None:
 def _harbor(f, P):
     """Harbor (3 x 3 tiles, section 57): a weathered concrete quay with chevron
     kerbs, bollards and tyre fenders, sand drifting onto it, a warehouse with a
-    corrugated roof and roller door, stacked containers, a big gantry crane with
-    a container on its spreader, a jib crane and fuel drums; the cannon turret
-    on its plinth.  Raiders: rust, patch panels and scrap.  The view adds the
+    corrugated roof and roller door, stacked containers, the lattice mast of the
+    slewing repair crane in the middle of the yard (its top turns: ``crane``,
+    section 94), a repair berth with a boat on keel blocks, plate stacks and gas
+    bottles, fuel drums; the cannon turret on its plinth.  Raiders: rust, patch
+    panels and scrap.  The view adds the
     water's foam, the fenders' shade and the sand spilling onto the land round
     the quay (``sprites.waterfront_decal``)."""
     coal = f == "coalition"
@@ -2775,12 +3133,12 @@ def _harbor(f, P):
     for x in (32.0, 64.0):                                                        # joints
         m.add(box_at(x, 1, zq, x + 0.4, 95, zq + 0.05, mix(slab, (30, 30, 30), 0.4),
                      outline=False))
-    # crane rails, a painted lorry lane and oil stains
-    for x in (60.0, 90.0):
-        for d in (-1.9, 1.5):
-            m.add(box_at(x + d, 46, zq, x + d + 0.5, 92, zq + 0.12, P.dark, outline=False))
-    for k in range(6):
-        m.add(box_at(48.6, 46 + k * 7, zq, 49.6, 50 + k * 7, zq + 0.08, P.hazard,
+    # slip rails of the repair berth, a painted lorry lane and oil stains
+    for y in (64.0, 76.0):
+        for d in (-0.9, 0.5):
+            m.add(box_at(58, y + d, zq, 92, y + d + 0.5, zq + 0.12, P.dark, outline=False))
+    for k in range(5):
+        m.add(box_at(48.6, 59 + k * 7, zq, 49.6, 63 + k * 7, zq + 0.08, P.hazard,
                      outline=False))
     for _ in range(5):
         m.add(cylinder(rng.uniform(1.2, 2.8), 0.05, 8, mix(slab, (30, 26, 22), 0.4),
@@ -2852,32 +3210,39 @@ def _harbor(f, P):
             col = cols[k % len(cols)] if coal else _rusty(rng, cols[k % len(cols)])
             _container(m, rng, x0, y0, x0 + 16, y0 + 6.4, zq + lv * 5.6, col, coal)
             k += 1
-    # fuel drums and a jib crane at the corner
+    # fuel drums by the lane
     for (x, y, c) in ((44, 80, P.red), (47, 82, P.blue), (44, 84, P.olive), (48, 86, P.red)):
         m.add(_barrel(x, y, zq, P, c, r=1.3, h=3.0))
-    m.add(cylinder(1.4, 10, 8, P.hazard if coal else P.rust3, x=88, y=88, z=zq))
-    m.add(beam((88, 88, zq + 10), (80, 94, zq + 13), 1.0, 1.0, P.hazard if coal else P.rust3))
-    m.add(cyl_between((80, 94, zq + 13), (80, 94, zq + 4), 0.15, 4, P.black, outline=False))
-    m.add(box_at(78.6, 92.6, zq + 3.0, 81.4, 95.0, zq + 4.0, P.dark))
-    # gantry crane over the berth: legs, braces, girders, trolley and a container
-    gc = P.hazard if coal else P.rust3
-    gd = P.metal2 if coal else P.rust2
-    for x in (60, 90):
-        for y in (52, 86):
-            m.add(box_at(x - 1.2, y - 1.0, zq, x + 1.2, y + 1.0, 28, gc))
-        m.add(beam((x, 52, zq + 2), (x, 86, 24), 0.7, 0.7, gc, outline=False))
-        m.add(box_at(x - 1.6, 51, zq, x + 1.6, 87, zq + 1.4, P.dark))             # bogies
-    for y0 in (51, 85):
-        m.add(box_at(58, y0, 28, 92, y0 + 2, 30.4, gd))
-    m.add(box_at(72, 53, 28, 78, 85, 30.0, gd))
-    m.add(box_at(70, 64, 30.0, 80, 72, 32.6, P.dark))                            # trolley
-    m.add(box_at(70.4, 64.4, 32.6, 79.6, 71.6, 33.0, (0, 0, 0), team=True))
-    for y in (66.0, 70.0):
-        m.add(cyl_between((75, y, 28), (75, y, 13.6), 0.15, 4, P.black, outline=False))
-    m.add(box_at(68, 64, 12.6, 82, 72, 13.6, P.hazard))                          # spreader
-    m.add(box_at(68.4, 64.4, 7.0, 81.6, 71.6, 12.6, (56, 92, 120) if coal else (150, 62, 42)))
-    m.add(box_at(60, 50.6, 30.4, 90, 52.4, 31.4, (0, 0, 0), team=True))
-    m.add(box_at(84, 53, 22, 89, 58, 27, P.glass if coal else P.metal2))         # cab
+    # the repair crane's mast in the middle of the yard (its top: ``crane``)
+    _dock_crane_mast(m, P, coal, rng)
+    # repair berth: a boat on keel blocks between the slip rails, a hull plate being
+    # fitted, plate stacks, gas bottles and a parts container
+    hc = (150, 62, 42) if coal else _rusty(rng, P.rust)
+    for x in (62.0, 70.0, 78.0):
+        m.add(box_at(x, 66.5, zq, x + 1.6, 73.5, zq + 1.3, P.wood))
+    bx0, by = 59.0, 70.0
+    prof = [(bx0, by - 3.4), (bx0 + 15.0, by - 3.4), (bx0 + 22.0, by), (bx0 + 15.0, by + 3.4),
+            (bx0, by + 3.4)]
+    m.add(prism_z(prof, zq + 1.3, zq + 2.6, _NV_BOOT if coal else _NV_FOUL))
+    m.add(prism_z(prof, zq + 2.6, zq + 4.6, (70, 76, 80) if coal else P.rust2))
+    m.add(prism_z([(bx0 + 1.2, by - 2.4), (bx0 + 14.6, by - 2.4), (bx0 + 19.6, by),
+                   (bx0 + 14.6, by + 2.4), (bx0 + 1.2, by + 2.4)], zq + 4.6, zq + 4.75, hc,
+                  outline=False))
+    m.add(box_at(bx0 + 1.6, by - 2.0, zq + 4.7, bx0 + 5.6, by + 2.0, zq + 7.0,
+                 P.white if coal else P.rust3))
+    m.add(box_at(bx0 + 5.6, by - 1.6, zq + 5.6, bx0 + 5.8, by + 1.6, zq + 6.6, P.glass,
+                 shine=0.8, outline=False))
+    m.add(box_at(bx0 + 8.0, by + 3.5, zq + 2.2, bx0 + 12.6, by + 3.75, zq + 4.4,       # new plate
+                 (176, 86, 52), outline=False))
+    for (x, y, n_) in ((84.0, 82.0, 4), (74.0, 84.0, 3), (62.0, 56.0, 3)):
+        for i in range(n_):
+            m.add(box_at(x - i * 0.3, y, zq + i * 0.5, x + 7.0 - i * 0.3, y + 5.0, zq + 0.5 + i * 0.5,
+                         (150, 62, 42) if (coal and i == n_ - 1) else
+                         (P.metal2 if coal else _rusty(rng, P.rust)), outline=(i == n_ - 1)))
+    for (x, y, c) in ((66.0, 84.0, P.red), (68.2, 84.6, P.blue), (66.8, 86.6, P.red)):
+        m.add(cylinder(0.8, 3.4, 6, c if coal else _rusty(rng, c), x=x, y=y, z=zq))
+    _container(m, rng, 72.0, 52.0, 88.0, 58.4, zq, (56, 92, 120) if coal else (150, 62, 42),
+               coal)
     m.add(_flag(90, 6, zq, 22, P, (8, 5)))
     if not coal:
         m.add(_skull(60, 44, zq, 4, P))
@@ -2901,7 +3266,7 @@ def _harbor(f, P):
     t.add(cyl_between((5.0, 0, z0 + 3.2), (24.0, 0, z0 + 3.2), 1.2, 8, P.gun))
     t.add(cyl_between((11.0, 0, z0 + 3.2), (13.0, 0, z0 + 3.2), 1.7, 8, P.gun))
     t.add(box_at(24.0, -1.8, z0 + 1.8, 26.4, 1.8, z0 + 4.6, P.gun))
-    return m, t, (76.0, 24.0), [], 33.0
+    return m, t, (76.0, 24.0), [], 33.0, dict(crane=_dock_crane(f, P))
 
 
 def _sea_oil_rig(f, P):
@@ -6030,6 +6395,7 @@ def building_model(faction: str, role: str) -> BuildingModel:
             spinner_mount=extra.get("spinner_mount"),
             tool_points=list(extra.get("tool_points", ())),
             overlays=dict(extra.get("overlays", {})),
-            fire_points=list(extra.get("fire_points", ())))
+            fire_points=list(extra.get("fire_points", ())),
+            crane=extra.get("crane"))
         _building_cache[key] = bm
     return bm

@@ -130,6 +130,60 @@ class _Remembered:
         self.missile_progress = getattr(b, "missile_progress", 0.0)
 
 
+class _CraneAnim:
+    """The pose of one slewing repair crane (section 94): view state only, kept per
+    owner (the Main Dock, a support ship) and advanced by the effects clock."""
+
+    __slots__ = ("ang", "vel", "ext", "ext_v", "drop", "focus", "dwell", "travel", "zwork",
+                 "bx", "by", "bvx", "bvy", "tx", "ty", "t", "busy", "weld", "near",
+                 "seen", "base", "hello")
+
+    def __init__(self, ang: float):
+        self.t = 0.0            # own clock (stands still while the game is paused)
+        self.seen = None        # world time the viewer last watched it
+        self.base = None        # heading of the hull under it, last frame (a ship)
+        self.hello = 0.0        # s the beacon still flashes after it was commissioned
+        self.reset(ang)
+
+    def reset(self, ang: float) -> None:
+        """Parked at the boom angle ``ang``, everything in, the hook hoisted."""
+        self.ang = ang          # boom heading (a ship: from its bow), rad
+        self.vel = 0.0          # slewing speed, rad / s
+        self.ext = 0.0          # how far the trolley / the boom is out, px
+        self.ext_v = 0.0
+        self.drop = 0.0         # hook: 0 hoisted .. 1 on the work
+        self.focus = None       # id of the job the hook serves
+        self.dwell = 0.0        # s the hook has been on that job
+        self.travel = False     # slewing a long way: the hook stays hoisted
+        self.zwork = 6.0        # height of the work under the hook
+        self.bx = None          # the hook's pendulum: position and speed on the map
+        self.by = 0.0
+        self.bvx = 0.0
+        self.bvy = 0.0
+        self.tx = 0.0           # the map point below the sheave, last frame
+        self.ty = 0.0
+        self.busy = False       # at work or on the way: the beacon flashes
+        self.weld = False       # the hook is down on a job
+        self.near = False       # the job is within the boom's reach
+
+
+class _CraneRig:
+    """One crane in view this frame (section 94): its owner, model, pose, the map
+    point below its slewing axis (``px``, ``py``; ``mx``, ``my`` from the owner's
+    sprite origin), the hull heading ``base``, its jobs, sprite colour keywords and
+    dimming; ``sx`` / ``sy``: the screen pixel of that point once the owner is drawn."""
+
+    __slots__ = ("e", "cm", "st", "px", "py", "base", "jobs", "kw", "dim", "mx", "my",
+                 "sx", "sy")
+
+    def __init__(self, e, cm, st, px, py, base, jobs, kw, dim, mx, my):
+        self.e, self.cm, self.st = e, cm, st
+        self.px, self.py, self.base = px, py, base
+        self.jobs, self.kw, self.dim = jobs, kw, dim
+        self.mx, self.my = mx, my
+        self.sx = self.sy = 0
+
+
 class WorldRenderer:
     """Draws the world for one viewing player.
 
@@ -140,6 +194,17 @@ class WorldRenderer:
     #: section 45: the map with levels (None: flat; also for renderers built
     #: without ``__init__`` in tests)
     _lmap = None
+    #: section 94: crane poses per owner id (None for renderers built without
+    #: ``__init__`` in tests: created on first use)
+    _cranes = None
+    _crane_wt = None
+    _crane_gc = 0
+    _crane_done = ()
+    _crane_view = frozenset()
+    _crane_live = frozenset()
+    _crane_scratch = None
+    #: screen pixel of the footprint / body origin of the sprite drawn last
+    _org = (0, 0)
 
     CULL_MARGIN = 96          # px around the view for sprites that stick out
     TALL_MARGIN = 140         # buildings below the view can rise into it
@@ -205,6 +270,12 @@ class WorldRenderer:
         self._bridge_shadows = {}
         #: section 57: waterfront decals of buildings in the water, per building
         self._waterfronts = {}
+        #: section 94: the poses of the slewing repair cranes, per owner id
+        self._cranes = {}
+        self._crane_wt = None
+        self._crane_done = {}
+        self._crane_view = frozenset()
+        self._crane_live = frozenset()
         #: section 46: landmark emitters and their emission accumulators
         #: (what the viewer last saw of a site: World.site_known)
         self._lm_emit: Optional[list] = None
@@ -676,6 +747,9 @@ class WorldRenderer:
                           (g.tx + g.w) * TILE < wx0 or (g.ty + g.h) * TILE < wy0)]
 
         drawn: Dict[int, pygame.Rect] = {}     # entity id -> screen rect of its sprite
+        # ---- slewing repair cranes (section 94): this frame's poses -------------
+        rigs = self._crane_rigs(buildings, ghosts, ground, viewer_pid,
+                                amb_dt if fx_time is not None else None)
 
         # ---- ships: hull shade, foam line, bow wave and wake (section 57) ----
         sp = self.sprites
@@ -709,6 +783,7 @@ class WorldRenderer:
         items = [(self._sort_y(b), 0, b) for b in buildings + ghosts]
         items += [(u.y, 1, u) for u in ground]
         items.sort(key=lambda it: (it[0], it[1], it[2].id))
+        late = []
         for _, kind, e in items:
             if kind == 0:
                 r = self._draw_building(surf, e, ox, oy)
@@ -716,6 +791,14 @@ class WorldRenderer:
                     drawn[e.id] = r
             else:
                 drawn[e.id] = self._draw_unit(surf, e, ox, oy)
+            if rigs:
+                # section 94: a parked crane is drawn with its dock / ship ...
+                rig = rigs.get(e.id)
+                if rig is not None:
+                    self._crane_placed(surf, rig, amb_dt, late)
+        # ---- ... a crane at work swings over everything on the ground ---------
+        for rig in late:
+            self._draw_crane(surf, rig, amb_dt)
 
         # ---- projectiles ----------------------------------------------
         projs = getattr(world, "projectiles", ())
@@ -755,8 +838,6 @@ class WorldRenderer:
 
         # ---- repair arcs (rig tips -> unit on the pad) ---------------------
         self._draw_repairs(surf, buildings, ox, oy, amb_dt)
-        self._draw_dock_repairs(surf, buildings, ox, oy, amb_dt)
-        self._draw_ship_crane_repairs(surf, ground, ox, oy, amb_dt)
         # ---- bulldozer / engineer work: repair sparks, sabotage charges -----
         self._draw_field_work(surf, ground, ox, oy, amb_dt)
         # ---- MedVehicles healing their patients (section 15) ------------------
@@ -893,6 +974,7 @@ class WorldRenderer:
             spr = sp.dimmed(spr, self.DISABLED_DIM)
         s, (ax, ay) = spr
         surf.blit(s, (bx + ax, by + ay))
+        self._org = (int(bx + ax) - ax, int(by + ay) - ay)
         rect = pygame.Rect(bx + ax, by + ay, s.get_width(), s.get_height())
         if state == "construct":
             prog = max(0.0, min(1.0, getattr(b, "build_progress", 0.0)))
@@ -1084,6 +1166,7 @@ class WorldRenderer:
             spr = sp.translucent(spr, self.HIDDEN_ALPHA)
         s, (ax, ay) = spr
         surf.blit(s, (sx + ax, sy + ay))
+        self._org = (int(sx + ax) - ax, int(sy + ay) - ay)
         rect = pygame.Rect(int(sx + ax), int(sy + ay), s.get_width(), s.get_height())
         tv = self._turret_variant(u)
         if tv:
@@ -1600,114 +1683,575 @@ class WorldRenderer:
                     if dt > 0 and hasattr(fx, "repair_sparks") and rng.random() < dt * 14:
                         fx.repair_sparks(ex, ey, uz)
 
+    # ------------------------------------------------------------------
+    # slewing repair cranes (section 94): the Main Dock's tower crane and the
+    # support ship's deck crane.  Pre-rendered model parts (the top per heading,
+    # the trolley / boom sections sliding along it, the hook block) drawn on the
+    # mast / pedestal of the building / hull sprite; the cable, the lights and the
+    # welding are drawn live at the projected position of the sheave.
+    # ------------------------------------------------------------------
+    CRANE_DWELL = 3.5         # s the hook stays on one job while others wait
+    CRANE_HOLD = 0.7          # s the hook stays on the work after the last repair tick
+    CRANE_HOOK_DOWN = 1.25    # s the hook takes down to the work ...
+    CRANE_HOOK_UP = 0.95      # ... and back up
+    CRANE_SLACK = 4.0         # px past the boom's reach the hook still gets to
+    CRANE_DEAD = 3.0          # px the work may drift under a lowered hook before the boom follows
+    CRANE_DECK_Z = 5.0        # height of a ship's deck (the work under the hook)
+    CRANE_STALE = 0.5         # s unseen after which a crane is put into its pose, not animated
+    CRANE_HELLO = 1.6         # s the beacon flashes when a crane is commissioned
+
     @staticmethod
-    def _crane(surf, foot, hook, mast: float = 30.0) -> None:
-        """A tower crane at work (screen px): a lattice mast on ``foot``, a horizontal jib
-        reaching out over ``hook`` with a counter-jib, counterweight and cab behind it,
-        a trolley on the jib and a cable down to the hook that holds the weld."""
-        fx, fy = float(foot[0]), float(foot[1])
-        hx, hy = float(hook[0]), float(hook[1])
-        top = min(fy - mast, hy - 16.0)                         # the jib stays above the hook
-        side = 1.0 if hx >= fx else -1.0
-        reach = max(16.0, abs(hx - fx) + 6.0)
-        dark, yel, hi = (24, 22, 20), (236, 190, 52), (255, 232, 140)
-        # lattice mast: two legs with zig-zag bracing
-        for dx in (-2, 2):
-            pygame.draw.line(surf, dark, (fx + dx, fy), (fx + dx, top), 1)
-        n = max(2, int((fy - top) // 6))
-        for i in range(n):
-            y0 = fy - (fy - top) * i / n
-            y1 = fy - (fy - top) * (i + 1) / n
-            pygame.draw.line(surf, yel, (fx - 2 if i % 2 else fx + 2, y0),
-                             (fx + 2 if i % 2 else fx - 2, y1), 1)
-        # jib (long, over the work) and counter-jib (short, with the counterweight)
-        tipx, backx = fx + side * reach, fx - side * 11.0
-        pygame.draw.line(surf, dark, (backx, top), (tipx, top), 4)
-        pygame.draw.line(surf, yel, (backx, top), (tipx, top), 2)
-        pygame.draw.line(surf, hi, (fx, top - 1), (tipx, top - 1), 1)
-        pygame.draw.polygon(surf, dark, [(fx - 2, top - 2), (fx + 2, top - 2), (fx, top - 9)])
-        pygame.draw.line(surf, dark, (fx, top - 9), (tipx, top), 1)       # tie rods
-        pygame.draw.line(surf, dark, (fx, top - 9), (backx, top), 1)
-        pygame.draw.rect(surf, (70, 66, 60), (int(backx - 3), int(top), 6, 6))   # counterweight
-        pygame.draw.rect(surf, dark, (int(fx - 3), int(top + 1), 6, 5))          # cab
-        pygame.draw.rect(surf, (150, 200, 230), (int(fx - 2), int(top + 2), 3, 2))
-        # trolley, cable and hook
-        pygame.draw.rect(surf, dark, (int(hx) - 3, int(top) + 2, 6, 3))
-        pygame.draw.line(surf, (28, 26, 24), (hx, top + 4), (hx, hy), 1)
-        pygame.draw.rect(surf, yel, (int(hx) - 2, int(hy) - 1, 5, 4))
-        pygame.draw.rect(surf, dark, (int(hx) - 2, int(hy) - 1, 5, 4), 1)
+    def _noise(n: float) -> float:
+        """A fixed pseudo-random number in [0, 1) for ``n`` (flicker that stands
+        still with the clock it is derived from)."""
+        v = math.sin(n * 12.9898) * 43758.5453
+        return v - math.floor(v)
 
-    def _draw_dock_repairs(self, surf, buildings, ox, oy, dt) -> None:
-        """The Main Dock repairing ships: two welding arcs from its crane tips to every
-        ship it mended in the last moments, sparks and a glow on the hull."""
-        world = self.world
-        now = float(getattr(world, "time", 0.0))
-        ents = getattr(world, "entities", None)
-        sp = self.sprites
-        fx = self.effects
-        rng = self._rng
-        for b in buildings:
-            if (getattr(b.defn, "ship_repair", 0) <= 0 or not getattr(b, "complete", True)
-                    or now - getattr(b, "dock_fix_t", -99.0) > self.REPAIR_FLASH
-                    or not ents):
-                continue
-            height = sp.building_height(b.faction, b.role) if hasattr(sp, "building_height") \
-                else 30.0
-            boy = oy - self._blift(b)
-            top = (b.x + ox, b.y - height * 0.55 * K + boy)
-            for uid in getattr(b, "dock_fix_ids", ()):
+    @staticmethod
+    def _deck_point(u, px: float, py: float) -> Tuple[float, float]:
+        """The point on the middle of ship ``u``'s deck nearest to (px, py)."""
+        r = float(getattr(u.defn, "radius", 12.0))
+        c, s_ = math.cos(u.angle), math.sin(u.angle)
+        dx, dy = px - u.x, py - u.y
+        hl, hw = r * 0.6, r * 0.14
+        lx = max(-hl, min(hl, dx * c + dy * s_))
+        ly = max(-hw, min(hw, -dx * s_ + dy * c))
+        return u.x + lx * c - ly * s_, u.y + lx * s_ + ly * c
+
+    @staticmethod
+    def _work_point(b, px: float, py: float) -> Tuple[float, float]:
+        """Where a crane at (px, py) works on building ``b``: a little inside the
+        nearest edge, clear of the repair icon over the middle of its top edge."""
+        x0, y0 = b.tx * TILE, b.ty * TILE
+        x1, y1 = x0 + b.w * TILE, y0 + b.h * TILE
+        x = min(max(px, x0 + 6.0), x1 - 6.0)
+        y = min(max(py, y0 + 6.0), y1 - 6.0)
+        cx = (x0 + x1) * 0.5
+        if py < y0 and abs(x - cx) < 16.0 and x1 - x0 > 48.0:
+            x = cx + (16.0 if px >= cx else -16.0)
+        return x, y
+
+    def _crane_jobs(self, e, px: float, py: float, pid: int, now: float, ents) -> list:
+        """What the crane of ``e`` works on right now: ``(id, x, y, z, kind, live,
+        hull angle)`` per job (kind 0: a ship, 1: a building; ``live``: the repair
+        ticked just now - the hook stays ``CRANE_HOLD`` s longer).  Only what the
+        viewer sees - a crane never points at a hidden ship."""
+        jobs = []
+        if e.kind == "building":
+            ids = getattr(e, "dock_fix_ids", ())
+            age = now - getattr(e, "dock_fix_t", -99.0)
+        else:
+            ids = getattr(e, "crane_fix_ids", ())
+            age = now - getattr(e, "crane_fix_t", -99.0)
+        if ids and 0.0 <= age <= self.CRANE_HOLD:
+            live = age <= self.REPAIR_FLASH
+            for uid in ids:
                 u = ents.get(uid)
-                if u is None or not getattr(u, "alive", True):
+                if (u is None or not getattr(u, "alive", True) or u.kind != "unit"
+                        or not self._visible(u, pid)):
                     continue
-                uz = getattr(u, "z", 0.0) + 5.0
-                # the dock's crane swings its boom over the ship and lowers a hook
-                sx, sy = u.x + ox, u.y + oy - uz * K
-                hook = (sx + math.sin(self.anim_time * 2.0 + uid) * 3.0, sy - 7.0)
-                self._crane(surf, (top[0], top[1] + 8.0), hook, 34.0)
-                for i, off in enumerate((-4.0, 4.0)):
-                    if math.sin(self.anim_time * 9.0 + i * 2.3 + b.id + uid) < -0.35:
-                        continue
-                    a = (hook[0] + off * 0.5, hook[1])
-                    e = (u.x + ox + rng.uniform(-5.0, 5.0) * (1 if i else -1),
-                         u.y + oy - uz * K + rng.uniform(-3.0, 3.0))
-                    self._arc(surf, a, e)
-                    if fx is not None:
-                        if hasattr(fx, "_glow"):
-                            g = fx._glow(5, "spark", 8)
-                            surf.blit(g, (e[0] - 5, e[1] - 5),
-                                      special_flags=pygame.BLEND_RGB_ADD)
-                        if dt > 0 and hasattr(fx, "repair_sparks") and rng.random() < dt * 14:
-                            fx.repair_sparks(u.x + rng.uniform(-4.0, 4.0), u.y, uz)
+                x, y = self._deck_point(u, px, py)
+                jobs.append((uid, x, y, getattr(u, "z", 0.0) + self.CRANE_DECK_Z, 0, live,
+                             u.angle))
+        if (e.kind == "unit" and getattr(e, "order", "") == "repair_building"
+                and getattr(e, "fix_state", "") == "repairing"):
+            b = ents.get(getattr(e, "fix_id", None))
+            age = now - getattr(e, "last_fire", -99.0)
+            if (b is not None and b.kind == "building" and getattr(b, "alive", True)
+                    and 0.0 <= age <= self.CRANE_HOLD):
+                x, y = self._work_point(b, px, py)
+                jobs.append((b.id, x, y, 4.0, 1, age <= self.WORK_FLASH, None))
+        return jobs
 
-    def _draw_ship_crane_repairs(self, surf, ground, ox, oy, dt) -> None:
-        """A support ship in Constructor mode mending ships (section 69): its deck
-        crane swings over each ship it repaired in the last moments, welding arcs
-        and sparks at the hook."""
+    def _crane_rigs(self, buildings, ghosts, ground, pid: int, dt: Optional[float]) -> dict:
+        """The cranes in view this frame, their poses advanced by ``dt`` s (None: by
+        the world clock; nothing moves while the game is paused): owner id ->
+        :class:`_CraneRig`."""
+        sp = self.sprites
+        crane_of = getattr(sp, "crane", None)
+        self._crane_done = {}
+        if crane_of is None:
+            return {}
         world = self.world
         now = float(getattr(world, "time", 0.0))
-        ents = getattr(world, "entities", None)
-        if not ents:
+        if dt is None:          # no effects clock: follow the world's
+            last = self._crane_wt
+            dt = 0.0 if last is None else max(0.0, min(0.1, now - last))
+        self._crane_wt = now
+        states = self._cranes
+        if states is None:
+            states = self._cranes = {}
+        ents = getattr(world, "entities", None) or {}
+        was = self._crane_view          # what could carry a crane, in view last frame
+        live = self._crane_live         # whose crane was animated last frame
+        moved = set()
+        view = set()
+        rigs = {}
+        for b in buildings:
+            cm = crane_of(b.faction, b.role)
+            if cm is None:
+                continue
+            view.add(b.id)
+            if not getattr(b, "complete", True):
+                continue
+            st = states.get(b.id)
+            if st is None:
+                st = states[b.id] = _CraneAnim(cm.park)
+            mx, my = int(round(cm.mount[0])), int(round(cm.mount[1]))
+            px, py = b.tx * TILE + mx, b.ty * TILE + my
+            jobs = self._crane_jobs(b, px, py, pid, now, ents)
+            self._crane_advance(st, cm, px, py, 0.0, jobs, dt, now, b.id in was, b.id in live)
+            moved.add(b.id)
+            rigs[b.id] = _CraneRig(b, cm, st, px, py, 0.0, jobs, self._ckw(b),
+                                   self._crane_dim(b), mx, my)
+        for g in ghosts:        # a remembered dock: its crane as it was last seen
+            if not getattr(g, "complete", True):
+                continue
+            cm = crane_of(g.faction, g.role)
+            if cm is None:
+                continue
+            st = states.get(g.id)
+            if st is None:
+                st = states[g.id] = _CraneAnim(cm.park)
+            mx, my = int(round(cm.mount[0])), int(round(cm.mount[1]))
+            rigs[g.id] = _CraneRig(g, cm, st, g.tx * TILE + mx, g.ty * TILE + my, 0.0, (),
+                                   self._ckw(g), self._crane_dim(g), mx, my)
+        n = getattr(sp, "ROTATIONS", 32)
+        two_pi = 2.0 * math.pi
+        for u in ground:
+            if not getattr(u.defn, "crane", False):
+                continue
+            cm = crane_of(u.faction, u.role)
+            if cm is None:
+                continue
+            view.add(u.id)
+            if (getattr(u, "tank_mode", "") != "mixed"
+                    or not self._body_variant(u).startswith("crane")):
+                continue
+            st = states.get(u.id)
+            if st is None:
+                st = states[u.id] = _CraneAnim(cm.park)
+            # the pedestal turns with the hull sprite (snapped like a turret mount)
+            base = sp.rot_index(u.angle) * two_pi / n
+            c, s_ = math.cos(base), math.sin(base)
+            mx = int(round(cm.mount[0] * c - cm.mount[1] * s_))
+            my = int(round(cm.mount[0] * s_ + cm.mount[1] * c))
+            px, py = u.x + mx, u.y + my
+            if st.base is not None and st.base != base and st.busy:
+                # the hull turns under a working boom: the boom keeps its heading
+                st.ang = (st.ang + st.base - base + math.pi) % two_pi - math.pi
+            st.base = base
+            jobs = self._crane_jobs(u, px, py, pid, now, ents)
+            self._crane_advance(st, cm, px, py, base, jobs, dt, now, u.id in was, u.id in live)
+            moved.add(u.id)
+            self._crane_done[u.id] = True
+            rigs[u.id] = _CraneRig(u, cm, st, px, py, base, jobs, self._ckw(u), 0.0, mx, my)
+        self._crane_view = view
+        self._crane_live = moved
+        # forget the cranes of things that are gone
+        self._crane_gc += 1
+        if self._crane_gc >= 240:
+            self._crane_gc = 0
+            for k in [k for k in states if k not in ents
+                      or not getattr(ents[k], "alive", True)]:
+                del states[k]
+        return rigs
+
+    def _crane_dim(self, b) -> float:
+        """How much the crane of dock ``b`` (or of its remembered picture) is
+        darkened with it: switched off, or sooted with the damaged look."""
+        if self._switched_off(b):
+            return self.DISABLED_DIM
+        return 0.68 if self._bstate(b) == "damaged" else 0.0
+
+    def _crane_advance(self, st, cm, px: float, py: float, base: float, jobs, dt: float,
+                       now: float, in_place: bool, live: bool = False) -> None:
+        """Move one crane on by ``dt`` s.  A crane the viewer has not watched for a
+        while (first sight, scrolled back into view) is put straight into its pose;
+        one that appears where they look (the dock was completed, the ship rigged
+        its crane) starts parked with its beacon flashing.  ``live``: it was drawn
+        last frame - then a jump of the world clock (a network catch-up) is no
+        reason for either: it just moves on."""
+        seen = st.seen
+        if live and seen is not None and now >= seen:
+            if dt > 0.0:
+                self._crane_step(st, cm, px, py, base, jobs, dt)
+        elif seen is None or now < seen or now - seen > self.CRANE_STALE:
+            if in_place:
+                st.reset(cm.park)
+                st.hello = self.CRANE_HELLO
+            else:
+                self._crane_snap(st, cm, px, py, base, jobs)
+        elif dt > 0.0:
+            self._crane_step(st, cm, px, py, base, jobs, dt)
+        st.seen = now
+
+    def _crane_pick(self, st, cm, px: float, py: float, jobs):
+        """The job under the hook: stay on it, move on after ``CRANE_DWELL`` s when
+        others wait; the jobs within the boom's reach first."""
+        if not jobs:
+            st.focus = None
+            st.dwell = 0.0
+            return None
+        lim = cm.reach1 + self.CRANE_SLACK
+        near = [j for j in jobs if math.hypot(j[1] - px, j[2] - py) <= lim]
+        job = None
+        for j in jobs:
+            if j[0] == st.focus:
+                job = j
+                break
+        pool = near or jobs
+        if (job is None or (near and job not in near)
+                or (st.dwell > self.CRANE_DWELL and len(pool) > 1)):
+            pool = sorted(pool, key=lambda j: j[0])
+            cur = st.focus if st.focus is not None else -1
+            job = next((j for j in pool if j[0] > cur), pool[0])
+        if job[0] != st.focus:
+            st.focus = job[0]
+            st.dwell = 0.0
+            st.near = False
+        return job
+
+    def _crane_goal(self, st, cm, px: float, py: float, base: float, job):
+        """(boom angle, extension, hook travel) the crane heads for."""
+        if job is None:
+            st.near = False
+            return cm.park, 0.0, 0.0
+        span = max(1e-3, cm.reach1 - cm.reach0)
+        dx, dy = job[1] - px, job[2] - py
+        dist = math.hypot(dx, dy)
+        # (a little more slack once it is on the job: no flapping at the limit)
+        st.near = dist <= cm.reach1 + self.CRANE_SLACK * (2.0 if st.near else 1.0)
+        st.zwork = job[3]
+        ang = (math.atan2(dy, dx) - base) if dist > 1e-3 else st.ang
+        # a job the boom cannot reach: it points there, all the way out, the hook
+        # stays up (the crew welds on the deck in its floodlight)
+        return ang, min(span, max(0.0, dist - cm.reach0)), (1.0 if st.near else 0.0)
+
+    def _crane_snap(self, st, cm, px: float, py: float, base: float, jobs) -> None:
+        """Put a crane straight into the pose its work asks for (parked without)."""
+        st.reset(cm.park)
+        job = self._crane_pick(st, cm, px, py, jobs)
+        if job is None:
+            return
+        ang, ext, drop = self._crane_goal(st, cm, px, py, base, job)
+        st.ang = (ang + math.pi) % (2.0 * math.pi) - math.pi
+        st.ext, st.drop = ext, drop
+        st.busy = True
+        st.weld = drop >= 0.97
+
+    def _crane_step(self, st, cm, px: float, py: float, base: float, jobs, dt: float) -> None:
+        """Advance one crane by ``dt`` s: pick the job, hoist the hook before a long
+        swing, slew and run out with eased speeds, lower the hook on the work; with
+        nothing to do hoist, swing back and park."""
+        two_pi = 2.0 * math.pi
+        span = max(1e-3, cm.reach1 - cm.reach0)
+        st.t += dt
+        if st.hello > 0.0:
+            st.hello = max(0.0, st.hello - dt)
+        job = self._crane_pick(st, cm, px, py, jobs)
+        goal_a, goal_e, goal_d = self._crane_goal(st, cm, px, py, base, job)
+        if job is not None and st.near and not st.travel and st.drop > 0.5:
+            # the hook is down on the work: small drift is welded from where it hangs
+            a = base + st.ang
+            r = cm.reach0 + st.ext
+            if math.hypot(job[1] - px - r * math.cos(a),
+                          job[2] - py - r * math.sin(a)) <= self.CRANE_DEAD:
+                goal_a, goal_e = st.ang, st.ext
+        aerr = (goal_a - st.ang + math.pi) % two_pi - math.pi
+        eerr = goal_e - st.ext
+        if st.travel:
+            if abs(aerr) < 0.03 and abs(eerr) < 1.0 and abs(st.vel) < 0.2:
+                st.travel = False
+        elif abs(aerr) > 0.3 or abs(eerr) > 10.0:
+            st.travel = True            # a long way: hoist the hook first
+        can_move = not st.travel or st.drop < 0.12
+        if st.travel:
+            goal_d = 0.0
+        # ---- slewing: speed up, cruise, brake into the heading ------------------
+        vmax = cm.slew
+        acc = vmax * 1.8
+        want = 0.0
+        if can_move and abs(aerr) > 1e-4:
+            want = math.copysign(min(vmax, math.sqrt(1.6 * acc * abs(aerr))), aerr)
+        st.vel += max(-acc * 1.5 * dt, min(acc * 1.5 * dt, want - st.vel))
+        step = st.vel * dt
+        if abs(aerr) < 0.012 and abs(st.vel) < 0.25:
+            st.ang, st.vel = goal_a, 0.0        # (exactly: the park pose is one pose)
+        elif step * aerr > 0.0 and abs(step) > abs(aerr):
+            st.ang, st.vel = goal_a, st.vel * 0.3
+        else:
+            st.ang += step
+        if not -math.pi <= st.ang <= math.pi:
+            st.ang = (st.ang + math.pi) % two_pi - math.pi
+        # ---- trolley / telescopic boom (runs out when it points there) -----------
+        emax = span / 1.6
+        eacc = emax * 3.0
+        want = 0.0
+        if can_move and abs(eerr) > 0.05 and (eerr < 0.0 or abs(aerr) <= cm.gate):
+            want = math.copysign(min(emax, math.sqrt(1.6 * eacc * abs(eerr))), eerr)
+        st.ext_v += max(-eacc * 1.5 * dt, min(eacc * 1.5 * dt, want - st.ext_v))
+        step = st.ext_v * dt
+        if abs(eerr) < 0.3 and abs(st.ext_v) < 4.0:
+            st.ext, st.ext_v = goal_e, 0.0
+        elif step * eerr > 0.0 and abs(step) > abs(eerr):
+            st.ext, st.ext_v = goal_e, 0.0
+        else:
+            st.ext = max(0.0, min(span, st.ext + step))
+        # ---- hoist ----------------------------------------------------------------
+        if st.drop < goal_d:
+            st.drop = min(goal_d, st.drop + dt / self.CRANE_HOOK_DOWN)
+        elif st.drop > goal_d:
+            st.drop = max(goal_d, st.drop - dt / self.CRANE_HOOK_UP)
+        st.weld = job is not None and st.near and not st.travel and st.drop >= 0.97
+        if st.weld:
+            st.dwell += dt
+        elif job is not None and not st.near and not st.travel:
+            st.dwell += dt              # pointing at a far one: move on as well
+        st.busy = (job is not None or st.travel or st.drop > 0.01
+                   or abs(aerr) > 0.02 or abs(eerr) > 0.5)
+        # ---- the hook swings on its cable behind the sheave ----------------------
+        a = base + st.ang
+        r = cm.reach0 + st.ext
+        tx, ty = px + r * math.cos(a), py + r * math.sin(a)
+        if st.bx is None or abs(tx - st.tx) + abs(ty - st.ty) > 48.0:
+            st.bx, st.by, st.bvx, st.bvy = tx, ty, 0.0, 0.0
+        else:
+            w = 5.0
+            z = 1.0 if st.weld else 0.2
+            tvx, tvy = (tx - st.tx) / dt, (ty - st.ty) / dt
+            st.bvx += (w * w * (tx - st.bx) - 2.0 * z * w * (st.bvx - tvx)) * dt
+            st.bvy += (w * w * (ty - st.by) - 2.0 * z * w * (st.bvy - tvy)) * dt
+            st.bx += st.bvx * dt
+            st.by += st.bvy * dt
+            dx, dy = st.bx - tx, st.by - ty
+            d = math.hypot(dx, dy)
+            if d > 7.0:
+                st.bx, st.by = tx + dx * 7.0 / d, ty + dy * 7.0 / d
+        st.tx, st.ty = tx, ty
+
+    def _crane_placed(self, surf, rig, dt: float, late: list) -> None:
+        """The carrier of ``rig`` was just drawn: pin the crane to its sprite's
+        pixel origin (no jitter between the two) and draw it right away if it is
+        parked - a crane at work swings over everything on the ground and waits
+        in ``late``."""
+        rig.sx = self._org[0] + rig.mx
+        rig.sy = self._org[1] + rig.my
+        if rig.st.busy:
+            late.append(rig)
+        else:
+            self._draw_crane(surf, rig, dt)
+
+    def _hook_shadow(self, level: int) -> pygame.Surface:
+        key = ("hookshadow", level)
+        s = self._rect_fill.get(key)
+        if s is None:
+            s = pygame.Surface((9, 6), pygame.SRCALPHA)
+            pygame.draw.ellipse(s, (8, 10, 6, 22 * level), (0, 0, 9, 6))
+            pygame.draw.ellipse(s, (8, 10, 6, 34 * level), (2, 1, 5, 4))
+            self._rect_fill[key] = s
+        return s
+
+    def _crane_shadow(self, surf, rig, a: float, c: float, s_: float, rise: float) -> None:
+        """The soft shadow of the crane's top and of what is run out of it, on
+        whatever lies under the boom (roofs, the quay, decks, the water)."""
+        sp = self.sprites
+        e, cm, st = rig.e, rig.cm, rig.st
+        s, (ax, ay) = sp.crane_shadow(e.faction, e.role, -1, a)
+        x0, y0 = rig.sx + ax, rig.sy + ay
+        if st.ext <= 1.0:               # all in: the slides lie in the top's shadow
+            surf.blit(s, (x0, y0))
+            return
+        parts = [(s, x0, y0)]
+        l, t = x0, y0
+        r, b = x0 + s.get_width(), y0 + s.get_height()
+        for i, sl in enumerate(cm.slides):
+            d = st.ext * sl.share
+            s2, (ax, ay) = sp.crane_shadow(e.faction, e.role, i, a)
+            x = rig.sx + ax + int(round(d * (c + rise * _SHADOW_DX)))
+            y = rig.sy + ay + int(round(d * (s_ + rise * _SHADOW_DY)))
+            parts.append((s2, x, y))
+            l, t = min(l, x), min(t, y)
+            r, b = max(r, x + s2.get_width()), max(b, y + s2.get_height())
+        if not surf.get_clip().colliderect((l, t, r - l, b - t)):
+            return
+        # overlapping shadows must not darken twice: merged in one scratch surface
+        w, h = r - l, b - t
+        scr = self._crane_scratch
+        if scr is None or scr.get_width() < w or scr.get_height() < h:
+            scr = self._crane_scratch = pygame.Surface(
+                (max(w, 288, scr.get_width() if scr else 0),
+                 max(h, 288, scr.get_height() if scr else 0)), pygame.SRCALPHA)
+        area = (0, 0, w, h)
+        scr.fill((0, 0, 0, 0), area)
+        for s2, x, y in parts:
+            scr.blit(s2, (x - l, y - t), special_flags=pygame.BLEND_RGBA_MAX)
+        surf.blit(scr, (l, t), area)
+
+    def _crane_arc(self, surf, a, e, seed: float) -> None:
+        """Jagged welding arc from ``a`` to ``e`` (screen px), its kinks fixed by
+        ``seed``."""
+        noise = self._noise
+        pts = [a]
+        for i, k in enumerate((0.35, 0.7)):
+            pts.append((a[0] + (e[0] - a[0]) * k + (noise(seed + i * 3.1) - 0.5) * 3.0,
+                        a[1] + (e[1] - a[1]) * k + (noise(seed + i * 5.3 + 1.7) - 0.5) * 3.0))
+        pts.append(e)
+        pygame.draw.lines(surf, (90, 150, 255), False, pts, 3)
+        pygame.draw.lines(surf, (230, 245, 255), False, pts, 1)
+
+    def _draw_crane(self, surf, rig, dt: float) -> None:
+        """One crane on its carrier (``rig.sx`` / ``rig.sy``: the screen pixel of the
+        ground point below its slewing axis): shadow, cable, boom sections / jib /
+        trolley, hook block, beacon, floodlight and the welding where the hook
+        works (a job out of the boom's reach is welded by its crew on deck).
+        Everything that flickers follows the crane's own clock, so a paused frame
+        is drawn exactly as the one before."""
+        sp = self.sprites
+        e, cm, st = rig.e, rig.cm, rig.st
+        fac, role = e.faction, e.role
+        a = sp.crane_angle(fac, role, rig.base + st.ang)
+        c, s_ = math.cos(a), math.sin(a)
+        span = max(1e-3, cm.reach1 - cm.reach0)
+        rise = (cm.tip_z1 - cm.tip_z0) / span
+        sx, sy = rig.sx, rig.sy
+        ghost = isinstance(e, _Remembered)
+        dim = rig.dim
+        kw = rig.kw
+        if not ghost:
+            self._crane_shadow(surf, rig, a, c, s_, rise)
+        # where the hook hangs on its cable below the sheave (px from the axis)
+        r = cm.reach0 + st.ext
+        tz = cm.tip_z0 + st.ext * rise
+        gx, gy = r * c, r * s_
+        z_up = tz - 1.2
+        z_dn = min(z_up, st.zwork + cm.hook_len + 0.6)
+        q = st.drop * st.drop * (3.0 - 2.0 * st.drop)
+        hz = z_up + (z_dn - z_up) * q
+        hx, hy = gx, gy
+        if st.bx is not None:
+            swing = min(1.0, 0.12 + (tz - hz) / 12.0)
+            hx += (st.bx - st.tx) * swing
+            hy += (st.by - st.ty) * swing
+        top_pt = (sx + gx, sy + gy - tz * K)
+        hook_pt = (sx + hx, sy + hy - hz * K)
+        over = hz - cm.hook_len - st.zwork          # air between the hook and the work
+        if st.drop > 0.05 and over < 12.0:
+            lv = 3 if over < 3.0 else 2 if over < 7.0 else 1
+            surf.blit(self._hook_shadow(lv),
+                      (hook_pt[0] + (over + 1.0) * _SHADOW_DX - 4,
+                       sy + hy - st.zwork * K + (over + 1.0) * _SHADOW_DY - 3))
+        # the cable hangs behind the boom (hidden where the jib lies in front of it)
+        if hook_pt[1] - top_pt[1] > 1.5:
+            pygame.draw.line(surf, (20, 18, 16), top_pt, hook_pt, 1)
+            pygame.draw.line(surf, (150, 146, 132), (top_pt[0] + 1, top_pt[1]),
+                             (hook_pt[0] + 1, hook_pt[1]), 1)
+        # telescopic sections come out from under the top (innermost first), a
+        # trolley rides on it; all on the carrier's pixel grid
+        slides = cm.slides
+        for i in cm.under + (-1,) + cm.over:
+            spr = sp.crane_part(fac, role, i, a, **kw)
+            if dim:
+                spr = sp.dimmed(spr, dim)
+            ps, (ax, ay) = spr
+            if i >= 0:
+                d = st.ext * slides[i].share
+                surf.blit(ps, (sx + ax + int(round(d * c)),
+                               sy + ay + int(round(d * (s_ - rise * K)))))
+            else:
+                surf.blit(ps, (sx + ax, sy + ay))
+        spr = sp.crane_hook(fac, role)
+        if dim:
+            spr = sp.dimmed(spr, dim)
+        hs, (ax, ay) = spr
+        surf.blit(hs, (int(hook_pt[0]) + ax, int(hook_pt[1]) + ay))
+        if ghost:
             return
         fx = self.effects
+        glow = getattr(fx, "_glow", None) if fx is not None else None
+        add = pygame.BLEND_RGB_ADD
+        t = st.t
+        # beacon: flashes while the crane moves or works
+        if (st.busy or st.hello > 0.0) and (t * 2.4 + e.id * 0.37) % 1.0 < 0.5:
+            lx, ly, lz = cm.lamp
+            bx = sx + int(round(lx * c - ly * s_))
+            by = sy + int(round(lx * s_ + ly * c - lz * K))
+            surf.fill((255, 196, 70), (bx - 1, by - 1, 2, 2))
+            if glow is not None:
+                surf.blit(glow(5, "coin", 6), (bx - 5, by - 5), special_flags=add)
+        jobs = rig.jobs
+        if not jobs:
+            return
+        noise = self._noise
         rng = self._rng
-        for s_ in ground:
-            if (not getattr(s_, "crane_fix_ids", ())
-                    or now - getattr(s_, "crane_fix_t", -99.0) > self.REPAIR_FLASH):
+        tip_pt = (hook_pt[0], hook_pt[1] + cm.hook_len * K)
+        for uid, jx, jy, jz, kind, live, ha in jobs:
+            jx -= rig.px
+            jy -= rig.py
+            focus = uid == st.focus
+            n0 = uid * 0.618
+            if focus and not st.travel and glow is not None:
+                # floodlight under the boom head, its pool on the work
+                surf.blit(glow(4, "white", 7), (top_pt[0] - 4, top_pt[1] - 3), special_flags=add)
+                if st.near:
+                    surf.blit(glow(12, "white", 2), (sx + hx - 12, sy + hy - jz * K - 12),
+                              special_flags=add)
+                else:
+                    surf.blit(glow(16, "white", 3), (sx + jx - 16, sy + jy - jz * K - 16),
+                              special_flags=add)
+            if not live:
                 continue
-            top = (s_.x + ox, s_.y + oy - 14.0 * K)
-            for uid in s_.crane_fix_ids:
-                u = ents.get(uid)
-                if u is None or not getattr(u, "alive", True):
+            if ha is None:
+                ux, uy = (1.0, 0.0) if abs(jy - gy) >= abs(jx - gx) else (0.0, 1.0)
+            else:
+                ux, uy = math.cos(ha), math.sin(ha)
+            if focus and st.weld:
+                # the weld under the hook: bursts of a steady white point, a
+                # flickering blue glare and an arc, sparks and a wisp of smoke; it
+                # works its way along the seam while the hook hangs still
+                k = int(t * 30.0)
+                wa = math.sin(t * 0.8 + uid) * 3.0
+                wx = hx + wa * ux + (noise(k + n0) - 0.5) * 3.0
+                wy = hy + wa * uy + (noise(k * 1.7 + n0) - 0.5) * 2.0
+                w_pt = (sx + wx, sy + wy - jz * K)
+                if noise(int(t * 3.2) * 7.3 + n0) > 0.2:
+                    self._crane_arc(surf, tip_pt, w_pt, k * 0.71 + n0)
+                    if glow is not None:
+                        gr = 8 if noise(k * 0.37 + n0) > 0.3 else 5
+                        surf.blit(glow(gr, "weld", 8), (w_pt[0] - gr, w_pt[1] - gr),
+                                  special_flags=add)
+                        surf.blit(glow(5, "white", 8), (w_pt[0] - 5, w_pt[1] - 5),
+                                  special_flags=add)
+                    surf.fill((255, 252, 236), (int(w_pt[0]) - 1, int(w_pt[1]) - 1, 2, 2))
+                    if dt > 0 and fx is not None:
+                        if rng.random() < dt * 13 and hasattr(fx, "repair_sparks"):
+                            fx.repair_sparks(rig.px + wx, rig.py + wy, jz)
+                        if rng.random() < dt * 1.8 and hasattr(fx, "emit_smoke"):
+                            fx.emit_smoke(rig.px + wx, rig.py + wy, jz + 2.0, 2.2, False, 1.3)
+                elif glow is not None:
+                    surf.blit(glow(3, "spark", 6), (w_pt[0] - 3, w_pt[1] - 3), special_flags=add)
+                continue
+            # the hook is on its way, it is not this one's turn or it lies out of
+            # reach: the crew welds on the deck (the repair shows from its first
+            # tick, not only when the hook has come round)
+            k = int(t * 5.0)
+            kk = int(t * 30.0)
+            for j in (0, 1):
+                if noise(k * 1.3 + n0 + j * 17.0) < 0.42:
                     continue
-                sx, sy = u.x + ox, u.y + oy - 5.0 * K
-                hook = (sx + math.sin(self.anim_time * 2.0 + uid) * 3.0, sy - 6.0)
-                self._crane(surf, top, hook, 20.0)
-                if math.sin(self.anim_time * 9.0 + uid) > -0.35:
-                    e = (sx + rng.uniform(-4.0, 4.0), sy + rng.uniform(-3.0, 3.0))
-                    self._arc(surf, hook, e)
-                    if fx is not None and dt > 0 and hasattr(fx, "repair_sparks") \
-                            and rng.random() < dt * 10:
-                        fx.repair_sparks(u.x + rng.uniform(-4.0, 4.0), u.y, 5.0)
+                al = (noise(k * 2.1 + n0 + j * 5.0) - 0.5) * 14.0
+                ac = (noise(k * 3.7 + n0 + j * 9.0) - 0.5) * 3.0
+                wx = jx + al * ux - ac * uy
+                wy = jy + al * uy + ac * ux
+                w_pt = (sx + wx, sy + wy - jz * K)
+                if glow is not None:
+                    gr = 7 if noise(kk * 0.53 + n0 + j) > 0.35 else 4
+                    surf.blit(glow(gr, "weld", 8), (w_pt[0] - gr, w_pt[1] - gr),
+                              special_flags=add)
+                surf.fill((240, 248, 255), (int(w_pt[0]), int(w_pt[1]), 1, 1))
+                if dt > 0 and fx is not None and rng.random() < dt * 7 \
+                        and hasattr(fx, "repair_sparks"):
+                    fx.repair_sparks(rig.px + wx, rig.py + wy, jz)
 
     # ------------------------------------------------------------------
     # bulldozers repairing buildings, engineers repairing / sabotaging
@@ -1745,11 +2289,8 @@ class WorldRenderer:
                 # sparks fly where the blade touches the building + a few on it
                 ex, ey = self._edge_point(b, u.x + math.cos(u.angle) * u.defn.radius,
                                           u.y + math.sin(u.angle) * u.defn.radius)
-                if u.defn.naval:
-                    # a tanker works with its deck crane: boom over the building, hook on it
-                    ex, ey = self._edge_point(b, u.x, u.y)
-                    self._crane(surf, (u.x + ox, u.y + oy - 5.0 * K),
-                                (ex + ox, ey + oy0 - 4.0 * K), 22.0)
+                if u.id in self._crane_done:
+                    continue        # a support ship welds with its deck crane (section 94)
                 for k in range(2):
                     if math.sin(self.anim_time * 11.0 + k * 2.4 + u.id) < -0.2:
                         continue

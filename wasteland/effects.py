@@ -815,7 +815,12 @@ class Effects:
         if self.sprites is not None and faction:
             try:
                 ckw = {"color": tuple(color)} if color is not None else {}
-                surf, (ax, ay) = self.sprites.building(faction, role, "complete", **ckw)
+                # (with what stands on it: the dock's crane sinks with the dock)
+                whole = getattr(self.sprites, "building_whole", None)
+                if whole is not None:
+                    surf, (ax, ay) = whole(faction, role, **ckw)
+                else:
+                    surf, (ax, ay) = self.sprites.building(faction, role, "complete", **ckw)
                 self.sinkers.append([surf.copy(), x0 + ax, y0 + ay - self._lift_at(x, y),
                                      self.time, self.SINK_TIME, w * TILE])
                 if len(self.sinkers) > 12:

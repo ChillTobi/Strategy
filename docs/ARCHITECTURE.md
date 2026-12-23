@@ -4804,10 +4804,12 @@ at the Dock (call it now Main Dock)".
   stays `harbor` (saves, tests, AI).
 - `World.harbor_repair` stores `Building.dock_fix_ids` / `dock_fix_t` (not saved) for the ships it
   mended this tick; `view._draw_dock_repairs` draws two welding arcs from the dock's roof to each
-  such ship plus glow and sparks, for `REPAIR_FLASH` seconds after the last tick.
+  such ship plus glow and sparks, for `REPAIR_FLASH` seconds after the last tick. (Since section 94 the
+  dock's slewing crane does this.)
 Tests: `tests/test_v55_sea_rig_bars.py` (the last two tests).
 
 ### 59.2 Repairs with a crane
+(Replaced by the slewing crane models of section 94.)
 Request: "Use a crane for repair". `view._crane` draws a tower crane: a lattice mast, a horizontal jib with counter-jib,
 counterweight and cab, a trolley and a cable down to the hook. The Main
 Dock's crane stands on its roof, its jib reaches over each ship it is mending and the hook comes down, where the
@@ -5358,7 +5360,7 @@ the Trophy System also protects ships. Role ids stay (`oil_tanker`, `corvette`, 
   (`TANK_MODE_HARBOR_REASON`). `UnitDef.crane_ship_repair` (15 hp/s): `World.crane_ship_repair`
   heals own damaged ships (not itself) within `CRANE_SHIP_REPAIR_RANGE` (3 tiles) for
   `CRANE_SHIP_REPAIR_COST` of the harbor repair price; `Unit.crane_fix_ids` drives the view's
-  welding beams (`_draw_ship_crane_repairs`).
+  welding beams (`_draw_ship_crane_repairs`; since section 94 the deck crane of the view).
 * **Cannon Tower in the water**: `BuildingDef.water_mode = "dual"`: a naval builder (the crane)
   places it on all-water tiles like `"sea"`, a bulldozer on land as before. `naval_cost` = cost +
   `WATER_TOWER_EXTRA` (300) per faction. Placement refuses a land builder on water
@@ -6213,3 +6215,115 @@ Open:
 * Not part of this change: the whole-game Islands tests of `test_v58_ai_sea_oil` and
   `test_v59_ai_convoy` (seed 5) fail since section 89, with and without it: the Coalition builds no
   naval refinery and so no sea oil rig in 15 minutes.
+
+## 94. Repair cranes of the Main Dock and the support ship
+
+Request: "The repair crane of the dock and tanker looks weird improve the graphics and animation".
+The crane of section 59.2 (`view._crane`) was a flat side elevation drawn with 1 px lines on the
+top-down scene, and only while something was repaired. It is replaced by a real model part,
+rendered by `render3d` like a turret, and animated by the view. View only: no rule, no saved state
+and nothing of the lockstep simulation changed (`world.py` / `entities.py` are untouched).
+Tests: `tests/test_v94_repair_crane.py`, `tests/test_v55_sea_rig_bars.py` (the last test).
+
+**What is model** (`models.CraneModel` / `CraneSlide`, `BuildingModel.crane`, `UnitModel.crane`):
+`top` is the rotating superstructure with the boom along `+x` and the slewing axis at the origin,
+`mount` its place in footprint / body coordinates, `slides` the parts that travel along the boom
+(a model at its inner stop, moved out by its `share` of the extension; `over`: it rides on the
+boom instead of sliding out of it), `hook` the hook block. `reach0..reach1` / `tip_z0..tip_z1` are
+the radius and height of the cable's upper end all the way in / out.
+
+* **Main Dock** (`_dock_crane`, `_dock_crane_mast`): a tower crane in the middle of the yard. The
+  lattice mast on its concrete foot is part of the building model (built, damaged and remembered
+  with it). The top: machinery house, ballast, cab, tower head with tie rods, a fixed outer jib
+  (`DOCK_JIB` = 55 px) and two slides: the slimmer **inner jib** that telescopes out of it
+  (`DOCK_JIB_OUT` = 40 px) and the **trolley** saddle riding on top. Parked it is short enough to
+  lie inside the 3 x 3 quay (`DOCK_CRANE_PARK` = 42 degrees, over the repair berth); run out the
+  hook reaches 95 px from the mast, i.e. about 47 px past the quay edge on every side.
+  The static gantry crane and the corner jib crane of section 57 are gone (one crane, not three);
+  the south-east yard is a repair berth (a boat on keel blocks, plate stacks, gas bottles).
+* **Support Ship** (`_deck_crane`): the `"crane"` body variant (Constructor mode) only adds the
+  pedestal on the centreline (`DECK_CRANE_MOUNT`); on it a slewing house with an A-frame and a
+  four-section telescopic boom (three slides, `DECK_BOOM_STEP` = 10.6 px each): 14 px stowed along
+  the deck towards the bridge, 46 px run out. Its sprites get the soft outline of the hull's.
+* Coalition: hazard-yellow steel, white inner jib / sections with a red head, team band. Raiders:
+  rust with a lit top chord, barrier stripes, a salvaged yellow inner jib / section and a
+  bare-metal head, oil-drum ballast, sheet roofs.
+
+**Sprites** (`SpriteBank.crane`, `crane_part`, `crane_shadow`, `crane_hook`, `crane_parked`,
+`crane_angle`): the top and every slide per heading, cached with `_cached_rot` like a turret.
+`CraneModel.rotations`: 192 headings for the dock's long jib (about 3 px of tip travel a step), 96
+for the deck crane; shadows at most `CRANE_SHADOW_ROTATIONS` = 96 (the jib casts a plain stand-in,
+`shade`). A slide is one sprite per heading that is only moved along the boom, so the reach is
+continuous without a sprite per pose. The warmup (`_crane_jobs`) renders `CRANE_WARM` = 32
+evenly spread headings of every part and its shadow plus the parked heading - all a parked dock
+crane and a boom stowed on a ship at any hull heading show - about 0.07 s a faction; the headings
+in between render on first use while the crane slews (about 1.5 ms for all parts of one dock
+heading, at most one new heading a frame). Warming all 192 x 3 parts cost 0.33 s a faction and
+0.7 - 1.0 s of loading time for both. `warm_colors` adds the same headings in other players'
+colours. `building_whole` is the dock with its crane parked on the mast as one sprite: the
+placement ghost and the picture of a sold dock sinking into the ground (`Effects.sell_building`;
+the crane is no part of the building sprite and would vanish at once); the icon shows it too.
+
+**Pixel fit.** A boom along the screen's columns shows only its top face, a few pixels wide, so
+what covers or thins that face shows as a change of colour with the heading (the stowed deck crane
+turned from hazard yellow to olive whenever the ship headed north or south). Hence: the deck
+crane's pendants run from the A-frame to the boom's flanks near its root, not along its middle;
+the slim inner boom sections and the lattice chords have no dark part edges (`outline=False`: a
+0.9 px chord is all edge); and the dock's top sits `DOCK_JIB_OFF` = 0.5 px beside the slewing axis
+and `DOCK_CRANE_LIFT` = half a screen pixel above the mast's ring, so that the three chords of a jib
+along the rows or columns fall on whole pixels instead of straddling two each.
+
+**What is drawn live** (`WorldRenderer._draw_crane`): the cable (a two-tone line from the projected
+sheave `x, y - z * HEIGHT_SCALE` to the hook block, drawn *behind* the boom), the hook's own small
+shadow, the blinking amber beacon, a floodlight under the boom head with its pool on the work, and
+the weld: bursts of a white point, a flickering blue glare and an arc from the hook, sparks
+(`Effects.repair_sparks`) and a wisp of smoke. All flicker is derived from the crane's own clock
+(`_noise`), particles use the view's rng - a paused frame is the same picture as the one before.
+The crane's shadow is drawn right before it, over what lies under the boom (roofs, quay, decks,
+water); the shadows of top and slides are merged in one scratch surface so they do not darken twice.
+
+**Animation** (`_CraneAnim` per owner id in `WorldRenderer._cranes`; `_crane_rigs` builds a
+`_CraneRig` per crane in view, `_crane_advance` / `_crane_step` move it). Dropped with `set_world`
+and for owners that are gone. It advances by the effects clock (`amb_dt`; the world clock without
+effects), so nothing moves while the game is paused.
+
+1. **Parked**: the dock's crane is always there, the ship's is stowed along the deck.
+2. A job appears (`_crane_jobs`: the ships of `dock_fix_ids` / `crane_fix_ids`, the building of a
+   `repair_building` order; only what the viewer sees): the beacon flashes, the hook is hoisted
+   (`travel`) and the top **slews** the short way with a speed that ramps up and brakes into the
+   heading; the trolley / boom **runs out** once the heading error is under `CraneModel.gate`.
+3. Over the work the **hook lowers** (`CRANE_HOOK_DOWN`), then the **weld** burns under it and
+   works a few px along the seam while the boom stands still (`CRANE_DEAD`: the boom follows only
+   when the work drifts further).
+4. The repair ends: the hook stays `CRANE_HOLD` s (no hoisting between two repair ticks), is
+   **hoisted** (`CRANE_HOOK_UP`), the top **swings back**, retracts and **parks** in exactly its
+   rest pose.
+
+* The hook point is the middle of the ship's deck nearest to the crane (`_deck_point`), on a
+  building a little inside its nearest edge and clear of the repair icon (`_work_point`).
+* Several jobs: one at a time, those in reach first, moving on every `CRANE_DWELL` s; the others
+  are welded by their crew (flashes and sparks on deck). The crew also welds on the ship the hook
+  is on its way to, so a repair shows from its first tick and not only some seconds later, when
+  the jib has swung round and the hook is down.
+* Out of reach (the dock repairs within `HARBOR_REACH` = 7 tiles, more than any jib; `CRANE_SLACK`
+  px of grace): the boom points at the ship, all the way out, the hook stays up, the floodlight
+  lies on the ship and its crew welds.
+* A ship turning under a working boom: the boom keeps its heading on the map.
+* A crane not watched for `CRANE_STALE` s of game time (first sight, scrolled back into view) is
+  put straight into its pose instead of replaying the swing; one that appears where the viewer
+  looks (the dock was completed, the ship switched to Constructor mode) starts parked with the
+  beacon flashing for `CRANE_HELLO` s. A crane that was animated in the last frame
+  (`_crane_live`) just moves on when the world clock jumps (a network catch-up): it is neither
+  put into a pose nor reset.
+* Draw order and pixels: a parked crane is drawn right after its dock / ship in the y-sorted pass,
+  a working one after all buildings and ground units (the jib swings over a ship drawn later than
+  the dock), before projectiles and aircraft. Both are placed on the integer pixel origin of the
+  carrier's sprite (`_org`), so dock and crane never shift against each other.
+* A switched-off dock's crane is dimmed, a damaged dock's (`_bstate`) sooted like its overlays
+  (`_crane_dim`); a dock remembered under the fog shows the crane as it was last seen, dimmed or
+  sooted the same way.
+
+Open: a ship farther than the reach is only pointed at; the cranes appear with the dock's
+completion / the mode switch without an erecting animation (beacon only); the jib is never hidden
+by anything on the ground and flies under aircraft; its shadow is projected on the ground plane,
+so on roofs and decks it lies a little off.
