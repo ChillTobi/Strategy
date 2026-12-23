@@ -298,7 +298,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # lighter (12 instead of 22) and short-ranged (6.5 tiles instead of
     # 10.125: the main building's gun alone keeps its long range)
     WeaponDef("ifv_cannon", "IFV Cannon", 12, 6.5, 0.35, "autocannon", "bullet", 900,
-              targets_air=True, turret=True),
+              targets_air=False, turret=True),       # aircraft: the rocket only (section 102)
     # the Speed Boat's version of it (section 101): 10 % more damage and range
     WeaponDef("boat_cannon", "Boat Cannon", 13.2, 7.15, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),

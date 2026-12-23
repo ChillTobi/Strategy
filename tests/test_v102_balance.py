@@ -54,3 +54,17 @@ def test_the_vulture_throws_a_flare_reloads_it_and_keeps_it_in_a_save():
     assert (x.gs_flares, x.flares_max) == (0, 1)
     run(w, 13)
     assert v.gs_flares == 1
+
+
+def test_only_the_ifv_rocket_hits_aircraft():
+    assert not data.WEAPONS["ifv_cannon"].targets_air and data.WEAPONS["ifv_rocket"].targets_air
+    w = arena()
+    ifv = w.spawn_unit(0, "ifv", T(20), T(20))
+    heli = w.spawn_unit(1, "light_heli", T(24), T(20))
+    heli.hold_fire = True
+    shots = []
+    for _ in range(int(9 / SIM_DT)):
+        w.update(SIM_DT)
+        shots += [e["weapon"] for e in w.drain_events() if e.get("type") == "shot"
+                  and e.get("weapon", "").startswith("ifv")]
+    assert ifv.can_attack(heli) and shots and set(shots) == {"ifv_rocket"}
