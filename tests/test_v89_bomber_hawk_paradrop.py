@@ -64,16 +64,20 @@ def test_the_airfield_builds_a_bomber_and_bays_fit_beside_a_gunship():
     w = arena()
     af, b = base(w)
     assert w.can_produce(1, "bomber")[0] or "equire" in w.can_produce(1, "bomber")[1]
-    assert gunship.free_slot(w, af) == 2                    # two spots taken, a gunship fits
+    assert b.gs_slot == 4 and gunship.free_slot(w, af) == 0     # one spot, at the far end
     g = w.spawn_unit(1, "gunship", af.x, af.y)
     gunship.on_spawn(w, g, af)
-    assert g.gs_slot == 2 and not gunship.room(w, af, b.defn)
-    assert w.cmd_train(af.id, "bomber")
+    assert g.gs_slot == 0 and gunship.room(w, af, b.defn)
+    b2 = w.spawn_unit(1, "bomber", af.x, af.y)
+    gunship.on_spawn(w, b2, af)
+    assert b2.gs_slot == 3 and not gunship.room(w, af, b.defn)
+    assert not w.cmd_train(af.id, "bomber")                 # (section 97)
+    af.queue.append({"role": "bomber", "progress": 0.0, "cost": 2000})
     run(w, 2 * b.defn.build_time + 3)                       # (low power)
     assert af.queue and af.queue[0].get("wait") == "room"
     w.cmd_move([g.id], T(40), T(40))
     run(w, 5)
-    assert len([u for u in w.units_of(1) if u.role == "bomber"]) == 2
+    assert len([u for u in w.units_of(1) if u.role == "bomber"]) == 3
 
 
 # -- runs ------------------------------------------------------------------------
@@ -371,6 +375,9 @@ def test_ai_wants_no_heliport_but_an_airfield_and_a_bomber():
     gunship.on_spawn(w, b, af)
     g = w.spawn_unit(1, "gunship", af.x, af.y)
     gunship.on_spawn(w, g, af)
+    assert ai._plane_fits("bomber", lambda r: 0)            # (one spot each)
+    b = w.spawn_unit(1, "bomber", af.x, af.y)
+    gunship.on_spawn(w, b, af)
     assert not ai._plane_fits("bomber", lambda r: 0) and not ai._plane_fits("gunship", lambda r: 0)
 
 
@@ -389,7 +396,7 @@ def test_press_turn_release_orders_the_line(make_app):
     inp.select_ids([b.id])
     roles = game.hud._abilities(*game.hud._context())
     assert "gun_run" in roles and "barrels" in roles
-    assert "auto_attack" not in roles and "land" not in roles
+    assert "auto_attack" not in roles and "land" in roles
     assert inp.begin_target("barrels")
     vr = cam.view_rect
     c = (vr.centerx + 40, vr.centery)

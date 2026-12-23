@@ -1216,7 +1216,7 @@ class WorldRenderer:
         if hasattr(sp, "props"):
             gs = getattr(u, "gs_state", "air")
             for rs, (rax, ray) in sp.props(u.faction, u.role, u.angle, self.anim_time,
-                                           gs not in ("parked", "refuel")):
+                                           gs not in ("parked", "refuel", "field")):
                 surf.blit(rs, (sx + rax, sy + ray))
         if self.anim_time % 1.2 < 0.6 or flying:
             self._nav_lights(surf, u, sx, sy)

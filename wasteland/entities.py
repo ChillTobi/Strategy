@@ -649,6 +649,9 @@ class Entity:
             v = getattr(self, k)
             if v is not None:
                 setattr(self, k, _tup(v))
+        strip = getattr(self, "gs_strip", None)
+        if strip is not None:                   # (four numbers, section 97)
+            self.gs_strip = tuple(float(c) for c in strip)
         self.cooldowns = [float(c) for c in self.cooldowns]
 
 
@@ -777,6 +780,8 @@ class Unit(Entity):
         self.gs_orbit: Optional[Tuple[float, float]] = None   # centre it circles
         self.gs_follow: Optional[int] = None    # target whose position it circles
         self.gs_back: Optional[Tuple[float, float]] = None    # fly out here after refuelling
+        self.gs_strip: Optional[Tuple[float, float, float, float]] = None   # section 97: in the open
+        self.gs_homebound = False               # home as soon as it is up (RETURN HOME)
         self.gs_go = False                      # parked: take off as soon as the runway is free
         self.gs_wait = ""                       # "runway" | "storm" | "oil": why it waits
         self.gs_paid = False                    # the refuel is paid
@@ -976,7 +981,8 @@ class Unit(Entity):
                "missiles", "chute_t",
                # airfield / gunship (section 71)
                "gs_state", "gs_home", "gs_slot", "gs_t", "gs_fuel", "gs_orbit", "gs_follow",
-               "gs_back", "gs_go", "gs_wait", "gs_paid", "gs_flares", "gs_flare_t", "dock_spot", "gs_auto", "gs_engaged")
+               "gs_back", "gs_go", "gs_wait", "gs_paid", "gs_flares", "gs_flare_t", "dock_spot", "gs_auto", "gs_engaged",
+               "gs_strip", "gs_homebound")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
@@ -1387,7 +1393,7 @@ class Unit(Entity):
         """Is anything to reload on a heliport (ammo, bombs, scanner box)?"""
         gs = self.defn.gunship
         if gs is not None:      # section 71: fuel or ammunition used, and not already home
-            return (self.gs_state in gunship.AIRBORNE
+            return ((self.gs_state in gunship.AIRBORNE or self.gs_state == gunship.FIELD)
                     and (self.gs_fuel < gs.fuel - 0.5 or self.ammo < self.ammo_max
                          or self.bombs < self.bombs_max))
         if self.ammo_max > 0 and self.ammo < self.ammo_max:
@@ -1862,6 +1868,8 @@ class Unit(Entity):
             self._update_unload(world, dt)
         elif order == "paradrop":
             self._update_paradrop(world, dt)
+        elif order == "fuel_plane":
+            self._update_fuel_plane(world, dt)
         elif order == "field_repair":
             self._update_field_repair(world, dt)
         elif order == "sabotage":
@@ -2858,7 +2866,9 @@ class Unit(Entity):
                 self.tries = 0
                 self.become_idle()
                 return
-            sx, sy = world.build_spot(b, self, self.tries)
+            # (a support ship works from the water, section 98)
+            sx, sy = (world.ship_build_spot(b, self, self.tries) if self.defn.naval
+                      else world.build_spot(b, self, self.tries))
             self.set_goal(world, sx, sy)
             self.tries += 1
             return
@@ -2973,6 +2983,35 @@ class Unit(Entity):
             return
         self.fix_state = "to_site"
         self._chase(world, v, reach * 0.8, dt)
+
+    def _update_fuel_plane(self, world, dt: float) -> None:
+        """Order ``fuel_plane`` (section 97): drive to an own plane standing in the open
+        and pump the oil on board into its tanks."""
+        v = world.get(self.fix_id) if self.fix_id is not None else None
+        if self.cargo <= 1e-6 or not world.can_fuel_plane(self, v):
+            done = self.fix_state == "pumping"
+            self.fix_id = None
+            self.fix_state = ""
+            self.stop_moving()
+            self.become_idle()
+            if done and v is not None and v.alive:
+                world.emit("plane_fuelled", pid=self.owner, id=self.id, unit=v.id, x=v.x, y=v.y)
+            return
+        dist = math.hypot(v.x - self.x, v.y - self.y) - v.radius - self.radius
+        reach = data.FUEL_PLANE_RANGE * TILE
+        if dist <= reach:
+            if self.goal is not None or self.path_pending:
+                self.stop_moving()
+            self.angle = turn_toward(self.angle, math.atan2(v.y - self.y, v.x - self.x),
+                                     self.defn.turn_rate * dt)
+            if self.fix_state != "pumping":
+                world.emit("gunship_refuel", pid=self.owner, id=v.id, x=v.x, y=v.y)
+            self.fix_state = "pumping"
+            used = gunship.take_oil(v, min(self.cargo, data.FUEL_PLANE_RATE * dt))
+            self.cargo = max(0.0, self.cargo - used)
+            return
+        self.fix_state = "to_site"
+        self._chase(world, v, v.radius + self.radius + reach * 0.6, dt)
 
     # -- Sand Mutant (ARCHITECTURE.md section 21) ------------------------------
     def can_dig_here(self, world) -> bool:
@@ -3997,6 +4036,8 @@ class Unit(Entity):
         self._fire_at_will(world, scan, dt)
         if self.z > self.target_altitude() + 0.5:
             return      # still sinking onto the pad
+        # section 97: the airfield's crew repairs a helicopter too, for oil
+        mending = gunship.is_airfield(pad) and gunship.repair_helicopter(self, world, dt)
         if self.rearm_state == "reloading":
             t = world.rearm_time(self)
             if t > 0.0:
@@ -4005,7 +4046,7 @@ class Unit(Entity):
                 if self.reload < 1.0:
                     return
                 self._reloaded(world)
-            if (not stay and not hold and world.airport_repairs(pad, self)
+            if (not stay and not hold and (mending or world.airport_repairs(pad, self))
                     and not world.pad_queue_waiting(pad, self)):
                 self.reload = 1.0
                 return          # a held airport repairs it: it stays until whole (section 46)
@@ -4625,6 +4666,8 @@ class Unit(Entity):
             pct = int(round((1.0 - self.fortify_t / total) * 100))
             return {"deploying": f"Fortifying {pct}%", "undeploying": f"Undeploying {pct}%",
                     }.get(self.fortify_state, "Fortified")
+        if self.order == "fuel_plane":
+            return "Refuelling a plane" if self.fix_state == "pumping" else "Driving to a plane"
         if self.order == "field_repair":
             return "Repairing vehicle" if self.fix_state == "repairing" else \
                 "Moving to repair"

@@ -219,7 +219,9 @@ SHIP_LOOP = "loop_ship"
 PROP_LOOP = "prop_plane"
 #: level of that bed by flight state; parked / refuelling: engines off
 _PROP_LEVEL = {gunship.TAXI_OUT: 0.45, gunship.ROLL: 1.0, gunship.AIR: 1.0, gunship.RETURN: 1.0,
-               gunship.HOLD: 1.0, gunship.FINAL: 0.8, gunship.ROLLIN: 0.6, gunship.TAXI_IN: 0.4}
+               gunship.HOLD: 1.0, gunship.FINAL: 0.8, gunship.ROLLIN: 0.6, gunship.TAXI_IN: 0.4,
+               gunship.FIELD_IN: 1.0, gunship.FIELD_FINAL: 0.8, gunship.FIELD_ROLL: 0.6,
+               gunship.FIELD_OUT: 1.0}
 #: the U-Boat (section 82): no diesel and no horn - water pushed aside by the hull
 SUB_LOOP = "loop_sub"
 #: the oil tanker (section 83.2): its diesel mixed with the water it pushes
@@ -3294,7 +3296,9 @@ class SoundManager:
                 self.play("prop_runup", 1.0, x, y)      # the engines start and run up
             elif t in ("gunship_liftoff", "gunship_landed"):
                 self.play("clunk", 0.6, x, y)
-            elif t == "gunship_refuel":
+            elif t == "gunship_divert":
+                self.play("clunk", 0.8, x, y)
+            elif t in ("gunship_refuel", "plane_fuelled"):
                 self.play("winch", 0.8, x, y)
             elif t == "barrel_impact":
                 self.play("barrel_impact", 1.0, x, y)
