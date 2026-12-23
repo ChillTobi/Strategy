@@ -13,8 +13,7 @@ def test_speed_boat_definition():
     sb = data.unit_def("raiders", "speed_boat")
     assert sb.available and not data.unit_def("coalition", "speed_boat").available
     assert sb.naval and sb.armor == "medium" and sb.name == "Speed Boat"
-    assert tuple(sb.weapons) == tuple(data.unit_def("coalition", "ifv").weapons[:1]) == \
-        ("ifv_cannon",)
+    assert tuple(sb.weapons) == ("boat_cannon",)     # its own gun since section 101
     assert "speed_boat" in data.building_def("raiders", "harbor").produces
     assert "speed_boat" not in data.building_def("coalition", "harbor").produces
     others = [d for (fac, r), d in data.UNITS.items() if d.naval and r != "speed_boat"]

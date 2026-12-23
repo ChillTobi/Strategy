@@ -340,7 +340,7 @@ def test_ai_hunt_times_out_and_easy_does_not_hunt():
 
 def test_ai_leaves_wave_shooters_and_far_shooters_to_the_defence():
     w, ai, hq, sn, squad, buggies = _counter_ai()
-    cat = w.spawn_unit(0, "catapult_truck", T(22), T(44))      # mobile: part of a wave
+    cat = w.spawn_unit(0, "catapult_truck", T(20), T(44))      # mobile: part of a wave (squad out of its reach)
     far = w.spawn_unit(0, "sniper", T(2), T(2))                 # far outside the base zone
     w.reveals[:] = [{"pid": 1, "x": e.x, "y": e.y, "radius": TILE, "until": w.time + 3.0,
                      "kind": "flash", "src": e.id} for e in (cat, far)]

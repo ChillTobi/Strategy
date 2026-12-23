@@ -5492,6 +5492,8 @@ class World(StormMixin, BridgeMixin):
                 splash = 0.0                # long-range shells have no blast (section 35)
             elif self.has_upgrade(shooter.owner, "advanced_shells"):
                 blast = data.SHELL_BLAST_SPLASH
+                splash = ((weapon.splash if splash is None else splash)
+                          * data.SHELL_BLAST_RADIUS)
         for k in range(max(1, weapon.burst)):
             off = (k - (weapon.burst - 1) / 2.0) * 5.0
             px = mx - math.sin(ang) * off
@@ -8771,6 +8773,7 @@ class World(StormMixin, BridgeMixin):
                 shell_splash = 0.0
             elif self.has_upgrade(shooter.owner, "advanced_shells"):
                 blast = data.SHELL_BLAST_SPLASH
+                shell_splash = weapon.splash * data.SHELL_BLAST_RADIUS
         # lobbed weapons fly to where the target was (splash only, no homing)
         aim = target if weapon.homing else None
         # friendly fire on purpose (force attack on an own entity, section 13)
