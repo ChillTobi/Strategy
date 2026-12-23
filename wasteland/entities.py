@@ -399,10 +399,12 @@ class Entity:
         return world is not None and world.is_designated(target.id, self.owner)
 
     def _stowed(self, w: data.WeaponDef) -> bool:
-        """A surface-only weapon of a submarine that is not on the surface."""
+        """A weapon that cannot be used now: the last missile is gone, or the deck rocket
+        of a submarine under water / without its upgrade (section 100)."""
         if w.own_stock:             # section 89: the last missile is gone
             return getattr(self, "missiles", 0) <= 0
-        return w.surface_only and getattr(self, "sub_state", "surf") != "surf"
+        return w.surface_only and (getattr(self, "sub_state", "surf") != "surf"
+                                   or not getattr(self, "deck_rocket", False))
 
     def weapon_hits(self, w: data.WeaponDef, target: "Entity") -> bool:
         """Can weapon ``w`` hit ``target`` (air/ground layer)?"""
@@ -786,7 +788,9 @@ class Unit(Entity):
         self.gs_go = False                      # parked: take off as soon as the runway is free
         self.gs_wait = ""                       # "runway" | "storm" | "oil": why it waits
         self.gs_paid = False                    # the refuel is paid
-        self.gs_flares = gs.flares if gs is not None else 0
+        self.flares_max = 0                     # charges it may carry (upgrade, section 100)
+        self.gs_flares = 0
+        self.deck_rocket = False                # a submarine's launcher is fitted (section 100)
         self.gs_flare_t = 0.0                   # s until the next flare charge
         self.gs_auto = False                    # AUTO ATTACK: it also shoots on its way out
         # attack run of a Fire Bomber (section 89; see ``gunship.cmd_run``)
@@ -983,7 +987,7 @@ class Unit(Entity):
                # airfield / gunship (section 71)
                "gs_state", "gs_home", "gs_slot", "gs_t", "gs_fuel", "gs_orbit", "gs_follow",
                "gs_back", "gs_go", "gs_wait", "gs_paid", "gs_flares", "gs_flare_t", "dock_spot", "gs_auto", "gs_engaged",
-               "gs_strip", "gs_homebound")
+               "gs_strip", "gs_homebound", "flares_max")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",

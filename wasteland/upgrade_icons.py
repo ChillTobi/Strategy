@@ -34,6 +34,7 @@ GLYPHS: Dict[str, str] = {
     "heavy_armor": "armor", "dozer_blade": "blade",
     "tank_destroyer": "rocket", "hollow_point": "hollow",
     "sea_mines": "mine", "special_forces": "commando",
+    "deck_rocket": "deck_rocket", "flares": "flares",
 }
 
 
@@ -475,11 +476,48 @@ def g_commando(pen: _Pen) -> None:
     pen.poly(star, (246, 206, 70), edge=(120, 84, 20), w=0.8)
 
 
+def g_deck_rocket(pen: _Pen) -> None:
+    """A surfaced submarine with a rocket rising from its deck."""
+    pen.poly([(-20, 9), (-15, 5), (13, 5), (20, 10), (14, 14), (-15, 14)], (120, 66, 44), w=1.2)
+    pen.poly([(-15, 5), (13, 5), (15, 8), (-17, 8)], (168, 96, 60), edge=None)
+    pen.poly([(-13, 5), (-11, -3), (-4, -3), (-3, 5)], (104, 58, 40), w=1.0)        # tower
+    pen.line((-8, -3), (-8, -9), STEEL, 1.1)                                        # periscope
+    pen.line((-8, -9), (-5, -9), STEEL, 1.1)
+    pen.poly([(4, 5), (4, 1), (11, 1), (11, 5)], STEEL_D, w=0.9)                    # launcher
+    pen.poly([(5, 1), (7.5, 7), (10, 1), (9, -4), (6, -4)], (255, 170, 60), edge=None)   # flame
+    pen.poly([(5.2, -4), (5.2, -14), (7.5, -20), (9.8, -14), (9.8, -4)], (226, 222, 210), w=1.0)
+    pen.poly([(5.2, -14), (7.5, -20), (9.8, -14)], RED, w=0.8)
+    pen.poly([(5.2, -8), (2.6, -3), (5.2, -4)], RED, w=0.7)
+    pen.poly([(9.8, -8), (12.4, -3), (9.8, -4)], RED, w=0.7)
+    for i, yy in enumerate((13.5, 17.5)):
+        pts = [(x, yy + 1.3 * math.sin(x * 0.55 + i * 1.4)) for x in range(-21, 22, 2)]
+        pygame.draw.lines(pen.s, (96, 168, 220) if i == 0 else (60, 120, 180), False,
+                          [pen.p(x, y) for x, y in pts], pen.n(1.4))
+
+
+def g_flares(pen: _Pen) -> None:
+    """A plane from behind throwing burning flares to both sides."""
+    for side in (-1, 1):
+        for x, y, r in ((9, 5, 2.0), (14, 10, 2.6), (18, 16, 3.2)):
+            pen.line((side * 3, 0), (side * x, y), (200, 196, 186), 0.7)
+        for x, y, r in ((9, 5, 2.0), (14, 10, 2.6), (18, 16, 3.2)):
+            pen.circle(side * x, y, r + 1.4, (255, 140, 40), edge=None)
+            pen.circle(side * x, y, r, (255, 236, 160), edge=None)
+    pen.poly([(-20, -7), (-3, -10), (3, -10), (20, -7), (20, -5), (3, -5), (-3, -5), (-20, -5)],
+             (150, 78, 50), w=1.0)                                                  # wings
+    for x in (-11, 11):
+        pen.circle(x, -6, 2.6, STEEL_D, w=0.8)                                      # engines
+    pen.circle(0, -7, 5.2, (176, 96, 60), w=1.1)
+    pen.poly([(-1, -11), (0, -19), (1, -11)], (150, 78, 50), w=0.9)                 # fin
+    pen.line((-6, -15), (6, -15), (150, 78, 50), 1.4)
+
+
 _GLYPH_FN: Dict[str, Callable[[_Pen], None]] = {
     "cannon": g_cannon, "shell_cluster": g_shell_cluster, "uranium": g_uranium,
     "drill": g_drill, "recon": g_recon, "medic": g_medic, "trophy": g_trophy,
     "napalm": g_napalm, "armor": g_armor, "blade": g_blade, "rocket": g_rocket,
     "hollow": g_hollow, "mine": g_mine, "commando": g_commando,
+    "deck_rocket": g_deck_rocket, "flares": g_flares,
 }
 
 #: the glow behind each symbol
@@ -488,6 +526,7 @@ _SHIFT: Dict[str, float] = {"blade": -3.0}
 _HALO: Dict[str, Tuple[int, int, int]] = {
     "uranium": (120, 255, 110), "napalm": (255, 150, 50), "medic": (110, 255, 140),
     "mine": (90, 160, 220), "rocket": (255, 120, 80), "commando": (255, 220, 120),
+    "deck_rocket": (90, 160, 220), "flares": (255, 220, 120),
 }
 
 

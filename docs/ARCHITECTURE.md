@@ -6431,3 +6431,12 @@ two Small maps. Now 28 of 32 do, mostly between minute 9 and 16 (and 9 of 10 in 
   its reload, and a patrol that turned into a raid drops its patrol legs.
 
 Open: on some Lakes maps only one field is within reach of both sides; the first to build gets it.
+
+## 100. Deck Rocket Launcher and Flare Launcher (Raiders upgrades)
+
+`deck_rocket` (science center, 1500 oil, 50 s) unlocks the U-Boat's `sub_rocket`:
+`World.apply_upgrades` caches `Entity.deck_rocket`, without it `_stowed` treats the weapon like one
+under water. `flares` (airfield, 1000 oil, 40 s) sets `Unit.flares_max` to `GunshipDef.flares`
+(Gunship 2, Fire Bomber 1), else 0; charges are fitted loaded, also to planes in the air. In older
+saves both are locked until researched. The AI buys them once it owns a U-Boat / a plane.
+Tests: `tests/test_v100_rocket_flare_upgrades.py`.

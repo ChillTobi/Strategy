@@ -2606,6 +2606,14 @@ class World(StormMixin, BridgeMixin):
         e.upgrade_range = self.upgrade_factor(pid, role, "range_mult")
         e.upgrade_shell_speed = self.upgrade_factor(pid, role, "shell_speed_mult")
         if e.kind == "unit":
+            # section 100: the Deck Rocket Launcher and the planes' flares are upgrades
+            if e.defn.submarine:
+                e.deck_rocket = self.ability_unlocked(pid, role, "deck_rocket")
+            if e.defn.gunship is not None:
+                n = e.defn.gunship.flares if self.ability_unlocked(pid, role, "flares") else 0
+                # (fitted at once, loaded)
+                e.gs_flares = min(n, e.gs_flares + max(0, n - e.flares_max))
+                e.flares_max = n
             e.upgrade_mortar = self.upgrade_factor(pid, "mortar_team", "range_mult")
             e.upgrade_speed = self.upgrade_factor(pid, role, "speed_mult")
             e.upgrade_heal = (self.upgrade_factor(pid, role, "heal_mult")
@@ -7324,9 +7332,9 @@ class World(StormMixin, BridgeMixin):
                 out["bomber"] = {"barrels": u.bombs, "barrels_max": u.bombs_max,
                                  "run": u.gs_run, "phase": u.gs_run_phase}
             out["gunship"] = {"state": u.gs_state, "fuel": u.gs_fuel, "fuel_max": gd.fuel,
-                              "flares": u.gs_flares, "flares_max": gd.flares,
+                              "flares": u.gs_flares, "flares_max": u.flares_max,
                                 "auto": u.gs_auto, "engaged": u.gs_engaged,
-                              "flare_left": u.gs_flare_t if u.gs_flares < gd.flares else 0.0,
+                              "flare_left": u.gs_flare_t if u.gs_flares < u.flares_max else 0.0,
                               "wait": u.gs_wait, "cost": gd.refuel_cost,
                               "refuel": min(1.0, u.gs_t / gd.refuel_time)
                               if u.gs_state == "refuel" and u.gs_paid else 0.0}
