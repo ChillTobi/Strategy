@@ -2973,7 +2973,7 @@ class Sidebar:
             new = "blast" if all(u.shell == "long" for u in units) else "long"
             world.cmd_set_shell([u.id for u in units], new)
             self.notify("Long-range shells: +50% range, 15% less damage, no blast"
-                        if new == "long" else "Blast shells: +15% blast damage", "info")
+                        if new == "long" else "Blast shells: +15% blast damage, +10% blast radius", "info")
         elif b.role == "stop_fire":
             on = not all(u.hold_fire for u in units)
             world.cmd_hold_fire([u.id for u in units], on)
@@ -3581,7 +3581,7 @@ class Sidebar:
             lines.append((key.strip(), D))
             return "Fortify"
         if b.role == "shell":
-            lines.append(("Blast shells (default): 15 % more blast damage.", T))
+            lines.append(("Blast shells (default): 15 % more blast damage, 10 % wider blast.", T))
             lines.append(("Long-range shells: 50 % more range, 15 % less damage, no blast; "
                           "more precise at a sniper mark, and 3x the mark reach.", T))
             lines.append((f"{key}switches the shell type.", D))

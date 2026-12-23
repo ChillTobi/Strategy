@@ -6440,3 +6440,16 @@ under water. `flares` (airfield, 1000 oil, 40 s) sets `Unit.flares_max` to `Guns
 (Gunship 2, Fire Bomber 1), else 0; charges are fitted loaded, also to planes in the air. In older
 saves both are locked until researched. The AI buys them once it owns a U-Boat / a plane.
 Tests: `tests/test_v100_rocket_flare_upgrades.py`.
+
+## 101. Balance: six small changes
+
+* Sand Mutant: dug in it crawls 10 % faster (`DigDef.speed_mult` 0.12 -> 0.132); walking is unchanged.
+* Blast shells (Advanced Artillery Shells, Artillery and Corvette): `SHELL_BLAST_RADIUS` (1.10)
+  widens the blast, also at a sniper mark, on top of the 15 % more blast damage.
+* Flame Tank: medium armour (was light).
+* Flak Jeep: `aa_cannon` reaches 7.7 tiles (was 7.0); its armour was light already.
+* Barrel Slinger: `fire_barrel` reaches 12.1 tiles (was 11.0), the dead zone stays 3 tiles.
+* Speed Boat: its own `boat_cannon` (13.2 damage, 7.15 tiles), 10 % above the `ifv_cannon` it
+  shared with the IFV, which is unchanged.
+
+Tests: `tests/test_v101_balance.py`.

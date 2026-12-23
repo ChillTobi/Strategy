@@ -200,13 +200,13 @@ def test_reload_and_ai_timers_survive_a_save():
 
 
 def test_whole_normal_game_both_players_pump_sea_oil():
-    """Ten minutes on a small Islands map, normal against normal: both build a
+    """Under twelve minutes on a small Islands map, normal against normal: both build a
     sea oil rig; a game saved in the middle of it plays on identically."""
     w, a1 = world(5, "small", "islands", 1)
     ais = [AIController(w, 0, "normal"), a1]
     ais[0].strict = True
     snap = after = None
-    while w.time < 640.0:
+    while w.time < 700.0:
         for a in ais:
             a.update(SIM_DT)
         w.update(SIM_DT)

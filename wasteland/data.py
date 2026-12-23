@@ -236,7 +236,7 @@ TD_DESIGNATED_RANGE = 1.5
 LONGBOW_DESIGNATED_DAMAGE = 1.25
 # Advanced Artillery Shells (Coalition upgrade, section 35): "long" shells reach 1.5x as
 # far (3x as far at a sniper mark), do 15 % less damage, no blast, scatter 40 % less at
-# a mark; "blast" shells do 15 % more blast (splash) damage
+# a mark; "blast" shells do 15 % more blast (splash) damage in a 10 % wider blast
 SHELL_LONG_RANGE = 1.5
 SHELL_LONG_DAMAGE = 0.85
 SHELL_LONG_MARK_RANGE = 3.0
@@ -244,6 +244,7 @@ SHELL_LONG_MARK_RANGE = 3.0
 SHIP_LONG_MARK_RANGE = 1.5
 SHELL_LONG_PRECISION = 0.6
 SHELL_BLAST_SPLASH = 1.15
+SHELL_BLAST_RADIUS = 1.10
 # defence cannons (the cannon tower) are poor against infantry: 10 % less damage and
 # 30 % of the shells land 1.5 - 2.5 tiles beside the target
 TOWER_CANNON_INFANTRY_DAMAGE = 0.9
@@ -264,7 +265,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # a target that drives away is missed (only the blast can still reach it)
     WeaponDef("truck_cannon", "Field Cannon", 55, 6.0, 2.0, "cannon", "shell", 420,
               splash=26, turret=True, homing=False, splash_falloff=0.8, indirect=True),
-    WeaponDef("aa_cannon", "AA Cannon", 18, 7.0, 0.5, "flak", "flak", 650,
+    WeaponDef("aa_cannon", "AA Cannon", 18, 7.7, 0.5, "flak", "flak", 650,
               targets_air=True, splash=12, turret=True),
     WeaponDef("heavy_cannon", "Heavy Cannon", 100, 8.45, 2.6, "cannon", "shell", 460,
               splash=20, turret=True, homing=False),
@@ -294,6 +295,9 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # lighter (12 instead of 22) and short-ranged (6.5 tiles instead of
     # 10.125: the main building's gun alone keeps its long range)
     WeaponDef("ifv_cannon", "IFV Cannon", 12, 6.5, 0.35, "autocannon", "bullet", 900,
+              targets_air=True, turret=True),
+    # the Speed Boat's version of it (section 101): 10 % more damage and range
+    WeaponDef("boat_cannon", "Boat Cannon", 13.2, 7.15, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
     # IFV: anti-air and anti-armour rocket, reloads in 4 s
     # (air only, shorter range and a fifth of the rockets fly wide)
@@ -379,7 +383,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               fire=FLAME_PATCH, ignites=True),
     # Raiders: lobbed burning barrel - long range with a minimum range, slow
     # reload, area damage and a burning field (ground only, not homing)
-    WeaponDef("fire_barrel", "Burning Oil Barrel", 70, 11.0, 5.5, "fire", "barrel", 240,
+    WeaponDef("fire_barrel", "Burning Oil Barrel", 70, 12.1, 5.5, "fire", "barrel", 240,
               splash=48, turret=True, arc=110.0, min_range=3.0, homing=False,
               fire=BARREL_FIRE, ignites=True, indirect=True),
     # Coalition: cruise missile (not auto-fired: MissileDef); 1300 at the
@@ -579,7 +583,7 @@ class DigDef:
     of its speed, never gives itself away by moving and regenerates
     ``regen`` hp/s while it stands still.  Only on sand / dirt."""
     dig_time: float = 1.5           # s to dig in / climb out
-    speed_mult: float = 0.12
+    speed_mult: float = 0.132
     regen: float = 6.0              # hp/s (dug in and not moving)
 
 
@@ -1143,10 +1147,10 @@ _UNIT_BASE = {
     # Raiders' Speed Boat (section 83): the fastest ship, the IFV's auto cannon
     "speed_boat": dict(category="vehicle", armor="medium", hp=380, speed=74, turn_rate=2.8,
                        sight=8, cost=800, build_time=14, produced_at=("harbor",),
-                       weapons=("ifv_cannon",), radius=12, naval=True,
+                       weapons=("boat_cannon",), radius=12, naval=True,
                        factions=("raiders",),
                        description="Speed boat: by far the fastest ship, medium armour and "
-                                   "an auto cannon (as on the IFV) that hits ground, ships "
+                                   "an auto cannon (a little stronger than the IFV's) that hits ground, ships "
                                    "and aircraft. Good for raids on tankers and for "
                                    "hunting helicopters over the water. Built at the "
                                    "{harbor}."),
@@ -1368,11 +1372,11 @@ _UNIT_BASE = {
                                        "area damage and a burning field that hurts everyone "
                                        "and slows heavy armour. Ground targets only."),
     # section 39: the Raiders' flame tank
-    "flame_tank": dict(category="vehicle", armor="light", hp=380, speed=60, turn_rate=2.4,
+    "flame_tank": dict(category="vehicle", armor="medium", hp=380, speed=60, turn_rate=2.4,
                        sight=8, cost=1000, build_time=20, produced_at=("vehicle_factory",),
                        prereqs=("science_center",), weapons=("tank_flame",), radius=13,
                        crushes=True, factions=("raiders",),
-                       description="Light armour, medium range. A constant 3 s stream of "
+                       description="Medium armour, medium range. A constant 3 s stream of "
                                    "flame, then the ground burns for 1 s more; Napalm makes "
                                    "it worse. Ground targets only. Requires {science_center}."),
 }
@@ -2370,7 +2374,8 @@ _UPGRADE_BASE = {
                             roles=("cannon_truck", "corvette"), unlocks=("shells",),
                             factions=("coalition",),
                             description="The Artillery can switch its shells (SHELL button). "
-                                        "Blast shells: +15 % blast damage. Long-range shells: "
+                                        "Blast shells: +15 % blast damage, +10 % blast radius. "
+                                        "Long-range shells: "
                                         "+50 % range, 15 % less damage, no blast, more precise "
                                         "at a sniper mark and 3x the mark reach (ships: 1.5x)."),
 }

@@ -222,7 +222,8 @@ def test_long_shells_range_damage_blast_and_mark_reach():
     assert w.projectiles[-1].splash == 0.0
     w.cmd_set_shell([a.id], "blast")
     w.fire(a, gw, foe)
-    assert w.projectiles[-1].blast_mult == pytest.approx(1.15) and w.projectiles[-1].splash is None
+    assert w.projectiles[-1].blast_mult == pytest.approx(1.15)
+    assert w.projectiles[-1].splash == pytest.approx(gw.splash * 1.10)       # section 101
 
 
 def test_save_load_keeps_shell_fortified_tank_and_upgrades():
