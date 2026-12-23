@@ -161,7 +161,7 @@ _DUCK_TIME = 0.35
 
 #: sound by weapon id (the soldier's rifle, the hawk's chin gun, ...)
 _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_mg": "mg",
-                 "heli_mg": "heli_mg",
+                 "heli_mg": "heli_mg", "hawk_cannon": "autocannon",
                  "tower_mg": "autocannon", "hq_machine_cannon": "hq_cannon", "aa_cannon": "flak",
                  "ifv_cannon": "hq_cannon", "boat_cannon": "hq_cannon",
                  "tower_flak": "flak", "boat_flak": "flak", "sniper_rifle": "sniper", "truck_cannon": "artillery",

@@ -114,6 +114,7 @@ _MUZZLE = {
     "heavy_cannon": (22.0, 12.4, 10),
     "rocket_pods": (6.0, 14.0, 6),
     "heli_mg": (14.0, 1.0, 4),
+    "hawk_cannon": (14.0, 1.0, 4),
     "hq_machine_cannon": (17.0, 31.0, 6),
     "ifv_cannon": (17.0, 11.2, 5),     # (models._ifv muzzle; not the main building's)
     "boat_cannon": (12.6, 5.3, 5),     # (models._speed_boat muzzle)

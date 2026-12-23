@@ -10403,7 +10403,8 @@ class AIController:
         # section 100: the submarines' deck rocket and the planes' flares
         if roles["u_boat"] >= 1 and data.upgrade_available(self.faction, "deck_rocket"):
             scored.append((3.0 + 0.6 * min(roles["u_boat"], 4), "deck_rocket"))
-        planes = roles["gunship"] + roles["bomber"]
+        planes = roles["gunship"] + roles["bomber"] + (
+            roles["light_heli"] // 2 if self.faction == "raiders" else 0)
         if planes >= 1 and data.upgrade_available(self.faction, "flares"):
             scored.append((3.2 + 0.5 * planes, "flares"))
         scored.sort(key=lambda t: -t[0])

@@ -4682,6 +4682,12 @@ class Sidebar:
             lines.append((f"Ammo {a}/{m}", Theme.TEXT if a > m * 0.25 else
                           (Theme.WARN if a else Theme.BAD)))
             lines.append(("bar", a / max(1, m)))
+        fl = st.get("flares")                  # a helicopter's (section 102)
+        if fl:
+            txt = f"Flares {fl['left']}/{fl['max']}"
+            if fl["left"] < fl["max"]:
+                txt += f" - next in {int(math.ceil(fl['next']))} s"
+            lines.append((txt, Theme.TEXT if fl["left"] else Theme.WARN))
         ms = st.get("missiles")
         if ms:
             n = ms.get("left", 0)
