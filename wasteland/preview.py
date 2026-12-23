@@ -34,7 +34,7 @@ import pygame
 from . import data
 from .mapgen import BRIDGE, GENERATOR_VERSION, MOUNTAIN, WATER, GameMap
 from .settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_LEVELS, WATER_LEVELS
-from .terrain import MINIMAP_COLORS, plateau_shade
+from .terrain import MINIMAP_COLORS, plateau_shade, scenery_tint
 
 Color = Tuple[int, int, int]
 #: (seed, size, players, resources, map type[, water]): the water level is
@@ -65,6 +65,7 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
     pal = [MINIMAP_COLORS.get(i, (0, 0, 0)) for i in range(256)]
     # plateaus (section 45): brighter tops, dark south cliff faces
     lv = m.levels if getattr(m, "has_levels", False) else None
+    sc = m.scenery                      # dunes, dead forests, wrecks (section 102)
     buf = bytearray(w * h * 3)
     j = 0
     for y in range(h):
@@ -73,7 +74,7 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
         for x in range(w):
             i = row + x
             tt = t[i]
-            c = pal[tt]
+            c = scenery_tint(pal[tt], sc[i]) if sc[i] else pal[tt]
             if tt == MOUNTAIN:
                 k = 0.75 + hs[i] / 64.0 * 0.55
             elif tt == WATER or tt == BRIDGE:     # decks are drawn on top
