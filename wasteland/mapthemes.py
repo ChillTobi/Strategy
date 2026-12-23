@@ -227,6 +227,7 @@ def _canyon(g, rng: random.Random) -> None:
             mx, my = bx + B / 2.0, by + B / 2.0
             ds = sorted((math.hypot(px - mx, py - my), px, py, s) for px, py, s in pts)
             near = [p for p in ds if p[0] <= ds[1][0] + 2 * (B * 0.71 + 5.7)]
+            far = g.dist_to_starts(mx, my) > BASE_BOWL + 3.0 + B * 0.71     # (no bowl here)
             for y in range(by, min(n, by + B)):
                 for x in range(bx, min(n, bx + B)):
                     i = y * n + x
@@ -244,7 +245,8 @@ def _canyon(g, rng: random.Random) -> None:
                             d2 = d
                     e = (math.sqrt(d2) - math.sqrt(d1)) * 0.5 + (det[i] - 0.5) * 2.2
                     if s1 and e > half and t[i] != WATER:
-                        if g.dist_to_starts(x + 0.5, y + 0.5) > BASE_BOWL + (det[i] - 0.5) * 6:
+                        if far or (g.dist_to_starts(x + 0.5, y + 0.5)
+                                   > BASE_BOWL + (det[i] - 0.5) * 6):
                             t[i] = MOUNTAIN
                             made.append(i)
                     elif t[i] == MOUNTAIN and e > half - 3.0:
@@ -294,6 +296,7 @@ def _crater_ring(g, cx: float, cy: float, R: float, wall: float, a0: float, k: i
     n, t, kw = g.n, g.t, g.keep_water
     det, warp = g.detail, g.warp
     out = R + 2.6 * wall + 3
+    side_gap = max(2.4, 0.55 * gap)         # (the gaps between two players are narrow)
     for y in range(max(0, int(cy - out)), min(n, int(cy + out) + 1)):
         dy = y + 0.5 - cy
         for x in range(max(0, int(cx - out)), min(n, int(cx + out) + 1)):
@@ -306,10 +309,12 @@ def _crater_ring(g, cx: float, cy: float, R: float, wall: float, a0: float, k: i
             rr = R * (1.0 + 0.05 * _wob(wob, k * a)) + (warp[i] - 0.5) * 3.0
             w = wall * (1.0 + 0.3 * _wob(thick, k * a)) + (det[i] - 0.5) * 2.6
             # distance (tiles) to the nearest gap's middle line
-            ga = (a * gaps / math.tau + 0.5) % 1.0 - 0.5
-            off = abs(ga) * math.tau / gaps * r
+            ga = a * gaps / math.tau
+            near = round(ga)
+            off = abs(ga - near) * math.tau / gaps * r
+            gw = side_gap if gaps > k and near % 2 else gap
             q = r - rr
-            if abs(q) <= w * 0.5 and off > gap + (det[i] - 0.5) * 3.0:
+            if abs(q) <= w * 0.5 and off > gw + (det[i] - 0.5) * 2.4:
                 if t[i] != WATER:
                     t[i] = MOUNTAIN
                     made.append(i)
@@ -321,7 +326,7 @@ def _crater_ring(g, cx: float, cy: float, R: float, wall: float, a0: float, k: i
                 if t[i] == SAND and det[i] > 0.66 - 0.25 * (1.0 + q / R):
                     t[i] = DIRT
             elif q < 1.6 * wall:                # the thrown out rock: thinner further out
-                if t[i] == MOUNTAIN and off < gap + 3.0:
+                if t[i] == MOUNTAIN and off < gw + 3.0:
                     t[i] = ROCK
                 elif t[i] in (SAND, DIRT) and det[i] > 0.42 + 0.3 * q / wall:
                     t[i] = ROCK
