@@ -1983,6 +1983,10 @@ STARTING_OIL = 3500
 #: and a field keeps this far (tiles) from every start
 SEA_LAKE_MIN = 60
 SEA_FIELD_KEEP = 14
+#: rich oil fields (map generator 8, section 102; ``OilField.rich``): the contested ones in
+#: the middle of the map hold more oil and a rig pumps it faster
+RICH_FIELD_RESERVE_MULT = 2.0
+RICH_FIELD_PUMP_MULT = 1.5
 OIL_FIELD_RESERVE = 30000        # oil per field before it runs dry (25 min for one rig)
 #: the field of view reaches at least the longest weapon range x this (5% further)
 SIGHT_RANGE_MARGIN = 1.05

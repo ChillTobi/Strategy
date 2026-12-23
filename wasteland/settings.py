@@ -45,8 +45,12 @@ def max_players(map_size) -> int:
 
 #: map type (New Game screen): how much of the land is mountains.  "mixed" is
 #: the classic generation (old saves regenerate exactly as before)
-MAP_TYPES = ("open", "mountain", "mixed")
-MAP_TYPE_NAMES = {"open": "Open land", "mountain": "Mountain", "mixed": "Mixed"}
+MAP_TYPES = ("open", "mountain", "mixed", "canyon", "crater", "city", "riverbed")
+MAP_TYPE_NAMES = {"open": "Open land", "mountain": "Mountain", "mixed": "Mixed",
+                  "canyon": "Canyon", "crater": "Crater", "city": "Ruined city",
+                  "riverbed": "Dry riverbed"}
+#: map themes (section 102): need map generator 8, older generators play them as "mixed"
+MAP_THEMES = ("canyon", "crater", "city", "riverbed")
 
 #: weather option: "sandstorm" sends a heavy sandstorm now and then (data.STORM_*)
 WEATHERS = ("clear", "sandstorm")

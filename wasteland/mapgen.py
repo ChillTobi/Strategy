@@ -41,7 +41,7 @@ from collections import deque
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import data
-from .settings import (HEIGHT_SCALE, MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_EXTRA_FIELDS,
+from .settings import (HEIGHT_SCALE, MAP_SIZES, MAP_THEMES, MAP_TYPES, MAX_PLAYERS, RESOURCE_EXTRA_FIELDS,
                        RESOURCE_LEVELS, RESOURCE_RESERVE_MULT, TILE, WATER_GEN3, WATER_LEVELS)
 
 # ---------------------------------------------------------------------------
@@ -79,6 +79,14 @@ SPEED_MULT: Dict[int, float] = {ROAD: 1.15, SAND: 0.9, RUBBLE: 0.75, BRIDGE: 1.1
 #: ground speed on a railway tile (``GameMap.rail``, generator 4+), whatever
 #: the tile below; the holder of a train station gets data.RAIL_HOLDER_MULT more
 RAIL_SPEED_MULT = 1.2
+#: scenery (``GameMap.scenery``, generator 8+, section 102): an overlay over the tile below,
+#: which keeps its kind (SAND / DIRT / ROCK): light obstacles, passable and buildable, that
+#: only slow ground units down
+SCENERY_NONE, SCENERY_DUNE, SCENERY_FOREST, SCENERY_WRECKS = range(4)
+SCENERY_NAMES: Dict[int, str] = {SCENERY_DUNE: "dunes", SCENERY_FOREST: "dead forest",
+                                 SCENERY_WRECKS: "wreck field"}
+#: ground speed factor per scenery kind, on top of the tile's own
+SCENERY_SPEED: Tuple[float, ...] = (1.0, 0.8, 0.75, 0.7)
 
 #: plateaus (generator 4+): world z per level; a level-L top is drawn
 #: LEVEL_Z * L * HEIGHT_SCALE px higher on screen.  Keep LEVEL_Z * MAX_LEVEL *
@@ -102,7 +110,10 @@ assert MAX_LIFT <= TILE
 #: keeps all its water joined for ships (high bridges, shallow fords; section 67);
 #: 7: "lakes" joins its lakes by real water channels, small ponds dry up
 #: (section 68).
-GENERATOR_VERSION = 7
+#: 8: the fairest of several candidate maps (``GameMap.variant``), home oil fields at the
+#: same distance for everybody, more and rich mid-map fields, several routes between the
+#: bases, map themes, scenery (dunes, dead forests, wreck fields) (section 102).
+GENERATOR_VERSION = 8
 #: section 68: "lakes" ponds smaller than this (tiles, not of the lake /
 #: river network) dry up; channels are this wide (disc radius, tiles), keep
 #: this far from the starts and get this many tries round a land cut
@@ -156,6 +167,8 @@ class OilField:
         #: deep field: rigs pump more after the "drill_improvement" upgrade
         #: (decided by :func:`mark_deep_fields`, not part of the generation)
         self.deep = False
+        #: rich field (generator 8, section 102): a bigger reserve, pumped faster
+        self.rich = False
         tile_set = set(self.tiles)
         #: top-left tiles where a 2x2 oil rig fits entirely on this field
         self.rig_spots: List[Tuple[int, int]] = [
@@ -188,6 +201,8 @@ class OilField:
              "capacity": self.capacity, "deep": self.deep}
         if self.offshore:
             d["offshore"] = True
+        if self.rich:
+            d["rich"] = True
         return d
 
     @classmethod
@@ -198,6 +213,7 @@ class OilField:
                 offshore=bool(d.get("offshore", False)))
         f.capacity = float(d.get("capacity", f.reserve))
         f.deep = bool(d.get("deep", False))
+        f.rich = bool(d.get("rich", False))
         return f
 
     def __repr__(self) -> str:
@@ -506,6 +522,11 @@ class GameMap:
         #: offshore field id per tile (generator 4+; -1 = none), see offshore_at
         self._offshore_of = [-1] * (width * height)
         self.water = "normal"           # settings.WATER_LEVELS (generator 2+)
+        #: generator 8+: which candidate map the fairness check kept (saved, so a loaded
+        #: game builds exactly this one and never compares again)
+        self.variant = 0
+        #: scenery overlay per tile (SCENERY_*), see :data:`SCENERY_SPEED`
+        self.scenery = bytearray(width * height)
         self.generator = 1              # see GENERATOR_VERSION
         self.bridges: List[Bridge] = []
         self._bridge_of = [-1] * (width * height)
@@ -568,7 +589,12 @@ class GameMap:
     def speed_mult(self, tx: int, ty: int) -> float:
         if 0 <= tx < self.width and 0 <= ty < self.height and self.rail[ty * self.width + tx]:
             return RAIL_SPEED_MULT
-        return SPEED_MULT.get(self.tile(tx, ty), 1.0)
+        v = SPEED_MULT.get(self.tile(tx, ty), 1.0)
+        if 0 <= tx < self.width and 0 <= ty < self.height:
+            s = self.scenery[ty * self.width + tx]
+            if s:
+                v *= SCENERY_SPEED[s]
+        return v
 
     def level_at(self, tx: int, ty: int) -> int:
         """Plateau level of a tile (0 outside the map / on flat maps); a RAMP
@@ -815,6 +841,8 @@ class GameMap:
         if self.generator != 1:
             d["generator"] = self.generator
             d["water"] = self.water
+        if self.generator >= 8:
+            d["variant"] = self.variant
         return d
 
     @classmethod
@@ -823,7 +851,8 @@ class GameMap:
                          resources=d.get("resources", "mid"),
                          map_type=d.get("map_type", "mixed"),
                          water=d.get("water", "normal"),
-                         generator=int(d.get("generator", 1)))
+                         generator=int(d.get("generator", 1)),
+                         variant=int(d.get("variant", 0)))
         for f, r in zip(m.oil_fields, d.get("reserves", [])):
             f.reserve = float(r)
         for f, c in zip(m.oil_fields, d.get("capacities", [])):
@@ -834,7 +863,8 @@ class GameMap:
     @classmethod
     def generate(cls, seed: int, size, num_players: int = 2,
                  resources: str = "mid", map_type: str = "mixed",
-                 water: str = "normal", generator: int = 1) -> "GameMap":
+                 water: str = "normal", generator: int = 1,
+                 variant: Optional[int] = None) -> "GameMap":
         """Generate the map for ``seed`` and ``size`` (tiles, or a MAP_SIZES key).
 
         ``num_players`` (1 .. ``settings.MAX_PLAYERS``): one start per player.
@@ -874,6 +904,8 @@ class GameMap:
         if resources not in RESOURCE_LEVELS:
             resources = "mid"
         generator = max(1, min(GENERATOR_VERSION, int(generator)))
+        if generator < 8 and map_type in MAP_THEMES:
+            map_type = m.map_type = "mixed"
         if generator == 1 or water not in WATER_LEVELS:
             water = "normal"
         if generator < 4 and water in WATER_GEN3:
@@ -884,7 +916,24 @@ class GameMap:
                    water=water, generator=generator).run()
         mark_deep_fields(m)
         place_barrels(m)
+        if generator >= 8:
+            place_scenery(m)
         return m
+
+
+def place_scenery(m: GameMap) -> None:
+    from .mapscenery import place_scenery as place
+    place(m)
+
+
+def apply_theme(g: "_Generator") -> None:
+    from .mapthemes import apply_theme as apply
+    apply(g)
+
+
+def carve_routes(g: "_Generator") -> None:
+    from .mapthemes import carve_routes as carve
+    carve(g)
 
 
 def place_barrels(m: GameMap) -> None:
@@ -1068,6 +1117,11 @@ MAP_TYPE_TERRAIN: Dict[str, Tuple[float, float, float, float]] = {
     "mixed": (1.0, 1.0, 0.86, 0.74),
     "open": (0.3, 0.7, 0.90, 0.72),
     "mountain": (2.6, 0.9, 0.86, 0.74),
+    # themes (generator 8, section 102): the noise below the theme's own shapes
+    "canyon": (1.0, 0.5, 0.86, 0.74),
+    "crater": (0.6, 0.7, 0.86, 0.74),
+    "city": (0.5, 0.7, 0.88, 0.74),
+    "riverbed": (0.6, 0.5, 0.88, 0.70),
 }
 
 #: rounds of the classic ``ensure_connectivity`` loop (kept for "mixed" maps
@@ -2896,9 +2950,13 @@ class _Generator:
             self.add_islands()
         if wet:
             self._shores()
+        if self.generator >= 8:
+            apply_theme(self)           # section 102: canyon, crater, riverbed (and the city)
         if self.generator >= 4:
             self.place_plateaus()
         self.place_cities()
+        if self.generator >= 8:
+            carve_routes(self)          # section 102: several ways between the bases
         self.clear_starts()
         self.place_oil()
         self.cleanup_fragments()
