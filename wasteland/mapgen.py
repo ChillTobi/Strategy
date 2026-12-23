@@ -1317,6 +1317,10 @@ _LM_BAD_LUT = bytes(0 if t in _LM_GOOD else 1 for t in range(256))
 _LM_MOUNTAIN_MAX = 0.35
 #: a station may cut through more mountain (like its railway)
 STATION_MOUNTAIN_MAX = 0.6
+#: generator 8 (section 102): a compound / a station may clip the edge of a route between the
+#: bases with at most this share of its rect and ring (too little to stand across a pass)
+_LM_ROUTE_MAX = 0.2
+STATION_ROUTE_MAX = 0.3
 #: jitter (tiles) a symmetric copy may move to a free spot
 _PLATEAU_JITTER = ((0, 0), (2, 0), (-2, 0), (0, 2), (0, -2), (2, 2), (-2, -2), (2, -2), (-2, 2),
                    (3, 0), (-3, 0), (0, 3), (0, -3))
@@ -5651,12 +5655,11 @@ class _Generator:
         bad_lut = _LM_BAD_LUT
         bad = [1 if (bad_lut[t[i]] or prot[i] or om[i] or kw[i] or lv[i]) else 0
                for i in range(n * n)]
-        if self.route_mask is not None:       # (section 102: the corridors stay open)
-            bad = [b | r for b, r in zip(bad, self.route_mask)]
         mnt = [1 if v == MOUNTAIN else 0 for v in t]
         self.sat_bad = self._sat(bad)
         self.sat_rail = self._sat(self.rail)
         self.sat_mnt = self._sat(mnt)
+        self.sat_route = self._sat(self.route_mask) if self.route_mask is not None else None
         self.sat_reach = self._sat(self.lm_reached)
 
     def _sat(self, vals) -> List[int]:
@@ -5704,6 +5707,9 @@ class _Generator:
         if not self._sat_sum(self.sat_reach, x0, y0, w, h):
             return False
         if self._sat_sum(self.sat_mnt, x0, y0, w, h) > _LM_MOUNTAIN_MAX * w * h:
+            return False
+        if (self.sat_route is not None
+                and self._sat_sum(self.sat_route, x0, y0, w, h) > _LM_ROUTE_MAX * w * h):
             return False
         for bx0, by0, bx1, by1 in self.lm_boxes:
             if x0 < bx1 and bx0 < x0 + w and y0 < by1 and by0 < y0 + h:
@@ -6531,18 +6537,21 @@ class _Generator:
         n, t, route = self.n, self.t, self.route_mask
         if tx < 3 or ty < 3 or tx + W > n - 3 or ty + H > n - 3:
             return False
-        reach = mnt = 0
+        reach = mnt = on_route = 0
         for y in range(ty - 1, ty + H + 1):
             for x in range(tx - 1, tx + W + 1):
                 i = y * n + x
                 tt = t[i]
                 if (_LM_BAD_LUT[tt] or self.protect[i] or self.oil_mark[i] or self.lm_mask[i]
-                        or self.keep_water[i] or self.levels[i] or self.rail[i]
-                        or route is not None and route[i]):
+                        or self.keep_water[i] or self.levels[i] or self.rail[i]):
                     return False
+                if route is not None:
+                    on_route += route[i]
                 reach += self.lm_reached[i]
                 mnt += tt == MOUNTAIN
         if not reach or mnt > mnt_max * (W + 2) * (H + 2):
+            return False
+        if on_route > STATION_ROUTE_MAX * (W + 2) * (H + 2):
             return False
         return self._lm_far_enough(tx, ty, W, H)
 

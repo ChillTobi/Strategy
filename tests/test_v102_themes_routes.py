@@ -166,15 +166,16 @@ def test_routes_are_turned_copies(monkeypatch, players):
                 assert m.tiles[int(y) * m.width + int(x)] != MOUNTAIN
 
 
-def test_no_plateau_or_landmark_on_a_route(monkeypatch):
+def test_no_plateau_or_landmark_across_a_route(monkeypatch):
     seen = _generators(monkeypatch)
     for players in (2, 3):
         m = GameMap.generate(11, "large", players, map_type="mountain", generator=8)
         mask = seen[-1].route_mask
         for lm in m.landmarks:
             if lm.kind != "nuclear":
-                assert not any(mask[y * m.width + x] for y in range(lm.ty, lm.ty + lm.h)
-                               for x in range(lm.tx, lm.tx + lm.w))
+                on = sum(mask[y * m.width + x] for y in range(lm.ty - 1, lm.ty + lm.h + 1)
+                         for x in range(lm.tx - 1, lm.tx + lm.w + 1))
+                assert on <= 0.3 * (lm.w + 2) * (lm.h + 2)
         assert not any(a and b for a, b in zip(mask, m.levels))
 
 
