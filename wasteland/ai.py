@@ -550,6 +550,15 @@ FLEET_SWEEP_PAUSE = 45.0        # s at home between two patrols
 AA_POST_KEEP = 240.0            # s after the last enemy aircraft all ``aa_posts`` Longbows stay
                                 # fortified (later one stands guard: section 84)
 AA_TRAIN_GAP = 45.0             # s between two Longbows trained for the posts
+#: section 93: a finished harbor below this share of its hp is repaired at once
+#: (by up to ``HARBOR_CREWS`` bulldozers, before the next building is started),
+#: once no enemy ship has been at it for ``HARBOR_CALM_S``
+HARBOR_URGENT_HP = 0.5
+HARBOR_CREWS = 2
+HARBOR_CALM_S = 10.0
+#: section 93: armed enemy ships at an own harbor count for this long after they
+#: were last seen there / last shot at it (the first warship comes first)
+HARBOR_RAID_KEEP = 180.0
 #: known enemy buildings that send aircraft: one Longbow stands guard at once
 AIR_BASES = ("heliport", "airfield")
 OUTPOST_AFTER = 360.0           # earliest outpost
@@ -787,7 +796,7 @@ FIRE_ROLES = frozenset(r for (_f, r), d in data.UNITS.items()
 REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
                      "vehicle_factory": 2.0, "oil_rig": 1.6, "barracks": 1.5,
                      "cannon_tower": 1.5, "flak_tower": 1.3, "light_tower": 1.3,
-                     "concrete_wall": 0.3}
+                     "harbor": 2.0, "concrete_wall": 0.3}
 #: with this much oil the AI also buys upgrades it has no special use for
 #: (in this order)
 SPARE_OIL = 4000.0
@@ -1040,6 +1049,7 @@ class AIController:
         self.threats: List[int] = []                 # enemy ids threatening the base
         self.threat_pos: Optional[Tuple[float, float]] = None
         self.threat_t = -1e9                         # last time a threat was seen
+        self.dry_threat_t = -1e9                     # ... one that is no ship (section 93)
         self.enemy_guess: Tuple[float, float] = self._initial_enemy_guess()
         self.search_done: List[int] = []             # oil field ids already searched
         self.own_rigs: Dict[int, int] = {}           # field id -> own rig id
@@ -1953,6 +1963,7 @@ class AIController:
         hq = self._hq()
         threats: Dict[int, object] = {}
         blind: Optional[Tuple[float, float]] = None
+        blind_dry = False                   # (... by a hidden attacker that is no ship)
         # 1) property that lost hp: the attacker is a threat (seen or not)
         new_mem: Dict[int, float] = {}
         wave_ids = set(self.wave)
@@ -1963,6 +1974,13 @@ class AIController:
             new_mem[e.id] = e.hp
             if last is not None and e.hp < last - 0.5:
                 att = w.get(getattr(e, "last_attacker", None))
+                if e.kind == "building" and e.role == "harbor" and att is not None and \
+                        att.alive and att.kind == "unit" and att.defn.naval and \
+                        w.hostile(att.owner, self.pid) and \
+                        _dist(att.x, att.y, e.x, e.y) < FLEET_GUARD_TILES * TILE:
+                    # (section 93: a ship shot at the harbor - one that is still
+                    # afloat and near: ``last_attacker`` outlives the shot)
+                    self.navy["foe_t"] = self.time
                 # (any own building or unit that is hit, not only workers: an
                 # attacked guard or outpost counts too; 16 tiles reach artillery
                 # and rocket trucks as well)
@@ -1972,9 +1990,11 @@ class AIController:
                         # a camouflaged sniper: its position is unknown, the
                         # army can only go where the damage happened
                         blind = (e.x, e.y)
+                        blind_dry = blind_dry or not self._is_ship(att)
                     else:
                         threats[att.id] = att
         self.hp_memory = new_mem
+        self._watch_harbor(own_b)
         # 2) visible enemies inside the base / next to outlying buildings
         if own_b:
             if hq is not None:
@@ -2003,6 +2023,8 @@ class AIController:
         self.threats = list(threats)
         if threats:
             self.threat_t = self.time
+            if any(not self._is_ship(e) for e in threats.values()):
+                self.dry_threat_t = self.time
             # threat position: the threat closest to the base core
             bx, by = self._base_centre()
             t = min(threats.values(), key=lambda e: _dist(e.x, e.y, bx, by))
@@ -2010,6 +2032,16 @@ class AIController:
         elif blind is not None:
             self.threat_t = self.time
             self.threat_pos = blind
+        if blind_dry:
+            # (a hidden sniper is no ship - also when ships threaten the base in
+            # the same look; a U-Boat under water is one: section 93)
+            self.dry_threat_t = self.time
+
+    @staticmethod
+    def _is_ship(e) -> bool:
+        """Is threat ``e`` a ship?  While nothing but ships threatens the base
+        the army cannot help: the first warship is saved for (section 93)."""
+        return e.kind == "unit" and bool(e.defn.naval)
 
     # ==================================================================
     # ECONOMY
@@ -2054,6 +2086,7 @@ class AIController:
                 del self.site_attempts[sid]
         self.planned = self._next_build(own_b)
         home = self._home_comp() if self._land_split() else 0
+        idle = self._rescue_harbor(dozers, idle, own_b)
         for d in idle:
             # 0) cut off from home by a fallen bridge (section 32): rebuild
             # the way back first; never send it to work across the water
@@ -7449,10 +7482,48 @@ class AIController:
                 if spot is not None:
                     w.cmd_move([b.id], spot[0], spot[1])
 
+    def _watch_harbor(self, own_b) -> None:
+        """Section 93, every think: remember when armed enemy ships were last at
+        an own harbor, a site included (``navy["foe_t"]``: one seen within
+        ``FLEET_GUARD_TILES`` of it; :meth:`_detect_threats` adds one that shot at
+        it)."""
+        w = self.world
+        for hb in own_b:
+            if hb.role == "harbor" and hb.alive and any(
+                    e.kind == "unit" and e.defn.naval and e.weapons
+                    for e in w.visible_enemies(self.pid, hb.x, hb.y, FLEET_GUARD_TILES * TILE)):
+                self.navy["foe_t"] = self.time
+                break
+
+    def _harbor_foe_age(self) -> float:
+        """Seconds since armed enemy ships were last at an own harbor
+        (:meth:`_watch_harbor`; never: a very long time)."""
+        t = self.navy["foe_t"]
+        return self.time - t if t >= 0.0 else 1e9
+
+    def _harbor_raided(self) -> bool:
+        """Section 93: were armed enemy ships at an own harbor within the last
+        ``HARBOR_RAID_KEEP`` s?"""
+        return self._harbor_foe_age() < HARBOR_RAID_KEEP
+
+    def _warship_first(self, queued) -> bool:
+        """Section 93: enemy warships are at the harbor and the AI has had no
+        warship yet - its first one comes before the landing craft and is saved
+        for at once.  Only the first one ever, and not before the profile's
+        ``navy_after``."""
+        role = self._warship_role()
+        if role is None or int(self.prof.get("warships", 0)) <= 0 or \
+                self.time < self.prof["navy_after"] or not self._harbor_raided() or \
+                self._harbor() is None or not self._navy_wanted():
+            return False
+        self._sync_warships()
+        return self.navy["warships_built"] == 0 and not queued(role)
+
     def _train_boats(self, reserve, defending, queued, free_producer) -> bool:
         """Island mode with a harbor: keep ``boats`` landing craft.  The first
         one is saved for; more come from spare oil; a lost one is replaced
-        after ``heavy_gap``.  True when the army should wait for the oil."""
+        after ``heavy_gap``; with enemy warships about the first warship comes
+        first (section 93).  True when the army should wait for the oil."""
         w = self.world
         if defending or not self._island_mode():
             return False
@@ -7465,6 +7536,8 @@ class AIController:
             return False
         if not self._sea_route():
             return False
+        if self._warship_first(queued) and free_producer(self._warship_role()) is not None:
+            return False                # (enemy warships at the harbor: section 93)
         b = free_producer("landing_craft")
         if b is None:
             return False
@@ -7696,18 +7769,32 @@ class AIController:
         useful (Islands: after the first landing craft).  The first two are
         saved for once the army stands, further ones need spare oil
         (+ ``WARSHIP_SPARE``); a lost one is replaced after ``warship_gap``.
-        Never while defending.  True when one was ordered or the army waits
-        for the oil."""
+        Never while defending.  Section 93, enemy warships at the harbor and no
+        warship built yet (:meth:`_warship_first`): the first one comes before
+        the landing craft and is saved for at once - also while the base
+        defends itself, as long as nothing but ships threatens it (the army
+        cannot reach them) and at least 4 fighters stand.  True when one was
+        ordered or the army waits for the oil."""
         w = self.world
         want = int(self.prof.get("warships", 0))
         role = self._warship_role()
-        if want <= 0 or defending or role is None or self._harbor() is None:
+        if want <= 0 or role is None or self._harbor() is None:
             return False
+        first = self._warship_first(queued)
+        if defending:
+            if not first or self.time - self.dry_threat_t < 8.0:
+                return False            # (an enemy on the ground or in the air: the army first)
+            _, _, combat = self._classify_units()
+            if sum(1 for u in combat if self._is_fighter(u)) < 4:
+                return False            # (overrun: every drop of oil goes to the army)
         if not self._navy_wanted():
             return False
         self._sync_warships()
-        if self._island_mode() and not self.boats and int(self.prof.get("boats", 0)) > 0:
-            return False                # (the landing craft come first)
+        if self._island_mode() and not self.boats and int(self.prof.get("boats", 0)) > 0 and \
+                not first and self.time >= self.boat_next_t:
+            # (the landing craft come first - unless enemy warships are at the harbor
+            # or a lost landing craft cannot be replaced yet: section 93)
+            return False
         have = len(self.warships)
         q = queued(role)
         if self._island_mode() and have >= 1 and self.time >= self.boat_next_t and \
@@ -7727,9 +7814,9 @@ class AIController:
         if self.sea_crane is not None and any(self._sea_rig_of(f) is None for f in self.sea_fids):
             # (section 84: the crane is up for a sea oil rig - the income comes first)
             spare -= data.building_def(self.faction, "sea_oil_rig").cost
-        if have + q < min(FLEET_RAID_MIN, want) and (
+        if first or (have + q < min(FLEET_RAID_MIN, want) and (
                 self._army_ready() or (have + q == 0 and self.navy["warships_built"] == 0 and
-                                       self._save_for_big(self.prof["navy_after"]))):
+                                       self._save_for_big(self.prof["navy_after"])))):
             if spare < cost:
                 return True             # save up for the first two (a raid needs them)
         elif spare < cost + WARSHIP_SPARE:
@@ -9612,6 +9699,33 @@ class AIController:
         return False
 
     # -- bulldozer repairs -------------------------------------------------
+    def _rescue_harbor(self, dozers, idle, own_b) -> list:
+        """Section 93: a finished harbor below ``HARBOR_URGENT_HP`` is repaired at
+        once by idle bulldozers - before the next building is started and
+        although one is being saved for (the ships cannot do without it).  Up to
+        ``HARBOR_CREWS`` of them, one bulldozer always stays free for the
+        building.  Never into a fight (no armed enemy seen within 8 tiles, no
+        enemy ship at the harbor for ``HARBOR_CALM_S``), only with
+        ``BUILDING_REPAIR_MIN_OIL``.  Returns the bulldozers still idle."""
+        w = self.world
+        hb = next((b for b in own_b if b.role == "harbor" and b.complete and b.alive
+                   and b.hp < HARBOR_URGENT_HP * b.max_hp), None)
+        if hb is None or w.players[self.pid].oil < BUILDING_REPAIR_MIN_OIL or \
+                self._harbor_foe_age() < HARBOR_CALM_S or \
+                self._enemy_armed_near(hb.x, hb.y, 8 * TILE):
+            return idle
+        crews = sum(1 for d in dozers if d.order == "repair_building" and d.fix_id == hb.id)
+        want = min(HARBOR_CREWS, len(dozers) - 1)      # (a lone bulldozer stays free)
+        free = [d for d in idle if d.carried_by is None
+                and w.building_repairable(hb, d) and not self._dozer_cut_off(d, hb.x, hb.y)
+                and not self._enemy_armed_near(d.x, d.y, 7 * TILE)]
+        free.sort(key=lambda d: (_dist(d.x, d.y, hb.x, hb.y), d.id))
+        for d in free[:max(0, want - crews)]:
+            if w.cmd_repair_building([d.id], hb.id):
+                self.building_repairs += 1
+                idle = [i for i in idle if i is not d]
+        return idle
+
     def _repair_building(self, dozer, own_b) -> bool:
         """Send an idle bulldozer to repair the most important damaged building.
 
@@ -12444,6 +12558,7 @@ class AIController:
             "threats": list(self.threats),
             "threat_pos": list(self.threat_pos) if self.threat_pos else None,
             "threat_t": self.threat_t,
+            "dry_threat_t": self.dry_threat_t,
             "med_t": self.med_t,
             "enemy_guess": list(self.enemy_guess),
             "focus_pid": self.focus_pid,
@@ -12659,6 +12774,7 @@ class AIController:
         ai.threats = [int(i) for i in d.get("threats", [])]
         ai.threat_pos = tup(d.get("threat_pos"))
         ai.threat_t = float(d.get("threat_t", -1e9))
+        ai.dry_threat_t = float(d.get("dry_threat_t", ai.threat_t))
         ai.med_t = float(d.get("med_t", 0.0))
         ai.enemy_guess = tup(d.get("enemy_guess")) or ai.enemy_guess
         fp = d.get("focus_pid")
@@ -13197,6 +13313,8 @@ MORTAR_STATS = ("trains", "posts", "fortifies", "leaves", "seats", "seat_fails",
 #: statistics of the AI's navy (section 60; saved under "navy")
 NAVY_COUNTERS = ("warships_built", "warship_losses", "raids", "sweeps", "escorts",
                  "attack_orders",
+                 # section 93: last time armed enemy ships were at an own harbor
+                 "foe_t",
                  "repairs", "mines_laid", "first_ship_t", "first_fire_t",
                  # section 62: tanker escorts (assignments, escort seconds,
                  # engage orders, alerts, escorted tankers lost, first escort)
