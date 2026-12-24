@@ -640,6 +640,8 @@ def update(u, world, dt: float, scan: bool) -> None:
         _update_field_out(u, world, d, dt)
     if st in GROUND or st in FIELD_GROUND:
         u.target_id = None
+    if u.gs_state not in (AIR, RETURN, HOLD) or u.target_id is None:
+        u.gs_guns = []
 
 
 #: flare reload time and range of a helicopter (section 102)
@@ -1205,7 +1207,68 @@ def take_oil(u, amount: float) -> float:
     return used
 
 
+def _cannon_target(e) -> bool:
+    """Work for the cannon: buildings, ships, heavy and medium vehicles; the rest (infantry
+    and light vehicles) is the gatling's."""
+    return e.kind == "building" or e.defn.naval or e.defn.armor in ("heavy", "medium")
+
+
+def _gatling_target(e) -> bool:
+    return not _cannon_target(e)
+
+
+def _gun_ok(u, world, e) -> bool:
+    from .entities import gap
+    return (e is not None and e.alive and world.hostile(e.owner, u.owner) and u.can_attack(e)
+            and not (e.kind == "unit" and e.hidden) and world.is_visible_to(e, u.owner)
+            and gap(u, e) <= u.reach_vs(world, e))
+
+
 def _aim(u, world, scan: bool, allowed: bool, follow) -> None:
+    """:func:`_aim_main`, then a target for each gun (section 107): the best of the kind it is
+    made for in reach, else the main target.  Guns that are not ``allowed`` to pick for
+    themselves only shoot at the main target."""
+    _aim_main(u, world, scan, allowed, follow)
+    main = world.get(u.target_id) if u.target_id is not None else None
+    if u.defn.bomber is not None or main is None:
+        u.gs_guns = []
+        return
+    old = u.gs_guns
+    guns = []
+    for i, w in enumerate(u.weapons):
+        suits = _cannon_target if w.id == "gunship_cannon" else _gatling_target
+        pick = main
+        if allowed and not (suits(main) and _gun_ok(u, world, main)):
+            cur = world.get(old[i]) if i < len(old) and old[i] is not None else None
+            if cur is not None and cur is not main and suits(cur) and _gun_ok(u, world, cur):
+                pick = cur
+            elif scan:
+                pick = world.find_target(u, only=suits) or main
+        guns.append(pick.id)
+    u.gs_guns = guns
+
+
+def fire_guns(u, world, dt: float, can_fire: bool = True) -> None:
+    """``Unit.update_weapons`` of a Gunship: every side gun swivels to its own target."""
+    from .entities import gap
+    cds = u.cooldowns
+    for i, w in enumerate(u.weapons):
+        cds[i] = max(0.0, cds[i] - dt)
+        t = world.get(u.gs_guns[i]) if i < len(u.gs_guns) else None
+        if (not can_fire or cds[i] > 0.0 or t is None or not t.alive or u.ammo <= 0
+                or (t.kind == "unit" and t.hidden and world.hostile(t.owner, u.owner))
+                or not u.weapon_hits(w, t) or gap(u, t) > u.weapon_reach(world, w, t)
+                or world.line_blocked(u, w, t.x, t.y, t)):
+            continue
+        world.fire(u, w, t)
+        cds[i] = w.cooldown
+        u.last_fire = world.time
+        u.ammo -= 1
+        if u.ammo <= 0:
+            world.emit("ammo_empty", pid=u.owner, id=u.id, x=u.x, y=u.y)
+
+
+def _aim_main(u, world, scan: bool, allowed: bool, follow) -> None:
     """Pick what to shoot: the followed target when it can be hit, else the best enemy in
     reach - the latter only when ``allowed`` (auto attack: in the battle zone, or AUTO ATTACK
     on its way) and on a ``scan`` tick; without it a gunship holds its fire unless it was

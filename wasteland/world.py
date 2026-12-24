@@ -8549,7 +8549,8 @@ class World(StormMixin, BridgeMixin):
                 if spot is not None:
                     e.dock = spot
 
-    def find_target(self, ent: Entity, radius: Optional[float] = None) -> Optional[Entity]:
+    def find_target(self, ent: Entity, radius: Optional[float] = None,
+                    only=None) -> Optional[Entity]:
         """Best visible enemy ``ent`` can hit, within weapon range (or ``radius``).
 
         Targets inside the minimum range (lobbed weapons, a fortified
@@ -8558,6 +8559,7 @@ class World(StormMixin, BridgeMixin):
         Units with a magazine (the Hawk) skip targets their weapons barely
         hurt (``data.AMMO_MIN_EFF``); a unit holding fire picks nothing.
         The best target has the lowest :meth:`target_score` (section 14).
+        ``only(entity)`` narrows the choice (a Gunship's two guns, section 107).
         """
         if getattr(ent, "hold_fire", False) or not getattr(ent, "fire_on_sight", True):
             return None
@@ -8575,7 +8577,7 @@ class World(StormMixin, BridgeMixin):
         for e in self._query(ent.x, ent.y, rmax + TILE):
             if team[e.owner] == mine or not e.alive:
                 continue
-            if not ent.can_attack(e):
+            if not ent.can_attack(e) or (only is not None and not only(e)):
                 continue
             if e.kind == "building" and not e.defn.auto_target:
                 continue        # walls are only attacked on explicit orders
@@ -8768,6 +8770,12 @@ class World(StormMixin, BridgeMixin):
                 a = self.rng.uniform(0.0, 2.0 * math.pi)
                 r = self.rng.uniform(1.5, 2.5) * TILE
                 tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)
+        elif (weapon.id == "gunship_cannon" and target.kind == "unit" and target.is_infantry
+                and self.rng.random() < data.GUNSHIP_CANNON_INFANTRY_MISS):
+            # (section 107: the shell comes down beside them)
+            a = self.rng.uniform(0.0, 2.0 * math.pi)
+            r = self.rng.uniform(1.5, 2.5) * TILE
+            tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)
         if weapon.scatter > 0.0 and not weapon.homing:
             tx, ty = self.scatter_point(tx, ty, weapon.scatter)     # (section 76: mortar)
         shell_splash = None

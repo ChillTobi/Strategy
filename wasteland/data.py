@@ -250,6 +250,8 @@ SHELL_BLAST_RADIUS = 1.10
 # 30 % of the shells land 1.5 - 2.5 tiles beside the target
 TOWER_CANNON_INFANTRY_DAMAGE = 0.9
 TOWER_CANNON_INFANTRY_MISS = 0.3
+#: the Gunship's cannon (section 107): share of its shells at infantry that fly wide
+GUNSHIP_CANNON_INFANTRY_MISS = 0.30
 
 #: The Gunship's guns reach as far as a fortified Artillery (field cannon 6.0 x 2.1 = 12.6 tiles).
 GUNSHIP_GUN_RANGE = 6.0 * 2.1
@@ -1294,7 +1296,9 @@ _UNIT_BASE = {
                     gunship=GunshipDef(), factions=("raiders",),
                     description="Heavy four-engine propeller aircraft (a classic plane, no vertical take-off) with an incendiary side cannon (its hits burn on) and a gatling "
                                 "gun. Ordered to a point it circles it and shoots every "
-                                "ground unit and ship in reach (no aircraft). 144 s of fuel "
+                                "ground unit and ship in reach (no aircraft): the cannon "
+                                "prefers buildings, ships and heavier vehicles, the gatling "
+                                "infantry and light vehicles. 144 s of fuel "
                                 "and limited ammunition: it lands on its airfield and "
                                 "refuels for 800 oil. Medium armour; with the Flare "
                                 "Launcher upgrade ({airfield}) 2 flares (20 s reload each) "

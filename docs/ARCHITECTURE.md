@@ -6534,3 +6534,12 @@ mounts and overlays are unchanged. Tests: `tests/test_v106_building_ship_air_loo
   - `_UNDRESSED` buildings (harbour, sea rig, airfield, walls) only get the paint.
 - **Speed**: shadows skip parts thinner than 0.12 in models with more than 24 parts; construction
   sites skip the thin paint. The warm-up takes about as long as before.
+
+## 107. Gunship: a target per gun
+
+`gunship._aim` picks the main target (`target_id`) as before, then `Unit.gs_guns` (saved), one id per
+weapon: the cannon wants buildings, ships, heavy and medium armour, the gatling the rest
+(`World.find_target(only=...)`); without a suitable one in reach a gun takes the main target. While
+the guns are cold only the ordered target is shot at. `gunship.fire_guns` replaces
+`update_weapons`. `GUNSHIP_CANNON_INFANTRY_MISS` (30 %) of the shells at infantry land 1.5 to 2.5
+tiles off. Tests: `tests/test_v107_gunship_guns.py`.
