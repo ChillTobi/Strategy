@@ -12,6 +12,7 @@ from wasteland import ai as ai_mod
 from wasteland import data
 from wasteland.ai import AIController
 from wasteland.settings import SIM_DT, TILE
+from wasteland.world import World
 
 from test_v3_air import T, arena, run
 
@@ -244,6 +245,210 @@ def test_two_broke_sides_do_not_stand_still():
     play(w, ais, 420.0, lambda: w.game_over or all(
         p.stats["oil_harvested"] > g for p, g in zip(w.players, got)))
     assert w.game_over or all(p.stats["oil_harvested"] > g for p, g in zip(w.players, got))
+
+
+# -- (e) the last stand is one: everybody goes, and without any field left everything is sold --------
+def dry(diff="hard", **kw):
+    """A side without oil in the ground, broke for as long as a last stand needs."""
+    w, ai, harv = base(diff=diff, **kw)
+    only_fields(w, ai, lambda d: False)
+    w.time = 2000.0
+    sell(w, ai)
+    assert ai.broke_t == w.time and not ai._last_stand()
+    w.time += ai_mod.LAST_STAND_AFTER
+    return w, ai, harv
+
+
+def roles(w, pid=0):
+    return sorted(b.role for b in w.buildings_of(pid))
+
+
+def test_damaged_units_stay_in_the_last_wave():
+    for broke in (False, True):
+        w, ai, _ = dry()
+        if not broke:
+            ai.broke_t = None
+        men = [w.spawn_unit(0, "heavy", T(24 + 2 * i), T(24)) for i in range(4)]
+        for u in men:
+            u.hp = 0.1 * u.max_hp
+        ai.wave = [u.id for u in men]
+        ai.wave_size0 = 12
+        ai.wave_target = [T(44), T(44), None]
+        ai._think_military()
+        assert ai.wave == ([u.id for u in men] if broke else [])
+
+
+def test_posts_guards_and_the_outpost_join_the_last_wave():
+    w, ai, _ = dry(skip=[role for role, _, _ in BASE[1:]], dozers=0)
+    gun = w.spawn_unit(0, "cannon_truck", T(24), T(24))
+    flak = w.spawn_unit(0, "rocket_truck", T(27), T(24))
+    jeep = w.spawn_unit(0, "patrol_jeep", T(30), T(24))
+    man, scout = (w.spawn_unit(0, "soldier", T(24 + i), T(27)) for i in range(2))
+    ai.known_buildings, ai.wave_no, ai.next_attack_t = {}, 8, 0.0
+    ai.artillery, ai.artillery_t = {gun.id: [gun.x, gun.y]}, w.time + 100.0
+    ai.aa_posts = {flak.id: [flak.x, flak.y]}
+    ai.outpost = {"jeep": jeep.id, "snipers": [], "state": "post", "spot": [jeep.x, jeep.y],
+                  "t": w.time}
+    ai.escort, ai.scout_id = [man.id], scout.id
+    w.cmd_fortify([gun.id, flak.id], True)
+    broke_t, ai.broke_t = ai.broke_t, None
+    play(w, [], 8.0)
+    assert gun.fortify_state == flak.fortify_state == "fortified"
+    ai._think_military()
+    assert gun.id in ai.artillery and gun.fortify_state == "fortified"
+    ai.broke_t = broke_t
+    ai._think_military()
+    assert not ai.wave                                      # (it waits until they are folded up)
+    play(w, [ai], 20.0, lambda: bool(ai.wave))
+    assert {gun.id, flak.id, jeep.id, man.id, scout.id} <= set(ai.wave)
+    assert not ai.artillery and not ai.aa_posts and ai.outpost is None
+
+
+def test_nothing_is_saved_or_sold_for_a_refinery_without_a_field():
+    for oily in (True, False):
+        w, ai, _ = base(skip=("refinery",), oil=300.0)
+        f = min(w.map.land_fields(), key=lambda f: field_dist(ai, f))
+        w.spawn_building(0, "oil_rig", *f.rig_spots[0])
+        if not oily:
+            only_fields(w, ai, lambda d: False)
+        for _ in range(4):
+            sell(w, ai)
+            w.time += ai_mod.EMERGENCY_SELL_PAUSE
+        assert bool(ai.sold) == bool(ai.emergency_need) == oily
+        assert (plan(w, ai)[0] == "refinery") == ai._oil_left(w.buildings_of(0)) == oily
+        if not oily:
+            w.spawn_building(0, "refinery", 10, 4)
+            assert ai._wanted_harvesters() == 0
+
+
+def test_a_field_counts_only_where_this_side_could_pump():
+    w, ai, _ = base()
+    fields = sorted(w.map.land_fields(), key=lambda f: field_dist(ai, f))
+    for f in fields[1:]:
+        f.reserve = 0.0
+    assert ai._oil_left([])
+    rig = w.spawn_building(1, "oil_rig", *fields[0].rig_spots[0])       # somebody else's
+    assert not ai._oil_left([])
+    w.kill(rig)
+    assert ai._oil_left([])
+    fields[0].reserve, fields[-1].reserve = 0.0, 9000.0                 # next to the enemy
+    assert not ai._oil_left([])
+    rig = w.spawn_building(0, "oil_rig", *fields[-1].rig_spots[0])
+    assert ai._oil_left([rig])
+
+
+@pytest.mark.parametrize("diff", ["easy", "normal", "hard"])
+def test_the_last_stand_turns_the_base_into_fighters(diff):
+    w, ai, harv = dry(diff, harvesters=2, station=True, dozers=2, oil=60.0)
+    ai.next_attack_t = 1e9
+    w.spawn_building(0, "light_tower", 26, 12)
+    w.spawn_building(0, "science_center", 30, 16)
+    ai.planned, ai.planned_essential = "refinery", True
+    play(w, [ai], 330.0)
+    assert set(roles(w)) <= {"main_building", "barracks", "power_plant"} and "barracks" in roles(w)
+    assert not [u for u in w.units_of(0) if u.defn.can_harvest]
+    army = [u for u in w.units_of(0) if ai._is_fighter(u)]
+    assert len(army) >= 25
+    assert sum(u.role == "rocket_soldier" for u in army) >= 5           # (they bring walls down)
+
+
+def test_with_a_field_left_the_base_is_not_sold_out():
+    w, ai, _ = dry(oil=60.0, harvesters=2)
+    f = min(w.map.land_fields(), key=lambda f: field_dist(ai, f))
+    f.reserve = 9000.0
+    ai._rig_cache.clear()
+    assert ai._last_stand() and not ai._all_in(w.buildings_of(0))
+    play(w, [ai], 240.0, lambda: w.players[0].stats["oil_harvested"] > 0)
+    assert ai.sold <= 2 and "refinery" in roles(w) and "oil_rig" in roles(w)
+    assert not ai._last_stand()                             # an income ends it
+    # nobody got anything out of that field for ages: no hope either
+    w, ai, _ = dry(oil=60.0)
+    f = min(w.map.land_fields(), key=lambda f: field_dist(ai, f))
+    f.reserve = 9000.0
+    w.time = ai.broke_t + ai_mod.LAST_STAND_NO_HOPE
+    assert ai._all_in(w.buildings_of(0))
+
+
+def test_without_a_barracks_a_new_one_comes_first():
+    w, ai, _ = dry(skip=("barracks", "vehicle_factory"), dozers=0, oil=60.0)
+    ai.next_attack_t = 1e9
+    play(w, [ai], 240.0, lambda: any(ai._is_fighter(u) for u in w.units_of(0)))
+    assert "barracks" in roles(w) and any(ai._is_fighter(u) for u in w.units_of(0))
+
+
+def test_a_refund_does_not_end_the_last_stand_and_a_save_keeps_it():
+    w, ai, _ = dry()
+    assert ai._last_stand()
+    w.players[0].oil = ai_mod.LAST_STAND_OIL + 500.0
+    d = json.loads(json.dumps(ai.to_dict()))
+    assert ai._last_stand() and AIController.from_dict(w, d)._last_stand()
+    del d["last_on"], d["emergency_t"]                      # an older save
+    old = AIController.from_dict(w, d)
+    assert old.last_on is False and not old._last_stand()
+    w.players[0].oil = ai_mod.LAST_STAND_OFF_OIL
+    assert not ai._last_stand()
+
+
+def test_a_save_in_the_middle_of_the_sell_out_loses_nothing():
+    w, ai, _ = dry(harvesters=1, station=True, oil=60.0)
+    w.spawn_unit(0, "cannon_truck", T(24), T(24))
+    play(w, [ai], 60.0)
+    assert ai.last_on and ai.sold
+    d = json.loads(json.dumps(ai.to_dict()))
+    twin = AIController.from_dict(World.from_dict(json.loads(json.dumps(w.to_dict()))), d)
+    assert json.loads(json.dumps(twin.to_dict())) == d
+    assert twin.emergency_t == ai.emergency_t > 2000.0      # (else it would sell and leave early)
+    own = twin.world.buildings_of(0)
+    assert twin._all_in(own) and twin._trainer(own).id == ai._trainer(w.buildings_of(0)).id
+
+
+def test_the_last_wave_runs_at_a_gun_it_cannot_see_and_shoots_it_first():
+    w, ai, _ = dry()
+    hq = next(b for b in w.buildings_of(1))
+    w.spawn_unit(1, "bulldozer", hq.x - 3 * TILE, hq.y)
+    men = [w.spawn_unit(0, "rocket_soldier", hq.x - (12 + i % 3) * TILE, hq.y + (i // 3) * TILE)
+           for i in range(9)]
+    ai.known_buildings = {hq.id: ["main_building", hq.x, hq.y, 0, 0, hq.w, hq.h, w.time]}
+    ai.wave, ai.wave_size0 = [u.id for u in men], 9
+    ai.wave_target, ai.wave_prog_t = [hq.x, hq.y, hq.id], w.time
+    assert ai._last_stand() and ai._charge(men, men[0].x, men[0].y)
+    assert all(u.moving and ai_mod._dist(*u.goal, hq.x, hq.y) < 6 * TILE for u in men)
+    play(w, [ai], 10.0)
+    left = [u for u in men if u.alive]
+    assert left and hq.hp < hq.max_hp
+    assert all(u.target_id == hq.id for u in left if u.order == "attack")
+
+
+def test_two_sides_without_any_oil_fight_it_out():
+    """The frozen end of the review: no field holds oil, one side (with more to sell) has
+    fortified guns, both have buildings and nobody a full wave."""
+    w = field_arena()
+    ais = []
+    for pid, plan_ in enumerate((BASE, BASE_B)):
+        x0, y0 = ((22, 20), (40, 36))[pid]
+        for role, x, y in plan_:
+            w.spawn_building(pid, role, x, y)
+        if pid == 0:
+            w.spawn_building(0, "science_center", 30, 16)
+            w.spawn_building(0, "repair_station", 22, 14)
+            w.spawn_building(0, "vehicle_factory", 28, 22)
+        for i in range(2):
+            w.spawn_unit(pid, "bulldozer", T(x0 + i), T(y0))
+        for i in range(3):
+            u = w.spawn_unit(pid, "cannon_truck" if pid == 0 else "heavy", T(x0 + 2 * i), T(y0 + 2))
+            u.hp *= 0.25
+        w.players[pid].oil = 33.0
+        w.players[pid].is_ai = True
+        ais.append(AIController(w, pid, "hard"))
+        ais[pid].strict = True
+        ais[pid].wave_no, ais[pid].next_attack_t = 8, 0.0
+        ais[pid].broke_t = 1500.0
+    w.cmd_fortify([u.id for u in w.units_of(0) if u.role == "cannon_truck"], True)
+    for f in w.map.all_fields:
+        f.reserve = 0.0
+    w.time = 1800.0
+    play(w, ais, 1200.0, lambda: w.game_over)
+    assert w.game_over and w.winner in (0, 1)
 
 
 # -- harvesters for rich rigs -------------------------------------------------------------------------
