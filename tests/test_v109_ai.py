@@ -678,6 +678,116 @@ def test_what_buys_nothing_does_not_keep_the_base_from_being_sold():
     assert ai.sold == 1
 
 
+def test_the_repair_station_waits_for_the_vehicles_that_are_sold_on_it():
+    w, ai, harv = dry(harvesters=2, station=True, dozers=2, oil=0.0,
+                      skip=("refinery", "power_plant", "vehicle_factory", "com_station"))
+    cars = harv + [u for u in w.units_of(0) if u.role == "bulldozer"]
+    for u in cars:
+        u.hp -= 1.0                                         # repaired in a moment: it drives off
+    w.players[0].oil = 100.0
+    events = []
+    for _ in range(int(150.0 / SIM_DT)):
+        ai.update(SIM_DT)
+        w.update(SIM_DT)
+        ai.train_t = -1e9                                   # (what it buys is not the point)
+        events += [e["role"] for e in w.drain_events() if e["type"] == "sold" and e["pid"] == 0]
+    assert sorted(events[:4]) == sorted(u.role for u in cars) and events[4] == "repair_station"
+
+
+def test_one_vehicle_that_cannot_reach_the_pad_does_not_stop_the_others():
+    w, ai, harv = dry(harvesters=2, station=True, dozers=0, oil=0.0)
+    keep = ai._trainer(w.buildings_of(0))
+    assert ai._emergency_sell_harvester(all_in=True)
+    stuck = w.get(ai.emergency_harv[0])
+    other = next(h for h in harv if h is not stuck)
+    ai._to_pad = lambda u: u is not stuck and AIController._to_pad(ai, u)
+    w.cmd_stop([stuck.id])
+    assert not ai._emergency_sell_harvester(all_in=True)
+    assert ai.pad_tries == {stuck.id: [1, w.time + ai_mod.LAST_STAND_PAD_RETRY]}
+    assert ai._emergency_sell_harvester(all_in=True) and ai.emergency_harv[0] == other.id
+    ai2 = AIController.from_dict(w, json.loads(json.dumps(ai.to_dict())))
+    assert ai2.pad_tries == ai.pad_tries
+    # the station goes once nobody is left who might still get there
+    w.kill(other)
+    ai.emergency_harv = (None, 0.0)
+    for b in w.buildings_of(0):
+        if b.role != "repair_station" and b is not keep:
+            w.kill(b)
+    sell(w, ai)
+    assert "repair_station" in roles(w)
+    ai.pad_tries[stuck.id][0] = ai_mod.LAST_STAND_PAD_TRIES
+    sell(w, ai)
+    assert "repair_station" not in roles(w)
+
+
+def test_after_a_last_stand_the_repair_station_is_not_sold_first():
+    for last_t, first in ((None, "repair_station"), (900.0, "light_tower")):
+        w, ai, _ = base(harvesters=1, station=True, skip=("com_station",), oil=20.0)
+        w.spawn_building(0, "light_tower", 30, 22)
+        ai.last_t = last_t
+        before = roles(w)
+        sell(w, ai)
+        w.time += ai_mod.EMERGENCY_RIG_GRACE
+        sell(w, ai)
+        before.remove(first)
+        assert roles(w) == before
+
+
+def test_the_airfield_of_an_all_in_is_sold_last_even_with_a_plane():
+    w, ai, _ = dry(dozers=0, oil=20.0, skip=("refinery", "vehicle_factory", "com_station"))
+    w.spawn_building(0, "airfield", 24, 14)
+    h = w.spawn_unit(0, "light_heli", T(28), T(24))
+    own_b = w.buildings_of(0)
+    keep = ai._trainer(own_b)
+    ai.all_in_t = w.time
+    w.time += ai_mod.LAST_STAND_UNUSED + 1.0
+    assert "airfield" not in {b.role for b in ai._sellable(own_b, keep)}    # (others first)
+    for b in own_b:
+        if b.role not in ("barracks", "airfield"):
+            w.kill(b)
+    ai.train_t = w.time - 10.0
+    assert ai._sellable(w.buildings_of(0), keep) == []      # (while somebody is trained it stays)
+    ai.train_t = -1e9
+    w.time += ai_mod.LAST_STAND_IDLE
+    w.cmd_move([h.id], T(40), T(40))                        # (while it flies it stays, too)
+    sell(w, ai)
+    assert roles(w) == ["airfield", "barracks"] and ai.air_t == w.time
+    ai = AIController.from_dict(w, json.loads(json.dumps(ai.to_dict())))
+    w.cmd_stop([h.id])
+    w.time += ai_mod.LAST_STAND_IDLE
+    sell(w, ai)
+    assert "airfield" in roles(w)
+    w.time += 1.0
+    sell(w, ai)
+    assert roles(w) == ["barracks"] and w.players[0].oil > 20.0
+
+
+def test_a_last_wave_of_helicopters_flies_to_a_target_on_another_island():
+    w, ai = islands(faction="coalition")
+    hq = w.spawn_building(0, "main_building", 50, 40)
+    water.know(ai, hq)
+    x, y = hq.x - 14 * TILE, hq.y
+    fly = [w.spawn_unit(1, "light_heli", x, y + i * TILE) for i in range(3)]
+    man = w.spawn_unit(1, "soldier", T(12), T(30))
+    ai.wave_prog_t = w.time
+    assert ai._last_stand() and ai._charge(fly + [man], x, y)
+    assert all(ai_mod._dist(*u.goal, hq.x, hq.y) < 3 * TILE for u in fly)
+    assert ai_mod._dist(*man.goal, hq.x, hq.y) > 10 * TILE  # (on foot: only to the own shore)
+    ai.wave, ai.wave_size0 = [u.id for u in fly], 3
+    ai.wave_target = [hq.x, hq.y, hq.id]
+    play(w, [ai], 60.0, lambda: hq.hp < hq.max_hp)
+    assert hq.hp < hq.max_hp
+
+
+def test_the_last_charge_order_of_a_mutant_is_saved():
+    w, ai, _ = base()
+    ai.mutant_cmd_t = {7: 12.5}
+    d = json.loads(json.dumps(ai.to_dict()))
+    assert AIController.from_dict(w, d).mutant_cmd_t == {7: 12.5}
+    del d["mutant_cmd_t"]                                   # an older save
+    assert AIController.from_dict(w, d).mutant_cmd_t == {}
+
+
 def test_all_in_keeps_no_oil_for_a_missile():
     w, ai, _ = dry(oil=600.0)
     w.spawn_building(0, "missile_launcher", 30, 16)
