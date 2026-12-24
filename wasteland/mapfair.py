@@ -350,6 +350,15 @@ def cut_off(m: GameMap) -> int:
             + sum(not any(seen[i + d] for i in f for d in (-1, 1, -w, w)) for f in fields))
 
 
+def in_radiation(m: GameMap) -> int:
+    """How many oil fields reach into the radiation of a nuclear plant, where nobody can build
+    a rig (the plant had to leave the exact map centre)."""
+    hot = [(2 * sx + sw, 2 * sy + sh, int(4 * lm.radius * lm.radius))      # (in half tiles)
+           for lm in m.landmarks if lm.radius for sx, sy, sw, sh in (lm.site,)]
+    return sum(any((2 * x + 1 - cx) ** 2 + (2 * y + 1 - cy) ** 2 <= r2
+                   for cx, cy, r2 in hot for x, y in f.tiles) for f in m.oil_fields)
+
+
 def score(m: GameMap) -> int:
     """How unfair the finished map ``m`` is (0 = perfectly even): the weighted gaps of
     :func:`report` and ``ROUTE_PENALTY`` for neighbours joined by a single route."""

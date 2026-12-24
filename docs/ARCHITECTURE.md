@@ -3094,7 +3094,7 @@ slip past side fights and change sides after a failed attack. Tests:
   About 10 ms (giant, 300 px). `caption(size, map_type, num_players)` gives
   "Giant 196x196 - Mountain - 6 players".
 * **`preview.PreviewCache(max_maps=6, generate=None)`**: `request(seed, size, num_players,
-  resources, map_type) -> key` (`make_key` normalises), `get(key) -> GameMap | None`,
+  resources, map_type, water) -> key` (`make_key` normalises), `get(key) -> GameMap | None`,
   `pending(key)`, `error(key)`, `busy()`, `wait(key, timeout)` (tests), `surface(key, size_px,
   colors, num_players)` (cached `render_preview`, UI thread only), `clear()`. A daemon thread
   generates one map at a time; a request made meanwhile waits and a newer one replaces it
@@ -3103,7 +3103,8 @@ slip past side fights and change sides after a failed attack. Tests:
   in an LRU of `max_maps`. Nothing
   raises into the UI: a failed generation is stored as an error string and a new request
   retries. Debouncing option changes is the caller's job. The cached maps are shared and must
-  not be changed (a game generates its own map).
+  not be changed; a starting game takes its map out of the cache with `take` (section 102). A map
+  being generated that nobody wants any more is cancelled (`release(key)`: the screen is left).
 
 ## 26. Free-for-all with up to 6 players
 
@@ -6470,7 +6471,8 @@ of them plays as "mixed".
   home fields, to the third field and to the rich fields, building room round the start, distance
   to the enemies; plus a penalty for neighbours with fewer than two separate ways.
   `candidate_score` adds 40 without a rich field, 20 without a garrison ruin and 10000 if a start
-  or land field cannot be driven to (`mapfair.cut_off`); none of the three on islands.
+  or land field cannot be driven to (`mapfair.cut_off`); none of the three on islands. A field in
+  the radiation of the nuclear plant (`mapfair.in_radiation`) costs 10000 as well.
 * The search ends at `candidate_count` (`FAIR_CANDIDATES`, for more than two players also
   `FAIR_CANDIDATES_MORE`), at a score of `fair_enough(players)`, or after `FAIR_PATIENCE`
   candidates without a better one, unless the best is still over twice that score.

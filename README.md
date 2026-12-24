@@ -237,9 +237,10 @@ mountains are extruded, and everything casts shadows.
   vehicles and helicopters are repaired on its pad for a little oil.
 * **Map resources** (New Game screen: Low / Mid / High): how much oil the
   map holds. Mid gives 30000 oil per field and twice that in a **rich
-  field**; most maps have one or two of those near the middle. Low gives every
-  field 60% of that and one group of fields fewer (small maps usually lose
-  their rich fields, crater maps their third fields instead); High gives 160%
+  field**; most maps have some of those near the middle, the same share for
+  every player. Low gives every field 60% of that and one group of fields
+  fewer (small maps, and medium ones with 3 or 4 players, usually lose their
+  rich fields, crater maps their third fields instead); High gives 160%
   and one group more. Bigger maps have more fields. Every player
   keeps their two start fields; the terrain stays the same. The choice is
   saved with the game and remembered for the next one.
@@ -411,7 +412,8 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
   water layout (for example "High water: rivers across the map"); the box below
   describes your faction and what only it has.
 * **Left / Right** arrows cycle your faction, **Enter** starts the game,
-  **Esc** closes an open drop-down list or goes back. The setup (players,
+  **Esc** closes an open drop-down list or goes back. With a list open, **Up / Down**
+  and **Enter** pick an entry. The setup (players,
   factions, difficulties and map options) is remembered for the next game.
 
 ### Mouse
@@ -744,8 +746,8 @@ sits the storm out.
   full one drives to the refinery first. Oil
   barrels only show once you have explored their tile. Watch for enemies: the AI
   sends its spare tankers to barrels too.
-* Each oil field holds 30,000 oil, so a rig pumps it dry in about 17 minutes at
-  the earliest. A **rich** field holds 60,000 and is pumped 50% faster.
+* Each oil field holds 30,000 oil, so a rig pumps it dry in about 17 minutes
+  (faster with Drill Improvement or on Low resources). A **rich** field holds 60,000 and is pumped 50% faster.
   Expand to the fields in the middle of the map, and guard those rigs: the
   AI likes to raid them, and it sends an escort to claim them itself once
   its own fields run low.

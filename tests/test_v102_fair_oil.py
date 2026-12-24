@@ -516,3 +516,13 @@ def test_high_water_keeps_its_offshore_fields():
     for size, np_ in (("small", 2), ("medium", 2), ("medium", 4), ("large", 6)):
         for seed in (1, 6):
             assert len(gen(seed, size, np_, water="high").sea_fields) >= np_
+
+
+def test_no_oil_field_lies_in_the_radiation_of_the_plant():
+    """The plant may have to leave the exact centre, once towards a rich field: nobody could build
+    a rig there.  The check keeps another candidate."""
+    args = (1841100133, "large", 6, "mid", "crater", "lakes")
+    first = GameMap.generate(*args, generator=8, variant=0)
+    assert mapfair.in_radiation(first) == 1
+    assert mapgen.candidate_score(first) >= mapgen.CUT_OFF_PENALTY
+    assert mapfair.in_radiation(GameMap.generate(*args, generator=8)) == 0

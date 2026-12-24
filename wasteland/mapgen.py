@@ -1005,7 +1005,7 @@ FAIR_CANDIDATES = {"normal": {64: 6, 96: 7, 128: 6, 160: 6, 196: 5},
                    "high": {64: 6, 96: 5, 128: 5, 160: 5, 196: 4},
                    "lakes": {64: 4, 96: 4, 128: 3, 160: 2, 196: 1},
                    "islands": {64: 6, 96: 5, 128: 6, 160: 6, 196: 5}}
-FAIR_CANDIDATES_MORE = {64: (6, 6), 96: (6, 6), 128: (6, 4), 160: (4, 3), 196: (4, 3)}
+FAIR_CANDIDATES_MORE = {64: (6, 6), 96: (6, 6), 128: (6, 4), 160: (4, 3), 196: (3, 3)}
 #: the score (:func:`candidate_score`) that ends the search at once: two players ...
 FAIR_ENOUGH = 20
 #: ... and more: their gaps are the widest of more pairs, so the same score is out of reach
@@ -1017,7 +1017,7 @@ FAIR_PATIENCE = 3
 NO_RICH_PENALTY = 40
 #: ... one without a single ruin for a garrison
 NO_RUIN_PENALTY = 20
-#: ... and one with a start or a land field nobody can drive to
+#: ... and one with a start or a land field nobody can drive to, or a field in the radiation
 CUT_OFF_PENALTY = 10000
 
 
@@ -1046,6 +1046,8 @@ def candidate_score(m: "GameMap") -> int:
             v += NO_RUIN_PENALTY
         if mapfair.cut_off(m):
             v += CUT_OFF_PENALTY
+    if mapfair.in_radiation(m):
+        v += CUT_OFF_PENALTY
     return v
 
 
