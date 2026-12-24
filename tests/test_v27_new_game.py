@@ -144,7 +144,7 @@ def test_slots_build_the_options(bank, home):
     click(app, ng.size_seg._cells()[4].center)               # Giant
     click(app, ng.np_seg._cells()[2].center)                 # 4 players
     assert ng.map_size == "giant" and ng.num_players == 4
-    dd = ng.type_seg                                         # (section 104: a Dropdown)
+    dd = ng.type_seg                                         # (section 108: a Dropdown)
     click(app, dd.box.center)
     lr = dd._list_rect()
     row = [v for v, _ in dd.options].index("mountain")

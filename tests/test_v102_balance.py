@@ -5,6 +5,8 @@ import os
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
+import pytest
+
 from wasteland import data
 from wasteland.settings import SIM_DT
 from wasteland.world import World
@@ -68,3 +70,22 @@ def test_only_the_ifv_rocket_hits_aircraft():
         shots += [e["weapon"] for e in w.drain_events() if e.get("type") == "shot"
                   and e.get("weapon", "").startswith("ifv")]
     assert ifv.can_attack(heli) and shots and set(shots) == {"ifv_rocket"}
+
+
+@pytest.mark.parametrize("what,rocket", [("heavy", True), ("buggy", True),
+                                         ("power_plant", True), ("soldier", False)])
+def test_the_ifv_rocket_fires_at_vehicles_and_buildings_not_soldiers(what, rocket):
+    w = arena()
+    ifv = w.spawn_unit(0, "ifv", T(20), T(20))
+    if what == "power_plant":
+        foe = w.spawn_building(1, what, 23, 20)
+    else:
+        foe = w.spawn_unit(1, what, T(23), T(20))
+        foe.hold_fire = True
+    w.cmd_attack([ifv.id], foe.id)
+    shots = set()
+    for _ in range(int(5 / SIM_DT)):
+        w.update(SIM_DT)
+        shots |= {e.get("weapon") for e in w.drain_events() if e.get("type") == "shot"
+                  and e.get("id") == ifv.id}
+    assert "ifv_cannon" in shots and ("ifv_rocket" in shots) == rocket

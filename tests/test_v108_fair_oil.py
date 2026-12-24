@@ -1,4 +1,4 @@
-"""Map generator 8 (docs/ARCHITECTURE.md section 104): oil in equal shares, rich fields and
+"""Map generator 8 (docs/ARCHITECTURE.md section 108): oil in equal shares, rich fields and
 the fairness check that keeps the best of several candidate maps."""
 import math
 import os

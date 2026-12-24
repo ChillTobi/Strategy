@@ -42,9 +42,9 @@ main.py                         entry point -> wasteland.app.main()
 wasteland/settings.py           (shared) constants + UserSettings
 wasteland/data.py               (shared) factions, weapons, units, buildings
 wasteland/mapgen.py             [MAP]    GameMap + procedural generation
-wasteland/mapfair.py            [MAP]    fairness score of a map (section 104)
-wasteland/mapthemes.py          [MAP]    map themes, routes between the bases (section 104)
-wasteland/mapscenery.py         [MAP]    dunes, dead forests, wreck fields (section 104)
+wasteland/mapfair.py            [MAP]    fairness score of a map (section 108)
+wasteland/mapthemes.py          [MAP]    map themes, routes between the bases (section 108)
+wasteland/mapscenery.py         [MAP]    dunes, dead forests, wreck fields (section 108)
 wasteland/terrain.py            [MAP]    TerrainRenderer: terrain, ruins, fog, minimap
 wasteland/pathfinding.py        [SIM]    A* on the tile grid
 wasteland/entities.py           [SIM]    Entity / Unit / Building / Projectile behaviour
@@ -3103,7 +3103,7 @@ slip past side fights and change sides after a failed attack. Tests:
   in an LRU of `max_maps`. Nothing
   raises into the UI: a failed generation is stored as an error string and a new request
   retries. Debouncing option changes is the caller's job. The cached maps are shared and must
-  not be changed; a starting game takes its map out of the cache with `take` (section 104). A map
+  not be changed; a starting game takes its map out of the cache with `take` (section 108). A map
   being generated that nobody wants any more is cancelled (`release(key)`: the screen is left).
 
 ## 26. Free-for-all with up to 6 players
@@ -5909,7 +5909,7 @@ no key reaches the game. Default scope: team if a human ally exists.
 No central server (LAN search or address); no saving, loading or pausing;
 nobody can join a running battle; the host leaving ends the game; the
 plain-Python cipher is not constant-time. All players need the same game
-version: `PROTO` changes with the wire format and with the map generator (section 104).
+version: `PROTO` changes with the wire format and with the map generator (section 108).
 
 ## 82. U-Boat: size, deck rocket, sounds; the gunship's home base
 
@@ -6460,7 +6460,8 @@ Tests: `tests/test_v101_balance.py`.
 
 ## 102. Balance: Vulture, Hawk, Coalition light tower (cost and hp), IFV
 
-* **IFV**: `ifv_cannon` no longer targets aircraft; only `ifv_rocket` does. The Speed Boat's
+* **IFV**: `ifv_cannon` no longer targets aircraft; only `ifv_rocket` does. The rocket also
+  fires at vehicles, ships and buildings now (`WeaponDef.spares_infantry`: never at soldiers). The Speed Boat's
   `boat_cannon` keeps its anti-air fire.
 
 * **Vulture Copter**: 20 % faster (224 px/s), 48 rounds, chin gun range 7.15 tiles (`heli_mg` is its
@@ -6470,6 +6471,7 @@ Tests: `tests/test_v101_balance.py`.
 * **Coalition light tower**: cost 450, hp 650; still ground only (its gun already matches the IFV's).
 
 ## 103. Infantry graphics
+(The figures themselves were rebuilt in section 104.)
 Request: "Improve the graphics of the infantery". Drawing only; no rule, save or AI change.
 Tests: `tests/test_v103_infantry_look.py`.
 
@@ -6482,12 +6484,86 @@ Tests: `tests/test_v103_infantry_look.py`.
 - **Sampling**: `SpriteBank.unit_body` renders units with walk poses at 4x instead of 2x.
 - **Muzzle flashes** (`effects._MUZZLE`) follow the new gun positions.
 
-## 104. Map generator 8: fair maps, rich oil, routes, themes, scenery
+## 104. Human figures
+Request: "they still look like robots. Make them human look like". Drawing only.
+Tests: `tests/test_v103_infantry_look.py`.
+
+- **Body** (`models._humanoid`): about seven heads tall instead of four. Rounded parts from two
+  primitives, `_loft` (stacked ellipses: trunk, head, helmets, packs) and `_limb` (tapering arm /
+  leg segments with round ends); a waist, sloping shoulders, a neck, a face with a nose, bare hands.
+- **Stance**: relaxed with one foot ahead, the weapon carried slantwise across the body; walking
+  lifts the trailing heel and swings a medic's arms; `_weapon` returns where the hands belong and
+  `_arm` bends the elbow to reach them.
+- **Drawing order**: parts are painted whole, one after the other. A band round a helmet is
+  therefore a slice *between* two shells, never a ring around one.
+- **Light** (`SpriteBank.TROOP_EDGE`, `TROOP_GAIN`): foot soldiers get a thinner outline and
+  brighter light (`render3d.render(gain=...)`) than vehicles; the Sand Mutant keeps its own look.
+- **Warm-up**: walking poses and shadows of foot soldiers are pre-rendered for every 2nd
+  heading, the others on first use (2-4 ms each).
+
+## 105. Vehicle graphics
+Request: "Now make the same for the vehicles" (after the infantry, sections 103-104). Drawing only.
+Tests: `tests/test_v105_vehicle_look.py`.
+
+- **Models** (`models.DETAILED_VEHICLES`): all ground vehicles of both factions are rebuilt with
+  shaped hulls instead of slabs: `_plan` (stacked eight-cornered outlines: hulls, turrets, cabs),
+  `_cham` (bevelled box), `_cab`, and small fittings (`_grille`, `_hatch`, `_lamps`, `_stack`,
+  `_roll`). Wheels have rims, tracks have cleats and separate road wheels, tanks have skirts.
+  Muzzles, turret mounts and the places of the extras (riders, trophy, plates) are unchanged.
+- **Paint** (`_VEHICLE_PAINT`): brighter, dusty colours of their own; buildings keep `_PALETTES`.
+- **Drawing order** (`render3d._order_parts`): when parts block each other in a circle, the pairs
+  whose outlines do not overlap on the screen are dropped before the circle is broken by depth.
+  Before, a small part could vanish behind a hull it lies in front of; ships gain the most.
+- **Shadows** skip parts under 2.2 units in models with more than 24 parts. `_Compiled.seps`
+  (the separating planes) is computed on first use, as shadows never need it.
+- **Warm-up** (`SpriteBank.warm_step`): vehicles are pre-rendered for every 4th heading, the
+  others on first use (about 2-9 ms each).
+
+## 106. Building, ship and aircraft graphics
+Request: "Make the same now for the buildings, ships and aircrafts" and "Make a few changes in hawk
+helicopter, so that it looks heavier". Drawing only: footprints, heights, muzzles, emitters, turret
+mounts and overlays are unchanged. Tests: `tests/test_v106_building_ship_air_look.py`.
+
+- **Aircraft**: rounded fuselages (`_tube`) with frames, cockpits and engines. The Hawk is a broad
+  armoured gunship with two turbines, stub wings and wheels; the Vulture is a welded frame. They are
+  in `models.DETAILED_VEHICLES` and so warm every 4th heading (section 105).
+- **Ships**: brighter paint (`_SHIP_PAINT`, `_NV_*`), doors, windows, railings and deck gear.
+- **Buildings**: own paint (`_BUILDING_PAINT`; infantry and scenery keep `_PALETTES`), then
+  `_dress(m, faction, role, P, w, h)` in `building_model`:
+  - `_role_details`: hand-placed fittings of single buildings (roof ribs, sheets, pipes, lights);
+  - `_dress_ground`: joints, cracks, stains and sand on the slab. The slab and its paint are in
+    layer -1, so they are always drawn first;
+  - `_dress_roof` / `_dress_wall`: seams, parapet, vents and windows on flat roofs and south walls,
+    only where nothing else stands. The places come from a fixed seed per building.
+  - `_UNDRESSED` buildings (harbour, sea rig, airfield, walls) only get the paint.
+- **Speed**: shadows skip parts thinner than 0.12 in models with more than 24 parts; construction
+  sites skip the thin paint. The warm-up takes about as long as before.
+
+## 107. Environment graphics
+Request: "Add now more detail to the environment and improve it's graphics". Drawing only: maps,
+saves and rules are unchanged, nothing new blocks a unit. Tests: `tests/test_v107_environment.py`.
+
+- **Scenery** (`groundcover.py`): `make_sprites(rng)` draws the sprites (3x too large, scaled down):
+  craters, dead trees, grass, bushes, cacti, reeds, stones, bones, dried mud, wheel tracks, sand
+  drifts, skid marks, manholes, telegraph poles, lamps, signs, road blocks, tyres, lorries.
+  `place(...)` scatters them by ground kind (shore, road side, foot of a mountain, open ground); it
+  has its own random stream from the map seed, so the older decals keep their places. Starts,
+  compounds, rails, plateau rims, ramps and fords stay clear; no plants in radiation.
+- **Drawing**: `_decal_cells` lists the decals per chunk (sprites reach at most 64 px). `FLAT` kinds
+  are drawn before the water, standing ones after it.
+- **Ground**: `_emboss` lights the sand and dirt textures as low relief, wind ripples lie in fields,
+  and `_shade_rgb` lets the ground colour drift slowly between iron-red and pale.
+- **Roads** have a dusty verge, a crumbling edge and patches of blown sand. **Plateau walls** are
+  sandstone (`tex["cliff"]`), ramps packed earth.
+- **Water**: softer depth steps, brighter shallows; `draw_glints` (called by the view every frame,
+  about 0.05 ms) lets sun glints come and go where the water is two tiles deep or more.
+
+## 108. Map generator 8: fair maps, rich oil, routes, themes, scenery
 
 `GENERATOR_VERSION = 8`. Generators 1 to 7 build exactly the maps they always did; a theme asked
 of them plays as "mixed".
 
-### 104.1 Candidates (`mapgen.py`, `mapfair.py`)
+### 108.1 Candidates (`mapgen.py`, `mapfair.py`)
 * `GameMap.generate` builds several candidates and keeps the one with the lowest `mapfair.score`.
   Candidate `k` is the map of `variant_seed(seed, k)`; `GameMap.variant` names the chosen one.
   Saves store it, so loading builds that one map without comparing.
@@ -6508,7 +6584,7 @@ of them plays as "mixed".
   generates the map itself and must find the same one. Hence also `net.PROTO` 2.
 * `_VARIANTS` remembers the last choices; `PreviewCache.take` hands the previewed map to the game.
 
-### 104.2 Oil (`_Generator._place_oil_v8`)
+### 108.2 Oil (`_Generator._place_oil_v8`)
 * In this order: two home fields per player, equally far for everybody; an expansion field each
   (`V8_EXPANSION`); a rich group near the middle; more groups up to `V8_MID_FIELDS` /
   `V8_PER_PLAYER`. A group (`OilField.group`) is one site turned for every player.
@@ -6518,7 +6594,7 @@ of them plays as "mixed".
 * `OilField.rich`: `RICH_FIELD_RESERVE_MULT` (2.0) times the oil, pumped `RICH_FIELD_PUMP_MULT`
   (1.5) times as fast (`World.pump_rate`). Gold ring on preview, minimap and ground.
 
-### 104.3 Routes and themes (`mapthemes.py`)
+### 108.3 Routes and themes (`mapthemes.py`)
 * `apply_theme` shapes canyon, crater, city and riverbed (`settings.MAP_THEMES`).
   `GameMap.dry_bed` marks the floor of a dry river, which is drawn as cracked clay.
 * `carve_routes` opens a short narrow pass and longer open flanks between neighbouring bases, as
@@ -6528,30 +6604,59 @@ of them plays as "mixed".
   field, a start or open land. `mapfair.count_routes` counts separate ways.
 * Cities keep off the core of the routes; `_garrison_ruins` adds a missing ruin of each size.
 
-### 104.4 Scenery (`mapscenery.py`)
+### 108.4 Scenery (`mapscenery.py`)
 * `GameMap.scenery` is an overlay on sand, dirt and rock: dunes, dead forests and wreck fields
   slow ground units to `SCENERY_SPEED` (0.8 / 0.75 / 0.7). It never blocks, can be built on and
   leaves starts and narrow passages free. Path finding does not avoid it.
 
-### 104.5 Computer players (`ai.py`)
+### 108.5 Computer players (`ai.py`)
 * A rich field is valued like one 12 tiles nearer (`RICH_FIELD_BONUS`). At most two harvesters
   per rig, plus one for each rich rig.
 * Opening on generator 8, not on Islands: a third rig waits for 12 fighters or until 240 s (hard)
   / 300 s (easy, normal), its harvesters and a refinery for a distant rig a little longer.
 * Broke sides: without a rig, the first rig (also further away) comes before every other building.
   Without any harvester a side sells after 30 s and builds only what leads to a new one. If a
-  harvester sent off to be sold does not arrive, a building goes instead. After 300 s without
-  income and with less than 2000 oil it attacks with everything left.
+  harvester sent off to be sold does not arrive, a building goes instead. All this only while a
+  field is left that the side could use (`_oil_left`): an own rig that still holds oil; a land field
+  with oil that can be reached, has nobody else's rig and lies within 17 tiles of the main building
+  or not on the enemies' side (measured against every enemy base); a sea field on the home water; and
+  always when `_rig_candidate` finds a field, so it is never stricter than what the side would
+  claim. Otherwise nothing is saved or sold for a refinery, a rig or a harvester.
+  `emergency_need`, `restart`, `missile_save` and `research_save` are saved with the game.
+* Last stand (`_last_stand`): after 300 s without income and with less than 2000 oil, until there is
+  an income again or 4500 oil. A rig with harvesters, a sea rig or a tanker is no income if nothing
+  has been delivered for 300 s; after the first last stand a tanker only counts once it has brought a
+  load, and for 180 s after each. Everybody attacks: damaged units and helicopters stay in the wave,
+  artillery, AA posts, outpost, escort, scout and garrisons join it (it waits until they have folded
+  up), no wave is recalled, no defence is too strong, the next wave follows within 45 s. Nothing is
+  saved for a missile or a special unit. Mortar Teams go for the next target that can be reached by
+  land and pause 8 s after a failed search for a post. A wave that is good for nothing any more is
+  released (`_wave_spent`): nobody in it can bring a building down while somebody at home can, or
+  nobody has a target; no kill, loss, damage or new ground for 120 s; or it has not fought for 20 s
+  and four times as many units that can break buildings are ready at home. A lift is not watched
+  before its assault.
+* All in (`_all_in`): a last stand without a usable field, or after 900 s without income; it lasts at
+  least 60 s unless the last stand itself ends. The side builds only a barracks (if nothing trains
+  fighters), sells harvesters, bulldozers and buildings one by one (`LAST_STAND_SELL_ORDER`; one place
+  that trains fighters stays) when it has less than 500 oil, or at any amount when nothing was trained
+  for 60 s, and buys fighters, mostly against buildings. It attacks with 32 of them, when nothing is
+  left to buy or sell, or 120 s after the all-in began or the last sale. On islands it first gets one
+  transport (landing craft or heavy helicopter) if it has none, paid for by sales; heliport, airfield
+  and harbor are sold last, the harbor not while boats need it. A Coalition side without any way over
+  the water builds a heliport (`_stranded`); the Raiders have none. Two sides that use everything up
+  can still draw: none of 30 measured small games with low resources on land and lakes, but 3 of 6 on
+  islands. Saved as `last_on`, `emergency_t` and `last_stand` (times, deliveries, the watched wave,
+  mortar pauses).
 
-### 104.6 Menus
+### 108.6 Menus
 * `PreviewCache` cancels a map that is no longer wanted (`release` when a screen is left).
   `Scene.quiet`: while a preview is pending the menu draws at `app.QUIET_FPS`, so the generator
   gets the processor. Tooltips never cover their widget; the open map type list describes the
   highlighted row (`menus.MAP_TYPE_TIPS`); open lists take Up / Down, Enter and Escape.
 * Hover plates name slow ground (`input.SCENERY_TEXT`) and rich fields.
 
-### 104.7 Limits
+### 108.7 Limits
 * Islands have no land routes and often no rich field. With five or six players the building room
   differs more between the starts than with two.
 
-Tests: `tests/test_v104_*.py`.
+Tests: `tests/test_v108_*.py`.

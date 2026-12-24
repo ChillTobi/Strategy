@@ -139,7 +139,7 @@ def test_offshore_fields_stay_off_starts_and_land_fields():
 
 #: high-water maps of every layout and of crowded and roomy sizes: (seed,
 #: size, players, map type, water, layout).  The seed picks the layout; the
-#: other candidate maps of generator 8 (section 104) have seeds of their own,
+#: other candidate maps of generator 8 (section 108) have seeds of their own,
 #: so these are the maps of variant 0
 HIGH_BASINS = [(1, "medium", 2, "mixed", "high", "radial"),
                (2, "medium", 2, "mixed", "high", "bands"),
@@ -563,7 +563,7 @@ def test_minimap_draws_offshore_fields_as_dark_squares():
             assert c == OFFSHORE_OIL
             rad = max(2, int(round(sc * 1.6)))
             assert tuple(mm.get_at((x - rad - 1, y)))[:3] == OFFSHORE_RIM
-        elif f.rich:                    # (section 104: a gold heart in a dark dot)
+        elif f.rich:                    # (section 108: a gold heart in a dark dot)
             assert c == RICH_OIL
             assert any(tuple(mm.get_at((x + d, y)))[:3] == OIL_DOT for d in range(1, 12))
         else:

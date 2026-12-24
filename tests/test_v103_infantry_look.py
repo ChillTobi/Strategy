@@ -1,4 +1,4 @@
-"""Infantry graphics (ARCHITECTURE.md section 103): lighter figures without inner edge
+"""Infantry graphics (ARCHITECTURE.md sections 103, 104): lighter figures without inner edge
 lines, bent legs, a firing pose, muzzle flashes at the gun."""
 import types
 
@@ -52,3 +52,15 @@ def test_a_soldier_aims_while_it_fights():
     bank = SpriteBank()
     a = bank.unit_body("coalition", "soldier", 0.0, 0, "aim")[0]
     assert a is not bank.unit_body("coalition", "soldier", 0.0)[0]
+
+
+@pytest.mark.parametrize("faction", data.FACTION_IDS)
+def test_soldiers_have_human_proportions(faction):
+    body = models.unit_model(faction, "soldier").body
+    skin = models._TROOPS[faction]["skin"]
+    b = body.bounds()
+    head = max((p for p in body.parts if p.color == skin and not p.team),
+               key=lambda p: max(v[2] for v in p.verts))
+    zs = [v[2] for v in head.verts]
+    assert (b[5] - b[2]) / (max(zs) - min(zs)) > 5.0          # (robots had a head of 1/4)
+    assert b[5] - b[2] > 1.8 * (b[4] - b[1])                  # taller than wide

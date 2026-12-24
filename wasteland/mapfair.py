@@ -1,4 +1,4 @@
-"""Fairness check of generator 8 maps (docs/ARCHITECTURE.md section 104).
+"""Fairness check of generator 8 maps (docs/ARCHITECTURE.md section 108).
 
 :meth:`GameMap.generate` builds several candidate maps and keeps the one with the lowest
 :func:`score`.  Everything here is integer arithmetic on the finished map, so two machines

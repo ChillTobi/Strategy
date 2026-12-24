@@ -330,7 +330,8 @@ def test_warmup_covers_new_content_but_skips_lazy_variants():
     assert elapsed < 4.0, elapsed
     cache = b._unit_sprites
     assert all(cache[("body", "raiders", "sniper", 0)])
-    assert all(cache[("body", "raiders", "cannon_truck", "fortified")])
+    truck = cache[("body", "raiders", "cannon_truck", "fortified")]   # every 4th heading (s. 105)
+    assert all(truck[::4]) and not any(truck[1::4])
     # the short deploy transition is rendered on demand
     assert ("body", "raiders", "cannon_truck", "deploy") not in cache
     # warm wall masks are cached (same object on the next call)

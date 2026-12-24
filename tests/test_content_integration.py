@@ -263,7 +263,7 @@ def game(request, bank, tmp_path, monkeypatch):
     monkeypatch.setenv("WASTELAND_HOME", str(tmp_path))
     # generator 7: the units are put at fixed distances from the base, straight towards the
     # centre, which only these maps keep open (generator 8, seed 4: a ridge right there).
-    # tests/test_v104_ui_rich.py starts games on the newest generator
+    # tests/test_v108_ui_rich.py starts games on the newest generator
     monkeypatch.setattr(preview, "GENERATOR_VERSION", 7)
     gm = Game(*request.param, bank)
     assert gm.world.map.generator == 7

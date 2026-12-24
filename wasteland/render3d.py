@@ -275,8 +275,7 @@ class _Compiled:
             cp = self._compile_part(p)
             if cp is not None:
                 self.parts.append(cp)
-        self.seps: List[Tuple[int, int, float, float, float]] = []
-        self._find_separators()
+        self._seps: Optional[List[Tuple[int, int, float, float, float]]] = None
 
     @staticmethod
     def _compile_part(p: Part) -> Optional[_CPart]:
@@ -341,10 +340,18 @@ class _Compiled:
         cp.planes = planes
         return cp
 
+    @property
+    def seps(self) -> List[Tuple[int, int, float, float, float]]:
+        """Separating planes, found on first use: shadows never need them (section 105)."""
+        if self._seps is None:
+            self._seps = []
+            self._find_separators()
+        return self._seps
+
     def _find_separators(self) -> None:
         parts = self.parts
         eps = _SEP_EPS
-        seps = self.seps
+        seps = self._seps
         for i in range(len(parts)):
             a = parts[i]
             ab = a.aabb
@@ -614,6 +621,19 @@ def _project_parts(comp: _Compiled, yaw: float, scale: float):
     return projs
 
 
+def _hulls_overlap(a, b, eps: float = 0.05) -> bool:
+    """Do two convex outlines (counter-clockwise) really overlap on the screen?"""
+    for p, q in ((a, b), (b, a)):
+        x0, y0 = p[-1]
+        for x1, y1 in p:
+            nx, ny = y1 - y0, x0 - x1               # outward normal of the edge
+            lim = nx * x0 + ny * y0 - eps * (abs(nx) + abs(ny))
+            if all(nx * x + ny * y >= lim for x, y in q):
+                return False
+            x0, y0 = x1, y1
+    return True
+
+
 def _order_parts(comp: _Compiled, projs, yaw: float) -> List[int]:
     """Painter's order (back to front) using precomputed separating planes."""
     k = HEIGHT_SCALE
@@ -645,9 +665,25 @@ def _order_parts(comp: _Compiled, projs, yaw: float) -> List[int]:
     heapq.heapify(heap)
     order: List[int] = []
     done = [False] * n
+    pruned = False
     while len(order) < n:
+        if not heap and not pruned:
+            # a cycle: most hang on pairs whose boxes overlap but whose outlines do not
+            # (section 105) - forget those constraints and go on
+            pruned = True
+            hulls = {i: convex_hull_2d(projs[i]) for i in range(n) if not done[i]}
+            for i in hulls:
+                keep = []
+                for j in succ[i]:
+                    if done[j] or _hulls_overlap(hulls[i], hulls[j]):
+                        keep.append(j)
+                    else:
+                        indeg[j] -= 1
+                succ[i] = keep
+            heap = [(depth[i], i) for i in hulls if indeg[i] == 0]
+            heapq.heapify(heap)
         if not heap:
-            # cycle: break it at the farthest remaining part
+            # a true cycle: break it at the farthest remaining part
             rest = min((depth[i], i) for i in range(n) if not done[i])
             heap.append(rest)
             indeg[rest[1]] = 0
@@ -665,14 +701,15 @@ def _order_parts(comp: _Compiled, projs, yaw: float) -> List[int]:
 
 def render(model: Model, yaw: float = 0.0, team_color: Optional[Sequence[int]] = None,
            scale: float = 1.0, ss: int = 2, outline: bool = True, pad: int = 2,
-           tint: Optional[Tuple[Sequence[int], float]] = None
+           tint: Optional[Tuple[Sequence[int], float]] = None, gain: float = 1.0
            ) -> Tuple[pygame.Surface, Tuple[int, int]]:
     """Render a model rotated by ``yaw`` (radians, about z).
 
     Returns ``(surface, (ax, ay))``: blit the surface at the projected screen
     position of the model origin plus the anchor. ``scale`` magnifies the
     model (icons), ``ss`` is the supersampling factor and ``tint`` an
-    optional ``(rgb, amount)`` blend applied to every face colour.
+    optional ``(rgb, amount)`` blend applied to every face colour; ``gain``
+    brightens the light (foot soldiers).
     """
     comp = model.compiled()
     if not comp.parts:
@@ -727,7 +764,7 @@ def render(model: Model, yaw: float = 0.0, team_color: Optional[Sequence[int]] =
                 if df > 0:
                     inten += FILL_K * df
                 # cheap contact occlusion: faces near the ground are darker
-                inten *= 0.80 + 0.20 * min(1.0, max(0.0, fzc) / 9.0)
+                inten *= (0.80 + 0.20 * min(1.0, max(0.0, fzc) / 9.0)) * gain
                 spec = 0.0
                 if cp.shine:
                     dh = nx * hx + ny * hy + nz * hz
@@ -783,8 +820,13 @@ def render_shadow(model: Model, yaw: float = 0.0, scale: float = 1.0, alpha: int
     sx = -LIGHT[0] / LIGHT[2]
     sy = -LIGHT[1] / LIGHT[2]
     polys = []
+    tiny = 2.2 if len(comp.parts) > 24 else 0.0     # details: lost in the soft shadow anyway
     for cp in comp.parts:
         if cp.emissive and cp.layer < 0:
+            continue
+        b = cp.aabb
+        size = (b[3] - b[0], b[4] - b[1], b[5] - b[2])
+        if max(size) < tiny or (tiny and min(size) < 0.12):   # ... and so is flat paint
             continue
         pts = [(round(((x * ca - y * sa) + z * sx) * scale, 1),
                 round(((x * sa + y * ca) + z * sy) * scale, 1)) for x, y, z in cp.verts]

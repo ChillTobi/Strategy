@@ -26,6 +26,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import pygame
 
+from . import groundcover
 from .mapgen import (BRIDGE, CLIFF, RAMP, DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
                      GameMap, Ruin)
 from .mapgen import (LEVEL_LIFT, LEVEL_Z, MAX_LEVEL, RAMP_E, RAMP_N, RAMP_S, RAMP_W)
@@ -60,7 +61,7 @@ MINIMAP_COLORS = {
     BRIDGE: (52, 92, 104),  # the deck is drawn as a sprite over the water
     CLIFF: (92, 80, 66), RAMP: (140, 118, 88),
 }
-#: scenery on the minimap / preview (section 104): (colour, share of it over the tile's own at
+#: scenery on the minimap / preview (section 108): (colour, share of it over the tile's own at
 #: most, blurred cover (0..255) where the tint starts and where it is full)
 SCENERY_COLORS = {SCENERY_DUNE: ((220, 190, 134), 0.40, 40, 130),
                   SCENERY_FOREST: ((98, 92, 58), 0.46, 70, 190),
@@ -74,9 +75,6 @@ BED_RIM_COLOR = (170, 152, 122)
 #: the ruins of a "city" map there: pale blocks between the dark streets
 CITY_RUIN_COLOR = (158, 148, 138)
 CITY_RUBBLE_COLOR = (92, 87, 82)
-
-#: decals that lie flat on the ground (under every standing one, section 104)
-FLAT_DECALS = frozenset(("crater", "scorch"))
 
 #: tiles drawn as water: a bridge deck (standing or fallen) is a dynamic
 #: sprite of view.py over the water, so its fall / rebuild never touches the
@@ -344,7 +342,7 @@ def plateau_shade(k: float, tt: int, lv, i: int, w: int, h: int) -> float:
 def ground_colors(m: GameMap) -> List[Color]:
     """Minimap / preview colour of every tile before any shading: the tile's own
     (``MINIMAP_COLORS``), pale clay on a dry river bed, pale ruins on a "city" map and a soft
-    tint over the scenery (section 104).  The tint follows the blurred cover, so it marks a few
+    tint over the scenery (section 108).  The tint follows the blurred cover, so it marks a few
     broad patches rather than every single grove or wreck."""
     w, h, t = m.width, m.height, m.tiles
     pal = [MINIMAP_COLORS.get(i, (0, 0, 0)) for i in range(256)]
@@ -562,14 +560,15 @@ class TerrainRenderer:
         self._has_shallow = any(getattr(game_map, "shallow", b""))
         self._init_landmarks()
         self._place_decals(random.Random(self._rng_seed))
-        #: section 104: dunes, dead forests and wreck fields (generator 8)
+        #: section 108: dunes, dead forests and wreck fields (generator 8)
         self._scenery = bytes(game_map.scenery)
         self._has_dunes = SCENERY_DUNE in self._scenery
         self._scenery_ground = any(k in self._scenery for k in (SCENERY_FOREST, SCENERY_WRECKS))
         self._decal_reach = 64          # px a decal may reach from its anchor
         if self._has_dunes or self._scenery_ground:
             self._place_scenery_decals()
-        #: section 104: the floor of a dry river bed ("riverbed" maps): cracked clay
+        self._index_decals()
+        #: section 108: the floor of a dry river bed ("riverbed" maps): cracked clay
         self._bed: Optional[bytes] = None
         if game_map.dry_bed and any(game_map.dry_bed):
             self._bed = bytes(255 if on and t in OPEN_GROUND else 0
@@ -601,6 +600,55 @@ class TerrainRenderer:
             for cx in range(cx0, cx1 + 1):
                 surf.blit(self._chunk(cx, cy), (ox + cx * CHUNK, oy + cy * CHUNK))
         surf.set_clip(old_clip)
+
+    def draw_glints(self, surf: pygame.Surface, cam_x: float, cam_y: float,
+                    view_rect: pygame.Rect, t: float) -> None:
+        """Sun glints that come and go on open water (section 107); ``t``: seconds."""
+        frames = self._glint_frames()
+        n = len(frames)
+        old_clip = surf.get_clip()
+        surf.set_clip(view_rect.clip(old_clip) if old_clip else view_rect)
+        ox = view_rect.x - int(math.floor(cam_x))
+        oy = view_rect.y - int(math.floor(cam_y))
+        x0, y0 = cam_x - 24, cam_y - 8
+        x1, y1 = cam_x + view_rect.w, cam_y + view_rect.h
+        for cy in range(max(0, int(cam_y) // CHUNK), min(self.rows - 1, int(y1) // CHUNK) + 1):
+            for cx in range(max(0, int(cam_x) // CHUNK), min(self.cols - 1, int(x1) // CHUNK) + 1):
+                for x, y, ph in self._glint_spots(cx, cy):
+                    k = int(((t * 0.22 + ph) % 1.0) * n * 2.5)
+                    if k < n and x0 < x < x1 and y0 < y < y1:
+                        surf.blit(frames[k], (ox + x + k, oy + y))
+        surf.set_clip(old_clip)
+
+    def _glint_frames(self) -> List[pygame.Surface]:
+        fr = self.__dict__.get("_glint_cache")
+        if fr is None:
+            fr = []
+            for k in range(12):
+                f = math.sin(math.pi * (k + 0.5) / 12)
+                s = pygame.Surface((22, 5), pygame.SRCALPHA)
+                w = 4 + 15 * f
+                pygame.draw.line(s, (206, 232, 220, int(105 * f)), (11 - w / 2, 2), (11 + w / 2, 2))
+                pygame.draw.line(s, (236, 246, 232, int(120 * f)), (11 - w / 5, 1), (11 + w / 5, 1))
+                pygame.draw.line(s, (14, 40, 44, int(70 * f)), (12 - w / 2, 3), (11 + w / 2, 3))
+                fr.append(s)
+            self._glint_cache = fr
+        return fr
+
+    def _glint_spots(self, cx: int, cy: int) -> List[Tuple[int, int, float]]:
+        cells = self.__dict__.setdefault("_glint_cells", {})
+        lst = cells.get((cx, cy))
+        if lst is None:
+            lst = []
+            dep, rnd, w = self._water_depth, self._tile_rand, self.w
+            for y in range(cy * CT, min(self.h, (cy + 1) * CT)):
+                for x in range(cx * CT, min(w, (cx + 1) * CT)):
+                    i = y * w + x
+                    if dep[i] >= 2 and rnd[i] < 150:
+                        q = rnd[i] * 37 + x * 11 + y * 5
+                        lst.append((x * TILE + q % 14, y * TILE + q // 14 % 26, (q * 61 % 256) / 256.0))
+            cells[cx, cy] = lst
+        return lst
 
     def draw_ruins(self, surf, cam_x, cam_y, view_rect) -> None:
         """No-op: ruins and mountain faces are baked into the ground chunks."""
@@ -798,18 +846,33 @@ class TerrainRenderer:
                    for i in range(int(ln / 2))]
             pygame.draw.lines(rip, (120, 92, 60, 38), False, pts, 1)
             pygame.draw.lines(rip, (240, 220, 180, 34), False, [(p[0], p[1] - 1) for p in pts], 1)
+        for _ in range(26):     # fields of parallel wind ripples (section 107)
+            cx, cy, a = rng.uniform(0, TEX), rng.uniform(0, TEX), rng.uniform(-0.35, 0.35)
+            n, ph = rng.randint(6, 13), rng.uniform(0, 6)
+            for k in range(n):
+                f = math.sin(math.pi * (k + 0.5) / n)
+                pts = []
+                for i in range(-int(16 * f) - 2, int(16 * f) + 3):
+                    u, v = i * 3.0, (k - n / 2) * 5.0 + math.sin(i * 0.42 + ph + k * 0.25) * 1.7
+                    pts.append((cx + u * math.cos(a) - v * math.sin(a),
+                                cy + u * math.sin(a) + v * math.cos(a)))
+                pygame.draw.lines(rip, (112, 82, 50, int(22 + 34 * f)), False, pts, 1)
+                pygame.draw.lines(rip, (250, 228, 186, int(20 + 36 * f)), False,
+                                  [(q[0], q[1] - 1) for q in pts], 1)
         for dx in (-TEX, 0, TEX):
             for dy in (-TEX, 0, TEX):
                 sand.blit(rip, (dx, dy))
+        self._emboss(sand, rng, ((64, 255), (24, 90)), 1)       # low dunes
         _speckle(sand, rng, 500, [(120, 95, 70), (225, 205, 170), (150, 120, 90)], 1, (60, 140))
         tx[SAND] = sand
         # dry dirt: brown with darker blotches, small cracks and stones
-        dirt = _texture(rng, (132, 106, 78), [(96, 185), (24, 205), (6, 225)], (205, 255))
+        dirt = _texture(rng, (146, 114, 80), [(96, 185), (24, 205), (6, 225)], (205, 255))
+        self._emboss(dirt, rng, ((32, 200), (10, 90)), 1)
         _crack_lines(dirt, rng, 60, (70, 52, 38), (170, 140, 110), (3, 9), 1, 120)
         _speckle(dirt, rng, 700, [(90, 70, 52), (165, 140, 110), (70, 58, 45)], 2, (80, 180))
         tx[DIRT] = dirt
         # rock: grey-brown slabs with fractures
-        rock = _texture(rng, (138, 128, 112), [(80, 175), (20, 200), (5, 225)], (200, 255))
+        rock = _texture(rng, (152, 138, 116), [(80, 175), (20, 200), (5, 225)], (200, 255))
         _crack_lines(rock, rng, 110, (62, 56, 50), (190, 180, 165), (6, 16), 1, 170)
         _speckle(rock, rng, 500, [(95, 88, 80), (175, 165, 150)], 2, (90, 200))
         tx[ROCK] = rock
@@ -850,7 +913,7 @@ class TerrainRenderer:
         _crack_lines(top, rng, 140, (70, 60, 50), (180, 166, 146), (4, 12), 1, 150)
         _speckle(top, rng, 500, [(100, 88, 74), (128, 112, 94)], 2, (90, 180))
         tx["mtop"] = top
-        face = _texture(rng, (92, 76, 62), [(48, 175), (12, 200)], (190, 255))
+        face = _texture(rng, (112, 90, 70), [(48, 175), (12, 200)], (190, 255))
         strata = pygame.Surface((TEX, TEX), pygame.SRCALPHA)
         y = 0.0
         while y < TEX:
@@ -865,18 +928,30 @@ class TerrainRenderer:
                              (x0 + rng.uniform(-2, 2), y0 + rng.uniform(4, 12)), 1)
         face.blit(strata, (0, 0))
         tx["mface"] = face
+        # plateau walls (section 107): warm sandstone with upright clefts
+        cliff = _texture(rng, (176, 134, 92), [(48, 180), (12, 205), (4, 225)], (205, 255))
+        for _ in range(420):
+            x0, y0, ln = rng.uniform(0, TEX), rng.uniform(0, TEX), rng.uniform(4, 15)
+            for dx, col in ((0, (74, 50, 34)), (1, (216, 176, 126))):
+                pygame.draw.line(cliff, col, (x0 + dx, y0), (x0 + dx + rng.uniform(-2, 2), y0 + ln), 1)
+        tx["cliff"] = cliff
         # water: murky polluted green with oily sheen streaks
-        water = _texture(rng, (64, 86, 70), [(96, 190), (24, 215)], (232, 255))
+        water = _texture(rng, (66, 100, 88), [(96, 195), (24, 218)], (236, 255))
         streaks = pygame.Surface((TEX, TEX), pygame.SRCALPHA)
         for _ in range(220):
             x0, y0 = rng.uniform(0, TEX), rng.uniform(0, TEX)
             ln = rng.uniform(8, 30)
             col = rng.choice(((170, 190, 170, 34), (200, 210, 190, 26), (110, 150, 120, 40)))
             pygame.draw.line(streaks, col, (x0, y0), (x0 + ln, y0 + rng.uniform(-1, 1)), 1)
+        for _ in range(520):    # little wave crests, in short curved strokes (section 107)
+            x0, y0, ln = rng.uniform(0, TEX), rng.uniform(0, TEX), rng.uniform(7, 20)
+            pts = [(x0 + ln * k / 4, y0 - math.sin(math.pi * k / 4) * 0.7) for k in range(5)]
+            pygame.draw.lines(streaks, (190, 222, 210, rng.randint(22, 60)), False, pts, 1)
+            pygame.draw.lines(streaks, (16, 40, 42, 40), False, [(q[0], q[1] + 1) for q in pts], 1)
         for dx in (-TEX, 0, TEX):
             water.blit(streaks, (dx, 0))
         tx["water"] = water
-        deep = _texture(rng, (34, 54, 50), [(96, 200), (24, 220)], (238, 255))
+        deep = _texture(rng, (32, 62, 66), [(96, 200), (24, 220)], (238, 255))
         for dx in (-TEX, 0, TEX):
             deep.blit(streaks, (dx, 0), special_flags=0)
         tx["deep"] = deep
@@ -893,6 +968,39 @@ class TerrainRenderer:
         # renormalise roughly to 0..255
         _double(n1, 1)
         self._edge_noise = n1
+
+    @staticmethod
+    def _emboss(tex: pygame.Surface, rng: random.Random, octaves, times: int) -> None:
+        """Light a tileable texture as if its noise were a height field (lit north-west)."""
+        H = pygame.Surface((TEX, TEX), pygame.SRCALPHA)
+        for cell, amp in octaves:
+            # the noise is linear between its lattice points: averaging over a cell rounds
+            # the kinks off, or every lattice square would show in the light
+            n = pygame.Surface((TEX, TEX), 0, 24)
+            n.blit(_smooth_noise(rng, TEX, cell, 0, amp // 2), (0, 0))
+            d = cell // 2
+            while d >= 2:
+                for ax, ay in ((d, 0), (0, d)):
+                    c = n.copy()
+                    c.set_alpha(128)
+                    for ox in ((ax, ax - TEX) if ax else (0,)):
+                        for oy in ((ay, ay - TEX) if ay else (0,)):
+                            n.blit(c, (ox, oy))
+                d //= 2
+            H.blit(n, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        nw = pygame.Surface((TEX, TEX), pygame.SRCALPHA)
+        for dx in (3, 3 - TEX):
+            for dy in (3, 3 - TEX):
+                nw.blit(H, (dx, dy), special_flags=pygame.BLEND_RGB_MAX)
+        lit = H.copy()
+        lit.blit(nw, (0, 0), special_flags=pygame.BLEND_RGB_SUB)
+        nw.blit(H, (0, 0), special_flags=pygame.BLEND_RGB_SUB)
+        _double(lit, times)
+        _double(nw, times)
+        lit.fill((255, 235, 200, 255), special_flags=pygame.BLEND_RGBA_MULT)
+        nw.fill((225, 225, 235, 255), special_flags=pygame.BLEND_RGBA_MULT)
+        tex.blit(lit, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        tex.blit(nw, (0, 0), special_flags=pygame.BLEND_RGB_SUB)
 
     def _noise_at(self, amp: int, px: int, py: int, w: int, h: int) -> pygame.Surface:
         """Half-resolution edge noise (0..amp, all channels) for world (px, py).
@@ -1003,35 +1111,14 @@ class TerrainRenderer:
         self.crust_cracks = cracks
 
         self.decal_sprites: Dict[str, List[Tuple[pygame.Surface, Tuple[int, int]]]] = {
-            "crater": [self._make_crater(rng, r) for r in (9, 12, 15, 19, 24)],
             "wreck": [self._make_wreck(rng) for _ in range(8)],
-            "tree": [self._make_tree(rng) for _ in range(6)],
-            "bush": [self._make_bush(rng) for _ in range(6)],
-            "bones": [self._make_bones(rng) for _ in range(4)],
             "barrels": [self._make_barrels(rng) for _ in range(5)],
             "scorch": [(_radial(r, (12, 10, 8), 150, 1.2), (-r - 1, -r - 1)) for r in (14, 20, 28)],
         }
+        # craters, plants, stones, road furniture (section 107)
+        self.decal_sprites.update(groundcover.make_sprites(rng))
 
     # -- decal sprites (surface, anchor offset relative to the ground point) --
-    def _make_crater(self, rng, r):
-        size = r * 2 + 16
-        s = pygame.Surface((size, size), pygame.SRCALPHA)
-        c = size // 2
-        s.blit(_radial(r + 7, (22, 18, 14), 140, 1.0), (c - r - 8, c - r - 8))
-        # raised rim: lit NW, shaded SE
-        pygame.draw.circle(s, (70, 58, 46, 170), (c + 1, c + 1), r)
-        pygame.draw.circle(s, (176, 150, 116, 120), (c - 1, c - 1), r)
-        pygame.draw.circle(s, (66, 54, 42, 235), (c, c), int(r * 0.8))
-        # inner wall facing NW (south-east side) catches light
-        pygame.draw.circle(s, (120, 100, 78, 200), (c + int(r * 0.18), c + int(r * 0.2)), int(r * 0.6))
-        pygame.draw.circle(s, (40, 33, 27, 240), (c - int(r * 0.05), c - int(r * 0.05)), int(r * 0.45))
-        for _ in range(int(r * 0.8)):
-            a = rng.uniform(0, 2 * math.pi)
-            d = rng.uniform(r * 0.95, r * 1.5)
-            _pebble(s, int(c + math.cos(a) * d), int(c + math.sin(a) * d), rng.randint(1, 2), 1,
-                    (130, 112, 90))
-        return s, (-c, -c)
-
     def _make_wreck(self, rng):
         """Burnt-out car seen from above, with a little 3D body."""
         size = 56
@@ -1069,81 +1156,6 @@ class TerrainRenderer:
             x, y = c + rng.uniform(-8, 8), c + 8 - 8 + rng.uniform(-5, 5)
             pygame.draw.circle(s, (*rng.choice(((120, 60, 30), (20, 18, 16))), 120), (x, y), rng.randint(1, 3))
         return s, (-int(c), -int(c) - 8)
-
-    def _make_tree(self, rng, size: float = 0.0):
-        """Dead, leafless tree with its shadow (``size``: the trees of a dead forest, of this
-        relative height and with a stouter trunk; 0 = the classic scattered ones)."""
-        k = 32 if size else 0
-        s = pygame.Surface((64 + k, 64 + k), pygame.SRCALPHA)
-        bx, by = 26 + k // 2, 52 + k * 3 // 4
-        hgt = rng.uniform(20, 30) * (size or 1.0)
-        segs = []
-
-        def branch(x, y, z, ang, ln, width, depth):
-            # (x, y) ground position, z height; ang: direction in the x/z plane-ish
-            x2 = x + math.cos(ang) * ln * 0.55
-            y2 = y + math.sin(ang * 1.3) * ln * 0.15
-            z2 = z + abs(math.sin(ang)) * ln * 0.9 + ln * 0.25
-            segs.append(((x, y, z), (x2, y2, z2), width))
-            if depth > 0:
-                for _ in range(rng.randint(2, 3)):
-                    branch(x2, y2, z2, ang + rng.uniform(-0.8, 0.8), ln * rng.uniform(0.55, 0.75),
-                           max(1, width - 1), depth - 1)
-        branch(bx, by, 0, -math.pi / 2 + rng.uniform(-0.2, 0.2), hgt * 0.6, 3, 3)
-        # fix the trunk to grow straight up
-        (x, y, _), (x2, y2, z2), wdt = segs[0]
-        segs[0] = ((bx, by, 0), (bx + rng.uniform(-2, 2), by, hgt * 0.55), 3)
-        if k:
-            segs[0] = ((bx, by, 0), (x2, y2, z2), 4)    # right up to its branches
-        for (a, b, wdt) in segs:  # shadow on the ground
-            pa = (a[0] + a[2] * SHADOW_DX * 1.4, a[1] + a[2] * SHADOW_DY * 1.4)
-            pb = (b[0] + b[2] * SHADOW_DX * 1.4, b[1] + b[2] * SHADOW_DY * 1.4)
-            pygame.draw.line(s, (0, 0, 0, 70), pa, pb, wdt)
-        col = rng.choice(((82, 70, 58), (96, 84, 70), (70, 62, 56)))
-        for (a, b, wdt) in segs:
-            pa = (a[0], a[1] - a[2] * HEIGHT_SCALE)
-            pb = (b[0], b[1] - b[2] * HEIGHT_SCALE)
-            pygame.draw.line(s, col, pa, pb, wdt)
-            if wdt > 1:
-                pygame.draw.line(s, _scale_color(col, 1.35), (pa[0] - 1, pa[1]), (pb[0] - 1, pb[1]), 1)
-        return s, (-bx, -by)
-
-    def _make_bush(self, rng):
-        s = pygame.Surface((30, 26), pygame.SRCALPHA)
-        cx, cy = 15, 15
-        pygame.draw.ellipse(s, (0, 0, 0, 60), (cx - 8, cy - 3, 20, 10))
-        cols = ((112, 100, 62), (92, 84, 52), (134, 118, 76), (80, 66, 46))
-        for _ in range(rng.randint(14, 22)):
-            a = rng.uniform(math.pi, 2 * math.pi)
-            ln = rng.uniform(4, 10)
-            pygame.draw.line(s, rng.choice(cols), (cx + rng.uniform(-3, 3), cy),
-                             (cx + math.cos(a) * ln, cy + math.sin(a) * ln * 0.8), 1)
-        for _ in range(8):
-            pygame.draw.circle(s, (*rng.choice(cols), 200),
-                               (cx + rng.uniform(-6, 6), cy - rng.uniform(2, 8)), 1)
-        return s, (-cx, -cy)
-
-    def _make_bones(self, rng):
-        s = pygame.Surface((30, 22), pygame.SRCALPHA)
-        bone = (214, 206, 186)
-        shade = (150, 140, 122)
-        cx, cy = 12, 11
-        # ribcage arcs
-        for k in range(4):
-            pygame.draw.arc(s, shade, (cx - 2 + k * 3, cy - 5, 8, 10), -1.2, 1.2, 1)
-            pygame.draw.arc(s, bone, (cx - 3 + k * 3, cy - 6, 8, 10), -1.2, 1.2, 1)
-        pygame.draw.line(s, bone, (cx - 2, cy), (cx + 13, cy), 1)
-        # skull
-        sx, sy = cx - 6, cy - 2
-        pygame.draw.ellipse(s, shade, (sx - 3, sy - 2, 7, 6))
-        pygame.draw.ellipse(s, bone, (sx - 4, sy - 3, 7, 6))
-        pygame.draw.line(s, bone, (sx - 6, sy - 4), (sx - 3, sy - 2), 1)
-        pygame.draw.line(s, bone, (sx + 1, sy - 4), (sx - 1, sy - 2), 1)
-        s.set_at((sx - 2, sy - 1), (40, 34, 30, 255))
-        s.set_at((sx, sy - 1), (40, 34, 30, 255))
-        if rng.random() < 0.5:
-            s = pygame.transform.flip(s, True, False)
-        return s, (-cx, -cy)
 
     def _make_barrels(self, rng):
         s = pygame.Surface((40, 40), pygame.SRCALPHA)
@@ -1256,6 +1268,12 @@ class TerrainRenderer:
         g = 4
         gw = w // g + 2
         lat = [rng.uniform(0.9, 1.06) for _ in range(gw * gw)]
+        # slow colour drift of the ground (section 107): iron-red to pale
+        g2 = 9
+        gw2 = max(w, h) // g2 + 2
+        rnd2 = random.Random(self._rng_seed ^ 0x33)
+        hue = [rnd2.uniform(-1.0, 1.0) for _ in range(gw2 * gw2)]
+        tint = [bytearray(w * h) for _ in range(3)]
         mult = bytearray(w * h)
         add = bytearray(w * h)
         E = 2.0  # slope exaggeration
@@ -1277,9 +1295,19 @@ class TerrainRenderer:
                 nl = math.sqrt(gx * gx + gy * gy + 1.0)
                 d = (-gx * LX - gy * LY + LZ) / nl / LZ   # 1.0 on flat ground
                 lit = d * macro
-                mult[y * w + x] = max(90, min(255, int(255 * min(1.0, lit))))
+                v = mult[y * w + x] = max(90, min(255, int(255 * min(1.0, lit))))
+                iy2, ix2 = y // g2, x // g2
+                ty2, tx2 = y / g2 - iy2, x / g2 - ix2
+                j = iy2 * gw2 + ix2
+                a = hue[j] + (hue[j + 1] - hue[j]) * tx2
+                b = hue[j + gw2] + (hue[j + gw2 + 1] - hue[j + gw2]) * tx2
+                c = a + (b - a) * ty2
+                tint[0][y * w + x] = int(v * (1.0 if c > 0 else 1.0 + 0.05 * c))
+                tint[1][y * w + x] = int(v * (1.0 - 0.13 * c if c > 0 else 1.0))
+                tint[2][y * w + x] = int(v * (1.0 - 0.25 * c if c > 0 else 1.0))
                 add[y * w + x] = max(0, min(70, int((lit - 1.0) * 160)))
         self._shade_mult = bytes(mult)
+        self._shade_rgb = tuple(bytes(c) for c in tint)
         self._shade_add = bytes(add)
         # slope lighting of the mountain massifs themselves (full heights)
         H = self.map.heights
@@ -1409,8 +1437,31 @@ class TerrainRenderer:
                 if kind in ("tree", "bush") and any(
                         (x / TILE - c[0]) ** 2 + (y / TILE - c[1]) ** 2 < r * r for c, r in hot):
                     decals[k] = ("bones", var % 4, x, y)
+        shallow = m.shallow if self._has_shallow else None
+
+        def blocked(x, y, i):
+            return near_start(x, y, 5.5) or (edge is not None and (
+                m.tiles[i] in (CLIFF, RAMP) or edge[i])) or (
+                lm_keep is not None and lm_keep[i]) or (rail is not None and rail[i]) or (
+                shallow is not None and shallow[i])
+        cover = groundcover.place(m, random.Random(self._rng_seed ^ 0x5A17), blocked,
+                                  {k: len(v) for k, v in self.decal_sprites.items()})
+        if hot:
+            cover = [d for d in cover if d[0] not in groundcover.PLANTS or not any(
+                (d[2] / TILE - c[0]) ** 2 + (d[3] / TILE - c[1]) ** 2 < r * r for c, r in hot)]
+        decals += cover
         decals.sort(key=lambda d: d[3])
         self._decals = decals
+
+    def _index_decals(self) -> None:
+        """``_decal_cells``: the decals by the chunks they can reach."""
+        cells: Dict[Tuple[int, int], List[tuple]] = {}
+        k = self._decal_reach
+        for d in self._decals:
+            for cy in range(int(d[3] - k) // CHUNK, int(d[3] + k) // CHUNK + 1):
+                for cx in range(int(d[2] - k) // CHUNK, int(d[2] + k) // CHUNK + 1):
+                    cells.setdefault((cx, cy), []).append(d)
+        self._decal_cells = cells
 
     def _level_edges(self) -> bytearray:
         """1 for every tile with an 8-neighbour of another plateau level."""
@@ -1697,7 +1748,7 @@ class TerrainRenderer:
                 ((DIRT, OIL, RAMP), self.tex[DIRT], 112, 110, 2, True),
                 ((ROCK, MOUNTAIN, CLIFF), self.tex[ROCK], 112, 120, 2, True),
                 ((RUBBLE, RUIN), self.tex[RUBBLE], 112, 100, 2, True),
-                ((ROAD,), self.tex[ROAD], 122, 24, 4, False),
+                ((ROAD,), self.tex[ROAD], 118, 58, 3, False),
                 ((OIL,), self.tex[OIL], 40, 120, 1, False)):
             if kinds[0] == RUBBLE and self._bed is not None:
                 self._draw_bed(surf, tx0, ty0, tiles_w, tiles_h, X0, Y0)
@@ -1710,11 +1761,24 @@ class TerrainRenderer:
             mask, px, py = self._mask(vals, gx, gy, gw, gh, thr, amp, sharp)
             if mask is None:
                 continue
-            if kinds[0] == ROAD:   # broken concrete curb along the asphalt edge
+            if kinds[0] == ROAD:   # a dusty verge, the asphalt with a crumbling edge
+                verge, vx, vy = self._mask(vals, gx, gy, gw, gh, 52, 70, 1)
+                if verge is not None:
+                    self._paint(surf, (108, 90, 68, 120), verge, vx, vy, X0, Y0)
                 curb = _edge_band(mask, 1)
+                sand = mask.copy()
                 self._paint(surf, tex, mask, px, py, X0, Y0)
-                curb.fill((255, 255, 255, 120), special_flags=pygame.BLEND_RGBA_MULT)
-                self._paint(surf, (150, 144, 134), curb, px, py, X0, Y0)
+                mw, mh = sand.get_size()
+                curb.blit(self._noise_at(255, px + 190, py + 55, mw, mh), (0, 0),
+                          special_flags=pygame.BLEND_RGBA_MULT)
+                self._paint(surf, (168, 156, 136), curb, px, py, X0, Y0)
+                # sand blown across it, in patches with soft edges
+                sand.blit(self._noise_at(255, px + 77, py + 301, mw, mh), (0, 0),
+                          special_flags=pygame.BLEND_RGBA_MULT)
+                sand.fill((118, 118, 118, 118), special_flags=pygame.BLEND_RGBA_SUB)
+                _double(sand, 1)
+                sand.fill((255, 255, 255, 205), special_flags=pygame.BLEND_RGBA_MULT)
+                self._paint(surf, self.tex[SAND], sand, px, py, X0, Y0)
             elif kinds[0] == ROCK:  # rugged, embossed rocky ground
                 relief_mask = mask.copy()
                 self._paint(surf, tex, mask, px, py, X0, Y0)
@@ -1723,19 +1787,19 @@ class TerrainRenderer:
                 self._paint(surf, tex, mask, px, py, X0, Y0)
 
         # 2. hill shading (multiply for shade, add for sun-facing slopes)
-        sm = self._shade_mult
         sa = self._shade_add
-        mv, _ = self._window_vals(gx, gy, gw, gh, lambda x, y, i: sm[i])
+        rgb = [self._window_vals(gx, gy, gw, gh, lambda x, y, i, c=c: c[i])[0]
+               for c in self._shade_rgb]
         av, any_add = self._window_vals(gx, gy, gw, gh, lambda x, y, i: sa[i])
         org = HALF - TILE
-        surf.blit(_upscale(_gray_surface(mv, gw, gh), TILE), (org, org),
+        surf.blit(_upscale(_rgb_surface(*rgb, gw, gh), TILE), (org, org),
                   special_flags=pygame.BLEND_RGB_MULT)
         if any_add:
             big = _upscale(_gray_surface(av, gw, gh), TILE)
             big.fill((255, 236, 200, 255), special_flags=pygame.BLEND_RGBA_MULT)
             surf.blit(big, (org, org), special_flags=pygame.BLEND_RGB_ADD)
 
-        # 2b. scenery (section 104): dune ridges, the ground of groves and wreck fields
+        # 2b. scenery (section 108): dune ridges, the ground of groves and wreck fields
         if self._scenery_ground:
             self._draw_scenery_ground(surf, tx0, ty0, tiles_w, tiles_h, X0, Y0)
         if self._has_dunes:
@@ -1749,9 +1813,10 @@ class TerrainRenderer:
         if self._lms or self._rail_lines:
             self._draw_landmark_ground(surf, X0, Y0, cw, chh)
         # 4. decals (craters, wrecks, trees, ...)
-        self._draw_decals(surf, X0, Y0, cw, chh)
+        self._draw_decals(surf, X0, Y0, cw, chh, True)
         # 5. lakes
         self._draw_water(surf, gx, gy, gw, gh, X0, Y0)
+        self._draw_decals(surf, X0, Y0, cw, chh, False)
         # 5a. offshore oil fields (section 48): an oil slick and a buoy
         if self._offshore:
             self._draw_offshore(surf, gx, gy, gw, gh, X0, Y0)
@@ -1774,7 +1839,7 @@ class TerrainRenderer:
         tw, th = cw // TILE, chh // TILE
         # 2 tiles west / north (shadows), 2 rows south (raised tops rise)
         ex, ey, ew, eh = tx0 - 2, ty0 - 2, tw + 4, th + 4
-        face = self.tex["mface"]
+        face = self.tex["cliff"]
         strata = self._strata()
         for L in range(1, MAX_LEVEL + 1):
             l0, l1 = PLATEAU_LIFT[L - 1], PLATEAU_LIFT[L]
@@ -1796,7 +1861,7 @@ class TerrainRenderer:
             # in shade, with sandstone strata
             d2 = (l1 - l0) // 2
             wall = self._texturize(face, self._full(_extrude_up(half, d2)), px, py - 2 * d2)
-            wall.fill((176, 160, 140, 255), special_flags=pygame.BLEND_RGBA_MULT)
+            wall.fill((222, 206, 188, 255), special_flags=pygame.BLEND_RGBA_MULT)
             self._texturize(strata, wall, px, py - l0 - 2 * d2)
             surf.blit(wall, (px - X0, py - Y0 - l0 - 2 * d2))
             ramps = [(x, y, rp[y * w + x]) for y in range(max(0, ey), min(self.h, ey + eh))
@@ -1829,14 +1894,19 @@ class TerrainRenderer:
                     self._draw_ramp(surf, ground, x, y, d, l0, l1, X0, Y0)
 
     def _strata(self) -> pygame.Surface:
-        """Tileable sandstone strata of the plateau walls (a darker row every
-        6 px, a lighter one 3 px later), for a multiply."""
+        """Tileable, gently waving sandstone strata of the plateau walls, for a multiply."""
         s = getattr(self, "_strata_tex", None)
         if s is None:
-            s = pygame.Surface((64, 6), pygame.SRCALPHA)
+            rnd = random.Random(5)
+            s = pygame.Surface((256, 30), pygame.SRCALPHA)
             s.fill((255, 255, 255, 255))
-            s.fill((150, 140, 128, 255), (0, 0, 64, 1))
-            s.fill((225, 218, 205, 255), (0, 3, 64, 1))
+            for y0, col, w in ((3, (178, 158, 140, 255), 2), (9, (222, 210, 196, 255), 1),
+                               (14, (160, 138, 120, 255), 1), (20, (196, 178, 160, 255), 2),
+                               (26, (226, 214, 200, 255), 1)):
+                a, b = rnd.uniform(0, 6.28), rnd.uniform(0, 6.28)
+                pts = [(x, y0 + math.sin(x * math.tau / 256 * 3 + a) * 1.2
+                        + math.sin(x * math.tau / 256 * 7 + b) * 0.8) for x in range(0, 260, 4)]
+                pygame.draw.lines(s, col, False, pts, w)
             self._strata_tex = s
         return s
 
@@ -1852,10 +1922,17 @@ class TerrainRenderer:
         m = self.map
         rp, w = m.ramps, self.w
         dl = l1 - l0
-        # graded track: darker tread lines across the slope
-        for k in range(4, TILE, 7):
-            r = (0, k, TILE, 2) if d in (RAMP_N, RAMP_S) else (k, 0, 2, TILE)
-            src.fill((236, 228, 216), r, special_flags=pygame.BLEND_RGB_MULT)
+        # packed earth with a few stones and scuffs (section 107)
+        rnd = random.Random(x * 733 + y * 91)
+        for _ in range(5):
+            a, b, n = rnd.randint(1, TILE - 9), rnd.randint(1, TILE - 9), rnd.randint(3, 8)
+            v = rnd.randint(222, 238)
+            src.fill((v, v - 4, v - 10), (a, b, 2, n) if d in (RAMP_N, RAMP_S) else (a, b, n, 2),
+                     special_flags=pygame.BLEND_RGB_MULT)
+        for _ in range(4):
+            a, b = rnd.randint(2, TILE - 4), rnd.randint(2, TILE - 4)
+            src.fill((96, 78, 58), (a, b + 1, 3, 1))
+            src.fill((178, 152, 116), (a, b, 2, 1))
         src.blit(self._ramp_gradient(d), (0, 0), special_flags=pygame.BLEND_RGB_MULT)
         edge = (58, 48, 38)
 
@@ -1963,17 +2040,21 @@ class TerrainRenderer:
         elif U and D and R and not L and t(tx + 2, ty) != ROAD:
             surf.blit(mv, (bx + 31, by + 10))
 
-    def _draw_decals(self, surf, X0, Y0, cw, chh) -> None:
+    def _draw_decals(self, surf, X0, Y0, cw, chh, flat: bool) -> None:
+        """``flat``: what lies on the ground (under the water's edge), else what stands."""
         sprites = self.decal_sprites
-        reach = self._decal_reach
-        rect = pygame.Rect(X0 - reach, Y0 - reach, cw + 2 * reach, chh + 2 * reach)
-        for kind, var, x, y in self._decals:
-            if rect.collidepoint(x, y):
-                lst = sprites[kind]
-                spr, (ax, ay) = lst[var % len(lst)]
+        cx, cy = X0 // CHUNK, Y0 // CHUNK
+        lst = list(self._decal_cells.get((cx, cy), ()))
+        if chh > CHUNK:                     # a plateau's extra row (section 45)
+            y0 = Y0 + CHUNK + self._decal_reach
+            lst += [d for d in self._decal_cells.get((cx, cy + 1), ()) if d[3] > y0]
+        for kind, var, x, y in lst:
+            if (kind in groundcover.FLAT) is flat:
+                v = sprites[kind]
+                spr, (ax, ay) = v[var % len(v)]
                 surf.blit(spr, (int(x) + ax - X0, int(y) + ay - Y0))
 
-    # -- scenery (generator 8, ARCHITECTURE.md section 104) ----------------
+    # -- scenery (generator 8, ARCHITECTURE.md section 108) ----------------
     def _scenery_mask(self, kind: int, tx0: int, ty0: int, tw: int, th: int):
         """Blurred cover of scenery ``kind`` round a chunk: (values, x, y, w, h) in tiles, or
         None.  The window is 3 tiles larger than the chunk, so the soft edges, the noise and the
@@ -2113,14 +2194,14 @@ class TerrainRenderer:
                     pygame.draw.lines(rip, (246, 222, 174, 44), False, [(p + ox, q + oy) for p, q in pts])
         self._dune_ripples = rip
         sp = self.decal_sprites
-        sp["deadwood"] = [self._make_tree(rng, 0.75 + 0.05 * k) for k in range(12)]
+        sp["deadwood"] = [groundcover.tree(rng) for _ in range(12)]
         sp["log"] = [self._make_log(rng) for _ in range(6)]
         sp["hulk"] = [self._make_hulk(rng) for _ in range(5)]
         sp["debris"] = [self._make_debris(rng) for _ in range(6)]
         self._decal_reach = 96
         flat = [d for d in self._decals if not sc[int(d[3]) // TILE * w + int(d[2]) // TILE]]
-        out = [d for d in flat if d[0] not in FLAT_DECALS]
-        flat = [d for d in flat if d[0] in FLAT_DECALS]
+        out = [d for d in flat if d[0] not in groundcover.FLAT]
+        flat = [d for d in flat if d[0] in groundcover.FLAT]
         for i, kind in enumerate(sc):
             if kind not in (SCENERY_FOREST, SCENERY_WRECKS):
                 continue
@@ -2261,20 +2342,22 @@ class TerrainRenderer:
         slime = body.copy()
         slime.blit(self._noise_at(255, bpx + 266, bpy + 142, bw, bh), (0, 0),
                    special_flags=pygame.BLEND_RGBA_MULT)
-        slime.fill((150, 150, 150, 150), special_flags=pygame.BLEND_RGBA_SUB)
+        slime.fill((176, 176, 176, 176), special_flags=pygame.BLEND_RGBA_SUB)
         _double(slime, 2)
         self._paint(surf, tex["slime"], slime, bpx, bpy, X0, Y0)
         # depth
         dep = self._water_depth
         dvals, _ = self._window_vals(gx, gy, gw, gh, lambda x, y, i: min(255, dep[i] * 70))
-        for thr, src in ((150, tex["deep"]), (225, (20, 34, 34, 170))):
-            mask, px, py = self._mask(dvals, gx, gy, gw, gh, thr, 60, 2)
+        for thr, amp, src in ((96, 70, (44, 80, 80, 120)), (150, 90, tex["deep"]),
+                              (214, 90, (10, 28, 40, 205))):
+            mask, px, py = self._mask(dvals, gx, gy, gw, gh, thr, amp, 1)
             if mask is not None:
                 self._paint(surf, src, mask, px, py, X0, Y0)
         # lighter shallows along the shore, then a broken line of scum / foam
-        shallow = _edge_band(body, 5)
-        shallow.fill((255, 255, 255, 100), special_flags=pygame.BLEND_RGBA_MULT)
-        self._paint(surf, (112, 124, 92), shallow, bpx, bpy, X0, Y0)
+        for d, al, col in ((9, 62, (96, 142, 122)), (5, 84, (132, 158, 124)), (2, 96, (176, 172, 130))):
+            shallow = _edge_band(body, d)
+            shallow.fill((255, 255, 255, al), special_flags=pygame.BLEND_RGBA_MULT)
+            self._paint(surf, col, shallow, bpx, bpy, X0, Y0)
         foam = _edge_band(body, 1)
         foam.blit(self._noise_at(255, bpx + 114, bpy + 38, bw, bh), (0, 0),
                   special_flags=pygame.BLEND_RGBA_MULT)

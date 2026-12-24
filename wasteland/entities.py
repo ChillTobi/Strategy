@@ -414,6 +414,8 @@ class Entity:
             return False
         if w.designated_only and not self._dz_ok(w, target):
             return False
+        if w.spares_infantry and getattr(target, "is_infantry", False):
+            return False            # section 102: the IFV keeps its rocket for bigger things
         return w.targets_air if target.air_layer else w.targets_ground
 
     def can_attack(self, target: "Entity") -> bool:

@@ -702,6 +702,8 @@ class WorldRenderer:
         self._viewer = viewer_pid
         self._masks = {}
         self.terrain.draw(surf, cam_x, cam_y, vr)
+        if hasattr(self.terrain, "draw_glints"):
+            self.terrain.draw_glints(surf, cam_x, cam_y, vr, self.anim_time)
         self._draw_bridges(surf, viewer_pid, ox, oy, vr)
         if fx is not None and hasattr(fx, "draw_decals"):
             fx.draw_decals(surf, cam_x, cam_y, vr)
@@ -3903,7 +3905,7 @@ class WorldRenderer:
     def _draw_deep_fields(self, surf, pid, ox, oy, vr) -> None:
         """Deep oil fields (``OilField.deep``): a subtle ring of gas bubbles
         on a free tile of the field; brighter once the viewer owns the Drill
-        Improvement upgrade (they pump more then).  Rich fields (section 104):
+        Improvement upgrade (they pump more then).  Rich fields (section 108):
         gold glints on the oil (:meth:`_rich_glints`)."""
         world = self.world
         m = getattr(world, "map", None)

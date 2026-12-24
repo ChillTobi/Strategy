@@ -80,7 +80,7 @@ SPEED_MULT: Dict[int, float] = {ROAD: 1.15, SAND: 0.9, RUBBLE: 0.75, BRIDGE: 1.1
 #: ground speed on a railway tile (``GameMap.rail``, generator 4+), whatever
 #: the tile below; the holder of a train station gets data.RAIL_HOLDER_MULT more
 RAIL_SPEED_MULT = 1.2
-#: scenery (``GameMap.scenery``, generator 8+, section 104): an overlay over the tile below,
+#: scenery (``GameMap.scenery``, generator 8+, section 108): an overlay over the tile below,
 #: which keeps its kind (SAND / DIRT / ROCK): light obstacles, passable and buildable, that
 #: only slow ground units down
 SCENERY_NONE, SCENERY_DUNE, SCENERY_FOREST, SCENERY_WRECKS = range(4)
@@ -115,9 +115,9 @@ assert MAX_LIFT <= TILE
 #: (section 68).
 #: 8: the fairest of several candidate maps (``GameMap.variant``), home oil fields at the
 #: same distance for everybody, more and rich mid-map fields, several routes between the
-#: bases, map themes, scenery (dunes, dead forests, wreck fields) (section 104).
+#: bases, map themes, scenery (dunes, dead forests, wreck fields) (section 108).
 GENERATOR_VERSION = 8
-#: generator 8 oil (section 104), by map size: distance (tiles) of the expansion field from
+#: generator 8 oil (section 108), by map size: distance (tiles) of the expansion field from
 #: its start, mid-map fields with two players and per player with more; every mid-map field
 #: keeps V8_FIELD_GAP tiles from the others; ways that differ by V8_EVEN percent are even
 V8_EXPANSION = {64: (16.0, 21.0), 96: (20.0, 26.0), 128: (21.0, 29.0)}
@@ -181,7 +181,7 @@ class OilField:
         #: deep field: rigs pump more after the "drill_improvement" upgrade
         #: (decided by :func:`mark_deep_fields`, not part of the generation)
         self.deep = False
-        #: rich field (generator 8, section 104): a bigger reserve, pumped faster
+        #: rich field (generator 8, section 108): a bigger reserve, pumped faster
         self.rich = False
         #: generator 8: number of the symmetric group the field was placed in (-1 = home
         #: field, or an older generator); derived, never saved
@@ -915,7 +915,7 @@ class GameMap:
         adds the water levels "lakes" and "islands" (``WATER_GEN3``, played
         as "normal" by older generators).
 
-        Generator 8 (section 104) builds several candidate maps and returns the fairest;
+        Generator 8 (section 108) builds several candidate maps and returns the fairest;
         ``GameMap.variant`` says which one.  ``variant`` (a loaded save passes the stored
         one) builds exactly that candidate without comparing; older generators ignore it.
         ``cancelled`` is asked before every candidate: once it returns True the comparison
@@ -967,7 +967,7 @@ class GameMap:
 
     @classmethod
     def _fairest(cls, args: tuple, cancelled: Optional[Callable[[], bool]] = None) -> "GameMap":
-        """Section 104: build candidate maps (variant 0, 1, ...) and keep the one with the
+        """Section 108: build candidate maps (variant 0, 1, ...) and keep the one with the
         lowest :func:`candidate_score` (the first of equal ones).  They are compared with
         "mid" resources and the chosen one is built again with the wanted ones, so that the
         option never changes the land.  :func:`candidate_count`, :func:`fair_enough` and
@@ -998,7 +998,7 @@ class GenerationCancelled(Exception):
     """``GameMap.generate``: its ``cancelled`` callable ended the comparison."""
 
 
-#: generator 8 (section 104): how many candidate maps the fairness check compares at most, per
+#: generator 8 (section 108): how many candidate maps the fairness check compares at most, per
 #: size and water level, and with 3 / 4 and 5 / 6 players (on big maps they take longer to
 #: build, and with every player more a perfect one is less likely)
 FAIR_CANDIDATES = {"normal": {64: 6, 96: 7, 128: 6, 160: 6, 196: 5},
@@ -1326,7 +1326,7 @@ MAP_TYPE_TERRAIN: Dict[str, Tuple[float, float, float, float]] = {
     "mixed": (1.0, 1.0, 0.86, 0.74),
     "open": (0.3, 0.7, 0.90, 0.72),
     "mountain": (2.6, 0.9, 0.86, 0.74),
-    # themes (generator 8, section 104): the noise below the theme's own shapes
+    # themes (generator 8, section 108): the noise below the theme's own shapes
     "canyon": (0.3, 0.5, 0.90, 0.80),
     "crater": (0.6, 0.7, 0.88, 0.80),
     "city": (0.5, 0.7, 0.88, 0.76),
@@ -1516,7 +1516,7 @@ _LM_BAD_LUT = bytes(0 if t in _LM_GOOD else 1 for t in range(256))
 _LM_MOUNTAIN_MAX = 0.35
 #: a station may cut through more mountain (like its railway)
 STATION_MOUNTAIN_MAX = 0.6
-#: generator 8 (section 104): a compound / a station may clip the edge of a route between the
+#: generator 8 (section 108): a compound / a station may clip the edge of a route between the
 #: bases with at most this share of its rect and ring (too little to stand across a pass)
 _LM_ROUTE_MAX = 0.2
 STATION_ROUTE_MAX = 0.3
@@ -1936,7 +1936,7 @@ class _Generator:
         if water_mult != 1.0:
             w_mult *= water_mult
         if self.generator >= 8 and self.map_type in ("mixed", "mountain"):
-            # (section 104: the routes cut a bigger share out of a small map's mountains)
+            # (section 108: the routes cut a bigger share out of a small map's mountains)
             m_mult *= 1.0 + max(0.0, (112 - n) / 160.0)
         # (x * 1.0 == x exactly: "mixed" thresholds are the classic ones)
         m_thr = _percentile(mscore, 1.0 - rng.uniform(0.07, 0.10) * m_mult)
@@ -2022,7 +2022,7 @@ class _Generator:
             rx, by = corners[p]
             mx = 7 + rng.randint(0, 2)
             my = 7 + rng.randint(0, 2)
-            if self.generator >= 8:         # section 104: the same for everybody, turned
+            if self.generator >= 8:         # section 108: the same for everybody, turned
                 jit = jit or (mx, my)
                 mx, my = jit if rx == by else jit[::-1]
             sx = n - mx - 3 if rx else mx
@@ -2080,7 +2080,7 @@ class _Generator:
         count = rng.randint(lo, hi)
         centres: List[Tuple[int, int, int, int]] = []
         keep, route = self.theme_keep, self.route_mask
-        if self.big_cities:               # section 104: a huge city, the usual ones round it
+        if self.big_cities:               # section 108: a huge city, the usual ones round it
             centres += self.big_cities
             count += len(centres)
         tries = 0
@@ -2252,7 +2252,7 @@ class _Generator:
                     self.t[i] = RUBBLE
 
     def _garrison_ruins(self) -> None:
-        """Section 104: the routes leave little room for the blocks of a small map's cities, so
+        """Section 108: the routes leave little room for the blocks of a small map's cities, so
         ruins for a garrison (:func:`garrison_ruins`) are added, in the cities, else anywhere,
         until there is one of every size (what is built later may still cost one)."""
         rng, n = self.rng, self.n
@@ -2517,7 +2517,7 @@ class _Generator:
     #: mid-map fields keep this far (tiles) from every start
     MID_FIELD_KEEP = 20
 
-    # -- oil of generator 8 (section 104) -------------------------------------
+    # -- oil of generator 8 (section 108) -------------------------------------
     #: centres of the basins :meth:`_offshore_basins` dug (high water)
     offshore_basins: Sequence[Tuple[int, int]] = ()
 
@@ -3568,7 +3568,7 @@ class _Generator:
            only where no straight span fits), dead-end bridges pruned
         8. ruins, heights; ``GameMap.bridges`` filled
 
-        Generator 8 (section 104, :mod:`wasteland.mapthemes`): after step 3 the shapes of the
+        Generator 8 (section 108, :mod:`wasteland.mapthemes`): after step 3 the shapes of the
         map theme and the routes between the bases (cities, plateaus and landmarks keep off
         them); their river crossings are the first planned bridges of step 6.
         """
@@ -3595,7 +3595,7 @@ class _Generator:
         if wet:
             self._shores()
         if self.generator >= 8:
-            apply_theme(self)           # section 104: canyon, crater, riverbed (and the city)
+            apply_theme(self)           # section 108: canyon, crater, riverbed (and the city)
             carve_routes(self)          # ... and several ways between the bases
         if self.generator >= 4:
             self.place_plateaus()
@@ -4111,7 +4111,7 @@ class _Generator:
             rmax = SEA_HALF + rr.uniform(0.0, 3.0)
             shore = 6.0
             if self.generator >= 8 and n >= 96:
-                # section 104: no bay, but room for a way along the map edge
+                # section 108: no bay, but room for a way along the map edge
                 bay, shore = False, 8.0
                 rmax = min(rmax, SEA_HALF + 0.03 * (n - 96))
             wob = rr.uniform(0, 2 * math.pi)

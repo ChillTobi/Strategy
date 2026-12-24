@@ -208,6 +208,7 @@ class WeaponDef:
                                  # such a weapon needs no aiming of the hull
     #: fires only at a target an own sniper designates (the Longbow's extra rockets)
     designated_only: bool = False
+    spares_infantry: bool = False  # never fired at soldiers (IFV rocket, section 102)
     #: px: every shot lands at a random point within this radius around the aim point
     #: (the Mortar Team's grenade: half a tile, independent of the distance; section 75)
     scatter: float = 0.0
@@ -302,10 +303,10 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # the Speed Boat's version of it (section 101): 10 % more damage and range
     WeaponDef("boat_cannon", "Boat Cannon", 13.2, 7.15, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
-    # IFV: anti-air and anti-armour rocket, reloads in 4 s
-    # (air only, shorter range and a fifth of the rockets fly wide)
+    # IFV: rocket against aircraft, vehicles, ships and buildings (not soldiers), reloads
+    # in 4 s; shorter range and a fifth of the rockets fly wide
     WeaponDef("ifv_rocket", "IFV Rocket", 60, 5.5, 4.0, "rocket", "rocket", 320,
-              targets_ground=False, targets_air=True, turret=True, hit_chance=0.8),
+              targets_air=True, turret=True, hit_chance=0.8, spares_infantry=True),
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
               turret=True, targets_air=False),
     # old military base (section 46): the base's own mounted gun (no turret model)
@@ -1216,9 +1217,9 @@ _UNIT_BASE = {
                 weapons=("ifv_cannon", "ifv_rocket"), radius=13, troop_capacity=5,
                 factions=("coalition",),
                 description="Infantry fighting vehicle: medium armour, a machine cannon "
-                            "and an anti-air rocket launcher (reloads in 4 s, short "
-                            "range, not very precise; it never fires at ground "
-                            "targets). Carries 5 infantry."),
+                            "and a rocket launcher against aircraft, vehicles and "
+                            "buildings (reloads in 4 s, short range, not very "
+                            "precise). Carries 5 infantry."),
     "patrol_jeep": dict(category="vehicle", armor="light", hp=220, speed=112, turn_rate=4.0,
                         sight=8, cost=450, build_time=10, produced_at=("vehicle_factory",),
                         weapons=("jeep_mg",), radius=10, troop_capacity=2,
@@ -1994,7 +1995,7 @@ STARTING_OIL = 3500
 #: and a field keeps this far (tiles) from every start
 SEA_LAKE_MIN = 60
 SEA_FIELD_KEEP = 14
-#: rich oil fields (map generator 8, section 104; ``OilField.rich``): the contested ones in
+#: rich oil fields (map generator 8, section 108; ``OilField.rich``): the contested ones in
 #: the middle of the map hold more oil and a rig pumps it faster
 RICH_FIELD_RESERVE_MULT = 2.0
 RICH_FIELD_PUMP_MULT = 1.5
