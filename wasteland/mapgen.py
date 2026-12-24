@@ -1,9 +1,9 @@
 """Procedural post-apocalyptic map generation.
 
 The map is a square grid of tiles (``settings.TILE`` world px each).  A map is
-fully determined by ``(seed, size, num_players, resources, map_type)``; save
-games therefore only store those plus the remaining oil reserves (see
-:meth:`GameMap.to_dict`).
+fully determined by ``(seed, size, num_players, resources, map_type, water,
+generator, variant)``; save games therefore only store those plus the remaining
+oil reserves (see :meth:`GameMap.to_dict`).
 
 Generation pipeline (all pure Python, deterministic via ``random.Random``):
 
@@ -39,7 +39,7 @@ import math
 import random
 import threading
 from collections import deque
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import data
 from .settings import (HEIGHT_SCALE, MAP_SIZES, MAP_THEMES, MAP_TYPES, MAX_PLAYERS, RESOURCE_EXTRA_FIELDS,
@@ -145,7 +145,10 @@ _PASSABLE_LUT = bytes(1 if t in PASSABLE_TILES else 0 for t in range(256))
 #: passable with every bridge down (generator 2: the home-field guarantee)
 _PASSABLE_NB_LUT = bytes(1 if t in PASSABLE_TILES and t != BRIDGE else 0 for t in range(256))
 _WATER_SURFACE_LUT = bytes(1 if t in WATER_SURFACE else 0 for t in range(256))
+_DRY_LUT = bytes(0 if t == WATER else 1 for t in range(256))
 _BUILDABLE_LUT = bytes(1 if t in BUILDABLE_TILES else 0 for t in range(256))
+#: no railway track there
+_NO_RAIL_LUT = bytes(1 if t in (WATER, BRIDGE, OIL, CLIFF, RAMP) else 0 for t in range(256))
 #: land: no water, no bridge deck (generator 4: a land oil field never lies
 #: on an islet, see _Generator._land_site_ok)
 _LAND_LUT = bytes(0 if t in WATER_SURFACE else 1 for t in range(256))
@@ -881,7 +884,8 @@ class GameMap:
     def generate(cls, seed: int, size, num_players: int = 2,
                  resources: str = "mid", map_type: str = "mixed",
                  water: str = "normal", generator: int = 1,
-                 variant: Optional[int] = None) -> "GameMap":
+                 variant: Optional[int] = None,
+                 cancelled: Optional[Callable[[], bool]] = None) -> "GameMap":
         """Generate the map for ``seed`` and ``size`` (tiles, or a MAP_SIZES key).
 
         ``num_players`` (1 .. ``settings.MAX_PLAYERS``): one start per player.
@@ -891,13 +895,15 @@ class GameMap:
 
         ``resources`` ("low" / "mid" / "high", see ``settings.RESOURCE_LEVELS``):
         "mid" is the classic map; the others scale every oil field's reserve and
-        change the number of mid-map fields; the terrain stays the same.
+        change the number of mid-map fields; starts, home fields and the shape of
+        the land stay the same (only the ground at and the way to a field differ).
 
         ``map_type`` (``settings.MAP_TYPES``): "mixed" is the classic map;
         "open" has few mountains and less water, "mountain" large ridges with
-        carved passes.  All types use the same random stream, so one seed gives
-        related layouts.  ``(seed, size, num_players, resources, map_type)``
-        fully determines the map.
+        carved passes; the ``MAP_THEMES`` need generator 8.  All types use the
+        same random stream, so on generators 1 to 7 one seed gives related layouts
+        (generator 8 may keep another variant for every type).  All arguments
+        together (without ``cancelled``) fully determine the map.
 
         ``generator`` (default 1, the classic generator; new games pass
         ``GENERATOR_VERSION``) and ``water`` (``settings.WATER_LEVELS``,
@@ -911,7 +917,9 @@ class GameMap:
 
         Generator 8 (section 102) builds several candidate maps and returns the fairest;
         ``GameMap.variant`` says which one.  ``variant`` (a loaded save passes the stored
-        one) builds exactly that candidate without comparing; older generators ignore it."""
+        one) builds exactly that candidate without comparing; older generators ignore it.
+        ``cancelled`` is asked before every candidate: once it returns True the comparison
+        ends with :class:`GenerationCancelled` and nothing is remembered."""
         if isinstance(size, str):
             size = MAP_SIZES[size]
         size = int(size)
@@ -931,9 +939,9 @@ class GameMap:
         if generator < 8:
             return cls._build(*args)
         if variant is None:
-            variant = _VARIANTS.get(args)
+            variant = _VARIANTS.get(_variant_key(args))
         if variant is None:
-            return cls._fairest(args)
+            return cls._fairest(args, cancelled)
         return cls._build(*args, variant=max(0, int(variant)))
 
     @classmethod
@@ -958,42 +966,92 @@ class GameMap:
         return m
 
     @classmethod
-    def _fairest(cls, args: tuple) -> "GameMap":
+    def _fairest(cls, args: tuple, cancelled: Optional[Callable[[], bool]] = None) -> "GameMap":
         """Section 102: build candidate maps (variant 0, 1, ...) and keep the one with the
-        lowest ``mapfair.score`` (the first of equal ones).  Their number is fixed
-        (:func:`candidate_count`), never a time limit: every machine must find the same map."""
-        from . import mapfair
-        best, best_score, water = None, 0, args[5]
-        for k in range(candidate_count(args[1], args[2], water)):
-            m = cls._build(*args, variant=k)
-            v = mapfair.score(m)
-            if water != "islands" and not any(f.rich for f in m.oil_fields):
-                v += NO_RICH_PENALTY
+        lowest :func:`candidate_score` (the first of equal ones).  They are compared with
+        "mid" resources and the chosen one is built again with the wanted ones, so that the
+        option never changes the land.  :func:`candidate_count`, :func:`fair_enough` and
+        ``FAIR_PATIENCE`` end the search, never the time: every machine must find the same
+        map."""
+        def build(resources: str, k: int) -> "GameMap":
+            if cancelled is not None and cancelled():
+                raise GenerationCancelled()
+            return cls._build(*args[:3], resources, *args[4:], variant=k)
+
+        size, np_, water = args[1], args[2], args[5]
+        best, best_score, enough = None, 0, fair_enough(np_)
+        for k in range(candidate_count(size, np_, water)):
+            m = build("mid", k)
+            v = candidate_score(m)
             if best is None or v < best_score:
                 best, best_score = m, v
-            if v <= FAIR_ENOUGH:
+            if best_score <= enough or (k - best.variant >= FAIR_PATIENCE
+                                        and best_score <= 2 * enough):
                 break
-        _VARIANTS.put(args, best.variant)
+        if args[3] != "mid":
+            best = build(args[3], best.variant)
+        _VARIANTS.put(_variant_key(args), best.variant)
         return best
 
 
-#: generator 8 (section 102): candidate maps per size the fairness check compares, by water
-#: level, and the score (mapfair.score) that ends the search at once
+class GenerationCancelled(Exception):
+    """``GameMap.generate``: its ``cancelled`` callable ended the comparison."""
+
+
+#: generator 8 (section 102): how many candidate maps the fairness check compares at most, per
+#: size and water level, and with 3 / 4 and 5 / 6 players (on big maps they take longer to
+#: build, and with every player more a perfect one is less likely)
 FAIR_CANDIDATES = {"normal": {64: 6, 96: 7, 128: 6, 160: 6, 196: 5},
                    "high": {64: 6, 96: 5, 128: 5, 160: 5, 196: 4},
-                   "lakes": {64: 4, 96: 2, 128: 2, 160: 2, 196: 1},
+                   "lakes": {64: 4, 96: 4, 128: 3, 160: 2, 196: 1},
                    "islands": {64: 6, 96: 5, 128: 6, 160: 6, 196: 5}}
+FAIR_CANDIDATES_MORE = {64: (6, 6), 96: (6, 6), 128: (6, 4), 160: (4, 3), 196: (4, 3)}
+#: the score (:func:`candidate_score`) that ends the search at once: two players ...
 FAIR_ENOUGH = 20
+#: ... and more: their gaps are the widest of more pairs, so the same score is out of reach
+FAIR_ENOUGH_MORE = {3: 40, 4: 40, 5: 75, 6: 90}
+#: ... as do so many candidates in a row without a better one (unless the best is still poor:
+#: over twice that score)
+FAIR_PATIENCE = 3
 #: a candidate without a rich field (no dry site in the middle) counts as this much less fair
 NO_RICH_PENALTY = 40
+#: ... one without a single ruin for a garrison
+NO_RUIN_PENALTY = 20
+#: ... and one with a start or a land field nobody can drive to
+CUT_OFF_PENALTY = 10000
 
 
 def candidate_count(size: int, num_players: int, water: str) -> int:
-    """How many candidate maps are compared (at most); fewer for five or six players on the
-    biggest maps, which take longer to build."""
+    """How many candidate maps are compared (at most)."""
     table = FAIR_CANDIDATES.get(water, FAIR_CANDIDATES["normal"])
-    k = table[min(table, key=lambda s: (abs(s - size), s))]
-    return max(min(k, 2), k - 1) if num_players > 4 and size > 128 else k
+    near = min(table, key=lambda s: (abs(s - size), s))
+    if num_players <= 2:
+        return table[near]
+    return min(table[near], FAIR_CANDIDATES_MORE[near][num_players > 4])
+
+
+def fair_enough(num_players: int) -> int:
+    """The score that ends the fairness check at once."""
+    return FAIR_ENOUGH_MORE.get(num_players, FAIR_ENOUGH)
+
+
+def candidate_score(m: "GameMap") -> int:
+    """How the fairness check ranks a candidate: ``mapfair.score`` and the penalties."""
+    from . import mapfair
+    v = mapfair.score(m)
+    if m.water != "islands":
+        if not any(f.rich for f in m.oil_fields):
+            v += NO_RICH_PENALTY
+        if not garrison_ruins(m.ruins, m.start_positions):
+            v += NO_RUIN_PENALTY
+        if mapfair.cut_off(m):
+            v += CUT_OFF_PENALTY
+    return v
+
+
+def _variant_key(args: tuple) -> tuple:
+    """The arguments the chosen variant depends on: all but the resources."""
+    return args[:3] + args[4:]
 
 
 def variant_seed(seed: int, variant: int) -> int:
@@ -1030,6 +1088,13 @@ class _VariantCache:
 
 
 _VARIANTS = _VariantCache()
+
+
+def garrison_ruins(ruins: Sequence[Ruin], starts: Sequence[Tuple[int, int]]) -> List[Ruin]:
+    """The ruins infantry may occupy (World._make_sites): 2x2 or bigger, off the starts."""
+    return [r for r in ruins if r.w >= 2 and r.h >= 2 and all(
+        math.hypot(r.tx + r.w / 2.0 - sx - 1.5, r.ty + r.h / 2.0 - sy - 1.5) >= data.SITE_KEEP_CLEAR
+        for sx, sy in starts)]
 
 
 def place_scenery(m: GameMap) -> None:
@@ -1253,7 +1318,8 @@ def mark_deep_fields(m: GameMap) -> None:
 #: per map type: (mountain share factor, water share factor, rock percentile,
 #: dirt percentile).  The factors scale the share the random stream picks
 #: (``rng.uniform`` in ``base_terrain``), so every type draws exactly the same
-#: random numbers and "mixed" (all 1) is the classic map.
+#: random numbers and "mixed" (all 1) is the classic map (generator 8 lowers the
+#: mountains of small "mixed" and "mountain" maps, see ``base_terrain``).
 MAP_TYPE_TERRAIN: Dict[str, Tuple[float, float, float, float]] = {
     "mixed": (1.0, 1.0, 0.86, 0.74),
     "open": (0.3, 0.7, 0.90, 0.72),
@@ -1781,6 +1847,10 @@ class _Generator:
         self.route_mask: Optional[bytearray] = None
         #: ... 1 = ground the map theme needs for itself (no plateau, no small city)
         self.theme_keep: Optional[bytearray] = None
+        #: radius (tiles) of the open floor of the "crater" theme
+        self.centre_clear = 0.0
+        #: where no oil field may lie (:meth:`_oil_site_ok`): ``route_mask``, or only its core
+        self._oil_keep: Optional[bytearray] = None
         #: the big city (cx, cy, half width, half height) of the "city" theme ("islands": one
         #: on every player's island)
         self.big_cities: List[Tuple[int, int, int, int]] = []
@@ -2007,7 +2077,7 @@ class _Generator:
             n, (2, 3) if n < 112 else (3, 4))
         count = rng.randint(lo, hi)
         centres: List[Tuple[int, int, int, int]] = []
-        keep = self.theme_keep
+        keep, route = self.theme_keep, self.route_mask
         if self.big_cities:               # section 102: a huge city, the usual ones round it
             centres += self.big_cities
             count += len(centres)
@@ -2027,7 +2097,8 @@ class _Generator:
             for y in range(cy - hh, cy + hh + 1):
                 for x in range(cx - hw, cx + hw + 1):
                     if (self.t[self.idx(x, y)] in (WATER, MOUNTAIN)
-                            or keep is not None and keep[self.idx(x, y)]):
+                            or keep is not None and keep[self.idx(x, y)]
+                            or route is not None and route[self.idx(x, y)] > 1):
                         bad += 1
             if bad > (2 * hw + 1) * (2 * hh + 1) * (0.12 if tries < 250 else 0.3):
                 continue
@@ -2038,6 +2109,8 @@ class _Generator:
             else:
                 self.build_city(*c)
         self.city_rects = [(cx - hw, cy - hh, 2 * hw + 1, 2 * hh + 1) for cx, cy, hw, hh in centres]
+        if self.generator >= 8:
+            self._garrison_ruins()
         # broken highways between neighbouring cities
         for i in range(1, len(centres)):
             a = centres[i]
@@ -2130,7 +2203,7 @@ class _Generator:
                 self.fill_block(bx0, by0, bx1, by1, density((bx0 + bx1) // 2, (by0 + by1) // 2))
 
     def fill_block(self, bx0: int, by0: int, bx1: int, by1: int, dn: float) -> None:
-        rng, route = self.rng, self.route_mask
+        rng = self.rng
         if dn < 0.12 or rng.random() > 0.35 + dn:
             return
         bw, bh = bx1 - bx0 + 1, by1 - by0 + 1
@@ -2142,36 +2215,58 @@ class _Generator:
                 w = min(2, bw)
             x = rng.randint(bx0, bx1 - w + 1)
             y = rng.randint(by0, by1 - h + 1)
-            ok = True
-            for yy in range(y - 1, y + h + 1):
-                for xx in range(x - 1, x + w + 1):
-                    if not self.inb(xx, yy, 1):
-                        ok = False
-                        break
-                    i = self.idx(xx, yy)
-                    inside = x <= xx < x + w and y <= yy < y + h
-                    if self.t[i] == RUIN or (inside and (
-                            self.protect[i] or self.t[i] in (WATER, ROAD)
-                            or route is not None and route[i])):
-                        ok = False
-                        break
-                if not ok:
+            if self._ruin_fits(x, y, w, h):
+                self._add_ruin(x, y, w, h, dn)
+
+    def _ruin_fits(self, x: int, y: int, w: int, h: int) -> bool:
+        """Free ground off streets and routes, no ruin within a tile."""
+        route = self.route_mask
+        for yy in range(y - 1, y + h + 1):
+            for xx in range(x - 1, x + w + 1):
+                if not self.inb(xx, yy, 1):
+                    return False
+                i = self.idx(xx, yy)
+                inside = x <= xx < x + w and y <= yy < y + h
+                if self.t[i] == RUIN or (inside and (
+                        self.protect[i] or self.t[i] in (WATER, ROAD)
+                        or route is not None and route[i])):
+                    return False
+        return True
+
+    def _add_ruin(self, x: int, y: int, w: int, h: int, dn: float) -> None:
+        rng = self.rng
+        height = 22 + dn * 58 + rng.uniform(-8, 16) + min(w, h) * 4
+        height = max(18.0, min(96.0, height))
+        r = Ruin(x, y, w, h, height, rng.randrange(1 << 30),
+                 damage=min(1.0, max(0.0, rng.uniform(0.2, 0.9) - dn * 0.2)))
+        self.ruins.append(r)
+        for (xx, yy) in r.tiles():
+            self.t[self.idx(xx, yy)] = RUIN
+        # debris around the base
+        for yy in range(y - 1, y + h + 1):
+            for xx in range(x - 1, x + w + 1):
+                i = self.idx(xx, yy)
+                if self.t[i] in (SAND, DIRT, ROCK) and rng.random() < 0.7:
+                    self.t[i] = RUBBLE
+
+    def _garrison_ruins(self) -> None:
+        """Section 102: the routes leave little room for the blocks of a small map's cities, so
+        ruins for a garrison (:func:`garrison_ruins`) are added, in the cities, else anywhere,
+        until there is one of every size (what is built later may still cost one)."""
+        rng, n = self.rng, self.n
+        starts = self.m.start_positions
+        have = {(min(r.w, 3), min(r.h, r.w, 3)) for r in garrison_ruins(self.ruins, starts)}
+        for w, h in ((3, 3), (3, 2), (2, 2)):
+            for j in range(0 if (w, h) in have else 200):
+                cx, cy, cw, ch = (rng.choice(self.city_rects) if j < 100 and self.city_rects
+                                  else (4, 4, n - 8, n - 8))
+                x, y = rng.randint(cx, cx + cw - w), rng.randint(cy, cy + ch - h)
+                if (garrison_ruins([Ruin(x, y, w, h, 0.0, 0)], starts)
+                        and self._ruin_fits(x, y, w, h)
+                        and all(self.t[self.idx(xx, yy)] != MOUNTAIN for yy in range(y - 1, y + h + 1)
+                                for xx in range(x - 1, x + w + 1))):
+                    self._add_ruin(x, y, w, h, 0.5)
                     break
-            if not ok:
-                continue
-            height = 22 + dn * 58 + rng.uniform(-8, 16) + min(w, h) * 4
-            height = max(18.0, min(96.0, height))
-            r = Ruin(x, y, w, h, height, rng.randrange(1 << 30),
-                     damage=min(1.0, max(0.0, rng.uniform(0.2, 0.9) - dn * 0.2)))
-            self.ruins.append(r)
-            for (xx, yy) in r.tiles():
-                self.t[self.idx(xx, yy)] = RUIN
-            # debris around the base
-            for yy in range(y - 1, y + h + 1):
-                for xx in range(x - 1, x + w + 1):
-                    i = self.idx(xx, yy)
-                    if self.t[i] in (SAND, DIRT, ROCK) and rng.random() < 0.7:
-                        self.t[i] = RUBBLE
 
     def highway(self, ax: int, ay: int, bx: int, by: int) -> None:
         rng = self.rng
@@ -2421,10 +2516,6 @@ class _Generator:
     MID_FIELD_KEEP = 20
 
     # -- oil of generator 8 (section 102) -------------------------------------
-    #: set by mapthemes: 1 = corridor of a route between the bases; radius (tiles) of the open
-    #: floor of the "crater" theme
-    route_mask: Optional[bytearray] = None
-    centre_clear = 0.0
     #: centres of the basins :meth:`_offshore_basins` dug (high water)
     offshore_basins: Sequence[Tuple[int, int]] = ()
 
@@ -2438,8 +2529,8 @@ class _Generator:
         2. The expansion: a third field for every player, ``V8_EXPANSION`` tiles from the start.
         3. Rich fields in the contested middle (:meth:`_rich_groups`).
         4. More groups all over the map (:meth:`_spread_group`) up to ``V8_MID_FIELDS`` or
-           ``V8_PER_PLAYER``; "low" one group less (if there is none: no rich fields), "high"
-           one more."""
+           ``V8_PER_PLAYER``; "low" one group less (if there is none: no rich fields, in a
+           crater, which is all about them, no expansion), "high" one more."""
         from . import mapfair
         n, np_ = self.n, self.np
         self._orng = random.Random(f"wasteland-oil8:{self.m.seed}:{n}:{np_}")
@@ -2451,9 +2542,11 @@ class _Generator:
         self._way_at, self._no_way = grid.at, mapfair.INF
         self.m.oil_fields = []
         self._oil_groups = 0
+        self._oil_keep = self.route_mask
         self._home_fields_v8()
         lo, hi = V8_EXPANSION[min(V8_EXPANSION, key=lambda s: (abs(s - n), s))]
         spots = self._start_group(lo, hi, 0.95, [], 240, V8_FIELD_GAP)
+        t_save, mark_save = bytes(self.t), bytes(self.oil_mark)
         if spots:
             self._commit_group(spots)
         rich = self._rich_groups()
@@ -2466,6 +2559,10 @@ class _Generator:
             groups = max(1, groups)     # (an island without a third field: at least try)
         more = RESOURCE_EXTRA_FIELDS[self.resources]
         groups += (more > 0) - (more < 0)
+        if groups < 0 and spots and rich and self.map_type == "crater":
+            self.t[:], self.oil_mark[:] = t_save, mark_save
+            del self.m.oil_fields[2 * np_:]
+            self._oil_groups = groups = 0
         if groups >= 0:
             for g in rich:
                 self._commit_group(g, rich=True)
@@ -2498,7 +2595,7 @@ class _Generator:
         for i in (fy * n + fx, fy * n + fx + 1, fy * n + n + fx, fy * n + n + fx + 1):
             if self.oil_mark[i] or t[i] == WATER or (not hard and t[i] in (MOUNTAIN, RUIN)):
                 return False
-            if self.route_mask is not None and self.route_mask[i] and not (
+            if self._oil_keep is not None and self._oil_keep[i] and not (
                     hard and math.hypot(fx + 1 - n / 2.0, fy + 1 - n / 2.0) < 12.0):
                 return False
         if any(sx - 3 <= fx <= sx + 4 and sy - 3 <= fy <= sy + 4
@@ -2593,7 +2690,11 @@ class _Generator:
         """Two home fields per player (ids 2p and 2p + 1), see :meth:`_place_oil_v8`."""
         fields = self.m.oil_fields
         t_save, mark_save = bytes(self.t), bytes(self.oil_mark)
-        for spread in (1.25, 2.6):
+        for core, spread in ((False, 1.25), (False, 2.6), (True, 1.25), (True, 2.6)):
+            if core:                    # (crowded: a field may clip the edge of a route)
+                if self.route_mask is None:
+                    break
+                self._oil_keep = bytearray(v == 2 for v in self.route_mask)
             used: List[float] = []
             groups = []
             for _ in range(2):
@@ -2603,6 +2704,7 @@ class _Generator:
                 groups.append(spots)
                 self._commit_group(spots, home=True)
             del fields[:]
+            self._oil_keep = self.route_mask
             if len(groups) == 2:
                 self.t[:], self.oil_mark[:] = t_save, mark_save
                 for p in range(self.np):
@@ -2983,27 +3085,35 @@ class _Generator:
 
     # 6. cleanup + connectivity ------------------------------------------------
     def components(self, pred) -> List[List[int]]:
-        n, t = self.n, self.t
-        seen = bytearray(n * n)
+        """The 4-connected areas of the tiles whose kind satisfies ``pred``, in scan order."""
+        n = self.n
+        # (a row of zeros behind the map: the tile below the last and above the first row)
+        free = bytearray(self.t).translate(bytes(1 if pred(tt) else 0 for tt in range(256)))
+        free += bytes(n)
         comps = []
-        for start in range(n * n):
-            if seen[start] or not pred(t[start]):
-                continue
+        start = free.find(1)
+        while start >= 0:
             comp = [start]
-            seen[start] = 1
-            k = 0
-            while k < len(comp):
-                i = comp[k]
-                k += 1
-                x, y = i % n, i // n
-                for dx, dy in _N4:
-                    xx, yy = x + dx, y + dy
-                    if 0 <= xx < n and 0 <= yy < n:
-                        j = yy * n + xx
-                        if not seen[j] and pred(t[j]):
-                            seen[j] = 1
-                            comp.append(j)
+            free[start] = 0
+            for i in comp:
+                j = i + 1
+                if free[j] and j % n:
+                    free[j] = 0
+                    comp.append(j)
+                j = i - 1
+                if free[j] and i % n:
+                    free[j] = 0
+                    comp.append(j)
+                j = i + n
+                if free[j]:
+                    free[j] = 0
+                    comp.append(j)
+                j = i - n
+                if free[j]:
+                    free[j] = 0
+                    comp.append(j)
             comps.append(comp)
+            start = free.find(1, start)
         return comps
 
     def cleanup_fragments(self) -> None:
@@ -3108,6 +3218,27 @@ class _Generator:
             path = self._carve_path(reached, sources)
             self.drop_broken_ruins()
             self._flood_reached(reached, path)
+
+    def _unplug_oil(self) -> None:
+        """Generator 8: the ways carved so far may lead across an oil field, which no unit can
+        do: a start or a field that is reached only like that gets a way round."""
+        n, t = self.n, self.t
+        oil = [self.idx(x, y) for f in self.m.oil_fields for x, y in f.tiles]
+        for i in oil:
+            t[i] = CLIFF                # (what no way is ever carved through)
+        starts = [self.idx(sx + 1, sy + 1) for sx, sy in self.m.start_positions]
+        reached = bytearray(n * n)
+        self._flood_reached(reached, starts[:1])
+        self._net_ford_ok = True
+        for sources in [[i] for i in starts[1:]] + [
+                sorted({j for i in (self.idx(x, y) for x, y in f.tiles)
+                        for j in (i - n, i - 1, i + 1, i + n) if t[j] not in (CLIFF, WATER)})
+                for f in self.m.oil_fields]:
+            if sources and not any(reached[i] for i in sources):
+                self._flood_reached(reached, self._carve_path(reached, sources))
+        for i in oil:
+            t[i] = OIL
+        self.drop_broken_ruins()
 
     def _thin_drownable(self, comp: List[int]) -> bool:
         """High water: an empty pocket too thin to build on (no 3x3 block of
@@ -3482,6 +3613,8 @@ class _Generator:
             self.place_channel_bridges()
         self.place_highway_bridges()
         self.ensure_connectivity()
+        if self.generator >= 8 and self.water != "islands":
+            self._unplug_oil()
         if high:
             self._flood_cut_off()
         self.prune_bridges()
@@ -4043,16 +4176,10 @@ class _Generator:
     def _land_cut_key(self) -> Tuple[int, int]:
         """(land areas of 30+ tiles, 1 if every start shares one) with all
         water a wall: a channel must not change it."""
-        n = self.n
-        areas = self.components(lambda tt: tt != WATER)
-        big = [c for c in areas if len(c) >= 30]
-        where = {}
-        for k, c in enumerate(areas):
-            for i in c:
-                where[i] = k
-        st = {where.get(self.idx(int(sx), int(sy)), -1)
+        comp_of, sizes = self._label(_DRY_LUT)
+        st = {comp_of[self.idx(int(sx), int(sy))]
               for sx, sy in (self.start_centre(p) for p in range(self.np))}
-        return len(big), 1 if len(st) == 1 and -1 not in st else 0
+        return sum(k >= 30 for k in sizes), 1 if len(st) == 1 and -1 not in st else 0
 
     def _channel_lakes(self) -> None:
         """Section 68 ("lakes", generator 7): ponds smaller than
@@ -4064,7 +4191,6 @@ class _Generator:
         left to the shallow fords of :meth:`join_lake_water`.  Channels keep
         ``LAKE_CHANNEL_START_KEEP`` tiles from every start and off the map
         edge.  Not symmetric by design."""
-        import heapq
         n, t, kw = self.n, self.t, self.keep_water
         N = n * n
         for c in self.components(lambda tt: tt == WATER):
@@ -4083,7 +4209,7 @@ class _Generator:
             cost[i] = 8 if t[i] == MOUNTAIN else 2
         key0 = self._land_cut_key()
         skip = set()
-        r = LAKE_CHANNEL_R
+        far = 1 << 30
         while True:
             bodies = sorted(self.components(lambda tt: tt == WATER), key=lambda c: (-len(c), c[0]))
             if len(bodies) <= 1:
@@ -4095,34 +4221,48 @@ class _Generator:
             targets = {k for k in range(1, len(bodies)) if bodies[k][0] not in skip}
             if not targets:
                 return
-            banned = set()
+            wanted = bytearray(N)
+            for k in targets:
+                for i in bodies[k]:
+                    wanted[i] = 1
+            # (where a channel may run; 0: water, the map edge, round a start, banned)
+            walk = [0 if tt == WATER else k for tt, k in zip(t, cost)]
             done = False
             last = None
             first = None
             for _try in range(LAKE_CHANNEL_TRIES):
-                dist = {i: 0 for i in bodies[0]}
+                dist = [far] * N
+                for i in bodies[0]:
+                    dist[i] = 0
                 prev = {}
-                pq = [(0, i) for i in bodies[0]]
-                heapq.heapify(pq)
+                # nearest first, equally near ones by index; from the shore only (tiles
+                # inside the lake lead nowhere).  A step costs less than 16
+                ring: List[List[int]] = [[] for _ in range(16)]
+                ring[0] = [i for i in bodies[0] if i < n or i >= N - n
+                           or not t[i - 1] == t[i + 1] == t[i - n] == t[i + n] == WATER]
                 hit = None
-                while pq:
-                    d, i = heapq.heappop(pq)
-                    if d > dist.get(i, 1 << 30):
-                        continue
-                    x, y = i % n, i // n
-                    nb = [j for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, y > 0),
-                                          (i + n, y < n - 1)) if ok]
-                    if d > 0 and any(body_of[j] in targets for j in nb):
-                        hit = (i, next(body_of[j] for j in nb if body_of[j] in targets))
-                        break
-                    for j in nb:
-                        if t[j] == WATER or not cost[j] or j in banned:
+                d = idle = 0
+                while hit is None and idle < 16:
+                    cur = ring[d & 15]
+                    ring[d & 15] = []
+                    idle = 0 if cur else idle + 1
+                    for i in sorted(cur):
+                        if d > dist[i]:
                             continue
-                        nd = d + cost[j]
-                        if nd < dist.get(j, 1 << 30):
-                            dist[j] = nd
-                            prev[j] = i
-                            heapq.heappush(pq, (nd, j))
+                        if d > 0:       # (never at the map edge: no cost there)
+                            got = [j for j in (i - 1, i + 1, i - n, i + n) if wanted[j]]
+                            if got:
+                                hit = (i, body_of[got[0]])
+                                break
+                        for j in (i - 1, i + 1, i - n, i + n):
+                            if not 0 <= j < N or not walk[j]:
+                                continue    # (round the map edge: walk is 0 there too)
+                            nd = d + walk[j]
+                            if nd < dist[j]:
+                                dist[j] = nd
+                                prev[j] = i
+                                ring[nd & 15].append(j)
+                    d += 1
                 if hit is None:
                     break
                 last = hit[1]
@@ -4142,7 +4282,8 @@ class _Generator:
                 kw[:] = snap[1]
                 # try round it: ban the middle of this channel
                 L = len(path)
-                banned.update(path[L // 3:max(L // 3 + 1, 2 * L // 3)])
+                for i in path[L // 3:max(L // 3 + 1, 2 * L // 3)]:
+                    walk[i] = 0
             if not done:
                 if first is None:
                     return
@@ -5107,34 +5248,36 @@ class _Generator:
     def _label(self, lut: bytes) -> Tuple[List[int], List[int]]:
         """4-connected areas of the tiles ``t`` with ``lut[t]``: (area index
         per tile or -1, size per area).  A faster :meth:`components`."""
-        n, t = self.n, self.t
-        nn = n * n
-        comp_of = [-1] * nn
+        n = self.n
+        free = bytearray(self.t).translate(lut)
+        free += bytes(n)                # (a row of zeros, as in components)
+        comp_of = [-1] * (n * n)
         sizes: List[int] = []
-        for s0 in range(nn):
-            if comp_of[s0] >= 0 or not lut[t[s0]]:
-                continue
+        start = free.find(1)
+        while start >= 0:
             ci = len(sizes)
-            comp_of[s0] = ci
-            stack = [s0]
-            k = 0
-            while stack:
-                i = stack.pop()
-                k += 1
-                x = i % n
-                if x > 0 and comp_of[i - 1] < 0 and lut[t[i - 1]]:
-                    comp_of[i - 1] = ci
-                    stack.append(i - 1)
-                if x < n - 1 and comp_of[i + 1] < 0 and lut[t[i + 1]]:
-                    comp_of[i + 1] = ci
-                    stack.append(i + 1)
-                if i >= n and comp_of[i - n] < 0 and lut[t[i - n]]:
-                    comp_of[i - n] = ci
-                    stack.append(i - n)
-                if i < nn - n and comp_of[i + n] < 0 and lut[t[i + n]]:
-                    comp_of[i + n] = ci
-                    stack.append(i + n)
-            sizes.append(k)
+            comp = [start]
+            free[start] = 0
+            for i in comp:
+                comp_of[i] = ci
+                j = i + 1
+                if free[j] and j % n:
+                    free[j] = 0
+                    comp.append(j)
+                j = i - 1
+                if free[j] and i % n:
+                    free[j] = 0
+                    comp.append(j)
+                j = i + n
+                if free[j]:
+                    free[j] = 0
+                    comp.append(j)
+                j = i - n
+                if free[j]:
+                    free[j] = 0
+                    comp.append(j)
+            sizes.append(len(comp))
+            start = free.find(1, start)
         return comp_of, sizes
 
     def _measure_land(self) -> None:
@@ -5504,7 +5647,9 @@ class _Generator:
     def prune_bridges(self) -> None:
         """Drop bridges that only lead onto a small islet (fewer than
         ``_POCKET_MIN`` tiles, nothing on it, no other way on or off), and
-        any deck that is no longer valid (defensive)."""
+        any deck that is no longer valid (defensive).  Generator 8: a deck may also be
+        entered from the side, so it stays if that is a way to a field or to open land
+        (:meth:`_deck_sides`)."""
         n, t = self.n, self.t
         targets = set()
         for (sx, sy) in self.m.start_positions:
@@ -5514,8 +5659,14 @@ class _Generator:
         while self.bridges:
             comp_of, sizes = self._label(_PASSABLE_NB_LUT)
             touching: Dict[int, int] = {}
+            holds = {comp_of[i] for i in targets}
+            sides: Dict[int, set] = {}
             for b in self.bridges:
-                for ci in {comp_of[self.idx(*e)] for e in b.ends}:
+                near = {comp_of[self.idx(*e)] for e in b.ends}
+                if self.generator >= 8:
+                    sides[b.id] = side = {comp_of[i] for i in self._deck_sides(b)} - near
+                    near |= side
+                for ci in near:
                     touching[ci] = touching.get(ci, 0) + 1
             drop = None
             for b in self.bridges:
@@ -5526,8 +5677,9 @@ class _Generator:
                     break
                 for e in b.ends:
                     ci = comp_of[self.idx(*e)]
-                    if (sizes[ci] < _POCKET_MIN and touching[ci] == 1
-                            and not any(comp_of[i] == ci for i in targets)):
+                    if (sizes[ci] < _POCKET_MIN and touching[ci] == 1 and ci not in holds
+                            and not any(sizes[c] >= _POCKET_MIN or c in holds
+                                        for c in sides.get(b.id, ()))):
                         drop = b
                         break
                 if drop is not None:
@@ -5540,6 +5692,31 @@ class _Generator:
             self.bridges.remove(drop)
         for k, b in enumerate(self.bridges):
             b.id = k
+
+    def _deck_sides(self, b: "Bridge") -> List[int]:
+        """The ground tiles along the deck of ``b`` from which one can step onto it (its ends
+        apart)."""
+        n, t = self.n, self.t
+        ends = {self.idx(*e) for e in b.ends}
+        near = {y * n + x + d for x, y in b.tiles
+                for d, ok in ((-1, x > 0), (1, x < n - 1), (-n, y > 0), (n, y < n - 1)) if ok}
+        return sorted(i for i in near - ends if _PASSABLE_NB_LUT[t[i]])
+
+    def _sides_need(self, copies: Sequence["Bridge"]) -> bool:
+        """With the decks of ``copies`` gone: does one of them hold the only way to a field, a
+        start or open land beside it?"""
+        comp_of = sizes = None
+        for b in copies:
+            side = self._deck_sides(b)
+            if side:
+                if comp_of is None:
+                    comp_of, sizes = self._label(_PASSABLE_LUT)
+                    holds = {comp_of[i] for i in self._targets()}
+                near = {comp_of[self.idx(*e)] for e in b.ends}
+                if any(comp_of[i] not in near and (sizes[comp_of[i]] >= _POCKET_MIN
+                                                   or comp_of[i] in holds) for i in side):
+                    return True
+        return False
 
     def drop_pointless_bridges(self) -> None:
         """Generator 5: take every bridge off again that crosses water where
@@ -5575,6 +5752,8 @@ class _Generator:
                 if d == math.inf or (d > limit and body >= BRIDGE_MIN_WATER):
                     pointless = False
                     break
+            if pointless and self.generator >= 8 and self._sides_need(copies):
+                pointless = False
             if pointless:
                 for c in copies:
                     self.bridges.remove(c)
@@ -6513,7 +6692,7 @@ class _Generator:
         if not (0 <= x < n and 0 <= y < n):
             return False
         i = y * n + x
-        return not (self.t[i] in (WATER, BRIDGE, OIL, CLIFF, RAMP) or self.oil_mark[i]
+        return not (_NO_RAIL_LUT[self.t[i]] or self.oil_mark[i]
                     or self.protect[i] or self.levels[i]
                     or self.dist_to_starts(x + 0.5, y + 0.5) < RAIL_START_KEEP)
 
@@ -6562,15 +6741,11 @@ class _Generator:
     def _rail_costs(self) -> None:
         """Per tile: -1 no track, -2 a landmark's keep-out (only where a
         route allows it), else the extra cost of laying track there."""
-        n, t = self.n, self.t
+        n = self.n
         rc = [-1.0] * (n * n)
-        for y in range(n):
-            for x in range(n):
-                if not self._rail_tile_ok(x, y):
-                    continue
-                i = y * n + x
-                if self.rail[i]:
-                    continue
+        for i, bad in enumerate(zip(bytes(self.t).translate(_NO_RAIL_LUT), self.oil_mark,
+                                    self.protect, self.levels, self.rail)):
+            if not any(bad) and self._rail_tile_ok(i % n, i // n):
                 rc[i] = -2.0 if self.lm_mask[i] else self._rail_tile_cost(i)
         self._rc = rc
 
@@ -6635,19 +6810,23 @@ class _Generator:
     def _goal_set(self, tiles):
         """... of a track ending on one of ``tiles`` (a junction)."""
         n = self.n
-        dist = [-1] * (n * n)
+        # (a row of zeros behind the map, as in components)
+        dist = [-1] * (n * n) + [0] * n
         q = [y * n + x for x, y in tiles]
         for i in q:
             dist[i] = 0
-        k = 0
-        while k < len(q):
-            i = q[k]
-            k += 1
-            x, y = i % n, i // n
-            for j, ok in ((i - 1, x > 0), (i + 1, x < n - 1), (i - n, y > 0), (i + n, y < n - 1)):
-                if ok and dist[j] < 0:
-                    dist[j] = dist[i] + 1
+        for i in q:
+            d = dist[i] + 1
+            for j in (i - n, i + n):
+                if dist[j] < 0:
+                    dist[j] = d
                     q.append(j)
+            if i % n and dist[i - 1] < 0:
+                dist[i - 1] = d
+                q.append(i - 1)
+            if (i + 1) % n and dist[i + 1] < 0:
+                dist[i + 1] = d
+                q.append(i + 1)
         s = set(tiles)
         return (lambda x, y, d: (x, y) in s,
                 lambda x, y: 0.7 * dist[y * n + x],
@@ -7044,6 +7223,9 @@ class _Generator:
         out = []
         for k in range(4, len(tiles) - 4):
             x, y = tiles[k]
+            (ax, ay), (bx, by) = tiles[k - 4], tiles[k + 4]
+            if abs(ax - bx) + abs(ay - by) != 8 or (ax != bx and ay != by):
+                continue                # (quickly: no straight stretch)
             r = math.hypot(x + 0.5 - c, y + 0.5 - c)
             if all(tiles[k + d] == (x + d, y) for d in range(-4, 5)) or \
                     all(tiles[k - d] == (x + d, y) for d in range(-4, 5)):

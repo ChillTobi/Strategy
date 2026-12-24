@@ -1,12 +1,13 @@
 """Section 102 (map generator 8): map themes and separate routes between the bases."""
 import math
+import random
 
 import pytest
 
-from wasteland import mapgen, mapthemes
-from wasteland.mapgen import (BUILDABLE_TILES, DIRT, MOUNTAIN, PASSABLE_TILES, ROAD, RUBBLE, RUIN,
-                              SAND, WATER, GameMap)
-from wasteland.mapthemes import count_ways, find_ways, neighbour_pairs
+from wasteland import mapfair, mapgen, mapthemes
+from wasteland.mapfair import count_routes
+from wasteland.mapgen import (BRIDGE, BUILDABLE_TILES, DIRT, MOUNTAIN, OIL, PASSABLE_TILES, ROAD,
+                              RUBBLE, RUIN, SAND, WATER, GameMap, OilField, garrison_ruins)
 from wasteland.settings import MAP_THEMES
 
 _cache = {}
@@ -18,6 +19,17 @@ def gen(seed, size, players, map_type="mixed", water="normal", generator=8):
         _cache[key] = GameMap.generate(seed, size, players, map_type=map_type, water=water,
                                        generator=generator)
     return _cache[key]
+
+
+def neighbour_pairs(m):
+    """The pairs of bases next to each other round the map centre."""
+    c = m.width / 2.0
+    sp = m.start_positions
+    k = len(sp)
+    if k < 2:
+        return []
+    order = sorted(range(k), key=lambda p: math.atan2(sp[p][1] + 1.5 - c, sp[p][0] + 1.5 - c))
+    return [(order[i], order[(i + 1) % k]) for i in range(k if k > 2 else 1)]
 
 
 def reached(m):
@@ -91,12 +103,12 @@ def test_two_ways_between_neighbours(map_type):
     for seed, size, players in ((1, "small", 2), (2, "medium", 2), (3, "medium", 4),
                                 (4, "large", 3)):
         m = gen(seed, size, players, map_type)
-        assert min(count_ways(m, a, b) for a, b in neighbour_pairs(m)) >= 2, (seed, size)
+        assert min(count_routes(m, a, b) for a, b in neighbour_pairs(m)) >= 2, (seed, size)
 
 
 @pytest.mark.parametrize("water", ("high", "lakes"))
 def test_two_ways_across_water(water):
-    good = [min(count_ways(m, a, b) for a, b in neighbour_pairs(m)) >= 2
+    good = [min(count_routes(m, a, b) for a, b in neighbour_pairs(m)) >= 2
             for m in (gen(seed, "medium", 2 + seed % 3, "mountain", water) for seed in range(6))]
     assert sum(good) >= 5
 
@@ -106,7 +118,7 @@ def test_mountain_map_had_one_way_and_has_more_now():
     for seed in range(8):
         for g in (7, 8):
             m = gen(seed, "small", 2, "mountain", generator=g)
-            w = count_ways(m, 0, 1)
+            w = count_routes(m, 0, 1)
             old, new = (old + w, new) if g == 7 else (old, new + w)
     assert new > old + 5
 
@@ -124,21 +136,21 @@ def test_mountain_maps_keep_their_mountains():
     assert sum(got) / len(got) / 96 / 96 > 0.17
 
 
-def test_ways_are_apart():
+def test_routes_are_apart():
     m = gen(2, "medium", 2, "open")
-    n = m.width
-    ways = find_ways(m, 0, 1)
-    assert len(ways) >= 2
-    for w in ways:
-        assert all(m.tiles[i] in PASSABLE_TILES for i in w)
-        for i, j in zip(w, w[1:]):
-            assert abs(i % n - j % n) + abs(i // n - j // n) == 1
-    ends = [(x + 1, y + 1) for x, y in m.start_positions]
-    a = [(i % n, i // n) for i in ways[0]]
-    for i in ways[1]:
-        x, y = i % n, i // n
-        if min(math.hypot(x - ex, y - ey) for ex, ey in ends) > 14:
-            assert min(math.hypot(x - u, y - v) for u, v in a) > 4
+    g = mapfair.Grid(m)
+    a, b = (g.at(x + 1, y + 1) for x, y in m.start_positions)
+    paths = []
+    for _ in range(2):
+        path = g.path(g.ways(a), b)
+        assert {path[0], path[-1]} == {a, b}
+        paths.append([(i % g.w - 1, i // g.w - 1) for i in path])
+        assert all(m.tile(x, y) in PASSABLE_TILES for x, y in paths[-1])
+        g.block(path, (a, b))
+    ends = (paths[0][0], paths[0][-1])
+    for x, y in paths[1]:
+        if min(math.hypot(x - ex, y - ey) for ex, ey in ends) > mapfair.ROUTE_BASE_KEEP:
+            assert min(math.hypot(x - u, y - v) for u, v in paths[0]) >= mapfair.ROUTE_KEEP
 
 
 def _generators(monkeypatch):
@@ -305,3 +317,76 @@ def test_a_river_crossing_every_base_has_is_bridged_for_all_or_none(monkeypatch)
              if not any(all(any(math.hypot(x - q[0], y - q[1]) < 3.0 for q in group)
                             for x, y in points) for group in g.route_crossings)]
     assert not split
+
+
+# --------------------------------------------------------------------------- bridges
+def deck(generator, lake, field=True):
+    """A bridge over the water ``lake`` (y0, y1; x 30 to 33) with, in the middle of it, a bank
+    that only the side of its deck leads to; ``field``: with oil on it."""
+    m = GameMap(64, 64)
+    m.num_players, m.start_positions = 2, [(8, 8), (8, 50)]
+    g = mapgen._Generator(m, random.Random(1), 2, "mid", "mixed", water="high",
+                          generator=generator)
+    t = g.t
+    t[:] = bytes([SAND]) * (64 * 64)
+    for y in range(*lake):
+        t[y * 64 + 30:y * 64 + 34] = bytes([WATER]) * 4
+    for x, y in ((31, 33), (31, 34), (31, 35), (32, 35), (31, 36), (32, 36)):
+        t[y * 64 + x] = SAND
+    if field:
+        tiles = [(31, 35), (32, 35), (31, 36), (32, 36)]
+        for x, y in tiles:
+            t[y * 64 + x] = OIL
+        m.oil_fields = [OilField(0, 31, 35, tiles)]
+    g._build_bridge([(x, 32) for x in range(30, 34)], (29, 32), (34, 32), True, "river")
+    return g
+
+
+@pytest.mark.parametrize("generator,field,stays", [(8, True, True), (8, False, False),
+                                                   (7, True, False)])
+def test_a_deck_that_is_a_fields_only_way_from_the_side_stays(generator, field, stays):
+    # over a river, its far end on an islet
+    g = deck(generator, (0, 64), field)
+    for y in range(64):
+        for x in range(34, 64):
+            if (x, y) not in ((34, 32), (35, 32), (35, 33)):
+                g.t[y * 64 + x] = WATER
+    g.prune_bridges()
+    assert bool(g.bridges) == (g.t[32 * 64 + 31] == BRIDGE) == stays
+    # over a pond one can just as well walk round
+    g = deck(generator, (30, 40), field)
+    g.drop_pointless_bridges()
+    assert bool(g.bridges) == (g.t[32 * 64 + 31] == BRIDGE) == stays
+
+
+@pytest.mark.parametrize("args,kw", [
+    ((1971955755, "medium", 1), {"water": "high", "variant": 2}),       # four fields and a base
+    ((1, "giant", 2), {"variant": 5})])                 # a base behind its own oil
+def test_no_oil_field_plugs_the_way_to_a_base(monkeypatch, args, kw):
+    """Units do not cross oil, so every start and field is reached round the others."""
+    assert mapfair.cut_off(GameMap.generate(*args, generator=8, **kw)) == 0
+    monkeypatch.setattr(mapgen._Generator, "_unplug_oil", lambda g: None)
+    assert mapfair.cut_off(GameMap.generate(*args, generator=8, **kw)) > 0
+
+
+# --------------------------------------------------------------------------- ruins
+def test_small_maps_have_ruins_for_a_garrison():
+    """The cities keep off the routes (no ruin stands in one), so the ruins fit into them."""
+    with_ruins = 0
+    for seed in range(1, 25):
+        m = GameMap.generate(seed, "small", 2, generator=8, variant=0)
+        with_ruins += bool(garrison_ruins(m.ruins, m.start_positions))
+        assert count_routes(m, 0, 1) >= 2
+        n = m.width
+        for r in m.ruins:
+            assert all(m.tiles[y * n + x] == RUIN for x, y in r.tiles())
+    assert with_ruins >= 22
+
+
+def test_the_fairness_check_misses_the_ruins():
+    m = gen(3, "small", 2)
+    assert garrison_ruins(m.ruins, m.start_positions)
+    v = mapgen.candidate_score(m)
+    m.ruins = [r for r in m.ruins if r not in garrison_ruins(m.ruins, m.start_positions)]
+    assert mapgen.candidate_score(m) == v + mapgen.NO_RUIN_PENALTY
+    _cache.clear()
