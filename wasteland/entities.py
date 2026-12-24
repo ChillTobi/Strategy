@@ -1432,7 +1432,7 @@ class Unit(Entity):
         """Sitting on a repair station pad (sellable there)."""
         return (self.order == "repair" and self.dock_id is not None
                 and self.dock_id == self.repair_id
-                and self.repair_state in ("repairing", "no_oil", "parked"))
+                and self.repair_state in ("repairing", "no_oil", "no_power", "parked"))
 
     @property
     def range_mult(self) -> float:
@@ -1503,7 +1503,7 @@ class Unit(Entity):
         if self.order == "land" and self.rearm_state == "field" and self.field_landed:
             return float(data.LANDED_ALTITUDE)         # LAND on open ground (section 36)
         if self.dock_id is not None and (self.rearm_state in ("reloading", "landed")
-                                         or self.repair_state in ("repairing", "no_oil",
+                                         or self.repair_state in ("repairing", "no_oil", "no_power",
                                                                   "parked")):
             # with a vehicle hanging below, stay high enough to keep it off the pad
             return float(data.CARRY_HANG_Z + 2 if self.carried is not None
@@ -1815,7 +1815,8 @@ class Unit(Entity):
                     and world.at_harbor(self)):
                 # at the Main Dock the crew loads a new mine every MINE_RELOAD_TIME s,
                 # for MINE_RELOAD_COST oil each (section 69: it waits without the oil)
-                self.mine_rl = min(data.MINE_RELOAD_TIME, self.mine_rl + dt)
+                self.mine_rl = min(data.MINE_RELOAD_TIME, self.mine_rl + dt * (
+                    data.LOW_POWER_RESUPPLY_FACTOR if world.players[self.owner].low_power else 1.0))
                 if self.mine_rl >= data.MINE_RELOAD_TIME:
                     p = world.players[self.owner]
                     if p.oil >= data.MINE_RELOAD_COST:
@@ -3795,11 +3796,11 @@ class Unit(Entity):
             if scan and not hold and world.pad_wanted(st, self):
                 self._leave_pad(world, st, None)
             return
-        if self.repair_state not in ("repairing", "no_oil"):
+        if self.repair_state not in ("repairing", "no_oil", "no_power"):
             world.emit("repair_started", pid=self.owner, id=self.id, station=st.id,
                        x=self.x, y=self.y)
         if world.repair_step(st, self, dt):
-            self.repair_state = "repairing"
+            self.repair_state = "no_power" if world.players[self.owner].low_power else "repairing"
         else:
             if self.repair_state != "no_oil":
                 world.emit("insufficient_oil", pid=self.owner)
@@ -4053,7 +4054,8 @@ class Unit(Entity):
         if self.rearm_state == "reloading":
             t = world.rearm_time(self)
             if t > 0.0:
-                f = data.LOW_POWER_REPAIR_FACTOR if world.players[self.owner].low_power else 1.0
+                f = (data.LOW_POWER_RESUPPLY_FACTOR     # (a neutral airport needs no power)
+                     if pad.defn.power < 0 and world.players[self.owner].low_power else 1.0)
                 self.reload = min(1.0, self.reload + dt / t * f)
                 if self.reload < 1.0:
                     return
@@ -4651,6 +4653,7 @@ class Unit(Entity):
             return {"to_station": "Driving to repair", "waiting": "Waiting for repair",
                     "repairing": f"Repairing {int(self.hp_ratio() * 100)}%",
                     "no_oil": "Repair halted - no oil",
+                    "no_power": "Repair halted - no power",
                     "parked": "Parked on the repair pad"}.get(self.repair_state, "Repair")
         if self.order == "repair_building":
             return "Repairing building" if self.fix_state == "repairing" else \

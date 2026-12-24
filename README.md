@@ -87,9 +87,12 @@ mountains are extruded, and everything casts shadows.
   Barrels are fragile: shells, bullets, fire and burning wrecks set them
   off, and a big one blows up nearby units and buildings, and its
   neighbours too.
-* **Energy**: power plants supply energy. On low power, production in
-  buildings that consume energy runs at half speed and the cannon and flak
-  towers stop firing. The main building,
+* **Energy**: power plants supply energy. **On low power** the cannon and flak
+  towers stop firing, repair stations and airfields stop repairing, vehicles,
+  aircraft and ships take three times as long to build, ammunition and fuel
+  take three times as long to resupply, the Com Station's recon and minimap
+  are off, and a **deep oil field below half** of its reserve cannot be pumped.
+  Barracks are not affected. The main building,
   the barracks and light towers need no energy. Every other energy consumer
   can be **switched off** (DISABLE) to save power.
 * **Weather: sandstorms** (New Game option *Weather: Sandstorms*): after
@@ -849,7 +852,7 @@ sits the storm out.
 * Right-click your **repair station** with damaged vehicles or helicopters
   selected. They are repaired one at a time on the pad (helicopters hover
   over it), which costs a little oil, and go back to where they were
-  afterwards. Low power halves the repair speed. With no oil the repair
+  afterwards. On low power or with no oil the repair
   stops; after 20 seconds without oil the units give up and leave the pad.
 * **Sell** buildings you no longer need (80% back), and park worn-out
   vehicles on the repair pad to sell them.

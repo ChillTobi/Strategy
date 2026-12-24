@@ -4270,12 +4270,13 @@ class World(StormMixin, BridgeMixin):
     def repair_step(self, st: Building, u: Unit, dt: float) -> bool:
         """Repair ``u`` on the pad of ``st`` for ``dt`` s, paying oil.
 
-        Low power slows the repair.  Returns False when the owner has no oil
+        Low power stops the repair.  Returns False when the owner has no oil
         left to pay for it (nothing repaired).
         """
         p = self.players[u.owner]
-        f = data.LOW_POWER_REPAIR_FACTOR if p.low_power else 1.0
-        gain = min(st.defn.repair_rate * f * dt, u.max_hp - u.hp)
+        if p.low_power:
+            return True                 # the unit waits on the pad (section 113)
+        gain = min(st.defn.repair_rate * dt, u.max_hp - u.hp)
         if gain <= 0.0:
             return True
         per_hp = u.defn.cost / max(1.0, u.max_hp) * st.defn.repair_cost
@@ -4293,7 +4294,8 @@ class World(StormMixin, BridgeMixin):
     def repair_scan(self, st: Building) -> None:
         """A free repair station takes an idle damaged unit standing on its pad
         (not while its owner has no oil to pay for the repair)."""
-        if not self.dock_free(st, None) or self.players[st.owner].oil <= 1e-9:
+        if (not self.dock_free(st, None) or self.players[st.owner].oil <= 1e-9
+                or self.players[st.owner].low_power):
             return
         px, py = st.pad_point()
         best = None
@@ -9317,7 +9319,7 @@ class World(StormMixin, BridgeMixin):
         if rig.field_id is None:
             return
         field = self.map.field_by_id(rig.field_id)
-        if field is None or field.reserve <= 0:
+        if field is None or field.reserve <= 0 or self.deep_field_stalled(rig):
             return
         space = rig.defn.storage - rig.stored_oil
         if space <= 0:
@@ -9330,6 +9332,12 @@ class World(StormMixin, BridgeMixin):
             if field.id not in self.depleted_fields:
                 self.depleted_fields.append(field.id)
                 self.emit("field_depleted", field_id=field.id)
+
+    def deep_field_stalled(self, rig: Building) -> bool:
+        """Low power: a deep field below half its reserve cannot be pumped (section 113)."""
+        f = self.map.field_by_id(rig.field_id) if rig.field_id is not None else None
+        return (f is not None and f.deep and self.players[rig.owner].low_power
+                and f.reserve < f.capacity * data.LOW_POWER_DEEP_FIELD_MIN)
 
     def pump_rate(self, rig: Building) -> float:
         """Oil / s ``rig`` pumps (deep fields: upgrade bonus; rich fields: section 109)."""
@@ -10771,7 +10779,7 @@ class World(StormMixin, BridgeMixin):
             return 0.0
         if u.order == "build" and not u.moving and not u.path_pending:
             return 0.0      # a working bulldozer holds its spot at the site
-        if u.dock_id is not None and u.repair_state in ("repairing", "no_oil", "parked"):
+        if u.dock_id is not None and u.repair_state in ("repairing", "no_oil", "no_power", "parked"):
             return 0.0      # a unit on the repair pad holds its spot
         if u.fortify_state:
             return 0.0      # dug in: fortified / deploying units do not budge

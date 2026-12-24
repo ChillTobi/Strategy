@@ -1308,7 +1308,7 @@ class Sidebar:
         elif t == "insufficient_oil":
             self.notify("Insufficient oil", "warn")
         elif t == "low_power":
-            self.notify("Low power - build more power plants", "warn")
+            self.notify("Low power - no repairs, slow production and resupply", "warn")
         elif t == "gunship_divert":
             self.notify(f"{self._uname(pid, ev.get('role', 'gunship'))} low on fuel - landing in "
                         "the open", "bad")
@@ -4885,7 +4885,8 @@ class Sidebar:
             lines.append(("Parked on the repair pad", Theme.GOOD))
         elif rp and rp.get("state"):
             text_, col = {"waiting": ("Waiting for the repair pad", Theme.AMBER),
-                          "no_oil": ("Repair paused - no oil", Theme.BAD)}.get(
+                          "no_oil": ("Repair paused - no oil", Theme.BAD),
+                          "no_power": ("Repair paused - no power", Theme.BAD)}.get(
                 rp["state"], ("Heading to repair", Theme.AMBER))
             lines.append((text_, col))
         sl_ = st.get("sell")

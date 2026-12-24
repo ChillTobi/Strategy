@@ -2124,13 +2124,17 @@ def bridge_damage_multiplier(warhead: str) -> float:
         return BRIDGE_WARHEAD_MULT[warhead]
     return damage_multiplier(warhead, "building")
 
-LOW_POWER_PRODUCTION_FACTOR = 0.5  # production speed when consumption > production
+#: consumption > production (section 113): vehicles, aircraft and ships are built, and ammunition
+#: and fuel resupplied, three times slower; repair stations and airfields do not repair
+LOW_POWER_PRODUCTION_FACTOR = 1.0 / 3.0
+LOW_POWER_RESUPPLY_FACTOR = 1.0 / 3.0
+#: ... and a deep field below this share of its reserve cannot be pumped
+LOW_POWER_DEEP_FIELD_MIN = 0.5
 MAX_QUEUE = 10                   # production queue length per building
 QUEUE_BATCH = 5                  # units queued by one Shift-click on a production button
 HELI_ALTITUDE = 48               # px (world z) cruising altitude for aircraft
 
 # -- content update tuning -------------------------------------------------
-LOW_POWER_REPAIR_FACTOR = 0.5    # repair / bomb reload speed on low power
 MISSILE_MARK_AFTER = 3.0         # s a cruise missile's target mark stays after the impact
 LOW_POWER_MISSILE_FACTOR = 0.5   # cruise missile loading speed on low power (keeps running)
 PAD_ALTITUDE = 1                 # px: helicopter height while reloading / repairing on a pad (skids touch down)

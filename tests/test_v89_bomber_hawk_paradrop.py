@@ -73,7 +73,7 @@ def test_the_airfield_builds_a_bomber_and_bays_fit_beside_a_gunship():
     assert b2.gs_slot == 3 and not gunship.room(w, af, b.defn)
     assert not w.cmd_train(af.id, "bomber")                 # (section 97)
     af.queue.append({"role": "bomber", "progress": 0.0, "cost": 2000})
-    run(w, 2 * b.defn.build_time + 3)                       # (low power)
+    run(w, 3 * b.defn.build_time + 3)                       # (low power: 3x, section 113)
     assert af.queue and af.queue[0].get("wait") == "room"
     w.cmd_move([g.id], T(40), T(40))
     run(w, 5)
@@ -235,10 +235,10 @@ def test_no_missiles_in_tank_destroyer_mode_and_reload_on_the_pad():
     ups.add("tank_destroyer") if isinstance(ups, set) else ups.append("tank_destroyer")
     assert w.cmd_td_mode([h.id], True) == 1
     assert [x.id for x in h.weapons] == ["td_rocket"] and h.missiles == 0 == h.missiles_max
-    run(w, 12)
+    run(w, 40)                                              # (low power: 3x)
     assert h.missiles == 0 and h.ammo == data.TD_AMMO
     assert w.cmd_td_mode([h.id], False) == 1
-    run(w, 12)
+    run(w, 40)
     assert h.missiles == 4 and "aa_missile" in [x.id for x in h.weapons]
 
 

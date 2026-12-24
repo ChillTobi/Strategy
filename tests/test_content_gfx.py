@@ -637,6 +637,8 @@ def test_real_world_content_renders(bank):
     w.spawn_building(0, "heliport", 2, 10)
     damaged = w.spawn_unit(0, "buggy", _T(8), _T(9))
     damaged.hp = damaged.max_hp * 0.3
+    for y in (1, 4, 7):
+        w.spawn_building(0, "power_plant", 28, y)    # (no repair without power)
     w.cmd_repair([damaged.id], rep.id)
     lifter = w.spawn_unit(0, "heavy_heli", _T(4), _T(14))
     cargo = w.spawn_unit(0, "heavy", _T(8), _T(14))
