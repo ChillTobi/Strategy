@@ -6684,3 +6684,10 @@ Tests: `tests/test_v109_*.py`.
   12.6 (was 15.1).
 
 Tests: `tests/test_v110_longbow.py`.
+
+## 111. Balance: Bastion Tank shell
+
+`heavy_cannon` (Bastion Tank, also on a Corvette's deck) has no blast any more (was 20 px) and its
+shell flies 50 % faster: 690 px/s (was 460). It stays unguided: it hits what stands where it lands.
+
+Tests: `tests/test_v111_bastion_shell.py`.

@@ -270,8 +270,8 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=26, turret=True, homing=False, splash_falloff=0.8, indirect=True),
     WeaponDef("aa_cannon", "AA Cannon", 18, 7.7, 0.5, "flak", "flak", 650,
               targets_air=True, splash=12, turret=True),
-    WeaponDef("heavy_cannon", "Heavy Cannon", 100, 8.45, 2.6, "cannon", "shell", 460,
-              splash=20, turret=True, homing=False),
+    WeaponDef("heavy_cannon", "Heavy Cannon", 100, 8.45, 2.6, "cannon", "shell", 690,
+              turret=True, homing=False),
     WeaponDef("rocket_pods", "Twin Rocket Pods", 34, 8.45, 1.8, "rocket", "rocket", 340,
               burst=2, turret=True),
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
