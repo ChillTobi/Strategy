@@ -1542,6 +1542,20 @@ class WorldRenderer:
                 pygame.draw.line(surf, (214, 210, 196), (sx - ca * 2, sy - sa * 2),
                                  (sx + ca * 4, sy + sa * 4), 1)
                 self._draw_jet(surf, p, sx - ca * 5, sy - sa * 5, ca, sa)
+            elif kind == "rocket" and getattr(p, "weapon_id", "").startswith("tank_rocket"):
+                # the Longbow's big rocket as it lay on the rail: white, red nose, fins
+                gx, gy = p.x + z * _SHADOW_DX + ox, p.y + z * _SHADOW_DY + oy
+                pygame.draw.line(surf, (60, 54, 44), (gx - ca * 7, gy - sa * 7),
+                                 (gx + ca * 7, gy + sa * 7), 3)
+                self._draw_jet(surf, p, sx - ca * 8, sy - sa * 8, ca, sa)
+                tail, neck = (sx - ca * 8, sy - sa * 8), (sx + ca * 5, sy + sa * 5)
+                nose = (sx + ca * 9, sy + sa * 9)
+                fin = (sx - ca * 7, sy - sa * 7)
+                pygame.draw.line(surf, (52, 54, 50), (fin[0] - sa * 4, fin[1] + ca * 4),
+                                 (fin[0] + sa * 4, fin[1] - ca * 4), 2)
+                pygame.draw.line(surf, (44, 44, 42), tail, nose, 5)
+                pygame.draw.line(surf, (232, 230, 222), tail, neck, 3)
+                pygame.draw.line(surf, (206, 40, 32), neck, nose, 3)
             elif kind == "rocket":
                 # tiny shadow, body and exhaust flame
                 gx, gy = p.x + z * _SHADOW_DX + ox, p.y + z * _SHADOW_DY + oy
