@@ -12,7 +12,9 @@ from wasteland.world import World
 
 
 def arena(fog=False, size="small", seed=11):
-    w = World(seed, size, fog_of_war=fog, _empty=True)
+    # (generator 7: the scenery of a generator 8 map would stay below the paint, and the
+    # arena's oil fields lie where these tests expect them)
+    w = World(seed, size, fog_of_war=fog, _empty=True, generator=7)
     m = w.map
     for i, t in enumerate(m.tiles):
         if t != OIL:

@@ -5,13 +5,14 @@ Two parts, both independent of the simulation (no ``world`` / ``entities``):
 * :func:`render_preview` draws a small top-down picture of a
   :class:`~wasteland.mapgen.GameMap`: the minimap tile colours with light hill
   shading, oil fields as dark dots (offshore fields as dark squares with a
-  rusty rim on the water) and a numbered marker in the player's colour on
+  rusty rim on the water, rich ones in a gold ring) and a numbered marker in the player's colour on
   every start.  Costs a few milliseconds, so it runs on the UI
   thread.
 * :class:`PreviewCache` generates the maps themselves in a background thread
-  (``GameMap.generate`` takes 0.03 s on a small map and up to ~0.4 s on a
-  giant one, too long for the UI thread), keeps the last few in an LRU and
-  never raises into the UI.
+  (``GameMap.generate`` compares several candidate maps since generator 8,
+  section 109: up to some seconds on a giant one, too long for the UI
+  thread), keeps the last few in an LRU and never raises into the UI.  A game
+  that starts takes its map from here too (:meth:`PreviewCache.take`).
 
 Typical use (the caller debounces option changes itself)::
 
@@ -32,9 +33,10 @@ from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
 import pygame
 
 from . import data
-from .mapgen import BRIDGE, GENERATOR_VERSION, MOUNTAIN, WATER, GameMap
+from .mapgen import (BRIDGE, GENERATOR_VERSION, MOUNTAIN, WATER, GameMap,
+                     GenerationCancelled)
 from .settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_LEVELS, WATER_LEVELS
-from .terrain import MINIMAP_COLORS, plateau_shade
+from .terrain import ground_colors, plateau_shade
 
 Color = Tuple[int, int, int]
 #: (seed, size, players, resources, map type[, water]): the water level is
@@ -49,6 +51,8 @@ BRIDGE_EDGE = (30, 27, 24)
 #: colour of an oil field dot (with a light rim so it shows on dark ground)
 OIL_DOT = (12, 10, 10)
 OIL_RIM = (210, 180, 90)
+#: ring and heart of a rich oil field (section 109)
+RICH_OIL = (255, 204, 40)
 #: an offshore oil field (section 48): a dark oil slick on the water with a
 #: rusty rim (no light rim: it is not a land field)
 OFFSHORE_OIL = (34, 26, 20)
@@ -62,7 +66,7 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
     t = m.tiles
     hs = m.heights
     wdepth = getattr(m, "_water_depth", None)
-    pal = [MINIMAP_COLORS.get(i, (0, 0, 0)) for i in range(256)]
+    cols = ground_colors(m)             # (with the overlays of section 109)
     # plateaus (section 45): brighter tops, dark south cliff faces
     lv = m.levels if getattr(m, "has_levels", False) else None
     buf = bytearray(w * h * 3)
@@ -73,7 +77,7 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
         for x in range(w):
             i = row + x
             tt = t[i]
-            c = pal[tt]
+            c = cols[i]
             if tt == MOUNTAIN:
                 k = 0.75 + hs[i] / 64.0 * 0.55
             elif tt == WATER or tt == BRIDGE:     # decks are drawn on top
@@ -132,6 +136,9 @@ def render_preview(game_map: GameMap, size_px: int,
         if getattr(f, "offshore", False):
             draw_offshore_field(surf, (x, y), rad)
             continue
+        if getattr(f, "rich", False):
+            draw_rich_field(surf, (x, y), rad)
+            continue
         pygame.draw.circle(surf, OIL_RIM, (int(x), int(y)), rad + 1)
         pygame.draw.circle(surf, OIL_DOT, (int(x), int(y)), rad)
     # start markers
@@ -144,6 +151,17 @@ def render_preview(game_map: GameMap, size_px: int,
         col = tuple(pal[p % len(pal)]) if pal else (220, 220, 220)
         draw_start_marker(surf, (int((sx + 1.5) * sc), int((sy + 1.5) * sc)), mr, col, p + 1)
     return surf
+
+
+def draw_rich_field(surf: pygame.Surface, pos: Tuple[float, float], rad: int) -> None:
+    """A rich oil field marker (section 109): a bigger dot in a bright gold ring with a
+    gold heart (a plain field: a small dot with a thin sand rim)."""
+    p = (int(pos[0]), int(pos[1]))
+    rad += 1
+    pygame.draw.circle(surf, OIL_DOT, p, rad + 3)
+    pygame.draw.circle(surf, RICH_OIL, p, rad + 2)
+    pygame.draw.circle(surf, OIL_DOT, p, rad)
+    pygame.draw.circle(surf, RICH_OIL, p, max(1, rad - 2))
 
 
 def draw_offshore_field(surf: pygame.Surface, pos: Tuple[float, float], rad: int) -> None:
@@ -269,11 +287,13 @@ def key_water(key: Key) -> str:
     return key[5] if len(key) > 5 else "normal"
 
 
-def _generate(key: Key) -> GameMap:
-    """The map a new game with these options plays on (the newest generator)."""
+def _generate(key: Key, cancelled: Optional[Callable[[], bool]] = None) -> GameMap:
+    """The map a new game with these options plays on (the newest generator).  Raises
+    ``GenerationCancelled`` once ``cancelled()`` is true (asked before each candidate)."""
     seed, size, np_, resources, map_type = key[:5]
     return GameMap.generate(seed, size, np_, resources=resources, map_type=map_type,
-                            water=key_water(key), generator=GENERATOR_VERSION)
+                            water=key_water(key), generator=GENERATOR_VERSION,
+                            cancelled=cancelled)
 
 
 class PreviewCache:
@@ -283,25 +303,31 @@ class PreviewCache:
       reused; otherwise it is generated in a daemon thread.  At most one
       generation runs at a time: a request made meanwhile waits, and a newer
       request replaces (drops) an older waiting one, also when the newer one
-      is already cached or is the one being generated.
+      is already cached or is the one being generated.  The running generation
+      stops at its next candidate map as soon as nobody wants it any more: another
+      map was requested, or the screen that asked is gone (:meth:`release`).  It then
+      leaves nothing behind, neither a map nor an error.
     * :meth:`get` / :meth:`pending` / :meth:`error` poll the result.
     * Thread-safe; nothing ever raises into the caller: a failed generation is
       stored as an error string (:meth:`error`), and a new request for the
       same key tries again.
 
     The cached maps are shared: callers must not change them (a game started
-    from the menu must generate or copy its own map).
+    from the menu takes its map out of the cache with :meth:`take`).
     """
 
     def __init__(self, max_maps: int = 6,
                  generate: Optional[Callable[[Key], GameMap]] = None):
         self.max_maps = max(1, int(max_maps))
-        self._generate = generate or _generate
+        #: replaces :func:`_generate` (tests); such a one is never cancelled
+        self._generate = generate
         self._lock = threading.Lock()
         self._maps: "OrderedDict[Key, GameMap]" = OrderedDict()
         self._errors: Dict[Key, str] = {}
         self._running: Optional[Key] = None
         self._queued: Optional[Key] = None
+        #: the latest request: any other running generation is cancelled
+        self._wanted: Optional[Key] = None
         self._thread: Optional[threading.Thread] = None
         self._done = threading.Condition(self._lock)
         #: rendered surfaces (UI thread only): (key, size, colours, np) -> Surface
@@ -317,6 +343,7 @@ class PreviewCache:
         """Ask for a map; returns its key (generation runs in the background)."""
         k = make_key(seed, size, num_players, resources, map_type, water)
         with self._lock:
+            self._wanted = k
             # the latest request wins: an older waiting one is dropped even
             # when this one needs no new generation (already cached, or the
             # one running right now, e.g. the user went back to it)
@@ -334,6 +361,12 @@ class PreviewCache:
                 self._queued = k          # supersedes any older waiting request
         return k
 
+    def release(self, key: Optional[Key]) -> None:
+        """Nobody needs ``key`` any more (its screen was left): stop generating it."""
+        with self._lock:
+            if key is not None and key == self._wanted:
+                self._wanted = self._queued = None
+
     def _start(self, k: Key) -> None:
         """Start the worker for ``k`` (lock held)."""
         self._running = k
@@ -347,9 +380,13 @@ class PreviewCache:
 
     def _work(self, k: Key) -> None:
         while True:
+            cancelled = False
             try:
-                m = self._generate(k)
+                m = self._generate(k) if self._generate is not None else \
+                    _generate(k, lambda: self._wanted != k)
                 err = None
+            except GenerationCancelled:
+                m, err, cancelled = None, None, True
             except Exception as e:  # noqa: BLE001 - never raise into the UI
                 m = None
                 err = f"{type(e).__name__}: {e}"
@@ -360,9 +397,10 @@ class PreviewCache:
                     while len(self._maps) > self.max_maps:
                         self._maps.popitem(last=False)
                     self.generated += 1
-                else:
+                elif not cancelled:
                     self._errors[k] = err or "failed"
-                nxt = self._queued
+                # (cancelled, but wanted again at the last moment: once more)
+                nxt = k if cancelled and k == self._wanted else self._queued
                 self._queued = None
                 if nxt is not None and nxt in self._maps:
                     nxt = None
@@ -406,6 +444,15 @@ class PreviewCache:
                 lambda: key in self._maps or key in self._errors
                 or (key != self._running and key != self._queued), timeout)
             return self._maps.get(key)
+
+    def take(self, key: Key, timeout: float = 0.0) -> Optional[GameMap]:
+        """The map for ``key``, taken *out* of the cache: the caller (a game that
+        starts) owns it and may change it.  Waits up to ``timeout`` s; None while it is
+        still pending (:meth:`pending`), or if it failed."""
+        with self._done:
+            self._done.wait_for(lambda: key in self._maps or (
+                key != self._running and key != self._queued), timeout)
+            return self._maps.pop(key, None)
 
     def surface(self, key: Key, size_px: int, colors: Optional[Sequence[Color]] = None,
                 num_players: Optional[int] = None) -> Optional[pygame.Surface]:
@@ -478,4 +525,4 @@ def water_caption(water: str, layout: str = "") -> str:
 __all__ = ["render_preview", "draw_start_marker", "draw_bridges", "draw_landmarks", "PreviewCache", "make_key",
            "key_water", "caption", "water_caption", "WATER_LAYOUT_TEXT", "WATER_CAPTION",
            "OIL_DOT", "OIL_RIM", "BRIDGE_DECK", "BRIDGE_DECK_HIGH", "OFFSHORE_OIL", "OFFSHORE_RIM",
-           "draw_offshore_field"]
+           "draw_offshore_field", "draw_rich_field", "RICH_OIL"]

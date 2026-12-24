@@ -36,8 +36,14 @@ from test_world import T, arena
 
 @pytest.fixture()
 def make_app(bank, tmp_path, monkeypatch):  # noqa: F811
-    """``make_app(faction)`` -> a headless App in a quick-started game."""
+    """``make_app(faction)`` -> a headless App in a quick-started game.
+
+    The map is the one of map generator 7: the scenes here and in the files that import this
+    fixture place units at fixed offsets from the base of player 0 in its south-east corner
+    (north of it room for a mark; generator 8 starts it in the north, next to oil)."""
     monkeypatch.setenv("WASTELAND_HOME", str(tmp_path))
+    monkeypatch.setattr("wasteland.preview.GENERATOR_VERSION", 7)     # (LoadingScene's map)
+    monkeypatch.setattr("wasteland.world.GENERATOR_VERSION", 7)
 
     def make(faction="coalition"):
         pygame.event.clear()
@@ -49,6 +55,7 @@ def make_app(bank, tmp_path, monkeypatch):  # noqa: F811
                 break
             a.step(1 / 30)
         assert isinstance(a.top, GameScene)
+        assert a.top.world.map.generator == 7
         a.top.world.players[0].oil = 50000
         return a
     yield make

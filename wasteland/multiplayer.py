@@ -30,13 +30,13 @@ import pygame
 
 from . import data, net
 from .app import GameScene, make_ai
-from .menus import (FACTION_CHOICES, MAP_TYPE_TIP, WATER_TIP, WEATHER_TIP, ConfirmScene,
-                    MessageScene, OverlayMenu, SettingsScene, slot_colors)
-from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPE_NAMES, MAP_TYPES, MAX_PLAYERS,
+from .menus import (FACTION_CHOICES, GENERATING_NOTE, WATER_TIP, WEATHER_TIP, ConfirmScene,
+                    MessageScene, OverlayMenu, SettingsScene, map_type_dropdown, slot_colors)
+from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
                        RESOURCE_LEVELS, SIM_DT, WATER_LEVELS, WATER_NAMES, WEATHER_NAMES,
                        WEATHERS)
 from .ui_widgets import (Button, Dropdown, Segmented, TextInput, Theme, Toggle, WidgetGroup,
-                         blit_text, dim_overlay, draw_tooltip, fit_text, inset_panel, text,
+                         blit_text, dim_overlay, draw_window, fit_text, inset_panel, text,
                          wrap_text)
 
 #: seconds a chat line stays on the battlefield / a map marker pulses
@@ -389,11 +389,6 @@ class MultiplayerScene(OverlayMenu):
 
 _SLOT_KINDS = (("open", "Open"), ("closed", "Closed"), ("ai:easy", "AI - Easy"),
                ("ai:normal", "AI - Normal"), ("ai:hard", "AI - Hard"))
-_OPTION_ROWS = (("map_size", "Map size", [(k, k.capitalize()) for k in MAP_SIZES]),
-                ("map_type", "Landscape", [(k, k.capitalize()) for k in MAP_TYPES]),
-                ("water", "Water", [(k, k.capitalize()) for k in WATER_LEVELS]),
-                ("resources", "Resources", [(k, k.capitalize()) for k in RESOURCE_LEVELS]),
-                ("weather", "Weather", [(k, k.capitalize()) for k in WEATHERS]))
 
 
 class LobbyScene(OverlayMenu):
@@ -418,6 +413,7 @@ class LobbyScene(OverlayMenu):
         self.readonly: list = []
         self._sig = None
         self.handed_over = False
+        self.started = False
         self.address = lan_address() if session.is_host else ""
         self.t = 0.0
         cache = getattr(app, "preview_cache", None)
@@ -591,16 +587,13 @@ class LobbyScene(OverlayMenu):
                       [(k, f"{k.title()} {v}") for k, v in MAP_SIZES.items()],
                       o.get("map_size"), opt("map_size"), label_w=100))
         y += opt_h
-        wa_w = 212
-        add(Segmented((x, y, lw - wa_w - 16, wh), "Map type",
-                      [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
-                      o.get("map_type"), opt("map_type"), label_w=90), MAP_TYPE_TIP)
-        add(Dropdown((x + lw - wa_w, y, wa_w, wh), "Water",
-                     [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], o.get("water"),
-                     opt("water"), tooltip=WATER_TIP, label_w=64))
-        y += opt_h
         half = (lw - 20) // 2
         x2 = x + half + 20
+        add(map_type_dropdown((x, y, half, wh), o.get("map_type"), opt("map_type")))
+        add(Dropdown((x2, y, x + lw - x2, wh), "Water",
+                     [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], o.get("water"),
+                     opt("water"), tooltip=WATER_TIP, label_w=80))
+        y += opt_h
         add(Segmented((x, y, half, wh), "Resources", [(k, k.title()) for k in RESOURCE_LEVELS],
                       o.get("resources"), opt("resources"), label_w=100))
         add(Segmented((x2, y, x + lw - x2, wh), "Weather",
@@ -665,6 +658,8 @@ class LobbyScene(OverlayMenu):
     def on_exit(self) -> None:
         if not self.handed_over:
             self.session.close()
+        if not self.started:                # (the loading screen takes over the map)
+            self.cache.release(self._key)
 
     # -- events ------------------------------------------------------------------
     def _send_chat(self) -> None:
@@ -676,6 +671,9 @@ class LobbyScene(OverlayMenu):
     def handle_event(self, ev) -> None:
         ci = self.chat_input
         seed = self.seed_input
+        if ev.type == pygame.KEYDOWN and self.ui.popup() is not None:
+            self.ui.handle_event(ev)         # an open list takes every key
+            return
         if ev.type == pygame.KEYDOWN and seed is not None and seed.focused:
             seed.handle_event(ev)            # typing the seed (Enter / Esc leave it)
             return
@@ -708,7 +706,8 @@ class LobbyScene(OverlayMenu):
         super().update(dt)
         self.t += dt
         self.chat_input.update(dt)
-        self.app.backdrop.update(dt, self.size)
+        if not self.quiet:                  # (stands still: much cheaper to draw)
+            self.app.backdrop.update(dt, self.size)
         s = self.session
         s.pump()
         while s.events:
@@ -726,10 +725,10 @@ class LobbyScene(OverlayMenu):
                 self.app.push(MessageScene(self.app, "Multiplayer", ev[1]))
                 return
             elif ev[0] == "start":
-                self.handed_over = True
+                self.handed_over = self.started = True
                 self.app.start_network_game(s)
                 return
-        if self._signature() != self._sig and not any(w.popup_open for w in self.ui.widgets):
+        if self._signature() != self._sig and self.ui.popup() is None:
             self.build()
         if self.start_button is not None:
             ok, why = s.can_start()
@@ -751,20 +750,24 @@ class LobbyScene(OverlayMenu):
     def _request(self) -> None:
         self._debounce = 0.0
         want = self._want
+        if want is None:
+            self.cache.release(self._key)
         self._key = None if want is None else self.cache.request(*want)
+
+    @property
+    def quiet(self) -> bool:
+        """The map is still being generated: draw less often, so that it gets the time."""
+        return self.preview_state()[0] == "pending"
 
     # -- drawing ---------------------------------------------------------------------
     def draw(self, surf) -> None:
         self.app.backdrop.draw(surf)
-        super().draw(surf)
+        surf.blit(dim_overlay(surf.get_size(), 150), (0, 0))
+        self.content = draw_window(surf, self.window_rect(), self.title)
+        self.draw_content(surf, self.content)
         self.chat_input.draw(surf)
         self.ui.draw(surf)              # pop-ups above the chat field
-        if any(w.visible and w.popup_open for w in self.ui.widgets):
-            return
-        tip = self.ui.hovered_tooltip()
-        if tip:
-            mx, my = self.app.mouse_pos
-            draw_tooltip(surf, (mx, my + 60), [(tip, Theme.TEXT)], width=330)
+        self.ui.draw_tooltip(surf, self.app.mouse_pos)
 
     def draw_content(self, surf, c) -> None:
         from .preview import draw_start_marker
@@ -936,6 +939,8 @@ class LobbyScene(OverlayMenu):
                                        3)
                 blit_text(surf, "Generating" + "." * (1 + int(self.t * 3) % 3),
                           (cx - 46, cy + 18), 16, Theme.AMBER, bold=True, anchor="midleft")
+                blit_text(surf, GENERATING_NOTE, (cx, cy + 38), 13, Theme.TEXT_DIM,
+                          anchor="center")
         cap = self.L["caption"]
         text1 = caption(o.get("map_size", "medium"), o.get("map_type", "mixed"), n)
         blit_text(surf, fit_text(text1, cap.w, 14), cap.center, 14, Theme.TEXT, anchor="center")

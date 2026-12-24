@@ -13,7 +13,8 @@ from wasteland.world import World
 
 
 def world(seed=11, size="small", fog=False):
-    return World(seed, size, fog_of_war=fog)
+    # generator 7: the tests move barrels to fixed offsets on the ground of this seed's map
+    return World(seed, size, fog_of_war=fog, generator=7)
 
 
 def run(w, seconds):

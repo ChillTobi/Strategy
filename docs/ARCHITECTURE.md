@@ -42,6 +42,9 @@ main.py                         entry point -> wasteland.app.main()
 wasteland/settings.py           (shared) constants + UserSettings
 wasteland/data.py               (shared) factions, weapons, units, buildings
 wasteland/mapgen.py             [MAP]    GameMap + procedural generation
+wasteland/mapfair.py            [MAP]    fairness score of a map (section 109)
+wasteland/mapthemes.py          [MAP]    map themes, routes between the bases (section 109)
+wasteland/mapscenery.py         [MAP]    dunes, dead forests, wreck fields (section 109)
 wasteland/terrain.py            [MAP]    TerrainRenderer: terrain, ruins, fog, minimap
 wasteland/pathfinding.py        [SIM]    A* on the tile grid
 wasteland/entities.py           [SIM]    Entity / Unit / Building / Projectile behaviour
@@ -3091,7 +3094,7 @@ slip past side fights and change sides after a failed attack. Tests:
   About 10 ms (giant, 300 px). `caption(size, map_type, num_players)` gives
   "Giant 196x196 - Mountain - 6 players".
 * **`preview.PreviewCache(max_maps=6, generate=None)`**: `request(seed, size, num_players,
-  resources, map_type) -> key` (`make_key` normalises), `get(key) -> GameMap | None`,
+  resources, map_type, water) -> key` (`make_key` normalises), `get(key) -> GameMap | None`,
   `pending(key)`, `error(key)`, `busy()`, `wait(key, timeout)` (tests), `surface(key, size_px,
   colors, num_players)` (cached `render_preview`, UI thread only), `clear()`. A daemon thread
   generates one map at a time; a request made meanwhile waits and a newer one replaces it
@@ -3100,7 +3103,8 @@ slip past side fights and change sides after a failed attack. Tests:
   in an LRU of `max_maps`. Nothing
   raises into the UI: a failed generation is stored as an error string and a new request
   retries. Debouncing option changes is the caller's job. The cached maps are shared and must
-  not be changed (a game generates its own map).
+  not be changed; a starting game takes its map out of the cache with `take` (section 109). A map
+  being generated that nobody wants any more is cancelled (`release(key)`: the screen is left).
 
 ## 26. Free-for-all with up to 6 players
 
@@ -5905,7 +5909,7 @@ no key reaches the game. Default scope: team if a human ally exists.
 No central server (LAN search or address); no saving, loading or pausing;
 nobody can join a running battle; the host leaving ends the game; the
 plain-Python cipher is not constant-time. All players need the same game
-version (`PROTO` only guards the wire format).
+version: `PROTO` changes with the wire format and with the map generator (section 109).
 
 ## 82. U-Boat: size, deck rocket, sounds; the gunship's home base
 
@@ -6562,3 +6566,106 @@ weapon: the cannon wants buildings, ships, heavy and medium armour, the gatling 
 the guns are cold only the ordered target is shot at. `gunship.fire_guns` replaces
 `update_weapons`. `GUNSHIP_CANNON_INFANTRY_MISS` (30 %) of the shells at infantry land 1.5 to 2.5
 tiles off. Tests: `tests/test_v108_gunship_guns.py`.
+
+## 109. Map generator 8: fair maps, rich oil, routes, themes, scenery
+
+`GENERATOR_VERSION = 8`. Generators 1 to 7 build exactly the maps they always did; a theme asked
+of them plays as "mixed".
+
+### 109.1 Candidates (`mapgen.py`, `mapfair.py`)
+* `GameMap.generate` builds several candidates and keeps the one with the lowest `mapfair.score`.
+  Candidate `k` is the map of `variant_seed(seed, k)`; `GameMap.variant` names the chosen one.
+  Saves store it, so loading builds that one map without comparing.
+* The score adds up gaps in percent between the best and the worst placed player: the drive to the
+  home fields, to the third field and to the rich fields, building room round the start, distance
+  to the enemies; plus a penalty for neighbours with fewer than two separate ways.
+  `candidate_score` adds 40 without a rich field, 20 without a garrison ruin and 10000 if a start
+  or land field cannot be driven to (`mapfair.cut_off`); none of the three on islands. A field in
+  the radiation of the nuclear plant (`mapfair.in_radiation`) costs 10000 as well.
+* The search ends at `candidate_count` (`FAIR_CANDIDATES`, for more than two players also
+  `FAIR_CANDIDATES_MORE`), at a score of `fair_enough(players)`, or after `FAIR_PATIENCE`
+  candidates without a better one, unless the best is still over twice that score.
+* Candidates are always compared with resources "mid"; the chosen variant is then built with the
+  wanted ones, so the resources do not change the land (`_VARIANTS` is keyed without them).
+* `cancelled` (a callable) is asked before every candidate and before the final build; it ends in
+  `GenerationCancelled` and nothing is remembered.
+* The search depends only on the arguments, never on time: in multiplayer every computer
+  generates the map itself and must find the same one. Hence also `net.PROTO` 2.
+* `_VARIANTS` remembers the last choices; `PreviewCache.take` hands the previewed map to the game.
+
+### 109.2 Oil (`_Generator._place_oil_v8`)
+* In this order: two home fields per player, equally far for everybody; an expansion field each
+  (`V8_EXPANSION`); a rich group near the middle; more groups up to `V8_MID_FIELDS` /
+  `V8_PER_PLAYER`. A group (`OilField.group`) is one site turned for every player.
+* Home fields: two common searches off the routes, two more that only avoid their core, then every
+  start on its own. "low" drops one group: a spread group, else the rich one, in a crater the
+  expansion. `_unplug_oil` carves a way round a field that plugs the only way to a base or field.
+* `OilField.rich`: `RICH_FIELD_RESERVE_MULT` (2.0) times the oil, pumped `RICH_FIELD_PUMP_MULT`
+  (1.5) times as fast (`World.pump_rate`). Gold ring on preview, minimap and ground.
+
+### 109.3 Routes and themes (`mapthemes.py`)
+* `apply_theme` shapes canyon, crater, city and riverbed (`settings.MAP_THEMES`).
+  `GameMap.dry_bed` marks the floor of a dry river, which is drawn as cracked clay.
+* `carve_routes` opens a short narrow pass and longer open flanks between neighbouring bases, as
+  turned copies. `route_mask` (1 edge, 2 core) keeps plateaus and landmarks off them. A river
+  crossing every base has is one group (copies are matched by the nearest crossing): all its
+  bridges are built, or none. A deck entered from the side stays if it is the only way to a
+  field, a start or open land. `mapfair.count_routes` counts separate ways.
+* Cities keep off the core of the routes; `_garrison_ruins` adds a missing ruin of each size.
+
+### 109.4 Scenery (`mapscenery.py`)
+* `GameMap.scenery` is an overlay on sand, dirt and rock: dunes, dead forests and wreck fields
+  slow ground units to `SCENERY_SPEED` (0.8 / 0.75 / 0.7). It never blocks, can be built on and
+  leaves starts and narrow passages free. Path finding does not avoid it.
+
+### 109.5 Computer players (`ai.py`)
+* A rich field is valued like one 12 tiles nearer (`RICH_FIELD_BONUS`). At most two harvesters
+  per rig, plus one for each rich rig.
+* Opening on generator 8, not on Islands: a third rig waits for 12 fighters or until 240 s (hard)
+  / 300 s (easy, normal), its harvesters and a refinery for a distant rig a little longer.
+* Broke sides: without a rig, the first rig (also further away) comes before every other building.
+  Without any harvester a side sells after 30 s and builds only what leads to a new one. If a
+  harvester sent off to be sold does not arrive, a building goes instead. All this only while a
+  field is left that the side could use (`_oil_left`): an own rig that still holds oil; a land field
+  with oil that can be reached, has nobody else's rig and lies within 17 tiles of the main building
+  or not on the enemies' side (measured against every enemy base); a sea field on the home water; and
+  always when `_rig_candidate` finds a field, so it is never stricter than what the side would
+  claim. Otherwise nothing is saved or sold for a refinery, a rig or a harvester.
+  `emergency_need`, `restart`, `missile_save` and `research_save` are saved with the game.
+* Last stand (`_last_stand`): after 300 s without income and with less than 2000 oil, until there is
+  an income again or 4500 oil. A rig with harvesters, a sea rig or a tanker is no income if nothing
+  has been delivered for 300 s; after the first last stand a tanker only counts once it has brought a
+  load, and for 180 s after each. Everybody attacks: damaged units and helicopters stay in the wave,
+  artillery, AA posts, outpost, escort, scout and garrisons join it (it waits until they have folded
+  up), no wave is recalled, no defence is too strong, the next wave follows within 45 s. Nothing is
+  saved for a missile or a special unit. Mortar Teams go for the next target that can be reached by
+  land and pause 8 s after a failed search for a post. A wave that is good for nothing any more is
+  released (`_wave_spent`): nobody in it can bring a building down while somebody at home can, or
+  nobody has a target; no kill, loss, damage or new ground for 120 s; or it has not fought for 20 s
+  and four times as many units that can break buildings are ready at home. A lift is not watched
+  before its assault.
+* All in (`_all_in`): a last stand without a usable field, or after 900 s without income; it lasts at
+  least 60 s unless the last stand itself ends. The side builds only a barracks (if nothing trains
+  fighters), sells harvesters, bulldozers and buildings one by one (`LAST_STAND_SELL_ORDER`; one place
+  that trains fighters stays) when it has less than 500 oil, or at any amount when nothing was trained
+  for 60 s, and buys fighters, mostly against buildings. It attacks with 32 of them, when nothing is
+  left to buy or sell, or 120 s after the all-in began or the last sale. On islands it first gets one
+  transport (landing craft or heavy helicopter) if it has none, paid for by sales; heliport, airfield
+  and harbor are sold last, the harbor not while boats need it. A Coalition side without any way over
+  the water builds a heliport (`_stranded`); the Raiders have none. Two sides that use everything up
+  can still draw: none of 30 measured small games with low resources on land and lakes, but 3 of 6 on
+  islands. Saved as `last_on`, `emergency_t` and `last_stand` (times, deliveries, the watched wave,
+  mortar pauses).
+
+### 109.6 Menus
+* `PreviewCache` cancels a map that is no longer wanted (`release` when a screen is left).
+  `Scene.quiet`: while a preview is pending the menu draws at `app.QUIET_FPS`, so the generator
+  gets the processor. Tooltips never cover their widget; the open map type list describes the
+  highlighted row (`menus.MAP_TYPE_TIPS`); open lists take Up / Down, Enter and Escape.
+* Hover plates name slow ground (`input.SCENERY_TEXT`) and rich fields.
+
+### 109.7 Limits
+* Islands have no land routes and often no rich field. With five or six players the building room
+  differs more between the starts than with two.
+
+Tests: `tests/test_v109_*.py`.

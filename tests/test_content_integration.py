@@ -21,7 +21,7 @@ import pygame
 import pytest
 
 from salvo_helpers import spawn_screamer
-from wasteland import data, mapgen
+from wasteland import data, mapgen, preview
 from wasteland.app import App, GameScene
 from wasteland.settings import SIM_DT, TILE, UserSettings
 
@@ -261,7 +261,12 @@ def bank():
 @pytest.fixture(params=[("coalition", 11), ("raiders", 4)], ids=["coalition", "raiders"])
 def game(request, bank, tmp_path, monkeypatch):
     monkeypatch.setenv("WASTELAND_HOME", str(tmp_path))
+    # generator 7: the units are put at fixed distances from the base, straight towards the
+    # centre, which only these maps keep open (generator 8, seed 4: a ridge right there).
+    # tests/test_v109_ui_rich.py starts games on the newest generator
+    monkeypatch.setattr(preview, "GENERATOR_VERSION", 7)
     gm = Game(*request.param, bank)
+    assert gm.world.map.generator == 7
     yield gm
     pygame.event.clear()
 
