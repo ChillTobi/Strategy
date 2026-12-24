@@ -251,14 +251,14 @@ def test_sites_exist_with_capacities_five_eight_twelve():
     from wasteland.world import World
     assert [data.building_def("coalition", "garrison_" + k).garrison
             for k in ("low", "mid", "high")] == [5, 8, 12]
-    w = World(11, "large", "coalition")
+    w = World(2, "large", "coalition")      # (seed 11: no 3x2 ruin on generator 8's map)
     kinds = {s["kind"] for s in w.sites}
     assert {"low", "mid", "high"} <= kinds
     hq = [b for b in w.buildings_of(0) if b.role == "main_building"][0]
     for s in w.sites:                      # never next to a start
         assert math.hypot((s["tx"] + 1) * TILE - hq.x, (s["ty"] + 1) * TILE - hq.y) > 10 * TILE
     # deterministic per seed
-    assert [dict(s) for s in World(11, "large", "coalition").sites] == [dict(s) for s in w.sites]
+    assert [dict(s) for s in World(2, "large", "coalition").sites] == [dict(s) for s in w.sites]
 
 
 def test_infantry_move_in_shoot_out_and_get_out_again():

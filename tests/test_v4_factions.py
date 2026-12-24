@@ -25,9 +25,11 @@ RAIDERS, COALITION = 0, 1
 def arena(fog=False, seed=11, size="small", faction="raiders"):
     """Empty world whose terrain is flattened to DIRT (oil fields kept).
 
-    Player 0 plays ``faction``, player 1 the other one.
+    Player 0 plays ``faction``, player 1 the other one.  Generator 7: its oil fields
+    (which block the way) lie off the lanes the tests drive along; generator 8 puts two
+    of them right there and keeps its scenery (slower ground) below the paint.
     """
-    w = World(seed, size, human_faction=faction, fog_of_war=fog, _empty=True)
+    w = World(seed, size, human_faction=faction, fog_of_war=fog, _empty=True, generator=7)
     m = w.map
     for i, t in enumerate(m.tiles):
         if t != OIL:

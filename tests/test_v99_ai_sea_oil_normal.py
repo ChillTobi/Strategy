@@ -14,8 +14,9 @@ from wasteland.settings import SIM_DT, TILE
 from wasteland.world import World
 
 
-def world(seed, size, water, pid=1, difficulty="normal"):
-    w = World(seed, size, water=water, difficulty=difficulty, fog_of_war=False)
+def world(seed, size, water, pid=1, difficulty="normal", generator=None):
+    w = World(seed, size, water=water, difficulty=difficulty, fog_of_war=False,
+              generator=generator)
     w.players[0].is_ai = True
     w.players[0].difficulty = difficulty
     ai = AIController(w, pid, difficulty)
@@ -48,7 +49,8 @@ def test_fields_of_medium_and_large_maps_are_pumped(water, size, seed):
 def test_the_way_by_water_counts_not_the_crows():
     # Lakes, medium, seed 1: both fields are about 63 tiles from player 0, but the
     # ships would sail to one of them three times as far, past the enemy base
-    w, ai = world(1, "medium", "lakes", 0)
+    # (the lakes of map generator 7)
+    w, ai = world(1, "medium", "lakes", 0, generator=7)
     own = w.buildings_of(0)
     starts = ai._sail_starts(own)
     ways = {f.id: ai._sail_way(f, starts) for f in w.map.sea_fields}
@@ -61,10 +63,21 @@ def test_the_way_by_water_counts_not_the_crows():
 
 
 def test_a_wandering_guess_of_the_enemy_base_does_not_hide_the_field():
+    # (generator 7: the only field in reach of player 0; generator 8 puts two about equally
+    # good ones into the middle, and the guess decides between them)
+    w, ai = world(4, "medium", "lakes", 0, generator=7)
+    own = w.buildings_of(0)
+    f = ai._pick_sea_field(own)
+    ai._enemy_base = lambda *a, **k: ((f.cx + 25) * TILE, f.cy * TILE)
+    assert ai._pick_sea_field(own) is f
+    # a new game: there too the guess takes no field away
     w, ai = world(4, "medium", "lakes", 0)
     own = w.buildings_of(0)
     f = ai._pick_sea_field(own)
     ai._enemy_base = lambda *a, **k: ((f.cx + 25) * TILE, f.cy * TILE)
+    assert ai._pick_sea_field(own) is not None
+    for g in w.map.sea_fields:
+        g.reserve = g.reserve if g is f else 0
     assert ai._pick_sea_field(own) is f
 
 

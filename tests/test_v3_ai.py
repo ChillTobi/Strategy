@@ -505,6 +505,11 @@ def test_hidden_enemy_sniper_is_not_known_to_the_ai():
 
 def _siege_arena():
     w = arena()
+    # (no railway / scenery of the map below the arena: they change how far the wave has
+    # come after some seconds, and with it which towers are "near": SIEGE_NEAR_TILES)
+    w.map.rail = bytearray(len(w.map.tiles))
+    w.map.scenery = bytearray(len(w.map.tiles))
+    w.refresh_terrain()
     ai = AIController(w, 1, "hard")
     w.spawn_building(1, "main_building", 8, 29)
     w.spawn_building(0, "main_building", 54, 29)
