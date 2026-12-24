@@ -721,6 +721,8 @@ LOW_RESERVE_PER_RIG = 3000.0
 #: fields are "contested" when own distance > this * enemy distance; normally
 #: only uncontested fields are claimed, with dwindling oil up to the wider ratio
 EXPANSION_RATIO = 0.9
+#: fields this close (tiles) to the main building are next to the base: always claimed
+NEAR_FIELD_TILES = 17
 EXPANSION_RATIO_LOW_OIL = 1.1
 #: rich fields (section 104): this many tiles nearer in the site score; once the army
 #: stands they are claimed up to the wider ratio early; rigs beyond ``max_rigs`` on a map
@@ -844,6 +846,7 @@ MORTAR_DEF_TILES = (6.0, 5.0, 7.0, 8.0)    # tiles behind the defence line
 MORTAR_IDLE_S = 40.0            # a fortified attack team without a target packs up after this
 MORTAR_SEAT_S = 60.0            # a rider has this long to get in
 MORTAR_SEAT_RETRY = 120.0       # ... and the team waits this long before the next try
+MORTAR_SEARCH_PAUSE = 8.0       # last stand: s until a failed search for a fire post is repeated
 MORTAR_JEEP_BOARD_S = 60.0      # the crew has this long to board the jeep
 MORTAR_JEEP_RETRY = 120.0       # pause after a failed / reverted jeep job
 MORTAR_JEEP_BACK = 3.2          # tiles: an enemy this close makes the jeep back off (min range 3)
@@ -902,12 +905,26 @@ LAST_STAND_SELL_ORDER = EMERGENCY_SELL_ORDER[:-2] + (
     "barracks", "power_plant", "main_building")
 LAST_STAND_TRAINERS = ("barracks", "vehicle_factory")
 LAST_STAND_PAUSE = 45.0
+#: ... once this has begun it goes on for at least so long (s)
+LAST_STAND_HOLD = 60.0
+#: ... and with nothing trained for this long (s) the next building goes, whatever oil is left
+LAST_STAND_UNUSED = 60.0
 #: ... but while there is oil or a building to turn into fighters it first waits for this many
 #: (a few at a time die in front of the main building's gun), this long (s) after the last sale
 LAST_STAND_MASS = 32
 LAST_STAND_ARM_S = 120.0
 #: ... and runs at a known gun from this far (tiles) instead of regrouping in its reach
 LAST_STAND_CHARGE_TILES = 16
+#: a last wave that did nothing for this long (s: no kill, no loss, no damage, no new ground -
+#: this many tiles from everywhere it has been) is released, the next one takes over
+LAST_STAND_IDLE = 120.0
+LAST_STAND_STEP_TILES = 6
+#: ... as is one that has not fought for this long (s) while so many times its fighters that
+#: can break buildings stand ready at home
+LAST_STAND_QUIET = 20.0
+LAST_STAND_REST = 4
+#: once a side has had a last stand its tanker is an income for this long (s) after a delivery
+LAST_STAND_TANKER = 180.0
 #: ... and those are mostly the ones that bring buildings down
 LAST_STAND_WEIGHT = {"rocket_soldier": 4.0, "flamethrower": 2.0}
 POWER_SAVE_ORDER = ("science_center", "missile_launcher", "repair_station", "com_station")
@@ -1283,6 +1300,14 @@ class AIController:
         self.broke_t: Optional[float] = None         # since when there is no income at all
         self.restart = False                         # broke without a harvester: build only for it
         self.last_on = False                         # the last stand has begun (``_last_stand``)
+        self.last_t: Optional[float] = None          # begin of the newest last stand
+        self.all_in_t: Optional[float] = None        # begin of the all-in that is on
+        self.income_t: Optional[float] = None        # since when it has what brings an income
+        self.train_t = -1e9                          # last army order (or the army was full)
+        self.earned = [0.0, -1e9]                    # oil delivered so far, time of the last load
+        #: the last wave at work {"no", "t": last deed, "n", "kills", "low": {target: hp},
+        #: "seen": [[x, y]], "hit": last fight} (``_wave_spent``)
+        self.wave_watch: Optional[dict] = None
         self._desig_t: Dict[int, float] = {}         # sniper -> start of its designation
         # --- section 47: Lakes / Islands (airlifts; used only in _island_mode) ---
         #: heavy helicopters kept in transport mode for airlifts (not bombers)
@@ -1369,6 +1394,8 @@ class AIController:
         self.mortar_jeep: Optional[dict] = None
         self.mortar_jeep_next_t = 0.0
         self.mortar_train_t = -1e9
+        #: last stand: failed searches for a fire post {slot | "jeep": [try again at, x, y]}
+        self.mortar_wait: Dict[object, list] = {}
         self.mortar_stats = {k: 0 for k in MORTAR_STATS}
         #: counters (statistics / tests)
         self.navy = {k: (-1.0 if k.endswith("_t") else 0) for k in NAVY_COUNTERS}
@@ -1548,7 +1575,8 @@ class AIController:
             return (sum(xs) / len(xs), sum(ys) / len(ys))
         return self.enemy_guess
 
-    def _focus_base(self) -> Tuple[float, float]:
+    def _enemy_spots(self) -> Dict[Optional[int], Tuple[float, float]]:
+        """Known bases by owner (free-for-all; at least one building is known)."""
         groups: Dict[Optional[int], list] = {}
         for bid, v in self.known_buildings.items():
             groups.setdefault(self._kb_owner(bid, v), []).append(v)
@@ -1556,7 +1584,6 @@ class AIController:
         alive = {o: g for o, g in groups.items()
                  if o is None or not (0 <= o < len(players)) or not players[o].defeated}
         groups = alive or groups
-        bx, by = self._base_centre()
         spots = {}
         for o, g in groups.items():
             hq = next((v for v in g if v[0] == "main_building"), None)
@@ -1564,12 +1591,26 @@ class AIController:
                 spots[o] = (hq[1], hq[2])
             else:
                 spots[o] = (sum(v[1] for v in g) / len(g), sum(v[2] for v in g) / len(g))
+        return spots
+
+    def _focus_base(self) -> Tuple[float, float]:
+        spots = self._enemy_spots()
+        bx, by = self._base_centre()
         dist = {o: _dist(bx, by, *p) for o, p in spots.items()}
         best = min(dist, key=lambda o: (dist[o], -1 if o is None else o))
         if self.focus_pid in dist and dist[self.focus_pid] <= dist[best] * 1.3 + 4 * TILE:
             best = self.focus_pid
         self.focus_pid = best
         return spots[best]
+
+    def _enemy_bases(self) -> List[Tuple[float, float]]:
+        """``_enemy_base`` for every enemy that could come into focus (it changes)."""
+        if len(self.world.players) <= 2 or not self.known_buildings:
+            return [self._enemy_base()]
+        bx, by = self._base_centre()
+        spots = self._enemy_spots()
+        near = min(_dist(bx, by, *p) for p in spots.values())
+        return [p for p in spots.values() if _dist(bx, by, *p) <= near * 1.3 + 4 * TILE]
 
     def _front_dir(self) -> Tuple[float, float]:
         if getattr(self.world, "water", "normal") == "lakes":
@@ -2427,7 +2468,9 @@ class AIController:
             want = [x for x in want if x[0] in ("oil_rig", "refinery", "vehicle_factory")
                     and not c[x[0]]]
         if self._all_in(own_b):     # (nothing pays any more but a place that trains fighters)
-            want = [] if self._trainer(own_b) is not None else [("barracks", True)]
+            want = [("barracks", True)] if self._trainer(own_b) is None else []
+            if self._stranded(own_b):           # (a heliport needs a barracks)
+                want = [("heliport" if c["barracks"] else "barracks", True)]
         # essential items first (in order), then the optional ones
         want = [x for x in want if x[1]] + [x for x in want if not x[1]]
         for item in want:
@@ -2681,13 +2724,14 @@ class AIController:
                 # Lakes / Islands: the way round the water counts
                 d_own = max(d_own, self._field_dist(roads[0], fx, fy))
                 d_enemy = max(d_enemy, self._field_dist(roads[1], fx, fy))
-            if not expansion and d_own > 17 * TILE:
+            if not expansion and d_own > NEAR_FIELD_TILES * TILE:
                 continue
             if expansion and d_own > d_enemy * (rich_ratio if f.rich else ratio):
                 continue
             if expansion and d_own > NEAR_EXPANSION_TILES * TILE and self.time < 420.0:
                 continue            # distant fields only once the base stands
-            if d_own > 17 * TILE and self.time - self.field_lost.get(f.id, -1e9) < 240.0:
+            if d_own > NEAR_FIELD_TILES * TILE and \
+                    self.time - self.field_lost.get(f.id, -1e9) < 240.0:
                 continue            # its rig was just destroyed: the enemy raids there
             # skip fields that are known to sit next to enemy buildings
             if any(_dist(fx, fy, v[1], v[2]) < 9 * TILE for v in self.known_buildings.values()):
@@ -3115,7 +3159,10 @@ class AIController:
                 reserve = max(reserve, data.unit_def(self.faction, "harvester").cost)
         # (the last stand with no oil left anywhere: all of it goes into the army)
         all_in = self._all_in(own_b)
-        if not (all_in and not self._island_mode()) and self._train_special(
+        if all_in:
+            if self._train_crossing(own_b, queued, free_producer):
+                return
+        elif not self.last_on and self._train_special(     # (nothing is saved for any more)
                 combat, reserve, defending, queued, free_producer):
             return
         # --- an upgrade the AI saves up for (after the heavy helicopters) ---
@@ -3133,6 +3180,7 @@ class AIController:
         if all_in:
             cap = max(cap, LAST_STAND_MASS + 8)
         if n_army >= cap:
+            self.train_t = self.time
             return
         self._ground_full = False
         if self._island_mode():
@@ -3143,7 +3191,9 @@ class AIController:
                        + ISLAND_ARMY_PER_BOAT * len(self.boats))
             n_ground = sum(1 for u in combat if not u.is_air) + sum(
                 queued(r) for r in ARMY_ROLES if r not in FLYING_ROLES)
-            self._ground_full = n_ground >= gcap
+            # (all in: everybody crosses, in as many rounds as it takes - or nobody ever will)
+            self._ground_full = n_ground >= gcap if not all_in else \
+                not self._way_over() and self._crossing(own_b) is None
         self._set_rally(producers)
         for _ in range(3):
             role = self._pick_unit(producers, combat, all_in)
@@ -3160,6 +3210,7 @@ class AIController:
                 self.next_unit = None
                 return
             self.next_unit = None
+            self.train_t = self.time
             if role in ("sniper", "engineer"):
                 setattr(self, role + "_t", self.time)
             elif role == "sand_mutant":
@@ -3167,6 +3218,46 @@ class AIController:
             n_army += 1
             if n_army >= cap:
                 return
+
+    def _way_over(self) -> bool:
+        """Islands: does this side have transports (landing craft load at a harbor)?"""
+        return bool(self.lifters) or bool(self.boats and self._harbor() is not None)
+
+    def _stranded(self, own_b) -> bool:
+        """All in on an island without a transport or anything that builds one or a helicopter,
+        but with somebody who could still build a heliport (Coalition only)."""
+        return data.building_available(self.faction, "heliport") and self._island_mode() \
+            and not self._way_over() and self._crossing(own_b) is None and not any(
+                "light_heli" in b.defn.produces for b in own_b) and (
+                self._hq() is not None or any(u.alive and u.defn.can_build
+                                              for u in self.world.units_of(self.pid)))
+
+    def _crossing(self, own_b) -> Optional[str]:
+        """All in on an island: the transport to buy (None: there is one, or nothing builds any)."""
+        w = self.world
+        if not self._island_mode() or self._way_over():
+            return None
+        roles = [r for r in ("heavy_heli", "landing_craft")
+                 if any(b.complete and r in b.defn.produces for b in own_b)
+                 and w.can_produce(self.pid, r)[0] and (r == "heavy_heli" or self._sea_route())]
+        return min(roles, key=lambda r: data.unit_def(self.faction, r).cost, default=None)
+
+    def _train_crossing(self, own_b, queued, free_producer) -> bool:
+        """All in on an island: first of all one transport - bought from what there is or still
+        can be sold, never waited for otherwise.  True: ordered, or the sales will pay for it."""
+        role = self._crossing(own_b)
+        if role is None or queued(role):
+            return False
+        b = free_producer(role)
+        if b is None:
+            return False
+        if self.world.players[self.pid].oil >= data.unit_def(self.faction, role).cost:
+            if not self.world.cmd_train(b.id, role):
+                return False
+            self.train_t = self.time
+            return True
+        keep = self._trainer(own_b)
+        return keep is not None and keep.complete and bool(self._sellable(own_b, keep))
 
     def _train_special(self, combat, reserve, defending, queued, free_producer) -> bool:
         """Units with a job of their own, before the army.  True: ordered or saved for."""
@@ -3228,7 +3319,7 @@ class AIController:
             want_dozers = 3
         want_dozers = min(want_dozers, self.prof["max_dozers"])
         if self._all_in(own_b):     # (one, and only to build a place that trains fighters)
-            want_dozers = 0 if self._trainer(own_b) is not None else 1
+            want_dozers = int(self._trainer(own_b) is None or self._stranded(own_b))
         if self._hq() is not None and n_dozers < want_dozers:
             cost = data.unit_def(self.faction, "bulldozer").cost
             # the first dozer is vital; extra ones are bought from surplus oil
@@ -4046,7 +4137,72 @@ class AIController:
                 self.next_attack_t = min(self.next_attack_t, self.time + LAST_STAND_PAUSE)
             self._maybe_launch(home)
             return
+        if self.last_on and self._wave_spent(home):
+            self._end_wave(self._wave_units(), LAST_STAND_PAUSE)
+            return
         self._drive_wave()
+
+    @classmethod
+    def _breaker(cls, u) -> bool:
+        """Can this unit bring a building down (no medic, engineer, sniper, pure anti-air)?"""
+        return cls._is_fighter(u) and not cls._is_sniper(u) and any(
+            wp.targets_ground and not wp.designated_only for wp in u.weapons)
+
+    def _known_target(self, units) -> bool:
+        """Is there anything that one of ``units`` could shoot at: a known building (one that is
+        gone still has to be looked for), a visible enemy - or nothing known at all?"""
+        w = self.world
+        if not all(self._is_sniper(u) for u in units if u.weapons):     # (they shoot no buildings)
+            return True
+        if not all(w.get(i) is not None for i in self.known_buildings) or not self.known_buildings:
+            return True
+        foes = set(self._enemy_pids())
+        seen = [e for e in w.visible_enemies(self.pid) if e.kind == "unit" and e.owner in foes]
+        return any(e.is_infantry and u.can_attack(e) for u in units if u.weapons for e in seen)
+
+    def _wave_spent(self, home) -> bool:
+        """Last stand (no wave is called back): is this one good for nothing any more, so that
+        it only blocks the next?  Nobody in it can bring a building down while somebody at home
+        can, nobody has a target at all, it has done nothing for ``LAST_STAND_IDLE`` s - or it is
+        not fighting and only a small rest compared with the army that is ready at home."""
+        w = self.world
+        units = self._wave_units()
+        lift = self.airlift
+        if not units or (lift is not None and lift["state"] != "assault"):
+            # (a lift has its own watchdogs until the assault)
+            self.wave_watch = None
+            return False
+        strong = sum(1 for u in units if self._breaker(u))
+        fresh = sum(1 for u in home if self._breaker(u))
+        if not strong and (fresh or not self._known_target(units)):
+            return True
+        st = w.players[self.pid].stats
+        kills = st["units_killed"] + st["buildings_killed"]
+        o = self.wave_watch
+        if o is None or o["no"] != self.wave_no:
+            o = self.wave_watch = {"no": self.wave_no, "t": self.time, "hit": self.time,
+                                   "n": len(units), "kills": kills, "low": {}, "seen": []}
+        deed = len(units) < o["n"] or kills > o["kills"]
+        o["n"], o["kills"] = len(units), kills
+        for t in {u.target_id for u in units if u.target_id is not None}:
+            e = w.get(t)
+            if e is None or not e.alive:
+                continue
+            low = o["low"].get(t)
+            if low is None or e.hp < low - 0.5:     # (what is repaired as fast does not count)
+                o["low"][t] = float(e.hp)
+                deed = deed or low is not None
+        if deed:
+            o["t"] = o["hit"] = self.time
+        x = sum(u.x for u in units) / len(units)
+        y = sum(u.y for u in units) / len(units)
+        if all(_dist(x, y, p[0], p[1]) > LAST_STAND_STEP_TILES * TILE for p in o["seen"]):
+            o["seen"].append([x, y])                # (a wave on its way sees new ground)
+            o["t"] = self.time
+        if self.time - o["t"] > LAST_STAND_IDLE:
+            return True
+        return fresh >= LAST_STAND_REST * strong and self.time - o["hit"] > LAST_STAND_QUIET and \
+            not self._arming(sum(1 for u in home if self._is_fighter(u)))
 
     def _maybe_launch(self, home) -> None:
         if self.defending or self.time < self.next_attack_t:
@@ -4067,7 +4223,7 @@ class AIController:
         late = self.difficulty != "easy" and \
             self.time > self.next_attack_t + LATE_LAUNCH_AFTER and \
             nf >= max(4, int(need * LATE_LAUNCH_SHARE))
-        last = last and nf > 0
+        last = last and nf > 0 and self._known_target(home + beach)
         if last and (self._arming(nf) or any(
                 u.fortify_state == "undeploying" and not u.defn.fortify_seat
                 for u in self.world.units_of(self.pid))):
@@ -5083,7 +5239,7 @@ class AIController:
         # last stand: first whatever shoots back - harvesters and factories do not run away
         guns = [e for e in near if e.weapons] if self.last_on else []
         medics = []
-        alone = self.last_on and not any(self._is_fighter(u) for u in units)
+        alone = self.last_on and not any(self._breaker(u) for u in units)
         for u in units:
             if self._is_support(u) and not alone:
                 if u.order not in ABILITY_ORDERS:
@@ -5289,10 +5445,12 @@ class AIController:
         """Hard: the target of an attack wave that has come close to it (its teams and the
         jeep deploy there), else None.  Last stand: the next target, wave or not."""
         if self.last_on:                # (the last stand: every team goes along)
-            if self.wave and self.wave_target is not None:
+            if self.wave and self.wave_target is not None and \
+                    self._reach_ok(*self._base_centre(), *self.wave_target[:2]):
                 return (self.wave_target[0], self.wave_target[1])
             bx, by = self._base_centre()
-            return min(((v[1], v[2]) for v in self.known_buildings.values()),
+            return min(((v[1], v[2]) for v in self.known_buildings.values()
+                        if self._reach_ok(bx, by, v[1], v[2])),
                        key=lambda p: (_dist(p[0], p[1], bx, by), p), default=None)
         if not self.prof.get("mortar_attack", False) or not self.wave or self.wave_target is None:
             return None
@@ -5360,6 +5518,22 @@ class AIController:
                 return spot
         return None
 
+    def _mortar_search(self, who, mode: str, ref, slot: int) -> Optional[Tuple[float, float]]:
+        """``_mortar_post``; in a last stand, where the target may well be out of reach, a failed
+        search is not repeated for ``MORTAR_SEARCH_PAUSE`` s unless the target moves."""
+        if not self.last_on:
+            self.mortar_wait = {}
+            return self._mortar_post(mode, ref, slot)
+        o = self.mortar_wait.get(who)
+        if o is not None and self.time < o[0] and _dist(ref[0], ref[1], o[1], o[2]) < 2 * TILE:
+            return None
+        post = self._mortar_post(mode, ref, slot)
+        if post is None:
+            self.mortar_wait[who] = [self.time + MORTAR_SEARCH_PAUSE, ref[0], ref[1]]
+        else:
+            self.mortar_wait.pop(who, None)
+        return post
+
     def _manage_mortar(self, home, threatened: bool) -> list:
         """Military think: the Mortar Teams walk to a fire post, fortify and stay (``def``: behind
         the defence line, hard ``atk``: 7 - 9 tiles from the target of a wave that has stopped
@@ -5425,7 +5599,7 @@ class AIController:
             if fort == "fortified":     # (a loaded save / a hand-set team: it stays where it is)
                 e.update(mode=want, ref=[ref[0], ref[1]], post=[t.x, t.y], tgt_t=self.time)
                 return
-            post = self._mortar_post(want, ref, slot)
+            post = self._mortar_search(slot, want, ref, slot)
             if post is None:
                 return                  # (no safe post: it waits where it is)
             e.update(mode=want, ref=[ref[0], ref[1]], post=[post[0], post[1]], tgt_t=self.time)
@@ -5627,7 +5801,7 @@ class AIController:
         ref = atk if atk is not None else self._mortar_def_ref()
         if j["spot"] is None or j["ref"] is None or \
                 _dist(ref[0], ref[1], j["ref"][0], j["ref"][1]) > 10 * TILE:
-            spot = self._mortar_post("atk" if atk is not None else "def", ref, 1)
+            spot = self._mortar_search("jeep", "atk" if atk is not None else "def", ref, 1)
             if spot is None:
                 return
             j["spot"] = [spot[0], spot[1]]
@@ -6034,8 +6208,10 @@ class AIController:
                         w.nearest_rearm_pad(self.pid, h.x, h.y, h) is not None:
                     w.cmd_land([h.id])
                 continue
-            if h.order == "bomb" and h.bomb_phase == "approach" and h.hp < 0.45 * h.max_hp:
-                # shot up on the way in: turn back (the repair station fixes it)
+            if h.order == "bomb" and h.bomb_phase == "approach" and h.hp < 0.45 * h.max_hp \
+                    and not self.last_on:
+                # shot up on the way in: turn back (the repair station fixes it; not in a last
+                # stand: two damaged ones without a base took off and turned round for ever)
                 bx, by = self._base_centre()
                 w.cmd_move([h.id], bx, by)
                 continue
@@ -6619,7 +6795,8 @@ class AIController:
                             w.nearest_rearm_pad(self.pid, h.x, h.y, h) is not None:
                         w.cmd_land([h.id])
                 continue
-            if h.order == "repair" or (h.hp < 0.5 * h.max_hp and not h.has_cargo):
+            if h.order == "repair" or (h.hp < 0.5 * h.max_hp and not h.has_cargo
+                                       and not self.last_on):       # (nobody will repair it)
                 continue
             out.append(h)
         return out
@@ -6849,7 +7026,9 @@ class AIController:
         if not cut or self._start_lift(units):
             return True
         air = [u.id for u in units if u.is_air]
-        if len(air) >= 4:
+        if self.last_on and len(cut) < len(units):      # (last stand: whoever can get there)
+            air += [u.id for u in units if not u.is_air and u not in cut]
+        if len(air) >= 4 or (self.last_on and air):
             cut_ids = {u.id for u in cut}
             self.wave = [i for i in self.wave if i not in cut_ids]
             return True
@@ -10781,16 +10960,30 @@ class AIController:
 
     def _check_income(self, own_b) -> bool:
         """Keep ``broke_t`` (since when there is no income at all: no oil rig, or no
-        harvester, tanker or sea rig).  True if it is the harvesters that are missing."""
+        harvester, tanker or sea rig, or nothing delivered for ``LAST_STAND_AFTER`` s although
+        there are).  True if it is the harvesters that are missing."""
         w = self.world
         no_harv = not any(u.alive and u.defn.can_harvest for u in w.units_of(self.pid)) and \
             not any(q.get("role") == "harvester" for b in own_b for q in b.queue)
         c = self._role_counts(own_b)
-        # (a tanker without a field to go to earns nothing)
-        tanker = any(u.alive and u.tanker for u in w.units_of(self.pid)) and self._oil_left(own_b)
+        got = w.players[self.pid].stats["oil_harvested"]
+        if got > self.earned[0]:
+            self.earned = [float(got), self.time]
+        # (a tanker without a field to go to earns nothing; one that turns up in a last stand
+        # only counts once it has brought a load)
+        tanker = any(u.alive and u.tanker for u in w.units_of(self.pid)) and (
+            self.last_t is None or (self.earned[1] > self.last_t and
+                                    self.time - self.earned[1] < LAST_STAND_TANKER)) and \
+            self._oil_left(own_b)
         if c.get("sea_oil_rig") or tanker or (c["oil_rig"] and not no_harv):
-            self.broke_t = None
-            return False
+            if self.income_t is None:
+                self.income_t = self.time
+            if self.time - max(self.income_t, self.earned[1]) < LAST_STAND_AFTER:
+                self.broke_t = None
+                return False
+            # (nothing delivered for so long: the way is blocked, the rig has run dry ...)
+        else:
+            self.income_t = None
         if self.broke_t is None:
             self.broke_t = self.time
         return no_harv
@@ -10800,21 +10993,33 @@ class AIController:
         """No income for ``LAST_STAND_AFTER`` s and little oil: the army only gets smaller, so
         everybody attacks and nobody is called back.  Once begun it lasts until there is an
         income again or ``LAST_STAND_OFF_OIL`` (what a sold building brings does not end it)."""
+        was = self.last_on
         self.last_on = self.broke_t is not None and \
             self.time - self.broke_t >= LAST_STAND_AFTER and self.world.players[self.pid].oil < (
-                LAST_STAND_OFF_OIL if self.last_on else LAST_STAND_OIL)
+                LAST_STAND_OFF_OIL if was else LAST_STAND_OIL)
+        if not self.last_on:
+            self.all_in_t = self.wave_watch = None
+        elif not was:
+            self.last_t = self.time
         return self.last_on
 
     def _all_in(self, own_b) -> bool:
         """The last stand of a side that will never have an income again: no field it could use
-        is left (or it had one for ``LAST_STAND_NO_HOPE`` s and nothing came of it)."""
-        return self._last_stand() and (self.time - self.broke_t >= LAST_STAND_NO_HOPE
-                                       or not self._oil_left(own_b))
+        is left (or it had one for ``LAST_STAND_NO_HOPE`` s and nothing came of it).  Once begun
+        it lasts ``LAST_STAND_HOLD`` s unless the last stand itself ends."""
+        if not self._last_stand():
+            return False
+        if self.time - self.broke_t >= LAST_STAND_NO_HOPE or not self._oil_left(own_b):
+            if self.all_in_t is None:
+                self.all_in_t = self.time
+        elif self.all_in_t is not None and self.time - self.all_in_t >= LAST_STAND_HOLD:
+            self.all_in_t = None
+        return self.all_in_t is not None
 
     def _oil_left(self, own_b) -> bool:
         """Can this side still get oil from the ground?  An own rig that holds some, a land
-        field that it would claim (nobody else's rig, not on the enemy's side: the widest rule
-        of ``_rig_candidate``), or an offshore field on the home water."""
+        field that it would claim (nobody else's rig, next to the base or not on the enemy's
+        side: never stricter than ``_rig_candidate``), or an offshore field on the home water."""
         w = self.world
         if any(b.role in ("oil_rig", "sea_oil_rig") and w.rig_usable(b, self.pid) for b in own_b):
             return True
@@ -10824,12 +11029,16 @@ class AIController:
             return f.reserve > 0 and (rig is None or rig.owner == self.pid)
 
         bx, by = self._base_centre()
-        ex, ey = self._enemy_base()
+        foes = self._enemy_bases()
         for f in w.map.land_fields():
             fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
-            if free(f) and self._reach_ok(bx, by, fx, fy) and _dist(fx, fy, bx, by) <= \
-                    EXPANSION_RATIO_LOW_OIL * _dist(fx, fy, ex, ey):
+            if free(f) and self._reach_ok(bx, by, fx, fy) and _dist(fx, fy, bx, by) <= max(
+                    NEAR_FIELD_TILES * TILE,
+                    EXPANSION_RATIO_LOW_OIL * max(_dist(fx, fy, x, y) for x, y in foes)):
                 return True
+        # (the way round the water may count otherwise than the straight line)
+        if any(self._rig_candidate(own_b, expansion=e) is not None for e in (False, True)):
+            return True
         if not self._sea_ok():
             return False
         sea = [f for f in w.map.sea_fields if free(f)]
@@ -10866,6 +11075,18 @@ class AIController:
                 if self._hq() is None:
                     return              # (the oil could buy nothing)
                 limit += data.unit_def(self.faction, "bulldozer").cost
+        elif keep.complete:
+            role = self._crossing(own_b)
+            if role is not None:            # (without a transport the fighters are no use)
+                limit = max(limit, data.unit_def(self.faction, role).cost)
+            elif self._stranded(own_b):     # (a heliport, what it needs and a helicopter)
+                limit = data.unit_def(self.faction, "light_heli").cost + sum(
+                    data.building_def(self.faction, r).cost
+                    for r in ("barracks", "heliport", "power_plant"))
+                if not dozers:
+                    limit += data.unit_def(self.faction, "bulldozer").cost
+            if self.time - max(self.train_t, self.all_in_t or 0.0) > LAST_STAND_UNUSED:
+                limit = 1e18                # (what there is buys nothing: go on)
         if oil >= limit or self.time - self.emergency_t < EMERGENCY_SELL_PAUSE:
             return
         busy = self._emergency_sell_harvester(all_in=True)
@@ -10888,26 +11109,38 @@ class AIController:
             stay.add("main_building")
         elif not keep.complete:
             stay.update(LAST_STAND_TRAINERS)
-        if self._island_mode():         # (the way to the enemy)
-            stay.update(("heliport", "airfield", "harbor"))
+        elif self._stranded(own_b):
+            stay.update(("main_building", "power_plant", "barracks"))
+        last = ()
+        if self._island_mode():         # (the way to the enemy; with a transport it goes last)
+            last = ("heliport", "airfield", "harbor")
         elif any(u.alive and u.is_air and (u.defn.ammo or u.defn.bomb_load is not None)
                  for u in w.units_of(self.pid)):
             stay.update(("heliport", "airfield"))
-        return [b for b in own_b if b.role in LAST_STAND_SELL_ORDER and b.role not in stay
-                and b is not keep and w.can_sell(b.id)[0] and w.sell_value(b.id) > 0]
+        out = [b for b in own_b if b.role in LAST_STAND_SELL_ORDER and b.role not in stay
+               and b is not keep and w.can_sell(b.id)[0] and w.sell_value(b.id) > 0]
+        rest = [b for b in out if b.role not in last]
+        if rest or not last:
+            return rest
+        heli = any(h.heli_mode == "transport" for h in self._lifter_units())
+        if not heli and not self._way_over():
+            return []
+        return [b for b in out if heli or b.role != "harbor"]   # (boats load at the harbor)
 
     def _sellable_vehicles(self, keep) -> list:
         """Harvesters - and, with ``keep`` standing, bulldozers - that are worth some oil."""
         w = self.world
+        build = keep is None or not keep.complete or self._stranded(w.buildings_of(self.pid))
         return [u for u in w.units_of(self.pid) if u.alive and w.unit_sell_value(u.id) > 0 and (
-            u.defn.can_harvest or (u.defn.can_build and keep is not None and keep.complete))]
+            u.defn.can_harvest or (u.defn.can_build and not build))]
 
     def _arming(self, nf: int) -> bool:
         """Last stand of a side without any field left: is it still turning what it has into
-        fighters (``nf`` of them at home, less than a mass; something was sold lately)?"""
+        fighters (``nf`` of them at home, less than a mass; it has begun, or something was sold,
+        less than ``LAST_STAND_ARM_S`` s ago)?"""
         own_b = self.world.buildings_of(self.pid)
-        if nf >= LAST_STAND_MASS or self.time - self.emergency_t > LAST_STAND_ARM_S or \
-                not self._all_in(own_b):
+        if nf >= LAST_STAND_MASS or not self._all_in(own_b) or \
+                self.time - max(self.emergency_t, self.all_in_t) > LAST_STAND_ARM_S:
             return False
         keep = self._trainer(own_b)
         if keep is None or not keep.complete:
@@ -12899,7 +13132,7 @@ class AIController:
             st = b.missile_state
             if st == "ready":
                 ready.append(b)
-            elif st == "" and not threatened and self._army_ready():
+            elif st == "" and not threatened and not self.last_on and self._army_ready():
                 need = b.defn.missile.cost + self.prof["missile_reserve"]
                 first = self.prof.get("missile_first", False) and self.missiles_bought == 0
                 if self.prof["missile_save"] and (
@@ -13240,6 +13473,18 @@ class AIController:
             "broke_t": self.broke_t,
             "last_on": self.last_on,
             "emergency_t": self.emergency_t,
+            "last_stand": {
+                "t": self.last_t, "all_in_t": self.all_in_t, "income_t": self.income_t,
+                "train_t": self.train_t,
+                "earned": list(self.earned),
+                "watch": None if self.wave_watch is None else {
+                    **self.wave_watch, "low": [[int(k), v] for k, v in
+                                               sorted(self.wave_watch["low"].items())],
+                    "seen": [list(p) for p in self.wave_watch["seen"]]},
+                "mortar": [[k, *v] for k, v in self.mortar_wait.items()]},
+            # (one brain sets these, another reads them)
+            "missile_save": self.missile_save, "research_save": self.research_save,
+            "emergency_need": self.emergency_need, "restart": self.restart,
             "counters": {k: getattr(self, k) for k in COUNTERS},
             # counter-fire (older saves have none)
             "flash_seen": [[int(k)] + list(v) for k, v in self.flash_seen.items()],
@@ -13475,6 +13720,12 @@ class AIController:
         ai.last_on = bool(d.get("last_on", False))
         et = d.get("emergency_t")
         ai.emergency_t = float(et) if _num(et) else -1e9
+        _load_last_stand(ai, d.get("last_stand"))
+        for k in ("missile_save", "research_save"):
+            setattr(ai, k, float(d[k]) if _num(d.get(k)) else 0.0)
+        en = d.get("emergency_need")
+        ai.emergency_need = en if _num(en) else 0
+        ai.restart = bool(d.get("restart", False))
         counters = d.get("counters") or {}
         for k in COUNTERS:
             setattr(ai, k, int(counters.get(k, 0)))
@@ -13506,6 +13757,26 @@ class AIController:
         _load_seaoil(ai, d.get("seaoil"))
         _load_mortar(ai, d.get("mortar"))
         return ai
+
+
+def _load_last_stand(ai: "AIController", d) -> None:
+    """The last stand (section 103); older or broken saves load the defaults."""
+    if not isinstance(d, dict):
+        return
+    for k, name in (("t", "last_t"), ("all_in_t", "all_in_t"), ("income_t", "income_t")):
+        setattr(ai, name, float(d[k]) if _num(d.get(k)) else None)
+    ai.train_t = float(d["train_t"]) if _num(d.get("train_t")) else -1e9
+    try:
+        ai.earned = [float(d["earned"][0]), float(d["earned"][1])]
+        ai.mortar_wait = {r[0]: [float(v) for v in r[1:4]] for r in d["mortar"]}
+        o = d["watch"]
+        ai.wave_watch = None if o is None else {
+            "no": int(o["no"]), "t": float(o["t"]), "hit": float(o["hit"]),
+            "n": int(o["n"]), "kills": int(o["kills"]),
+            "low": {int(r[0]): float(r[1]) for r in o["low"]},
+            "seen": [[float(p[0]), float(p[1])] for p in o["seen"]]}
+    except (KeyError, IndexError, TypeError, ValueError):
+        ai.earned, ai.mortar_wait, ai.wave_watch = [0.0, -1e9], {}, None
 
 
 def _load_mortar(ai: "AIController", m) -> None:
