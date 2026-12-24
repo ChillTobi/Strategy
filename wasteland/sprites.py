@@ -944,8 +944,9 @@ class SpriteBank:
         key = ("body", faction, role, frame) if not variant else ("body", faction, role, variant)
         key = self._tk(key, faction, color)
         edge = 45 if variant in ("dug", "crawl1", "crawl2") else 120    # melts into the sand
-        return self._cached_rot(key, self.rot_index(angle),
-                                self.ROTATIONS, lambda a: outlined(render(model, a, col), edge))
+        ss = 4 if um.walk else 2            # (figures this small need the finer sampling)
+        return self._cached_rot(key, self.rot_index(angle), self.ROTATIONS,
+                                lambda a: outlined(render(model, a, col, ss=ss), edge))
 
     def ship_water(self, faction: str, role: str, angle: float, mode: str = "idle",
                    phase: int = 0) -> Optional[Sprite]:

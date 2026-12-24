@@ -6464,3 +6464,16 @@ Tests: `tests/test_v101_balance.py`.
   of `GunshipDef`. A landed helicopter throws none.
 * **Hawk**: hp 242 and its own gun `hawk_cannon` (9.9 damage, `autocannon` warhead).
 * **Coalition light tower**: cost 450, hp 650; still ground only (its gun already matches the IFV's).
+
+## 103. Infantry graphics
+Request: "Improve the graphics of the infantery". Drawing only; no rule, save or AI change.
+Tests: `tests/test_v103_infantry_look.py`.
+
+- **Figures** (`models._humanoid`): own, lighter cloth colours (`_TROOPS`) that set trousers, jacket,
+  vest and helmet apart; legs bend at the knee (`_leg`), jackets, pouches / bandolier, packs, and
+  headgear per trade (`_headgear`). No edge lines inside a figure: they turned parts this small
+  black. The sprite keeps its one outer outline.
+- **Firing pose**: variant `aim` (rocket troops kneel, the others lean into the gun), shown by
+  `WorldRenderer._body_variant` for `AIM_TIME` s after a shot while standing. Rendered on demand.
+- **Sampling**: `SpriteBank.unit_body` renders units with walk poses at 4x instead of 2x.
+- **Muzzle flashes** (`effects._MUZZLE`) follow the new gun positions.
