@@ -8559,7 +8559,7 @@ class World(StormMixin, BridgeMixin):
         Units with a magazine (the Hawk) skip targets their weapons barely
         hurt (``data.AMMO_MIN_EFF``); a unit holding fire picks nothing.
         The best target has the lowest :meth:`target_score` (section 14).
-        ``only(entity)`` narrows the choice (a Gunship's two guns, section 107).
+        ``only(entity)`` narrows the choice (a Gunship's two guns, section 108).
         """
         if getattr(ent, "hold_fire", False) or not getattr(ent, "fire_on_sight", True):
             return None
@@ -8772,7 +8772,7 @@ class World(StormMixin, BridgeMixin):
                 tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)
         elif (weapon.id == "gunship_cannon" and target.kind == "unit" and target.is_infantry
                 and self.rng.random() < data.GUNSHIP_CANNON_INFANTRY_MISS):
-            # (section 107: the shell comes down beside them)
+            # (section 108: the shell comes down beside them)
             a = self.rng.uniform(0.0, 2.0 * math.pi)
             r = self.rng.uniform(1.5, 2.5) * TILE
             tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)

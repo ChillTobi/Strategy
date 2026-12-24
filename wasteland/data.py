@@ -250,7 +250,7 @@ SHELL_BLAST_RADIUS = 1.10
 # 30 % of the shells land 1.5 - 2.5 tiles beside the target
 TOWER_CANNON_INFANTRY_DAMAGE = 0.9
 TOWER_CANNON_INFANTRY_MISS = 0.3
-#: the Gunship's cannon (section 107): share of its shells at infantry that fly wide
+#: the Gunship's cannon (section 108): share of its shells at infantry that fly wide
 GUNSHIP_CANNON_INFANTRY_MISS = 0.30
 
 #: The Gunship's guns reach as far as a fortified Artillery (field cannon 6.0 x 2.1 = 12.6 tiles).

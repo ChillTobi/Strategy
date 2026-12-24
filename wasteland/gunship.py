@@ -1225,7 +1225,7 @@ def _gun_ok(u, world, e) -> bool:
 
 
 def _aim(u, world, scan: bool, allowed: bool, follow) -> None:
-    """:func:`_aim_main`, then a target for each gun (section 107): the best of the kind it is
+    """:func:`_aim_main`, then a target for each gun (section 108): the best of the kind it is
     made for in reach, else the main target.  Guns that are not ``allowed`` to pick for
     themselves only shoot at the main target."""
     _aim_main(u, world, scan, allowed, follow)

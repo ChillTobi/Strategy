@@ -1,4 +1,4 @@
-"""Section 107: the Gunship's cannon and gatling pick their own targets."""
+"""Section 108: the Gunship's cannon and gatling pick their own targets."""
 import json
 import os
 from collections import Counter
