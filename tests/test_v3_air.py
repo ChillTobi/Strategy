@@ -18,8 +18,9 @@ from wasteland.world import World
 
 
 def arena(fog=False, seed=11, size="small"):
-    """Empty world (no start entities) whose terrain is flattened to DIRT."""
-    w = World(seed, size, fog_of_war=fog, _empty=True)
+    """Empty world (no start entities) whose terrain is flattened to DIRT.  Generator 7: a
+    generator 8 map keeps its scenery (dunes, wrecks: slower ground) below the paint."""
+    w = World(seed, size, fog_of_war=fog, _empty=True, generator=7)
     m = w.map
     for i, t in enumerate(m.tiles):
         if t != OIL:

@@ -353,12 +353,21 @@ def _check_high(m):
     _check_home_paths(_without_bridges(m))
     # (whole symmetry groups; a group that does not fit on every copy is
     # left out, rarely all of them: the connectivity pass links the banks)
-    river = sum(1 for b in m.bridges if b.kind == "river")
-    assert river % _river_group(m) == 0, (m.water_layout, river)
+    river = Counter(b.group for b in m.bridges if b.kind == "river")
+    if m.generator < 8:
+        assert sum(river.values()) % _river_group(m) == 0, (m.water_layout, river)
+    else:
+        # section 102: also the crossings of the routes between the bases, as many as bases in
+        # a group (so two for two players); where a route meets a lake on one side of the map
+        # only, that bridge is a group of its own
+        k = 2 if m.num_players <= 2 else m.num_players
+        assert -1 not in river
+        assert all(c == 1 or c % k == 0 for c in river.values()), (m.water_layout, river)
     plants = sum(1 for lm in m.landmarks if lm.kind == "nuclear")
     assert plants == (0 if m.water_layout == "lake" else 1)
-    # (up to 0.24: the offshore basins of section 48 add a little water)
-    assert 0.06 <= _water_share(m) <= 0.24
+    # (up to 0.24: the offshore basins of section 48 add a little water; small generator 8
+    # maps up to 0.26, as many as on generator 7, where 5 of the seeds 1 to 30 are over 0.24)
+    assert 0.06 <= _water_share(m) <= (0.24 if m.generator < 8 else 0.265)
 
 
 # ---------------------------------------------------------------------------

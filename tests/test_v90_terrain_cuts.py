@@ -15,7 +15,8 @@ from wasteland.world import World
 def ground():
     pygame.display.init()
     pygame.display.set_mode((64, 64))
-    m = World(9, "medium", map_type="mountain").map         # a plateau reaches the last chunk row
+    # (generator 7: a plateau reaches the last chunk row)
+    m = World(9, "medium", map_type="mountain", generator=7).map
     return m, T.TerrainRenderer(m)
 
 

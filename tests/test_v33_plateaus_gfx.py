@@ -38,8 +38,8 @@ def bank():
 
 @pytest.fixture(scope="module")
 def world():
-    """A generator-3 medium map with a level-2 tier (seed 2), no fog."""
-    w = World(2, "medium", fog_of_war=False)
+    """A generator 7 medium map with a level-2 tier (seed 2), no fog."""
+    w = World(2, "medium", fog_of_war=False, generator=7)
     assert w.map.has_levels
     assert any(v == 2 for v in w.map.levels)
     return w

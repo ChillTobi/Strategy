@@ -13,7 +13,7 @@ from wasteland.mapgen import (_HOME_PATH_FACTOR, _HOME_PATH_SLACK, DIRT, GENERAT
                               _Generator)
 from wasteland.preview import (OIL_DOT, PreviewCache, caption, make_key,
                                render_preview)
-from wasteland.settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, max_players
+from wasteland.settings import MAP_SIZES, MAP_THEMES, MAP_TYPES, MAX_PLAYERS, max_players
 
 
 def _digest(m):
@@ -389,11 +389,41 @@ def test_giant_generation_time():
 @pytest.mark.parametrize("size", ["small", "medium", "giant"])
 def test_map_types_order_the_mountain_share(size):
     for seed in (1, 2, 3):
-        maps = {t: GameMap.generate(seed, size, map_type=t) for t in MAP_TYPES}
+        maps = {t: GameMap.generate(seed, size, map_type=t) for t in ("open", "mixed", "mountain")}
         mnt = {t: _share(m, MOUNTAIN) for t, m in maps.items()}
         assert mnt["open"] < mnt["mixed"] < mnt["mountain"], mnt
         assert mnt["open"] <= 0.07 and mnt["mountain"] >= 0.2, mnt
         assert _share(maps["open"], WATER) < _share(maps["mixed"], WATER)
+        assert _share(maps["open"], SAND) > _share(maps["mixed"], SAND)
+        for t, m in maps.items():
+            assert m.map_type == t
+            _check_start_guarantees(m)
+
+
+def test_map_themes_play_as_mixed_on_older_generators():
+    """Section 102: canyon, crater, city and riverbed need generator 8."""
+    assert set(MAP_TYPES) == {"open", "mixed", "mountain"} | set(MAP_THEMES) and len(MAP_THEMES) == 4
+    for gen in (1, 7):
+        mixed = GameMap.generate(3, "small", map_type="mixed", generator=gen)
+        for t in MAP_THEMES:
+            m = GameMap.generate(3, "small", map_type=t, generator=gen)
+            assert m.map_type == "mixed" and _digest(m) == _digest(mixed)
+    seen = {_digest(GameMap.generate(3, "small", map_type=t, generator=8, variant=0))
+            for t in MAP_TYPES}
+    assert len(seen) == len(MAP_TYPES)                  # (all seven differ there)
+
+
+@pytest.mark.parametrize("size,seeds", [("small", (1, 2, 3)), ("medium", (1, 2, 3)), ("giant", (1,))])
+def test_map_types_order_the_mountain_share_of_new_games(size, seeds):
+    """The same order on generator 8; its passes and flanks between the bases take a part of
+    the ridges (about 0.19 of the map on average instead of 0.24)."""
+    for seed in seeds:
+        maps = {t: GameMap.generate(seed, size, map_type=t, generator=GENERATOR_VERSION)
+                for t in ("open", "mixed", "mountain")}
+        mnt = {t: _share(m, MOUNTAIN) for t, m in maps.items()}
+        assert mnt["open"] < mnt["mixed"] < mnt["mountain"], mnt
+        assert mnt["open"] <= 0.07 and mnt["mountain"] >= 0.12, mnt
+        assert mnt["mountain"] >= 1.4 * mnt["mixed"], mnt
         assert _share(maps["open"], SAND) > _share(maps["mixed"], SAND)
         for t, m in maps.items():
             assert m.map_type == t

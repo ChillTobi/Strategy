@@ -10,7 +10,7 @@ import pytest
 from wasteland import mapscenery, terrain
 from wasteland.mapgen import (BRIDGE, CLIFF, DIRT, MOUNTAIN, OIL, PASSABLE_TILES, RAMP, ROCK, RUIN, SAND,
                               SCENERY_DUNE, SCENERY_FOREST, SCENERY_SPEED, SCENERY_WRECKS, SPEED_MULT,
-                              WATER, GameMap)
+                              WATER, GameMap, variant_seed)
 from wasteland.settings import TILE
 
 CASES = [(11, "medium", 2, "mixed", "normal"), (12, "large", 2, "open", "normal"),
@@ -41,8 +41,11 @@ def _cover(m):
     return len(_tiles(m)) / land
 
 
-def test_it_is_deterministic_and_changes_only_the_overlay(maps):
+def test_it_is_deterministic_and_changes_only_the_overlay(maps, monkeypatch):
     for m in maps[:4]:
+        # (scenery is placed while the map still has the seed of its variant, see GameMap._build)
+        monkeypatch.setattr(m, "seed", variant_seed(m.seed, m.variant))
+        monkeypatch.setattr(m, "variant", 0)
         before = (bytes(m.tiles), bytes(m.levels), list(m.heights), bytes(m.rail), list(m.barrels))
         old = bytes(m.scenery)
         m.scenery = bytearray(len(old))

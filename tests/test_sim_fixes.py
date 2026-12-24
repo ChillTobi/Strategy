@@ -304,7 +304,9 @@ def test_building_rise_table_matches_sprites():
 # ---------------------------------------------------------------------------
 
 def test_sliced_search_equals_find_path():
-    w = World(33, "large", _empty=True)
+    # (generator 7: this map has obstacles between the bases, so that the search takes long;
+    # the generator 8 map of the seed has an almost straight way)
+    w = World(33, "large", _empty=True, generator=7)
     pf = w.pf
     m = w.map
     a = m.start_positions[0]

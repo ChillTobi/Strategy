@@ -10,8 +10,8 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 import pytest
 
 from wasteland import data, mapfair, mapgen
-from wasteland.mapgen import (BRIDGE, FAIR_ENOUGH, MOUNTAIN, OIL, ROAD, SAND, WATER, GameMap,
-                              OilField, candidate_count, variant_seed)
+from wasteland.mapgen import (BRIDGE, FAIR_ENOUGH, MOUNTAIN, OIL, ROAD, SAND, SCENERY_GROUND, WATER,
+                              GameMap, OilField, candidate_count, variant_seed)
 from wasteland.settings import MAP_SIZES, RESOURCE_LEVELS, RESOURCE_RESERVE_MULT
 
 
@@ -333,7 +333,9 @@ def test_islands_compare_what_there_is():
 
 def test_step_costs_follow_the_speed_of_the_ground():
     m = gen(2, "medium", water="high")
-    m.scenery[:] = bytes((i // 7) % 4 for i in range(len(m.scenery)))
+    # (scenery only ever lies on open ground: GameMap.speed_mult ignores it elsewhere)
+    m.scenery[:] = bytes((i // 7) % 4 if t in SCENERY_GROUND else 0 for i, t in enumerate(m.tiles))
+    assert len(set(m.scenery)) == 4
     g = mapfair.Grid(m)
     for y in range(m.height):
         for x in range(m.width):

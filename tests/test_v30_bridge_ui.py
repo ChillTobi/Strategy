@@ -11,7 +11,7 @@ import pytest
 
 from wasteland import data, models
 from wasteland.mapgen import BRIDGE, GENERATOR_VERSION, WATER, GameMap
-from wasteland.settings import TILE, UserSettings
+from wasteland.settings import MAP_TYPES, TILE, UserSettings
 from wasteland.world import World
 
 
@@ -27,9 +27,10 @@ def bank():
 
 @pytest.fixture(scope="module")
 def high_world():
-    """A real generator-2 high-water game (seed 5, small: 12 bridges)."""
-    w = World(5, "small", fog_of_war=True, water="high")
-    assert w.water == "high" and w.map.generator == GENERATOR_VERSION
+    """A real high-water game (seed 5, small, generator 7: 12 bridges).  Generator 8 builds
+    another map for this seed; the ``game`` fixture plays on the newest generator."""
+    w = World(5, "small", fog_of_war=True, water="high", generator=7)
+    assert w.water == "high" and w.map.generator == 7
     # (generator 4 picks a water layout per seed: seed 5 small 2p is the
     # ring network the bridge tests index, see test_v35_water_layouts_map)
     assert w.map.water_layout == "ring"
@@ -190,7 +191,7 @@ def _see(w, pid, bd, on=True):
 
 
 def test_view_draws_every_bridge_state(bank):
-    w = World(5, "small", fog_of_war=False, water="high")
+    w = World(5, "small", fog_of_war=False, water="high", generator=7)
     ren, fx = _renderer(bank, w)
     bd = w.map.bridges[2]
     cx, cy = bd.centre_px()
@@ -265,7 +266,7 @@ def test_view_without_bridges_or_fake_banks_is_safe(bank):
 
 def test_effects_collapse_splashes_and_wet_ground(bank):
     from wasteland.effects import Effects
-    w = World(5, "small", fog_of_war=False, water="high")
+    w = World(5, "small", fog_of_war=False, water="high", generator=7)
     fx = Effects(1, bank)
     fx.world = w
     bd = w.map.bridges[0]
@@ -329,6 +330,16 @@ def test_sounds_for_bridge_events():
 # the game: input, hover plate, HUD
 # ---------------------------------------------------------------------------
 
+def _ring_seed():
+    """The first seed whose new small high-water game (the newest generator, the fairest of
+    its candidate maps) has the ring network with the bridges indexed below."""
+    for seed in range(5, 60):
+        m = GameMap.generate(seed, "small", 2, water="high", generator=GENERATOR_VERSION)
+        if m.water_layout == "ring" and len(m.bridges) >= 10:
+            return seed
+    raise AssertionError("no ring network with ten bridges")
+
+
 @pytest.fixture(scope="module")
 def game(bank, tmp_path_factory):
     import os
@@ -338,8 +349,8 @@ def game(bank, tmp_path_factory):
     pygame.event.clear()
     s = UserSettings()
     s.resolution = [1280, 720]
-    a = App(["--quickstart", "coalition", "--seed", "5", "--map-size", "small", "--water",
-             "high", "--no-sound", "--windowed"], settings=s, sprites=bank)
+    a = App(["--quickstart", "coalition", "--seed", str(_ring_seed()), "--map-size", "small",
+             "--water", "high", "--no-sound", "--windowed"], settings=s, sprites=bank)
     a.force_mouse_focus = False
     for _ in range(400):
         if isinstance(a.top, GameScene):
@@ -604,7 +615,7 @@ def test_save_and_load_keep_the_last_seen_bridge_state(bank):
     does not reveal a bridge that fell or was rebuilt in the fog; old saves
     without it show unseen decks as generated."""
     import json
-    w = World(5, "small", fog_of_war=True, water="high")
+    w = World(5, "small", fog_of_war=True, water="high", generator=7)
     ren, _ = _renderer(bank, w)
     fell, rebuilt = w.map.bridges[3], w.map.bridges[4]
     _state(w, rebuilt.id, "destroyed")
@@ -655,7 +666,9 @@ def test_hud_minimap_and_notifications(game):
     hud._draw_minimap_bridges(surf, 0.0, 0.0, 300 / (w.map.width * TILE))
     cx, cy = bd.centre_px()
     k = 300 / (w.map.width * TILE)
-    assert surf.get_at((int(cx * k), int(cy * k)))[:3] == hud.MM_BRIDGE
+    # (section 48: a high bridge is drawn a little brighter)
+    assert surf.get_at((int(cx * k), int(cy * k)))[:3] == (
+        hud.MM_BRIDGE_HIGH if bd.high else hud.MM_BRIDGE)
     # destroyed (seen): only the stubs, the middle stays empty
     _see(w, 0, bd, True)
     _state(w, bd.id, "destroyed")
@@ -751,10 +764,13 @@ def test_new_game_water_option(bank, tmp_path, monkeypatch, res):
     for w2 in ng.ui.widgets:
         if w2 is not dd and w2.visible:
             assert not dd.rect.colliderect(w2.rect), getattr(w2, "label", "")
-    for _, lab in dd.options:
-        assert font(16).size(lab)[0] <= dd.box.w - 34
-    for cell, (_, lab) in zip(ng.type_seg._cells(), ng.type_seg.options):
-        assert font(16, True).size(lab)[0] <= cell.w
+    # section 102: seven map types, a Dropdown as well
+    mt = ng.type_seg
+    assert isinstance(mt, Dropdown) and [v for v, _ in mt.options] == list(MAP_TYPES)
+    assert ng.content_rect().contains(mt.rect)
+    for d in (dd, mt):
+        for _, lab in d.options:
+            assert font(16).size(lab)[0] <= d.box.w - 34, lab
     key0 = ng.map_key()
     assert len(key0) == 5
     for level in ("high", "lakes", "islands"):

@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from wasteland import mapgen
+from wasteland import mapgen, mapthemes
 from wasteland.mapgen import (BUILDABLE_TILES, DIRT, MOUNTAIN, PASSABLE_TILES, ROAD, RUBBLE, RUIN,
                               SAND, WATER, GameMap)
 from wasteland.mapthemes import count_ways, find_ways, neighbour_pairs
@@ -112,10 +112,16 @@ def test_mountain_map_had_one_way_and_has_more_now():
 
 
 def test_mountain_maps_keep_their_mountains():
-    for size, players, lo in (("small", 2, 0.14), ("medium", 4, 0.17), ("large", 2, 0.17)):
+    for size, players, lo in (("small", 2, 0.14), ("large", 2, 0.17)):
         got = [gen(s, size, players, "mountain").tiles.count(MOUNTAIN) for s in range(4)]
         n = gen(0, size, players, "mountain").width
         assert sum(got) / len(got) / n / n > lo
+    # four players: single maps differ a lot (0.13 to 0.26), so the mean of 16 seeds; of the
+    # first candidates, which takes a sixth of the time (the fairness check does not prefer
+    # flat maps: 0.193 of the kept ones, 0.195 of the first ones over the seeds 8 to 23)
+    got = [GameMap.generate(s, "medium", 4, map_type="mountain", generator=8,
+                            variant=0).tiles.count(MOUNTAIN) for s in range(16)]
+    assert sum(got) / len(got) / 96 / 96 > 0.17
 
 
 def test_ways_are_apart():
@@ -136,6 +142,7 @@ def test_ways_are_apart():
 
 
 def _generators(monkeypatch):
+    """The generators of all candidate maps built from now on (:func:`_of`: the one of ``m``)."""
     seen = []
     real = mapgen.carve_routes
 
@@ -146,11 +153,15 @@ def _generators(monkeypatch):
     return seen
 
 
+def _of(seen, m):
+    return next(g for g in seen if g.m is m)        # (not the last one: the fairest is kept)
+
+
 @pytest.mark.parametrize("players", (2, 4, 5))
 def test_routes_are_turned_copies(monkeypatch, players):
     seen = _generators(monkeypatch)
     m = GameMap.generate(9, "large", players, map_type="mixed", generator=8)
-    g = seen[-1]
+    g = _of(seen, m)
     c = m.width / 2.0
     k = 2 if players == 2 else players
     assert {w < 5.0 for _k, w, _c in g.routes} == {True, False}     # a pass and a flank
@@ -170,7 +181,7 @@ def test_no_plateau_or_landmark_across_a_route(monkeypatch):
     seen = _generators(monkeypatch)
     for players in (2, 3):
         m = GameMap.generate(11, "large", players, map_type="mountain", generator=8)
-        mask = seen[-1].route_mask
+        mask = _of(seen, m).route_mask
         for lm in m.landmarks:
             if lm.kind != "nuclear":
                 on = sum(mask[y * m.width + x] > 0 for y in range(lm.ty - 1, lm.ty + lm.h + 1)
@@ -253,4 +264,44 @@ def test_the_water_network_is_never_filled(monkeypatch, water):
     monkeypatch.setattr(mapgen, "carve_routes", check)
     for map_type in MAP_THEMES + ("mixed",):
         GameMap.generate(8, "medium", 2, map_type=map_type, water=water, generator=8)
-    assert len(gens) == 5
+    # (several candidates per map: every one of them was checked)
+    assert len(gens) >= 5 and {g.map_type for g in gens} == set(MAP_THEMES) | {"mixed"}
+
+
+def test_a_river_crossing_every_base_has_is_bridged_for_all_or_none(monkeypatch):
+    """The routes are turned copies and so are the rivers: where every copy of a route crosses
+    the river at the same point, the crossings are one group (carve_routes), also when one of
+    them meets a lake before that."""
+    real, runs = mapthemes._carve_route, []
+
+    def spy(g, rng, copies, width):
+        n, found = g.n, []
+        for pts in copies:                      # the river crossings of each copy: (first, middle)
+            wet = [0 <= x < n and 0 <= y < n and g.t[int(y) * n + int(x)] == WATER for x, y in pts]
+            out, s = [], 0
+            while s < len(pts):
+                if not wet[s]:
+                    s += 1
+                    continue
+                e = s
+                while e + 1 < len(pts) and wet[e + 1]:
+                    e += 1
+                x, y = pts[s]
+                if g.keep_water[int(y) * n + int(x)]:
+                    out.append((s, pts[(s + e) // 2]))
+                s = e + 1
+            found.append(out)
+        real(g, rng, copies, width)
+        for s, _p in found[0]:
+            near = [min(o, key=lambda r: abs(r[0] - s), default=(999, None)) for o in found]
+            at = [r[0] for r in near]
+            if max(at) - min(at) <= 6:                      # (as carve_routes has it)
+                runs.append((g, [p for _s, p in near]))
+    monkeypatch.setattr(mapthemes, "_carve_route", spy)
+    for seed in range(20, 26):
+        GameMap.generate(seed, "medium", 3, water="high", generator=8, variant=0)
+    assert len(runs) >= 4
+    split = [(g.m.seed, [(round(x), round(y)) for x, y in points]) for g, points in runs
+             if not any(all(any(math.hypot(x - q[0], y - q[1]) < 3.0 for q in group)
+                            for x, y in points) for group in g.route_crossings)]
+    assert not split
