@@ -151,3 +151,21 @@ def test_the_missile_is_drawn_from_its_rail():
 
 def test_the_screamer_salvo_reaches_30_percent_further():
     assert data.UNITS["raiders", "rocket_truck"].salvo.range == pytest.approx(12.0 * 1.3)
+
+
+def test_a_sandstorm_widens_the_salvo_area_but_not_its_range():
+    from test_v4_gfx import _arena
+    w = _arena()
+    truck = w.spawn_unit(0, "rocket_truck", 300.0, 300.0)
+    sd = truck.defn.salvo
+    calm = w.ability_state(truck.id)["salvo"]
+    w.storm_on = True
+    storm = w.ability_state(truck.id)["salvo"]
+    assert storm["range"] == calm["range"] == sd.range_px
+    assert storm["radius"] == pytest.approx(2.0 * calm["radius"])
+    far = 0.0
+    for _ in range(60):
+        w.fire_salvo_rocket(truck, 700.0, 300.0)
+        p = w.projectiles[-1]
+        far = max(far, ((p.tx - 700.0) ** 2 + (p.ty - 300.0) ** 2) ** 0.5)
+    assert sd.scatter_px * 1.3 < far <= sd.scatter_px * 2.0 + 1e-6

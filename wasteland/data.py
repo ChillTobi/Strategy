@@ -2155,6 +2155,7 @@ STORM_RANGE_MULT = 0.5            # weapon range of units and buildings (not sto
                                   # shoots further than the dust lets them see
 STORM_MISSILE_SCATTER = 1.5       # x missile splash: max miss distance of a cruise missile
 STORM_MARK_SPREAD_MULT = 2.0      # artillery shells into a sniper mark spread this much more
+STORM_SALVO_SCATTER_MULT = 2.0    # ... and the radius a rocket salvo scatters over (range unchanged)
 STORM_CRASH_CHANCE = 0.15         # an aircraft caught in the air crashes ...
 STORM_DAMAGE_CHANCE = 0.45        # ... or lands hard (heavy damage) ...
 STORM_DAMAGE_FRAC = (0.35, 0.65)  # ... losing this share of its max hp (else lands safely)

@@ -6034,7 +6034,7 @@ class AIController:
             sd = u.defn.salvo
             # wave trucks may close in a little; home trucks fire from where they are
             reach = sd.range_px + (2.5 * TILE if u.id in wave else 0.5 * TILE)
-            radius = sd.scatter_px + 16.0
+            radius = w.salvo_scatter_px(sd) + 16.0
             cands = [e for e in w.entities_in_radius(u.x, u.y, reach + radius)
                      if e.owner in enemies and e.alive
                      and not (e.kind == "unit" and e.is_air)

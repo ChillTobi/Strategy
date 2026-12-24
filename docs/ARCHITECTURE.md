@@ -6696,3 +6696,6 @@ Tests: `tests/test_v110_rockets_away.py`.
 - **Sound**: `_booster` (swell, full thrust, flying off; ragged lows and crackle) and `_boosted`
   (igniter, then the booster) make `rocket`, `guided_rocket`, `heavy_rocket` and `missile_launch`.
 - **Screamer Truck salvo** (request: "range is 30% higher now"): `SalvoDef.range` 12 -> 15.6 tiles.
+- **Screamer salvo in a sandstorm** (request: "no effect on the range, but on the precision so the
+  area increases"): the range stays 15.6 tiles; `World.salvo_scatter_px` doubles the radius the
+  rockets scatter over (`STORM_SALVO_SCATTER_MULT`, 1.6 -> 3.2 tiles), and so the target circle.
