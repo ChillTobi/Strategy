@@ -101,3 +101,49 @@ def test_the_corvette_is_30_percent_longer_with_room_at_the_stern():
     xs = [v[0] for p in um.body.parts for v in p.verts]
     assert max(xs) - min(xs) == pytest.approx(35.0 * 1.44 * 1.3, rel=0.04)
     assert abs(max(xs) + min(xs)) < 2.5         # still centred on the unit
+
+
+def _fly(weapon, frames=8):
+    from wasteland.effects import Effects
+    from wasteland.entities import Projectile
+    fx = Effects(1)
+    p = Projectile(300.0, 300.0, 12.0, data.WEAPONS[weapon], 0, None, 900.0, 300.0, 0.0, 1.0, 0)
+    world = NS(entities={}, get=lambda _id: None)
+    fx.track_projectiles([p])
+    for _ in range(frames):
+        if p.boost_t > 0.0:
+            p.update(world, 1 / 30)
+        else:
+            p.x += 10.0
+            p.travelled += 10.0
+        fx.track_projectiles([p])
+    return fx, p
+
+
+@pytest.mark.parametrize("weapon", ["tank_rocket", "sub_rocket", "rocket_launcher"])
+def test_a_rocket_trails_fire_and_then_only_smoke(weapon):
+    fx, p = _fly(weapon)
+    kinds = {q.kind for q in fx.particles}
+    assert {"flame", "puff"} <= kinds
+    fx.particles.clear()
+    p.boost_t, p.travelled = 0.0, 400.0
+    p.x += 10.0
+    fx.track_projectiles([p])
+    assert {q.kind for q in fx.particles} == {"puff"}
+
+
+@pytest.mark.parametrize("weapon", ["tank_rocket", "sub_rocket", "salvo_rocket"])
+def test_the_booster_lights_with_fire(weapon):
+    from wasteland.effects import Effects
+    fx = Effects(1)
+    fx.handle(dict(type="shot", x=300.0, y=300.0, tx=600.0, ty=300.0, z=0.0, weapon=weapon,
+                   owner=0, id=1))
+    assert sum(q.kind == "flame" for q in fx.particles) >= 10
+
+
+def test_the_missile_is_drawn_from_its_rail():
+    from wasteland import effects
+    p = NS(kind="missile", weapon_id="cruise", travelled=0.0)
+    assert effects.launch_shift(NS(entities={}), p) == effects.MISSILE_RAIL
+    p.travelled = 1000.0
+    assert effects.launch_shift(NS(entities={}), p) == (0.0, 0.0)

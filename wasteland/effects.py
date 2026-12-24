@@ -129,6 +129,13 @@ _MUZZLE = {
     "fire_barrel": (-3.4, 22.0, 0),     # no muzzle flash: the arm throws it
 }
 
+#: size of the booster fire of the bigger rockets (others 0.75; section 110)
+ROCKET_JET = {"tank_rocket": 1.45, "tank_rocket_aa": 1.45, "tank_rocket_dz_air": 1.45,
+              "tank_rocket_dz_ground": 1.45, "sub_rocket": 1.35, "salvo_rocket": 1.2,
+              "guided_rocket": 1.0, "ifv_rocket": 0.9, "td_rocket": 0.9, "aa_missile": 0.9}
+#: a rocket's booster burns with full fire over this first stretch (px)
+BOOST_PX = 150.0
+
 _SIZE_SCALE = {"small": 1.0, "medium": 1.7, "large": 2.8}
 
 # puff colour palettes
@@ -176,6 +183,31 @@ L_GROUND, L_LOW, L_SMOKE, L_FIRE, L_GLOW = range(5)
 #: mount, height)
 _CORVETTE_GUNS = {"corvette_cannon": (19.0, 13.0, 8.0), "heavy_cannon": (-23.5, 11.0, 8.0),
                   "tank_rocket_aa": (-23.5, 0.0, 12.0), "tank_rocket_dz_ground": (-23.5, 0.0, 12.0)}
+
+
+#: the missile launcher's rail, px from the middle of the building
+MISSILE_RAIL = (23.0, 0.0)
+
+
+def launch_shift(world, p) -> Tuple[float, float]:
+    """Drawing only: a rocket starts at its launcher (a Corvette's stern module,
+    the missile launcher's rail) and not at the middle of its shooter; the
+    shift fades over the first ``BOOST_PX`` of its flight (section 110)."""
+    wid = getattr(p, "weapon_id", "")
+    missile = getattr(p, "kind", "") == "missile"
+    if not missile and not wid.startswith("tank_rocket"):
+        return 0.0, 0.0
+    k = 1.0 - getattr(p, "travelled", BOOST_PX) / BOOST_PX
+    if k <= 0.0 or world is None:
+        return 0.0, 0.0
+    if missile:
+        return MISSILE_RAIL[0] * k, MISSILE_RAIL[1] * k
+    ship = getattr(world, "entities", {}).get(getattr(p, "shooter_id", None))
+    if ship is None or getattr(ship, "role", "") != "corvette" or wid not in _CORVETTE_GUNS:
+        return 0.0, 0.0
+    along = _CORVETTE_GUNS[wid][0]
+    return ((ship.x + math.cos(ship.angle) * along - p.sx) * k,
+            (ship.y + math.sin(ship.angle) * along - p.sy) * k)
 
 
 class Particle:
@@ -770,6 +802,61 @@ class Effects:
                            vx=-math.cos(angle) * 20, vy=-math.sin(angle) * 20, vz=3,
                            grow=8.0 * size, drag=2.0, alpha=0.55))
 
+    def rocket_ignition(self, x: float, y: float, z: float, angle: float, size: float = 1.0,
+                        vertical: bool = False) -> None:
+        """A rocket's booster lights: a jet of fire out of its tail and rolling
+        smoke, backwards (or down onto the deck and out for a vertical tube)."""
+        rng = self.rng
+        self._add(Particle("glow", x, y, z, 0.16, 9.0 * size, "white", L_GLOW))
+        self._add(Particle("glow", x, y, z, 0.4, 13.0 * size, "exhaust", L_GLOW))
+        back = angle + math.pi
+        n = int(6 + 5 * size)
+        for i in range(n):
+            if vertical:
+                a = math.tau * i / n
+                sp, vz = rng.uniform(16, 42) * size, rng.uniform(8, 60)
+            else:
+                a = back + rng.uniform(-0.22, 0.22)
+                sp, vz = rng.uniform(40, 150) * size, rng.uniform(-4, 8)
+            self._add(Particle("flame", x, y, z, rng.uniform(0.22, 0.42),
+                               rng.uniform(1.8, 3.0) * size, "fire_y", L_FIRE,
+                               vx=math.cos(a) * sp, vy=math.sin(a) * sp * (0.75 if vertical else 1),
+                               vz=vz, grow=5.0 * size, drag=3.0, delay=rng.uniform(0.0, 0.1)))
+        for i in range(int(3 + 4 * size)):
+            a = (math.tau * i / 7 if vertical else back) + rng.uniform(-0.5, 0.5)
+            sp = rng.uniform(22, 60) * size
+            self._add(Particle("puff", x, y, z * 0.6, rng.uniform(1.0, 1.9), 2.6 * size, "steam",
+                               L_SMOKE, vx=math.cos(a) * sp, vy=math.sin(a) * sp,
+                               vz=rng.uniform(3, 10), grow=6.5 * size, drag=2.0, alpha=0.65,
+                               delay=rng.uniform(0.02, 0.18)))
+
+    def _rocket_stream(self, p, rec, z: float, px: float, py: float) -> None:
+        """The stream behind a flying rocket: fire while the booster burns
+        (``BOOST_PX`` / the vertical climb), white smoke all the way."""
+        rng = self.rng
+        size = ROCKET_JET.get(getattr(p, "weapon_id", ""), 0.75)
+        z0 = rec[5] if len(rec) > 5 else z
+        dx, dy, dz = px - rec[1], py - rec[2], z - z0
+        d = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if d < 4.0:
+            return
+        climb = getattr(p, "boost_t", 0.0) > 0.0
+        burn = climb or getattr(p, "travelled", BOOST_PX) < BOOST_PX
+        n = min(6, max(1, int(d / 4.0)))
+        for i in range(n):
+            f = (i + 0.5) / n
+            x, y, zz = rec[1] + dx * f, rec[2] + dy * f, z0 + dz * f
+            if burn:
+                self._add(Particle("flame", x, y, zz, rng.uniform(0.24, 0.42), 2.7 * size,
+                                   "fire_y", L_FIRE, vx=rng.uniform(-5, 5), vy=rng.uniform(-5, 5),
+                                   vz=-18.0 if climb else 2.0, grow=3.0 * size))
+            self._add(Particle("puff", x, y, zz, rng.uniform(0.6, 1.2) * (0.7 + 0.4 * size),
+                               rng.uniform(1.9, 2.7) * size, "steam", L_SMOKE,
+                               vx=rng.uniform(-4, 4), vy=rng.uniform(-4, 4),
+                               vz=rng.uniform(1, 5), grow=4.0 * size, drag=0.9, alpha=0.6))
+        rec[1], rec[2] = px, py
+        rec[5:] = [z]
+
     def rotor_wash(self, x: float, y: float, n: int = 10, radius: float = 14.0) -> None:
         """Ring of dust blown out from under a low-hovering helicopter."""
         rng = self.rng
@@ -1161,6 +1248,13 @@ class Effects:
                                vx=rng.uniform(2, 6), vy=rng.uniform(-2, 2),
                                vz=rng.uniform(10, 20), grow=7.0, drag=0.4, alpha=0.75,
                                delay=0.05 + k * 0.06))
+        for i in range(46):                # the booster's fire keeps pouring onto the pad
+            a = rng.uniform(0.0, math.tau)
+            sp = rng.uniform(15, 75)
+            self._add(Particle("flame", x + rng.uniform(-3, 3), y + rng.uniform(-2, 2),
+                               rng.uniform(2, z), rng.uniform(0.3, 0.55), rng.uniform(3, 6),
+                               "fire_y", L_FIRE, vx=math.cos(a) * sp, vy=math.sin(a) * sp * 0.6,
+                               vz=rng.uniform(-6, 14), grow=9.0, drag=2.0, delay=i * 0.02))
         self.shake(x, y, 3.0, 0.6)
 
     def missile_blast(self, x: float, y: float, radius: float = 80.0) -> None:
@@ -1448,7 +1542,7 @@ class Effects:
                 self.emit_smoke(x + self.rng.uniform(-10, 10), y + self.rng.uniform(-8, 8),
                                 10.0, 4.0, False, 2.4)
         elif t == "missile_launched":
-            self.missile_launch(float(ev["x"]), float(ev["y"]))
+            self.missile_launch(float(ev["x"]) + MISSILE_RAIL[0], float(ev["y"]) + MISSILE_RAIL[1])
         elif t == "missile_impact":
             self.missile_blast(float(ev["x"]), float(ev["y"]), float(ev.get("radius", 80.0)))
         elif t == "missile_ready":
@@ -1541,14 +1635,12 @@ class Effects:
                 self.tracer(mx, my, mz, tx - jit, ty + jit * 0.5, tz + 3.0, w.projectile_speed)
         elif wid == "salvo_rocket":
             self.launch_blast(mx, my, ang, 0.8)
+            self.rocket_ignition(mx, my, mz, ang, ROCKET_JET[wid])
         elif w.projectile == "rocket":
-            rng = self.rng
-            bx, by = x - math.cos(ang) * fwd * 0.4, y - math.sin(ang) * fwd * 0.4
-            for _ in range(2):
-                self._add(Particle("puff", bx, by, mz, rng.uniform(0.5, 0.9), 2.5, "smoke",
-                                   L_SMOKE, vx=-math.cos(ang) * 25 + rng.uniform(-5, 5),
-                                   vy=-math.sin(ang) * 25 + rng.uniform(-5, 5), vz=3,
-                                   grow=5, drag=2.5, alpha=0.6))
+            up = w.boost > 0.0 or (ship is not None and wid.startswith("tank_rocket"))
+            back = 0.0 if up else fwd * 0.4
+            self.rocket_ignition(x - math.cos(ang) * back, y - math.sin(ang) * back, mz, ang,
+                                 ROCKET_JET.get(wid, 0.75), up)
 
     def _on_impact(self, ev: dict) -> None:
         x, y = float(ev["x"]), float(ev["y"])
@@ -1689,24 +1781,19 @@ class Effects:
             kind = getattr(p, "kind", "bullet")
             z = float(getattr(p, "z", 0.0))
             rec = tracked.get(pid)
+            shx, shy = launch_shift(self.world, p) if kind in ("rocket", "missile") else (0.0, 0.0)
+            px, py = p.x + shx, p.y + shy
             if rec is None:
-                tracked[pid] = [p, p.x, p.y, z, kind]
+                tracked[pid] = [p, px, py, z, kind, z]
+                if kind == "missile" and 0.0 < getattr(p, "travelled", 0.0) < BOOST_PX:
+                    # the stream starts on the rail, not where it is first seen
+                    tracked[pid][1:3] = [p.sx + MISSILE_RAIL[0], p.sy + MISSILE_RAIL[1]]
+                    tracked[pid][5] = p.sz
                 continue
             rec_x, rec_y = rec[1], rec[2]
             rec[3] = z
             if kind == "rocket":
-                d = math.hypot(p.x - rec_x, p.y - rec_y)
-                if getattr(p, "weapon_id", "") == "salvo_rocket":
-                    if d >= 7.0:       # thick, pale, long-lived artillery trail
-                        self._add(Particle("puff", p.x, p.y, z, self.rng.uniform(1.3, 1.9),
-                                           3.0, "steam", L_SMOKE, vz=self.rng.uniform(1, 4),
-                                           grow=8.0, drag=0.8, alpha=0.55))
-                        rec[1], rec[2] = p.x, p.y
-                elif d >= 5.0:
-                    self._add(Particle("puff", p.x, p.y, z, self.rng.uniform(0.7, 1.1), 1.8,
-                                       "smoke", L_SMOKE, vz=self.rng.uniform(2, 6), grow=5.0,
-                                       drag=1.0, alpha=0.6))
-                    rec[1], rec[2] = p.x, p.y
+                self._rocket_stream(p, rec, z, px, py)
             elif kind == "shell":
                 d = math.hypot(p.x - rec_x, p.y - rec_y)
                 if d >= 9.0:
@@ -1730,19 +1817,25 @@ class Effects:
                                        drag=0.8, alpha=0.6))
                     rec[1], rec[2] = p.x, p.y
             elif kind == "missile":
-                d = math.hypot(p.x - rec_x, p.y - rec_y)
-                if d >= 9.0:         # long, dense exhaust trail (interpolated: it is fast)
+                d = math.hypot(px - rec_x, py - rec_y)
+                if d >= 6.0:         # long, dense exhaust trail (interpolated: it is fast)
                     rng = self.rng
-                    n = min(12, int(d / 9.0))
+                    n = min(28, int(d / 6.0))
                     z0 = rec[5] if len(rec) > 5 else z
+                    burn = getattr(p, "travelled", 0.0) < 3.0 * BOOST_PX
                     for i in range(n):
                         f = (i + 1) / n
-                        self._add(Particle("puff", rec_x + (p.x - rec_x) * f,
-                                           rec_y + (p.y - rec_y) * f, z0 + (z - z0) * f,
-                                           rng.uniform(2.2, 3.2), 3.0, "steam", L_SMOKE,
+                        if burn:           # a stream of fire while the booster burns
+                            self._add(Particle(
+                                "flame", rec_x + (px - rec_x) * f, rec_y + (py - rec_y) * f,
+                                z0 + (z - z0) * f, rng.uniform(0.3, 0.5), 5.0, "fire_y", L_FIRE,
+                                vx=rng.uniform(-8, 8), vy=rng.uniform(-8, 8), vz=-6.0, grow=7.0))
+                        self._add(Particle("puff", rec_x + (px - rec_x) * f,
+                                           rec_y + (py - rec_y) * f, z0 + (z - z0) * f,
+                                           rng.uniform(1.6, 3.2), rng.uniform(3.4, 4.8), "steam", L_SMOKE,
                                            vz=rng.uniform(1, 4), grow=6.0, drag=0.8,
                                            alpha=0.7))
-                    rec[1], rec[2] = p.x, p.y
+                    rec[1], rec[2] = px, py
                 if len(rec) > 5:
                     rec[5] = z
                 else:

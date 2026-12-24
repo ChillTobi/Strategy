@@ -49,7 +49,7 @@ from typing import Dict, Optional, Tuple
 import pygame
 
 from . import data, models, stormfx
-from .effects import projectile_lift, shooter_air
+from .effects import BOOST_PX, ROCKET_JET, launch_shift, projectile_lift, shooter_air
 from .sprites import bridge_approach_decals, bridge_origin, clip_to_water, waterfront_decal
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
@@ -1506,7 +1506,7 @@ class WorldRenderer:
 
     def _draw_projectiles(self, surf, projs, ox, oy, vr) -> None:
         fx = self.effects
-        oy0 = oy
+        ox0, oy0 = ox, oy
         for p in projs:
             if not getattr(p, "alive", True):
                 continue
@@ -1517,6 +1517,10 @@ class WorldRenderer:
             # section 45: the lift is interpolated from the shooter's to the
             # target's (no sim change: the projectile's z is relative)
             oy = oy0 - self._proj_lift(p) if self._lmap is not None else oy0
+            ox = ox0
+            if kind in ("rocket", "missile"):
+                shx, shy = launch_shift(self.world, p)      # (starts at its launcher)
+                ox, oy = ox + shx, oy + shy
             sx = p.x + ox
             sy = p.y - z * K + oy
             if not vr.collidepoint(sx, sy):
@@ -1537,10 +1541,7 @@ class WorldRenderer:
                                  (sx + ca * 4, sy + sa * 4), 3)
                 pygame.draw.line(surf, (214, 210, 196), (sx - ca * 2, sy - sa * 2),
                                  (sx + ca * 4, sy + sa * 4), 1)
-                if fx is not None and hasattr(fx, "_glow"):
-                    g = fx._glow(6, "fire", 8)
-                    surf.blit(g, (sx - ca * 8 - 6, sy - sa * 8 - 6),
-                              special_flags=pygame.BLEND_RGB_ADD)
+                self._draw_jet(surf, p, sx - ca * 5, sy - sa * 5, ca, sa)
             elif kind == "rocket":
                 # tiny shadow, body and exhaust flame
                 gx, gy = p.x + z * _SHADOW_DX + ox, p.y + z * _SHADOW_DY + oy
@@ -1549,10 +1550,7 @@ class WorldRenderer:
                 pygame.draw.line(surf, (70, 72, 70), (sx - ca * 4, sy - sa * 4),
                                  (sx + ca * 3, sy + sa * 3), 3)
                 pygame.draw.line(surf, (200, 200, 190), (sx, sy), (sx + ca * 3, sy + sa * 3), 1)
-                if fx is not None and hasattr(fx, "_glow"):
-                    g = fx._glow(4, "fire", 7)
-                    surf.blit(g, (sx - ca * 6 - 4, sy - sa * 6 - 4),
-                              special_flags=pygame.BLEND_RGB_ADD)
+                self._draw_jet(surf, p, sx - ca * 4, sy - sa * 4, ca, sa)
             elif kind == "barrel":
                 self._draw_barrel(surf, p, sx, sy, ox, oy)
             elif kind == "missile":
@@ -1579,6 +1577,24 @@ class WorldRenderer:
                                  (sx + ca * 4, sy + sa * 4), 3)
             else:
                 pygame.draw.circle(surf, (255, 230, 160), (int(sx), int(sy)), 1)
+
+    def _draw_jet(self, surf, p, x: float, y: float, ca: float, sa: float) -> None:
+        """The flickering flame out of a rocket's tail at screen (x, y): long
+        while the booster burns, a short one after it (section 110)."""
+        size = ROCKET_JET.get(getattr(p, "weapon_id", ""), 0.75)
+        burn = 1.0 - min(1.0, getattr(p, "travelled", 0.0) / BOOST_PX)
+        flick = 0.85 + 0.15 * math.sin(self.anim_time * 70.0 + getattr(p, "sx", 0.0))
+        ln = size * (5.0 + 9.0 * burn) * flick
+        w = size * (1.5 + 0.9 * burn)
+        fx = self.effects
+        if fx is not None and hasattr(fx, "_glow"):
+            r = int(size * (5 + 4 * burn))
+            surf.blit(fx._glow(r, "fire", 8), (x - ca * ln * 0.3 - r, y - sa * ln * 0.3 - r),
+                      special_flags=pygame.BLEND_RGB_ADD)
+        for k, ww, col in ((1.0, w, (246, 128, 34)), (0.62, w * 0.62, (255, 222, 120)),
+                           (0.32, w * 0.36, (255, 255, 240))):
+            pygame.draw.polygon(surf, col, [(x - sa * ww, y + ca * ww), (x + sa * ww, y - ca * ww),
+                                            (x - ca * ln * k, y - sa * ln * k)])
 
     TRAIL_LEN = {"barrel": 14, "missile": 26}
 

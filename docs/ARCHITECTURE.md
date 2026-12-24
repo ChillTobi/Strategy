@@ -6682,6 +6682,13 @@ Tests: `tests/test_v110_rockets_away.py`.
 - **Missile launcher**: after a launch the empty erector stays upright (`fired`), then sinks
   (`lower2`, `lower1`). The view keeps the time itself (`_erector_up`), nothing is saved. The two
   white tanks lying on the pad looked like missiles; they are four upright olive tanks now.
+- **Fire and stream** (request: "show a rocket stream and fire at start"):
+  `Effects.rocket_ignition` (jet of fire and smoke out of the tail; rolling over the deck for a
+  vertical tube), `Effects._rocket_stream` (fire for the first `BOOST_PX` and in the vertical
+  climb, white smoke all the way) and `WorldRenderer._draw_jet` (flickering tail flame), scaled per
+  weapon by `effects.ROCKET_JET`. The cruise missile pours fire onto its pad and trails it for
+  3 x `BOOST_PX`. `effects.launch_shift` draws a Corvette's rocket from its stern module and the
+  missile from its rail; the simulation is unchanged.
 - **Longer Corvette** (request: 30% longer, room for a second turret or launcher):
   `models.CORVETTE_AFT` adds free deck at the stern only; the modules stand there 1.5x as large and
   unstretched. Muzzle flashes start at the bow gun or the stern module
