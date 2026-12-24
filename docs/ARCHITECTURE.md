@@ -6562,3 +6562,22 @@ weapon: the cannon wants buildings, ships, heavy and medium armour, the gatling 
 the guns are cold only the ordered target is shot at. `gunship.fire_guns` replaces
 `update_weapons`. `GUNSHIP_CANNON_INFANTRY_MISS` (30 %) of the shells at infantry land 1.5 to 2.5
 tiles off. Tests: `tests/test_v108_gunship_guns.py`.
+
+## 110. Fired rockets leave their launcher, booster sounds
+Request: the rockets of the Longbow, the ships and the cruise missile launcher "are still there when
+are fired"; the start sound should let you hear the booster. Drawing and sound only.
+Tests: `tests/test_v110_rockets_away.py`.
+
+- `WorldRenderer._rocket_away(u, ids)`: one of the weapons `ids` is reloading (the new rocket is
+  drawn `ROCKET_LOADED` s before the next shot). It picks the Longbow's turret `empty`, the
+  Corvette's body `vls_empty` and the U-Boat's extra `tube` instead of `rocket`.
+- The Corvette without a Longbow on deck shows no rockets, the U-Boat no tube before its upgrade.
+- **Missile launcher**: after a launch the empty erector stays upright (`fired`), then sinks
+  (`lower2`, `lower1`). The view keeps the time itself (`_erector_up`), nothing is saved. The two
+  white tanks lying on the pad looked like missiles; they are four upright olive tanks now.
+- **Longer Corvette** (request: 30% longer, room for a second turret or launcher):
+  `models.CORVETTE_AFT` adds free deck at the stern only; the modules stand there 1.5x as large and
+  unstretched. Muzzle flashes start at the bow gun or the stern module
+  (`effects._CORVETTE_GUNS`). Its hit `radius` grew from 16 to 17; ranges and speed did not change.
+- **Sound**: `_booster` (swell, full thrust, flying off; ragged lows and crackle) and `_boosted`
+  (igniter, then the booster) make `rocket`, `guided_rocket`, `heavy_rocket` and `missile_launch`.

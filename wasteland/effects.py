@@ -172,6 +172,12 @@ _GLOW_COLORS = {
 L_GROUND, L_LOW, L_SMOKE, L_FIRE, L_GLOW = range(5)
 
 
+#: weapons of a Corvette: (px of the mount ahead of the ship's middle, muzzle px before the
+#: mount, height)
+_CORVETTE_GUNS = {"corvette_cannon": (19.0, 13.0, 8.0), "heavy_cannon": (-23.5, 11.0, 8.0),
+                  "tank_rocket_aa": (-23.5, 0.0, 12.0), "tank_rocket_dz_ground": (-23.5, 0.0, 12.0)}
+
+
 class Particle:
     """One effect particle (simple physics in world px; z = height)."""
 
@@ -1483,6 +1489,12 @@ class Effects:
         wid = ev.get("weapon", "")
         fwd, h, rad = _MUZZLE.get(wid, (8.0, 8.0, 4))
         ang = math.atan2(ty - y, tx - x)
+        ship = self._entity(ev.get("id")) if wid in _CORVETTE_GUNS else None
+        if ship is not None and getattr(ship, "role", "") == "corvette":
+            # the long ship's gun stands on the bow, its module on the stern (section 110)
+            along, fwd, h = _CORVETTE_GUNS[wid]
+            hull_a = float(getattr(ship, "angle", ang))
+            x, y = x + math.cos(hull_a) * along, y + math.sin(hull_a) * along
         mx, my = x + math.cos(ang) * fwd, y + math.sin(ang) * fwd
         mz = z + h
         if rad > 0:

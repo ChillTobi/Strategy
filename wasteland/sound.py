@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 22
+SYNTH_VERSION = 23
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -1098,6 +1098,50 @@ def _launch(rng: random.Random, size: float, *, dur: float = 1.0, bang: float = 
     return _finish(_outdoors(rng, out, size=0.3 * z, tail=tail, hills=hills, delay=0.24))
 
 
+def _booster(rng: random.Random, dur: float, *, size: float, attack: float, hold: float,
+             crackle: float = 0.6, near: float = 7000.0, far: float = 650.0) -> List[float]:
+    """The booster's burn (section 110): a roar that swells up within ``attack`` s, burns
+    at full thrust for ``hold`` s and flies off - the highs go first, then the level.  The
+    chest of it is a ragged low rumble; ``crackle``: the shocks that tear through a jet."""
+    n = _n(dur)
+    a, h = _n(attack), _n(attack + hold)
+    rest = max(1, n - h)
+    env = [(i / a) ** 1.5 if i < a else 1.0 if i < h else (1.0 - (i - h) / rest) ** 2.2
+           for i in range(n)]
+    out = [0.0] * n
+    # (lo, hi, level, how ragged, how fast)
+    for lo, hi, level, depth, hz in ((38.0, 170.0, 0.55 + 0.35 * size, 0.55, 13.0),
+                                     (170.0, 800.0, 0.75, 0.5, 31.0),
+                                     (800.0, 2600.0, 0.5, 0.45, 47.0),
+                                     (2600.0, 9000.0, 0.26, 0.4, 60.0)):
+        x = _hp(_hp(_lp(_lp(_noise(rng, n), hi), hi), lo), lo)
+        rms = math.sqrt(sum(v * v for v in x) / n) or 1.0
+        _mix(out, _mul(x, _am(rng, n, hz, depth)), 0, level / rms)
+    t = attack * 0.4
+    while t < dur * 0.85:                       # steep front, slower fall: it rips, not clicks
+        k = _n(0.002 + 0.005 * rng.random())
+        g = crackle * (0.5 + 1.9 * rng.random() ** 2)
+        _mix(out, [(1.0 - i / k) ** 2 - 0.3 for i in range(k)], _n(t), g)
+        t += 0.005 + 0.024 * rng.random()
+    out = _lp_sweep(_mul(out[:n], env), near, far)
+    return _norm(_sat(_norm(_hp(_doubled(out, 0.0012, 0.008, 0.5)[:n], 34.0), 1.0), 2.0), 1.0)
+
+
+def _boosted(rng: random.Random, size: float, *, dur: float, attack: float, hold: float,
+             bang: float = 0.8, burn: float = 0.9, light: float = 0.05, crackle: float = 0.6,
+             guide: float = 0.0, tail: float = 0.25, hills: int = 1) -> List[float]:
+    """A rocket start you can follow: the igniter's crack in the tube, ``light`` s later the
+    booster catches and roars off (:func:`_booster`)."""
+    kick = _launch(rng, size, dur=0.5, bang=bang, burn=0.05, fade=0.12, crackle=0.4,
+                   guide=guide, tail=0.1, hills=0)
+    out = [0.0] * _n(dur + light)
+    _mix(out, kick, 0, 0.75 * bang)
+    _mix(out, _booster(rng, dur, size=size, attack=attack, hold=hold, crackle=crackle),
+         _n(light), burn)
+    return _finish(_outdoors(rng, _sat(_norm(out, 1.0), 1.4), size=0.3 * size, tail=tail,
+                             hills=hills, delay=0.3))
+
+
 def _torpedo(rng: random.Random) -> List[float]:
     """A torpedo tube: compressed air slams out, the water swallows it and the screws
     whirr away."""
@@ -1114,12 +1158,19 @@ def _torpedo(rng: random.Random) -> List[float]:
 
 
 def _missile_launch(rng: random.Random) -> List[float]:
-    """Cruise missile: the booster's bang, then a long, crackling roar that climbs away."""
-    out = _launch(rng, 1.0, dur=2.5, bang=1.0, burn=0.75, fade=0.6, crackle=0.8, hiss=0.7,
-                  tail=0.25, hills=2)
-    n = _n(2.0)
-    low = _mul(_rumble(rng, n, 130.0, 0.8, 0.12, 7.0, 0.5), _fade(n, 0.1, 0.4))
-    return _finish(_mix(out, low, _n(0.05), 0.4))
+    """Cruise missile: the igniter hisses up, the booster lights with a bang and builds up
+    to a long, crackling roar that climbs away over a rolling rumble (section 110)."""
+    lead = 0.25
+    pre = _n(lead + 0.05)
+    hiss = _mul(_hp(_noise(rng, pre), 1800.0), [(i / pre) ** 2 for i in range(pre)])
+    main = _boosted(rng, 1.0, dur=2.9, attack=0.2, hold=1.15, bang=1.0, burn=1.0, light=0.03,
+                    crackle=0.8, tail=0.2, hills=1)
+    out = [0.0] * (len(main) + _n(lead))
+    _mix(out, _norm(hiss, 1.0), 0, 0.3)
+    _mix(out, main, _n(lead), 1.0)
+    n = _n(2.6)
+    low = _mul(_rumble(rng, n, 120.0, 1.5, 0.25, 7.0, 0.5), _fade(n, 0.2, 0.8))
+    return _finish(_mix(out, low, _n(lead + 0.05), 0.4))
 
 
 def _missile_incoming(rng: random.Random) -> List[float]:
@@ -2421,12 +2472,13 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
     add("shell_whistle", lambda r: _whistle(r, 1.0, 1900.0, 650.0, vib_hz=9.0, vib=0.008,
                                             air=0.45, rise=1.8), 2, _P2)
     # -- rockets -----------------------------------------------------------------
-    add("rocket", lambda r: _launch(r, 0.35, dur=1.05, bang=0.9, crackle=0.5), 2, _P3)
-    add("guided_rocket", lambda r: _launch(r, 0.4, dur=1.2, bang=0.65, burn=0.28, fade=0.32,
-                                           guide=0.35, crackle=0.4), 2, _P3)
-    # the big single rockets (Longbow): a longer burn with much more low end
-    add("heavy_rocket", lambda r: _launch(r, 0.85, dur=1.6, bang=1.0, burn=0.32, fade=0.4,
-                                          crackle=0.7, hiss=0.8, tail=0.3, hills=2), 2, _P3)
+    add("rocket", lambda r: _boosted(r, 0.35, dur=1.4, attack=0.05, hold=0.22, bang=0.9,
+                                     light=0.03, crackle=0.5), 2, _P3)
+    add("guided_rocket", lambda r: _boosted(r, 0.4, dur=1.6, attack=0.07, hold=0.32, bang=0.65,
+                                            guide=0.35, crackle=0.45), 2, _P3)
+    # the big single rockets (Longbow, ships): the booster catches, burns and flies off
+    add("heavy_rocket", lambda r: _boosted(r, 0.85, dur=2.6, attack=0.12, hold=0.65, bang=1.0,
+                                           light=0.07, crackle=0.7, tail=0.3, hills=2), 2, _P3)
 
     def pods(r):
         out = _launch(r, 0.2, dur=0.8, bang=0.8, burn=0.09, fade=0.2)
