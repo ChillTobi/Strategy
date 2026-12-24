@@ -137,9 +137,10 @@ def duel_medium():
     break the Coalition's economy before the launcher is due.  Back to seed
     14 with the prices of section 88: on 13 the launcher stands at 20 min,
     then the Coalition loses its rigs before it can pay 3500 for a missile.
-    Seed 12 since the latest balance changes of the units: on 14 a
-    missile is bought and loaded, but not fired within the 28 minutes."""
-    return V4Duel(12, "medium", "normal", "normal", faction="raiders").run(28)
+    Seed 20 since the balance changes of section 102 and the gunship's
+    targeting (section 108): on 14 a missile is bought, but not fired
+    within the 28 minutes."""
+    return V4Duel(20, "medium", "normal", "normal", faction="raiders").run(28)
 
 
 # ---------------------------------------------------------------------------
