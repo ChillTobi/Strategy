@@ -443,6 +443,7 @@ def test_a_badly_hurt_jeep_goes_to_the_repair_depot():
 def test_special_forces_normal_and_hard_research_it_with_six_infantry():
     for dif in ("normal", "hard"):
         w, ai = arena(dif, oil=30000.0)
+        w.spawn_building(0, "com_station", 28, 52)       # (section 112)
         ai._think_production = lambda: None         # (the oil is for the research)
         soldiers(w, 4)
         w.time = 200.0
@@ -457,6 +458,7 @@ def test_special_forces_normal_and_hard_research_it_with_six_infantry():
 
 def test_special_forces_with_a_mortar_team_alone():
     w, ai = arena("normal", oil=30000.0)
+    w.spawn_building(0, "com_station", 28, 52)       # (section 112)
     ai._think_production = lambda: None
     w.spawn_unit(0, "mortar_team", T(15), T(48))
     w.time = 200.0
@@ -466,6 +468,7 @@ def test_special_forces_with_a_mortar_team_alone():
 
 def test_special_forces_easy_only_after_20_minutes_when_rich():
     w, ai = arena("easy")
+    w.spawn_building(0, "com_station", 28, 52)       # (section 112)
     soldiers(w, 8)
     w.time = 600.0
     assert not ai._special_forces_due()

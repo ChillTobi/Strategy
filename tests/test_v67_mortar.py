@@ -212,7 +212,7 @@ def test_special_force_training_effects():
     sol = w.spawn_unit(0, "soldier", T(20), T(20))
     m = fortified_team(w, 30, 30)
     s_up = data.upgrade_def("coalition", "special_forces")
-    assert s_up.cost == 2000 and s_up.researched_at == "science_center" and s_up.name == "Special Force Training"
+    assert s_up.cost == 2500 and s_up.researched_at == "barracks" and s_up.name == "Special Force Training"
     for r in ("soldier", "mortar_team", "medic", "engineer", "sniper", "rocket_soldier"):
         assert r in s_up.roles
     r0, sp0 = sol.range_vs(m), sol.defn.speed * sol.upgrade_speed
@@ -235,23 +235,24 @@ def test_special_force_training_effects():
 
 def test_menus_and_raiders():
     b = data.building_def("coalition", "barracks")
-    assert "mortar_team" in b.produces and "special_forces" not in b.researches
+    assert "mortar_team" in b.produces and "special_forces" in b.researches
     sc = data.building_def("coalition", "science_center")
-    assert "special_forces" in sc.researches
-    assert data.upgrade_def("coalition", "special_forces").researched_at == "science_center"
+    assert "special_forces" not in sc.researches
+    up = data.upgrade_def("coalition", "special_forces")
+    assert (up.researched_at, up.requires, up.cost) == ("barracks", ("com_station",), 2500)
     assert data.upgrade_available("coalition", "special_forces")
     assert not data.upgrade_available("raiders", "special_forces")
     assert "Not available" in data.upgrade_def("raiders", "special_forces").description
     w = arena()
     w.players[0].oil = 5000
     w.players[1].oil = 5000
-    w.spawn_building(0, "vehicle_factory", 10, 10).complete = True
-    cs = w.spawn_building(0, "science_center", 20, 10)
-    cs.complete = True
+    cs = w.spawn_building(0, "barracks", 20, 10)
+    assert not w.can_research(cs.id, "special_forces")[0]          # needs a Com Station
+    w.spawn_building(0, "com_station", 10, 10)
     assert w.can_research(cs.id, "special_forces")[0]
-    rs = w.spawn_building(1, "science_center", 40, 10)
-    rs.complete = True
     w.players[1].faction = "raiders"
+    rs = w.spawn_building(1, "barracks", 40, 10)
+    w.spawn_building(1, "com_station", 40, 20)
     assert not w.can_research(rs.id, "special_forces")[0]
 
 

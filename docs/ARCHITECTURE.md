@@ -6691,3 +6691,8 @@ Tests: `tests/test_v110_longbow.py`.
 shell flies 50 % faster: 690 px/s (was 460). It stays unguided: it hits what stands where it lands.
 
 Tests: `tests/test_v111_bastion_shell.py`.
+
+## 112. Where upgrades are researched
+
+* Special Force Training: Barracks, needs a Com Station, 2500 oil (was Science Center, 2000).
+* Sea Mines and Deck Rocket Launcher: Main Dock, need a Science Center (were researched there).

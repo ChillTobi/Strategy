@@ -3662,7 +3662,7 @@ class Sidebar:
                           "enemy ship that comes close (U-Boats too) and hurt every ship in "
                           "the blast. Radar detection (a Main Dock or main building detector) "
                           "shows enemy mines for a while.", T))
-            lines.append((f"{key}Needs the Sea Mines upgrade (Science Center) and the Mining "
+            lines.append((f"{key}Needs the Sea Mines upgrade (Main Dock) and the Mining "
                           f"module. RELOAD at the Main Dock: {data.MINE_RELOAD_COST} oil per "
                           "mine (it waits while the oil is short).", D))
             return "Lay mine"

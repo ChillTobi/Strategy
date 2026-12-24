@@ -747,7 +747,7 @@ def test_medic_training_is_bought_in_the_barracks_and_needs_a_science_center():
     hq, bar = base(w, 0, "barracks")
     w.players[0].oil = 5000
     st = w.research_state(bar.id)
-    assert [o["id"] for o in st["options"]] == ["medic_training"]
+    assert [o["id"] for o in st["options"]] == ["medic_training", "special_forces"]
     assert st["options"][0]["state"] == "locked"
     assert st["options"][0]["reason"] == "Requires Science Center"
     assert not w.cmd_research(bar.id, "medic_training")
