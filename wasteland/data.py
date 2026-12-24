@@ -2369,7 +2369,7 @@ _UPGRADE_BASE = {
                          description="Depleted-uranium rounds: +10 % damage for every machine "
                                      "gun and cannon of the Rust Raiders."),
     # section 75: every infantry unit of both factions
-    "special_forces": dict(cost=2500, time=60.0, researched_at="barracks",
+    "special_forces": dict(cost=2500, time=90.0, researched_at="barracks",
                            requires=("com_station",),
                            roles=_INFANTRY_ROLES, speed_mult=1.10, range_mult=1.10,
                            factions=("coalition",),
@@ -2377,7 +2377,7 @@ _UPGRADE_BASE = {
                                        "and their weapons reach 10 % further (the mortar "
                                        "too; sight is unchanged). "
                                        "Requires a {com_station}."),
-    "sea_mines": dict(cost=3000, time=60.0, researched_at="harbor",
+    "sea_mines": dict(cost=3000, time=90.0, researched_at="harbor",
                       requires=("science_center",),
                       roles=("corvette",), unlocks=("mine",),
                       factions=("coalition",),
@@ -2387,7 +2387,7 @@ _UPGRADE_BASE = {
                                   "included - and show up under radar detection. "
                                   "Requires a {science_center}."),
     # section 100
-    "deck_rocket": dict(cost=3000, time=50.0, researched_at="harbor",
+    "deck_rocket": dict(cost=3000, time=90.0, researched_at="harbor",
                         requires=("science_center",),
                         roles=("u_boat",), unlocks=("deck_rocket",), factions=("raiders",),
                         description="A launcher on the deck of every submarine: on the surface "

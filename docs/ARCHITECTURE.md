@@ -6696,3 +6696,4 @@ Tests: `tests/test_v111_bastion_shell.py`.
 
 * Special Force Training: Barracks, needs a Com Station, 2500 oil (was Science Center, 2000).
 * Sea Mines and Deck Rocket Launcher: Main Dock, need a Science Center (were researched there). Both cost 3000 (Sea Mines was 2000, the launcher 1500).
+All three take 90 s.
