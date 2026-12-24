@@ -238,8 +238,9 @@ mountains are extruded, and everything casts shadows.
 * **Map resources** (New Game screen: Low / Mid / High): how much oil the
   map holds. Mid gives 30000 oil per field and twice that in a **rich
   field**; most maps have one or two of those near the middle. Low gives every
-  field 60% of that and usually one group of fields fewer; High gives 160% and
-  one group more. Bigger maps have more fields. Every player
+  field 60% of that and one group of fields fewer (small maps usually lose
+  their rich fields, crater maps their third fields instead); High gives 160%
+  and one group more. Bigger maps have more fields. Every player
   keeps their two start fields; the terrain stays the same. The choice is
   saved with the game and remembered for the next one.
 * **Fog of war**: explored-but-unseen areas are darkened, and enemy
@@ -404,8 +405,8 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
   random map that cannot be previewed).
 * **Map preview**: generated in the background a quarter of a second after
   the last change of seed, size, player count, resources, map type or water
-  ("Generating..." meanwhile; comparing several versions of the map takes a
-  few seconds on big maps or with many players); faction changes only recolour the start
+  ("Generating..." meanwhile; comparing several versions of the map takes
+  from under a second to a few seconds on big maps with many players); faction changes only recolour the start
   markers. The caption names size, type and player count, a second line the
   water layout (for example "High water: rivers across the map"); the box below
   describes your faction and what only it has.
