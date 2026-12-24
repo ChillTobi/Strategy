@@ -6,7 +6,7 @@ refinery partly in the water (it comes with an oil tanker), raises the
 tanker's crane at the harbor, builds a Sea Oil Rig with it, lowers the crane
 again and hauls the rig's oil to the naval refinery.
 
-Most tests use the generated High water map of seed 3 (small): the Rust
+Most tests use the High water map that map generator 7 makes of seed 3 (small): the Rust
 Raiders (player 1, the AI here) have offshore field 6 about 24 tiles from
 their main building on the lake between the bases.  The last test plays one
 whole small Islands game headless, hard AI against hard AI.
@@ -26,7 +26,9 @@ FIELD = 6
 
 
 def world(difficulty="hard", water="high", seed=3):
-    w = World(seed, "small", difficulty=difficulty, fog_of_war=False, water=water)
+    # (generator 7: the hand-picked lake and field FIELD; generator 8 numbers the fields
+    # anew and puts them elsewhere.  The whole game below plays on the newest generator)
+    w = World(seed, "small", difficulty=difficulty, fog_of_war=False, water=water, generator=7)
     w.players[PID].oil = 30000.0
     ai = AIController(w, PID, difficulty)
     ai.strict = True
@@ -341,11 +343,11 @@ def test_a_game_saved_mid_haul_continues_identically():
 # ---------------------------------------------------------------------------
 # one whole Islands game (hard AI against hard AI), headless
 # ---------------------------------------------------------------------------
-SEED, SIZE, WATER_LEVEL, MINUTES = 5, "small", "islands", 15
+SEED, SIZE, WATER_LEVEL, MINUTES = 3, "small", "islands", 15
 
 
 def test_whole_islands_game_with_sea_oil():
-    """Both hard AIs on a small Islands map (seed 5) build a harbor and a naval
+    """Both hard AIs on a small Islands map (seed 3) build a harbor and a naval
     refinery, train a support ship, raise its crane, build a Sea Oil Rig and haul its
     oil home; the game neither crashes nor stalls.  Saved while a tanker
     hauls, a loaded copy plays on exactly as the original did."""

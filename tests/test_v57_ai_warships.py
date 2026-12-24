@@ -408,11 +408,13 @@ def test_a_game_saved_mid_raid_continues_identically(monkeypatch):
 # ---------------------------------------------------------------------------
 # one whole Islands game (Coalition AI against Raiders AI), headless
 # ---------------------------------------------------------------------------
-SEED, SIZE, MINUTES = 4, "small", 15
+# (on generator 8's map of seed 4 the Raiders are busy with landed enemies from 730 s on
+# and launch their second wave just after the 15 minutes)
+SEED, SIZE, MINUTES = 3, "small", 15
 
 
 def test_whole_islands_game_with_corvettes_and_u_boats():
-    """Hard against hard on a small Islands map (seed 4, plenty of oil): both
+    """Hard against hard on a small Islands map (seed 3, plenty of oil): both
     build a harbor, the Coalition corvettes and the Raiders U-Boats; the
     warships fight; the game neither crashes nor stalls.  Saved in the middle
     of the naval war, a loaded copy plays on exactly as the original did."""

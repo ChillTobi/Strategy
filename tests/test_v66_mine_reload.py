@@ -11,7 +11,8 @@ from wasteland.settings import SIM_DT, TILE
 
 
 def _corvette(fac="coalition"):
-    w, hb, rig, ref, tanker = _scene(fac)
+    # (generator 7: its first sea field lies on a lake wide enough to sail 14 tiles away)
+    w, hb, rig, ref, tanker = _scene(fac, generator=7)
     w.players[0].upgrades.append("sea_mines")
     w.players[0].oil = 20000.0
     cv = w.spawn_unit(0, "corvette", hb.x, hb.y + 4 * TILE)

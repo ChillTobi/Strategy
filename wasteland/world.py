@@ -9332,10 +9332,13 @@ class World(StormMixin, BridgeMixin):
                 self.emit("field_depleted", field_id=field.id)
 
     def pump_rate(self, rig: Building) -> float:
-        """Oil / s ``rig`` pumps (deep fields: upgrade bonus)."""
+        """Oil / s ``rig`` pumps (deep fields: upgrade bonus; rich fields: section 109)."""
         rate = rig.defn.pump_rate
-        if rig.field_id is not None and getattr(self.map.field_by_id(rig.field_id), "deep", False):
+        f = self.map.field_by_id(rig.field_id) if rig.field_id is not None else None
+        if getattr(f, "deep", False):
             rate *= self.upgrade_factor(rig.owner, rig.role, "pump_mult")
+        if getattr(f, "rich", False):
+            rate *= data.RICH_FIELD_PUMP_MULT
         return rate
 
     def field_dry(self, rig: Building) -> bool:
@@ -10090,7 +10093,7 @@ class World(StormMixin, BridgeMixin):
             return {}
         rig = self.field_rig(f.id)
         return {"id": f.id, "deep": f.deep, "offshore": bool(getattr(f, "offshore", False)),
-                "reserve": f.reserve, "capacity": f.capacity,
+                "rich": bool(getattr(f, "rich", False)), "reserve": f.reserve, "capacity": f.capacity,
                 "surface_left": f.surface_oil, "scoopable": self.field_scoopable(f.id),
                 "rig": rig.id if rig is not None else None, "note": self.oil_field_note(f.id),
                 "harvesters": sum(1 for e in self.entities.values()

@@ -174,7 +174,8 @@ def test_ai_content_matrix(seed, size, d0, d1):
 # ---------------------------------------------------------------------------
 
 def _setup(seed=4, pid=1, difficulty="hard"):
-    w = World(seed, "small", difficulty=difficulty, fog_of_war=False)
+    # (generator 7: the tests place buildings at fixed offsets from the bases of this map)
+    w = World(seed, "small", difficulty=difficulty, fog_of_war=False, generator=7)
     ai = AIController(w, pid, difficulty)
     hq = next(b for b in w.buildings_of(pid) if b.role == "main_building")
     return w, ai, hq

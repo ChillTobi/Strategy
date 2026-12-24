@@ -563,7 +563,7 @@ def test_deliver_button_energy_tooltip_notifications_and_minimap(game):
 # ---------------------------------------------------------------------------
 
 def _fog_world():
-    w = World(3, "medium", fog_of_war=True,
+    w = World(3, "medium", fog_of_war=True, generator=7,       # (the landmarks of this map)
               players=[{"faction": "coalition"}, {"faction": "raiders"}])
     w.update(1 / 30)
     return w
@@ -661,7 +661,7 @@ def test_a_capture_or_a_drained_plant_under_the_fog_does_not_show(bank):
 
 def test_landmark_info_by_site_id_when_ids_clash():
     """Site ids and early entity ids overlap: the hover plate asks by site id."""
-    w = World(3, "medium", fog_of_war=False,
+    w = World(3, "medium", fog_of_war=False, generator=7,      # (the landmarks of this map)
               players=[{"faction": "coalition"}, {"faction": "raiders"}])
     nuc = _lsite(w, "nuclear")
     sol = w.spawn_unit(1, "soldier", nuc["tx"] * TILE, (nuc["ty"] - 1) * TILE)

@@ -23,7 +23,7 @@ from .settings import (DIFFICULTIES, GAME_TITLE, MAP_SIZES, MAP_TYPE_NAMES, MAP_
                        WATER_SUMMARY, WEATHER_NAMES, WEATHERS,
                        max_players)
 from .ui_widgets import (Button, Dropdown, Scene, Segmented, Slider, TextInput, Theme, Toggle,
-                         WidgetGroup, blit_text, dim_overlay, draw_tooltip, draw_window, fit_text,
+                         WidgetGroup, blit_text, dim_overlay, draw_window, fit_text,
                          font, inset_panel, metal_panel, text, wrap_text)
 
 VERSION = "1.0"
@@ -66,6 +66,9 @@ class Backdrop:
         self._next_flash = 3.0
         self._next_rocket = 9.0
         self._seeded: set = set()
+        #: the finished picture while the scene stands still (below another menu)
+        self._still: Optional[pygame.Surface] = None
+        self._drawn = False                 # drawn since the last update?
 
     # -- static layers ----------------------------------------------------
     def _sky(self, w: int, h: int) -> pygame.Surface:
@@ -332,6 +335,7 @@ class Backdrop:
 
     # -- animation --------------------------------------------------------
     def update(self, dt: float, size: Tuple[int, int]) -> None:
+        self._still, self._drawn = None, False
         self.t += dt
         rng = self._rng
         w, h = size
@@ -465,6 +469,15 @@ class Backdrop:
             pygame.draw.circle(surf, (255, 70, 50), (int(nx), int(ny)), max(1, int(1.6 * k)))
 
     def draw(self, surf: pygame.Surface) -> None:
+        if self._still is not None and self._still.get_size() == surf.get_size():
+            surf.blit(self._still, (0, 0))
+            return
+        self._paint(surf)
+        # the second picture without an update in between: keep it (half the cost of a menu)
+        self._still = surf.copy() if self._drawn else None
+        self._drawn = True
+
+    def _paint(self, surf: pygame.Surface) -> None:
         size = surf.get_size()
         w, h = size
         lay = self._cache.get(size)
@@ -756,8 +769,18 @@ def weather_tip() -> str:
 
 
 WEATHER_TIP = weather_tip()
-MAP_TYPE_TIP = ("Open land: very few mountains, wide open desert. Mountain: about a quarter "
-                "of the map is ridges, crossed by passes. Mixed: the classic map.")
+#: what each map type looks like: beside the open list, and all of them as its tooltip
+MAP_TYPE_TIPS = {
+    "open": "wide desert, few mountains",
+    "mountain": "ridges, crossed by passes",
+    "mixed": "the classic map",
+    "canyon": "rock walls and narrow passes",
+    "crater": "a ring of rock, usually with rich oil inside",
+    "city": "a big dead city in the middle",
+    "riverbed": "an open river bed runs across",
+}
+MAP_TYPE_TIP = "\n".join(f"{MAP_TYPE_NAMES.get(t, t.title())}: {MAP_TYPE_TIPS[t]}"
+                         for t in MAP_TYPES if t in MAP_TYPE_TIPS)       # (one line each)
 WATER_TIP = ("Normal: lakes as usual, a few bridges. High: rivers and bridges cut the map "
              "(the river layout changes with the seed). Lakes: great lakes too wide to "
              "shoot across, and rivers with bridges; every base is still reachable by "
@@ -809,6 +832,17 @@ def slot_colors(factions: Sequence[str], seed: Optional[int] = None,
     for (i, _), col in zip(conc, cols):
         out[i] = tuple(col)
     return out
+
+
+#: under "Generating..." on the map preview: why it can take a moment (section 109)
+GENERATING_NOTE = "looking for a fair map"
+
+
+def map_type_dropdown(rect, value, on_change) -> Dropdown:
+    """The "Map type" option (New Game screen and multiplayer lobby)."""
+    return Dropdown(rect, "Map type", [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
+                    value, on_change, tooltip=MAP_TYPE_TIP, label_w=100,
+                    option_tips={t: s[0].upper() + s[1:] for t, s in MAP_TYPE_TIPS.items()})
 
 
 class NewGameScene(OverlayMenu):
@@ -881,6 +915,7 @@ class NewGameScene(OverlayMenu):
         self.L: Dict[str, pygame.Rect] = {}
         self.faction_dds: List[Dropdown] = []
         self.diff_segs: List[Optional[Segmented]] = []
+        self.started = False
         self._request_now()
         super().__init__(app)
 
@@ -948,7 +983,18 @@ class NewGameScene(OverlayMenu):
     def _request_now(self) -> None:
         self._debounce = 0.0
         want = self._want
+        if want is None:
+            self.cache.release(self._key)
         self._key = None if want is None else self.cache.request(*want)
+
+    @property
+    def quiet(self) -> bool:
+        """The map is still being generated: draw less often, so that it gets the time."""
+        return self.preview_state()[0] == "pending"
+
+    def on_exit(self) -> None:
+        if not self.started:                # (the loading screen takes over the map)
+            self.cache.release(self._key)
 
     def preview_state(self) -> Tuple[str, Optional[object]]:
         """("none" | "pending" | "error" | "ready", map or error text)."""
@@ -1038,20 +1084,16 @@ class NewGameScene(OverlayMenu):
             self.map_size, self._set_size, label_w=100))
         y += opt_h
         # "Map type" and "Water" share a row (a fifth option row does not fit
-        # at 1024 x 600; four water levels need a Dropdown in the 212 px slot)
-        wa_w = 212
-        mt = Segmented((x, y, lw - wa_w - 16, wh), "Map type",
-                       [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
-                       self.map_type, self._set_map_type, label_w=90)
-        mt.tooltip = MAP_TYPE_TIP
-        self.type_seg = self.ui.add(mt)
-        wa = Dropdown((x + lw - wa_w, y, wa_w, wh), "Water",
-                      [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], self.water,
-                      self._set_water, tooltip=WATER_TIP, label_w=64)
-        self.water_dd = self.ui.add(wa)
-        y += opt_h
+        # at 1024 x 600), both as a Dropdown: four levels, seven types (section 109)
         half = (lw - 20) // 2
         x2 = x + half + 20
+        self.type_seg = self.ui.add(map_type_dropdown((x, y, half, wh), self.map_type,
+                                                      self._set_map_type))
+        wa = Dropdown((x2, y, x + lw - x2, wh), "Water",
+                      [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], self.water,
+                      self._set_water, tooltip=WATER_TIP, label_w=80)
+        self.water_dd = self.ui.add(wa)
+        y += opt_h
         self.res_seg = self.ui.add(Segmented((x, y, half, wh), "Resources",
                                              [(k, k.title()) for k in RESOURCE_LEVELS],
                                              self.resources, self._set_resources, label_w=100))
@@ -1228,17 +1270,13 @@ class NewGameScene(OverlayMenu):
                       for sl in self.slots[1:]]
         s.save()
         self.app.last_faction = self.faction
+        self.started = True
         self.app.start_new_game(self.options())
 
     # -- drawing ----------------------------------------------------------
     def draw(self, surf) -> None:
         super().draw(surf)
-        if any(w.visible and w.popup_open for w in self.ui.widgets):
-            return
-        tip = self.ui.hovered_tooltip()
-        if tip:
-            mx, my = self.app.mouse_pos
-            draw_tooltip(surf, (mx, my + 60), [(tip, Theme.TEXT)], width=330)
+        self.ui.draw_tooltip(surf, self.app.mouse_pos)
 
     def draw_content(self, surf, c) -> None:
         from .preview import draw_start_marker
@@ -1339,6 +1377,8 @@ class NewGameScene(OverlayMenu):
                                        3)
                 blit_text(surf, "Generating" + "." * (1 + int(self.t * 3) % 3), (cx - 46, cy + 18),
                           16, Theme.AMBER, bold=True, anchor="midleft")
+                blit_text(surf, GENERATING_NOTE, (cx, cy + 38), 13, Theme.TEXT_DIM,
+                          anchor="center")
         cap = self.L["caption"]
         text1 = caption(self.map_size, self.map_type, self.num_players)
         size1 = 14 if font(14).size(text1)[0] <= cap.w else 13
@@ -1927,6 +1967,10 @@ class GameOverScene(OverlayMenu):
 # loading screen helpers
 # ---------------------------------------------------------------------------
 
+RICH_TIP = (f"Rich oil fields glint gold: rigs pump {data.RICH_FIELD_PUMP_MULT - 1:.0%} faster "
+            "there, and they hold twice the oil.")
+SLOW_GROUND_TIP = ("Dunes, dead forests and wreck fields slow ground units down - "
+                   "roads are the fast way.")
 TIPS = (
     "Plant oil rigs on oil fields - harvesters carry the oil to your refinery.",
     "Every refinery comes with a free harvester; more are built in the factory.",
@@ -1963,6 +2007,8 @@ TIPS = (
     "Coalition cruise missiles hit any spot you can see - scout the target first.",
     "Engineers repair vehicles in the field and sabotage enemy buildings.",
     "Heavy vehicles crush enemy infantry - keep your troopers out of their way.",
+    RICH_TIP,
+    SLOW_GROUND_TIP,
 )
 
 

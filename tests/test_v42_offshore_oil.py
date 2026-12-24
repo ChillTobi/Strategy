@@ -24,9 +24,10 @@ from test_v24_mapgen import _components
 
 
 @functools.lru_cache(maxsize=None)
-def _gen(seed, size, np_=2, map_type="mixed", water="normal", generator=GENERATOR_VERSION):
+def _gen(seed, size, np_=2, map_type="mixed", water="normal", generator=GENERATOR_VERSION,
+         variant=None):
     return GameMap.generate(seed, size, np_, map_type=map_type, water=water,
-                            generator=generator)
+                            generator=generator, variant=variant)
 
 
 #: maps with offshore fields: (seed, size, players, map type, water)
@@ -124,7 +125,7 @@ def test_offshore_fields_come_in_symmetric_groups(case):
 
 def test_offshore_fields_stay_off_starts_and_land_fields():
     for case in OFFSHORE + HIGH_BASINS[:3]:
-        m = _gen(*case[:5])
+        m = _gen(*case[:5], variant=0 if len(case) > 5 else None)
         offs = [f for f in m.oil_fields if f.offshore]
         for f in offs:
             for g in m.oil_fields:
@@ -137,7 +138,9 @@ def test_offshore_fields_stay_off_starts_and_land_fields():
 
 
 #: high-water maps of every layout and of crowded and roomy sizes: (seed,
-#: size, players, map type, water, layout)
+#: size, players, map type, water, layout).  The seed picks the layout; the
+#: other candidate maps of generator 8 (section 109) have seeds of their own,
+#: so these are the maps of variant 0
 HIGH_BASINS = [(1, "medium", 2, "mixed", "high", "radial"),
                (2, "medium", 2, "mixed", "high", "bands"),
                (5, "medium", 2, "mixed", "high", "ring"),
@@ -157,8 +160,18 @@ def test_high_water_maps_get_offshore_fields_by_design(case):
     digs an open basin on every river course (the same profile point of
     every copy) and places a group of offshore fields there first."""
     from test_v35_water_layouts_map import _check_high
-    m = _gen(*case[:5])
+    m = _gen(*case[:5], variant=0)
     assert m.water_layout == case[5]
+    _check_offshore_by_design(m, case)
+    # the map is still a fair, joined high-water map (bridges, starts, homes)
+    _check_high(m)
+    # ... and so is the candidate the fairness check keeps, whatever its layout
+    best = _gen(*case[:5])
+    _check_offshore_by_design(best, case)
+    _check_high(best)
+
+
+def _check_offshore_by_design(m, case):
     n, r, np_ = m.width, OFFSHORE_SHORE, m.num_players
     k = 4 if np_ == 4 else (2 if np_ in (1, 2) else np_)
     offs = [f for f in m.oil_fields if f.offshore]
@@ -169,8 +182,6 @@ def test_high_water_maps_get_offshore_fields_by_design(case):
         for y in range(fy - r, fy + 2 + r):
             for x in range(fx - r, fx + 2 + r):
                 assert m.tiles[y * n + x] == WATER and (x, y) not in decks, (f, x, y)
-    # the map is still a fair, joined high-water map (bridges, starts, homes)
-    _check_high(m)
 
 
 def test_offshore_basins_are_generator_4_high_water_only():
@@ -537,7 +548,7 @@ def test_minimap_draws_offshore_fields_as_dark_squares():
     import pygame
     if not pygame.display.get_init():
         pygame.display.init()
-    from wasteland.preview import OFFSHORE_OIL, OFFSHORE_RIM, OIL_DOT
+    from wasteland.preview import OFFSHORE_OIL, OFFSHORE_RIM, OIL_DOT, RICH_OIL
     from wasteland.terrain import TerrainRenderer
     m = _gen(*OFFSHORE[0])
     tr = TerrainRenderer(m)
@@ -552,5 +563,8 @@ def test_minimap_draws_offshore_fields_as_dark_squares():
             assert c == OFFSHORE_OIL
             rad = max(2, int(round(sc * 1.6)))
             assert tuple(mm.get_at((x - rad - 1, y)))[:3] == OFFSHORE_RIM
+        elif f.rich:                    # (section 109: a gold heart in a dark dot)
+            assert c == RICH_OIL
+            assert any(tuple(mm.get_at((x + d, y)))[:3] == OIL_DOT for d in range(1, 12))
         else:
             assert c == (10, 10, 10) or c == OIL_DOT or sum(c) < 60

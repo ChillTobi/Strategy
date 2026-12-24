@@ -41,7 +41,11 @@ from . import netcrypto
 from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPES, RESOURCE_LEVELS, WATER_LEVELS,
                        WEATHERS, max_players)
 
-PROTO = 1
+#: version of the protocol *and* of what every computer computes for itself: the map
+#: travels as its options only (each side generates it), so a new map generator needs a new
+#: number here (2: map generator 8, section 109).  Another version cannot join and is not
+#: listed in the game browser.
+PROTO = 2
 GAME_PORT = 47623
 DISCOVERY_PORT = 47624
 #: simulation ticks per lockstep turn (30 Hz: 3 ticks = 0.1 s)
