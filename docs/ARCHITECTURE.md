@@ -6456,7 +6456,8 @@ Tests: `tests/test_v101_balance.py`.
 
 ## 102. Balance: Vulture, Hawk, Coalition light tower (cost and hp), IFV
 
-* **IFV**: `ifv_cannon` no longer targets aircraft; only `ifv_rocket` does. The Speed Boat's
+* **IFV**: `ifv_cannon` no longer targets aircraft; only `ifv_rocket` does. The rocket also
+  fires at vehicles, ships and buildings now (`WeaponDef.spares_infantry`: never at soldiers). The Speed Boat's
   `boat_cannon` keeps its anti-air fire.
 
 * **Vulture Copter**: 20 % faster (224 px/s), 48 rounds, chin gun range 7.15 tiles (`heli_mg` is its
