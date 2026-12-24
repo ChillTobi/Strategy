@@ -11108,8 +11108,10 @@ class AIController:
             if self._unused():
                 limit = 1e18                # (what there is buys nothing: go on)
         rest = ("", gunship.PARKED, gunship.REFUEL, gunship.FIELD)
+        # (loaded helicopters that wait for the wave to gather, see _arming, do not only stand)
+        wait = self.time - max(self.emergency_t, self.all_in_t or 0.0) <= LAST_STAND_ARM_S
         if any(u.order not in ("idle", "rearm") or u.gs_state not in rest
-               for u in self._armed_aircraft()):
+               or (wait and u.role in ARMY_ROLES and u.ammo > 0) for u in self._armed_aircraft()):
             self.air_t = self.time
         if self.emergency_harv[0] is not None:      # (whoever is on the pad is sold at once)
             self._emergency_sell_harvester(all_in=True)
@@ -13827,7 +13829,7 @@ def _load_times(v) -> Dict[int, float]:
 
 
 def _load_last_stand(ai: "AIController", d) -> None:
-    """The last stand (section 108); older or broken saves load the defaults."""
+    """The last stand (section 109); older or broken saves load the defaults."""
     if not isinstance(d, dict):
         return
     for k, name in (("t", "last_t"), ("all_in_t", "all_in_t"), ("income_t", "income_t")):

@@ -1056,3 +1056,19 @@ def test_the_third_rigs_harvesters_and_refinery_wait_too():
     assert ai._wanted_harvesters() > 4
     ai._army_ready = lambda: True
     assert plan(w, ai) == ("refinery", True)
+
+
+def test_the_heliport_stays_while_loaded_helicopters_wait_for_the_last_wave():
+    w, ai, _ = dry(dozers=0, oil=20.0, skip=("refinery", "vehicle_factory", "com_station"))
+    w.spawn_building(0, "heliport", 24, 14)
+    h = w.spawn_unit(0, "light_heli", T(28), T(24))
+    for b in w.buildings_of(0):
+        if b.role not in ("barracks", "heliport"):
+            w.kill(b)
+    ai.train_t, ai.all_in_t = -1e9, w.time - 1000.0
+    ai.emergency_t = w.time - ai_mod.LAST_STAND_ARM_S + 1.0     # (the wave still gathers)
+    sell(w, ai)
+    assert "heliport" in roles(w) and ai.air_t == w.time
+    ai.air_t, h.ammo = -1e9, 0                                  # (an empty one only stands)
+    sell(w, ai)
+    assert roles(w) == ["barracks"]
