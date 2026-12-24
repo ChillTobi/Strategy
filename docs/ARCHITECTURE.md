@@ -6695,3 +6695,4 @@ Tests: `tests/test_v110_rockets_away.py`.
   (`effects._CORVETTE_GUNS`). Its hit `radius` grew from 16 to 17; ranges and speed did not change.
 - **Sound**: `_booster` (swell, full thrust, flying off; ragged lows and crackle) and `_boosted`
   (igniter, then the booster) make `rocket`, `guided_rocket`, `heavy_rocket` and `missile_launch`.
+- **Screamer Truck salvo** (request: "range is 30% higher now"): `SalvoDef.range` 12 -> 15.6 tiles.

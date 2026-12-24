@@ -147,3 +147,7 @@ def test_the_missile_is_drawn_from_its_rail():
     assert effects.launch_shift(NS(entities={}), p) == effects.MISSILE_RAIL
     p.travelled = 1000.0
     assert effects.launch_shift(NS(entities={}), p) == (0.0, 0.0)
+
+
+def test_the_screamer_salvo_reaches_30_percent_further():
+    assert data.UNITS["raiders", "rocket_truck"].salvo.range == pytest.approx(12.0 * 1.3)

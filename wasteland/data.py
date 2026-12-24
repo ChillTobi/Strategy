@@ -407,7 +407,7 @@ class SalvoDef:
     weapon: str = "salvo_rocket"   # WEAPONS key of one rocket
     count: int = 8
     interval: float = 0.15         # s between two rockets of the salvo
-    range: float = 12.0            # tiles, max distance truck -> area centre
+    range: float = 15.6            # tiles, max distance truck -> area centre (12.0 + 30 %)
     scatter: float = 1.6           # tiles, radius the rockets scatter over
     reload: float = 28.0           # s cooldown, starts with the first rocket
 
