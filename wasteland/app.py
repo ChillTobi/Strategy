@@ -55,6 +55,11 @@ from .ui_widgets import Scene, Theme, Widget, blit_text
 
 #: maximum simulation ticks per rendered frame (avoids the spiral of death)
 MAX_SIM_STEPS = 5
+#: frames per second of a screen that waits for a map (``Scene.quiet``): every frame takes the
+#: interpreter from the generator thread.  Mouse moves are followed at the second rate, any
+#: other input is shown at once
+QUIET_FPS = 20
+QUIET_MOUSE_FPS = 30
 #: delay between the game_over event and the victory / defeat screen
 GAME_OVER_DELAY = 2.5
 #: seconds between two looks for visible fires (crackling ambience)
@@ -485,6 +490,12 @@ class GameScene(Scene):
 # loading scene
 # ---------------------------------------------------------------------------
 
+#: loading a new game: the stage shown while the map is still being generated (several candidate
+#: maps are compared, section 102) and how far the progress bar is once it is there
+FAIR_MAP_STAGE = "Looking for a fair map"
+MAP_SHARE = 0.3
+
+
 class LoadingScene(Scene):
     """Builds a :class:`GameScene` across several frames with a progress bar.
 
@@ -533,11 +544,14 @@ class LoadingScene(Scene):
         key = cache.request(int(o["seed"]), o.get("map_size", "medium"),
                             len(o.get("players") or ()) or 2, o.get("resources", "mid"),
                             o.get("map_type", "mixed"), o.get("water", "normal"))
+        t0 = time.perf_counter()
         while app.running:
             m = cache.take(key, 0.05)
             if m is not None or not cache.pending(key):
                 return m
-            self.progress += (0.075 - self.progress) * 0.02
+            # (how long it takes is unknown: ever slower towards the end of this step's share)
+            k = 1.0 - math.exp((t0 - time.perf_counter()) / 3.0)
+            self._set(FAIR_MAP_STAGE, 0.02 + (MAP_SHARE - 0.02) * k)
             if self.net is not None:
                 self.net.pump()
             app.refresh()
@@ -570,20 +584,21 @@ class LoadingScene(Scene):
                         p.nick = nick
         else:
             world, ais, meta = self.loaded
-        self._set("Surveying the terrain", 0.08)
+        lo = MAP_SHARE if self.new_game is not None else 0.08
+        self._set("Surveying the terrain", lo)
         yield
         terrain = TerrainRenderer(world.map)
-        self._set("Rendering terrain", 0.14)
+        self._set("Rendering terrain", lo + 0.05)
         yield
-        terrain.prerender_all(self._cb(0.14, 0.5))
+        terrain.prerender_all(self._cb(lo + 0.05, 0.6))
         terrain.minimap_base(sidebar_metrics(app.screen.get_height())[1])
         if getattr(world.map, "bridges", None) and hasattr(app.sprites, "warm_bridges"):
             # section 32: the standing and fallen looks of the map's bridges
             app.sprites.warm_bridges(world.map.bridges)
         if not app.sprites_ready:
-            self._set("Building 3D models", 0.5)
+            self._set("Building 3D models", 0.6)
             yield
-            app.sprites.warmup(progress_cb=self._cb(0.5, 0.92))
+            app.sprites.warmup(progress_cb=self._cb(0.6, 0.92))
             app.sprites_ready = True
             app.sprites._app_warm = True
         extra = extra_colors(world)
@@ -701,6 +716,8 @@ class App:
         self.show_cursor = True
         self._shot_pending = False      # F12 pressed: save the next drawn frame
         self._shot_note = ("", 0.0)     # text, shown until (app time)
+        self._drawn_at = 0.0            # (perf_counter) when the last frame was drawn
+        self._rate = QUIET_FPS          # how soon a quiet screen is due (raised by input)
         if self.args.quickstart:
             fac = self.args.quickstart if self.args.quickstart in data.FACTIONS else "coalition"
             self.last_faction = fac
@@ -951,13 +968,16 @@ class App:
             draw_cursor(surf, kind, self.mouse_pos, self.time)
 
     def step(self, dt: Optional[float] = None) -> bool:
-        """Run one frame; ``dt`` defaults to the real frame time. Returns ``running``."""
+        """Run one frame; ``dt`` defaults to the real frame time. Returns ``running``.
+        In real time a :attr:`Scene.quiet` screen leaves most pictures out."""
+        real = dt is None
         if dt is None:
             dt = self.clock.tick(FPS) / 1000.0
         else:
             self.clock.tick()
         self.time += dt
         for ev in pygame.event.get():
+            self._rate = max(self._rate, QUIET_MOUSE_FPS if ev.type == pygame.MOUSEMOTION else FPS)
             self.dispatch(ev)
             if not self.running:
                 return False
@@ -973,6 +993,11 @@ class App:
             if getattr(s, "runs_in_background", False):
                 s.update_background(dt)     # a network game goes on under a menu
         self.update_music(dt)
+        now = time.perf_counter()
+        if real and self._rate < FPS and self.top is not None and self.top.quiet \
+                and now - self._drawn_at < 1.0 / self._rate - 0.002:
+            return self.running
+        self._drawn_at, self._rate = now, QUIET_FPS
         self.draw()
         if self._shot_pending:
             self._shot_pending = False
