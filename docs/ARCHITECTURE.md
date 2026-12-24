@@ -6466,6 +6466,7 @@ Tests: `tests/test_v101_balance.py`.
 * **Coalition light tower**: cost 450, hp 650; still ground only (its gun already matches the IFV's).
 
 ## 103. Infantry graphics
+(The figures themselves were rebuilt in section 104.)
 Request: "Improve the graphics of the infantery". Drawing only; no rule, save or AI change.
 Tests: `tests/test_v103_infantry_look.py`.
 
@@ -6477,3 +6478,20 @@ Tests: `tests/test_v103_infantry_look.py`.
   `WorldRenderer._body_variant` for `AIM_TIME` s after a shot while standing. Rendered on demand.
 - **Sampling**: `SpriteBank.unit_body` renders units with walk poses at 4x instead of 2x.
 - **Muzzle flashes** (`effects._MUZZLE`) follow the new gun positions.
+
+## 104. Human figures
+Request: "they still look like robots. Make them human look like". Drawing only.
+Tests: `tests/test_v103_infantry_look.py`.
+
+- **Body** (`models._humanoid`): about seven heads tall instead of four. Rounded parts from two
+  primitives, `_loft` (stacked ellipses: trunk, head, helmets, packs) and `_limb` (tapering arm /
+  leg segments with round ends); a waist, sloping shoulders, a neck, a face with a nose, bare hands.
+- **Stance**: relaxed with one foot ahead, the weapon carried slantwise across the body; walking
+  lifts the trailing heel and swings a medic's arms; `_weapon` returns where the hands belong and
+  `_arm` bends the elbow to reach them.
+- **Drawing order**: parts are painted whole, one after the other. A band round a helmet is
+  therefore a slice *between* two shells, never a ring around one.
+- **Light** (`SpriteBank.TROOP_EDGE`, `TROOP_GAIN`): foot soldiers get a thinner outline and
+  brighter light (`render3d.render(gain=...)`) than vehicles; the Sand Mutant keeps its own look.
+- **Warm-up**: walking poses and shadows of foot soldiers are pre-rendered for every 2nd
+  heading, the others on first use (2-4 ms each).
