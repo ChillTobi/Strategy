@@ -42,7 +42,7 @@ def test_coalition_rocket_tank_data():
     assert w.damage > data.WEAPONS["guided_rocket"].damage
     assert w.cooldown > data.WEAPONS["guided_rocket"].cooldown       # a higher reload time
     f = d.fortify
-    assert f.range_mult == 1.5 and f.fortified_weapons == ("tank_rocket_aa", "tank_rocket_dz_ground")
+    assert f.range_mult == 1.25 and f.fortified_weapons == ("tank_rocket_aa", "tank_rocket_dz_ground")
     aa = data.WEAPONS["tank_rocket_aa"]
     assert aa.targets_air and not aa.targets_ground
     r = data.unit_def("raiders", "rocket_truck")
@@ -56,7 +56,7 @@ def test_fortified_rocket_tank_shoots_only_air_with_more_range():
     w.cmd_fortify([t.id], True)
     run(w, 3.5)
     assert t.fortified and [x.id for x in t.weapons] == ["tank_rocket_aa", "tank_rocket_dz_ground"]
-    assert t.range_mult == pytest.approx(1.5)
+    assert t.range_mult == pytest.approx(1.25)
     foe = w.spawn_unit(1, "soldier", t.x + 5 * TILE, t.y)
     foe.hold_fire = True
     hp = foe.hp

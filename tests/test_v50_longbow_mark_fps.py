@@ -18,7 +18,7 @@ def test_longbow_reaches_20_percent_farther_mobile_and_fortified():
     aa = data.WEAPONS["tank_rocket_aa"]
     assert ground.range == pytest.approx(8.0 * 1.2)                  # tiles
     assert aa.range == pytest.approx(8.0 * 1.2)
-    assert aa.range * d.fortify.range_mult > 8.0 * 1.5               # fortified: more range too
+    assert aa.range * d.fortify.range_mult == pytest.approx(12.0)    # fortified (section 110)
     # the sniper-mark reach stays where it was (about 14.4 tiles)
     assert ground.range * d.fortify.mark_range_mult == pytest.approx(8.0 * 1.8)
     assert "25%" in d.description

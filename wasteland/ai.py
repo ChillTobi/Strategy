@@ -11773,7 +11773,7 @@ class AIController:
 
     def _manage_aa_posts(self, home):
         """Up to :meth:`_aa_posts_wanted` home Longbows fortify next to the base
-        core (fortified they shoot air targets only, 1.5x as far); those no
+        core (fortified they shoot air targets only, 1.25x as far); those no
         longer wanted fold up and rejoin the army.  Returns the home units that
         are still free."""
         w = self.world

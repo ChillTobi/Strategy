@@ -30,6 +30,10 @@ from .settings import TILE
 # Factions
 # ---------------------------------------------------------------------------
 
+#: the field of view reaches at least the longest weapon range x this (5% further)
+SIGHT_RANGE_MARGIN = 1.05
+
+
 @dataclass(frozen=True)
 class Faction:
     id: str
@@ -352,7 +356,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # Coalition Rocket Tank (replaces the rocket truck): ONE big rocket, slow to
     # reload.  Mobile it hits ground targets (a sniper-designated one from
     # 1.5x as far, +25 % damage) and bombards sniper marks; fortified it swaps
-    # to the air-only twin and reaches 1.5x as far.  (Ranges 9.6 tiles: +20 %.)
+    # to the air-only twin and reaches 1.25x as far (12 tiles).  (Ranges 9.6 tiles: +20 %.)
     WeaponDef("tank_rocket", "Heavy Rocket", 130, 9.6, 4.5, "rocket", "rocket", 340,
               targets_air=False, turret=True, splash=22, indirect=True),
     WeaponDef("tank_rocket_aa", "AA Rocket", 130, 9.6, 3.2, "rocket", "rocket", 380,
@@ -963,6 +967,8 @@ class UnitDef:
     mortar_jeep: Optional[MortarJeepDef] = None  # becomes a Mortar Jeep with a Mortar Team (section 75)
     #: rockets fly 1.5x as far / hit 20 % harder at a sniper-designated target (Rocket Tank)
     designated_fire: bool = False
+    #: the field of view reaches at least the longest weapon range x this (Longbow: exactly it)
+    sight_margin: float = SIGHT_RANGE_MARGIN
     # -- naval update (ARCHITECTURE.md section 45) --------------------------------
     naval: bool = False            # a ship: moves on water only (own path finder)
     mixed_capacity: int = 0        # oil it carries with its crane on (Constructor mode: 0)
@@ -1474,18 +1480,20 @@ _RAIDER_IMMUNE = {"flamethrower": ("flame",)}
 #: the Coalition "Longbow Rocket Tank" (section 35): medium armour, ONE heavy rocket that
 #: reloads slowly, no salvo; mobile it fires at ground targets (a sniper-designated one from
 #: 1.5x as far, +25 % damage) and bombards sniper marks, fortified (3 s) it shoots air targets
-#: only (and designated ground ones), 1.5x as far; both rockets reach 9.6 tiles (+20 %, the mark reach stays ~14.4 tiles)
+#: only (and designated ground ones), 1.25x as far (12 tiles); both rockets reach 9.6 tiles (the
+#: mark reach is ~14.4 tiles); it sees exactly as far as it shoots: 9.6, fortified 12 tiles
 _COALITION_ROCKET_TANK = dict(
-    cost=1000, hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
+    cost=1000, hp=420, turn_rate=2.0, radius=13, sight=9.6, sight_margin=1.0,
+    weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
     abilities=("fortify", "hold_fire"), crushes=True, designated_fire=True,
-    fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa", "tank_rocket_dz_ground"),
+    fortify=FortifyDef(deploy_time=3.0, range_mult=1.25, fortified_weapons=("tank_rocket_aa", "tank_rocket_dz_ground"),
                        mark_range_mult=1.5, mark_when="mobile", mark_precision=0.5,
                        mark_splash=26.0, mark_scatter=0.2),
     description="Medium rocket tank (as fast as the Bastion Tank). One heavy rocket, slow to "
                 "reload: ground targets, sniper-designated ones from 1.5x as far for 25% more "
                 "damage, and sniper "
-                "marks (FIRE AT MARK). Fortified (3 s) it shoots air targets, 1.5x as "
-                "far. Sniper-designated targets are hit in both modes - aircraft too, and "
+                "marks (FIRE AT MARK). Fortified (3 s) it shoots air targets and "
+                "sees, both 1.25x as far. Sniper-designated targets are hit in both modes - aircraft too, and "
                 "fortified also ground units. Requires {com_station}.",
 )
 
@@ -2004,8 +2012,6 @@ SEA_FIELD_KEEP = 14
 RICH_FIELD_RESERVE_MULT = 2.0
 RICH_FIELD_PUMP_MULT = 1.5
 OIL_FIELD_RESERVE = 30000        # oil per field before it runs dry (25 min for one rig)
-#: the field of view reaches at least the longest weapon range x this (5% further)
-SIGHT_RANGE_MARGIN = 1.05
 HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
 
 # -- oil barrels (loose barrels lying around the map) ---------------------------

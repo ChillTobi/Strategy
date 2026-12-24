@@ -4355,8 +4355,8 @@ a navy is useful (section 60). Tests: `tests/test_v45_naval.py`.
 ## 50. Longbow range and designated damage, cheap range rings
 
 **Longbow Rocket Tank** (Coalition `rocket_truck`): both rockets reach 9.6 tiles (+20 %:
-`tank_rocket` mobile, `tank_rocket_aa` fortified, which with `range_mult` 1.5 now reaches 14.4
-tiles). Against a sniper-designated target the rocket does `data.LONGBOW_DESIGNATED_DAMAGE`
+`tank_rocket` mobile, `tank_rocket_aa` fortified, which with `range_mult` 1.5 reached 14.4
+tiles; 12 since section 110). Against a sniper-designated target the rocket does `data.LONGBOW_DESIGNATED_DAMAGE`
 (1.25) - the Hawk's tank-destroyer rockets keep `TD_DESIGNATED_DAMAGE` (1.2); the designated
 range bonus (`TD_DESIGNATED_RANGE`, 1.5) is shared. `mark_range_mult` went from 1.8 to 1.5 so
 that the sniper-mark reach stays at 14.4 tiles.
@@ -6674,3 +6674,13 @@ of them plays as "mixed".
   differs more between the starts than with two.
 
 Tests: `tests/test_v109_*.py`.
+
+## 110. Balance: Longbow range against aircraft, sight
+
+* **Longbow Rocket Tank**: fortified `range_mult` 1.25 (was 1.5), so it reaches 12 tiles against
+  aircraft (was 14.4). The designated bonus (x 1.5) still comes on top: 18 tiles, air and ground
+  (was 21.6). Mobile ranges, marks and the Longbow on a Corvette's deck are unchanged.
+* It sees exactly as far as it shoots: 9.6 tiles, fortified 12 (was 10.1 and 15.1).
+  `UnitDef.sight_margin` is 1.0 for it; everybody else keeps `SIGHT_RANGE_MARGIN` (1.05).
+
+Tests: `tests/test_v110_longbow.py`.
