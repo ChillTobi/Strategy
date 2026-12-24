@@ -6534,3 +6534,22 @@ mounts and overlays are unchanged. Tests: `tests/test_v106_building_ship_air_loo
   - `_UNDRESSED` buildings (harbour, sea rig, airfield, walls) only get the paint.
 - **Speed**: shadows skip parts thinner than 0.12 in models with more than 24 parts; construction
   sites skip the thin paint. The warm-up takes about as long as before.
+
+## 107. Environment graphics
+Request: "Add now more detail to the environment and improve it's graphics". Drawing only: maps,
+saves and rules are unchanged, nothing new blocks a unit. Tests: `tests/test_v107_environment.py`.
+
+- **Scenery** (`groundcover.py`): `make_sprites(rng)` draws the sprites (3x too large, scaled down):
+  craters, dead trees, grass, bushes, cacti, reeds, stones, bones, dried mud, wheel tracks, sand
+  drifts, skid marks, manholes, telegraph poles, lamps, signs, road blocks, tyres, lorries.
+  `place(...)` scatters them by ground kind (shore, road side, foot of a mountain, open ground); it
+  has its own random stream from the map seed, so the older decals keep their places. Starts,
+  compounds, rails, plateau rims, ramps and fords stay clear; no plants in radiation.
+- **Drawing**: `_decal_cells` lists the decals per chunk (sprites reach at most 64 px). `FLAT` kinds
+  are drawn before the water, standing ones after it.
+- **Ground**: `_emboss` lights the sand and dirt textures as low relief, wind ripples lie in fields,
+  and `_shade_rgb` lets the ground colour drift slowly between iron-red and pale.
+- **Roads** have a dusty verge, a crumbling edge and patches of blown sand. **Plateau walls** are
+  sandstone (`tex["cliff"]`), ramps packed earth.
+- **Water**: softer depth steps, brighter shallows; `draw_glints` (called by the view every frame,
+  about 0.05 ms) lets sun glints come and go where the water is two tiles deep or more.
