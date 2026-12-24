@@ -730,6 +730,14 @@ RICH_EXTRA_RIGS = {"easy": 0, "normal": 1, "hard": 2}
 RICH_FIELDS_TRIED = 8
 #: from this time (seconds) on contested fields are claimed in any case
 CONTEST_FIELDS_AFTER = 900.0
+#: opening on generator 8 maps (they have a third field close to every base): with two
+#: rigs, the next one waits for this many fighters or this time (s); its harvesters and
+#: a refinery next to it until the second time (its storage lasts that long)
+THIRD_RIG_ARMY = 12
+THIRD_RIG_AFTER = {"easy": 300.0, "normal": 300.0, "hard": 240.0}
+THIRD_RIG_HARVEST = {"easy": 330.0, "normal": 330.0, "hard": 300.0}
+#: harvesters allowed beyond two per rig for each rich rig (it pumps faster: section 102)
+RICH_EXTRA_HARVESTERS = 1
 #: escort size for a rig on a contested field
 ESCORT_MAX = 4
 
@@ -874,8 +882,14 @@ EMERGENCY_SELL_PAUSE = 10.0
 #: at least this many harvesters stay, the drive to the pad may take this long (s)
 EMERGENCY_KEEP_HARVESTERS = 2
 EMERGENCY_HARV_WAIT = 40.0
+#: a harvester that did not reach the pad in time: buildings are sold instead for this long (s)
+EMERGENCY_HARV_RETRY = 120.0
 #: no oil rig: s the reserve may try to save up its price before anything is sold
 EMERGENCY_RIG_GRACE = 30.0
+#: this long (s) without any income (no rig, or nobody to fetch the oil) and with less oil
+#: than this: the next wave goes with whatever army is left - it will not grow any more
+LAST_STAND_AFTER = 300.0
+LAST_STAND_OIL = 2000.0
 POWER_SAVE_ORDER = ("science_center", "missile_launcher", "repair_station", "com_station")
 #: siege: fortified cannon trucks stand this far (tiles) from the defence they
 #: shell (the first distance outside every known defence wins) ...
@@ -1246,6 +1260,8 @@ class AIController:
         self.emergency_t = -1e9                      # last emergency sale (world time)
         self.emergency_harv = (None, 0.0)            # harvester driving to be sold, since
         self.norig_t: Optional[float] = None         # since when no oil rig stands
+        self.broke_t: Optional[float] = None         # since when there is no income at all
+        self.restart = False                         # broke without a harvester: build only for it
         self._desig_t: Dict[int, float] = {}         # sniper -> start of its designation
         # --- section 47: Lakes / Islands (airlifts; used only in _island_mode) ---
         #: heavy helicopters kept in transport mode for airlifts (not bombers)
@@ -2232,6 +2248,15 @@ class AIController:
                 bal += b.defn.power
         return bal
 
+    def _opening(self, until: Dict[str, float]) -> bool:
+        """Too early for a third rig?  Generator 8 puts a third field close to every
+        base: rig, harvesters and a refinery there would cost half of the first army.
+        (Not on Islands: nobody walks over early.)"""
+        if self.world.map.generator < 8 or self.time >= until[self.difficulty] or \
+                self._island_mode():
+            return False
+        return sum(1 for u in self._classify_units()[2] if self._is_fighter(u)) < THIRD_RIG_ARMY
+
     def _next_build(self, own_b) -> Optional[str]:
         """Pick the next building role (adaptive build order).
 
@@ -2251,10 +2276,12 @@ class AIController:
         max_rigs = self._max_rigs()
         want: List[Tuple[str, bool]] = []
         # rigs first: they pump into their storage while the refinery is built
-        if rigs == 0 and near_rig:
-            want.append(("oil_rig", True))
+        if rigs == 0 and (near_rig or self._rig_candidate(own_b, expansion=True) is not None):
+            want.append(("oil_rig", True))       # (all near fields dry: the first one further away)
         if c["refinery"] == 0:
             want.append(("refinery", True))
+        if rigs >= 2 and self._opening(THIRD_RIG_AFTER):
+            max_rigs = 2                         # (a third rig first waits for an army)
         if near_rig and rigs < max(2, max_rigs):
             # free fields next to the base are cheap, safe income (rebuilt too)
             want.append(("oil_rig", True))       # (the power check adds a plant first)
@@ -2268,7 +2295,8 @@ class AIController:
             want.append(("light_tower", True))
         # expansions are worth saving for only once the army can protect them
         expand_now = rigs < 2 or self._army_ready()
-        if self._far_rig(own_b) is not None and c["refinery"] < 3:
+        if self._far_rig(own_b) is not None and c["refinery"] < 3 and \
+                not self._opening(THIRD_RIG_HARVEST):
             # a refinery next to a distant rig comes with its own harvester
             want.append(("refinery", expand_now))
         if rigs < max_rigs and self._rig_candidate(own_b, expansion=True) is not None:
@@ -2374,6 +2402,9 @@ class AIController:
             want.append(("oil_reservoir", True))     # income is being lost (cheap, so essential)
         self.planned_essential = False
         self.planned_wet = False
+        if self.restart:        # (every other building would eat the harvester's price)
+            want = [x for x in want if x[0] in ("oil_rig", "refinery", "vehicle_factory")
+                    and not c[x[0]]]
         # essential items first (in order), then the optional ones
         want = [x for x in want if x[1]] + [x for x in want if not x[1]]
         for item in want:
@@ -2981,27 +3012,32 @@ class AIController:
         return True
 
     def _wanted_harvesters(self) -> int:
-        """Harvesters needed to keep up with the rigs' pump rate (1-2 per rig)."""
+        """Harvesters needed to keep up with the rigs' pump rate (1-2 per rig, more for a
+        rich one)."""
         w = self.world
         own_b = w.buildings_of(self.pid)
         refs = [b for b in own_b if b.role == "refinery" and b.complete]
         if not refs:
             return 0
         need = 0.0
-        n = 0
+        n = most = 0
         road = self._home_field()       # (Lakes / Islands: round the water)
         for b in own_b:
             if b.role != "oil_rig" or not b.complete or not w.rig_usable(b, self.pid):
                 continue
             n += 1
+            rate = self._rig_rate(b)
+            most += 2 + (RICH_EXTRA_HARVESTERS if rate > b.defn.pump_rate else 0)
             d = min(self._road(b.x, b.y, r.x, r.y, road) for r in refs)
             udef = data.unit_def(self.faction, "harvester")
             cycle = 2 * d / udef.speed + udef.cargo_capacity / data.HARVEST_LOAD_RATE \
                 + udef.cargo_capacity / data.HARVEST_UNLOAD_RATE + 10.0
-            need += 0.3 + self._rig_rate(b) * cycle / udef.cargo_capacity
+            need += 0.3 + rate * cycle / udef.cargo_capacity
         if n == 0:
             return 1
-        return max(1, min(n * 2, int(math.ceil(need))))
+        if n > 2 and self._opening(THIRD_RIG_HARVEST):
+            most = 4
+        return max(1, min(most, int(math.ceil(need))))
 
     # ==================================================================
     # PRODUCTION
@@ -3965,13 +4001,17 @@ class AIController:
         late = self.difficulty != "easy" and \
             self.time > self.next_attack_t + LATE_LAUNCH_AFTER and \
             nf >= max(4, int(need * LATE_LAUNCH_SHARE))
+        # no income for a long time: the army only gets smaller - go with all of it
+        last = nf > 0 and self.broke_t is not None and \
+            self.time - self.broke_t >= LAST_STAND_AFTER and \
+            self.world.players[self.pid].oil < LAST_STAND_OIL
         if nf < need and not (overdue and nf >= max(4, int(need * 0.7))) \
-                and not full and not late:
+                and not full and not late and not last:
             return
         if self._island_mode() and self.time < self.prof["airlift_after"] and not beach and \
                 not any(u.is_air for u in fighters):
             return          # (no transports yet: an island cannot be reached)
-        keep = self.prof["keep_home"] if self.wave_no > 0 else 0
+        keep = self.prof["keep_home"] if self.wave_no > 0 and not last else 0
         mix = self._enemy_mix()
         # keep AA at home first if the enemy flies, otherwise the slowest units
         if mix["air"] > 0:
@@ -3990,7 +4030,7 @@ class AIController:
             send += [u for u in beach if u not in send]
         # the first wave and overdue waves go anyway as a probing raid: they
         # only engage what lies outside the enemy defenses (see _drive_wave)
-        force = full or overdue or self.wave_no == 0
+        force = full or overdue or last or self.wave_no == 0
         if self._pick_target(send, force=force) is None:
             return              # only strong defenses known: keep building up
         self.wave = [u.id for u in send]
@@ -5660,7 +5700,8 @@ class AIController:
         w = self.world
         broke = w.players[self.pid].oil < REPAIR_GIVE_UP_OIL
         for u in w.units_of(self.pid):
-            if u.order != "repair" or not u.alive or getattr(u, "storm_grounded", False):
+            if u.order != "repair" or not u.alive or getattr(u, "storm_grounded", False) or \
+                    u.id == self.emergency_harv[0]:     # (it is on its way to be sold)
                 continue
             state = u.repair_state
             if state == "repairing" and not broke:
@@ -10526,13 +10567,15 @@ class AIController:
                 self.sold += 1
 
     def _emergency_sell(self, own_b, dozers) -> None:
-        """Broke without a bulldozer or a refinery: the economy cannot restart
-        on its own - buy the bulldozer first, else sell the least useful
+        """Broke without a bulldozer, a refinery, a rig or a harvester: the economy
+        cannot restart on its own - buy the bulldozer first, else sell the least useful
         building (one every ``EMERGENCY_SELL_PAUSE`` s).  Sets
         ``emergency_need``: the oil production keeps for the restart."""
         w = self.world
         hq = self._hq()
         self.emergency_need = 0
+        self.restart = False
+        no_harv = self._check_income(own_b)
         if hq is None or self.time < EMERGENCY_SELL_AFTER:
             if self.emergency_harv[0] is not None:
                 self._release_emergency_harv()
@@ -10549,20 +10592,31 @@ class AIController:
         # threshold, not the reserve
         sale_need = need
         rig_short = False
-        if not any(b.role == "oil_rig" for b in own_b) and any(
-                u.alive and u.defn.can_harvest and not u.tanker
-                for u in w.units_of(self.pid)) and (
-                self._rig_candidate(own_b, expansion=False) is not None
-                or self._rig_candidate(own_b, expansion=True) is not None):
+        no_rig = not self._role_counts(own_b)["oil_rig"]
+        free = no_rig and (self._rig_candidate(own_b, expansion=False) is not None
+                           or self._rig_candidate(own_b, expansion=True) is not None)
+        # nobody to fetch the oil: broke too, once the reserve has not bought a
+        # harvester for a while (a new refinery brings its own one)
+        lost = no_harv and (free or not no_rig) and \
+            self.time - self.broke_t >= EMERGENCY_RIG_GRACE
+        fetch = no_harv and any(b.role == "refinery" and b.complete for b in own_b)
+        self.restart = lost and fetch
+        if self.restart:
+            cost = data.unit_def(self.faction, "harvester").cost
+            if not any(b.role == "vehicle_factory" for b in own_b):
+                cost += data.building_def(self.faction, "vehicle_factory").cost
+            need += cost
+            sale_need += cost
+        if free and (lost or self._spare_harvesters()):
             rig_cost = data.building_def(self.faction, "oil_rig").cost
             rig_short = True
             if self.norig_t is None:
                 self.norig_t = self.time
             # (harvesters may still scoop shallow fields: sell only once the
             # reserve has not brought the price together for a while)
-            if self.time - self.norig_t >= EMERGENCY_RIG_GRACE:
+            if lost or self.time - self.norig_t >= EMERGENCY_RIG_GRACE:
                 sale_need += rig_cost
-            if self.planned != "oil_rig":
+            if self.planned != "oil_rig" or lost:
                 need += rig_cost
         if not rig_short:
             self.norig_t = None
@@ -10589,20 +10643,50 @@ class AIController:
         if self._emergency_sell_harvester():
             return
         rank = {r: i for i, r in enumerate(EMERGENCY_SELL_ORDER)}
-        spare = [b for b in own_b if b.role in rank and w.can_sell(b.id)[0]]
-        if not spare:
-            return
-        b = min(spare, key=lambda b: (rank[b.role], -b.paid))
+        spare = [b for b in own_b if b.role in rank and w.can_sell(b.id)[0]
+                 and not (fetch and b.role == "vehicle_factory")]
+        if spare:
+            b = min(spare, key=lambda b: (rank[b.role], -b.paid))
+        else:
+            # last resort without a harvester: the refund of the refinery (and of the
+            # vehicle factory) pays for a new refinery, which brings one
+            own = {b.role: b for b in own_b if b.role in ("refinery", "vehicle_factory")
+                   and b.complete and w.can_sell(b.id)[0]}
+            b = own.get("refinery") if self.restart and dozers else None
+            if b is None:
+                return
+            cost = data.building_def(self.faction, "refinery").cost
+            vf = own.get("vehicle_factory")
+            if oil + w.sell_value(b.id) < cost:
+                if vf is None or oil + w.sell_value(b.id) + w.sell_value(vf.id) < cost:
+                    return
+                b = vf
         if w.cmd_sell(b.id):
             self.sold += 1
             self.emergency_t = self.time
+
+    def _check_income(self, own_b) -> bool:
+        """Keep ``broke_t`` (since when there is no income at all: no oil rig, or no
+        harvester, tanker or sea rig).  True if it is the harvesters that are missing."""
+        w = self.world
+        no_harv = not any(u.alive and u.defn.can_harvest for u in w.units_of(self.pid)) and \
+            not any(q.get("role") == "harvester" for b in own_b for q in b.queue)
+        c = self._role_counts(own_b)
+        tanker = any(u.alive and u.tanker for u in w.units_of(self.pid))
+        if c.get("sea_oil_rig") or tanker or (c["oil_rig"] and not no_harv):
+            self.broke_t = None
+            return False
+        if self.broke_t is None:
+            self.broke_t = self.time
+        return no_harv
 
     def _emergency_sell_harvester(self) -> bool:
         """Broke: a spare harvester (at least ``EMERGENCY_KEEP_HARVESTERS`` stay)
         is worth more as oil than a production building.  It must stand on an
         own repair station pad to be sold: an idle / empty one is sent there
         and sold on arrival.  True while that sale is under way (no building
-        is sold meanwhile)."""
+        is sold meanwhile); a drive that failed is not tried again for
+        ``EMERGENCY_HARV_RETRY`` s, so that a building goes instead."""
         w = self.world
         harv = self._spare_harvesters()
         uid, t0 = self.emergency_harv
@@ -10616,13 +10700,22 @@ class AIController:
                     return True
             if u.order == "repair" and self.time - t0 < EMERGENCY_HARV_WAIT:
                 return True             # still driving to the pad
-        self._release_emergency_harv()  # (it did not get there in time)
+        if uid is not None:             # (it did not get there in time)
+            self._release_emergency_harv()
+            self.emergency_harv = (None, self.time + EMERGENCY_HARV_RETRY)
+            return False
+        if self.time < t0:
+            return False                # (the last drive failed a moment ago)
         if len(harv) <= EMERGENCY_KEEP_HARVESTERS:
             return False
         stations = [b for b in w.buildings_of(self.pid) if w.repair_usable(b)]
         if not stations:
             return False
-        # an idle or empty one first (its cargo would be lost)
+        # an idle or empty one first (its cargo would be lost); a refinery's free
+        # harvester is worth nothing
+        harv = [h for h in harv if w.unit_sell_value(h.id) > 0]
+        if not harv:
+            return False
         h = min(harv, key=lambda h: (h.order != "idle", h.cargo))
         st = min(stations, key=lambda b: _dist(b.x, b.y, h.x, h.y))
         if w.can_sell_unit(h.id)[0]:
@@ -12884,6 +12977,7 @@ class AIController:
             # balance pass (older saves have none)
             "emergency_harv": [self.emergency_harv[0], self.emergency_harv[1]],
             "norig_t": self.norig_t,
+            "broke_t": self.broke_t,
             "counters": {k: getattr(self, k) for k in COUNTERS},
             # counter-fire (older saves have none)
             "flash_seen": [[int(k)] + list(v) for k, v in self.flash_seen.items()],
@@ -13114,6 +13208,8 @@ class AIController:
             ai.emergency_harv = (None, 0.0)
         nr = d.get("norig_t")
         ai.norig_t = float(nr) if _num(nr) else None
+        bt = d.get("broke_t")
+        ai.broke_t = float(bt) if _num(bt) else None
         counters = d.get("counters") or {}
         for k in COUNTERS:
             setattr(ai, k, int(counters.get(k, 0)))

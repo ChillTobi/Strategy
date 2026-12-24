@@ -295,14 +295,21 @@ def test_a_harvester_sent_for_sale_is_released_when_too_few_are_left():
     assert h.alive and h.order != "repair"
 
 
-def test_a_harvester_late_for_the_pad_starts_a_fresh_try():
+def test_a_harvester_late_for_the_pad_is_released_and_a_building_sold():
+    """(section 102: the drive failed, so a building goes; a fresh try comes later)"""
     w, ai, harv, dozers = _harvester_sale_setup()
     uid, t0 = ai.emergency_harv
     w.time += ai_mod.EMERGENCY_HARV_WAIT + 1.0
     w.players[0].oil = 0
     ai.emergency_t = -1e9
     ai._emergency_sell(w.buildings_of(0), dozers)
-    # (released and sent again, with a new clock - never parked for good)
+    assert w.get(uid).order != "repair" and ai.emergency_harv[0] is None and ai.sold == 1
+    w.time += ai_mod.EMERGENCY_HARV_RETRY
+    if not any(b.role == "repair_station" for b in w.buildings_of(0)):
+        w.spawn_building(0, "repair_station", 16, 12)
+    w.update(0.05)
+    # (sent again, with a new clock - never parked for good)
+    assert ai._emergency_sell_harvester()
     assert ai.emergency_harv[0] is not None and ai.emergency_harv[1] == ai.time > t0
 
 
