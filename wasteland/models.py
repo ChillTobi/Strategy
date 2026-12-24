@@ -2168,24 +2168,27 @@ def _rocket_tank(P) -> UnitModel:
         for x in (-3.0, 2.0, 7.0):                                       # saddle clamps
             t.add(beam((x, s * 2.6, 14.1), (x, s * 1.9, 15.6), 0.8, 0.5, P.gun, outline=False))
     t.add(box_at(-6.0, -1.4, 13.6, 4.0, 1.4, 14.1, P.dark))              # cradle
+    rocket = Model()
     white = (206, 208, 200)
     for x0, x1, col in ((-5.2, -3.6, P.hazard), (-3.6, 3.6, white), (3.6, 4.6, P.gun),
                         (4.6, 10.4, white)):
-        t.add(cyl_between((x0, 0, 16.2), (x1, 0, 16.2), 2.1, 12, col, shine=0.2, outline=False))
-    t.add(cyl_between((-6.4, 0, 16.2), (-5.2, 0, 16.2), 1.7, 10, P.gun, r1=1.3))      # nozzle
-    t.add(cyl_between((10.4, 0, 16.2), (13.6, 0, 16.2), 2.1, 12, P.red, r1=1.3, outline=False))
-    t.add(cyl_between((13.6, 0, 16.2), (16.4, 0, 16.2), 1.3, 12, P.red, r1=0.1, outline=False))
+        rocket.add(cyl_between((x0, 0, 16.2), (x1, 0, 16.2), 2.1, 12, col, shine=0.2, outline=False))
+    rocket.add(cyl_between((-6.4, 0, 16.2), (-5.2, 0, 16.2), 1.7, 10, P.gun, r1=1.3))      # nozzle
+    rocket.add(cyl_between((10.4, 0, 16.2), (13.6, 0, 16.2), 2.1, 12, P.red, r1=1.3, outline=False))
+    rocket.add(cyl_between((13.6, 0, 16.2), (16.4, 0, 16.2), 1.3, 12, P.red, r1=0.1, outline=False))
     for s in (-1, 1):
-        t.add(prism_z([(-5.4, s * 2.0), (-2.4, s * 2.0), (-4.4, s * 4.4), (-5.4, s * 4.4)][::s],
+        rocket.add(prism_z([(-5.4, s * 2.0), (-2.4, s * 2.0), (-4.4, s * 4.4), (-5.4, s * 4.4)][::s],
                       16.0, 16.4, P.metal2))
-    t.add(prism_y([(-5.4, 18.2), (-2.4, 18.2), (-4.4, 20.6), (-5.4, 20.6)], -0.2, 0.2, P.metal2))
+    rocket.add(prism_y([(-5.4, 18.2), (-2.4, 18.2), (-4.4, 20.6), (-5.4, 20.6)], -0.2, 0.2, P.metal2))
     t.add(cylinder(0.25, 9.0, 4, P.gun, x=-5.0, y=-4.2, z=12.8, fragile=True, outline=False))
     t.add(_cham(1.2, -4.6, 12.4, 3.2, -3.0, 14.2, P.dark, 0.3))          # AA sensor
     t.add(box_at(3.15, -4.3, 12.8, 3.35, -3.3, 13.8, P.glass, shine=1.0, outline=False))
     variants = {k: Model([m, _tank_dug_in(P, True, d)])
                 for k, d in (("deploy", 0.5), ("fortified", 1.0))}
-    return UnitModel(body=m, turret=t, turret_mount=(-0.5, 0.0), muzzle=(16.4, 16.2),
-                     variants=variants, lazy_variants=("deploy",))
+    # "empty": the bare rail while the next rocket is loaded (section 112)
+    return UnitModel(body=m, turret=Model([t, rocket]), turret_mount=(-0.5, 0.0),
+                     muzzle=(16.4, 16.2), variants=variants, turret_variants={"empty": t},
+                     lazy_variants=("deploy", "empty"))
 
 
 def _rocket_truck(f, P) -> UnitModel:
@@ -3436,6 +3439,9 @@ def _oil_tanker(f, P) -> UnitModel:
 
 #: the Corvette's hull: twice stretched by 20% on request (1.2 * 1.2)
 CORVETTE_LENGTH = 1.44
+#: ... and 30% longer again (section 112), all of it free deck at the stern for the module
+#: (model units before the stretch; the hull was 35 long)
+CORVETTE_AFT = 10.5
 
 
 def _corvette(f, P) -> UnitModel:
@@ -3448,13 +3454,14 @@ def _corvette(f, P) -> UnitModel:
     rng = random.Random(5711)
     m = Model()
     hullc = _NV_GREY if coal else P.rust2
-    H = _Hull(m, xs=-14.5, xq=5.0, xf=8.0, xb=20.5, half=6.6, zd=4.2, rise=1.0,
+    A = CORVETTE_AFT
+    H = _Hull(m, xs=-14.5 - A, xq=5.0, xf=8.0, xb=20.5, half=6.6, zd=4.2, rise=1.0,
               hullc=hullc, deckc=_NV_NONSKID, bootc=_NV_BOOT, nose=0.5)
-    _plating(H, rng, coal, hullc, -13.0, 4.0)
-    _weather(H, rng, coal, 2, -12.0, 4.0)
+    _plating(H, rng, coal, hullc, -13.0 - A, 4.0)
+    _weather(H, rng, coal, 3, -12.0 - A, 4.0)
     dz = H.dz
     for s in (-1, 1):
-        H.side(-13.6, 4.6, H.zd - 0.8, H.zd - 0.3, s, (0, 0, 0), out=0.12, th=0.1, team=True)
+        H.side(-13.6 - A, 4.6, H.zd - 0.8, H.zd - 0.3, s, (0, 0, 0), out=0.12, th=0.1, team=True)
         # hull number: two white digits near the bow
         H.side(6.0, 6.5, 1.8, 3.4, s, P.white, out=0.12)
         H.side(6.9, 7.6, 1.8, 3.4, s, P.white, out=0.12)
@@ -3492,7 +3499,7 @@ def _corvette(f, P) -> UnitModel:
         for x in (-8.2, -7.0):
             m.add(cyl_between((x, s * 5.0, dz + 0.6), (x + 0.9, s * 5.0, dz + 0.6), 0.55, 6,
                               _NV_RAFT, fragile=True))
-        H.rail(-14.0, -10.0, s, dz, _NV_GREY2, posts=2)
+        H.rail(-14.0 - A, -10.0, s, dz, _NV_GREY2, posts=5)
         H.rail(5.5, 14.0, s, H.fz, _NV_GREY2, posts=2, y=4.8)
     # the stern (section 69): the small aft gun and the mines on their rails in the
     # Mining module; a vertical launcher (Longbow aboard) or a second turret
@@ -3502,18 +3509,22 @@ def _corvette(f, P) -> UnitModel:
     aft.add(cylinder(1.0, 1.0, 6, P.gun, x=-12.3, y=0, z=dz + 1.6))
     aft.add(cyl_between((-12.3, 0, dz + 2.2), (-15.0, 0, dz + 2.4), 0.2, 4, P.gun))
     for s in (-1, 1):
-        m.add(beam((-14.4, s * 3.8, dz + 0.3), (-10.0, s * 3.8, dz + 0.3), 0.5, 0.3, P.dark,
-                   outline=False))
-        aft.add(dome(0.8, 0.8, 6, 2, P.black, x=-12.6, y=s * 3.8, z=dz + 0.4))
+        aft.add(beam((-14.4 - A, s * 3.8, dz + 0.3), (-13.4, s * 3.8, dz + 0.3), 0.5, 0.3, P.dark,
+                     outline=False))
+        for x in (-13.6 - A, -11.4 - A, -9.2 - A):              # mines waiting on the rails
+            aft.add(dome(0.8, 0.8, 6, 2, P.black, x=x, y=s * 3.8, z=dz + 0.4))
     # vertical launcher: an armoured box with 2 x 4 cell hatches and blast vents
     vls = Model()
     vls.add(box_at(-14.2, -3.4, dz, -10.2, 3.4, dz + 2.6, _NV_GREY3))
     vls.add(box_at(-14.0, -3.2, dz + 2.6, -10.4, 3.2, dz + 2.9, sup))
-    for i in range(4):
-        for j in range(2):
-            x0, y0 = -13.8 + i * 0.85, -2.9 + j * 3.0
-            vls.add(box_at(x0, y0, dz + 2.9, x0 + 0.7, y0 + 2.8, dz + 3.1,
-                           (64, 68, 70) if (i + j) % 2 else (78, 82, 84), outline=False))
+    vls_rockets = Model()               # gone while the launcher reloads (section 112)
+    for x in (-13.1, -11.3):
+        for y in (-1.6, 1.6):
+            vls.add(cylinder(0.85, 0.15, 8, P.black, x=x, y=y, z=dz + 2.9, outline=False))
+            vls_rockets.add(cylinder(0.7, 0.8, 8, (206, 208, 200), x=x, y=y, z=dz + 3.05,
+                                     outline=False))
+            vls_rockets.add(cyl_between((x, y, dz + 3.85), (x, y, dz + 5.0), 0.7, 8, P.red,
+                                        r1=0.1, outline=False))
     vls.add(box_at(-14.3, -3.5, dz + 1.0, -14.1, 3.5, dz + 1.8, P.hazard, outline=False))
     vls.add(box_at(-10.4, -1.0, dz + 2.9, -10.0, 1.0, dz + 3.3, (0, 0, 0), team=True))
     # second gun turret (the Bastion's cannon), facing aft
@@ -3534,15 +3545,11 @@ def _corvette(f, P) -> UnitModel:
                    _NV_GREY2, outline=False))
         m.add(box_at(5.2, s * 5.7 - 0.2, H.fz, 8.0, s * 5.7 + 0.2, H.fz + 0.08, P.white,
                      outline=False))
-        m.add(box_at(-14.4, s * 5.3 - 0.2, dz, 4.8, s * 5.3 + 0.2, dz + 0.08, P.white,
+        m.add(box_at(-14.4 - A, s * 5.3 - 0.2, dz, 4.8, s * 5.3 + 0.2, dz + 0.08, P.white,
                      outline=False))
     m.add(cylinder(3.7, 0.06, 12, P.hazard, x=11.0, y=0.0, z=H.fz, outline=False))
     m.add(cylinder(3.3, 0.08, 12, _NV_NONSKID, x=11.0, y=0.0, z=H.fz, outline=False))
-    # slanted missile canisters abreast of the funnel and the team panel on the bridge roof
-    for s in (-1, 1):
-        for x in (-11.4, -9.8):
-            m.add(beam((x, s * 2.2, dz + 0.8), (x + 0.3, s * 4.8, dz + 2.6), 1.1, 1.1,
-                       (196, 198, 190), outline=False))
+    # team panel on the bridge roof
     m.add(box_at(-2.6, -2.4, dz + 6.6, -0.9, 2.4, dz + 6.8, (0, 0, 0), team=True))
     # gun turret: angular shield and a single long barrel
     t = Model()
@@ -3559,13 +3566,27 @@ def _corvette(f, P) -> UnitModel:
     # longer hull (user requests): stretch the body and its outline along the ship's axis
     # only; the turret keeps its size, mount and muzzle move with the hull
     L = CORVETTE_LENGTH
-    trophy = _trophy(P, coal, -6.2 * L, 3.4, dz + 6.6)
-    return UnitModel(body=Model([m, aft]).scale(L, 1.0, 1.0), turret=t,
-                     turret_mount=(11.0 * L, 0.0),
-                     muzzle=(20.4 * L, tz + 2.35),
-                     waterline=[(x * L, y) for x, y in H.outline],
-                     variants={"vls": Model([m, vls]).scale(L, 1.0, 1.0),
-                               "turret2": Model([m, t2]).scale(L, 1.0, 1.0)},
+    x0 = (A - 6.0) * 0.5 * L            # the middle of the longer hull stays on the unit
+    m.add(cylinder(4.6, 0.06, 14, P.hazard, x=-18.6, y=0.0, z=dz, outline=False))
+    m.add(cylinder(4.2, 0.08, 14, _NV_NONSKID, x=-18.6, y=0.0, z=dz, outline=False))
+
+    def ship(*parts):
+        return Model(list(parts)).scale(L, 1.0, 1.0).move(x0, 0.0, 0.0)
+
+    def module(part, k):
+        """A module on the free aft deck, ``k`` times as large (not stretched)."""
+        return part.move(12.2, 0.0, -dz).scale(k, k, k).move(-18.6 * L + x0, 0.0, dz)
+    hull_ = ship(m)
+    launcher = Model([hull_, module(vls, 1.5)])
+    trophy = _trophy(P, coal, -6.2 * L + x0, 3.4, dz + 6.6)
+    return UnitModel(body=ship(m, aft), turret=t,
+                     turret_mount=(11.0 * L + x0, 0.0),
+                     muzzle=(20.4 * L + x0, tz + 2.35),
+                     waterline=[(x * L + x0, y) for x, y in H.outline],
+                     variants={"vls": Model([launcher, module(vls_rockets, 1.5)]),
+                               "vls_empty": launcher,
+                               "turret2": Model([hull_, module(t2, 1.5)])},
+                     lazy_variants=("vls_empty",),
                      extras={"trophy": trophy})
 
 
@@ -3686,14 +3707,20 @@ def _u_boat(f, P) -> UnitModel:
                  box_at(-1.9, -0.3, 2.0, -1.3, 0.3, 2.4, (0, 0, 0), team=True),
                  box_at(-3.0, -1.0, 0.0, 2.6, 1.0, 0.4, mix(skin, (20, 40, 46), 0.5),
                         outline=False)])
-    # a vertical rocket tube aft of the tower (section 82: the deck rocket)
-    m.add(cylinder(0.9, 1.6, 6, P.gun, x=-5.6, y=0, z=4.4))
-    m.add(cylinder(0.6, 0.3, 6, (150, 34, 28), x=-5.6, y=0, z=6.0))
+    # a vertical rocket tube aft of the tower (section 82: the deck rocket), only once it is
+    # fitted; the rocket's nose looks out of it while it is loaded (section 112)
+    tube = Model([cylinder(1.3, 1.8, 8, P.gun, x=-6.0, y=0, z=4.4),
+                  cylinder(1.0, 0.1, 8, P.black, x=-6.0, y=0, z=6.2, outline=False)])
+    nose = Model([cylinder(0.85, 1.0, 8, (206, 208, 200), x=-6.0, y=0, z=6.3, outline=False),
+                  cyl_between((-6.0, 0, 7.3), (-6.0, 0, 8.9), 0.85, 8, P.red, r1=0.1,
+                              outline=False)])
     # 30 % larger than first built (user request)
     S = U_BOAT_SCALE
     return UnitModel(body=m.scale(S, S, S), muzzle=(20.0 * S, 3.4 * S),
                      waterline=[(x * S, y * S) for x, y in outline],
-                     variants={"sub": sub.scale(S, S, S)}, lazy_variants=("sub",))
+                     variants={"sub": sub.scale(S, S, S)}, lazy_variants=("sub",),
+                     extras={"tube": tube.scale(S, S, S),
+                             "rocket": Model([tube, nose]).scale(S, S, S)})
 
 
 def _speed_boat(f, P) -> UnitModel:
@@ -6478,7 +6505,9 @@ def _science_center(f, P):
 #: launcher: "idle" (no missile), "load0".."load4" (the missile on the
 #: erector, raised further as it loads) and "ready" (upright, doors open)
 LAUNCHER_STAGES = {"idle": 0.0, "load0": 0.0, "load1": 0.3, "load2": 0.6, "load3": 0.9,
-                   "load4": 1.2, "ready": math.pi / 2}
+                   "load4": 1.2, "ready": math.pi / 2,
+                   # after a launch the empty erector stays up, then sinks (section 112)
+                   "fired": math.pi / 2, "lower2": 1.05, "lower1": 0.5}
 
 
 def launcher_stage(state: str, progress: float) -> str:
@@ -6533,7 +6562,7 @@ def _launcher_overlay(P, coal: bool, stage: str) -> Model:
         e.add(box_at(x - 0.8, -2.6, 1.2, x + 0.8, 2.6, 2.0, P.dark))
     e.add(box_at(-36.8, -5.0, 0.0, -35.2, 5.0, 2.2, P.hazard))        # end plate
     e.add(box_at(-1.0, -4.9, -0.4, 1.0, 4.9, 2.6, P.gun))             # hinge block
-    if stage != "idle":
+    if stage.startswith("load") or stage == "ready":
         e.add(_cruise_missile(P, coal).move(-1.2, 0.0, 4.4))
     if stage == "ready":
         for y in (-4.6, 4.6):
@@ -6550,7 +6579,7 @@ def _launcher_overlay(P, coal: bool, stage: str) -> Model:
     # pit doors in front of the hinge: closed until the missile stands up
     door = P.concrete3 if coal else P.rust2
     x0, x1 = hx - 1.0, hx + 9.6
-    if stage == "ready":
+    if stage in ("ready", "fired"):
         for y0, y1 in ((hy - 6.6, hy - 5.8), (hy + 5.8, hy + 6.6)):
             out.add(box_at(x0, y0, 1.4, x1, y1, 8.4, door))
     else:
@@ -6589,13 +6618,16 @@ def _missile_launcher(f, P):
     m.add(cylinder(0.35, 12, 4, P.metal2, x=6, y=6, z=12.2, fragile=True))
     m.add(box(1.0, 1.0, 1.0, P.red, x=6, y=6, z=24.2, emissive=True, fragile=True))
     m.add(_dish(3.2, P.metal2, P.white, P.gun).rot_y(-0.7).move(20, 10, 12.4))
-    # propellant tanks (back right) with their hoses to the pit
-    tank = P.white if coal else P.metal
-    for y in (8.0, 19.0):
-        m.add(box_at(34, y - 3.5, 1.2, 62, y + 3.5, 2.6, P.gun))
-        m.add(cyl_between((35.0, y, 6.4), (61.0, y, 6.4), 4.0, 10, tank))
-        m.add(cyl_between((47.0, y, 6.4), (49.0, y, 6.4), 4.1, 10, (0, 0, 0), team=True))
-        m.add(cyl_between((34.0, y, 6.4), (35.0, y, 6.4), 3.0, 10, P.metal2))
+    # propellant tanks (back right) with their hoses to the pit: upright and squat, so
+    # that nobody takes them for missiles lying on the pad (section 112)
+    tank = P.main if coal else P.metal
+    m.add(box_at(33, 3.0, 1.2, 62.5, 23.0, 2.4, P.gun))
+    for x, y in ((40.5, 8.5), (54.5, 8.5), (40.5, 18.0), (54.5, 18.0)):
+        m.add(cylinder(4.3, 6.0, 12, tank, x=x, y=y, z=2.4))
+        m.add(cylinder(4.4, 1.0, 12, P.hazard, x=x, y=y, z=5.4, outline=False))
+        m.add(dome(4.3, 1.8, 12, 2, tank, x=x, y=y, z=8.4))
+        m.add(cylinder(0.9, 0.8, 6, P.metal2, x=x, y=y, z=10.0, outline=False))
+    m.add(cyl_between((40.5, 13.2, 9.0), (54.5, 13.2, 9.0), 0.6, 6, P.metal2))
     m.add(cyl_between((58.0, 23.0, 3.0), (hx + 6.0, hy - 7.0, 1.8), 0.7, 6, P.black))
     m.add(cyl_between((40.0, 23.0, 3.0), (hx - 14.0, hy - 5.0, 3.0), 0.7, 6, P.black))
     # spare missile crate (front left) and a floodlight mast

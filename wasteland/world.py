@@ -4596,11 +4596,15 @@ class World(StormMixin, BridgeMixin):
                 if e.kind == "unit" and e.carried is not None
                 and (pid is None or e.owner == pid)]
 
+    def salvo_scatter_px(self, sd) -> float:
+        """Radius a rocket salvo scatters over: larger in a sandstorm (section 112)."""
+        return sd.scatter_px * (data.STORM_SALVO_SCATTER_MULT if self.storm_on else 1.0)
+
     def fire_salvo_rocket(self, truck: Unit, x: float, y: float) -> None:
         """Launch one salvo rocket at a random point of the area around (x, y)."""
         sd = truck.defn.salvo
         w = data.WEAPONS[sd.weapon]
-        r = sd.scatter_px * math.sqrt(self.rng.random())
+        r = self.salvo_scatter_px(sd) * math.sqrt(self.rng.random())
         a = self.rng.random() * 2 * math.pi
         tx, ty = self.clamp_point(x + math.cos(a) * r, y + math.sin(a) * r)
         ang = truck.turret_angle if truck.has_turret else truck.angle
@@ -7385,7 +7389,7 @@ class World(StormMixin, BridgeMixin):
                 "firing": u.order == "salvo" and u.salvo_left < sd.count,
                 "moving": u.order == "salvo" and u.salvo_left >= sd.count,
                 "left": u.salvo_left, "count": sd.count,
-                "range": sd.range_px, "radius": sd.scatter_px,
+                "range": sd.range_px, "radius": self.salvo_scatter_px(sd),
             }
         if d.bomb_load is not None or d.can_transport:
             v = u.carried

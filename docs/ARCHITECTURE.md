@@ -6691,3 +6691,33 @@ Tests: `tests/test_v110_longbow.py`.
 shell flies 50 % faster: 690 px/s (was 460). It stays unguided: it hits what stands where it lands.
 
 Tests: `tests/test_v111_bastion_shell.py`.
+
+## 112. Fired rockets leave their launcher, booster sounds
+Request: the rockets of the Longbow, the ships and the cruise missile launcher "are still there when
+are fired"; the start sound should let you hear the booster. Drawing and sound only.
+Tests: `tests/test_v112_rockets_away.py`.
+
+- `WorldRenderer._rocket_away(u, ids)`: one of the weapons `ids` is reloading (the new rocket is
+  drawn `ROCKET_LOADED` s before the next shot). It picks the Longbow's turret `empty`, the
+  Corvette's body `vls_empty` and the U-Boat's extra `tube` instead of `rocket`.
+- The Corvette without a Longbow on deck shows no rockets, the U-Boat no tube before its upgrade.
+- **Missile launcher**: after a launch the empty erector stays upright (`fired`), then sinks
+  (`lower2`, `lower1`). The view keeps the time itself (`_erector_up`), nothing is saved. The two
+  white tanks lying on the pad looked like missiles; they are four upright olive tanks now.
+- **Fire and stream** (request: "show a rocket stream and fire at start"):
+  `Effects.rocket_ignition` (jet of fire and smoke out of the tail; rolling over the deck for a
+  vertical tube), `Effects._rocket_stream` (fire for the first `BOOST_PX` and in the vertical
+  climb, white smoke all the way) and `WorldRenderer._draw_jet` (flickering tail flame), scaled per
+  weapon by `effects.ROCKET_JET`. The cruise missile pours fire onto its pad and trails it for
+  3 x `BOOST_PX`. `effects.launch_shift` draws a Corvette's rocket from its stern module and the
+  missile from its rail; the simulation is unchanged.
+- **Longer Corvette** (request: 30% longer, room for a second turret or launcher):
+  `models.CORVETTE_AFT` adds free deck at the stern only; the modules stand there 1.5x as large and
+  unstretched. Muzzle flashes start at the bow gun or the stern module
+  (`effects._CORVETTE_GUNS`). Its hit `radius` grew from 16 to 17; ranges and speed did not change.
+- **Sound**: `_booster` (swell, full thrust, flying off; ragged lows and crackle) and `_boosted`
+  (igniter, then the booster) make `rocket`, `guided_rocket`, `heavy_rocket` and `missile_launch`.
+- **Screamer Truck salvo** (request: "range is 30% higher now"): `SalvoDef.range` 12 -> 15.6 tiles.
+- **Screamer salvo in a sandstorm** (request: "no effect on the range, but on the precision so the
+  area increases"): the range stays 15.6 tiles; `World.salvo_scatter_px` doubles the radius the
+  rockets scatter over (`STORM_SALVO_SCATTER_MULT`, 1.6 -> 3.2 tiles), and so the target circle.
