@@ -35,14 +35,14 @@ CANYON_CELL = (13.0, 0.075)
 CANYON_HALF = (3.6, 4.6)
 CANYON_OPEN = 0.16
 #: crater: ring radius and thickness as shares of the map size, half width of a gap (tiles)
-CRATER_R = 0.25
-CRATER_WALL = 0.055
+CRATER_R = 0.29
+CRATER_WALL = 0.09
 CRATER_GAP = 4.2
 #: city: half its width as a share of the map size (so 38 to 44 % of the map across)
 CITY_HALF = (0.19, 0.22)
 #: riverbed: half width of the bed (tiles, plus a share of the map size), thickness of the bank
-BED_HALF = (3.6, 0.03)
-BED_BANK = (2.8, 6.0)
+BED_HALF = (4.6, 0.036)
+BED_BANK = (3.4, 5.6)
 
 #: routes: width (tiles) of a narrow pass and of an open flank
 PASS_WIDTH = (3.4, 4.2)
@@ -274,12 +274,32 @@ def _crater(g, rng: random.Random) -> None:
         _foothills(g, rng, made)
         return
     R = CRATER_R * n
-    wall = max(4.0, CRATER_WALL * n)
+    wall = max(5.5, CRATER_WALL * n)
+    # a lake in the middle fills the crater: the ring stands round it (mean radius of the lake)
+    shore = []
+    for j in range(16):
+        ca, sa, r = math.cos(math.tau * j / 16), math.sin(math.tau * j / 16), 0
+        while r < c - 1 and kw[int(c + sa * r) * n + int(c + ca * r)]:
+            r += 1
+        shore.append(r)
+    if min(shore) > 0.1 * n:
+        R = max(R, sum(shore) / 16.0 + 0.5 * wall + 2.5)
     # (the ring keeps clear of the bases: a small map gets a smaller crater)
     dmin = min(math.hypot(g.start_centre(p)[0] - c, g.start_centre(p)[1] - c)
                for p in range(g.np))
-    R = min(R, dmin - BASE_BOWL + 1.0 - wall)
-    gaps = 2 * k if math.tau * R / (2 * k) >= 5.0 * CRATER_GAP else k
+    room = dmin - BASE_BOWL + 1.0
+    if R + 0.6 * wall > room:
+        wall = max(5.5, min(wall, 0.28 * room))
+        R = min(R, room - 0.6 * wall)
+    if any(kw):                     # ... and out of the way of the rivers and lakes
+        def wet(R1: float) -> int:
+            return sum(kw[int(c + math.sin(a) * q) * n + int(c + math.cos(a) * q)]
+                       for a in (math.tau * j / 96 for j in range(96))
+                       for q in (R1 - 0.5 * wall, R1, R1 + 0.5 * wall))
+        R = min((R + d for d in range(-9, 10) if 12.0 <= R + d <= max(R, room - 0.6 * wall)),
+                key=lambda q: (wet(q) + 2.0 * abs(q - R), q), default=R)
+    # (four bases: the railways come in between them, through the narrow gaps)
+    gaps = 2 * k if k == 4 or math.tau * R / (2 * k) >= 5.0 * CRATER_GAP else k
     _crater_ring(g, c, c, R, wall, a0, k, gaps, CRATER_GAP if k < 5 else CRATER_GAP * 0.8, wob,
                  thick, made)
     _foothills(g, rng, made)
@@ -306,8 +326,8 @@ def _crater_ring(g, cx: float, cy: float, R: float, wall: float, a0: float, k: i
             if r > out or kw[i]:
                 continue
             a = math.atan2(dy, dx) - a0
-            rr = R * (1.0 + 0.05 * _wob(wob, k * a)) + (warp[i] - 0.5) * 3.0
-            w = wall * (1.0 + 0.3 * _wob(thick, k * a)) + (det[i] - 0.5) * 2.6
+            rr = R * (1.0 + 0.03 * _wob(wob, k * a)) + (warp[i] - 0.5) * 2.0
+            w = wall * (1.0 + 0.2 * _wob(thick, k * a)) + (det[i] - 0.5) * 2.6
             # distance (tiles) to the nearest gap's middle line
             ga = a * gaps / math.tau
             near = round(ga)
@@ -323,12 +343,13 @@ def _crater_ring(g, cx: float, cy: float, R: float, wall: float, a0: float, k: i
                     t[i] = DIRT
                 elif t[i] == ROCK and q > -0.6 * R:
                     t[i] = SAND
-                if t[i] == SAND and det[i] > 0.66 - 0.25 * (1.0 + q / R):
+                # (a pan of sand in the middle, brown towards the wall)
+                if t[i] == SAND and 0.6 * det[i] + 0.4 * warp[i] > 0.75 - 0.5 * (1.0 + q / R):
                     t[i] = DIRT
-            elif q < 1.6 * wall:                # the thrown out rock: thinner further out
+            elif q < 1.1 * wall:                # the thrown out rock: thinner further out
                 if t[i] == MOUNTAIN and off < gw + 3.0:
                     t[i] = ROCK
-                elif t[i] in (SAND, DIRT) and det[i] > 0.42 + 0.3 * q / wall:
+                elif t[i] in (SAND, DIRT) and det[i] > 0.36 + 0.4 * q / wall:
                     t[i] = ROCK
             if r < rr + w * 0.5 + 1.0:
                 g.theme_keep[i] = 1
@@ -387,7 +408,8 @@ def _riverbed(g, rng: random.Random) -> None:
     n, t, kw = g.n, g.t, g.keep_water
     c = n / 2.0
     k, exact = symmetry(g)
-    half = BED_HALF[0] + BED_HALF[1] * n
+    # (more arms leave less room each)
+    half = (BED_HALF[0] + BED_HALF[1] * n) * (1.0 if k < 4 else 0.88 if k == 4 else 0.75)
     spokes = [p for p in getattr(g, "river_spokes", ()) if len(p) > 20]
     lines: List[List[Point]] = []
     if spokes:
@@ -412,7 +434,7 @@ def _riverbed(g, rng: random.Random) -> None:
         ux, uy = ux * ca - uy * sa, ux * sa + uy * ca
         w1, w2 = (rng.uniform(0.34, 0.5) * n, rng.uniform(0.16, 0.24) * n)
         p1, p2 = rng.uniform(0.0, math.tau), rng.uniform(0.0, math.tau)
-        amp = min(0.075 * n, 11.0)
+        amp = min(0.1 * n, 15.0) if k < 5 else min(0.06 * n, 9.0)
         base: List[Point] = []
         s = 0.0
         while s <= s1:
@@ -425,7 +447,7 @@ def _riverbed(g, rng: random.Random) -> None:
     short = min(sum(1 for x, y in p if 0 <= x < n and 0 <= y < n) for p in lines) or 1
     # the fords (points along every line), the same on every copy; High water: at the planned
     # bridges
-    fords = [0] + [int(short * f) for f in ((0.35, 0.7) if spokes else (0.52,) if short < 60
+    fords = [0] + [int(short * f) for f in ((0.35, 0.7) if spokes else (0.52,) if short < 90
                                             else (0.38, 0.72))]
     if g.water == "islands":            # (their lines start off the map)
         mid = int(0.8 * n)
@@ -474,7 +496,7 @@ def _riverbed(g, rng: random.Random) -> None:
             else:                       # brown silt with bars of sand
                 t[i] = (SAND if d > wet_r + 0.5 and abs((d if left else -d) - bar) < 1.8 + dt
                         else DIRT)
-        elif (d <= h + w and gap > 3.4 + (d - h) * 0.5 and t[i] != WATER
+        elif (d <= h + w and gap > 2.9 + (d - h) * 0.4 and t[i] != WATER
               and g.dist_to_starts(x, y) > BASE_BOWL + 1.0):
             t[i] = MOUNTAIN
             made.append(i)

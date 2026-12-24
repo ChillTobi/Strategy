@@ -10,7 +10,7 @@ import pytest
 from wasteland import mapscenery, terrain
 from wasteland.mapgen import (BRIDGE, CLIFF, DIRT, MOUNTAIN, OIL, PASSABLE_TILES, RAMP, ROCK, RUIN, SAND,
                               SCENERY_DUNE, SCENERY_FOREST, SCENERY_SPEED, SCENERY_WRECKS, SPEED_MULT,
-                              WATER, GameMap)
+                              WATER, GameMap, variant_seed)
 from wasteland.settings import TILE
 
 CASES = [(11, "medium", 2, "mixed", "normal"), (12, "large", 2, "open", "normal"),
@@ -46,7 +46,11 @@ def test_it_is_deterministic_and_changes_only_the_overlay(maps):
         before = (bytes(m.tiles), bytes(m.levels), list(m.heights), bytes(m.rail), list(m.barrels))
         old = bytes(m.scenery)
         m.scenery = bytearray(len(old))
+        # (a candidate map is built with a seed of its own, see GameMap._build)
+        given = m.seed, m.variant
+        m.seed, m.variant = variant_seed(*given), 0
         mapscenery.place_scenery(m)
+        m.seed, m.variant = given
         assert bytes(m.scenery) == old and any(old)
         assert before == (bytes(m.tiles), bytes(m.levels), list(m.heights), bytes(m.rail),
                           list(m.barrels))
@@ -190,14 +194,84 @@ def test_no_decal_of_the_old_scatter_stands_on_scenery(maps):
 
 
 def test_preview_and_minimap_show_it(maps):
+    """As a few broad, soft tints: only on and next to scenery, not on the smallest patches."""
     from wasteland.preview import _shaded_tiles
     m = maps[1]
+    n = m.width
     p = _plain(m)
-    a, b = _shaded_tiles(m), _shaded_tiles(p)
-    for x in range(m.width):
-        for y in range(m.height):
-            assert (a.get_at((x, y)) != b.get_at((x, y))) == bool(m.scenery[y * m.width + x])
-    size = m.width
-    mm, mp = (terrain.TerrainRenderer(q).minimap_base(size) for q in (m, p))
-    x, y, _v = _tiles(m, SCENERY_DUNE)[0]
-    assert mm.get_at((x, y)) != mp.get_at((x, y))
+    pics = [[_shaded_tiles(q) for q in (m, p)],
+            [terrain.TerrainRenderer(q).minimap_base(n) for q in (m, p)]]
+    for a, b in pics:
+        on = off = 0
+        for y in range(n):
+            for x in range(n):
+                ca, cb = a.get_at((x, y)), b.get_at((x, y))
+                assert max(abs(ca[k] - cb[k]) for k in range(3)) < 48       # (calm)
+                if ca == cb:
+                    continue
+                near = any(any(m.scenery[yy * n + max(0, x - 2):yy * n + x + 3])
+                           for yy in range(max(0, y - 2), min(n, y + 3)))
+                if m.scenery[y * n + x]:
+                    on += 1
+                else:
+                    off += 1
+                    # (the minimap's oil markers are drawn on both)
+                    assert near and m.tiles[y * n + x] in terrain.OPEN_GROUND
+        assert on > 0.5 * len(_tiles(m)) and off < 1.2 * on
+
+
+def test_every_kind_has_its_own_tint(maps):
+    for kind in (SCENERY_DUNE, SCENERY_FOREST, SCENERY_WRECKS):
+        m = GameMap(24, 24, 1)
+        m.tiles[:] = bytes([SAND]) * (24 * 24)
+        plain = terrain.ground_colors(m)
+        assert set(plain) == {terrain.MINIMAP_COLORS[SAND]}
+        for y in range(8, 16):
+            m.scenery[y * 24 + 8:y * 24 + 16] = bytes([kind]) * 8
+        got = terrain.ground_colors(m)
+        lum = sum(got[12 * 24 + 12]) - sum(plain[0])
+        assert lum > 20 if kind == SCENERY_DUNE else lum < -60
+        assert got[0] == plain[0]
+
+
+def test_dry_bed_is_clay_in_every_picture():
+    from wasteland.preview import _shaded_tiles
+    m = GameMap.generate(3, "medium", 2, map_type="riverbed", generator=8)
+    n = m.width
+    dry = GameMap.generate(3, "medium", 2, map_type="riverbed", generator=8)
+    dry.dry_bed = None
+    a, b = _shaded_tiles(m), _shaded_tiles(dry)
+    for y in range(n):
+        for x in range(n):
+            i = y * n + x
+            clay = m.dry_bed[i] and m.tiles[i] in terrain.OPEN_GROUND
+            assert (a.get_at((x, y)) != b.get_at((x, y))) == bool(clay)
+    ta, tb = terrain.TerrainRenderer(m), terrain.TerrainRenderer(dry)
+    assert "clay" in ta.tex and "clay" not in tb.tex
+    # deep in the bed the ground is paler and greyer; far from it not a pixel changes
+    x, y = next((x, y) for y in range(8, n - 8) for x in range(8, n - 8)
+                if all(m.dry_bed[(y + j) * n + x + k] and m.tiles[(y + j) * n + x + k] == DIRT
+                       for j in (-2, 0, 2) for k in (-2, 0, 2)))
+    va, vb = _view(ta, x, y), _view(tb, x, y)
+    assert sum(va) > 1.2 * sum(vb)
+    assert sum(va[0::3]) / sum(va[2::3]) < sum(vb[0::3]) / sum(vb[2::3])
+    x, y = next((x, y) for y in range(6, n - 6) for x in range(6, n - 6)
+                if not any(any(m.dry_bed[(y + j) * n + x - 6:(y + j) * n + x + 7])
+                           for j in range(-6, 7)))
+    assert _view(ta, x, y) == _view(tb, x, y)
+
+
+def test_clay_runs_on_across_a_chunk_border():
+    m = GameMap.generate(3, "medium", 2, map_type="riverbed", generator=8)
+    tr = terrain.TerrainRenderer(m)
+    n = m.width
+    ct = terrain.CT
+    # a border column in the middle of the bed: the step over it is no bigger than beside it
+    x, y = next((x, y) for x in range(ct, n - ct, ct) for y in range(8, n - 8)
+                if all(m.dry_bed[(y + j) * n + x + k] and m.tiles[(y + j) * n + x + k] == DIRT
+                       for j in (-1, 0, 1) for k in (-2, -1, 0, 1, 2)))
+    s = pygame.Surface((64, 32))
+    tr.draw(s, x * TILE - 32, y * TILE, s.get_rect())
+    step = [sum(abs(sum(s.get_at((c, r))[:3]) - sum(s.get_at((c + 1, r))[:3])) for r in range(32))
+            for c in range(63)]
+    assert step[31] <= max(step[:28] + step[36:])

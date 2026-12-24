@@ -112,7 +112,8 @@ def test_mountain_map_had_one_way_and_has_more_now():
 
 
 def test_mountain_maps_keep_their_mountains():
-    for size, players, lo in (("small", 2, 0.14), ("medium", 4, 0.17), ("large", 2, 0.17)):
+    # (the fairness check picks other candidates than the first: a little under its 17 %)
+    for size, players, lo in (("small", 2, 0.14), ("medium", 4, 0.14), ("large", 2, 0.17)):
         got = [gen(s, size, players, "mountain").tiles.count(MOUNTAIN) for s in range(4)]
         n = gen(0, size, players, "mountain").width
         assert sum(got) / len(got) / n / n > lo
@@ -149,7 +150,7 @@ def _generators(monkeypatch):
 @pytest.mark.parametrize("players", (2, 4, 5))
 def test_routes_are_turned_copies(monkeypatch, players):
     seen = _generators(monkeypatch)
-    m = GameMap.generate(9, "large", players, map_type="mixed", generator=8)
+    m = GameMap.generate(9, "large", players, map_type="mixed", generator=8, variant=0)
     g = seen[-1]
     c = m.width / 2.0
     k = 2 if players == 2 else players
@@ -169,7 +170,7 @@ def test_routes_are_turned_copies(monkeypatch, players):
 def test_no_plateau_or_landmark_across_a_route(monkeypatch):
     seen = _generators(monkeypatch)
     for players in (2, 3):
-        m = GameMap.generate(11, "large", players, map_type="mountain", generator=8)
+        m = GameMap.generate(11, "large", players, map_type="mountain", generator=8, variant=0)
         mask = seen[-1].route_mask
         for lm in m.landmarks:
             if lm.kind != "nuclear":
@@ -190,11 +191,25 @@ def test_canyon_shape():
 def test_crater_shape():
     for players in (2, 4):
         m = gen(3, "large", players, "crater")
-        ring = share(m, (MOUNTAIN,), 0.21, 0.29)
-        assert ring > 0.35                                      # the wall
-        assert ring < 0.85                                      # ... with gaps
-        assert share(m, (MOUNTAIN,), 0.0, 0.18) < 0.02          # open inside
-        assert share(m, (SAND, DIRT), 0.06, 0.18) > 0.6
+        ring = share(m, (MOUNTAIN,), 0.26, 0.32)
+        assert ring > 0.5                                       # a massive wall
+        assert ring < 0.9                                       # ... with gaps
+        assert share(m, (MOUNTAIN,), 0.0, 0.22) < 0.02          # open inside
+        assert share(m, (SAND, DIRT), 0.06, 0.2) > 0.6
+        # the wall stands in every direction but the gaps, and no gap is wide
+        n = m.width
+        wall = [any(m.tiles[int(n / 2 + math.sin(a) * r) * n + int(n / 2 + math.cos(a) * r)] == MOUNTAIN
+                    for r in range(int(0.22 * n), int(0.37 * n)))
+                for a in (math.tau * j / 120 for j in range(120))]
+        assert sum(wall) > 78
+        assert "0" * 14 not in "".join("01"[v] for v in wall * 2)
+
+
+def test_crater_ring_stands_round_a_central_lake():
+    m = gen(31, "large", 2, "crater", "lakes")
+    n = m.width
+    assert m.tiles.count(MOUNTAIN) > 0.05 * n * n
+    assert share(m, (MOUNTAIN,), 0.24, 0.36) > 0.35
 
 
 def test_big_city_shape():
@@ -230,6 +245,29 @@ def test_riverbed_shape():
     assert banked > 0.5 * len(lines)
 
 
+def test_dry_bed_runs_from_edge_to_edge():
+    """``GameMap.dry_bed``: one broad bed, open ground all along, of riverbed maps alone."""
+    for size, players in (("medium", 2), ("large", 2), ("medium", 4)):
+        m = gen(3, size, players, "riverbed")
+        n, bed = m.width, m.dry_bed
+        first = next(i for i in range(n * n) if bed[i])
+        todo, seen = [first], {first}
+        for i in todo:
+            for j in (i - 1, i + 1, i - n, i + n):
+                if 0 <= j < n * n and abs(j % n - i % n) < 2 and bed[j] and j not in seen:
+                    seen.add(j)
+                    todo.append(j)
+        assert len(seen) == sum(bed) and 0.1 < len(seen) / n / n < 0.45
+        edges = sum(any(e) for e in ((i < n for i in seen), (i >= n * n - n for i in seen),
+                                     (i % n == 0 for i in seen), (i % n == n - 1 for i in seen)))
+        assert edges >= 2
+        assert sum(m.tiles[i] in PASSABLE_TILES for i in seen) > 0.85 * len(seen)
+        # broad: a disc of 5 tiles and more fits all along (half of the bed lies deep inside)
+        assert sum(all(q in seen for q in (i - 3, i + 3, i - 3 * n, i + 3 * n)) for i in seen) \
+            > 0.5 * len(seen)
+    assert gen(1, "small", 2, "crater").dry_bed is None
+
+
 def test_themes_need_generator_8():
     a = GameMap.generate(4, "small", 2, map_type="crater", generator=7)
     b = GameMap.generate(4, "small", 2, map_type="mixed", generator=7)
@@ -252,5 +290,6 @@ def test_the_water_network_is_never_filled(monkeypatch, water):
         assert seen["wet"] and all(g.t[i] == WATER for i in seen["wet"])
     monkeypatch.setattr(mapgen, "carve_routes", check)
     for map_type in MAP_THEMES + ("mixed",):
-        GameMap.generate(8, "medium", 2, map_type=map_type, water=water, generator=8)
+        GameMap.generate(8, "medium", 2, map_type=map_type, water=water, generator=8,
+                         variant=0)
     assert len(gens) == 5
