@@ -667,7 +667,7 @@ def test_medic_upgrade_in_the_barracks_panel(app):
     bar = place(w, "barracks", (c[0] - 7, c[1] - 4))
     select(app, [bar])
     res = [b for b in g.hud.buttons if b.kind == "research"]
-    assert [b.role for b in res] == ["medic_training"]
+    assert [b.role for b in res] == ["medic_training", "special_forces"]
     assert res[0].state == "locked" and "Science Center" in res[0].reason
     click(app, res[0].rect.center)
     assert not bar.research

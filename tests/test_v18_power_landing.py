@@ -10,7 +10,7 @@ from wasteland import data
 from tests.test_v3_air import arena, enemy_alive, run, T
 
 
-def test_repair_station_repairs_on_low_power():
+def test_repair_station_stops_on_low_power():
     w = arena()
     enemy_alive(w)
     st = w.spawn_building(0, "repair_station", 20, 20)
@@ -22,7 +22,7 @@ def test_repair_station_repairs_on_low_power():
     assert w.players[0].low_power
     h0 = tank.hp
     assert w.repair_step(st, tank, 1.0)
-    assert tank.hp > h0                              # repaired at the low-power rate, not stopped
+    assert tank.hp == h0                             # section 114: stopped
 
 
 def test_pad_landing_puts_the_skids_on_the_pad():

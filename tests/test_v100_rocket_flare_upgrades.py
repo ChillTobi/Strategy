@@ -17,7 +17,7 @@ from tests.test_v51_corvette_uboat_mines import _sea, _ship, _world
 
 def test_definitions():
     r, f = data.upgrade_def("raiders", "deck_rocket"), data.upgrade_def("raiders", "flares")
-    assert r.available and r.researched_at == "science_center"
+    assert r.available and r.researched_at == "harbor"
     assert f.available and f.researched_at == "airfield"
     assert "flares" in data.building_def("raiders", "airfield").researches
     assert not {"deck_rocket", "flares"} & set(data.faction_upgrades("coalition"))

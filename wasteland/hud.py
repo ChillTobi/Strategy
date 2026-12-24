@@ -1308,7 +1308,7 @@ class Sidebar:
         elif t == "insufficient_oil":
             self.notify("Insufficient oil", "warn")
         elif t == "low_power":
-            self.notify("Low power - build more power plants", "warn")
+            self.notify("Low power - no repairs, slow production and resupply", "warn")
         elif t == "gunship_divert":
             self.notify(f"{self._uname(pid, ev.get('role', 'gunship'))} low on fuel - landing in "
                         "the open", "bad")
@@ -3662,7 +3662,7 @@ class Sidebar:
                           "enemy ship that comes close (U-Boats too) and hurt every ship in "
                           "the blast. Radar detection (a Main Dock or main building detector) "
                           "shows enemy mines for a while.", T))
-            lines.append((f"{key}Needs the Sea Mines upgrade (Science Center) and the Mining "
+            lines.append((f"{key}Needs the Sea Mines upgrade (Main Dock) and the Mining "
                           f"module. RELOAD at the Main Dock: {data.MINE_RELOAD_COST} oil per "
                           "mine (it waits while the oil is short).", D))
             return "Lay mine"
@@ -4885,7 +4885,8 @@ class Sidebar:
             lines.append(("Parked on the repair pad", Theme.GOOD))
         elif rp and rp.get("state"):
             text_, col = {"waiting": ("Waiting for the repair pad", Theme.AMBER),
-                          "no_oil": ("Repair paused - no oil", Theme.BAD)}.get(
+                          "no_oil": ("Repair paused - no oil", Theme.BAD),
+                          "no_power": ("Repair paused - no power", Theme.BAD)}.get(
                 rp["state"], ("Heading to repair", Theme.AMBER))
             lines.append((text_, col))
         sl_ = st.get("sell")

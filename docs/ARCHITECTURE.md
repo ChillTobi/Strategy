@@ -6721,3 +6721,16 @@ Tests: `tests/test_v112_rockets_away.py`.
 - **Screamer salvo in a sandstorm** (request: "no effect on the range, but on the precision so the
   area increases"): the range stays 15.6 tiles; `World.salvo_scatter_px` doubles the radius the
   rockets scatter over (`STORM_SALVO_SCATTER_MULT`, 1.6 -> 3.2 tiles), and so the target circle.
+
+## 113. Where upgrades are researched
+
+* Special Force Training: Barracks, needs a Com Station, 2500 oil (was Science Center, 2000).
+* Sea Mines and Deck Rocket Launcher: Main Dock, need a Science Center (were researched there). Both cost 3000 (Sea Mines was 2000, the launcher 1500).
+All three take 90 s.
+
+## 114. Low power
+
+`LOW_POWER_PRODUCTION_FACTOR` and `LOW_POWER_RESUPPLY_FACTOR` (both 1/3); no repair on a repair
+station (repair state `no_power`) or an airfield; `World.deep_field_stalled` stops a rig on a deep
+field below `LOW_POWER_DEEP_FIELD_MIN` of its capacity. Tower fire, Com Station recon and radar were
+already off. The cruise missile still loads at half speed. Tests: `tests/test_v114_low_power.py`.

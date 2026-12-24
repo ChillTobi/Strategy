@@ -87,9 +87,12 @@ mountains are extruded, and everything casts shadows.
   Barrels are fragile: shells, bullets, fire and burning wrecks set them
   off, and a big one blows up nearby units and buildings, and its
   neighbours too.
-* **Energy**: power plants supply energy. On low power, production in
-  buildings that consume energy runs at half speed and the cannon and flak
-  towers stop firing. The main building,
+* **Energy**: power plants supply energy. **On low power** the cannon and flak
+  towers stop firing, repair stations and airfields stop repairing, vehicles,
+  aircraft and ships take three times as long to build, ammunition and fuel
+  take three times as long to resupply, the Com Station's recon and minimap
+  are off, and a **deep oil field below half** of its reserve cannot be pumped.
+  Barracks are not affected. The main building,
   the barracks and light towers need no energy. Every other energy consumer
   can be **switched off** (DISABLE) to save power.
 * **Weather: sandstorms** (New Game option *Weather: Sandstorms*): after
@@ -849,7 +852,7 @@ sits the storm out.
 * Right-click your **repair station** with damaged vehicles or helicopters
   selected. They are repaired one at a time on the pad (helicopters hover
   over it), which costs a little oil, and go back to where they were
-  afterwards. Low power halves the repair speed. With no oil the repair
+  afterwards. On low power or with no oil the repair
   stops; after 20 seconds without oil the units give up and leave the pad.
 * **Sell** buildings you no longer need (80% back), and park worn-out
   vehicles on the repair pad to sell them.
@@ -975,13 +978,13 @@ cancelled research is refunded in full.
 | Hollow Point Load (Raiders only) | science center | 1500 | 90 s | the Scrap Crawler's rocket pods do +40 % to heavy and +15 % to medium armour, nothing extra to light |
 | Uranium Ammunition (Raiders only) | science center | 1800 | 75 s | +10 % damage for all Raiders machine guns, autocannons and cannons (not rockets) |
 | Advanced Artillery Shells (Coalition only) | science center | 2500 | 75 s | unlocks the SHELL button (`/`) on the Artillery: **long-range shells** (+50 % range, -15 % damage, no blast, tighter on sniper marks, mark reach x3) or **blast shells** (+15 % blast damage, +10 % blast radius) |
-| Sea Mines (Coalition only) | science center | 2000 | 60 s | unlocks LAY MINE on the Corvette (it carries 3 mines; when they are used up it must sail back to an own Main Dock - RELOAD, `R` - which loads one mine every 2.5 s for 500 oil each, waiting while the oil runs short; Mining module only): mines are invisible to the enemy, blow up as soon as an enemy ship (U-Boats too) comes within 2 tiles, hurt every ship in the blast (up to 260 damage, 3 tiles) and show up under radar detection (main building / Harbor detector) |
+| Sea Mines (Coalition only) | dock (needs science center) | 3000 | 90 s | unlocks LAY MINE on the Corvette (it carries 3 mines; when they are used up it must sail back to an own Main Dock - RELOAD, `R` - which loads one mine every 2.5 s for 500 oil each, waiting while the oil runs short; Mining module only): mines are invisible to the enemy, blow up as soon as an enemy ship (U-Boats too) comes within 2 tiles, hurt every ship in the blast (up to 260 damage, 3 tiles) and show up under radar detection (main building / Harbor detector) |
 | Drill Improvement | science center | 3000 | 45 s | oil rigs on deep oil fields pump 60% more |
 | Recon Drop | science center | 800 | 40 s | every Hawk carries one recon scanner box (DROP SCANNER, C), reloaded on a heliport |
 | Trophy System (Coalition only) | science center | 3000 | 50 s | fortified heavy tanks and artillery, and the Corvette, Support Ship and Landing Craft (no fortify needed), shoot down an incoming rocket within 1.5 tiles, then reload for 3 s |
 | Advanced Medic Training | barracks (needs a science center) | 600 | 30 s | medics heal 60% more per tick and 40% faster; a Coalition Patrol Jeep with 2 medics on board becomes a MedVehicle |
-| Special Force Training (Coalition only) | science center | 2000 | 60 s | every infantry unit moves 10% faster and its weapons reach 10% further (the fortified mortar too) |
-| Deck Rocket Launcher (Raiders only) | science center | 1500 | 50 s | the submarine also fires a guided rocket at ground and air targets while it is on the surface |
+| Special Force Training (Coalition only) | barracks (needs com station) | 2500 | 90 s | every infantry unit moves 10% faster and its weapons reach 10% further (the fortified mortar too) |
+| Deck Rocket Launcher (Raiders only) | dock (needs science center) | 3000 | 90 s | the submarine also fires a guided rocket at ground and air targets while it is on the surface |
 | Flare Launcher (Raiders only) | airfield | 1000 | 40 s | flares decoy incoming rockets: 2 per Gunship, 1 per Fire Bomber and Vulture Copter, 20 s reload each |
 | Napalm (Raiders only) | science center | 1200 | 45 s | fires of Torchers, Barrel Slingers and burning oil rigs do 40% more damage and burn 50% longer |
 | Scrap Plating (Raiders only) | science center | 1000 | 40 s | every Raiders bulldozer takes 40% less damage, rams buildings 50% harder and can also ram light vehicles (buggies, jeeps) on order; plated bulldozers carry welded armour plates |

@@ -1731,6 +1731,7 @@ _BUILDING_BASE = {
                    prereqs=("vehicle_factory",),
                    produces=("oil_tanker", "landing_craft", "corvette", "u_boat", "speed_boat"),
                    weapons=("harbor_cannon",), abilities=("detect",), detector=DetectorDef(),
+                   researches=("sea_mines", "deck_rocket"),
                    water_mode="shore", ship_repair=25.0, repair_cost=0.25, repair_value=3500,
                    description="Naval base: build it on the shore, partly in the water. "
                                "Builds ships, repairs own ships near it for a little oil, "
@@ -1747,7 +1748,7 @@ _BUILDING_BASE = {
     "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=0, sight=5,
                      produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer",
                                "flamethrower", "sand_mutant", "mortar_team"),
-                     researches=("medic_training",),
+                     researches=("medic_training", "special_forces"),
                      description="Trains infantry. Needs no energy."),
     "light_tower": dict(footprint=(1, 1), hp=500, cost=350, build_time=8, power=0, sight=11,
                         weapons=("tower_mg",),
@@ -1870,8 +1871,8 @@ _BUILDING_BASE = {
                            sight=6, prereqs=("vehicle_factory",),
                            researches=("cannon_150mm", "drill_improvement", "recon_drop",
                                        "trophy_system", "napalm", "heavy_armor", "dozer_blade",
-                                       "hollow_point", "uranium_ammo", "advanced_shells", "sea_mines", "deck_rocket",
-                                       "special_forces"),
+                                       "hollow_point", "uranium_ammo", "advanced_shells",
+                                       ),
                            description="Researches upgrades. Research halts while it is "
                                        "disabled or the base is low on power. "
                                        "Requires {vehicle_factory}."),
@@ -2123,13 +2124,17 @@ def bridge_damage_multiplier(warhead: str) -> float:
         return BRIDGE_WARHEAD_MULT[warhead]
     return damage_multiplier(warhead, "building")
 
-LOW_POWER_PRODUCTION_FACTOR = 0.5  # production speed when consumption > production
+#: consumption > production (section 114): vehicles, aircraft and ships are built, and ammunition
+#: and fuel resupplied, three times slower; repair stations and airfields do not repair
+LOW_POWER_PRODUCTION_FACTOR = 1.0 / 3.0
+LOW_POWER_RESUPPLY_FACTOR = 1.0 / 3.0
+#: ... and a deep field below this share of its reserve cannot be pumped
+LOW_POWER_DEEP_FIELD_MIN = 0.5
 MAX_QUEUE = 10                   # production queue length per building
 QUEUE_BATCH = 5                  # units queued by one Shift-click on a production button
 HELI_ALTITUDE = 48               # px (world z) cruising altitude for aircraft
 
 # -- content update tuning -------------------------------------------------
-LOW_POWER_REPAIR_FACTOR = 0.5    # repair / bomb reload speed on low power
 MISSILE_MARK_AFTER = 3.0         # s a cruise missile's target mark stays after the impact
 LOW_POWER_MISSILE_FACTOR = 0.5   # cruise missile loading speed on low power (keeps running)
 PAD_ALTITUDE = 1                 # px: helicopter height while reloading / repairing on a pad (skids touch down)
@@ -2369,25 +2374,31 @@ _UPGRADE_BASE = {
                          description="Depleted-uranium rounds: +10 % damage for every machine "
                                      "gun and cannon of the Rust Raiders."),
     # section 75: every infantry unit of both factions
-    "special_forces": dict(cost=2000, time=60.0, researched_at="science_center",
+    "special_forces": dict(cost=2500, time=90.0, researched_at="barracks",
+                           requires=("com_station",),
                            roles=_INFANTRY_ROLES, speed_mult=1.10, range_mult=1.10,
                            factions=("coalition",),
                            description="Elite drill for all infantry: they move 10 % faster "
                                        "and their weapons reach 10 % further (the mortar "
-                                       "too; sight is unchanged)."),
-    "sea_mines": dict(cost=2000, time=60.0, researched_at="science_center",
+                                       "too; sight is unchanged). "
+                                       "Requires a {com_station}."),
+    "sea_mines": dict(cost=3000, time=90.0, researched_at="harbor",
+                      requires=("science_center",),
                       roles=("corvette",), unlocks=("mine",),
                       factions=("coalition",),
                       description="The Corvette can lay sea mines (MINE button), up to 3 per "
                                   "ship, one at a time. Mines are invisible to the enemy, "
                                   "blow up when an enemy ship comes within 2 tiles - U-Boats "
-                                  "included - and show up under radar detection."),
+                                  "included - and show up under radar detection. "
+                                  "Requires a {science_center}."),
     # section 100
-    "deck_rocket": dict(cost=1500, time=50.0, researched_at="science_center",
+    "deck_rocket": dict(cost=3000, time=90.0, researched_at="harbor",
+                        requires=("science_center",),
                         roles=("u_boat",), unlocks=("deck_rocket",), factions=("raiders",),
                         description="A launcher on the deck of every submarine: on the surface "
                                     "it also fires a guided rocket at ground and air targets, "
-                                    "as far as a fortified Artillery reaches."),
+                                    "as far as a fortified Artillery reaches. "
+                                    "Requires a {science_center}."),
     "flares": dict(cost=1000, time=40.0, researched_at="airfield",
                    roles=("gunship", "bomber", "light_heli"), unlocks=("flares",), factions=("raiders",),
                    description="Flares decoy incoming rockets by themselves: 2 for every "

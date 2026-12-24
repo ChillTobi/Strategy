@@ -316,7 +316,7 @@ def test_repair_one_at_a_time_and_queue():
     assert run_until(w, lambda: second.hp >= second.max_hp, 40)
 
 
-def test_repair_stops_without_oil_and_low_power_slows_it():
+def test_repair_stops_without_oil_and_on_low_power():
     w, st = repair_world()
     tank = w.spawn_unit(0, "heavy", T(16), T(18))
     tank.hp = 200.0
@@ -339,7 +339,7 @@ def test_repair_stops_without_oil_and_low_power_slows_it():
     assert w.players[0].low_power
     hp = tank.hp
     run(w, 1)
-    assert tank.hp - hp == pytest.approx(full_rate * data.LOW_POWER_REPAIR_FACTOR, abs=1.5)
+    assert tank.hp == hp and tank.order == "repair" and "no power" in tank.status_text()
 
 
 def test_repair_rejects_infantry_and_enemies_and_handles_station_loss():
