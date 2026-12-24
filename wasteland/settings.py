@@ -49,7 +49,7 @@ MAP_TYPES = ("open", "mountain", "mixed", "canyon", "crater", "city", "riverbed"
 MAP_TYPE_NAMES = {"open": "Open land", "mountain": "Mountain", "mixed": "Mixed",
                   "canyon": "Canyon", "crater": "Crater", "city": "Ruined city",
                   "riverbed": "Dry riverbed"}
-#: map themes (section 108): need map generator 8, older generators play them as "mixed"
+#: map themes (section 109): need map generator 8, older generators play them as "mixed"
 MAP_THEMES = ("canyon", "crater", "city", "riverbed")
 
 #: weather option: "sandstorm" sends a heavy sandstorm now and then (data.STORM_*)

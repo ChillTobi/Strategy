@@ -401,7 +401,7 @@ def test_map_types_order_the_mountain_share(size):
 
 
 def test_map_themes_play_as_mixed_on_older_generators():
-    """Section 108: canyon, crater, city and riverbed need generator 8."""
+    """Section 109: canyon, crater, city and riverbed need generator 8."""
     assert set(MAP_TYPES) == {"open", "mixed", "mountain"} | set(MAP_THEMES) and len(MAP_THEMES) == 4
     for gen in (1, 7):
         mixed = GameMap.generate(3, "small", map_type="mixed", generator=gen)

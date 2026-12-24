@@ -1,4 +1,4 @@
-"""Map themes and routes of generator 8 (docs/ARCHITECTURE.md section 108).
+"""Map themes and routes of generator 8 (docs/ARCHITECTURE.md section 109).
 
 :func:`apply_theme` shapes the noise terrain of the themed map types
 (``settings.MAP_THEMES``): **canyon** (rock massifs with winding valleys between them),

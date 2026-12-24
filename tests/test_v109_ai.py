@@ -1,4 +1,4 @@
-"""Computer players on generator 8 maps (docs/ARCHITECTURE.md section 108): two broke sides
+"""Computer players on generator 8 maps (docs/ARCHITECTURE.md section 109): two broke sides
 never freeze for ever, rich rigs get more harvesters, the third near rig waits for an army."""
 import copy
 import json

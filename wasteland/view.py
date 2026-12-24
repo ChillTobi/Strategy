@@ -3905,7 +3905,7 @@ class WorldRenderer:
     def _draw_deep_fields(self, surf, pid, ox, oy, vr) -> None:
         """Deep oil fields (``OilField.deep``): a subtle ring of gas bubbles
         on a free tile of the field; brighter once the viewer owns the Drill
-        Improvement upgrade (they pump more then).  Rich fields (section 108):
+        Improvement upgrade (they pump more then).  Rich fields (section 109):
         gold glints on the oil (:meth:`_rich_glints`)."""
         world = self.world
         m = getattr(world, "map", None)

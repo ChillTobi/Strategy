@@ -10,7 +10,7 @@ Two parts, both independent of the simulation (no ``world`` / ``entities``):
   thread.
 * :class:`PreviewCache` generates the maps themselves in a background thread
   (``GameMap.generate`` compares several candidate maps since generator 8,
-  section 108: up to some seconds on a giant one, too long for the UI
+  section 109: up to some seconds on a giant one, too long for the UI
   thread), keeps the last few in an LRU and never raises into the UI.  A game
   that starts takes its map from here too (:meth:`PreviewCache.take`).
 
@@ -51,7 +51,7 @@ BRIDGE_EDGE = (30, 27, 24)
 #: colour of an oil field dot (with a light rim so it shows on dark ground)
 OIL_DOT = (12, 10, 10)
 OIL_RIM = (210, 180, 90)
-#: ring and heart of a rich oil field (section 108)
+#: ring and heart of a rich oil field (section 109)
 RICH_OIL = (255, 204, 40)
 #: an offshore oil field (section 48): a dark oil slick on the water with a
 #: rusty rim (no light rim: it is not a land field)
@@ -66,7 +66,7 @@ def _shaded_tiles(m: GameMap) -> pygame.Surface:
     t = m.tiles
     hs = m.heights
     wdepth = getattr(m, "_water_depth", None)
-    cols = ground_colors(m)             # (with the overlays of section 108)
+    cols = ground_colors(m)             # (with the overlays of section 109)
     # plateaus (section 45): brighter tops, dark south cliff faces
     lv = m.levels if getattr(m, "has_levels", False) else None
     buf = bytearray(w * h * 3)
@@ -154,7 +154,7 @@ def render_preview(game_map: GameMap, size_px: int,
 
 
 def draw_rich_field(surf: pygame.Surface, pos: Tuple[float, float], rad: int) -> None:
-    """A rich oil field marker (section 108): a bigger dot in a bright gold ring with a
+    """A rich oil field marker (section 109): a bigger dot in a bright gold ring with a
     gold heart (a plain field: a small dot with a thin sand rim)."""
     p = (int(pos[0]), int(pos[1]))
     rad += 1

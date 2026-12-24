@@ -834,7 +834,7 @@ def slot_colors(factions: Sequence[str], seed: Optional[int] = None,
     return out
 
 
-#: under "Generating..." on the map preview: why it can take a moment (section 108)
+#: under "Generating..." on the map preview: why it can take a moment (section 109)
 GENERATING_NOTE = "looking for a fair map"
 
 
@@ -1084,7 +1084,7 @@ class NewGameScene(OverlayMenu):
             self.map_size, self._set_size, label_w=100))
         y += opt_h
         # "Map type" and "Water" share a row (a fifth option row does not fit
-        # at 1024 x 600), both as a Dropdown: four levels, seven types (section 108)
+        # at 1024 x 600), both as a Dropdown: four levels, seven types (section 109)
         half = (lw - 20) // 2
         x2 = x + half + 20
         self.type_seg = self.ui.add(map_type_dropdown((x, y, half, wh), self.map_type,

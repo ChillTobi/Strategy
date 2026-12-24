@@ -43,7 +43,7 @@ from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPES, RESOURCE_LEVELS, WATE
 
 #: version of the protocol *and* of what every computer computes for itself: the map
 #: travels as its options only (each side generates it), so a new map generator needs a new
-#: number here (2: map generator 8, section 108).  Another version cannot join and is not
+#: number here (2: map generator 8, section 109).  Another version cannot join and is not
 #: listed in the game browser.
 PROTO = 2
 GAME_PORT = 47623
