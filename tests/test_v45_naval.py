@@ -11,8 +11,8 @@ from wasteland.settings import SIM_DT, TILE
 from wasteland.world import World
 
 
-def _world(fac="coalition", seed=1):
-    w = World(seed, "large", fac, fog_of_war=False, water="high")
+def _world(fac="coalition", seed=1, generator=None):
+    w = World(seed, "large", fac, fog_of_war=False, water="high", generator=generator)
     w.players[0].oil = 30000.0
     return w
 
@@ -30,10 +30,10 @@ def _harbor_spot(w, f):
     return c[0][1:]
 
 
-def _scene(fac="coalition"):
+def _scene(fac="coalition", generator=None):
     """Harbor + a sea rig on the first sea field + a refinery in the rig's water body
     (with its free tanker)."""
-    w = _world(fac)
+    w = _world(fac, generator=generator)
     f = w.map.sea_fields[0]
     spots = [(tx, ty) for ty in range(2, w.map.height - 5) for tx in range(2, w.map.width - 5)
              if w.placement_problem(0, "power_plant", tx, ty) == ""]

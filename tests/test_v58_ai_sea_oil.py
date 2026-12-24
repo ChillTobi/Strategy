@@ -6,7 +6,7 @@ refinery partly in the water (it comes with an oil tanker), raises the
 tanker's crane at the harbor, builds a Sea Oil Rig with it, lowers the crane
 again and hauls the rig's oil to the naval refinery.
 
-Most tests use the generated High water map of seed 3 (small): the Rust
+Most tests use the High water map that map generator 7 makes of seed 3 (small): the Rust
 Raiders (player 1, the AI here) have offshore field 6 about 24 tiles from
 their main building on the lake between the bases.  The last test plays one
 whole small Islands game headless, hard AI against hard AI.
@@ -26,7 +26,9 @@ FIELD = 6
 
 
 def world(difficulty="hard", water="high", seed=3):
-    w = World(seed, "small", difficulty=difficulty, fog_of_war=False, water=water)
+    # (generator 7: the hand-picked lake and field FIELD; generator 8 numbers the fields
+    # anew and puts them elsewhere.  The whole game below plays on the newest generator)
+    w = World(seed, "small", difficulty=difficulty, fog_of_war=False, water=water, generator=7)
     w.players[PID].oil = 30000.0
     ai = AIController(w, PID, difficulty)
     ai.strict = True

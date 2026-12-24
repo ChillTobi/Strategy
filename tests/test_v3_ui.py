@@ -421,8 +421,8 @@ def test_landing_queue_shown(app):
     w = g.world
     c = hq_tile(w)
     pad = place(w, "heliport", (c[0] + 5, c[1] + 4))
-    h = hq(w)
-    helis = [w.spawn_unit(0, "light_heli", h.x + 100 + 30 * i, h.y - 60) for i in range(3)]
+    # (their way to the pad is the same wherever the map has room for it)
+    helis = [w.spawn_unit(0, "light_heli", pad.x - 76 + 30 * i, pad.y - 204) for i in range(3)]
     w.cmd_land([x.id for x in helis], pad.id)
     fast_forward(app, 1)
     waiting = [x for x in helis if x.rearm_state == "waiting"]
@@ -430,7 +430,9 @@ def test_landing_queue_shown(app):
     select(app, [waiting[-1]])
     assert any(t.startswith("Landing queue #") for t in info(g, waiting[-1]))
     select(app, [pad])
-    assert any("Landed" in t or "Waiting" in t for t, _ in g.hud._building_lines(pad))
+    lines = [t for t, _ in g.hud._building_lines(pad)]
+    assert any("Landed" in t or "Waiting" in t for t in lines)
+    assert any(t.startswith("Landing queue:") for t in lines)
 
 
 # ---------------------------------------------------------------------------

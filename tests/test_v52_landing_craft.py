@@ -25,8 +25,10 @@ def _run(w, seconds, until=None):
 
 def _scene(fac="coalition"):
     """A large water="high" map, a shore tile with open water to the east (in the
-    largest water body) and land to the west; the boat lies 4 tiles out."""
-    w = World(1, "large", fac, fog_of_war=False, water="high")
+    largest water body) and land to the west; the boat lies 4 tiles out.  Map generator 7:
+    its shore lies out of reach of both main buildings (on generator 8 the first such
+    shore is within the machine cannon range of the enemy's, which shoots the troops)."""
+    w = World(1, "large", fac, fog_of_war=False, water="high", generator=7)
     w.players[0].oil = 30000.0
     npf, pf, m = w.npf, w.pf, w.map
     sizes = {}
