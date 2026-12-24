@@ -790,6 +790,7 @@ class Unit(Entity):
         self.gs_go = False                      # parked: take off as soon as the runway is free
         self.gs_wait = ""                       # "runway" | "storm" | "oil": why it waits
         self.gs_paid = False                    # the refuel is paid
+        self.gs_guns = []                       # a Gunship's target id per gun (section 108)
         self.flares_max = 0                     # charges it may carry (upgrade, section 100)
         self.gs_flares = 0
         self.deck_rocket = False                # a submarine's launcher is fitted (section 100)
@@ -989,7 +990,7 @@ class Unit(Entity):
                # airfield / gunship (section 71)
                "gs_state", "gs_home", "gs_slot", "gs_t", "gs_fuel", "gs_orbit", "gs_follow",
                "gs_back", "gs_go", "gs_wait", "gs_paid", "gs_flares", "gs_flare_t", "dock_spot", "gs_auto", "gs_engaged",
-               "gs_strip", "gs_homebound", "flares_max")
+               "gs_strip", "gs_homebound", "flares_max", "gs_guns")
     _TUPLE_FIELDS = ("goal", "guard_pos", "last_pos", "chase_pos", "bomb_target", "unload_pos",
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
@@ -1913,7 +1914,8 @@ class Unit(Entity):
         else:
             self._update_idle(world, dt, scan)
         if self.weapons and not self.salvo_launching() and not self.storm_grounded:
-            self.update_weapons(world, dt, can_fire=not self.hold_fire and not (
+            fire = gunship.fire_guns if self.gs_guns else Unit.update_weapons    # (section 108)
+            fire(self, world, dt, can_fire=not self.hold_fire and not (
                 self.mortar_active and self.moving))      # a mortar jeep fires standing still
             if (self.ammo_max > 0 and self.ammo <= 0 and self.order in AUTO_REARM_ORDERS
                     and self.carried_by is None):

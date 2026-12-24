@@ -6553,3 +6553,12 @@ saves and rules are unchanged, nothing new blocks a unit. Tests: `tests/test_v10
   sandstone (`tex["cliff"]`), ramps packed earth.
 - **Water**: softer depth steps, brighter shallows; `draw_glints` (called by the view every frame,
   about 0.05 ms) lets sun glints come and go where the water is two tiles deep or more.
+
+## 108. Gunship: a target per gun
+
+`gunship._aim` picks the main target (`target_id`) as before, then `Unit.gs_guns` (saved), one id per
+weapon: the cannon wants buildings, ships, heavy and medium armour, the gatling the rest
+(`World.find_target(only=...)`); without a suitable one in reach a gun takes the main target. While
+the guns are cold only the ordered target is shot at. `gunship.fire_guns` replaces
+`update_weapons`. `GUNSHIP_CANNON_INFANTRY_MISS` (30 %) of the shells at infantry land 1.5 to 2.5
+tiles off. Tests: `tests/test_v108_gunship_guns.py`.
