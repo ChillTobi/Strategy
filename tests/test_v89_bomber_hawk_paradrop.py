@@ -73,7 +73,7 @@ def test_the_airfield_builds_a_bomber_and_bays_fit_beside_a_gunship():
     assert b2.gs_slot == 3 and not gunship.room(w, af, b.defn)
     assert not w.cmd_train(af.id, "bomber")                 # (section 97)
     af.queue.append({"role": "bomber", "progress": 0.0, "cost": 2000})
-    run(w, 3 * b.defn.build_time + 3)                       # (low power: 3x, section 113)
+    run(w, 3 * b.defn.build_time + 3)                       # (low power: 3x, section 114)
     assert af.queue and af.queue[0].get("wait") == "room"
     w.cmd_move([g.id], T(40), T(40))
     run(w, 5)

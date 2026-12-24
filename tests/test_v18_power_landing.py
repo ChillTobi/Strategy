@@ -22,7 +22,7 @@ def test_repair_station_stops_on_low_power():
     assert w.players[0].low_power
     h0 = tank.hp
     assert w.repair_step(st, tank, 1.0)
-    assert tank.hp == h0                             # section 113: stopped
+    assert tank.hp == h0                             # section 114: stopped
 
 
 def test_pad_landing_puts_the_skids_on_the_pad():

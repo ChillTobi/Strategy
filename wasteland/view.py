@@ -49,7 +49,7 @@ from typing import Dict, Optional, Tuple
 import pygame
 
 from . import data, models, stormfx
-from .effects import projectile_lift, shooter_air
+from .effects import BOOST_PX, ROCKET_JET, launch_shift, projectile_lift, shooter_air
 from .sprites import bridge_approach_decals, bridge_origin, clip_to_water, waterfront_decal
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
@@ -85,6 +85,8 @@ _FORTIFY = (200, 200, 120)
 _CHARGE = (255, 60, 40)
 _THROW = (240, 120, 50)
 _MISSILE = (235, 235, 225)
+#: the Longbow's weapons: all of them are the one rocket on its rail (section 112)
+_LONGBOW_ROCKETS = ("tank_rocket", "tank_rocket_aa", "tank_rocket_dz_air", "tank_rocket_dz_ground")
 
 # base intensity of each kind of burning field (napalm burns hotter)
 _FIRE_BASE = {"patch": data.FLAME_PATCH.intensity, "barrel": data.BARREL_FIRE.intensity,
@@ -223,6 +225,7 @@ class WorldRenderer:
         self._tile_tints: Dict[tuple, pygame.Surface] = {}
         self._rect_fill: Dict[tuple, pygame.Surface] = {}
         self.anim_time = 0.0
+        self._erector_up: Dict[int, Tuple[bool, float]] = {}    # launcher id: (was ready, when)
         # enemy buildings remembered under the fog: viewer pid -> {id: snapshot}
         self._memory: Dict[int, Dict[int, _Remembered]] = {}
         self._memory_t: Dict[int, float] = {}
@@ -1047,8 +1050,19 @@ class WorldRenderer:
                 return ""
         except KeyError:
             return ""
-        return models.launcher_stage(getattr(b, "missile_state", "") or "",
-                                     float(getattr(b, "missile_progress", 0.0) or 0.0))
+        stage = models.launcher_stage(getattr(b, "missile_state", "") or "",
+                                      float(getattr(b, "missile_progress", 0.0) or 0.0))
+        if isinstance(b, _Remembered):
+            return stage
+        if stage != "idle":
+            self._erector_up[b.id] = (stage == "ready", self.anim_time)
+            return stage
+        # just launched: the empty erector stays upright, then comes down (section 112)
+        up, t = self._erector_up.get(b.id, (False, 0.0))
+        since = self.anim_time - t
+        if not up or since >= 5.0:
+            return stage
+        return "fired" if since < 3.0 else "lower2" if since < 4.0 else "lower1"
 
     SPIN_RATE = 1.4           # rad/s of a working radar antenna
 
@@ -1097,8 +1111,11 @@ class WorldRenderer:
         dk = getattr(u, "deck", None)
         if dk is not None:
             # section 69: the tank on a Corvette's stern shows as a launcher / turret
-            variant = "vls" if dk.role == "rocket_truck" else "turret2"
+            variant = "turret2" if dk.role != "rocket_truck" else \
+                "vls_empty" if self._rocket_away(u, data.DECK_WEAPONS["rocket_truck"]) else "vls"
         extras = []
+        if getattr(u, "deck_rocket", False):    # the U-Boat's launcher (section 100)
+            extras.append("tube" if self._rocket_away(u, ("sub_rocket",)) else "rocket")
         if getattr(u.defn, "trophy", None) is not None and self._trophy_fitted(u):
             extras.append("trophy")
         if getattr(u, "scanners", 0) > 0:
@@ -1312,6 +1329,14 @@ class WorldRenderer:
     THROW_RETURN = 1.0
     THROW_LOADED = 1.2
 
+    #: s before the next shot at which the new rocket lies on the launcher
+    ROCKET_LOADED = 0.6
+
+    def _rocket_away(self, u, ids) -> bool:
+        """Has ``u`` fired one of its rockets ``ids`` and not reloaded yet (section 112)?"""
+        return any(cd > self.ROCKET_LOADED and w.id in ids
+                   for w, cd in zip(getattr(u, "weapons", ()), getattr(u, "cooldowns", ())))
+
     def _turret_variant(self, u) -> str:
         """The catapult truck's arm pose from its weapon cooldown: slammed
         forward right after the throw, swinging back, cocked empty while
@@ -1324,6 +1349,8 @@ class WorldRenderer:
             return "mortar"             # the pintle gun is gone (section 75)
         if not um.turret_variants:
             return ""
+        if u.role == "rocket_truck":    # the Longbow's one big rocket
+            return "empty" if self._rocket_away(u, _LONGBOW_ROCKETS) else ""
         cds = getattr(u, "cooldowns", None)
         weapons = getattr(u.defn, "weapons", ())
         if not cds or not weapons:
@@ -1442,6 +1469,9 @@ class WorldRenderer:
         ckw = self._ckw(cargo)
         s, (ax, ay) = sp.unit_body(cargo.faction, cargo.role, ang, **ckw)
         surf.blit(s, (vx + ax, vy + ay))
+        tv = self._turret_variant(cargo) if cargo.role == "rocket_truck" else ""
+        if tv:
+            ckw = dict(ckw, variant=tv)
         t = sp.unit_turret(cargo.faction, cargo.role, ang, ang, **ckw)
         if t is not None:
             ts, (tax, tay) = t
@@ -1476,7 +1506,7 @@ class WorldRenderer:
 
     def _draw_projectiles(self, surf, projs, ox, oy, vr) -> None:
         fx = self.effects
-        oy0 = oy
+        ox0, oy0 = ox, oy
         for p in projs:
             if not getattr(p, "alive", True):
                 continue
@@ -1487,6 +1517,10 @@ class WorldRenderer:
             # section 45: the lift is interpolated from the shooter's to the
             # target's (no sim change: the projectile's z is relative)
             oy = oy0 - self._proj_lift(p) if self._lmap is not None else oy0
+            ox = ox0
+            if kind in ("rocket", "missile"):
+                shx, shy = launch_shift(self.world, p)      # (starts at its launcher)
+                ox, oy = ox + shx, oy + shy
             sx = p.x + ox
             sy = p.y - z * K + oy
             if not vr.collidepoint(sx, sy):
@@ -1507,10 +1541,21 @@ class WorldRenderer:
                                  (sx + ca * 4, sy + sa * 4), 3)
                 pygame.draw.line(surf, (214, 210, 196), (sx - ca * 2, sy - sa * 2),
                                  (sx + ca * 4, sy + sa * 4), 1)
-                if fx is not None and hasattr(fx, "_glow"):
-                    g = fx._glow(6, "fire", 8)
-                    surf.blit(g, (sx - ca * 8 - 6, sy - sa * 8 - 6),
-                              special_flags=pygame.BLEND_RGB_ADD)
+                self._draw_jet(surf, p, sx - ca * 5, sy - sa * 5, ca, sa)
+            elif kind == "rocket" and getattr(p, "weapon_id", "").startswith("tank_rocket"):
+                # the Longbow's big rocket as it lay on the rail: white, red nose, fins
+                gx, gy = p.x + z * _SHADOW_DX + ox, p.y + z * _SHADOW_DY + oy
+                pygame.draw.line(surf, (60, 54, 44), (gx - ca * 7, gy - sa * 7),
+                                 (gx + ca * 7, gy + sa * 7), 3)
+                self._draw_jet(surf, p, sx - ca * 8, sy - sa * 8, ca, sa)
+                tail, neck = (sx - ca * 8, sy - sa * 8), (sx + ca * 5, sy + sa * 5)
+                nose = (sx + ca * 9, sy + sa * 9)
+                fin = (sx - ca * 7, sy - sa * 7)
+                pygame.draw.line(surf, (52, 54, 50), (fin[0] - sa * 4, fin[1] + ca * 4),
+                                 (fin[0] + sa * 4, fin[1] - ca * 4), 2)
+                pygame.draw.line(surf, (44, 44, 42), tail, nose, 5)
+                pygame.draw.line(surf, (232, 230, 222), tail, neck, 3)
+                pygame.draw.line(surf, (206, 40, 32), neck, nose, 3)
             elif kind == "rocket":
                 # tiny shadow, body and exhaust flame
                 gx, gy = p.x + z * _SHADOW_DX + ox, p.y + z * _SHADOW_DY + oy
@@ -1519,10 +1564,7 @@ class WorldRenderer:
                 pygame.draw.line(surf, (70, 72, 70), (sx - ca * 4, sy - sa * 4),
                                  (sx + ca * 3, sy + sa * 3), 3)
                 pygame.draw.line(surf, (200, 200, 190), (sx, sy), (sx + ca * 3, sy + sa * 3), 1)
-                if fx is not None and hasattr(fx, "_glow"):
-                    g = fx._glow(4, "fire", 7)
-                    surf.blit(g, (sx - ca * 6 - 4, sy - sa * 6 - 4),
-                              special_flags=pygame.BLEND_RGB_ADD)
+                self._draw_jet(surf, p, sx - ca * 4, sy - sa * 4, ca, sa)
             elif kind == "barrel":
                 self._draw_barrel(surf, p, sx, sy, ox, oy)
             elif kind == "missile":
@@ -1549,6 +1591,24 @@ class WorldRenderer:
                                  (sx + ca * 4, sy + sa * 4), 3)
             else:
                 pygame.draw.circle(surf, (255, 230, 160), (int(sx), int(sy)), 1)
+
+    def _draw_jet(self, surf, p, x: float, y: float, ca: float, sa: float) -> None:
+        """The flickering flame out of a rocket's tail at screen (x, y): long
+        while the booster burns, a short one after it (section 112)."""
+        size = ROCKET_JET.get(getattr(p, "weapon_id", ""), 0.75)
+        burn = 1.0 - min(1.0, getattr(p, "travelled", 0.0) / BOOST_PX)
+        flick = 0.85 + 0.15 * math.sin(self.anim_time * 70.0 + getattr(p, "sx", 0.0))
+        ln = size * (5.0 + 9.0 * burn) * flick
+        w = size * (1.5 + 0.9 * burn)
+        fx = self.effects
+        if fx is not None and hasattr(fx, "_glow"):
+            r = int(size * (5 + 4 * burn))
+            surf.blit(fx._glow(r, "fire", 8), (x - ca * ln * 0.3 - r, y - sa * ln * 0.3 - r),
+                      special_flags=pygame.BLEND_RGB_ADD)
+        for k, ww, col in ((1.0, w, (246, 128, 34)), (0.62, w * 0.62, (255, 222, 120)),
+                           (0.32, w * 0.36, (255, 255, 240))):
+            pygame.draw.polygon(surf, col, [(x - sa * ww, y + ca * ww), (x + sa * ww, y - ca * ww),
+                                            (x - ca * ln * k, y - sa * ln * k)])
 
     TRAIL_LEN = {"barrel": 14, "missile": 26}
 

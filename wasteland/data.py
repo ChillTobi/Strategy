@@ -407,7 +407,7 @@ class SalvoDef:
     weapon: str = "salvo_rocket"   # WEAPONS key of one rocket
     count: int = 8
     interval: float = 0.15         # s between two rockets of the salvo
-    range: float = 12.0            # tiles, max distance truck -> area centre
+    range: float = 15.6            # tiles, max distance truck -> area centre (12.0 + 30 %)
     scatter: float = 1.6           # tiles, radius the rockets scatter over
     reload: float = 28.0           # s cooldown, starts with the first rocket
 
@@ -1118,7 +1118,7 @@ _UNIT_BASE = {
     # naval update 2 (section 51): the Coalition's Corvette and the Raiders' U-Boat
     "corvette": dict(category="vehicle", armor="heavy", hp=650, speed=44, turn_rate=1.6,
                      sight=8, cost=1800, build_time=20, produced_at=("harbor",),
-                     weapons=("corvette_cannon",), radius=16, naval=True, shells=True,
+                     weapons=("corvette_cannon",), radius=17, naval=True, shells=True,
                      abilities=("mine", "module"), factions=("coalition",),
                      trophy=TrophyDef(needs_fortified=False),
                      fortify=FortifyDef(mark_when="mobile", mark_range_mult=2.5,
@@ -2124,7 +2124,7 @@ def bridge_damage_multiplier(warhead: str) -> float:
         return BRIDGE_WARHEAD_MULT[warhead]
     return damage_multiplier(warhead, "building")
 
-#: consumption > production (section 113): vehicles, aircraft and ships are built, and ammunition
+#: consumption > production (section 114): vehicles, aircraft and ships are built, and ammunition
 #: and fuel resupplied, three times slower; repair stations and airfields do not repair
 LOW_POWER_PRODUCTION_FACTOR = 1.0 / 3.0
 LOW_POWER_RESUPPLY_FACTOR = 1.0 / 3.0
@@ -2161,6 +2161,7 @@ STORM_RANGE_MULT = 0.5            # weapon range of units and buildings (not sto
                                   # shoots further than the dust lets them see
 STORM_MISSILE_SCATTER = 1.5       # x missile splash: max miss distance of a cruise missile
 STORM_MARK_SPREAD_MULT = 2.0      # artillery shells into a sniper mark spread this much more
+STORM_SALVO_SCATTER_MULT = 2.0    # ... and the radius a rocket salvo scatters over (range unchanged)
 STORM_CRASH_CHANCE = 0.15         # an aircraft caught in the air crashes ...
 STORM_DAMAGE_CHANCE = 0.45        # ... or lands hard (heavy damage) ...
 STORM_DAMAGE_FRAC = (0.35, 0.65)  # ... losing this share of its max hp (else lands safely)

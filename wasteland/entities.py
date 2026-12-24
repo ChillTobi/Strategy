@@ -3868,7 +3868,7 @@ class Unit(Entity):
             # the first rocket starts the reload: an interrupted salvo is spent
             self.salvo_cooldown = sd.reload
             world.emit("salvo", pid=self.owner, id=self.id, x=self.x, y=self.y, tx=tx, ty=ty,
-                       count=sd.count, radius=sd.scatter_px)
+                       count=sd.count, radius=world.salvo_scatter_px(sd))
         world.fire_salvo_rocket(self, tx, ty)
         self.salvo_left -= 1
         self.salvo_t = sd.interval

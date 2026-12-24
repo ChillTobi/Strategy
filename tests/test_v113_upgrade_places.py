@@ -1,4 +1,4 @@
-"""Section 112: Special Force Training in the Barracks, the sea upgrades in the Main Dock."""
+"""Section 113: Special Force Training in the Barracks, the sea upgrades in the Main Dock."""
 import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")

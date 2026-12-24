@@ -811,7 +811,7 @@ def _repair(u, world, d, dt: float) -> bool:
     if u.hp >= u.max_hp - 1e-6:
         return False
     p = world.players[u.owner]
-    if p.oil <= 1e-9 or p.low_power:      # (section 113: no repair without power)
+    if p.oil <= 1e-9 or p.low_power:      # (section 114: no repair without power)
         return False
     gain = min(d.repair_rate * dt, u.max_hp - u.hp)      # (d: the rates of a plane)
     per_hp = u.defn.cost / max(1.0, u.max_hp) * d.repair_cost
