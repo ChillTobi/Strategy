@@ -6675,12 +6675,12 @@ of them plays as "mixed".
 
 Tests: `tests/test_v109_*.py`.
 
-## 110. Balance: Longbow range against aircraft, sight
+## 110. Balance: Longbow range against aircraft
 
 * **Longbow Rocket Tank**: fortified `range_mult` 1.25 (was 1.5), so it reaches 12 tiles against
   aircraft (was 14.4). The designated bonus (x 1.5) still comes on top: 18 tiles, air and ground
   (was 21.6). Mobile ranges, marks and the Longbow on a Corvette's deck are unchanged.
-* It sees exactly as far as it shoots: 9.6 tiles, fortified 12 (was 10.1 and 15.1).
-  `UnitDef.sight_margin` is 1.0 for it; everybody else keeps `SIGHT_RANGE_MARGIN` (1.05).
+* Sight follows the range as for every unit (`SIGHT_RANGE_MARGIN`, 5 % more): 10.1 tiles, fortified
+  12.6 (was 15.1).
 
 Tests: `tests/test_v110_longbow.py`.

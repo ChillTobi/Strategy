@@ -263,13 +263,13 @@ class Entity:
     @property
     def sight_tiles(self) -> float:
         """Field of view (tiles): the unit's own sight, but never less than its
-        longest weapon reach plus ``data.SIGHT_RANGE_MARGIN`` (5%; the Longbow: exactly it) - a fortified
+        longest weapon reach plus ``data.SIGHT_RANGE_MARGIN`` (5%) - a fortified
         artillery or a tower with more range sees correspondingly further.
         On a plateau (section 45) x ``data.ELEV_SIGHT_MULT`` of its level."""
         mr = self.max_range()
         if self._storm is not None and self._storm[0] != 1.0:
             mr /= self._storm[0]        # the storm halves sight on its own (weather.sight_tiles_of)
-        s = max(self.defn.sight, mr / TILE * getattr(self.defn, "sight_margin", data.SIGHT_RANGE_MARGIN))
+        s = max(self.defn.sight, mr / TILE * data.SIGHT_RANGE_MARGIN)
         op = getattr(self.defn, "outpost", None)
         if op is not None and self.outpost_ready:       # fortified Recon Outpost (section 91)
             s = max(s, self.outpost_range / TILE * op.sight_mult)
