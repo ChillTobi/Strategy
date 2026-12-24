@@ -42,6 +42,9 @@ main.py                         entry point -> wasteland.app.main()
 wasteland/settings.py           (shared) constants + UserSettings
 wasteland/data.py               (shared) factions, weapons, units, buildings
 wasteland/mapgen.py             [MAP]    GameMap + procedural generation
+wasteland/mapfair.py            [MAP]    fairness score of a map (section 102)
+wasteland/mapthemes.py          [MAP]    map themes, routes between the bases (section 102)
+wasteland/mapscenery.py         [MAP]    dunes, dead forests, wreck fields (section 102)
 wasteland/terrain.py            [MAP]    TerrainRenderer: terrain, ruins, fog, minimap
 wasteland/pathfinding.py        [SIM]    A* on the tile grid
 wasteland/entities.py           [SIM]    Entity / Unit / Building / Projectile behaviour
@@ -5905,7 +5908,7 @@ no key reaches the game. Default scope: team if a human ally exists.
 No central server (LAN search or address); no saving, loading or pausing;
 nobody can join a running battle; the host leaving ends the game; the
 plain-Python cipher is not constant-time. All players need the same game
-version (`PROTO` only guards the wire format).
+version: `PROTO` changes with the wire format and with the map generator (section 102).
 
 ## 82. U-Boat: size, deck rocket, sounds; the gunship's home base
 
@@ -6453,3 +6456,45 @@ Tests: `tests/test_v100_rocket_flare_upgrades.py`.
   shared with the IFV, which is unchanged.
 
 Tests: `tests/test_v101_balance.py`.
+
+## 102. Map generator 8: fair maps, rich oil, routes, themes, scenery
+
+`GENERATOR_VERSION = 8`. Generators 1 to 7 build exactly the maps they always did; a theme asked
+of them plays as "mixed".
+
+### 102.1 Candidates (`mapgen.py`, `mapfair.py`)
+* `GameMap.generate` builds several candidates and keeps the one with the lowest `mapfair.score`.
+  Candidate `k` is the map of `variant_seed(seed, k)`; `GameMap.variant` names the chosen one.
+  Saves store it, so loading builds that one map without comparing.
+* The score adds up gaps in percent between the best and the worst placed player: the drive to the
+  home fields, to the third field and to the rich fields, building room round the start, distance
+  to the enemies; plus a penalty for neighbours with fewer than two separate ways.
+* The search depends only on the arguments, never on time: in multiplayer every computer
+  generates the map itself and must find the same one. Hence also `net.PROTO` 2.
+* `_VARIANTS` remembers the last choices; `PreviewCache.take` hands the previewed map to the game.
+
+### 102.2 Oil (`_Generator._place_oil_v8`)
+* In this order: two home fields per player, equally far for everybody; an expansion field each
+  (`V8_EXPANSION`); a rich group near the middle; more groups up to `V8_MID_FIELDS` /
+  `V8_PER_PLAYER`. A group (`OilField.group`) is one site turned for every player.
+* `OilField.rich`: `RICH_FIELD_RESERVE_MULT` (2.0) times the oil, pumped `RICH_FIELD_PUMP_MULT`
+  (1.5) times as fast (`World.pump_rate`). Gold ring on preview, minimap and ground.
+* Computer players value a rich field like one 12 tiles nearer (`RICH_FIELD_BONUS`).
+
+### 102.3 Routes and themes (`mapthemes.py`)
+* `apply_theme` shapes canyon, crater, city and riverbed (`settings.MAP_THEMES`).
+  `GameMap.dry_bed` marks the floor of a dry river, which is drawn as cracked clay.
+* `carve_routes` opens a short narrow pass and longer open flanks between neighbouring bases, as
+  turned copies. `route_mask` (1 edge, 2 core) keeps plateaus and landmarks off them. A river
+  crossing every base has is one group: all its bridges are built, or none.
+
+### 102.4 Scenery (`mapscenery.py`)
+* `GameMap.scenery` is an overlay on sand, dirt and rock: dunes, dead forests and wreck fields
+  slow ground units to `SCENERY_SPEED` (0.8 / 0.75 / 0.7). It never blocks, can be built on and
+  leaves starts and narrow passages free. Path finding does not avoid it.
+
+### 102.5 Limits
+* Islands have no land routes and often no rich field. With five or six players the building room
+  differs more between the starts than with two.
+
+Tests: `tests/test_v102_*.py`.

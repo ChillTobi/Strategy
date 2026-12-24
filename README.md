@@ -24,9 +24,18 @@ mountains are extruded, and everything casts shadows.
   (small 64, medium 96, large 128, huge 160 and giant 196 tiles).
 * **Map types** (New Game screen): **Open land** (very few mountains, less
   water, wide open desert), **Mountain** (about a quarter of the map is
-  mountain ridges, crossed by carved passes; every valley stays reachable)
-  and **Mixed** (the classic map). The same seed gives a related layout in
-  every type.
+  mountain ridges, crossed by carved passes; every valley stays reachable),
+  **Mixed** (the classic map) and four themes: **Canyon** (rock walls and
+  narrow passes), **Crater** (a ring of rock round the middle, usually with
+  rich oil inside), **Ruined city** (a big dead city in the middle) and
+  **Dry riverbed** (a broad bed of cracked clay winds across the map).
+* **Fair maps**: the game builds several versions of every new map, compares
+  how far each player drives to oil, how much room there is to build and how
+  many ways lead to the neighbours, and keeps the fairest one. Except on
+  Islands, neighbouring bases are normally joined by at least two separate
+  ways, such as a short narrow pass and a longer open flank.
+* **Slow ground**: dunes, dead forests and wreck fields slow ground units by
+  20 to 30%. They never block the way and can be built on.
 * **Water** (New Game screen): **Normal** (lakes as usual, a few bridges),
   **High** (rivers and bridges cut the map; the river layout changes with
   the seed - a ring round a central island, rivers across the map, a big
@@ -63,8 +72,9 @@ mountains are extruded, and everything casts shadows.
   home, replacing lost support ships and rigs.
 * **Start positions**: two players start in opposite corners and four in the
   four corners; three, five or six players start evenly spaced on a ring
-  around the map centre, and the mid-map oil fields and oil barrels are then
-  laid out in matching rotated groups, so every start gets the same share.
+  around the map centre. The mid-map oil fields and oil barrels are laid out
+  in matching groups (mirrored for two players, otherwise rotated), so every
+  start gets the same share.
 * **Oil economy**: plant oil rigs on oil fields, and harvesters carry the
   crude to your refinery. Harvesters can also scoop **shallow** fields
   directly without a rig (half the load rate, only the first 30% of a
@@ -226,9 +236,10 @@ mountains are extruded, and everything casts shadows.
   **Concrete Sea Wall** in the water (built by the Support Ship's crane). **Repair station**: damaged
   vehicles and helicopters are repaired on its pad for a little oil.
 * **Map resources** (New Game screen: Low / Mid / High): how much oil the
-  map holds. Mid is the classic map (30000 oil per field). Low gives every
-  field 60% of that and two fewer mid-map fields (about 40% of the oil in
-  total); High gives 160% and two more fields (about double). Every player
+  map holds. Mid gives 30000 oil per field and twice that in a **rich
+  field**; most maps have one or two of those near the middle. Low gives every
+  field 60% of that and usually one group of fields fewer; High gives 160% and
+  one group more. Bigger maps have more fields. Every player
   keeps their two start fields; the terrain stays the same. The choice is
   saved with the game and remembered for the next one.
 * **Fog of war**: explored-but-unseen areas are darkened, and enemy
@@ -363,7 +374,7 @@ environment: `.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`
 | `--map-size {small,medium,large,huge,giant}` | map size for `--quickstart` |
 | `--resources {low,mid,high}` | oil on the map for `--quickstart` |
 | `--players N` | free-for-all for `--quickstart`: you and N-1 AIs of random factions at `--difficulty` (2-6, limited by the map size) |
-| `--map-type {open,mountain,mixed}` | map type for `--quickstart` |
+| `--map-type {open,mountain,mixed,canyon,crater,city,riverbed}` | map type for `--quickstart` |
 | `--weather {clear,sandstorm}` | weather for `--quickstart` |
 | `--water {normal,high,lakes,islands}` | water level for `--quickstart` |
 | `--no-sound` | disable audio (effects and music) |
@@ -386,14 +397,15 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
   (Easy / Normal / Hard). Until you pick AI 2's faction yourself it takes the
   faction opposite to yours (the classic duel).
 * **Map size** (Small 64 ... Giant 196 tiles), **Map type** (Open land /
-  Mountain / Mixed), **Water** (Normal / High / Lakes / Islands, a drop-down
-  list), **Resources** (Low / Mid / High), **Weather** (Clear /
+  Mountain / Mixed / Canyon / Crater / Ruined city / Dry riverbed) and
+  **Water** (Normal / High / Lakes / Islands), both drop-down lists, **Resources** (Low / Mid / High), **Weather** (Clear /
   Sandstorms - hover it for a summary of the storm effects), **Fog of war**
   and the **Seed** (type a number or press RANDOMISE; an empty seed means a
   random map that cannot be previewed).
 * **Map preview**: generated in the background a quarter of a second after
   the last change of seed, size, player count, resources, map type or water
-  ("Generating..." meanwhile); faction changes only recolour the start
+  ("Generating..." meanwhile; comparing several versions of the map takes a
+  few seconds on big maps or with many players); faction changes only recolour the start
   markers. The caption names size, type and player count, a second line the
   water layout (for example "High water: rivers across the map"); the box below
   describes your faction and what only it has.
@@ -426,7 +438,7 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
 | Target modes | After **ATTACK** (A), **REPAIR** (K), **SABOTAGE** (J), **MARK** (M), **DESIGNATE** (D), **DROP SCANNER** (C), **RECON** (R) or **LAUNCH** (N) the cursor changes and the area or target is previewed (range circles, red when out of reach). Left-click gives the order, Shift + left-click keeps the mode, right-click or Esc cancels. ATTACK is a **force attack**: left-click any target - an enemy, a neutral object or your own unit or building (friendly fire on purpose) - or a ground point; the units move until it is in range and fire at it until it is destroyed, the order is replaced or STOP (S). The cursor shows what happens: attack, force attack (own / neutral target, amber with a warning sign), fire at the ground, bomb run (bombers), ram (bulldozers, buildings only) or bombard (fortified artillery inside a sniper mark); a crossed-out cursor means nobody selected can attack that. Units without a weapon for the target ignore the order and a notice says so. ATTACK, MARK, DROP SCANNER, RECON and LAUNCH also take a left-click on the minimap |
 | Concrete wall | Pick the wall in the construction menu, then press the left button on the first tile, drag and release: a straight line (horizontal, vertical or diagonal, up to 24 segments) is previewed with every segment green or red and the total cost; the selected bulldozers build the valid segments one after another. Shift keeps the wall tool, Ctrl + drag adds the line to the bulldozer's build queue, right-click or Esc cancels |
 | Ctrl + left-click (placing a building) | **Build queue**: the site is placed and paid at once, but a bulldozer that is already constructing finishes its current job first and then drives to the queued sites in order. Placement stays active while Ctrl is held, so you can queue several buildings in a row (pick another type in the menu with Ctrl still held to keep queueing); releasing Ctrl, right-click or Esc ends it. With the bulldozer selected its sites show their order (1, 2, 3 ...) and a dashed route, and the panel reads "Building X - Queue: n". A plain click (no Ctrl) or STOP clears the queue; the queued sites stay as foundations |
-| Hover an oil field | After a moment a plate shows whether it is a **shallow** or **deep field**, how much oil is left and "Shallow field - harvesters can collect directly (slow)", "Deep field - needs an oil rig" or "Surface oil depleted - build an oil rig" |
+| Hover an oil field | After a moment a plate shows whether it is a **shallow**, **deep** or **rich** field, how much oil is left and "Shallow field - harvesters can collect directly (slow)", "Deep field - needs an oil rig" or "Surface oil depleted - build an oil rig" |
 | Designate targeting | After **DESIGNATE** (D, snipers): the snipers' designation range is drawn; left-click an enemy vehicle, ship or aircraft in range to put the laser on it. Press D again (the button reads LASER OFF) or right-click the button to clear it. In **LAUNCH** targeting a designated unit shows "HOMING MISSILE"; lock and confirm as usual, the missile follows the unit |
 
 ### Sidebar (navigation panel)
@@ -731,7 +743,8 @@ sits the storm out.
   full one drives to the refinery first. Oil
   barrels only show once you have explored their tile. Watch for enemies: the AI
   sends its spare tankers to barrels too.
-* Each oil field holds 30,000 oil, so a rig runs dry after about 25 minutes.
+* Each oil field holds 30,000 oil, so a rig pumps it dry in about 17 minutes at
+  the earliest. A **rich** field holds 60,000 and is pumped 50% faster.
   Expand to the fields in the middle of the map, and guard those rigs: the
   AI likes to raid them, and it sends an escort to claim them itself once
   its own fields run low.
@@ -925,7 +938,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | refinery | Refinery | Crude Refinery | 3x2 | 2000 / 2000 (**2500** with part of it in the water) | 1100 / 990 | -30 | - | comes with a free harvester; sells for 1600. **Naval variant:** it may stand partly in the water (at least one land tile and a free water tile next to it, all tiles buildable); when finished in the water it gets a dock on the water (no free ship: train a Support Ship at a Main Dock); a bulldozer still reaches it from the land; a Support Ship in Constructor mode also builds it, from the open water next to it (a refinery on dry land with no open water beside it is refused for the ship) |
 | harbor | Main Dock | Scrap Dock | 3x3 | 3500 / 3500 | 1600 / 1440 | -40 | factory | Must stand on the shore: part of the footprint in the water, part on land, with a free water tile next to it (bulldozers build it from the land, a Support Ship in Constructor mode from the water). Builds the **Support Ship** and the **Landing Craft** (transport boat); a **Harbor Cannon** (70 dmg, 10.5 tiles, small blast) like the main building's machine cannon; repairs own ships within 7 tiles (25 hp/s for a little oil, no pad); a **detector** that reveals invisible units |
 | sea oil rig | Sea Oil Rig | Sea Derrick | 2x2 | 1200 / 1200 | 700 / 630 | -20 | harbor | Only on an **offshore oil field** (all four tiles water); pumps **50 oil/s**, stores 1500, sits on a field with **twice** the oil of a land field; built by a Support Ship in Constructor mode, whose crane works from the water next to it; hauled away by tankers |
-| oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 30 oil/s, stores 1500, must sit on an oil field |
+| oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 30 oil/s (45 on a rich field), stores 1500, must sit on an oil field |
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic (Coalition), Combat Engineer, Mortar Team (Coalition), Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training (Coalition) |
 | light tower | Light Tower | Lamp Tower | 1x1 | 350 / 320 | 500 / 450 | 0 | - | Coalition: Tower Autocannon (12 dmg, 7 tiles, ground only). **Raiders: Lamp Flamer** (16 dmg every 0.3 s, 4.5 tiles, ground only): hotter than the autocannon against infantry and light vehicles, a constant 2 s stream then a 1 s rest; fires without power |
 | factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 2000 / 1800 | 1400 / 1260 | -40 | barracks | Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy, the Flak Jeep and the Barrel Slinger |
@@ -1076,6 +1089,9 @@ wasteland/
   settings.py             constants (tile size, sidebar, projection, light) + UserSettings
   data.py                 factions, weapons, units, buildings, economy tuning
   mapgen.py               procedural map generation (GameMap, OilField, Ruin)
+  mapfair.py              fairness score of a map: oil, building room, separate ways
+  mapthemes.py            map themes and the ways between the bases
+  mapscenery.py           dunes, dead forests and wreck fields (slow ground)
   terrain.py              TerrainRenderer: chunk-cached ground, ruins, fog, minimap
   pathfinding.py          A* on the tile grid with connected regions and path smoothing
   entities.py             Entity / Unit / Building / Projectile behaviour
