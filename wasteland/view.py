@@ -702,6 +702,8 @@ class WorldRenderer:
         self._viewer = viewer_pid
         self._masks = {}
         self.terrain.draw(surf, cam_x, cam_y, vr)
+        if hasattr(self.terrain, "draw_glints"):
+            self.terrain.draw_glints(surf, cam_x, cam_y, vr, self.anim_time)
         self._draw_bridges(surf, viewer_pid, ox, oy, vr)
         if fx is not None and hasattr(fx, "draw_decals"):
             fx.draw_decals(surf, cam_x, cam_y, vr)
