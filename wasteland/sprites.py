@@ -837,6 +837,11 @@ class SpriteBank:
     #: the 8 drag directions); corners / junctions render on first use
     WARM_WALL_MASKS = (0, 1, 2, 4, 8, 16, 32, 64, 128, 0x11, 0x22, 0x44, 0x88)
     WRECK_ROTATIONS = 8
+    @staticmethod
+    def warm_step(role: str) -> int:
+        """Every how many headings of a unit the warmup renders."""
+        return 4 if role in models.DETAILED_VEHICLES else 1
+
     #: foot soldiers: alpha of the outline, brightness of the light (section 104)
     TROOP_EDGE = 60
     TROOP_GAIN = 1.3
@@ -1742,7 +1747,8 @@ class SpriteBank:
                 frames = [0] + ([1, 2] if um.walk else [])
                 # ships (section 57: detailed, slow to turn) warm every 4th
                 # heading; the others render on first use (~3 ms each)
-                step = self.SHIP_WARM_STEP if um.waterline else 1
+                # and so do the ground vehicles (section 105)
+                step = self.SHIP_WARM_STEP if um.waterline else self.warm_step(role)
                 for i in range(0, n, step):
                     a = i * _TWO_PI / n
                     for fr in frames:       # walking poses: every 2nd heading (~2 ms each)
@@ -1850,7 +1856,7 @@ class SpriteBank:
                 frames = [0] + ([1, 2] if um.walk else [])
                 # ships (section 57: detailed, slow to turn) warm every 4th
                 # heading; the others render on first use (~3 ms each)
-                step = self.SHIP_WARM_STEP if um.waterline else 1
+                step = self.SHIP_WARM_STEP if um.waterline else self.warm_step(role)
                 for i in range(0, n, step):
                     a = i * _TWO_PI / n
                     for fr in frames:
