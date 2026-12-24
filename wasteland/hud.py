@@ -4436,26 +4436,32 @@ class Sidebar:
                     lines.append(("Paused - right-click it with a bulldozer to resume", Theme.WARN))
             else:
                 pw = f"+{d.power}" if d.power > 0 else str(d.power)
+                # a rig's output: next to the energy, a small window has no line to spare
+                pumps = f"Pumps {world.pump_rate(e):g} oil/s" if e.owner == self.game.pid \
+                    and e.role in ("oil_rig", "sea_oil_rig") and e.field_id is not None \
+                    and hasattr(world, "pump_rate") else ""
                 if not getattr(e, "enabled", True):
                     lines.append(("DISABLED - uses no energy, does nothing", Theme.BAD))
                 else:
-                    lines.append((f"Energy: {pw}", Theme.GOOD if d.power > 0 else Theme.TEXT_DIM))
+                    lines.append((f"Energy: {pw}" + (f" | {pumps}" if pumps else ""),
+                                  Theme.GOOD if d.power > 0 else Theme.TEXT_DIM))
+                    pumps = ""
                 if e.role in ("oil_rig", "sea_oil_rig") and e.field_id is not None:
                     try:
                         f = world.map.field_by_id(e.field_id)
                         lines.append((f"Field reserve: {int(f.reserve)}", Theme.AMBER))
-                        if getattr(f, "offshore", False):
-                            lines.append(("Offshore field", Theme.AMBER_GLOW))
-                        elif getattr(f, "deep", False):
-                            lines.append(("Deep field", Theme.AMBER_GLOW))
-                        if getattr(f, "rich", False):       # section 102
-                            lines.append((f"Rich oil field: +{data.RICH_FIELD_PUMP_MULT - 1:.0%}"
-                                          " pumping", Theme.AMBER_GLOW))
+                        kind = "Offshore field" if getattr(f, "offshore", False) else \
+                            "Deep field" if getattr(f, "deep", False) else ""
+                        if getattr(f, "rich", False):       # section 102: both in one line
+                            kind = (f"Rich {(kind or 'Oil field').lower()}: "
+                                    f"+{data.RICH_FIELD_PUMP_MULT - 1:.0%} pumping")
+                        if kind:
+                            lines.append((kind, Theme.AMBER_GLOW))
                     except (IndexError, AttributeError):
                         pass
                     lines.append(("bar", e.stored_oil / max(1, d.storage)))
-                    if e.owner == self.game.pid and hasattr(world, "pump_rate"):
-                        lines.append((f"Pumps {world.pump_rate(e):g} oil/s", Theme.TEXT_DIM))
+                    if pumps:
+                        lines.append((pumps, Theme.TEXT_DIM))
                 if d.weapons:
                     wpn = ", ".join(data.WEAPONS[w].name for w in d.weapons)
                     targets = _target_kinds(d.weapons)
@@ -4501,7 +4507,7 @@ class Sidebar:
                 continue
             if y + 16 > bottom:
                 return
-            if i + 1 < len(rows) and y + 17 + 16 > bottom:
+            if i + 1 < len(rows) and y + 17 + (10 if rows[i + 1][0] == "bar" else 16) > bottom:
                 # the text goes on below the panel: end the last line visibly
                 item = fit_text(item.rstrip(" .,") + " ...", r.w - 22, 13)
             blit_text(surf, item, (x, y), 13, col, shadow=False)

@@ -33,7 +33,8 @@ from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
 import pygame
 
 from . import data
-from .mapgen import BRIDGE, GENERATOR_VERSION, MOUNTAIN, WATER, GameMap
+from .mapgen import (BRIDGE, GENERATOR_VERSION, MOUNTAIN, WATER, GameMap,
+                     GenerationCancelled)
 from .settings import MAP_SIZES, MAP_TYPES, MAX_PLAYERS, RESOURCE_LEVELS, WATER_LEVELS
 from .terrain import ground_colors, plateau_shade
 
@@ -286,11 +287,13 @@ def key_water(key: Key) -> str:
     return key[5] if len(key) > 5 else "normal"
 
 
-def _generate(key: Key) -> GameMap:
-    """The map a new game with these options plays on (the newest generator)."""
+def _generate(key: Key, cancelled: Optional[Callable[[], bool]] = None) -> GameMap:
+    """The map a new game with these options plays on (the newest generator).  Raises
+    ``GenerationCancelled`` once ``cancelled()`` is true (asked before each candidate)."""
     seed, size, np_, resources, map_type = key[:5]
     return GameMap.generate(seed, size, np_, resources=resources, map_type=map_type,
-                            water=key_water(key), generator=GENERATOR_VERSION)
+                            water=key_water(key), generator=GENERATOR_VERSION,
+                            cancelled=cancelled)
 
 
 class PreviewCache:
@@ -300,7 +303,10 @@ class PreviewCache:
       reused; otherwise it is generated in a daemon thread.  At most one
       generation runs at a time: a request made meanwhile waits, and a newer
       request replaces (drops) an older waiting one, also when the newer one
-      is already cached or is the one being generated.
+      is already cached or is the one being generated.  The running generation
+      stops at its next candidate map as soon as nobody wants it any more: another
+      map was requested, or the screen that asked is gone (:meth:`release`).  It then
+      leaves nothing behind, neither a map nor an error.
     * :meth:`get` / :meth:`pending` / :meth:`error` poll the result.
     * Thread-safe; nothing ever raises into the caller: a failed generation is
       stored as an error string (:meth:`error`), and a new request for the
@@ -313,12 +319,15 @@ class PreviewCache:
     def __init__(self, max_maps: int = 6,
                  generate: Optional[Callable[[Key], GameMap]] = None):
         self.max_maps = max(1, int(max_maps))
-        self._generate = generate or _generate
+        #: replaces :func:`_generate` (tests); such a one is never cancelled
+        self._generate = generate
         self._lock = threading.Lock()
         self._maps: "OrderedDict[Key, GameMap]" = OrderedDict()
         self._errors: Dict[Key, str] = {}
         self._running: Optional[Key] = None
         self._queued: Optional[Key] = None
+        #: the latest request: any other running generation is cancelled
+        self._wanted: Optional[Key] = None
         self._thread: Optional[threading.Thread] = None
         self._done = threading.Condition(self._lock)
         #: rendered surfaces (UI thread only): (key, size, colours, np) -> Surface
@@ -334,6 +343,7 @@ class PreviewCache:
         """Ask for a map; returns its key (generation runs in the background)."""
         k = make_key(seed, size, num_players, resources, map_type, water)
         with self._lock:
+            self._wanted = k
             # the latest request wins: an older waiting one is dropped even
             # when this one needs no new generation (already cached, or the
             # one running right now, e.g. the user went back to it)
@@ -351,6 +361,12 @@ class PreviewCache:
                 self._queued = k          # supersedes any older waiting request
         return k
 
+    def release(self, key: Optional[Key]) -> None:
+        """Nobody needs ``key`` any more (its screen was left): stop generating it."""
+        with self._lock:
+            if key is not None and key == self._wanted:
+                self._wanted = self._queued = None
+
     def _start(self, k: Key) -> None:
         """Start the worker for ``k`` (lock held)."""
         self._running = k
@@ -364,9 +380,13 @@ class PreviewCache:
 
     def _work(self, k: Key) -> None:
         while True:
+            cancelled = False
             try:
-                m = self._generate(k)
+                m = self._generate(k) if self._generate is not None else \
+                    _generate(k, lambda: self._wanted != k)
                 err = None
+            except GenerationCancelled:
+                m, err, cancelled = None, None, True
             except Exception as e:  # noqa: BLE001 - never raise into the UI
                 m = None
                 err = f"{type(e).__name__}: {e}"
@@ -377,9 +397,10 @@ class PreviewCache:
                     while len(self._maps) > self.max_maps:
                         self._maps.popitem(last=False)
                     self.generated += 1
-                else:
+                elif not cancelled:
                     self._errors[k] = err or "failed"
-                nxt = self._queued
+                # (cancelled, but wanted again at the last moment: once more)
+                nxt = k if cancelled and k == self._wanted else self._queued
                 self._queued = None
                 if nxt is not None and nxt in self._maps:
                     nxt = None

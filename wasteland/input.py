@@ -54,7 +54,7 @@ import pygame
 
 from . import data, gunship
 from .entities import gap
-from .mapgen import OIL, WATER
+from .mapgen import OIL, SCENERY_GROUND, SCENERY_NAMES, SCENERY_SPEED, WATER
 from .settings import TILE
 from .ui_widgets import Theme, text
 
@@ -142,6 +142,9 @@ OFFSHORE_FIELD_TEXT = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Sup
 #: section 102: title and extra line of a rich oil field
 RICH_FIELD_TITLE = "Rich oil field"
 RICH_FIELD_NOTE = f"rigs pump {data.RICH_FIELD_PUMP_MULT - 1.0:.0%} faster here"
+#: section 102: the hover plate of slow ground, e.g. "Dead forest: ground units 25% slower"
+SCENERY_TEXT = {k: f"{name.capitalize()}: ground units {1.0 - SCENERY_SPEED[k]:.0%} slower"
+                for k, name in SCENERY_NAMES.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -2535,7 +2538,8 @@ class InputController:
                                            or self._draw_bridge_label(surf)
                                            or self._draw_landmark_label(surf)
                                            or self._draw_fire_label(surf)):
-                self._draw_field_label(surf)
+                if not self._draw_field_label(surf) and not self.placement_role:
+                    self._draw_scenery_label(surf)
         if not self.markers:
             return
         cam = self.camera
@@ -3393,19 +3397,42 @@ class InputController:
         self._plate(surf, pos, lines, below=26)
         surf.set_clip(old)
 
-    def _draw_field_label(self, surf: pygame.Surface) -> None:
+    def _draw_scenery_label(self, surf: pygame.Surface) -> bool:
+        """Section 102: the plate of explored dunes, dead forests and wreck fields."""
+        cam = self.camera
+        pos = self.game.app.mouse_pos
+        m = self.world.map
+        if not cam.view_rect.collidepoint(pos):
+            return False
+        wx, wy = cam.screen_to_ground(*pos)
+        tx, ty = int(wx // TILE), int(wy // TILE)
+        if not m.in_bounds(tx, ty) or m.tile(tx, ty) not in SCENERY_GROUND:
+            return False                    # (a road built over it)
+        i = ty * m.width + tx
+        line = SCENERY_TEXT.get(m.scenery[i])
+        if line is None or m.rail[i] or not self.world.players[self.pid].explored[i]:
+            return False
+        ren = getattr(self.game, "renderer", None)
+        if ren is not None and hasattr(ren, "remembered_buildings") and any(
+                b.tx <= tx < b.tx + b.w and b.ty <= ty < b.ty + b.h
+                for b in ren.remembered_buildings(self.pid)):
+            return False                    # an enemy building seen here before
+        self._plate(surf, pos, [(line, 11, Theme.TEXT, False)], below=22)
+        return True
+
+    def _draw_field_label(self, surf: pygame.Surface) -> bool:
         """"Deep field" / "Oil field" label for the explored oil field under the
-        mouse (hover, and while placing an oil rig)."""
+        mouse (hover, and while placing an oil rig); False without one there."""
         cam = self.camera
         pos = self.game.app.mouse_pos
         if not cam.view_rect.collidepoint(pos):
-            return
+            return False
         w = self.world
         m = w.map
         wx, wy = cam.screen_to_ground(*pos)
         tx, ty = int(wx // TILE), int(wy // TILE)
         if not m.in_bounds(tx, ty):
-            return
+            return False
         field = m.field_at(tx, ty)
         if field is None and self.placement_role == "oil_rig" and self.placement_tile:
             px, py = self.placement_tile
@@ -3417,9 +3444,10 @@ class InputController:
                 off = m.offshore_at(px, py) or m.offshore_at(px + 1, py + 1)
             if off is not None and w.players[self.pid].explored[ty * m.width + tx]:
                 self._draw_offshore_label(surf, off, pos)
-            return
+                return True
+            return False
         if field is None or not w.players[self.pid].explored[ty * m.width + tx]:
-            return
+            return False
         deep = bool(getattr(field, "deep", False))
         rich = bool(getattr(field, "rich", False))      # (section 102)
         lines = [(RICH_FIELD_TITLE if rich else "Deep field" if deep else "Shallow field", 13,
@@ -3449,6 +3477,7 @@ class InputController:
         surf.set_clip(cam.view_rect)
         self._plate(surf, pos, lines, below=26)
         surf.set_clip(old)
+        return True
 
     def _draw_salvo_preview(self, surf: pygame.Surface) -> None:
         """Salvo targeting: the impact area at the mouse, range rings and aim lines."""

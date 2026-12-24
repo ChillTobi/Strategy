@@ -565,14 +565,19 @@ class Slider(Widget):
 
 
 class Dropdown(Widget):
-    """Click-to-open option list. ``options`` = [(value, label)], ``on_change(value)``."""
+    """Click-to-open option list. ``options`` = [(value, label)], ``on_change(value)``.
+
+    The open list takes every key: Up / Down move the highlight, Enter picks it, Escape
+    closes the list.  ``option_tips`` {value: text}: shown beside the open list for the
+    highlighted row (:meth:`WidgetGroup.draw_tooltip`)."""
 
     ROW_H = 28
 
     def __init__(self, rect, label: str, options: Sequence[Tuple[object, str]], value,
                  on_change: Optional[Callable[[object], None]] = None, tooltip: str = "",
-                 label_w: Optional[int] = None):
+                 label_w: Optional[int] = None, option_tips: Optional[dict] = None):
         super().__init__(rect, True, tooltip)
+        self.option_tips = option_tips or {}
         self.label = label
         self.options = list(options)
         self.value = value
@@ -622,8 +627,8 @@ class Dropdown(Widget):
                 return True
             if ev.type == pygame.MOUSEBUTTONUP:
                 return True
-            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE:
-                self.open = False
+            if ev.type == pygame.KEYDOWN:
+                self._key(ev.key)
                 return True
             return False
         if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1 and self.box.collidepoint(ev.pos):
@@ -632,6 +637,28 @@ class Dropdown(Widget):
             _click_sound()
             return True
         return False
+
+    def _key(self, key: int) -> None:
+        """A key pressed while the list is open."""
+        n = len(self.options)
+        if key in (pygame.K_UP, pygame.K_DOWN) and n:
+            i = self.hover_row
+            if i < 0:                       # nothing highlighted yet: from the current value
+                i = next((j for j, o in enumerate(self.options) if o[0] == self.value), -1)
+            self.hover_row = max(0, min(n - 1, i + (1 if key == pygame.K_DOWN else -1)))
+        elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE):
+            self.open = False
+            if key != pygame.K_ESCAPE and 0 <= self.hover_row < n:
+                self.select(self.options[self.hover_row][0])
+                _click_sound()
+
+    def row_tip(self) -> Tuple[str, pygame.Rect]:
+        """Text about the highlighted row of the open list ("" without one) and its rect."""
+        lr, i = self._list_rect(), self.hover_row
+        if not (self.open and 0 <= i < len(self.options)):
+            return "", lr
+        return (self.option_tips.get(self.options[i][0], ""),
+                pygame.Rect(lr.x, lr.y + 2 + i * self.ROW_H, lr.w, self.ROW_H))
 
     def select(self, value) -> None:
         self.value = value
@@ -819,19 +846,52 @@ class WidgetGroup:
                 return w.tooltip
         return ""
 
+    def popup(self) -> Optional[Widget]:
+        """The widget whose drop-down list is open, or None."""
+        return next((w for w in self.widgets if w.visible and w.popup_open), None)
+
+    def draw_tooltip(self, surf, mouse_pos, width: int = 360) -> Optional[pygame.Rect]:
+        """What the mouse is over, in a box that leaves the widget itself in view; while a
+        list is open the text of its highlighted row, beside the list."""
+        w = self.popup()
+        if w is not None:
+            tip, row = w.row_tip() if isinstance(w, Dropdown) else ("", w.rect)
+            return draw_tooltip(surf, row.center, [(tip, Theme.TEXT)], width,
+                                beside=row) if tip else None
+        w = next((w for w in self.widgets if w.visible and w.hover and w.tooltip), None)
+        return draw_tooltip(surf, mouse_pos, [(w.tooltip, Theme.TEXT)], width,
+                            avoid=w.rect) if w is not None else None
+
 
 def draw_tooltip(surf: pygame.Surface, pos, lines: Sequence[Tuple[str, Color]],
-                 width: int = 260, title: str = "", title_color: Color = Theme.AMBER) -> pygame.Rect:
-    """Tooltip box near ``pos`` (kept on screen). ``lines`` = [(text, colour)]."""
+                 width: int = 260, title: str = "", title_color: Color = Theme.AMBER,
+                 avoid: Optional[pygame.Rect] = None,
+                 beside: Optional[pygame.Rect] = None) -> pygame.Rect:
+    """Tooltip box near ``pos`` (kept on screen). ``lines`` = [(text, colour)].
+
+    ``avoid``: the box goes below this rect, above it without room there, else to its side;
+    ``beside``: right of this rect, else left of it, else below or above."""
     wrapped: List[Tuple[str, Color]] = []
     for s, c in lines:
         for ln in wrap_text(s, width - 20, 14):
             wrapped.append((ln, c))
+    if beside and not title:                # no wider than its text
+        width = min(width, 20 + max((font(14).size(s)[0] for s, _ in wrapped), default=0))
     h = 12 + (24 if title else 0) + 18 * len(wrapped)
     r = pygame.Rect(0, 0, width, h)
     r.bottomright = (int(pos[0]) - 8, int(pos[1]) + h // 2)
     sw, sh = surf.get_size()
-    r.clamp_ip(pygame.Rect(4, 4, sw - 8, sh - 8))
+    screen = pygame.Rect(4, 4, sw - 8, sh - 8)
+    keep = beside or avoid
+    if keep:
+        mid = pygame.Rect(int(pos[0]) - width // 2, 0, width, h).clamp(screen).x
+        side = pygame.Rect(0, keep.y, width, h).clamp(screen).y
+        spots = [(mid, keep.bottom + 6), (mid, keep.y - 6 - h),
+                 (keep.right + 6, side), (keep.x - 6 - width, side)]
+        if beside:
+            spots = spots[2:] + spots[:2]
+        r.topleft = next((p for p in spots if screen.contains(pygame.Rect(p, r.size))), spots[0])
+    r.clamp_ip(screen)
     bg = pygame.Surface(r.size, pygame.SRCALPHA)
     bg.fill((16, 14, 12, 236))
     surf.blit(bg, r)
@@ -858,6 +918,8 @@ class Scene:
     """
 
     overlay = False
+    #: waits for work in a background thread and wants few redraws (see ``App.step``)
+    quiet = False
 
     def __init__(self, app):
         self.app = app

@@ -36,7 +36,7 @@ from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
                        RESOURCE_LEVELS, SIM_DT, WATER_LEVELS, WATER_NAMES, WEATHER_NAMES,
                        WEATHERS)
 from .ui_widgets import (Button, Dropdown, Segmented, TextInput, Theme, Toggle, WidgetGroup,
-                         blit_text, dim_overlay, draw_tooltip, fit_text, inset_panel, text,
+                         blit_text, dim_overlay, draw_window, fit_text, inset_panel, text,
                          wrap_text)
 
 #: seconds a chat line stays on the battlefield / a map marker pulses
@@ -413,6 +413,7 @@ class LobbyScene(OverlayMenu):
         self.readonly: list = []
         self._sig = None
         self.handed_over = False
+        self.started = False
         self.address = lan_address() if session.is_host else ""
         self.t = 0.0
         cache = getattr(app, "preview_cache", None)
@@ -657,6 +658,8 @@ class LobbyScene(OverlayMenu):
     def on_exit(self) -> None:
         if not self.handed_over:
             self.session.close()
+        if not self.started:                # (the loading screen takes over the map)
+            self.cache.release(self._key)
 
     # -- events ------------------------------------------------------------------
     def _send_chat(self) -> None:
@@ -668,6 +671,9 @@ class LobbyScene(OverlayMenu):
     def handle_event(self, ev) -> None:
         ci = self.chat_input
         seed = self.seed_input
+        if ev.type == pygame.KEYDOWN and self.ui.popup() is not None:
+            self.ui.handle_event(ev)         # an open list takes every key
+            return
         if ev.type == pygame.KEYDOWN and seed is not None and seed.focused:
             seed.handle_event(ev)            # typing the seed (Enter / Esc leave it)
             return
@@ -700,7 +706,8 @@ class LobbyScene(OverlayMenu):
         super().update(dt)
         self.t += dt
         self.chat_input.update(dt)
-        self.app.backdrop.update(dt, self.size)
+        if not self.quiet:                  # (stands still: much cheaper to draw)
+            self.app.backdrop.update(dt, self.size)
         s = self.session
         s.pump()
         while s.events:
@@ -718,10 +725,10 @@ class LobbyScene(OverlayMenu):
                 self.app.push(MessageScene(self.app, "Multiplayer", ev[1]))
                 return
             elif ev[0] == "start":
-                self.handed_over = True
+                self.handed_over = self.started = True
                 self.app.start_network_game(s)
                 return
-        if self._signature() != self._sig and not any(w.popup_open for w in self.ui.widgets):
+        if self._signature() != self._sig and self.ui.popup() is None:
             self.build()
         if self.start_button is not None:
             ok, why = s.can_start()
@@ -743,20 +750,24 @@ class LobbyScene(OverlayMenu):
     def _request(self) -> None:
         self._debounce = 0.0
         want = self._want
+        if want is None:
+            self.cache.release(self._key)
         self._key = None if want is None else self.cache.request(*want)
+
+    @property
+    def quiet(self) -> bool:
+        """The map is still being generated: draw less often, so that it gets the time."""
+        return self.preview_state()[0] == "pending"
 
     # -- drawing ---------------------------------------------------------------------
     def draw(self, surf) -> None:
         self.app.backdrop.draw(surf)
-        super().draw(surf)
+        surf.blit(dim_overlay(surf.get_size(), 150), (0, 0))
+        self.content = draw_window(surf, self.window_rect(), self.title)
+        self.draw_content(surf, self.content)
         self.chat_input.draw(surf)
         self.ui.draw(surf)              # pop-ups above the chat field
-        if any(w.visible and w.popup_open for w in self.ui.widgets):
-            return
-        tip = self.ui.hovered_tooltip()
-        if tip:
-            mx, my = self.app.mouse_pos
-            draw_tooltip(surf, (mx, my + 60), [(tip, Theme.TEXT)], width=330)
+        self.ui.draw_tooltip(surf, self.app.mouse_pos)
 
     def draw_content(self, surf, c) -> None:
         from .preview import draw_start_marker
