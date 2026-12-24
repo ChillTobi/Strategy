@@ -247,7 +247,7 @@ def test_warmup_with_new_content_stays_fast():
     b.rotors("raiders", "light_heli", 1.0, 0.3)
     b.building_spinner("coalition", "com_station", 2.0)
     b.building_spinner("raiders", "com_station", 2.0)
-    b.unit_turret("coalition", "rocket_truck", 2.0)
+    b.unit_turret("coalition", "rocket_truck", 1.5708)       # vehicles: every 4th heading (s. 105)
     b.building_turret("raiders", "flak_tower", 2.0)
     assert cached() == n
 

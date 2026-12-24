@@ -232,28 +232,163 @@ def palette(faction: str) -> SimpleNamespace:
 # reusable sub-assemblies
 # ---------------------------------------------------------------------------
 
-def _wheel(x, y, r, w, P, n=10, hub=True) -> List[Part]:
-    """Wheel with axis along y centred at (x, y), touching the ground."""
-    parts = [cyl_between((x, y - w / 2, r), (x, y + w / 2, r), r, n, P.tire)]
+def _wheel(x, y, r, w, P, n=12, hub=True) -> List[Part]:
+    """Wheel with axis along y centred at (x, y), touching the ground: a tyre with a
+    bevelled shoulder, a painted rim and a hub cap (section 105)."""
+    s = 1 if y > 0 else -1
+    parts = [cyl_between((x, y - s * w / 2, r), (x, y + s * w * 0.3, r), r, n, P.tire)]
     if hub:
-        s = 1 if y > 0 else -1
+        parts.append(cyl_between((x, y + s * w * 0.3, r), (x, y + s * w / 2, r), r, n,
+                                 mix(P.tire, P.metal2, 0.22), r1=r * 0.78, outline=False))
         yo = y + s * w / 2
-        parts.append(cyl_between((x, yo, r), (x, yo + s * 0.35, r), r * 0.5, 6, P.metal2))
+        parts.append(cyl_between((x, yo, r), (x, yo + s * 0.3, r), r * 0.58, 8, P.metal2,
+                                 outline=False))
+        parts.append(cyl_between((x, yo + s * 0.3, r), (x, yo + s * 0.7, r), r * 0.24, 5, P.gun,
+                                 outline=False))
     return parts
 
 
 def _track(x0, x1, yc, w, h, P, wheels=4) -> List[Part]:
-    """Side track (tread band with outer road wheels)."""
-    prof = [(x0, h * 0.5), (x0 + h * 0.45, 0.0), (x1 - h * 0.45, 0.0), (x1, h * 0.5),
-            (x1 - h * 0.2, h), (x0 + h * 0.2, h)]
+    """Side track (section 105): a rounded band with bright cleats where it climbs at both
+    ends, road wheels with hubs and a raised sprocket / idler."""
+    k = h / 2.0
+    prof = [(x0, h * 0.62), (x0 + k * 0.35, h * 0.25), (x0 + k * 1.1, 0.0), (x1 - k * 1.1, 0.0),
+            (x1 - k * 0.35, h * 0.25), (x1, h * 0.62), (x1 - k * 0.3, h * 0.92), (x1 - k * 0.8, h),
+            (x0 + k * 0.8, h), (x0 + k * 0.3, h * 0.92)]
     parts = [prism_y(prof, yc - w / 2, yc + w / 2, P.tire)]
     s = 1 if yc > 0 else -1
     yo = yc + s * w / 2
+    cleat = mix(P.tire, P.metal2, 0.55)
+    for a, b in ((prof[1], prof[2]), (prof[0], prof[1]), (prof[9], prof[0]),
+                 (prof[3], prof[4]), (prof[4], prof[5]), (prof[5], prof[6])):
+        cx, cz = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+        out = 0.3 if cx > (x0 + x1) / 2 else -0.3
+        parts.append(beam((cx + out, yc - w / 2, cz), (cx + out, yc + w / 2, cz), 0.55, 0.55,
+                          cleat, outline=False))
     for i in range(wheels):
-        x = x0 + h * 0.6 + (x1 - x0 - h * 1.2) * i / max(1, wheels - 1)
-        parts.append(cyl_between((x, yo, h * 0.45), (x, yo + s * 0.4, h * 0.45), h * 0.32, 8,
-                                 P.metal))
+        x = x0 + h * 0.75 + (x1 - x0 - h * 1.5) * i / max(1, wheels - 1)
+        parts.append(cyl_between((x, yo, h * 0.4), (x, yo + s * 0.4, h * 0.4), h * 0.33, 8,
+                                 P.metal2, outline=False))
+        parts.append(cyl_between((x, yo + s * 0.4, h * 0.4), (x, yo + s * 0.6, h * 0.4),
+                                 h * 0.12, 5, P.gun, outline=False))
     return parts
+
+
+#: brighter, dusty paint for the ground vehicles (section 105): the buildings' palette leaves
+#: a hull this small nearly black
+_VEHICLE_PAINT = {
+    "coalition": dict(main=(134, 142, 88), main2=(162, 164, 112), dark=(94, 100, 64),
+                      metal=(108, 112, 114), metal2=(152, 156, 156), gun=(70, 72, 74),
+                      tire=(56, 54, 50), plate=(150, 154, 138), olive=(120, 126, 78),
+                      dust=(176, 158, 112), stow=(178, 160, 114)),
+    "raiders": dict(main=(178, 100, 58), main2=(150, 114, 78), dark=(108, 70, 48),
+                    rust=(182, 98, 54), rust2=(142, 82, 50), rust3=(204, 134, 74),
+                    metal=(126, 118, 108), metal2=(166, 156, 138), gun=(72, 66, 62),
+                    tire=(54, 50, 46), plate=(158, 148, 124), olive=(122, 124, 84),
+                    blue=(98, 118, 132), dust=(182, 152, 106), stow=(170, 142, 98)),
+}
+
+
+#: rebuilt in section 105: many parts, so the warmup renders only every 4th heading
+DETAILED_VEHICLES = frozenset((
+    "bulldozer", "harvester", "buggy", "patrol_jeep", "cannon_truck", "aa_jeep", "ifv", "heavy",
+    "rocket_truck", "catapult_truck", "flame_tank"))
+
+
+def _paint(P, f: str) -> SimpleNamespace:
+    """The palette with the ground vehicles' own colours."""
+    q = SimpleNamespace(**vars(P))
+    vars(q).update(_VEHICLE_PAINT[f])
+    return q
+
+
+def _plan(sections, color, **kw) -> Part:
+    """An armoured body: eight-cornered plans stacked upwards.  A section is ``(z, back,
+    front, half width, (dx, dy) front corner cut, (dx, dy) rear corner cut)``."""
+    v = []
+    for z, xb, xf, hw, (fx, fy), (bx, by) in sections:
+        v += [(xf, -hw + fy, z), (xf, hw - fy, z), (xf - fx, hw, z), (xb + bx, hw, z),
+              (xb, hw - by, z), (xb, -hw + by, z), (xb + bx, -hw, z), (xf - fx, -hw, z)]
+    n = 8
+    f = [tuple(range(n)), tuple(range(len(v) - n, len(v)))]
+    f += [(k * n + i, k * n + (i + 1) % n, k * n + n + (i + 1) % n, k * n + n + i)
+          for k in range(len(sections) - 1) for i in range(n)]
+    return Part(v, f, color, **kw)
+
+
+def _cham(x0, y0, z0, x1, y1, z1, color, c=0.7, **kw) -> Part:
+    """A box with cut corners and a bevelled top edge."""
+    hw, yc = (y1 - y0) / 2.0, (y0 + y1) / 2.0
+    c = min(c, (x1 - x0) * 0.3, hw * 0.6, (z1 - z0) * 0.6)
+    k = (c, c)
+    return _plan([(z0, x0, x1, hw, k, k), (z1 - c, x0, x1, hw, k, k),
+                  (z1, x0 + c, x1 - c, hw - c, k, k)], color, **kw).move(0.0, yc, 0.0)
+
+
+def _grille(x0, y0, x1, y1, z, P, n=3) -> List[Part]:
+    """Engine deck louvres: a dark well with bright slats across it."""
+    parts = [box_at(x0, y0, z, x1, y1, z + 0.25, P.gun, outline=False)]
+    for i in range(n):
+        x = x0 + (x1 - x0) * (i + 0.5) / n
+        parts.append(box_at(x - 0.3, y0 + 0.3, z + 0.25, x + 0.3, y1 - 0.3, z + 0.55, P.metal2,
+                            outline=False))
+    return parts
+
+
+def _hatch(x, y, z, r, color, P) -> List[Part]:
+    """A round hatch: ring, lid and periscope."""
+    return [cylinder(r, 0.5, 10, P.dark, x=x, y=y, z=z, outline=False),
+            cylinder(r * 0.78, 0.4, 10, color, x=x, y=y, z=z + 0.5, outline=False),
+            box_at(x + r * 0.75, y - 0.5, z + 0.5, x + r * 0.75 + 0.6, y + 0.5, z + 1.1, P.glass,
+                   shine=0.8, outline=False)]
+
+
+def _lamps(x, ys, z, P, r=0.75) -> List[Part]:
+    """Headlights facing forward."""
+    parts = []
+    for y in ys:
+        parts.append(cyl_between((x - 0.5, y, z), (x, y, z), r, 7, P.gun, outline=False))
+        parts.append(cyl_between((x, y, z), (x + 0.25, y, z), r * 0.75, 7, P.light, emissive=True,
+                                 outline=False))
+    return parts
+
+
+def _mirrors(x, hw, z, P) -> List[Part]:
+    return [box_at(x - 0.3, min(s * hw, s * (hw + 1.0)), z, x + 0.3, max(s * hw, s * (hw + 1.0)),
+                   z + 1.7, P.gun, outline=False) for s in (-1, 1)]
+
+
+def _stack(x, y, z, h, P, r=0.7) -> List[Part]:
+    """An exhaust pipe with a heat shield and a sooty mouth."""
+    return [cylinder(r, h, 7, P.gun, x=x, y=y, z=z, outline=False),
+            cylinder(r * 1.35, h * 0.45, 7, P.metal2, x=x, y=y, z=z + h * 0.2, outline=False),
+            cylinder(r * 1.15, 0.6, 7, P.black, x=x, y=y, z=z + h, outline=False)]
+
+
+def _roll(x, y0, y1, z, r, color) -> Part:
+    """A rolled tarpaulin / camouflage net lying across."""
+    return cyl_between((x, y0, z), (x, y1, z), r, 7, color, outline=False)
+
+
+def _cab(m: Model, P, body, x0: float, x1: float, hw: float, z0: float, zh: float, z1: float,
+         snub: float = 1.6) -> None:
+    """A truck cab: nose with rounded corners, a raked windscreen in a frame, side windows and
+    a team-coloured roof.  ``zh``: height of the bonnet line."""
+    k0, k1 = (1.0, 1.0), (0.6, 0.6)
+    m.add(_plan([(z0, x0, x1, hw, k0, (0.2, 0.2)), (zh - 0.8, x0, x1, hw, k0, (0.2, 0.2)),
+                 (zh, x0, x1 - snub * 0.6, hw - 0.2, k0, (0.2, 0.2))], body))
+    xw = x1 - snub
+    m.add(_plan([(zh, x0, xw, hw - 0.35, k1, (0.2, 0.2)),
+                 (z1 - 0.5, x0, xw - 1.7, hw - 0.7, k1, (0.2, 0.2))], P.glass, shine=0.8))
+    for s in (-1, 1):                               # pillars
+        m.add(beam((xw - 0.15, s * (hw - 0.75), zh), (xw - 1.75, s * (hw - 1.0), z1 - 0.5),
+                   0.6, 0.6, body, outline=False))
+        m.add(beam((x0 + (xw - x0) * 0.42, s * (hw - 0.3), zh),
+                   (x0 + (xw - x0) * 0.36, s * (hw - 0.62), z1 - 0.5), 0.9, 0.4, body,
+                   outline=False))
+    m.add(box_at(x0 - 0.05, -hw + 0.3, zh, x0 + 1.2, hw - 0.3, z1 - 0.5, body))
+    m.add(_plan([(z1 - 0.5, x0 - 0.1, xw - 1.4, hw - 0.4, k1, (0.3, 0.3)),
+                 (z1 + 0.3, x0 + 0.3, xw - 1.8, hw - 0.9, k1, (0.3, 0.3))], (0, 0, 0), team=True))
 
 
 def _spike(p0, p1, r, color) -> Part:
@@ -906,50 +1041,67 @@ def _mortar_team(f, P) -> UnitModel:
 
 def _bulldozer(f, P) -> UnitModel:
     coal = f == "coalition"
+    P = _paint(P, f)
     m = Model()
     body = P.main if coal else P.rust
     blade = P.hazard if coal else P.rust3
     for yc in (-6.4, 6.4):
-        m.add(_track(-10.5, 7.5, yc, 4.2, 5.0, P, 4))
-    m.add(box_at(-9.5, -4.3, 2.5, 6.0, 4.3, 8.0, body))
-    # engine hood (sloped front)
-    m.add(prism_y([(0.0, 8.0), (6.0, 8.0), (7.6, 6.2), (7.6, 4.0), (6.0, 4.0)],
-                  -4.0, 4.0, body))
-    # fenders over the tracks
+        m.add(_track(-10.5, 7.5, yc, 4.2, 5.2, P, 4))
+    m.add(box_at(-9.5, -4.3, 2.5, 6.8, 4.3, 5.6, P.dark))
+    for s in (-1, 1):                               # fenders with a tool box
+        m.add(_cham(-10.6, s * 6.5 - 2.3, 5.3, 6.4, s * 6.5 + 2.3, 6.1, body, 0.6))
+        m.add(_cham(-0.4, s * 6.4 - 1.5, 6.1, 3.6, s * 6.4 + 1.5, 7.7, P.stow, 0.4))
+    # engine hood: rounded, with louvred sides, a grille and lamps
+    m.add(prism_x([(-3.6, 5.6), (3.6, 5.6), (3.6, 8.0), (2.5, 9.2), (-2.5, 9.2), (-3.6, 8.0)],
+                  -1.4, 7.0, body))
+    m.add(prism_x([(-3.0, 4.2), (3.0, 4.2), (3.0, 7.9), (2.1, 8.8), (-2.1, 8.8), (-3.0, 7.9)],
+                  7.0, 7.7, P.gun))
+    for z in (5.0, 6.2, 7.4):
+        m.add(box_at(7.7, -2.6, z, 7.95, 2.6, z + 0.5, P.metal2, outline=False))
     for s in (-1, 1):
-        m.add(box_at(-11, s * 4.3 if s > 0 else -8.8, 5.0, 8,
-                     8.8 if s > 0 else -4.3, 5.8, P.dark if coal else P.rust2))
-    # cab (ROPS) with glass and a team-coloured roof
-    m.add(box_at(-8.5, -3.8, 8.0, -1.2, 3.8, 13.2, P.glass, shine=0.8))
-    for px in (-8.3, -1.6):
-        for py in (-3.7, 3.7):
-            m.add(beam((px, py, 8.0), (px, py, 14.2), 0.8, 0.8, P.gun))
-    m.add(box_at(-9.2, -4.4, 14.0, -0.8, 4.4, 15.0, (0, 0, 0), team=True))
-    # exhaust
-    m.add(cylinder(0.7, 6.5, 6, P.gun, x=3.5, y=-2.4, z=8.0))
-    if not coal:
-        m.add(cylinder(0.8, 5.0, 6, P.metal, x=3.5, y=2.4, z=8.0))
-        m.add(box_at(-7, -4.6, 6, -3, -4.3, 8, P.plate))
-        m.add(box_at(1, 4.3, 3.5, 5, 4.6, 6.5, P.rust3))
-    else:
-        m.add(box_at(-9.6, -4.4, 6.0, 6.0, -4.3, 6.8, P.hazard))
-        m.add(box_at(-9.6, 4.3, 6.0, 6.0, 4.4, 6.8, P.hazard))
-    # push arms + blade
-    for s in (-1, 1):
-        m.add(beam((4.0, s * 7.2, 3.2), (10.4, s * 7.2, 2.6), 1.2, 1.4, P.gun))
-    m.add(prism_y([(10.2, 0.2), (12.2, 0.2), (11.6, 4.2), (10.2, 4.6)], -9.6, 9.6, blade))
-    m.add(prism_y([(10.2, 4.6), (11.6, 4.2), (12.6, 7.6), (11.4, 7.9)], -9.6, 9.6, blade))
-    m.add(prism_y([(12.2, 0.2), (13.2, 0.0), (13.0, 1.0), (12.0, 1.4)], -9.8, 9.8, P.metal2))
+        for x in (1.0, 2.6, 4.2):
+            m.add(box_at(x, s * 3.7 - 0.15, 6.2, x + 0.8, s * 3.7 + 0.15, 8.0, P.gun, outline=False))
+    # cab: window band under a team-coloured roof, a seat for the light to catch
+    m.add(_cham(-9.2, -4.0, 5.6, -1.4, 4.0, 8.8, body, 0.5))
+    m.add(_plan([(8.8, -8.8, -1.8, 3.7, (0.5, 0.5), (0.5, 0.5)),
+                 (13.4, -8.4, -2.6, 3.4, (0.5, 0.5), (0.5, 0.5))], P.glass, shine=0.8))
+    for px, qx in ((-8.7, -8.3), (-5.0, -5.2), (-1.9, -2.7)):
+        for s in (-1, 1):
+            m.add(beam((px, s * 3.65, 8.8), (qx, s * 3.35, 13.4), 0.75, 0.75, body, outline=False))
+    m.add(_plan([(13.4, -9.4, -1.4, 4.4, (0.8, 0.8), (0.8, 0.8)),
+                 (14.4, -9.4, -1.4, 4.4, (0.8, 0.8), (0.8, 0.8)),
+                 (15.0, -8.7, -2.1, 3.7, (0.8, 0.8), (0.8, 0.8))], (0, 0, 0), team=True))
+    m.add(box(1.2, 1.2, 0.9, (255, 176, 60), x=-7.2, y=0.0, z=15.0, emissive=True))    # beacon
+    m.add(_stack(3.2, -1.6, 9.2, 4.4, P))
     if coal:
-        for i, y in enumerate((-7.5, -3.0, 1.5, 6.0)):
-            m.add(beam((11.95, y, 4.4), (12.95, y + 1.5, 7.0), 1.0, 0.3, P.black))
+        m.add(cylinder(0.9, 1.5, 8, P.metal, x=3.4, y=1.5, z=9.2, outline=False))        # air filter
+        m.add(cylinder(1.2, 0.5, 8, P.metal2, x=3.4, y=1.5, z=10.7, outline=False))
+    else:
+        m.add(_stack(3.2, 1.6, 9.2, 3.0, P))
+        m.add(box_at(-7, -4.5, 6, -3, -4.1, 8.4, P.plate))
+    # hydraulic rams and push arms, a curved blade
+    for s in (-1, 1):
+        m.add(beam((-2.0, s * 8.9, 2.8), (10.4, s * 8.6, 2.6), 0.9, 1.5, P.metal))
+        m.add(cyl_between((6.9, s * 2.3, 6.4), (8.8, s * 2.6, 6.0), 0.75, 7, P.gun, outline=False))
+        m.add(cyl_between((8.8, s * 2.6, 6.0), (10.9, s * 2.9, 5.6), 0.42, 6, (214, 218, 220),
+                          outline=False))
+    m.add(prism_y([(11.0, 0.3), (12.3, 0.3), (11.6, 2.6), (10.4, 2.8)], -9.2, 9.2, blade))
+    m.add(prism_y([(10.4, 2.8), (11.6, 2.6), (11.6, 5.4), (10.4, 5.4)], -9.2, 9.2, blade))
+    m.add(prism_y([(10.4, 5.4), (11.6, 5.4), (12.7, 7.9), (11.6, 8.3)], -9.2, 9.2, blade))
+    m.add(prism_y([(12.3, 0.0), (13.4, 0.0), (12.6, 1.4), (11.9, 1.4)], -9.4, 9.4, P.metal2))
+    for s in (-1, 1):
+        m.add(prism_y([(10.4, 0.4), (12.9, 0.4), (12.7, 8.0), (10.9, 8.2)], s * 9.4 - 0.3,
+                      s * 9.4 + 0.3, mix(blade, P.gun, 0.35)))
+    if coal:
+        for y in (-7.4, -3.8, -0.2, 3.4, 7.0):
+            m.add(beam((11.75, y - 0.7, 3.0), (11.75, y + 0.7, 5.2), 0.3, 1.0, P.black,
+                       outline=False))
     else:
         for y in (-7.0, -2.5, 2.5, 7.0):
-            m.add(_spike((12.4, y, 6.0), (15.2, y, 6.3), 0.7, P.metal2))
+            m.add(_spike((12.4, y, 6.6), (15.2, y, 6.9), 0.7, P.metal2))
     return UnitModel(body=m, muzzle=(12.0, 4.0), extras={"plates": _dozer_plates(P, coal)})
 
 
-#: bright welded steel of add-on armour: stands out against rust and paint
 _ARMOUR_STEEL = (176, 178, 170)
 
 
@@ -1004,93 +1156,115 @@ def _dozer_plates(P, coal: bool) -> Model:
 
 def _harvester(f, P) -> UnitModel:
     coal = f == "coalition"
+    P = _paint(P, f)
     m = Model()
-    tank = P.metal if coal else P.rust2
+    tank = (164, 168, 162) if coal else P.rust2
     cab = P.main if coal else P.rust
-    m.add(box_at(-14.5, -5.0, 2.4, 14.5, 5.0, 4.6, P.gun))
-    for x in (10.2, -4.0, -10.0):
+    m.add(box_at(-14.5, -3.6, 2.4, 14.0, 3.6, 4.6, P.gun))
+    for x in (10.2, -4.0, -10.4):
         for y in (-6.4, 6.4):
             m.add(_wheel(x, y, 3.2, 2.9, P))
-    # mudguards
-    for x0, x1 in ((6.6, 13.8), (-13.6, -0.4)):
-        for s in (-1, 1):
-            m.add(box_at(x0, 5.0 if s > 0 else -8.0, 6.4, x1, 8.0 if s > 0 else -5.0, 7.0,
-                         P.dark))
-    # cab
-    m.add(prism_y([(7.2, 4.6), (14.8, 4.6), (15.4, 7.8), (13.4, 8.6), (12.0, 13.0), (7.2, 13.0)],
-                  -6.0, 6.0, cab))
-    m.add(_glass_panel((12.15, 0, 12.8), (13.3, 0, 8.9), 10.6, P))
-    m.add(box_at(7.0, -6.2, 13.0, 12.2, 6.2, 13.8, (0, 0, 0), team=True))
-    m.add(box_at(15.0, -5.2, 4.2, 15.9, 5.2, 6.4, P.metal2))  # bumper
+    for s in (-1, 1):                               # rounded mudguards, side tank, ladder
+        for x, r in ((-4.0, 4.0), (-10.4, 4.0)):
+            m.add(prism_y([(x - r, 5.0), (x - r + 1.2, 6.9), (x + r - 1.2, 6.9), (x + r, 5.0),
+                           (x + r - 0.6, 5.0), (x + r - 1.5, 6.4), (x - r + 1.5, 6.4),
+                           (x - r + 0.6, 5.0)][:4], s * 6.4 - 1.6, s * 6.4 + 1.6, P.dark))
+        m.add(cyl_between((1.0, s * 5.4, 3.8), (6.0, s * 5.4, 3.8), 1.5, 9, P.metal2))
+    # cab over a bonnet with a bright radiator
+    _cab(m, P, cab, 7.2, 15.4, 6.0, 4.0, 8.6, 13.4)
+    m.add(box_at(15.35, -3.0, 5.0, 15.65, 3.0, 7.6, P.gun, outline=False))
+    for y in (-2.0, -0.7, 0.6, 1.9):
+        m.add(box_at(15.6, y - 0.2, 5.2, 15.9, y + 0.3, 7.4, P.metal2, outline=False))
+    m.add(_lamps(15.6, (-4.4, 4.4), 6.2, P, 0.9))
+    m.add(_cham(14.8, -5.8, 2.8, 16.2, 5.8, 4.6, P.metal2, 0.4))                    # bumper
+    m.add(_mirrors(13.0, 5.9, 9.6, P))
     if not coal:
         for y in (-4.0, 0.0, 4.0):
-            m.add(_spike((15.9, y, 5.3), (18.0, y, 5.3), 0.6, P.metal2))
-        m.add(cylinder(0.8, 8.0, 6, P.gun, x=7.8, y=-5.0, z=8.0))
-    else:
-        m.add(cylinder(0.7, 7.0, 6, P.gun, x=7.8, y=-5.0, z=8.0))
-    # oil tank, built from segments along x (team bands)
-    cz, r = 11.0, 6.2
-    segs = [(-14.2, -10.5, tank, False), (-10.5, -9.0, (0, 0, 0), True),
-            (-9.0, 1.0, tank, False), (1.0, 2.5, (0, 0, 0), True), (2.5, 6.0, tank, False)]
-    for x0, x1, col, team in segs:
-        m.add(cyl_between((x0, 0, cz), (x1, 0, cz), r, 12, col, team=team))
-    m.add(cyl_between((6.0, 0, cz), (6.8, 0, cz), r, 12, P.metal2, r1=4.0))
-    m.add(cyl_between((-15.0, 0, cz), (-14.2, 0, cz), 4.0, 12, P.metal2, r1=r))
-    # cradle, hatch, hose
-    m.add(box_at(-13, -4.5, 4.6, -11, 4.5, 6.0, P.gun), box_at(2.8, -4.5, 4.6, 4.8, 4.5, 6.0, P.gun))
-    m.add(cylinder(1.7, 1.2, 8, P.metal2, x=-4.0, y=0, z=cz + r - 0.3))
-    m.add(cyl_between((-15.2, 2.0, 7.0), (-15.2, 2.0, 3.0), 1.0, 6, P.black))
-    if not coal:
-        m.add(box_at(-7, -5.6, 14.0, -2, -1.5, 17.0, P.plate))  # welded patch
-        m.add(box_at(-13, 1.8, 12.5, -9.5, 5.2, 15.8, P.rust3))
+            m.add(_spike((16.1, y, 3.8), (18.0, y, 3.9), 0.6, P.metal2))
+    m.add(_stack(6.6, -5.2, 5.0, 9.6, P, 0.6))
+    # oil tank: polished shell with seams, team bands and domed ends
+    cz, r = 11.0, 6.0
+    lite = mix(tank, (255, 255, 255), 0.12)
+    for x0, x1, col, team in ((-13.4, -10.6, tank, False), (-10.6, -9.2, (0, 0, 0), True),
+                              (-9.2, -4.2, lite, False), (-4.2, 0.8, tank, False),
+                              (0.8, 2.2, (0, 0, 0), True), (2.2, 5.4, lite, False)):
+        m.add(cyl_between((x0, 0, cz), (x1, 0, cz), r, 14, col, team=team, shine=0.25,
+                          outline=False))
+    m.add(cyl_between((5.4, 0, cz), (6.7, 0, cz), r, 14, tank, r1=3.6))
+    m.add(cyl_between((-14.7, 0, cz), (-13.4, 0, cz), 3.6, 14, tank, r1=r))
+    for x in (-12.0, 3.4):                          # saddles
+        m.add(prism_x([(-5.0, 4.6), (5.0, 4.6), (4.4, 7.0), (-4.4, 7.0)], x - 0.9, x + 0.9, P.gun))
+    # catwalk with hatches along the top, ladder and hose at the back
+    zt = cz + r - 0.25
+    m.add(box_at(-12.6, -1.3, zt, 4.6, 1.3, zt + 0.5, P.metal, outline=False))
+    for x in (-10.4, -4.4, 2.0):
+        m.add(cylinder(1.25, 0.8, 9, P.metal2, x=x, y=0, z=zt + 0.5, outline=False))
+        m.add(cylinder(0.8, 0.4, 9, P.gun, x=x, y=0, z=zt + 1.3, outline=False))
+    for y in (2.4, 4.0):
+        m.add(beam((-14.9, y, 4.6), (-14.4, y * 0.7, 15.6), 0.35, 0.35, P.metal2, outline=False))
+    m.add(cyl_between((-15.2, -2.0, 7.4), (-15.2, -2.0, 3.0), 0.8, 6, P.black))
+    if not coal:                                    # welded patches
+        m.add(cyl_between((-8.4, 0, cz), (-5.6, 0, cz), r + 0.12, 14, P.rust3, outline=False))
+        m.add(box_at(-3.0, -5.5, 13.4, 0.2, -3.4, 15.6, P.plate))
     return UnitModel(body=m, muzzle=(15.0, 5.0))
 
 
 def _buggy(f, P) -> UnitModel:
     coal = f == "coalition"
+    P = _paint(P, f)
     m = Model()
     body = P.khaki if coal else P.rust
-    m.add(prism_y([(-8.0, 2.4), (7.4, 2.4), (9.6, 3.8), (7.6, 5.4), (-6.8, 5.4), (-8.6, 4.6)],
-                  -4.0, 4.0, body))
-    for x in (5.6, -5.2):
-        for y in (-5.4, 5.4):
-            m.add(_wheel(x, y, 3.3, 2.8, P))
-    # hood team panel
-    m.add(box_at(3.4, -3.2, 5.4, 7.4, 3.2, 5.9, (0, 0, 0), team=True))
-    # seats + driver
-    m.add(box_at(-3.2, -3.0, 5.4, -0.8, -0.6, 7.6, P.dark))
-    m.add(box_at(-1.6, -2.6, 7.6, 0.2, -1.0, 9.2, P.skin))
-    m.add(dome(1.1, 1.0, 6, 1, P.helmet if coal else (0, 0, 0), x=-0.7, y=-1.8, z=9.2,
+    # boat-shaped floor pan with a pointed nose
+    m.add(_plan([(2.2, -7.6, 8.4, 2.6, (2.0, 0.8), (0.8, 0.8)),
+                 (4.0, -8.2, 9.6, 3.8, (3.4, 1.9), (0.8, 0.8)),
+                 (5.4, -7.0, 7.8, 3.4, (3.4, 1.4), (0.8, 0.8))], body))
+    for x, r in ((5.6, 3.2), (-5.2, 3.7)):          # bigger at the back
+        for y in (-5.5, 5.5):
+            m.add(_wheel(x, y, r, 2.9, P))
+            m.add(beam((x - 1.4, y * 0.5, 4.6), (x, y * 0.8, r), 0.5, 0.5, P.metal2, outline=False))
+    m.add(prism_y([(3.0, 5.4), (7.4, 5.4), (6.8, 6.1), (3.0, 6.7)], -2.9, 2.9, (0, 0, 0), team=True))
+    m.add(_lamps(8.6, (-1.9, 1.9), 6.0, P, 0.8))
+    # driver in a bucket seat behind a wheel
+    m.add(_cham(-3.4, -2.9, 5.0, -2.0, -0.5, 8.4, P.dark, 0.4))
+    m.add(_loft([(-1.4, 5.2, 0.9, 1.0), (-1.2, 7.0, 0.95, 1.15), (-1.0, 8.2, 0.5, 0.6)], P.cloth, 6,
+                -1.7))
+    m.add(_loft([(-0.8, 8.2, 0.7, 0.7), (-0.8, 9.5, 0.7, 0.7)], P.skin, 6, -1.7))
+    m.add(dome(1.05, 0.9, 6, 1, P.helmet if coal else (0, 0, 0), x=-0.9, y=-1.7, z=9.5,
                team=not coal))
-    # engine at the rear
-    m.add(box_at(-8.4, -2.6, 5.4, -4.6, 2.6, 7.6, P.metal))
-    # roll cage
-    cage = P.gun
-    for x0, x1 in ((-4.2, -3.6), (2.4, 1.6)):
-        for s in (-1, 1):
-            m.add(beam((x0, s * 3.6, 5.4), (x1, s * 3.0, 10.0), 0.7, 0.7, cage))
+    m.add(_limb((-1.0, -2.6, 7.6), (1.3, -2.1, 7.2), 0.4, 0.35, P.skin))
+    m.add(cyl_between((1.3, -1.7, 6.5), (1.6, -1.7, 7.9), 0.9, 7, P.black, outline=False))
+    # open engine: block, cylinder heads, pipes
+    m.add(_cham(-8.6, -2.2, 5.2, -4.8, 2.2, 7.0, P.metal, 0.5))
     for s in (-1, 1):
-        m.add(beam((-3.6, s * 3.0, 10.0), (1.6, s * 3.0, 10.0), 0.7, 0.7, cage))
-    for x in (-3.6, 1.6):
-        m.add(beam((x, -3.0, 10.0), (x, 3.0, 10.0), 0.7, 0.7, cage))
+        m.add(beam((-8.2, s * 1.4, 7.3), (-5.2, s * 1.4, 7.3), 1.1, 1.0, P.metal2, outline=False))
+    cage = P.metal2 if coal else mix(P.rust3, P.gun, 0.35)
+    for x0, x1 in ((-4.2, -3.6), (3.0, 1.4)):       # roll cage
+        for s in (-1, 1):
+            m.add(beam((x0, s * 3.5, 5.0), (x1, s * 2.8, 10.0), 0.6, 0.6, cage, outline=False))
+    for s in (-1, 1):
+        m.add(beam((-3.6, s * 2.8, 10.0), (1.4, s * 2.8, 10.0), 0.6, 0.6, cage, outline=False))
+        m.add(beam((-3.6, s * 2.8, 9.8), (-7.8, s * 2.4, 6.0), 0.5, 0.5, cage, outline=False))
+    for x in (-3.6, 1.4):
+        m.add(beam((x, -2.8, 10.0), (x, 2.8, 10.0), 0.6, 0.6, cage, outline=False))
     if coal:
         m.add(cyl_between((-8.6, 0, 5.0), (-8.6, 0, 7.4), 2.2, 10, P.tire))  # spare wheel
     else:
         for y in (-1.8, 1.8):
-            m.add(cylinder(0.7, 5.0, 6, P.metal2, x=-7.6, y=y, z=7.6))
-        for y in (-3.0, 0.0, 3.0):
-            m.add(_spike((9.4, y, 3.8), (12.4, y, 3.8), 0.6, P.metal2))
-        m.add(box_at(-6.6, 4.0, 3.0, -1.0, 4.4, 5.0, P.plate))
+            m.add(cyl_between((-7.6, y, 7.6), (-8.8, y * 1.2, 11.6), 0.6, 6, P.metal2))
+        for y in (-2.4, 0.0, 2.4):
+            m.add(_spike((9.0, y, 3.8), (12.4, y, 3.8), 0.6, P.metal2))
+        m.add(box_at(-3.4, 3.7, 3.0, 2.6, 4.1, 5.4, P.plate))
+        m.add(box_at(-2.0, -4.1, 3.0, 3.0, -3.7, 5.2, P.blue))
     # MG turret on the cage
     t = Model()
     t.add(cylinder(1.3, 0.8, 8, P.gun, z=10.2))
-    t.add(box_at(-1.6, -0.9, 11.0, 1.8, 0.9, 12.4, P.metal))
+    t.add(_cham(-1.8, -0.9, 11.0, 1.8, 0.9, 12.5, P.metal2, 0.3))
     t.add(cyl_between((1.8, 0.0, 11.8), (7.4, 0.0, 11.8), 0.45, 6, P.gun))
-    t.add(box_at(-0.8, 0.9, 10.9, 0.8, 2.0, 11.9, P.dark))  # ammo box
-    if coal:
-        t.add(box_at(1.0, -1.8, 10.6, 1.5, 1.8, 13.0, P.main))   # gun shield
-    else:
-        t.add(box_at(1.0, -1.6, 10.6, 1.5, 1.6, 12.8, P.plate))
+    t.add(cyl_between((2.2, 0.0, 11.8), (4.6, 0.0, 11.8), 0.7, 6, P.metal, outline=False))
+    t.add(box_at(-0.8, 0.9, 10.9, 0.8, 2.0, 11.9, P.olive))                 # ammo box
+    shield = P.main if coal else P.plate
+    for s in (-1, 1):                               # split gun shield
+        t.add(beam((1.0, s * 1.35, 10.6), (0.7, s * 1.5, 13.0), 0.4, 1.7, shield))
     return UnitModel(body=m, turret=t, turret_mount=(-1.0, 0.0), muzzle=(7.4, 11.8))
 
 
@@ -1181,42 +1355,48 @@ def _patrol_jeep(f, P) -> UnitModel:
     ``riders2`` (passengers on the bench) and ``medic`` (MedVehicle markings).
     """
     coal = f == "coalition"
+    P = _paint(P, f)
     m = Model()
     body = P.main if coal else P.rust
     trim = P.dark if coal else P.rust2
-    m.add(box_at(-10.0, -4.4, 2.0, 10.6, 4.4, 3.4, P.gun))                 # chassis
+    m.add(box_at(-10.0, -3.6, 2.0, 10.6, 3.6, 3.4, P.gun))                 # chassis
     for x in (6.8, -5.6):
         for y in (-5.6, 5.6):
-            m.add(_wheel(x, y, 3.0, 2.4, P))
-    # bonnet, grille and headlights
-    m.add(box_at(3.0, -4.0, 3.4, 10.4, 4.0, 7.0, body))
-    m.add(box_at(10.4, -3.4, 3.4, 11.0, 3.4, 6.8, P.gun))
-    for y in (-2.0, -0.7, 0.7, 2.0):
-        m.add(box_at(10.95, y - 0.25, 3.9, 11.15, y + 0.25, 6.4, P.black))
-    for y in (-2.9, 2.9):
-        m.add(cyl_between((10.9, y, 6.0), (11.4, y, 6.0), 0.8, 6, P.light, emissive=True))
-    m.add(box_at(11.0, -4.4, 2.6, 11.6, 4.4, 3.6, P.metal2))               # bumper
-    m.add(box_at(5.6, -1.4, 7.0, 8.4, 1.4, 7.35, (0, 0, 0), team=True))   # team mark
-    # flat fenders over the wheels
-    for s in (-1, 1):
-        ya, yb = sorted((s * 4.0, s * 6.9))
-        m.add(box_at(3.6, ya, 5.9, 10.2, yb, 6.5, body))
-        m.add(box_at(-8.8, ya, 5.9, -2.4, yb, 6.5, body))
-    # open tub: floor, sides, tailgate
+            m.add(_wheel(x, y, 3.1, 2.4, P))
+    # bonnet with a crease and latches, slotted grille and headlights
+    m.add(prism_x([(-3.7, 3.4), (3.7, 3.4), (3.7, 6.4), (3.0, 7.0), (-3.0, 7.0), (-3.7, 6.4)],
+                  3.0, 10.4, body))
+    m.add(prism_x([(-3.6, 3.4), (3.6, 3.4), (3.6, 6.4), (3.0, 6.9), (-3.0, 6.9), (-3.6, 6.4)],
+                  10.4, 11.0, mix(body, (255, 255, 255), 0.12)))
+    for y in (-1.8, -1.1, -0.4, 0.3, 1.0, 1.7):
+        m.add(box_at(10.95, y - 0.17, 3.9, 11.15, y + 0.23, 6.3, P.black, outline=False))
+    m.add(_lamps(11.2, (-2.85, 2.85), 5.4, P, 0.85))
+    m.add(_cham(11.0, -4.8, 2.4, 11.8, 4.8, 3.6, P.metal2, 0.3))           # bumper
+    m.add(box_at(5.4, -1.6, 7.0, 8.6, 1.6, 7.35, (0, 0, 0), team=True))   # team mark
+    for s in (-1, 1):                               # fenders bent over the wheels
+        ya, yb = sorted((s * 3.8, s * 6.9))
+        for x0, x1 in ((3.4, 10.4), (-9.0, -2.2)):
+            m.add(prism_y([(x0, 5.2), (x1, 5.0), (x1 - 0.8, 6.4), (x0 + 0.6, 6.6)], ya, yb, body))
+    # open tub: floor, sides cut low at the seats, tailgate
     m.add(box_at(-10.0, -4.4, 3.4, 3.0, 4.4, 4.4, trim))
     for s in (-1, 1):
         ya, yb = sorted((s * 3.8, s * 4.6))
-        m.add(box_at(-10.0, ya, 3.4, 3.0, yb, 7.0, body))
+        m.add(box_at(-10.0, ya, 3.4, -2.8, yb, 7.0, body))
+        m.add(prism_y([(-2.8, 3.4), (3.0, 3.4), (3.0, 7.0), (2.0, 7.0), (0.8, 5.4), (-2.8, 5.4)],
+                      ya, yb, body))
     m.add(box_at(-10.0, -4.6, 3.4, -9.2, 4.6, 7.0, body))
     # team stripes along the tub sides (behind the front wheels)
     for s in (-1, 1):
         ya, yb = sorted((s * 4.6, s * 4.85))
-        m.add(box_at(-9.6, ya, 6.0, -2.6, yb, 6.8, (0, 0, 0), team=True))
-    # fold-up windscreen
-    for s in (-1, 1):
-        m.add(beam((3.0, s * 3.9, 7.0), (2.5, s * 3.9, 11.0), 0.6, 0.6, P.gun))
-    m.add(beam((2.5, -3.9, 11.0), (2.5, 3.9, 11.0), 0.6, 0.6, P.gun))
-    m.add(_glass_panel((2.95, 0, 7.2), (2.55, 0, 10.7), 7.2, P, 0.3))
+        m.add(box_at(-9.6, ya, 6.0, -2.9, yb, 6.8, (0, 0, 0), team=True))
+        m.add(cyl_between((-1.8, s * 4.7, 4.3), (1.6, s * 4.7, 4.3), 0.3, 5, P.metal2,
+                          outline=False))                                  # shovel / step
+    # fold-up windscreen, two panes
+    for y in (-3.9, 0.0, 3.9):
+        m.add(beam((3.0, y, 7.0), (2.5, y, 11.0), 0.5, 0.5, body, outline=False))
+    m.add(beam((2.5, -4.1, 11.0), (2.5, 4.1, 11.0), 0.55, 0.55, body, outline=False))
+    for y in (-1.95, 1.95):
+        m.add(_glass_panel((2.95, y, 7.2), (2.55, y, 10.7), 3.3, P, 0.3))
     # front seats + driver, rear bench
     for y in (-2.1, 2.1):
         m.add(box_at(-1.6, y - 1.3, 4.4, 0.6, y + 1.3, 5.8, P.black))
@@ -1269,49 +1449,66 @@ def _patrol_jeep(f, P) -> UnitModel:
 
 def _cannon_truck(f, P) -> UnitModel:
     coal = f == "coalition"
+    P = _paint(P, f)
     m = Model()
     body = P.main if coal else P.rust
     bed = P.main2 if coal else P.plate
-    m.add(box_at(-12.5, -4.6, 2.2, 12.5, 4.6, 4.0, P.gun))
-    for x in (8.6, -3.8, -9.0):
+    m.add(box_at(-12.0, -3.6, 2.2, 11.8, 3.6, 4.0, P.gun))
+    for x in (8.4, -2.8, -9.0):
         for y in (-5.8, 5.8):
-            m.add(_wheel(x, y, 3.0, 2.7, P))
-    m.add(prism_y([(5.0, 4.0), (12.6, 4.0), (13.4, 7.2), (11.2, 8.2), (10.0, 12.0), (5.0, 12.0)],
-                  -5.2, 5.2, body))
-    m.add(_glass_panel((10.15, 0, 11.8), (11.15, 0, 8.4), 9.0, P))
-    m.add(box_at(13.2, -4.6, 3.6, 14.0, 4.6, 5.8, P.metal2))
-    # armoured bed (tapered)
-    m.add(tapered_box(17.0, 12.4, 15.6, 10.6, 5.0, bed, x=-3.8, z=4.0))
-    m.add(box_at(-11.8, -4.8, 9.0, 4.2, 4.8, 9.6, P.dark))
-    # team stripes on the cab roof and bed sides
-    m.add(box_at(5.0, -5.3, 12.0, 9.6, 5.3, 12.7, (0, 0, 0), team=True))
+            m.add(_wheel(x, y, 3.1, 2.7, P))
+    # boat hull: belly, belt line, sloped shoulders; a dusty lower edge
+    m.add(_plan([(3.4, -12.2, 11.0, 4.6, (2.0, 1.2), (1.0, 1.0)),
+                 (4.8, -12.6, 13.0, 5.4, (3.0, 2.0), (1.2, 1.2))], mix(body, P.dust, 0.45)))
+    m.add(_plan([(4.8, -12.6, 13.0, 5.4, (3.0, 2.0), (1.2, 1.2)),
+                 (6.6, -12.6, 13.4, 5.8, (3.4, 2.2), (1.4, 1.4)),
+                 (9.6, -11.6, 8.4, 4.6, (2.0, 1.4), (1.4, 1.4))], body))
+    for s in (-1, 1):                               # wheel arches
+        for x in (8.4, -2.8, -9.0):
+            m.add(prism_y([(x - 3.5, 5.0), (x - 2.2, 6.7), (x + 2.2, 6.7), (x + 3.5, 5.0)],
+                          s * 5.9 - 1.0, s * 5.9 + 1.0, bed))
+    # raised crew compartment with armoured windows
+    m.add(_plan([(8.4, 3.2, 10.4, 4.4, (1.6, 1.2), (0.4, 0.4)),
+                 (11.9, 3.2, 8.4, 3.7, (1.2, 1.0), (0.4, 0.4))], body))
+    for y in (-1.7, 1.7):
+        m.add(_glass_panel((8.75, y, 11.4), (10.05, y, 9.2), 2.6, P))
     for s in (-1, 1):
-        y0 = 6.1 if s > 0 else -6.5
-        m.add(box_at(-10.0, y0, 5.2, 1.0, y0 + 0.4, 7.0, (0, 0, 0), team=True))
+        m.add(box_at(5.2, s * 4.15 - 0.2, 9.6, 7.4, s * 4.15 + 0.2, 11.0, P.glass, shine=0.8,
+                     outline=False))
+    m.add(_plan([(11.9, 3.0, 8.6, 3.9, (1.2, 1.0), (0.4, 0.4)),
+                 (12.7, 3.4, 8.0, 3.4, (1.2, 1.0), (0.4, 0.4))], (0, 0, 0), team=True))
+    m.add(_lamps(13.4, (-3.0, 3.0), 6.0, P, 0.85))
+    m.add(_cham(12.8, -3.4, 3.4, 14.0, 3.4, 4.8, P.metal2, 0.3))
+    for s in (-1, 1):                               # team stripes on the sides
+        m.add(beam((-7.6, s * 5.75, 7.3), (1.4, s * 5.75, 7.3), 0.4, 1.5, (0, 0, 0), team=True))
+    m.add(_grille(-11.0, -2.6, -8.2, 2.6, 9.6, P))
+    m.add(_stack(4.0, -4.6, 8.6, 4.6 if coal else 7.0, P, 0.6))
     if not coal:
-        m.add(box_at(-12.6, 5.0, 4.5, -7.0, 5.5, 8.5, P.rust3))
+        m.add(box_at(-12.4, 5.0, 4.5, -7.0, 5.5, 8.5, P.rust3))
         m.add(box_at(-2.0, -6.0, 4.4, 2.6, -5.5, 8.0, P.blue))
-        m.add(cylinder(0.8, 6.0, 6, P.gun, x=6.0, y=-4.0, z=12.0))
         for y in (-3.2, 3.2):
             m.add(_spike((14.0, y, 4.6), (16.6, y, 4.6), 0.6, P.metal2))
     else:
-        m.add(cylinder(0.6, 4.0, 6, P.gun, x=6.0, y=-4.0, z=12.0))
+        m.add(_roll(-12.4, -3.6, 3.6, 8.4, 1.1, P.stow))
     # turret
     t = Model()
     tc = P.main if coal else P.rust3
-    t.add(cylinder(3.6, 1.0, 10, P.gun, z=9.6))
+    t.add(cylinder(3.7, 1.0, 12, P.gun, z=9.6))
     if coal:
-        t.add(hull([(3.8, -2.4, 10.6), (3.8, 2.4, 10.6), (-4.2, -3.6, 10.6), (-4.2, 3.6, 10.6),
-                    (2.6, -2.0, 13.6), (2.6, 2.0, 13.6), (-3.8, -3.0, 13.8), (-3.8, 3.0, 13.8)],
-                   tc))
-        t.add(box_at(-3.0, -2.0, 13.8, -0.4, 2.0, 14.4, (0, 0, 0), team=True))
+        t.add(_plan([(10.6, -4.8, 3.9, 3.6, (2.4, 1.6), (1.2, 1.0)),
+                     (12.0, -4.8, 4.2, 3.8, (2.4, 1.6), (1.2, 1.0)),
+                     (13.8, -3.8, 2.6, 2.8, (1.6, 1.2), (1.0, 0.8))], tc))
     else:
-        t.add(box_at(-4.0, -3.4, 10.6, 3.0, 3.4, 13.8, tc))
-        t.add(beam((3.0, -3.4, 10.6), (4.4, -3.4, 13.4), 0.6, 6.8, P.plate))
-        t.add(box_at(-3.6, -2.0, 13.8, -1.0, 2.0, 14.4, (0, 0, 0), team=True))
-    t.add(box_at(3.6 if coal else 4.2, -1.2, 11.0, 5.6, 1.2, 13.0, P.gun))
-    t.add(cyl_between((5.6, 0, 12.0), (14.6, 0, 12.0), 0.8, 8, P.gun))
-    t.add(box_at(14.6, -1.1, 11.2, 16.0, 1.1, 12.8, P.gun))
+        t.add(_cham(-4.2, -3.4, 10.6, 3.2, 3.4, 13.8, tc, 0.8))
+        t.add(beam((3.0, 0.0, 10.6), (4.4, 0.0, 13.4), 0.6, 6.8, P.plate))
+    t.add(box_at(-3.4, -2.2, 13.8, -1.2, 2.2, 14.3, (0, 0, 0), team=True))
+    t.add(_hatch(0.6, 1.2, 13.8, 1.15, P.main2, P))
+    t.add(_roll(-5.4, -2.6, 2.6, 12.0, 0.9, P.stow))
+    t.add(_cham(3.4, -1.3, 10.9, 5.8, 1.3, 13.1, P.metal, 0.5))
+    t.add(cyl_between((5.6, 0, 12.0), (14.6, 0, 12.0), 0.72, 8, P.gun))
+    t.add(cyl_between((8.6, 0, 12.0), (10.6, 0, 12.0), 1.05, 8, P.metal, outline=False))
+    t.add(cyl_between((14.4, 0, 12.0), (16.0, 0, 12.0), 1.15, 8, P.gun))
+    t.add(cylinder(0.2, 6.0, 4, P.gun, x=-3.8, y=-2.6, z=12.8, fragile=True, outline=False))
     variants = {k: Model([m, _truck_outriggers(P, coal, d)])
                 for k, d in (("deploy", 0.5), ("fortified", 1.0))}
     return UnitModel(body=m, turret=t, turret_mount=(-4.0, 0.0), muzzle=(16.0, 12.0),
@@ -1369,38 +1566,62 @@ def _trophy(P, coal: bool, x: float, y: float, z: float) -> Model:
 
 def _aa_jeep(f, P) -> UnitModel:
     coal = f == "coalition"
+    P = _paint(P, f)
     m = Model()
     body = P.main if coal else P.rust
-    m.add(prism_y([(-9.4, 2.5), (9.0, 2.5), (10.4, 4.4), (10.0, 6.6), (3.6, 7.0), (-9.4, 7.0)],
-                  -4.6, 4.6, body))
+    m.add(box_at(-9.2, -3.4, 2.2, 9.6, 3.4, 3.6, P.gun))
     for x in (6.2, -5.6):
         for y in (-5.8, 5.8):
-            m.add(_wheel(x, y, 2.9, 2.6, P))
-    m.add(box_at(4.0, -3.4, 6.95, 9.4, 3.4, 7.4, (0, 0, 0), team=True))
-    m.add(_glass_panel((3.2, 0, 10.4), (3.8, 0, 7.0), 8.6, P, 0.4))
-    m.add(box_at(10.2, -4.4, 3.0, 11.0, 4.4, 5.4, P.metal2))
-    # seat + driver
-    m.add(box_at(-0.4, -3.6, 7.0, 2.0, -1.0, 8.6, P.dark))
-    m.add(box_at(0.4, -3.0, 8.6, 1.8, -1.6, 10.0, P.skin))
-    m.add(dome(1.0, 0.9, 6, 1, P.helmet if coal else P.cloth, x=1.1, y=-2.3, z=10.0))
+            m.add(_wheel(x, y, 3.1, 2.6, P))
+    # rounded nose and a flat pick-up bed with rails
+    m.add(_plan([(3.2, 2.6, 10.4, 4.4, (1.4, 1.4), (0.2, 0.2)),
+                 (6.0, 2.6, 10.6, 4.5, (1.4, 1.4), (0.2, 0.2)),
+                 (7.0, 2.6, 9.6, 3.9, (1.2, 1.2), (0.2, 0.2))], body))
+    m.add(box_at(-9.4, -4.5, 3.6, 2.6, 4.5, 7.0, body))
+    m.add(box_at(-9.0, -4.0, 6.95, 2.4, 4.0, 7.1, P.dark, outline=False))
+    for s in (-1, 1):
+        for x0, x1 in ((2.8, 9.6), (-9.2, -2.0)):   # flared wheel arches
+            m.add(prism_y([(x0, 5.0), (x0 + 1.2, 6.7), (x1 - 1.2, 6.7), (x1, 5.0)],
+                          s * 5.6 - 1.2, s * 5.6 + 1.2, mix(body, P.dust, 0.35)))
+    m.add(box_at(4.2, -2.6, 6.95, 9.0, 2.6, 7.4, (0, 0, 0), team=True))
+    m.add(box_at(10.5, -2.6, 3.8, 10.8, 2.6, 6.2, P.gun, outline=False))
+    for y in (-1.6, 0.0, 1.6):
+        m.add(box_at(10.75, y - 0.25, 4.0, 11.0, y + 0.25, 6.0, P.metal2, outline=False))
+    m.add(_lamps(10.7, (-3.4, 3.4), 5.4, P, 0.8))
+    m.add(_cham(10.4, -4.7, 2.6, 11.5, 4.7, 3.9, P.metal2, 0.3))
+    # windscreen, seat and driver
+    for y in (-3.9, 3.9):
+        m.add(beam((3.6, y, 7.0), (2.8, y, 10.6), 0.55, 0.55, body, outline=False))
+    m.add(beam((2.8, -3.9, 10.6), (2.8, 3.9, 10.6), 0.5, 0.5, body, outline=False))
+    m.add(_glass_panel((3.6, 0, 7.1), (2.85, 0, 10.4), 7.2, P, 0.3))
+    m.add(_cham(-0.8, -3.4, 7.0, 0.0, -1.0, 9.6, P.dark, 0.3))
+    m.add(_loft([(0.8, 7.0, 0.8, 1.0), (0.9, 8.6, 0.9, 1.1), (1.0, 9.6, 0.5, 0.6)], P.cloth, 6,
+                -2.2))
+    m.add(_loft([(1.1, 9.6, 0.7, 0.7), (1.1, 10.8, 0.7, 0.7)], P.skin, 6, -2.2))
+    m.add(dome(1.0, 0.9, 6, 1, P.helmet if coal else P.cloth, x=1.0, y=-2.2, z=10.8))
     if coal:
         m.add(cyl_between((-9.8, 0, 3.8), (-9.8, 0, 6.6), 2.0, 10, P.tire))
         m.add(cylinder(0.25, 7.0, 4, P.gun, x=-8.4, y=4.0, z=7.0, fragile=True))
     else:
-        m.add(cylinder(0.8, 4.4, 6, P.metal2, x=-8.6, y=-3.0, z=7.0))
-        m.add(box_at(-9.0, 4.6, 3.2, -2.0, 5.0, 6.0, P.plate))
+        m.add(_stack(-8.6, -3.4, 7.0, 4.0, P))
+        m.add(box_at(-9.0, 4.5, 3.4, -1.8, 4.9, 6.6, P.plate))
         for y in (-3.4, 3.4):
-            m.add(_spike((10.6, y, 5.0), (13.2, y, 5.2), 0.6, P.metal2))
-    # twin-barrel AA turret
+            m.add(_spike((11.2, y, 3.3), (13.4, y, 3.4), 0.6, P.metal2))
+        m.add(_crate(-8.0, 3.0, 7.0, 2.0, P, P.olive))
+    # twin-barrel AA turret with an open gunner's seat and ring sight
     t = Model()
     tc = P.main2 if coal else P.rust3
-    t.add(cylinder(3.3, 0.9, 10, P.gun, z=7.0))
-    t.add(box_at(-2.6, -2.2, 7.9, 1.8, 2.2, 10.8, tc))
-    for s in (-1, 1):
-        t.add(cylinder(1.4, 2.6, 8, P.dark, x=-0.6, y=s * 3.4, z=8.4))   # ammo drums
-        t.add(cyl_between((1.8, s * 1.1, 10.0), (9.0, s * 1.1, 13.6), 0.5, 6, P.gun))
-        t.add(cyl_between((9.0, s * 1.1, 13.6), (9.8, s * 1.1, 14.0), 0.7, 6, P.gun))
-    t.add(box_at(-2.4, -2.3, 10.8, 0.6, 2.3, 11.4, (0, 0, 0), team=True))
+    t.add(cylinder(3.3, 0.9, 12, P.gun, z=7.0))
+    for s in (-1, 1):                               # side plates, sloped
+        t.add(prism_y([(-2.8, 7.9), (2.4, 7.9), (1.6, 11.2), (-1.4, 11.6)], s * 2.3 - 0.3,
+                      s * 2.3 + 0.3, tc))
+        t.add(cyl_between((-0.8, s * 2.7, 9.2), (-0.8, s * 4.3, 9.2), 1.5, 9, P.olive))   # drums
+        t.add(cyl_between((-0.4, s * 1.1, 9.2), (3.0, s * 1.1, 10.7), 0.85, 7, P.metal))
+        t.add(cyl_between((3.0, s * 1.1, 10.7), (9.0, s * 1.1, 13.6), 0.45, 6, P.gun))
+        t.add(cyl_between((8.8, s * 1.1, 13.5), (9.8, s * 1.1, 14.0), 0.72, 6, P.metal2,
+                          outline=False))
+    t.add(box_at(-2.4, -2.0, 7.9, 0.2, 2.0, 9.0, P.dark))
+    t.add(beam((-2.7, 0.0, 9.0), (-2.2, 0.0, 12.0), 0.6, 4.4, (0, 0, 0), team=True))
     if coal:
         t.add(cylinder(0.35, 2.2, 4, P.gun, x=-1.8, y=0, z=11.4))
         t.add(frustum(0.6, 2.0, 0.8, 8, P.metal2, x=-1.8, y=0, z=13.4))
@@ -1412,107 +1633,168 @@ def _ifv(f, P) -> UnitModel:
     front, a troop compartment with side firing ports and a rear hatch, a
     turret with a machine cannon and a twin rocket pod (anti-air / anti-armour).
     Only the Coalition builds it; the Raiders model is the same hull."""
+    P = _paint(P, "coalition")
     m = Model()
-    for yc in (-7.2, 7.2):
-        m.add(_track(-12.5, 12.5, yc, 4.4, 5.6, P, 5))
-    m.add(box_at(-11.5, -5.8, 2.0, 11.0, 5.8, 6.0, P.dark))              # lower hull
-    m.add(prism_y([(-11.6, 6.0), (9.5, 6.0), (12.2, 7.8), (8.2, 8.4),
-                   (-11.6, 8.4)], -6.6, 6.6, P.main))                    # upper hull, sloped nose
-    m.add(box_at(-11.6, -6.6, 6.0, -4.4, 6.6, 8.4, P.main2))             # rear engine deck
-    for s_ in (-1, 1):                                                   # side firing ports
-        for x in (-3.0, 2.0, 6.5):
-            m.add(box_at(x - 1.4, s_ * 6.6 - 0.2 if s_ > 0 else -6.6 - 0.2, 4.2,
-                         x + 1.4, (s_ * 6.6 + 0.2) if s_ > 0 else (-6.6 + 0.2), 5.4, P.dark))
-    m.add(box_at(9.5, -4.6, 6.4, 11.0, 4.6, 7.4, (0, 0, 0), team=True))  # team mark
-    m.add(box_at(-11.8, -4.2, 2.8, -11.2, 4.2, 6.2, P.dark))             # rear ramp hatch
-    m.add(box_at(-11.6, -1.4, 8.4, -5.0, 1.4, 9.0, P.metal))             # hatch rail
+    for yc in (-6.5, 6.5):
+        m.add(_track(-12.5, 12.5, yc, 4.0, 5.4, P, 5))
+    m.add(box_at(-11.5, -4.5, 2.0, 10.6, 4.5, 5.4, P.dark))              # lower hull
+    # upper hull: long glacis, sloped shoulders, a bevelled roof edge
+    m.add(prism_y([(-12.0, 5.4), (10.0, 5.4), (12.6, 6.6), (12.2, 7.1), (5.2, 9.0),
+                   (-11.6, 9.0), (-12.4, 7.4)], -6.0, 6.0, P.main))
+    for s in (-1, 1):
+        m.add(prism_x([(s * 6.0, 5.4), (s * 8.9, 5.4), (s * 8.9, 6.6), (s * 6.0, 8.8)], -12.0, 7.6,
+                      P.main))
+        m.add(prism_y([(7.6, 5.4), (12.2, 5.6), (12.2, 6.3), (7.6, 7.6)],
+                      min(s * 6.0, s * 8.9), max(s * 6.0, s * 8.9), mix(P.main, P.dust, 0.3)))
+        for x in (-11.6, -6.9, -2.2, 2.5):                               # skirt plates
+            m.add(box_at(x, s * 9.35 - 0.2, 3.2, x + 4.3, s * 9.35 + 0.2, 6.2, P.main2))
+        for x in (-9.0, -5.4, -1.8):                                     # vision blocks
+            m.add(box_at(x - 0.8, s * 6.9 - 0.4, 7.9, x + 0.8, s * 6.9 + 0.4, 8.9, P.glass,
+                         shine=0.7, outline=False))
+    m.add(_lamps(12.4, (-5.0, 5.0), 7.4, P, 0.8))
+    m.add(box_at(7.4, -4.4, 8.0, 9.4, 4.4, 8.6, (0, 0, 0), team=True))   # team mark
+    m.add(box_at(-12.9, -4.0, 2.8, -12.2, 4.0, 7.2, P.main2))            # rear ramp
+    m.add(_grille(2.6, 2.4, 6.0, 5.4, 8.9, P))                           # engine at the front
+    m.add(_hatch(4.4, -3.4, 8.9, 1.2, P.main2, P))                       # driver
+    for y in (-2.6, 2.6):                                                # troop hatches
+        m.add(_cham(-10.8, y - 2.2, 9.0, -6.6, y + 2.2, 9.6, P.main2, 0.4))
     # turret
     t = Model()
-    t.add(cylinder(4.6, 1.0, 12, P.dark, z=8.4))
-    t.add(hull([(5.0, -3.6, 9.4), (5.0, 3.6, 9.4), (-3.4, -4.6, 9.4), (-3.4, 4.6, 9.4),
-                (4.0, -2.8, 12.6), (4.0, 2.8, 12.6), (-3.0, -3.6, 12.6), (-3.0, 3.6, 12.6)],
-               P.main))
-    t.add(box_at(-3.0, -4.6, 9.4, 0.2, 4.6, 10.6, P.main2))              # sensor pack
-    # side-mounted rocket launcher: a boxed 2x2 pod on a bracket on the left of the turret,
-    # tubes pointing forward and a little up, rear blast plate
-    t.add(box_at(-2.4, -5.0, 10.2, -0.6, -4.5, 13.6, P.dark))              # bracket
-    t.add(box_at(-2.0, -8.8, 10.6, 5.4, -4.9, 14.8, P.gun))                 # launcher box
-    t.add(box_at(-2.0, -8.8, 14.8, 5.4, -4.9, 15.3, P.metal2))              # top rail
-    for yy, zz in ((-7.9, 11.8), (-5.9, 11.8), (-7.9, 13.8), (-5.9, 13.8)):
-        t.add(cyl_between((5.2, yy, zz), (9.6, yy, zz + 0.5), 0.75, 8, P.black))   # tube mouths
-        t.add(cylinder(0.55, 0.5, 8, (210, 80, 50), x=9.5, y=yy, z=zz + 0.5))      # warheads
-    t.add(box_at(-2.4, -8.8, 10.6, -2.0, -4.9, 14.8, P.hazard))             # blast plate
-    # the cannon: a heavy autocannon with a shroud, a muzzle brake and a belt box
-    t.add(box_at(2.6, -1.8, 9.9, 6.2, 1.8, 12.4, P.main2))                  # gun mantlet
-    t.add(cyl_between((6.0, 0, 11.2), (12.6, 0, 11.2), 1.2, 8, P.metal))    # shroud
-    t.add(cyl_between((12.2, 0, 11.2), (17.0, 0, 11.2), 0.75, 8, P.gun))    # barrel
-    t.add(cylinder(1.35, 1.4, 8, P.dark, x=16.0, y=0, z=11.2))              # muzzle brake
-    t.add(box_at(1.0, 1.8, 9.9, 5.2, 4.2, 12.0, P.dark))                    # ammo belt box
+    t.add(cylinder(4.6, 1.0, 12, P.dark, z=8.6))
+    t.add(_plan([(9.6, -4.6, 5.2, 4.2, (3.4, 2.2), (1.4, 1.2)),
+                 (11.0, -4.8, 5.4, 4.5, (3.4, 2.2), (1.4, 1.2)),
+                 (12.8, -3.8, 3.4, 3.4, (2.4, 1.6), (1.2, 1.0))], mix(P.main, P.main2, 0.6)))
+    t.add(_hatch(-1.4, 1.5, 12.8, 1.3, P.main2, P))
+    t.add(_cham(-0.4, -2.4, 12.8, 1.6, -0.6, 14.2, P.dark, 0.4))         # sight head
+    t.add(box_at(1.55, -2.1, 13.1, 1.75, -0.9, 13.9, P.glass, shine=1.0, outline=False))
+    t.add(box_at(-3.8, -1.6, 12.8, -2.9, 2.8, 13.3, (0, 0, 0), team=True))
+    t.add(_roll(-5.4, -3.0, 3.0, 11.2, 0.9, P.stow))
+    # side-mounted rocket launcher: a 2x2 pod on a bracket on the left of the turret
+    t.add(box_at(-2.0, -5.2, 10.4, 0.2, -4.3, 12.4, P.dark))              # bracket
+    t.add(_cham(-2.4, -8.8, 10.6, 5.6, -5.0, 14.8, P.main2, 0.6))         # launcher box
+    t.add(box_at(-0.2, -8.9, 10.7, 0.5, -4.9, 14.6, P.dark, outline=False))
+    for yy, zz in ((-7.8, 11.8), (-6.0, 11.8), (-7.8, 13.6), (-6.0, 13.6)):
+        t.add(cyl_between((5.5, yy, zz), (5.9, yy, zz), 0.8, 8, P.black, outline=False))
+        t.add(cyl_between((5.9, yy, zz), (7.0, yy, zz), 0.55, 7, (222, 92, 56), r1=0.15,
+                          outline=False))                                 # warheads
+    t.add(box_at(-2.8, -8.4, 11.0, -2.4, -5.4, 14.4, P.hazard))           # blast plate
+    # the cannon: an autocannon with a sleeve and a slotted muzzle brake
+    t.add(_cham(4.0, -1.6, 9.9, 6.6, 1.6, 12.4, P.metal, 0.5))            # gun mantlet
+    t.add(cyl_between((6.4, 0, 11.2), (11.6, 0, 11.2), 0.95, 8, P.metal))
+    t.add(cyl_between((11.6, 0, 11.2), (15.4, 0, 11.2), 0.6, 8, P.gun))
+    t.add(cyl_between((15.4, 0, 11.2), (17.0, 0, 11.2), 1.0, 8, P.gun))
+    t.add(_cham(0.6, 4.3, 10.0, 4.2, 5.6, 12.0, P.stow, 0.3))             # ammo bin
     return UnitModel(body=m, turret=t, turret_mount=(-0.5, 0.0), muzzle=(17.0, 11.2))
 
 
 def _heavy(f, P) -> UnitModel:
     coal = f == "coalition"
+    P = _paint(P, f)
     m = Model()
     if coal:
-        for yc in (-7.6, 7.6):
-            m.add(_track(-14.5, 14.5, yc, 5.0, 6.0, P, 5))
-        m.add(box_at(-13.5, -5.1, 2.0, 13.5, 5.1, 6.0, P.dark))
-        m.add(prism_y([(-14.0, 6.0), (13.0, 6.0), (15.6, 7.4), (11.4, 9.8), (-13.4, 9.8),
-                       (-14.6, 8.0)], -10.2, 10.2, P.main))
-        m.add(box_at(-13.4, -3.0, 9.8, -10.0, 3.0, 10.6, P.metal))      # engine deck
+        for yc in (-7.3, 7.3):
+            m.add(_track(-14.5, 14.5, yc, 4.8, 6.0, P, 6))
+        m.add(box_at(-13.5, -4.9, 2.0, 12.6, 4.9, 6.0, P.dark))
+        # low wide hull: long glacis, sponsons, rear deck a step higher
+        m.add(prism_y([(-14.2, 6.0), (12.4, 6.0), (15.4, 7.0), (15.0, 7.6), (7.0, 9.8),
+                       (-13.4, 9.8), (-14.6, 8.4)], -7.0, 7.0, P.main))
         for s in (-1, 1):
-            m.add(box_at(-12.0, s * 8.0 if s > 0 else -9.6, 9.8, -2.0,
-                         9.6 if s > 0 else -8.0, 10.6, P.main2))       # stowage boxes
-        m.add(box_at(9.0, -9.0, 9.0, 11.0, 9.0, 9.6, (0, 0, 0), team=True))
-        # turret
+            y0, y1 = sorted((s * 7.0, s * 10.0))
+            m.add(prism_y([(-14.0, 6.0), (14.2, 6.0), (14.8, 7.0), (7.0, 9.2), (-13.6, 9.2)],
+                          y0, y1, P.main))
+            for i, x in enumerate((-13.6, -8.2, -2.8, 2.6, 8.0)):        # skirt armour
+                m.add(prism_y([(x, 3.4), (x + 5.0, 3.4), (x + 5.0, 7.0), (x, 7.0)],
+                              s * 10.6 - 0.25, s * 10.6 + 0.25,
+                              mix(P.main2, P.dust, 0.5 if i % 2 else 0.2)))
+            m.add(_cham(-12.8, s * 8.5 - 1.3, 9.2, -5.4, s * 8.5 + 1.3, 10.8, P.stow, 0.4))
+        for y in (-3.6, 3.6):                                            # engine deck
+            m.add(_grille(-13.0, y - 2.4, -9.4, y + 2.4, 9.8, P))
+        m.add(_hatch(7.0, 0.0, 9.4, 1.4, P.main2, P))                    # driver
+        m.add(_lamps(14.4, (-6.0, 6.0), 8.2, P, 0.9))
+        for s in (-1, 1):                                                # team marks, tow hooks
+            m.add(box_at(8.4, s * 7.4 - 1.9, 9.0, 10.6, s * 7.4 + 1.9, 9.6, (0, 0, 0), team=True))
+            m.add(box_at(14.6, s * 3.6 - 0.5, 5.4, 15.8, s * 3.6 + 0.5, 6.4, P.metal2,
+                         outline=False))
+        # turret: arrow-shaped cheeks, bustle rack with stowage
         t = Model()
-        t.add(cylinder(5.4, 0.8, 12, P.dark, z=9.8))
-        t.add(hull([(7.0, -3.4, 10.6), (7.0, 3.4, 10.6), (2.0, -6.6, 10.6), (2.0, 6.6, 10.6),
-                    (-7.4, -5.6, 10.6), (-7.4, 5.6, 10.6), (6.0, -2.8, 14.0), (6.0, 2.8, 14.0),
-                    (1.0, -5.6, 14.8), (1.0, 5.6, 14.8), (-6.6, -4.8, 14.4),
-                    (-6.6, 4.8, 14.4)], P.main))
-        t.add(box_at(-6.4, -4.2, 14.5, -3.6, 4.2, 15.1, (0, 0, 0), team=True))
-        t.add(cylinder(1.6, 1.4, 8, P.main2, x=-1.6, y=2.8, z=14.5))
-        t.add(cylinder(1.7, 0.4, 8, P.dark, x=-1.6, y=2.8, z=15.9))
-        t.add(box_at(6.6, -2.0, 11.0, 8.6, 2.0, 13.8, P.dark))           # mantlet
-        t.add(cyl_between((8.6, 0, 12.4), (22.0, 0, 12.4), 0.9, 8, P.gun))
-        t.add(cyl_between((16.0, 0, 12.4), (17.6, 0, 12.4), 1.25, 8, P.gun))
-        t.add(box_at(22.0, -1.3, 11.4, 23.6, 1.3, 13.4, P.gun))
-        t.add(cylinder(0.25, 8.0, 4, P.gun, x=-5.4, y=-3.4, z=14.4, fragile=True))
+        t.add(cylinder(5.6, 0.8, 14, P.dark, z=9.8))
+        t.add(_plan([(10.6, -7.0, 7.0, 6.0, (6.4, 3.2), (1.6, 1.2)),
+                     (11.8, -7.4, 7.6, 6.5, (6.8, 3.6), (1.6, 1.2)),
+                     (14.6, -6.4, 4.4, 5.2, (4.6, 2.6), (1.4, 1.0))], mix(P.main, P.main2, 0.6)))
+        t.add(_cham(-9.6, -5.0, 11.4, -7.2, 5.0, 13.6, P.stow, 0.5))
+        for y in (-3.4, 0.0, 3.4):
+            t.add(box_at(-9.85, y - 0.25, 11.2, -9.6, y + 0.25, 13.8, P.gun, outline=False))
+        t.add(box_at(-6.0, -3.8, 14.6, -3.6, 3.8, 15.1, (0, 0, 0), team=True))
+        t.add(_hatch(-1.2, 2.6, 14.6, 1.6, P.main2, P))                  # commander
+        t.add(_hatch(-1.2, -2.4, 14.6, 1.3, P.main2, P))                 # loader
+        t.add(cyl_between((-0.6, -2.4, 16.6), (3.4, -2.4, 16.8), 0.35, 6, P.gun, outline=False))
+        t.add(box_at(-1.4, -2.8, 15.5, 0.4, -2.0, 17.0, P.metal, outline=False))     # roof MG
+        t.add(_cham(2.2, 1.6, 14.4, 4.0, 3.4, 15.8, P.dark, 0.4))        # gunner's sight
+        t.add(box_at(3.95, 1.9, 14.7, 4.15, 3.1, 15.5, P.glass, shine=1.0, outline=False))
+        for s in (-1, 1):                                                # smoke dischargers
+            for k in (0.0, 1.1):
+                t.add(cyl_between((2.4 - k, s * (5.6 + k * 0.3), 13.0),
+                                  (3.4 - k, s * (6.4 + k * 0.3), 14.2), 0.42, 6, P.gun,
+                                  outline=False))
+        t.add(_cham(6.0, -1.9, 10.9, 9.0, 1.9, 13.7, P.metal, 0.6))      # mantlet
+        t.add(cyl_between((8.8, 0, 12.4), (14.6, 0, 12.4), 1.1, 9, P.metal))        # sleeve
+        t.add(cyl_between((14.6, 0, 12.4), (16.8, 0, 12.4), 1.45, 9, P.gun))        # evacuator
+        t.add(cyl_between((16.8, 0, 12.4), (22.4, 0, 12.4), 0.85, 9, P.gun))
+        t.add(cyl_between((22.2, 0, 12.4), (23.6, 0, 12.4), 1.15, 9, P.gun))
+        t.add(cylinder(0.22, 8.0, 4, P.gun, x=-5.8, y=-4.4, z=14.2, fragile=True, outline=False))
         variants = {k: Model([m, _tank_dug_in(P, True, d)])
                     for k, d in (("deploy", 0.5), ("fortified", 1.0))}
         return UnitModel(body=m, turret=t, turret_mount=(-1.0, 0.0), muzzle=(23.6, 12.4),
                          variants=variants, lazy_variants=("deploy",),
                          extras={"trophy": _trophy(P, True, -11.6, 6.6, 10.6)})
-    # raiders scrap crawler
-    for yc in (-7.8, 7.8):
-        m.add(_track(-14.5, 14.0, yc, 5.2, 6.4, P, 5))
-    m.add(box_at(-13.5, -5.2, 2.0, 13.0, 5.2, 6.4, P.rust2))
-    m.add(box_at(-14.0, -10.4, 6.4, 11.0, 10.4, 10.0, P.rust))
-    m.add(prism_y([(11.0, 6.4), (15.0, 6.4), (11.0, 10.0)], -10.4, 10.4, P.plate))
-    m.add(box_at(-10, -10.8, 6.0, -2.0, -10.4, 9.6, P.blue))       # mismatched plates
-    m.add(box_at(2.0, 10.4, 6.0, 9.0, 10.8, 9.4, P.rust3))
-    m.add(box_at(-13.0, -8.0, 10.0, -7.0, -2.0, 11.4, P.metal))
+    # raiders scrap crawler: a hull welded from odd plates round a mining crawler
+    for yc in (-7.3, 7.3):
+        m.add(_track(-14.5, 14.0, yc, 5.0, 6.4, P, 5))
+    m.add(box_at(-13.5, -4.8, 2.0, 12.6, 4.8, 6.4, P.rust2))
+    m.add(prism_y([(-14.0, 6.4), (11.6, 6.4), (8.4, 10.0), (-13.0, 10.0)], -7.0, 7.0, P.rust))
+    for s in (-1, 1):                               # side plates of different steel, overlapping
+        cols = (P.rust3, P.blue, P.rust) if s < 0 else (P.plate, P.rust, P.rust3)
+        for (x0, x1), col, z1 in zip(((-14.2, -6.4), (-6.2, 1.6), (1.8, 10.0)), cols,
+                                     (9.4, 8.8, 9.8)):
+            m.add(prism_x([(s * 7.0, 6.4), (s * 10.4, 6.4), (s * 10.4, z1 - 1.4),
+                           (s * 9.0, z1), (s * 7.0, z1)], x0, x1, col))
+            m.add(box_at(x0 + 0.4, s * 10.75 - 0.25, 3.4, x1 - 0.6, s * 10.75 + 0.25, 6.6,
+                         mix(col, P.dust, 0.4)))
+            for x in (x0 + 1.0, x1 - 1.2):          # rivets
+                m.add(box(0.6, 0.6, 0.35, P.gun, x=x, y=s * 8.4, z=z1, outline=False))
+    # plough-shaped nose with a slotted grate
+    m.add(prism_y([(11.6, 5.4), (15.6, 6.0), (14.6, 7.6), (8.4, 10.0)], -10.2, 10.2, P.plate))
+    for y in (-7.8, -3.9, 0.0, 3.9, 7.8):
+        m.add(beam((14.9, y, 8.0), (8.9, y, 10.35), 0.7, 0.55, P.rust2, outline=False))
     for y in (-8.5, -3.0, 3.0, 8.5):
-        m.add(_spike((14.0, y, 7.4), (18.2, y, 7.6), 0.8, P.metal2))
+        m.add(_spike((14.6, y, 6.6), (18.2, y, 6.9), 0.8, P.metal2))
+    m.add(_lamps(13.0, (-5.9, 5.9), 9.0, P, 1.0))
+    m.add(_grille(-12.6, -4.6, -8.2, 4.6, 10.0, P, 4))
     for y in (-6.5, 6.5):
-        m.add(cylinder(1.0, 9.0, 6, P.gun, x=-12.0, y=y, z=10.0))
-        m.add(cylinder(1.3, 0.8, 6, P.black, x=-12.0, y=y, z=19.0))
-    m.add(box_at(5.0, -10.5, 10.0, 9.0, -6.0, 10.6, (0, 0, 0), team=True))
-    m.add(box_at(5.0, 6.0, 10.0, 9.0, 10.5, 10.6, (0, 0, 0), team=True))
-    t = Model()
-    t.add(cylinder(4.6, 1.0, 10, P.gun, z=10.0))
-    t.add(box_at(-5.0, -3.0, 11.0, 4.0, 3.0, 15.4, P.rust3))
-    t.add(beam((4.0, -3.0, 11.0), (5.6, -3.0, 14.8), 0.5, 6.0, P.plate))
-    t.add(box_at(-4.0, -2.0, 15.4, 0.0, 2.0, 16.0, P.metal))
+        m.add(_stack(-12.0, y, 9.4, 9.0, P, 0.95))
     for s in (-1, 1):
+        m.add(box_at(4.6, s * 8.2 - 1.9, 9.8, 8.6, s * 8.2 + 1.9, 10.5, (0, 0, 0), team=True))
+    m.add(cylinder(2.3, 1.2, 10, P.tire, x=-4.6, y=8.0, z=8.8))           # spare tyre, chain, crate
+    m.add(cylinder(1.1, 0.2, 8, P.gun, x=-4.6, y=8.0, z=10.0, outline=False))
+    m.add(_crate(-10.6, -8.2, 9.4, 2.4, P))
+    t = Model()
+    t.add(cylinder(4.7, 1.0, 12, P.gun, z=10.0))
+    t.add(_plan([(11.0, -5.2, 4.4, 3.0, (1.2, 1.0), (0.8, 0.8)),
+                 (15.4, -4.6, 3.0, 2.7, (1.0, 0.8), (0.8, 0.8))], P.rust3))
+    t.add(beam((4.5, 0.0, 11.0), (4.0, 0.0, 14.8), 0.5, 5.0, P.plate))
+    t.add(box_at(4.3, -1.4, 13.2, 4.7, 1.4, 13.9, P.black, outline=False))           # slit
+    t.add(_hatch(-1.6, 0.0, 15.4, 1.5, P.metal2, P))
+    for s in (-1, 1):                               # rocket boxes with a scrap lid
         y0, y1 = (3.0, 7.6) if s > 0 else (-7.6, -3.0)
-        t.add(box_at(-4.4, y0, 11.4, 5.0, y1, 16.0, (0, 0, 0), team=True))
-        t.add(box_at(-4.4, y0, 16.0, 4.0, y1, 16.5, P.rust2))
-        for yy in (y0 + 1.15, y1 - 1.15):
-            for zz in (12.6, 14.8):
-                t.add(cyl_between((5.0, yy, zz), (5.6, yy, zz), 0.85, 6, P.black))
+        t.add(_cham(-4.4, y0, 11.4, 5.0, y1, 16.0, (0, 0, 0), 0.5, team=True))
+        t.add(box_at(-3.6, y0 + 0.7, 16.0, 3.8, y1 - 0.7, 16.5, P.rust2 if s > 0 else P.blue))
+        for x in (-2.8, 2.4):                       # straps
+            t.add(box_at(x, y0 - 0.1, 11.3, x + 0.7, y1 + 0.1, 15.6, P.gun, outline=False))
+        for yy in (y0 + 1.25, y1 - 1.25):
+            for zz in (12.7, 14.7):
+                t.add(cyl_between((4.9, yy, zz), (5.3, yy, zz), 0.9, 8, P.black, outline=False))
+                t.add(cyl_between((5.3, yy, zz), (6.0, yy, zz), 0.55, 6, (222, 150, 62), r1=0.15,
+                                  outline=False))
     variants = {k: Model([m, _tank_dug_in(P, False, d)])
                 for k, d in (("deploy", 0.5), ("fortified", 1.0))}
     return UnitModel(body=m, turret=t, turret_mount=(-2.0, 0.0), muzzle=(6.0, 14.0),
@@ -1719,36 +2001,52 @@ def _rocket_tank(P) -> UnitModel:
     """Coalition Longbow Rocket Tank (section 35): a medium tracked hull with a swivelling
     turret that carries ONE big rocket on an elevated rail, two side stowage boxes and
     an AA sensor mast.  Fortified it digs in like the other tanks."""
+    P = _paint(P, "coalition")
     m = Model()
-    for yc in (-6.8, 6.8):
-        m.add(_track(-13.0, 13.0, yc, 4.4, 5.4, P, 5))
-    m.add(box_at(-12.0, -4.6, 2.0, 12.0, 4.6, 5.4, P.dark))
-    m.add(prism_y([(-12.6, 5.4), (11.6, 5.4), (14.0, 6.6), (10.2, 8.6), (-12.0, 8.6),
-                   (-13.2, 7.2)], -9.2, 9.2, P.main))
-    m.add(box_at(-12.0, -3.0, 8.6, -8.6, 3.0, 9.3, P.metal))            # engine deck
+    for yc in (-6.4, 6.4):
+        m.add(_track(-13.0, 13.0, yc, 4.2, 5.4, P, 5))
+    m.add(box_at(-12.0, -4.3, 2.0, 11.4, 4.3, 5.4, P.dark))
+    m.add(prism_y([(-12.8, 5.4), (11.2, 5.4), (13.8, 6.3), (13.4, 6.9), (6.4, 8.6), (-12.0, 8.6),
+                   (-13.2, 7.4)], -6.2, 6.2, P.main))
     for s in (-1, 1):
-        m.add(box_at(-10.0, 7.2 if s > 0 else -8.6, 8.6, -3.0,
-                     8.6 if s > 0 else -7.2, 10.6, P.main2))             # stowage boxes
-    m.add(box_at(8.0, -8.2, 8.0, 10.0, 8.2, 8.6, (0, 0, 0), team=True))
+        y0, y1 = sorted((s * 6.2, s * 9.0))
+        m.add(prism_y([(-12.6, 5.4), (12.6, 5.4), (13.0, 6.2), (6.4, 8.1), (-12.2, 8.1)], y0, y1,
+                      P.main))
+        for i, x in enumerate((-12.4, -6.2, 0.0, 6.2)):                  # skirts
+            m.add(box_at(x, s * 9.35 - 0.2, 3.2, x + 5.8, s * 9.35 + 0.2, 6.2,
+                         mix(P.main2, P.dust, 0.5 if i % 2 else 0.2)))
+        m.add(_cham(-10.6, s * 7.7 - 1.2, 8.1, -3.0, s * 7.7 + 1.2, 10.2, P.stow, 0.4))
+        m.add(box_at(8.0, s * 6.4 - 1.8, 7.9, 10.0, s * 6.4 + 1.8, 8.5, (0, 0, 0), team=True))
+    m.add(_grille(-12.0, -3.6, -8.4, 3.6, 8.6, P))                       # engine deck
+    m.add(_hatch(6.8, 0.0, 8.3, 1.3, P.main2, P))
+    m.add(_lamps(13.0, (-5.4, 5.4), 7.4, P, 0.85))
     t = Model()
     t.add(cylinder(5.0, 0.8, 12, P.dark, z=8.6))
-    t.add(hull([(5.6, -3.2, 9.4), (5.6, 3.2, 9.4), (1.6, -5.8, 9.4), (1.6, 5.8, 9.4),
-                (-6.6, -5.0, 9.4), (-6.6, 5.0, 9.4), (4.6, -2.6, 12.6), (4.6, 2.6, 12.6),
-                (0.6, -5.0, 13.2), (0.6, 5.0, 13.2), (-5.8, -4.2, 12.8),
-                (-5.8, 4.2, 12.8)], P.main))
-    t.add(box_at(-5.8, -3.8, 13.0, -3.2, 3.8, 13.5, (0, 0, 0), team=True))
-    # the rocket: a thick body on two rails, red nose, finned tail
-    t.add(box_at(-6.0, -3.2, 13.4, 9.0, -2.2, 14.2, P.dark))             # rails
-    t.add(box_at(-6.0, 2.2, 13.4, 9.0, 3.2, 14.2, P.dark))
-    t.add(cyl_between((-5.5, 0, 16.2), (10.5, 0, 16.2), 2.2, 10, P.metal))   # rocket body
-    t.add(cyl_between((-5.5, 0, 16.2), (-4.5, 0, 16.2), 2.45, 10, P.hazard))  # band
-    t.add(cyl_between((10.5, 0, 16.2), (14.6, 0, 16.2), 1.5, 10, P.red))      # warhead
-    t.add(cyl_between((14.6, 0, 16.2), (16.4, 0, 16.2), 0.5, 8, P.red))       # nose
+    t.add(_plan([(9.4, -6.8, 5.8, 5.4, (4.6, 2.6), (1.4, 1.2)),
+                 (10.6, -7.0, 6.2, 5.8, (4.8, 2.8), (1.4, 1.2)),
+                 (13.0, -6.0, 4.2, 4.4, (3.4, 1.8), (1.2, 1.0))], mix(P.main, P.main2, 0.6)))
+    t.add(box_at(-5.6, -4.0, 13.0, -3.4, 4.0, 13.5, (0, 0, 0), team=True))
+    t.add(_hatch(2.0, 3.3, 12.9, 1.0, P.main2, P))
+    # the rocket on its launch rail: white body, bands, a red nose, tail fins and a nozzle
     for s in (-1, 1):
-        t.add(box_at(-6.4, s * 2.0 - 0.3, 14.2, -3.4, s * 4.4 + 0.3, 16.0, P.gun))   # fins
-    t.add(box_at(-6.0, -1.4, 13.8, 1.0, 1.4, 14.6, P.dark))              # cradle
-    t.add(cylinder(0.25, 9.0, 4, P.gun, x=-5.0, y=-4.0, z=12.8, fragile=True))   # AA mast
-    t.add(box_at(-5.6, -4.6, 12.8, -3.6, -3.4, 13.6, P.black))
+        t.add(box_at(-6.0, s * 2.6 - 0.5, 13.4, 9.0, s * 2.6 + 0.5, 14.2, P.metal))
+        for x in (-3.0, 2.0, 7.0):                                       # saddle clamps
+            t.add(beam((x, s * 2.6, 14.1), (x, s * 1.9, 15.6), 0.8, 0.5, P.gun, outline=False))
+    t.add(box_at(-6.0, -1.4, 13.6, 4.0, 1.4, 14.1, P.dark))              # cradle
+    white = (206, 208, 200)
+    for x0, x1, col in ((-5.2, -3.6, P.hazard), (-3.6, 3.6, white), (3.6, 4.6, P.gun),
+                        (4.6, 10.4, white)):
+        t.add(cyl_between((x0, 0, 16.2), (x1, 0, 16.2), 2.1, 12, col, shine=0.2, outline=False))
+    t.add(cyl_between((-6.4, 0, 16.2), (-5.2, 0, 16.2), 1.7, 10, P.gun, r1=1.3))      # nozzle
+    t.add(cyl_between((10.4, 0, 16.2), (13.6, 0, 16.2), 2.1, 12, P.red, r1=1.3, outline=False))
+    t.add(cyl_between((13.6, 0, 16.2), (16.4, 0, 16.2), 1.3, 12, P.red, r1=0.1, outline=False))
+    for s in (-1, 1):
+        t.add(prism_z([(-5.4, s * 2.0), (-2.4, s * 2.0), (-4.4, s * 4.4), (-5.4, s * 4.4)][::s],
+                      16.0, 16.4, P.metal2))
+    t.add(prism_y([(-5.4, 18.2), (-2.4, 18.2), (-4.4, 20.6), (-5.4, 20.6)], -0.2, 0.2, P.metal2))
+    t.add(cylinder(0.25, 9.0, 4, P.gun, x=-5.0, y=-4.2, z=12.8, fragile=True, outline=False))
+    t.add(_cham(1.2, -4.6, 12.4, 3.2, -3.0, 14.2, P.dark, 0.3))          # AA sensor
+    t.add(box_at(3.15, -4.3, 12.8, 3.35, -3.3, 13.8, P.glass, shine=1.0, outline=False))
     variants = {k: Model([m, _tank_dug_in(P, True, d)])
                 for k, d in (("deploy", 0.5), ("fortified", 1.0))}
     return UnitModel(body=m, turret=t, turret_mount=(-0.5, 0.0), muzzle=(16.4, 16.2),
@@ -1761,25 +2059,34 @@ def _rocket_truck(f, P) -> UnitModel:
     if coal:
         return _rocket_tank(P)
     # raiders "screamer": pickup with a welded pipe rack
+    P = _paint(P, f)
     body = P.rust
-    m.add(box_at(-13.0, -4.4, 2.4, 12.6, 4.4, 4.0, P.gun))
+    m.add(box_at(-13.0, -3.8, 2.4, 12.4, 3.8, 4.0, P.gun))
     for x in (8.4, -7.8):
         for y in (-5.6, 5.6):
             m.add(_wheel(x, y, 3.4, 3.0, P))
-    m.add(prism_y([(3.0, 4.0), (13.2, 4.0), (13.8, 6.8), (8.4, 7.6), (6.2, 11.2), (3.0, 11.2)],
-                  -5.0, 5.0, body))
-    m.add(_glass_panel((6.25, 0, 11.0), (8.35, 0, 7.8), 8.6, P, 0.4))
-    m.add(box_at(3.0, -5.1, 11.2, 6.0, 5.1, 11.8, (0, 0, 0), team=True))
-    m.add(box_at(9.0, -4.4, 7.4, 13.0, 4.4, 7.8, P.plate))               # hood patch
+    # old pickup: rounded bonnet with a scoop, separate cab
+    m.add(_plan([(3.8, 6.0, 13.4, 4.2, (1.4, 1.2), (0.2, 0.2)),
+                 (6.6, 6.0, 13.8, 4.3, (1.6, 1.4), (0.2, 0.2)),
+                 (7.8, 6.0, 12.6, 3.6, (1.4, 1.2), (0.2, 0.2))], body))
+    m.add(box_at(8.0, -1.5, 7.8, 12.0, 1.5, 8.5, P.plate))
+    _cab(m, P, body, 1.8, 7.6, 4.8, 4.0, 7.8, 11.4, 0.8)
+    for s in (-1, 1):                               # bulging arches
+        m.add(prism_y([(4.4, 5.0), (6.0, 7.3), (10.8, 7.3), (12.4, 5.0)], s * 5.4 - 1.3,
+                      s * 5.4 + 1.3, P.rust3 if s > 0 else body))
+    m.add(box_at(13.6, -2.4, 4.2, 13.95, 2.4, 6.6, P.gun, outline=False))
+    m.add(_lamps(13.8, (-3.3, 3.3), 5.8, P, 0.95))
+    m.add(cyl_between((14.2, -4.8, 3.8), (14.2, 4.8, 3.8), 0.6, 6, P.metal2))
     # open bed with uneven side walls
-    m.add(box_at(-13.2, -5.0, 4.0, 3.0, 5.0, 5.0, P.rust2))
-    m.add(box_at(-13.2, -5.2, 5.0, 3.0, -4.4, 8.0, P.plate))
-    m.add(box_at(-13.2, 4.4, 5.0, 1.0, 5.2, 7.4, P.blue))
+    m.add(box_at(-13.2, -5.0, 4.0, 1.7, 5.0, 5.0, P.rust2))
+    m.add(box_at(-13.2, -5.4, 4.6, -5.4, -4.7, 8.2, P.plate))
+    m.add(box_at(-5.2, -5.5, 4.4, 1.6, -4.8, 7.4, P.rust3))
+    m.add(box_at(-13.2, 4.7, 4.6, -3.0, 5.4, 7.4, P.blue))
+    m.add(box_at(-2.8, 4.8, 4.4, 1.6, 5.5, 8.0, P.rust))
     m.add(box_at(-13.6, -4.4, 5.0, -12.8, 4.4, 7.0, P.rust3))
     for y in (-3.0, 0.0, 3.0):
-        m.add(_spike((13.8, y, 5.0), (16.6, y, 5.2), 0.6, P.metal2))
-    m.add(cylinder(0.8, 6.0, 6, P.gun, x=3.6, y=-4.2, z=7.6))
-    m.add(cylinder(1.0, 0.8, 6, P.black, x=3.6, y=-4.2, z=13.6))
+        m.add(_spike((14.6, y, 3.8), (17.0, y, 4.0), 0.6, P.metal2))
+    m.add(_stack(1.0, -4.2, 7.4, 6.4, P, 0.8))
     m.add(_barrel(-11.4, 3.0, 5.0, P, P.olive, 1.4, 3.4))
     return UnitModel(body=m, turret=_launcher_box(P, False, 5.0), turret_mount=(-5.4, 0.0),
                      muzzle=(8.0, 13.0))
@@ -2230,25 +2537,31 @@ def _catapult_turret(P, coal: bool, pose: str) -> Model:
 
 def _catapult_truck(f, P) -> UnitModel:
     coal = f == "coalition"
+    P = _paint(P, f)
     m = Model()
     body = P.main if coal else P.rust
-    m.add(box_at(-13.6, -4.8, 2.2, 13.0, 4.8, 4.2, P.gun))
-    for x in (9.0, -5.2, -10.4):
+    m.add(box_at(-13.6, -3.8, 2.2, 13.0, 3.8, 4.2, P.gun))
+    for x in (9.0, -4.6, -10.6):
         for y in (-6.0, 6.0):
             m.add(_wheel(x, y, 3.2, 2.8, P))
-    # cab with a slatted windscreen guard
-    m.add(prism_y([(6.0, 4.2), (13.4, 4.2), (14.0, 7.0), (11.6, 8.0), (10.2, 12.2), (6.0, 12.2)],
-                  -5.0, 5.0, body))
-    m.add(_glass_panel((10.25, 0, 12.0), (11.55, 0, 8.2), 8.6, P, 0.4))
-    m.add(box_at(6.0, -5.1, 12.2, 9.6, 5.1, 12.8, (0, 0, 0), team=True))
-    for z in (9.4, 11.0):
-        m.add(beam((11.9 - (z - 8.2) * 0.34, -4.6, z), (11.9 - (z - 8.2) * 0.34, 4.6, z),
-                   0.5, 0.5, P.gun))
-    m.add(box_at(13.4, -4.8, 3.6, 14.4, 4.8, 6.0, P.metal2))                  # bumper
-    # flat deck with uneven side plates
+    # cab with a slatted windscreen guard and a radiator between round lamps
+    _cab(m, P, body, 6.0, 14.0, 5.0, 4.0, 8.0, 12.4)
+    for s in (-1, 1):
+        m.add(prism_y([(5.4, 5.0), (6.8, 6.9), (11.2, 6.9), (12.6, 5.0)], s * 5.8 - 1.2,
+                      s * 5.8 + 1.2, P.rust3 if not coal else P.main2))
+    for z, x in ((9.0, 12.2), (10.4, 11.7)):
+        m.add(beam((x, -4.4, z), (x, 4.4, z), 0.5, 0.5, P.gun, outline=False))
+    m.add(box_at(13.95, -2.2, 4.8, 14.2, 2.2, 7.2, P.gun, outline=False))
+    m.add(_lamps(14.2, (-3.3, 3.3), 6.6, P, 0.85))
+    m.add(_cham(13.6, -5.2, 3.0, 14.8, 5.2, 4.8, P.metal2, 0.3))              # bumper
+    # plank deck with uneven side plates
     m.add(box_at(-13.9, -5.4, 4.2, 5.6, 5.4, 5.6, P.rust2 if not coal else P.main2))
-    m.add(box_at(-13.9, -5.65, 5.0, -1.0, -5.2, 7.4, P.plate))
-    m.add(box_at(-11.0, 5.2, 5.0, 0.0, 5.65, 7.0, P.blue if not coal else P.dark))
+    for i, y in enumerate((-4.4, -2.2, 0.0, 2.2, 4.4)):
+        m.add(box_at(-13.6, y - 0.95, 5.6, -10.8, y + 0.95, 5.85, mix(P.wood, P.dust, 0.2 * (i % 3)),
+                     outline=False))
+    m.add(box_at(-13.9, -5.8, 5.0, -7.2, -5.3, 7.6, P.plate))
+    m.add(box_at(-7.0, -5.8, 4.8, -1.0, -5.3, 7.0, P.rust3 if not coal else P.main))
+    m.add(box_at(-11.0, 5.3, 5.0, 0.0, 5.8, 7.0, P.blue if not coal else P.dark))
     m.add(box_at(-14.2, -4.6, 4.4, -13.6, 4.6, 6.8, P.rust3 if not coal else P.hazard))
     # rack of spare barrels behind the cab
     for y, col in ((-3.0, (150, 46, 30)), (0.0, P.olive), (3.0, (150, 46, 30))):
@@ -2258,8 +2571,7 @@ def _catapult_truck(f, P) -> UnitModel:
     for s in (-1, 1):
         m.add(beam((-12.0, s * 5.0, 4.8), (-12.6, s * 7.4, 0.8), 1.1, 1.1, P.gun))
         m.add(box_at(-13.6, s * 7.4 - 1.0, 0.0, -11.6, s * 7.4 + 1.0, 0.8, P.metal))
-    m.add(cylinder(0.8, 6.0, 6, P.gun, x=6.6, y=-4.2, z=12.2))                # exhaust
-    m.add(cylinder(1.0, 0.8, 6, P.black, x=6.6, y=-4.2, z=18.2))
+    m.add(_stack(5.2, -4.4, 5.6, 11.6, P, 0.8))                                # exhaust
     if coal:
         m.add(cylinder(0.6, 4.0, 6, P.gun, x=6.6, y=4.2, z=12.2))
     else:
@@ -2275,42 +2587,50 @@ def _catapult_truck(f, P) -> UnitModel:
 def _flame_tank(f, P) -> UnitModel:
     """Raiders' Flame Tank (section 39): a light tracked hull with a fuel tank on the back and a
     turret whose long nozzle spits the flame."""
+    P = _paint(P, f)
+    red = (186, 62, 40)
     m = Model()
     for yc in (-7.0, 7.0):
-        m.add(_track(-13.0, 13.0, yc, 4.6, 5.4, P, 5))
-    m.add(box_at(-12.0, -5.0, 1.8, 12.0, 5.0, 5.4, P.rust2))
-    m.add(prism_y([(-13.0, 5.4), (12.0, 5.4), (14.4, 6.6), (10.6, 8.6), (-12.4, 8.6)],
-                  -9.0, 9.0, P.rust))
-    m.add(box_at(-9.0, -9.4, 5.6, -2.0, -9.0, 8.2, P.blue))              # mismatched plate
-    m.add(box_at(2.0, 9.0, 5.6, 8.0, 9.4, 8.0, P.rust3))
-    m.add(box_at(8.0, -9.0, 8.0, 10.0, 9.0, 8.6, (0, 0, 0), team=True))
-    # fuel tanks and hoses on the rear deck
-    for y in (-4.4, 0.0, 4.4):
-        m.add(cylinder(2.0, 5.6, 10, P.olive if y == 0.0 else (150, 46, 30),
-                       x=-8.0, y=y, z=8.6))
-    m.add(beam((-8.0, -5.5, 12.4), (-8.0, 5.5, 12.4), 0.7, 0.7, P.gun))
-    m.add(cylinder(0.8, 5.0, 6, P.gun, x=-12.0, y=-6.6, z=8.6))             # exhaust
-    m.add(cylinder(1.0, 0.7, 6, P.black, x=-12.0, y=-6.6, z=13.6))
+        m.add(_track(-13.0, 13.0, yc, 4.4, 5.4, P, 5))
+    m.add(box_at(-12.0, -4.75, 1.8, 11.4, 4.75, 5.4, P.rust2))
+    m.add(prism_y([(-13.0, 5.4), (11.4, 5.4), (14.0, 6.4), (7.4, 8.6), (-12.4, 8.6)], -6.4, 6.4,
+                  P.rust))
+    for s in (-1, 1):                               # fenders from odd plates
+        cols = (P.rust3, P.rust, P.blue) if s < 0 else (P.rust, P.plate, P.rust3)
+        for (x0, x1), col in zip(((-13.0, -5.0), (-4.8, 3.2), (3.4, 11.4)), cols):
+            m.add(prism_x([(s * 6.4, 5.4), (s * 9.2, 5.4), (s * 9.2, 6.8), (s * 8.2, 7.8),
+                           (s * 6.4, 7.8)], x0, x1, col))
+        m.add(prism_y([(11.4, 5.4), (13.6, 4.6), (11.4, 7.2)], min(s * 6.4, s * 9.2),
+                      max(s * 6.4, s * 9.2), P.rust2))
+        m.add(box_at(5.0, s * 5.0 - 1.4, 8.4, 8.2, s * 5.0 + 1.4, 9.0, (0, 0, 0), team=True))
+    m.add(_lamps(12.4, (-4.6, 4.6), 7.9, P, 0.9))
+    m.add(_hatch(6.6, 0.0, 8.5, 1.3, P.metal2, P))
+    # pressure bottles lying in a cradle on the rear deck, valves and hoses
+    for y, col in ((-4.0, red), (0.0, P.olive), (4.0, red)):
+        m.add(cyl_between((-11.6, y, 10.7), (-6.4, y, 10.7), 1.85, 11, col, shine=0.25))
+        m.add(cyl_between((-6.4, y, 10.7), (-5.5, y, 10.7), 1.85, 11, col, r1=0.8, outline=False))
+        m.add(cyl_between((-9.6, y, 10.7), (-8.8, y, 10.7), 1.95, 11, P.hazard, outline=False))
+        m.add(box_at(-5.6, y - 0.4, 10.3, -4.8, y + 0.4, 11.1, P.metal2, outline=False))
+    for x in (-10.8, -7.4):
+        m.add(box_at(x - 0.4, -5.6, 8.6, x + 0.4, 5.6, 9.4, P.gun))
+    m.add(_stack(-12.2, -7.2, 7.6, 6.0, P, 0.8))
     for y in (-3.0, 0.0, 3.0):
-        m.add(_spike((12.6, y, 5.8), (15.4, y, 6.0), 0.6, P.metal2))
+        m.add(_spike((13.2, y, 6.0), (15.8, y, 6.1), 0.6, P.metal2))
     t = Model()
-    t.add(cylinder(4.2, 0.9, 10, P.gun, z=8.6))
-    t.add(box_at(-4.0, -3.2, 9.4, 3.4, 3.2, 12.8, P.rust3))
-    t.add(box_at(-3.4, -3.2, 12.8, 2.6, 3.2, 13.4, P.rust2))
-    t.add(cyl_between((3.4, 0, 11.0), (13.6, 0, 11.0), 0.8, 8, P.gun))          # nozzle
-    t.add(cyl_between((8.0, 0, 11.0), (9.4, 0, 11.0), 1.2, 8, P.metal2))
-    t.add(cyl_between((13.6, 0, 11.0), (14.6, 0, 11.0), 1.3, 8, P.black))
-    t.add(cylinder(0.7, 1.4, 6, (255, 150, 40), x=13.4, y=1.6, z=11.8))          # pilot flame
+    t.add(cylinder(4.2, 0.9, 12, P.gun, z=8.6))
+    t.add(_plan([(9.4, -4.4, 3.6, 3.2, (1.6, 1.2), (1.0, 0.8)),
+                 (11.0, -4.6, 3.9, 3.5, (1.6, 1.2), (1.0, 0.8)),
+                 (13.0, -3.6, 2.4, 2.6, (1.2, 0.8), (0.8, 0.6))], P.rust3))
+    t.add(_hatch(-1.0, 0.0, 13.0, 1.4, P.metal2, P))
+    t.add(box_at(3.2, -1.9, 9.6, 4.6, 1.9, 12.6, P.plate))                    # heat shield
+    t.add(cyl_between((4.4, 0, 11.0), (12.8, 0, 11.0), 0.65, 8, P.gun))       # nozzle
+    t.add(cyl_between((5.6, 0, 11.0), (10.4, 0, 11.0), 1.05, 8, P.metal2, outline=False))
+    t.add(cyl_between((12.6, 0, 11.0), (14.6, 0, 11.0), 0.8, 8, (52, 46, 44), r1=1.4))
+    t.add(cyl_between((-2.0, 3.0, 10.4), (6.4, 1.4, 10.2), 0.35, 5, P.black, outline=False))  # hose
+    t.add(cylinder(0.6, 1.3, 6, (255, 150, 40), x=13.4, y=1.7, z=11.6, emissive=True,
+                   outline=False))                                            # pilot flame
     return UnitModel(body=m, turret=t, turret_mount=(0.0, 0.0), muzzle=(14.8, 11.0))
 
-
-# ---------------------------------------------------------------------------
-# naval update (ARCHITECTURE.md section 45): oil tanker ship, harbor, sea oil rig
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# naval look (section 57): hulls, ships and their water line
-# ---------------------------------------------------------------------------
 
 _NV_BOOT = (112, 42, 36)            # Coalition antifouling red under the boot-top
 _NV_BOOT_TOP = (40, 40, 42)         # the black boot-top stripe

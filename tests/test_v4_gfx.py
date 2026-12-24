@@ -290,7 +290,8 @@ def test_warmup_renders_only_what_each_faction_fields():
     walk = cache[("body", "raiders", "flamethrower", 1)]      # every 2nd heading (section 104)
     assert all(walk[::2]) and not any(walk[1::2])
     assert all(cache[("body", "raiders", "flamethrower", 0)])
-    assert all(cache[("turret", "raiders", "catapult_truck")])
+    guns = cache[("turret", "raiders", "catapult_truck")]     # every 4th heading (section 105)
+    assert all(guns[::4]) and not any(guns[1::4])
     assert all(cache[("body", "raiders", "sniper", 0)])          # legacy units of old saves
     assert ("turret", "raiders", "catapult_truck", "fired") not in cache   # lazy poses
     assert ("b", "raiders", "missile_launcher", "complete") not in b._building_sprites

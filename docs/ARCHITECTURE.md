@@ -6495,3 +6495,21 @@ Tests: `tests/test_v103_infantry_look.py`.
   brighter light (`render3d.render(gain=...)`) than vehicles; the Sand Mutant keeps its own look.
 - **Warm-up**: walking poses and shadows of foot soldiers are pre-rendered for every 2nd
   heading, the others on first use (2-4 ms each).
+
+## 105. Vehicle graphics
+Request: "Now make the same for the vehicles" (after the infantry, sections 103-104). Drawing only.
+Tests: `tests/test_v105_vehicle_look.py`.
+
+- **Models** (`models.DETAILED_VEHICLES`): all ground vehicles of both factions are rebuilt with
+  shaped hulls instead of slabs: `_plan` (stacked eight-cornered outlines: hulls, turrets, cabs),
+  `_cham` (bevelled box), `_cab`, and small fittings (`_grille`, `_hatch`, `_lamps`, `_stack`,
+  `_roll`). Wheels have rims, tracks have cleats and separate road wheels, tanks have skirts.
+  Muzzles, turret mounts and the places of the extras (riders, trophy, plates) are unchanged.
+- **Paint** (`_VEHICLE_PAINT`): brighter, dusty colours of their own; buildings keep `_PALETTES`.
+- **Drawing order** (`render3d._order_parts`): when parts block each other in a circle, the pairs
+  whose outlines do not overlap on the screen are dropped before the circle is broken by depth.
+  Before, a small part could vanish behind a hull it lies in front of; ships gain the most.
+- **Shadows** skip parts under 2.2 units in models with more than 24 parts. `_Compiled.seps`
+  (the separating planes) is computed on first use, as shadows never need it.
+- **Warm-up** (`SpriteBank.warm_step`): vehicles are pre-rendered for every 4th heading, the
+  others on first use (about 2-9 ms each).
