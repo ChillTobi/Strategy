@@ -352,17 +352,17 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # Coalition Rocket Tank (replaces the rocket truck): ONE big rocket, slow to
     # reload.  Mobile it hits ground targets (a sniper-designated one from
     # 1.5x as far, +25 % damage) and bombards sniper marks; fortified it swaps
-    # to the air-only twin and reaches 1.25x as far (12 tiles).  (Ranges 9.6 tiles: +20 %.)
-    WeaponDef("tank_rocket", "Heavy Rocket", 130, 9.6, 4.5, "rocket", "rocket", 340,
+    # to the air-only twin and reaches 1.5x as far (15 tiles).
+    WeaponDef("tank_rocket", "Heavy Rocket", 130, 10.0, 4.5, "rocket", "rocket", 340,
               targets_air=False, turret=True, splash=22, indirect=True),
-    WeaponDef("tank_rocket_aa", "AA Rocket", 130, 9.6, 3.2, "rocket", "rocket", 380,
+    WeaponDef("tank_rocket_aa", "AA Rocket", 130, 10.0, 3.2, "rocket", "rocket", 380,
               targets_ground=False, targets_air=True, turret=True, indirect=True),
     # the same rocket at a sniper-DESIGNATED target of the other layer: mobile it also hits a
     # designated aircraft, fortified it also hits a designated ground unit
-    WeaponDef("tank_rocket_dz_air", "Designated Rocket", 130, 9.6, 4.5, "rocket", "rocket", 340,
+    WeaponDef("tank_rocket_dz_air", "Designated Rocket", 130, 10.0, 4.5, "rocket", "rocket", 340,
               targets_ground=False, targets_air=True, turret=True, indirect=True,
               designated_only=True),
-    WeaponDef("tank_rocket_dz_ground", "Designated Rocket", 130, 9.6, 4.5, "rocket", "rocket",
+    WeaponDef("tank_rocket_dz_ground", "Designated Rocket", 130, 10.0, 4.5, "rocket", "rocket",
               340, targets_ground=True, targets_air=False, turret=True, splash=22,
               indirect=True, designated_only=True),
     # Mortar Team (section 75): a lobbed grenade (passes over walls, 3-tile dead zone), unguided
@@ -1474,18 +1474,18 @@ _RAIDER_IMMUNE = {"flamethrower": ("flame",)}
 #: the Coalition "Longbow Rocket Tank" (section 35): medium armour, ONE heavy rocket that
 #: reloads slowly, no salvo; mobile it fires at ground targets (a sniper-designated one from
 #: 1.5x as far, +25 % damage) and bombards sniper marks, fortified (3 s) it shoots air targets
-#: only (and designated ground ones), 1.25x as far (12 tiles); both rockets reach 9.6 tiles (the
+#: only (and designated ground ones), 1.5x as far (15 tiles); both rockets reach 10 tiles (the
 #: mark reach is ~14.4 tiles)
 _COALITION_ROCKET_TANK = dict(
-    cost=1000, hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
+    cost=1200, hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
     abilities=("fortify", "hold_fire"), crushes=True, designated_fire=True,
-    fortify=FortifyDef(deploy_time=3.0, range_mult=1.25, fortified_weapons=("tank_rocket_aa", "tank_rocket_dz_ground"),
-                       mark_range_mult=1.5, mark_when="mobile", mark_precision=0.5,
+    fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa", "tank_rocket_dz_ground"),
+                       mark_range_mult=1.44, mark_when="mobile", mark_precision=0.5,
                        mark_splash=26.0, mark_scatter=0.2),
     description="Medium rocket tank (as fast as the Bastion Tank). One heavy rocket, slow to "
                 "reload: ground targets, sniper-designated ones from 1.5x as far for 25% more "
                 "damage, and sniper "
-                "marks (FIRE AT MARK). Fortified (3 s) it shoots air targets, 1.25x as "
+                "marks (FIRE AT MARK). Fortified (3 s) it shoots air targets, 1.5x as "
                 "far. Sniper-designated targets are hit in both modes - aircraft too, and "
                 "fortified also ground units. Requires {com_station}.",
 )

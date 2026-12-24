@@ -12,13 +12,13 @@ from wasteland.settings import SIM_DT, TILE
 from test_v29_rocket_tank_ammo import T, arena, run
 
 
-def test_longbow_reaches_20_percent_farther_mobile_and_fortified():
+def test_longbow_range_mobile_and_fortified():
     d = data.unit_def("coalition", "rocket_truck")
     ground = data.WEAPONS["tank_rocket"]
     aa = data.WEAPONS["tank_rocket_aa"]
-    assert ground.range == pytest.approx(8.0 * 1.2)                  # tiles
-    assert aa.range == pytest.approx(8.0 * 1.2)
-    assert aa.range * d.fortify.range_mult == pytest.approx(12.0)    # fortified (section 110)
+    assert ground.range == pytest.approx(10.0)                       # tiles (section 110)
+    assert aa.range == pytest.approx(10.0)
+    assert aa.range * d.fortify.range_mult == pytest.approx(15.0)    # fortified (section 110)
     # the sniper-mark reach stays where it was (about 14.4 tiles)
     assert ground.range * d.fortify.mark_range_mult == pytest.approx(8.0 * 1.8)
     assert "25%" in d.description
