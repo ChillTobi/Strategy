@@ -4355,8 +4355,8 @@ a navy is useful (section 60). Tests: `tests/test_v45_naval.py`.
 ## 50. Longbow range and designated damage, cheap range rings
 
 **Longbow Rocket Tank** (Coalition `rocket_truck`): both rockets reach 9.6 tiles (+20 %:
-`tank_rocket` mobile, `tank_rocket_aa` fortified, which with `range_mult` 1.5 now reaches 14.4
-tiles). Against a sniper-designated target the rocket does `data.LONGBOW_DESIGNATED_DAMAGE`
+`tank_rocket` mobile, `tank_rocket_aa` fortified, which with `range_mult` 1.5 reached 14.4
+tiles; 10 and 15 since section 110). Against a sniper-designated target the rocket does `data.LONGBOW_DESIGNATED_DAMAGE`
 (1.25) - the Hawk's tank-destroyer rockets keep `TD_DESIGNATED_DAMAGE` (1.2); the designated
 range bonus (`TD_DESIGNATED_RANGE`, 1.5) is shared. `mark_range_mult` went from 1.8 to 1.5 so
 that the sniper-mark reach stays at 14.4 tiles.
@@ -6674,3 +6674,20 @@ of them plays as "mixed".
   differs more between the starts than with two.
 
 Tests: `tests/test_v109_*.py`.
+
+## 110. Balance: Longbow range and cost
+
+* **Longbow Rocket Tank**: range 10 tiles (was 9.6), fortified (`range_mult` 1.5) 15 tiles against
+  aircraft (was 14.4); cost 1200 (was 1000). The designated bonus (x 1.5) comes on top: 15 tiles
+  mobile, 22.5 fortified. On a Corvette's deck it reaches 10 tiles, too.
+* The sniper-mark reach stays at 14.4 tiles (`mark_range_mult` 1.44).
+* Sight follows the range as for every unit (`SIGHT_RANGE_MARGIN`, 5 % more): 10.5 and 15.75 tiles.
+
+Tests: `tests/test_v110_longbow.py`.
+
+## 111. Balance: Bastion Tank shell
+
+`heavy_cannon` (Bastion Tank, also on a Corvette's deck) has no blast any more (was 20 px) and its
+shell flies 50 % faster: 690 px/s (was 460). It stays unguided: it hits what stands where it lands.
+
+Tests: `tests/test_v111_bastion_shell.py`.

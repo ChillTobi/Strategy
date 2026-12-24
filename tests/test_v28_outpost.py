@@ -191,7 +191,7 @@ def test_event_and_costs_and_order():
     assert any(e["type"] == "outpost" and e.get("active") for e in w.drain_events())
     assert data.unit_def("coalition", "ifv").cost == 700
     assert data.unit_def("coalition", "cannon_truck").cost == 900
-    assert data.unit_def("coalition", "rocket_truck").cost == 1000
+    assert data.unit_def("coalition", "rocket_truck").cost == 1200
     assert "com_station" in data.unit_def("coalition", "cannon_truck").prereqs
     assert "com_station" in data.unit_def("raiders", "rocket_truck").prereqs
     assert data.building_def("coalition", "vehicle_factory").cost == 2000

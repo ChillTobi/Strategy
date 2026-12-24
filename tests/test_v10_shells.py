@@ -10,9 +10,10 @@ from tests.test_v3_air import arena, enemy_alive, run, T
 
 
 def test_cannon_weapons_are_unguided_with_a_blast():
-    for wid in ("truck_cannon", "heavy_cannon", "tower_cannon"):
+    for wid in ("truck_cannon", "tower_cannon"):
         w = data.WEAPONS[wid]
         assert not w.homing and w.splash > 0
+    assert not data.WEAPONS["heavy_cannon"].homing          # (no blast since section 111)
     assert data.WEAPONS["truck_cannon"].splash > data.WEAPONS["tower_cannon"].splash
 
 
