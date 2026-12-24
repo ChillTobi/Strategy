@@ -60,9 +60,20 @@ MINIMAP_COLORS = {
     BRIDGE: (52, 92, 104),  # the deck is drawn as a sprite over the water
     CLIFF: (92, 80, 66), RAMP: (140, 118, 88),
 }
-#: scenery on the minimap / preview (section 102): (colour, share of it over the tile's own)
-SCENERY_COLORS = {SCENERY_DUNE: ((232, 204, 146), 0.6), SCENERY_FOREST: ((74, 72, 46), 0.6),
-                  SCENERY_WRECKS: ((112, 58, 38), 0.55)}
+#: scenery on the minimap / preview (section 102): (colour, share of it over the tile's own at
+#: most, blurred cover (0..255) where the tint starts and where it is full)
+SCENERY_COLORS = {SCENERY_DUNE: ((220, 190, 134), 0.40, 40, 130),
+                  SCENERY_FOREST: ((98, 92, 58), 0.46, 70, 190),
+                  SCENERY_WRECKS: ((104, 80, 66), 0.42, 80, 190)}
+#: the open ground the scenery tint and the clay of a dry river bed show on
+OPEN_GROUND = frozenset((SAND, DIRT, ROCK))
+#: the dry river bed ("riverbed" maps, ``GameMap.dry_bed``) on the minimap / preview: pale clay,
+#: darker along its rim
+BED_COLOR = (214, 202, 176)
+BED_RIM_COLOR = (170, 152, 122)
+#: the ruins of a "city" map there: pale blocks between the dark streets
+CITY_RUIN_COLOR = (158, 148, 138)
+CITY_RUBBLE_COLOR = (92, 87, 82)
 
 #: decals that lie flat on the ground (under every standing one, section 102)
 FLAT_DECALS = frozenset(("crater", "scorch"))
@@ -330,9 +341,36 @@ def plateau_shade(k: float, tt: int, lv, i: int, w: int, h: int) -> float:
     return k * (1.0 + 0.10 * L)
 
 
-def scenery_tint(c, kind: int) -> Color:
-    """Minimap / preview colour of a tile coloured ``c`` under scenery ``kind``."""
-    return _mix(c, *SCENERY_COLORS[kind]) if kind in SCENERY_COLORS else c
+def ground_colors(m: GameMap) -> List[Color]:
+    """Minimap / preview colour of every tile before any shading: the tile's own
+    (``MINIMAP_COLORS``), pale clay on a dry river bed, pale ruins on a "city" map and a soft
+    tint over the scenery (section 102).  The tint follows the blurred cover, so it marks a few
+    broad patches rather than every single grove or wreck."""
+    w, h, t = m.width, m.height, m.tiles
+    pal = [MINIMAP_COLORS.get(i, (0, 0, 0)) for i in range(256)]
+    if m.map_type == "city":
+        pal[RUIN] = CITY_RUIN_COLOR
+        pal[RUBBLE] = CITY_RUBBLE_COLOR
+    out = [pal[v] for v in t]
+    sc = bytes(m.scenery)
+    for kind, (col, share, lo, hi) in SCENERY_COLORS.items():
+        if kind not in sc:
+            continue
+        cover = sc.translate(bytes(255 if i == kind else 0 for i in range(256)))
+        for _ in range(3):
+            cover = _blur121(cover, w, h)
+        for i, v in enumerate(cover):
+            if v > lo and t[i] in OPEN_GROUND:
+                out[i] = _mix(out[i], col, share * min(1.0, (v - lo) / (hi - lo)))
+    bed = m.dry_bed
+    if bed:
+        for i, on in enumerate(bed):
+            if on and t[i] in OPEN_GROUND:
+                x = i % w
+                rim = ((x and not bed[i - 1]) or (x < w - 1 and not bed[i + 1])
+                       or (i >= w and not bed[i - w]) or (i < w * h - w and not bed[i + w]))
+                out[i] = _mix(out[i], BED_RIM_COLOR if rim else BED_COLOR, 0.85)
+    return out
 
 
 def _scale_color(c, k: float) -> Color:
@@ -531,6 +569,12 @@ class TerrainRenderer:
         self._decal_reach = 64          # px a decal may reach from its anchor
         if self._has_dunes or self._scenery_ground:
             self._place_scenery_decals()
+        #: section 102: the floor of a dry river bed ("riverbed" maps): cracked clay
+        self._bed: Optional[bytes] = None
+        if game_map.dry_bed and any(game_map.dry_bed):
+            self._bed = bytes(255 if on and t in OPEN_GROUND else 0
+                              for on, t in zip(game_map.dry_bed, game_map.tiles))
+            self._build_clay()
 
     # ------------------------------------------------------------------
     # public API
@@ -1655,6 +1699,8 @@ class TerrainRenderer:
                 ((RUBBLE, RUIN), self.tex[RUBBLE], 112, 100, 2, True),
                 ((ROAD,), self.tex[ROAD], 122, 24, 4, False),
                 ((OIL,), self.tex[OIL], 40, 120, 1, False)):
+            if kinds[0] == RUBBLE and self._bed is not None:
+                self._draw_bed(surf, tx0, ty0, tiles_w, tiles_h, X0, Y0)
             if blur:
                 vals, any_on = self._window_blur(gx, gy, gw, gh, set(kinds))
             else:
@@ -1982,6 +2028,69 @@ class TerrainRenderer:
             s.blit(half, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
             s.fill(col, special_flags=pygame.BLEND_RGBA_MULT)
             surf.blit(_upscale(s, 2), (px - X0, py - Y0), special_flags=flag)
+
+    def _build_clay(self) -> None:
+        """The clay of a dry river bed: pale, with mud cracks (from a random stream of its own)."""
+        rng = random.Random(f"wasteland-clay:{self.map.seed}:{self.w}")
+        clay = _texture(rng, (214, 200, 172), [(128, 205), (32, 222), (6, 236)], (226, 255))
+        _speckle(clay, rng, 260, [(150, 132, 106), (236, 226, 204), (128, 112, 90)], 1, (60, 140))
+        # the cracks: the ragged edges of a net of six-sided plates, big ones and small ones
+        layer = pygame.Surface((TEX, TEX), pygame.SRCALPHA)
+        for cols, wide, keep, alpha in ((16, 1, 0.8, 80), (8, 2, 0.94, 150)):
+            step = TEX / cols
+            rows = cols                             # (even: the net repeats)
+            jit = {(i, j): (rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3))
+                   for i in range(2 * cols) for j in range(rows)}
+
+            def at(i, j):
+                """Corner ``i`` along the zigzag line ``j`` (a brick wall net)."""
+                dx, dy = jit[i % (2 * cols), j % rows]
+                up = 0.17 if (i + j) % 2 else -0.17
+                return (i * 0.5 + dx * 0.7) * step, (j + up + dy) * step
+
+            for j in range(rows):
+                for i in range(2 * cols):
+                    ends = [at(i + 1, j)]
+                    if (i + j) % 2:                 # (every other corner: a crack down)
+                        ends.append(at(i, j + 1))
+                    a = at(i, j)
+                    for b in ends:
+                        if rng.random() > keep:
+                            continue
+                        ln = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+                        k = max(2, int(ln / 6))
+                        pts = [a]
+                        for q in range(1, k):
+                            off = rng.uniform(-1.6, 1.6)
+                            pts.append((a[0] + (b[0] - a[0]) * q / k - (b[1] - a[1]) / ln * off,
+                                        a[1] + (b[1] - a[1]) * q / k + (b[0] - a[0]) / ln * off))
+                        pts.append(b)
+                        for ox in (-TEX, 0, TEX):
+                            for oy in (-TEX, 0, TEX):
+                                line = [(x + ox, y + oy) for x, y in pts]
+                                if (max(x for x, _y in line) < -4 or min(x for x, _y in line) > TEX + 4
+                                        or max(y for _x, y in line) < -4
+                                        or min(y for _x, y in line) > TEX + 4):
+                                    continue
+                                pygame.draw.lines(layer, (246, 238, 218, alpha * 2 // 3), False,
+                                                  [(x + 1, y + 1) for x, y in line], wide)
+                                pygame.draw.lines(layer, (104, 84, 62, alpha), False, line, wide)
+        clay.blit(layer, (0, 0))
+        self.tex["clay"] = clay
+
+    def _draw_bed(self, surf, tx0, ty0, tw, th, X0, Y0) -> None:
+        """The floor of a dry river bed: pale cracked clay with a dark, damp rim below the bank.
+        The window is larger than the chunk (as :meth:`_scenery_mask`)."""
+        bed = self._bed
+        x, y, w, h = tx0 - 3, ty0 - 3, tw + 6, th + 6
+        vals, on = self._window_vals(x, y, w, h, lambda _x, _y, i: bed[i])
+        if not on:
+            return
+        vals = _blur121(vals, w, h)
+        for thr, amp, sharp, tex in ((40, 90, 1, (84, 62, 42, 120)), (104, 110, 2, self.tex["clay"])):
+            half, px, py = self._mask(vals, x, y, w, h, thr, amp, sharp)
+            if half is not None:
+                self._paint(surf, tex, half, px, py, X0, Y0)
 
     def _place_scenery_decals(self) -> None:
         """Fill the groves and wreck fields with decals, from a random stream of their own (the
@@ -2867,19 +2976,18 @@ class TerrainRenderer:
         heights = self.map.heights
         sm = self._shade_mult
         lv = self.map.levels if getattr(self.map, "has_levels", False) else None
+        cols = ground_colors(self.map)
         r = bytearray(w * h)
         g = bytearray(w * h)
         b = bytearray(w * h)
         for i in range(w * h):
             tt = t[i]
-            c = MINIMAP_COLORS[tt]
+            c = cols[i]
             k = sm[i] / 255.0 * 1.06
             if tt == MOUNTAIN:
                 k = 0.75 + heights[i] / 64.0 * 0.55
             elif tt == WATER or tt == BRIDGE:
                 k = 1.0 - min(4, self._water_depth[i]) * 0.07
-            if self._scenery[i]:
-                c = scenery_tint(c, self._scenery[i])
             if self._has_shallow and self.map.shallow[i]:
                 wc = MINIMAP_COLORS[WATER]      # section 67: a ford reads as water
                 c = ((c[0] + 2 * wc[0]) // 3, (c[1] + 2 * wc[1]) // 3, (c[2] + 2 * wc[2]) // 3)
