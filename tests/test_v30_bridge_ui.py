@@ -764,7 +764,7 @@ def test_new_game_water_option(bank, tmp_path, monkeypatch, res):
     for w2 in ng.ui.widgets:
         if w2 is not dd and w2.visible:
             assert not dd.rect.colliderect(w2.rect), getattr(w2, "label", "")
-    # section 103: seven map types, a Dropdown as well
+    # section 104: seven map types, a Dropdown as well
     mt = ng.type_seg
     assert isinstance(mt, Dropdown) and [v for v, _ in mt.options] == list(MAP_TYPES)
     assert ng.content_rect().contains(mt.rect)

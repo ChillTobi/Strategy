@@ -1078,6 +1078,10 @@ class WorldRenderer:
         fs = getattr(u, "fortify_state", "")
         if fs:
             variant = self._fortify_stage(u)
+        if u.defn.category == "infantry" and not getattr(u, "moving", False) and \
+                0.0 <= self.world.time - getattr(u, "last_fire", -99.0) < self.AIM_TIME and \
+                "aim" in models.unit_model(u.faction, u.role).variants:
+            variant = "aim"             # weapon at the shoulder while it fights (section 103)
         dig = self._dig_stage(u)
         if dig:
             variant = dig               # Sand Mutant in the sand (section 94)
@@ -1118,6 +1122,9 @@ class WorldRenderer:
         if extras:
             variant += "+" + "+".join(extras)
         return variant
+
+    #: s an infantryman keeps the weapon at the shoulder after a shot (section 103)
+    AIM_TIME = 1.6
 
     @staticmethod
     def _dig_stage(u) -> str:
@@ -3896,7 +3903,7 @@ class WorldRenderer:
     def _draw_deep_fields(self, surf, pid, ox, oy, vr) -> None:
         """Deep oil fields (``OilField.deep``): a subtle ring of gas bubbles
         on a free tile of the field; brighter once the viewer owns the Drill
-        Improvement upgrade (they pump more then).  Rich fields (section 103):
+        Improvement upgrade (they pump more then).  Rich fields (section 104):
         gold glints on the oil (:meth:`_rich_glints`)."""
         world = self.world
         m = getattr(world, "map", None)

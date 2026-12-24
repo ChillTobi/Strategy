@@ -4452,7 +4452,7 @@ class Sidebar:
                         lines.append((f"Field reserve: {int(f.reserve)}", Theme.AMBER))
                         kind = "Offshore field" if getattr(f, "offshore", False) else \
                             "Deep field" if getattr(f, "deep", False) else ""
-                        if getattr(f, "rich", False):       # section 103: both in one line
+                        if getattr(f, "rich", False):       # section 104: both in one line
                             kind = (f"Rich {(kind or 'Oil field').lower()}: "
                                     f"+{data.RICH_FIELD_PUMP_MULT - 1:.0%} pumping")
                         if kind:

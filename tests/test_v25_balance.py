@@ -296,7 +296,7 @@ def test_a_harvester_sent_for_sale_is_released_when_too_few_are_left():
 
 
 def test_a_harvester_late_for_the_pad_is_released_and_a_building_sold():
-    """(section 103: the drive failed, so a building goes; a fresh try comes later)"""
+    """(section 104: the drive failed, so a building goes; a fresh try comes later)"""
     w, ai, harv, dozers = _harvester_sale_setup()
     uid, t0 = ai.emergency_harv
     w.time += ai_mod.EMERGENCY_HARV_WAIT + 1.0

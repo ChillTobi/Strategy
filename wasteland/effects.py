@@ -105,8 +105,8 @@ def projectile_lift(m, p, src_air: Optional[bool] = None) -> int:
 # weapon id -> (muzzle distance ahead of the shooter centre, muzzle height,
 #               flash radius)
 _MUZZLE = {
-    "rifle": (7.0, 9.0, 3),
-    "rocket_launcher": (7.0, 13.0, 5),
+    "rifle": (8.6, 12.6, 3),
+    "rocket_launcher": (7.5, 11.5, 5),
     "buggy_mg": (8.0, 12.0, 4),
     "jeep_mg": (6.0, 12.5, 4),
     "truck_cannon": (13.0, 12.0, 8),
@@ -123,9 +123,9 @@ _MUZZLE = {
     "tower_flak": (13.0, 39.0, 5),
     "guided_rocket": (4.0, 13.0, 5),
     "salvo_rocket": (4.0, 14.0, 7),
-    "sniper_rifle": (10.0, 7.8, 3),
-    "sidearm": (5.0, 9.6, 2),
-    "flamethrower": (8.4, 9.1, 3),
+    "sniper_rifle": (9.9, 8.3, 3),
+    "sidearm": (6.3, 11.8, 2),
+    "flamethrower": (8.7, 10.1, 3),
     "fire_barrel": (-3.4, 22.0, 0),     # no muzzle flash: the arm throws it
 }
 

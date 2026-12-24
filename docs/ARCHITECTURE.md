@@ -42,9 +42,9 @@ main.py                         entry point -> wasteland.app.main()
 wasteland/settings.py           (shared) constants + UserSettings
 wasteland/data.py               (shared) factions, weapons, units, buildings
 wasteland/mapgen.py             [MAP]    GameMap + procedural generation
-wasteland/mapfair.py            [MAP]    fairness score of a map (section 103)
-wasteland/mapthemes.py          [MAP]    map themes, routes between the bases (section 103)
-wasteland/mapscenery.py         [MAP]    dunes, dead forests, wreck fields (section 103)
+wasteland/mapfair.py            [MAP]    fairness score of a map (section 104)
+wasteland/mapthemes.py          [MAP]    map themes, routes between the bases (section 104)
+wasteland/mapscenery.py         [MAP]    dunes, dead forests, wreck fields (section 104)
 wasteland/terrain.py            [MAP]    TerrainRenderer: terrain, ruins, fog, minimap
 wasteland/pathfinding.py        [SIM]    A* on the tile grid
 wasteland/entities.py           [SIM]    Entity / Unit / Building / Projectile behaviour
@@ -3103,7 +3103,7 @@ slip past side fights and change sides after a failed attack. Tests:
   in an LRU of `max_maps`. Nothing
   raises into the UI: a failed generation is stored as an error string and a new request
   retries. Debouncing option changes is the caller's job. The cached maps are shared and must
-  not be changed; a starting game takes its map out of the cache with `take` (section 103). A map
+  not be changed; a starting game takes its map out of the cache with `take` (section 104). A map
   being generated that nobody wants any more is cancelled (`release(key)`: the screen is left).
 
 ## 26. Free-for-all with up to 6 players
@@ -5909,7 +5909,7 @@ no key reaches the game. Default scope: team if a human ally exists.
 No central server (LAN search or address); no saving, loading or pausing;
 nobody can join a running battle; the host leaving ends the game; the
 plain-Python cipher is not constant-time. All players need the same game
-version: `PROTO` changes with the wire format and with the map generator (section 103).
+version: `PROTO` changes with the wire format and with the map generator (section 104).
 
 ## 82. U-Boat: size, deck rocket, sounds; the gunship's home base
 
@@ -6469,12 +6469,25 @@ Tests: `tests/test_v101_balance.py`.
 * **Hawk**: hp 242 and its own gun `hawk_cannon` (9.9 damage, `autocannon` warhead).
 * **Coalition light tower**: cost 450, hp 650; still ground only (its gun already matches the IFV's).
 
-## 103. Map generator 8: fair maps, rich oil, routes, themes, scenery
+## 103. Infantry graphics
+Request: "Improve the graphics of the infantery". Drawing only; no rule, save or AI change.
+Tests: `tests/test_v103_infantry_look.py`.
+
+- **Figures** (`models._humanoid`): own, lighter cloth colours (`_TROOPS`) that set trousers, jacket,
+  vest and helmet apart; legs bend at the knee (`_leg`), jackets, pouches / bandolier, packs, and
+  headgear per trade (`_headgear`). No edge lines inside a figure: they turned parts this small
+  black. The sprite keeps its one outer outline.
+- **Firing pose**: variant `aim` (rocket troops kneel, the others lean into the gun), shown by
+  `WorldRenderer._body_variant` for `AIM_TIME` s after a shot while standing. Rendered on demand.
+- **Sampling**: `SpriteBank.unit_body` renders units with walk poses at 4x instead of 2x.
+- **Muzzle flashes** (`effects._MUZZLE`) follow the new gun positions.
+
+## 104. Map generator 8: fair maps, rich oil, routes, themes, scenery
 
 `GENERATOR_VERSION = 8`. Generators 1 to 7 build exactly the maps they always did; a theme asked
 of them plays as "mixed".
 
-### 103.1 Candidates (`mapgen.py`, `mapfair.py`)
+### 104.1 Candidates (`mapgen.py`, `mapfair.py`)
 * `GameMap.generate` builds several candidates and keeps the one with the lowest `mapfair.score`.
   Candidate `k` is the map of `variant_seed(seed, k)`; `GameMap.variant` names the chosen one.
   Saves store it, so loading builds that one map without comparing.
@@ -6495,7 +6508,7 @@ of them plays as "mixed".
   generates the map itself and must find the same one. Hence also `net.PROTO` 2.
 * `_VARIANTS` remembers the last choices; `PreviewCache.take` hands the previewed map to the game.
 
-### 103.2 Oil (`_Generator._place_oil_v8`)
+### 104.2 Oil (`_Generator._place_oil_v8`)
 * In this order: two home fields per player, equally far for everybody; an expansion field each
   (`V8_EXPANSION`); a rich group near the middle; more groups up to `V8_MID_FIELDS` /
   `V8_PER_PLAYER`. A group (`OilField.group`) is one site turned for every player.
@@ -6505,7 +6518,7 @@ of them plays as "mixed".
 * `OilField.rich`: `RICH_FIELD_RESERVE_MULT` (2.0) times the oil, pumped `RICH_FIELD_PUMP_MULT`
   (1.5) times as fast (`World.pump_rate`). Gold ring on preview, minimap and ground.
 
-### 103.3 Routes and themes (`mapthemes.py`)
+### 104.3 Routes and themes (`mapthemes.py`)
 * `apply_theme` shapes canyon, crater, city and riverbed (`settings.MAP_THEMES`).
   `GameMap.dry_bed` marks the floor of a dry river, which is drawn as cracked clay.
 * `carve_routes` opens a short narrow pass and longer open flanks between neighbouring bases, as
@@ -6515,12 +6528,12 @@ of them plays as "mixed".
   field, a start or open land. `mapfair.count_routes` counts separate ways.
 * Cities keep off the core of the routes; `_garrison_ruins` adds a missing ruin of each size.
 
-### 103.4 Scenery (`mapscenery.py`)
+### 104.4 Scenery (`mapscenery.py`)
 * `GameMap.scenery` is an overlay on sand, dirt and rock: dunes, dead forests and wreck fields
   slow ground units to `SCENERY_SPEED` (0.8 / 0.75 / 0.7). It never blocks, can be built on and
   leaves starts and narrow passages free. Path finding does not avoid it.
 
-### 103.5 Computer players (`ai.py`)
+### 104.5 Computer players (`ai.py`)
 * A rich field is valued like one 12 tiles nearer (`RICH_FIELD_BONUS`). At most two harvesters
   per rig, plus one for each rich rig.
 * Opening on generator 8, not on Islands: a third rig waits for 12 fighters or until 240 s (hard)
@@ -6530,15 +6543,15 @@ of them plays as "mixed".
   harvester sent off to be sold does not arrive, a building goes instead. After 300 s without
   income and with less than 2000 oil it attacks with everything left.
 
-### 103.6 Menus
+### 104.6 Menus
 * `PreviewCache` cancels a map that is no longer wanted (`release` when a screen is left).
   `Scene.quiet`: while a preview is pending the menu draws at `app.QUIET_FPS`, so the generator
   gets the processor. Tooltips never cover their widget; the open map type list describes the
   highlighted row (`menus.MAP_TYPE_TIPS`); open lists take Up / Down, Enter and Escape.
 * Hover plates name slow ground (`input.SCENERY_TEXT`) and rich fields.
 
-### 103.7 Limits
+### 104.7 Limits
 * Islands have no land routes and often no rich field. With five or six players the building room
   differs more between the starts than with two.
 
-Tests: `tests/test_v103_*.py`.
+Tests: `tests/test_v104_*.py`.

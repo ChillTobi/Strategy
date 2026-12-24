@@ -139,10 +139,10 @@ BRIDGE_LOW_TEXT = "Low bridge - blocks ships"
 BRIDGE_LOW_DOWN_TEXT = "Low bridge - fallen, ships can pass"
 #: section 48: the hover plate of an offshore oil field
 OFFSHORE_FIELD_TEXT = "Offshore oil field - needs a Sea Oil Rig (Main Dock + Support Ship)"
-#: section 103: title and extra line of a rich oil field
+#: section 104: title and extra line of a rich oil field
 RICH_FIELD_TITLE = "Rich oil field"
 RICH_FIELD_NOTE = f"rigs pump {data.RICH_FIELD_PUMP_MULT - 1.0:.0%} faster here"
-#: section 103: the hover plate of slow ground, e.g. "Dead forest: ground units 25% slower"
+#: section 104: the hover plate of slow ground, e.g. "Dead forest: ground units 25% slower"
 SCENERY_TEXT = {k: f"{name.capitalize()}: ground units {1.0 - SCENERY_SPEED[k]:.0%} slower"
                 for k, name in SCENERY_NAMES.items()}
 
@@ -3398,7 +3398,7 @@ class InputController:
         surf.set_clip(old)
 
     def _draw_scenery_label(self, surf: pygame.Surface) -> bool:
-        """Section 103: the plate of explored dunes, dead forests and wreck fields."""
+        """Section 104: the plate of explored dunes, dead forests and wreck fields."""
         cam = self.camera
         pos = self.game.app.mouse_pos
         m = self.world.map
@@ -3449,7 +3449,7 @@ class InputController:
         if field is None or not w.players[self.pid].explored[ty * m.width + tx]:
             return False
         deep = bool(getattr(field, "deep", False))
-        rich = bool(getattr(field, "rich", False))      # (section 103)
+        rich = bool(getattr(field, "rich", False))      # (section 104)
         lines = [(RICH_FIELD_TITLE if rich else "Deep field" if deep else "Shallow field", 13,
                   Theme.AMBER_GLOW if deep or rich else Theme.AMBER, True),
                  (f"Reserve {int(field.reserve):,}", 11, Theme.TEXT_DIM, False)]

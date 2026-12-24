@@ -9324,7 +9324,7 @@ class World(StormMixin, BridgeMixin):
                 self.emit("field_depleted", field_id=field.id)
 
     def pump_rate(self, rig: Building) -> float:
-        """Oil / s ``rig`` pumps (deep fields: upgrade bonus; rich fields: section 103)."""
+        """Oil / s ``rig`` pumps (deep fields: upgrade bonus; rich fields: section 104)."""
         rate = rig.defn.pump_rate
         f = self.map.field_by_id(rig.field_id) if rig.field_id is not None else None
         if getattr(f, "deep", False):
