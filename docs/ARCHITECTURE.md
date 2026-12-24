@@ -6513,3 +6513,23 @@ Tests: `tests/test_v105_vehicle_look.py`.
   (the separating planes) is computed on first use, as shadows never need it.
 - **Warm-up** (`SpriteBank.warm_step`): vehicles are pre-rendered for every 4th heading, the
   others on first use (about 2-9 ms each).
+
+## 106. Building, ship and aircraft graphics
+Request: "Make the same now for the buildings, ships and aircrafts" and "Make a few changes in hawk
+helicopter, so that it looks heavier". Drawing only: footprints, heights, muzzles, emitters, turret
+mounts and overlays are unchanged. Tests: `tests/test_v106_building_ship_air_look.py`.
+
+- **Aircraft**: rounded fuselages (`_tube`) with frames, cockpits and engines. The Hawk is a broad
+  armoured gunship with two turbines, stub wings and wheels; the Vulture is a welded frame. They are
+  in `models.DETAILED_VEHICLES` and so warm every 4th heading (section 105).
+- **Ships**: brighter paint (`_SHIP_PAINT`, `_NV_*`), doors, windows, railings and deck gear.
+- **Buildings**: own paint (`_BUILDING_PAINT`; infantry and scenery keep `_PALETTES`), then
+  `_dress(m, faction, role, P, w, h)` in `building_model`:
+  - `_role_details`: hand-placed fittings of single buildings (roof ribs, sheets, pipes, lights);
+  - `_dress_ground`: joints, cracks, stains and sand on the slab. The slab and its paint are in
+    layer -1, so they are always drawn first;
+  - `_dress_roof` / `_dress_wall`: seams, parapet, vents and windows on flat roofs and south walls,
+    only where nothing else stands. The places come from a fixed seed per building.
+  - `_UNDRESSED` buildings (harbour, sea rig, airfield, walls) only get the paint.
+- **Speed**: shadows skip parts thinner than 0.12 in models with more than 24 parts; construction
+  sites skip the thin paint. The warm-up takes about as long as before.

@@ -825,7 +825,8 @@ def render_shadow(model: Model, yaw: float = 0.0, scale: float = 1.0, alpha: int
         if cp.emissive and cp.layer < 0:
             continue
         b = cp.aabb
-        if max(b[3] - b[0], b[4] - b[1], b[5] - b[2]) < tiny:
+        size = (b[3] - b[0], b[4] - b[1], b[5] - b[2])
+        if max(size) < tiny or (tiny and min(size) < 0.12):   # ... and so is flat paint
             continue
         pts = [(round(((x * ca - y * sa) + z * sx) * scale, 1),
                 round(((x * sa + y * ca) + z * sy) * scale, 1)) for x, y, z in cp.verts]
