@@ -464,7 +464,7 @@ def test_launcher_erector_rises_with_the_load(bank):
     # a site under construction has no erector overlay
     site = w.spawn_building(COALITION, "missile_launcher", 12, 6, complete=False)
     assert wr._overlay_stage(site) == ""
-    # just launched: the empty erector stays up for a moment, then lies flat (section 110)
+    # just launched: the empty erector stays up for a moment, then lies flat (section 112)
     assert wr._overlay_stage(lau) == "fired"
     wr.anim_time += 6.0
     assert wr._overlay_stage(lau) == "idle"

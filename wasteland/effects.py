@@ -129,7 +129,7 @@ _MUZZLE = {
     "fire_barrel": (-3.4, 22.0, 0),     # no muzzle flash: the arm throws it
 }
 
-#: size of the booster fire of the bigger rockets (others 0.75; section 110)
+#: size of the booster fire of the bigger rockets (others 0.75; section 112)
 ROCKET_JET = {"tank_rocket": 1.45, "tank_rocket_aa": 1.45, "tank_rocket_dz_air": 1.45,
               "tank_rocket_dz_ground": 1.45, "sub_rocket": 1.35, "salvo_rocket": 1.2,
               "guided_rocket": 1.0, "ifv_rocket": 0.9, "td_rocket": 0.9, "aa_missile": 0.9}
@@ -192,7 +192,7 @@ MISSILE_RAIL = (23.0, 0.0)
 def launch_shift(world, p) -> Tuple[float, float]:
     """Drawing only: a rocket starts at its launcher (a Corvette's stern module,
     the missile launcher's rail) and not at the middle of its shooter; the
-    shift fades over the first ``BOOST_PX`` of its flight (section 110)."""
+    shift fades over the first ``BOOST_PX`` of its flight (section 112)."""
     wid = getattr(p, "weapon_id", "")
     missile = getattr(p, "kind", "") == "missile"
     if not missile and not wid.startswith("tank_rocket"):
@@ -1585,7 +1585,7 @@ class Effects:
         ang = math.atan2(ty - y, tx - x)
         ship = self._entity(ev.get("id")) if wid in _CORVETTE_GUNS else None
         if ship is not None and getattr(ship, "role", "") == "corvette":
-            # the long ship's gun stands on the bow, its module on the stern (section 110)
+            # the long ship's gun stands on the bow, its module on the stern (section 112)
             along, fwd, h = _CORVETTE_GUNS[wid]
             hull_a = float(getattr(ship, "angle", ang))
             x, y = x + math.cos(hull_a) * along, y + math.sin(hull_a) * along

@@ -85,7 +85,7 @@ _FORTIFY = (200, 200, 120)
 _CHARGE = (255, 60, 40)
 _THROW = (240, 120, 50)
 _MISSILE = (235, 235, 225)
-#: the Longbow's weapons: all of them are the one rocket on its rail (section 110)
+#: the Longbow's weapons: all of them are the one rocket on its rail (section 112)
 _LONGBOW_ROCKETS = ("tank_rocket", "tank_rocket_aa", "tank_rocket_dz_air", "tank_rocket_dz_ground")
 
 # base intensity of each kind of burning field (napalm burns hotter)
@@ -1057,7 +1057,7 @@ class WorldRenderer:
         if stage != "idle":
             self._erector_up[b.id] = (stage == "ready", self.anim_time)
             return stage
-        # just launched: the empty erector stays upright, then comes down (section 110)
+        # just launched: the empty erector stays upright, then comes down (section 112)
         up, t = self._erector_up.get(b.id, (False, 0.0))
         since = self.anim_time - t
         if not up or since >= 5.0:
@@ -1333,7 +1333,7 @@ class WorldRenderer:
     ROCKET_LOADED = 0.6
 
     def _rocket_away(self, u, ids) -> bool:
-        """Has ``u`` fired one of its rockets ``ids`` and not reloaded yet (section 110)?"""
+        """Has ``u`` fired one of its rockets ``ids`` and not reloaded yet (section 112)?"""
         return any(cd > self.ROCKET_LOADED and w.id in ids
                    for w, cd in zip(getattr(u, "weapons", ()), getattr(u, "cooldowns", ())))
 
@@ -1594,7 +1594,7 @@ class WorldRenderer:
 
     def _draw_jet(self, surf, p, x: float, y: float, ca: float, sa: float) -> None:
         """The flickering flame out of a rocket's tail at screen (x, y): long
-        while the booster burns, a short one after it (section 110)."""
+        while the booster burns, a short one after it (section 112)."""
         size = ROCKET_JET.get(getattr(p, "weapon_id", ""), 0.75)
         burn = 1.0 - min(1.0, getattr(p, "travelled", 0.0) / BOOST_PX)
         flick = 0.85 + 0.15 * math.sin(self.anim_time * 70.0 + getattr(p, "sx", 0.0))

@@ -1100,7 +1100,7 @@ def _launch(rng: random.Random, size: float, *, dur: float = 1.0, bang: float = 
 
 def _booster(rng: random.Random, dur: float, *, size: float, attack: float, hold: float,
              crackle: float = 0.6, near: float = 7000.0, far: float = 650.0) -> List[float]:
-    """The booster's burn (section 110): a roar that swells up within ``attack`` s, burns
+    """The booster's burn (section 112): a roar that swells up within ``attack`` s, burns
     at full thrust for ``hold`` s and flies off - the highs go first, then the level.  The
     chest of it is a ragged low rumble; ``crackle``: the shocks that tear through a jet."""
     n = _n(dur)
@@ -1159,7 +1159,7 @@ def _torpedo(rng: random.Random) -> List[float]:
 
 def _missile_launch(rng: random.Random) -> List[float]:
     """Cruise missile: the igniter hisses up, the booster lights with a bang and builds up
-    to a long, crackling roar that climbs away over a rolling rumble (section 110)."""
+    to a long, crackling roar that climbs away over a rolling rumble (section 112)."""
     lead = 0.25
     pre = _n(lead + 0.05)
     hiss = _mul(_hp(_noise(rng, pre), 1800.0), [(i / pre) ** 2 for i in range(pre)])

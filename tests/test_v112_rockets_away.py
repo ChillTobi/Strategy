@@ -1,4 +1,4 @@
-"""Section 110: a fired rocket leaves its launcher, and its booster can be heard."""
+"""Section 112: a fired rocket leaves its launcher, and its booster can be heard."""
 import random
 from types import SimpleNamespace as NS
 

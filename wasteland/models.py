@@ -2185,7 +2185,7 @@ def _rocket_tank(P) -> UnitModel:
     t.add(box_at(3.15, -4.3, 12.8, 3.35, -3.3, 13.8, P.glass, shine=1.0, outline=False))
     variants = {k: Model([m, _tank_dug_in(P, True, d)])
                 for k, d in (("deploy", 0.5), ("fortified", 1.0))}
-    # "empty": the bare rail while the next rocket is loaded (section 110)
+    # "empty": the bare rail while the next rocket is loaded (section 112)
     return UnitModel(body=m, turret=Model([t, rocket]), turret_mount=(-0.5, 0.0),
                      muzzle=(16.4, 16.2), variants=variants, turret_variants={"empty": t},
                      lazy_variants=("deploy", "empty"))
@@ -3439,7 +3439,7 @@ def _oil_tanker(f, P) -> UnitModel:
 
 #: the Corvette's hull: twice stretched by 20% on request (1.2 * 1.2)
 CORVETTE_LENGTH = 1.44
-#: ... and 30% longer again (section 110), all of it free deck at the stern for the module
+#: ... and 30% longer again (section 112), all of it free deck at the stern for the module
 #: (model units before the stretch; the hull was 35 long)
 CORVETTE_AFT = 10.5
 
@@ -3517,7 +3517,7 @@ def _corvette(f, P) -> UnitModel:
     vls = Model()
     vls.add(box_at(-14.2, -3.4, dz, -10.2, 3.4, dz + 2.6, _NV_GREY3))
     vls.add(box_at(-14.0, -3.2, dz + 2.6, -10.4, 3.2, dz + 2.9, sup))
-    vls_rockets = Model()               # gone while the launcher reloads (section 110)
+    vls_rockets = Model()               # gone while the launcher reloads (section 112)
     for x in (-13.1, -11.3):
         for y in (-1.6, 1.6):
             vls.add(cylinder(0.85, 0.15, 8, P.black, x=x, y=y, z=dz + 2.9, outline=False))
@@ -3708,7 +3708,7 @@ def _u_boat(f, P) -> UnitModel:
                  box_at(-3.0, -1.0, 0.0, 2.6, 1.0, 0.4, mix(skin, (20, 40, 46), 0.5),
                         outline=False)])
     # a vertical rocket tube aft of the tower (section 82: the deck rocket), only once it is
-    # fitted; the rocket's nose looks out of it while it is loaded (section 110)
+    # fitted; the rocket's nose looks out of it while it is loaded (section 112)
     tube = Model([cylinder(1.3, 1.8, 8, P.gun, x=-6.0, y=0, z=4.4),
                   cylinder(1.0, 0.1, 8, P.black, x=-6.0, y=0, z=6.2, outline=False)])
     nose = Model([cylinder(0.85, 1.0, 8, (206, 208, 200), x=-6.0, y=0, z=6.3, outline=False),
@@ -6506,7 +6506,7 @@ def _science_center(f, P):
 #: erector, raised further as it loads) and "ready" (upright, doors open)
 LAUNCHER_STAGES = {"idle": 0.0, "load0": 0.0, "load1": 0.3, "load2": 0.6, "load3": 0.9,
                    "load4": 1.2, "ready": math.pi / 2,
-                   # after a launch the empty erector stays up, then sinks (section 110)
+                   # after a launch the empty erector stays up, then sinks (section 112)
                    "fired": math.pi / 2, "lower2": 1.05, "lower1": 0.5}
 
 
@@ -6619,7 +6619,7 @@ def _missile_launcher(f, P):
     m.add(box(1.0, 1.0, 1.0, P.red, x=6, y=6, z=24.2, emissive=True, fragile=True))
     m.add(_dish(3.2, P.metal2, P.white, P.gun).rot_y(-0.7).move(20, 10, 12.4))
     # propellant tanks (back right) with their hoses to the pit: upright and squat, so
-    # that nobody takes them for missiles lying on the pad (section 110)
+    # that nobody takes them for missiles lying on the pad (section 112)
     tank = P.main if coal else P.metal
     m.add(box_at(33, 3.0, 1.2, 62.5, 23.0, 2.4, P.gun))
     for x, y in ((40.5, 8.5), (54.5, 8.5), (40.5, 18.0), (54.5, 18.0)):

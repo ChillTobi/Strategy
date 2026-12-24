@@ -6670,10 +6670,10 @@ of them plays as "mixed".
 
 Tests: `tests/test_v109_*.py`.
 
-## 110. Fired rockets leave their launcher, booster sounds
+## 112. Fired rockets leave their launcher, booster sounds
 Request: the rockets of the Longbow, the ships and the cruise missile launcher "are still there when
 are fired"; the start sound should let you hear the booster. Drawing and sound only.
-Tests: `tests/test_v110_rockets_away.py`.
+Tests: `tests/test_v112_rockets_away.py`.
 
 - `WorldRenderer._rocket_away(u, ids)`: one of the weapons `ids` is reloading (the new rocket is
   drawn `ROCKET_LOADED` s before the next shot). It picks the Longbow's turret `empty`, the

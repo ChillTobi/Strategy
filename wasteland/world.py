@@ -4597,7 +4597,7 @@ class World(StormMixin, BridgeMixin):
                 and (pid is None or e.owner == pid)]
 
     def salvo_scatter_px(self, sd) -> float:
-        """Radius a rocket salvo scatters over: larger in a sandstorm (section 110)."""
+        """Radius a rocket salvo scatters over: larger in a sandstorm (section 112)."""
         return sd.scatter_px * (data.STORM_SALVO_SCATTER_MULT if self.storm_on else 1.0)
 
     def fire_salvo_rocket(self, truck: Unit, x: float, y: float) -> None:
