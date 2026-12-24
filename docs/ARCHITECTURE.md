@@ -4355,8 +4355,8 @@ a navy is useful (section 60). Tests: `tests/test_v45_naval.py`.
 ## 50. Longbow range and designated damage, cheap range rings
 
 **Longbow Rocket Tank** (Coalition `rocket_truck`): both rockets reach 9.6 tiles (+20 %:
-`tank_rocket` mobile, `tank_rocket_aa` fortified, which with `range_mult` 1.5 now reaches 14.4
-tiles). Against a sniper-designated target the rocket does `data.LONGBOW_DESIGNATED_DAMAGE`
+`tank_rocket` mobile, `tank_rocket_aa` fortified, which with `range_mult` 1.5 reached 14.4
+tiles; 10 and 15 since section 110). Against a sniper-designated target the rocket does `data.LONGBOW_DESIGNATED_DAMAGE`
 (1.25) - the Hawk's tank-destroyer rockets keep `TD_DESIGNATED_DAMAGE` (1.2); the designated
 range bonus (`TD_DESIGNATED_RANGE`, 1.5) is shared. `mark_range_mult` went from 1.8 to 1.5 so
 that the sniper-mark reach stays at 14.4 tiles.
@@ -6637,7 +6637,8 @@ of them plays as "mixed".
   has been delivered for 300 s; after the first last stand a tanker only counts once it has brought a
   load, and for 180 s after each. Everybody attacks: damaged units and helicopters stay in the wave,
   artillery, AA posts, outpost, escort, scout and garrisons join it (it waits until they have folded
-  up), no wave is recalled, no defence is too strong, the next wave follows within 45 s. Nothing is
+  up), no wave is recalled, no defence is too strong, the next wave follows within 45 s. Within 16 tiles of a
+  known gun everybody runs at it; aircraft fly straight at it. Nothing is
   saved for a missile or a special unit. Mortar Teams go for the next target that can be reached by
   land and pause 8 s after a failed search for a post. A wave that is good for nothing any more is
   released (`_wave_spent`): nobody in it can bring a building down while somebody at home can, or
@@ -6649,13 +6650,17 @@ of them plays as "mixed".
   fighters), sells harvesters, bulldozers and buildings one by one (`LAST_STAND_SELL_ORDER`; one place
   that trains fighters stays) when it has less than 500 oil, or at any amount when nothing was trained
   for 60 s, and buys fighters, mostly against buildings. It attacks with 32 of them, when nothing is
-  left to buy or sell, or 120 s after the all-in began or the last sale. On islands it first gets one
-  transport (landing craft or heavy helicopter) if it has none, paid for by sales; heliport, airfield
-  and harbor are sold last, the harbor not while boats need it. A Coalition side without any way over
-  the water builds a heliport (`_stranded`); the Raiders have none. Two sides that use everything up
-  can still draw: none of 30 measured small games with low resources on land and lakes, but 3 of 6 on
-  islands. Saved as `last_on`, `emergency_t` and `last_stand` (times, deliveries, the watched wave,
-  mortar pauses).
+  left to buy or sell, or 120 s after the all-in began or the last sale. The repair station and the
+  main building stay while a harvester or bulldozer can still be sold on the pad: one that leaves it
+  repaired turns back, a failed drive makes only that vehicle wait 30 s, and after two the station is
+  no longer kept for it. On land with armed aircraft, heliport and airfield go last: when nothing was
+  trained for 60 s and no aircraft was at work, or waiting for the wave, for 120 s. On islands the
+  side first gets one transport (landing craft or heavy helicopter) if it has none, paid for by
+  sales; there heliport, airfield and harbor go last, and only with a transport. A Coalition side
+  without any way over the water builds a heliport (`_stranded`); the Raiders have none. Two sides
+  that use everything up can still draw: of 64 computer games, nearly all with low resources, 40 of
+  48 on land and lakes and 7 of 16 on islands had a winner within 50 minutes. Saved as `last_on`,
+  `emergency_t` and `last_stand`.
 
 ### 109.6 Menus
 * `PreviewCache` cancels a map that is no longer wanted (`release` when a screen is left).
@@ -6669,6 +6674,23 @@ of them plays as "mixed".
   differs more between the starts than with two.
 
 Tests: `tests/test_v109_*.py`.
+
+## 110. Balance: Longbow range and cost
+
+* **Longbow Rocket Tank**: range 10 tiles (was 9.6), fortified (`range_mult` 1.5) 15 tiles against
+  aircraft (was 14.4); cost 1200 (was 1000). The designated bonus (x 1.5) comes on top: 15 tiles
+  mobile, 22.5 fortified. On a Corvette's deck it reaches 10 tiles, too.
+* The sniper-mark reach stays at 14.4 tiles (`mark_range_mult` 1.44).
+* Sight follows the range as for every unit (`SIGHT_RANGE_MARGIN`, 5 % more): 10.5 and 15.75 tiles.
+
+Tests: `tests/test_v110_longbow.py`.
+
+## 111. Balance: Bastion Tank shell
+
+`heavy_cannon` (Bastion Tank, also on a Corvette's deck) has no blast any more (was 20 px) and its
+shell flies 50 % faster: 690 px/s (was 460). It stays unguided: it hits what stands where it lands.
+
+Tests: `tests/test_v111_bastion_shell.py`.
 
 ## 112. Fired rockets leave their launcher, booster sounds
 Request: the rockets of the Longbow, the ships and the cruise missile launcher "are still there when

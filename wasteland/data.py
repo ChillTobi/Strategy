@@ -270,8 +270,8 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
               splash=26, turret=True, homing=False, splash_falloff=0.8, indirect=True),
     WeaponDef("aa_cannon", "AA Cannon", 18, 7.7, 0.5, "flak", "flak", 650,
               targets_air=True, splash=12, turret=True),
-    WeaponDef("heavy_cannon", "Heavy Cannon", 100, 8.45, 2.6, "cannon", "shell", 460,
-              splash=20, turret=True, homing=False),
+    WeaponDef("heavy_cannon", "Heavy Cannon", 100, 8.45, 2.6, "cannon", "shell", 690,
+              turret=True, homing=False),
     WeaponDef("rocket_pods", "Twin Rocket Pods", 34, 8.45, 1.8, "rocket", "rocket", 340,
               burst=2, turret=True),
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
@@ -352,17 +352,17 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # Coalition Rocket Tank (replaces the rocket truck): ONE big rocket, slow to
     # reload.  Mobile it hits ground targets (a sniper-designated one from
     # 1.5x as far, +25 % damage) and bombards sniper marks; fortified it swaps
-    # to the air-only twin and reaches 1.5x as far.  (Ranges 9.6 tiles: +20 %.)
-    WeaponDef("tank_rocket", "Heavy Rocket", 130, 9.6, 4.5, "rocket", "rocket", 340,
+    # to the air-only twin and reaches 1.5x as far (15 tiles).
+    WeaponDef("tank_rocket", "Heavy Rocket", 130, 10.0, 4.5, "rocket", "rocket", 340,
               targets_air=False, turret=True, splash=22, indirect=True),
-    WeaponDef("tank_rocket_aa", "AA Rocket", 130, 9.6, 3.2, "rocket", "rocket", 380,
+    WeaponDef("tank_rocket_aa", "AA Rocket", 130, 10.0, 3.2, "rocket", "rocket", 380,
               targets_ground=False, targets_air=True, turret=True, indirect=True),
     # the same rocket at a sniper-DESIGNATED target of the other layer: mobile it also hits a
     # designated aircraft, fortified it also hits a designated ground unit
-    WeaponDef("tank_rocket_dz_air", "Designated Rocket", 130, 9.6, 4.5, "rocket", "rocket", 340,
+    WeaponDef("tank_rocket_dz_air", "Designated Rocket", 130, 10.0, 4.5, "rocket", "rocket", 340,
               targets_ground=False, targets_air=True, turret=True, indirect=True,
               designated_only=True),
-    WeaponDef("tank_rocket_dz_ground", "Designated Rocket", 130, 9.6, 4.5, "rocket", "rocket",
+    WeaponDef("tank_rocket_dz_ground", "Designated Rocket", 130, 10.0, 4.5, "rocket", "rocket",
               340, targets_ground=True, targets_air=False, turret=True, splash=22,
               indirect=True, designated_only=True),
     # Mortar Team (section 75): a lobbed grenade (passes over walls, 3-tile dead zone), unguided
@@ -1474,12 +1474,13 @@ _RAIDER_IMMUNE = {"flamethrower": ("flame",)}
 #: the Coalition "Longbow Rocket Tank" (section 35): medium armour, ONE heavy rocket that
 #: reloads slowly, no salvo; mobile it fires at ground targets (a sniper-designated one from
 #: 1.5x as far, +25 % damage) and bombards sniper marks, fortified (3 s) it shoots air targets
-#: only (and designated ground ones), 1.5x as far; both rockets reach 9.6 tiles (+20 %, the mark reach stays ~14.4 tiles)
+#: only (and designated ground ones), 1.5x as far (15 tiles); both rockets reach 10 tiles (the
+#: mark reach is ~14.4 tiles)
 _COALITION_ROCKET_TANK = dict(
-    cost=1000, hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
+    cost=1200, hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
     abilities=("fortify", "hold_fire"), crushes=True, designated_fire=True,
     fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa", "tank_rocket_dz_ground"),
-                       mark_range_mult=1.5, mark_when="mobile", mark_precision=0.5,
+                       mark_range_mult=1.44, mark_when="mobile", mark_precision=0.5,
                        mark_splash=26.0, mark_scatter=0.2),
     description="Medium rocket tank (as fast as the Bastion Tank). One heavy rocket, slow to "
                 "reload: ground targets, sniper-designated ones from 1.5x as far for 25% more "

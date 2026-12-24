@@ -48,4 +48,4 @@ def test_raiders_prices_set_by_hand():
     for role, cost in want.items():
         assert data.unit_def("raiders", role).cost == cost, role
     assert data.unit_def("coalition", "heavy").cost == 1600
-    assert data.unit_def("coalition", "rocket_truck").cost == 1000
+    assert data.unit_def("coalition", "rocket_truck").cost == 1200

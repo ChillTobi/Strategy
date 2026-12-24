@@ -909,6 +909,10 @@ LAST_STAND_PAUSE = 45.0
 LAST_STAND_HOLD = 60.0
 #: ... and with nothing trained for this long (s) the next building goes, whatever oil is left
 LAST_STAND_UNUSED = 60.0
+#: ... a harvester / bulldozer that did not reach the pad in time is sent again after this long (s);
+#: after so many failed drives the repair station is no longer kept for it
+LAST_STAND_PAD_RETRY = 30.0
+LAST_STAND_PAD_TRIES = 2
 #: ... but while there is oil or a building to turn into fighters it first waits for this many
 #: (a few at a time die in front of the main building's gun), this long (s) after the last sale
 LAST_STAND_MASS = 32
@@ -1296,6 +1300,8 @@ class AIController:
         self.emergency_need = 0                      # oil kept to restart the economy
         self.emergency_t = -1e9                      # last emergency sale (world time)
         self.emergency_harv = (None, 0.0)            # harvester driving to be sold, since
+        #: all in: vehicle -> [failed drives to the pad, time of the next one]
+        self.pad_tries: Dict[int, List[float]] = {}
         self.norig_t: Optional[float] = None         # since when no oil rig stands
         self.broke_t: Optional[float] = None         # since when there is no income at all
         self.restart = False                         # broke without a harvester: build only for it
@@ -1304,6 +1310,7 @@ class AIController:
         self.all_in_t: Optional[float] = None        # begin of the all-in that is on
         self.income_t: Optional[float] = None        # since when it has what brings an income
         self.train_t = -1e9                          # last army order (or the army was full)
+        self.air_t = -1e9                            # all in: last time armed aircraft were at work
         self.earned = [0.0, -1e9]                    # oil delivered so far, time of the last load
         #: the last wave at work {"no", "t": last deed, "n", "kills", "low": {target: hp},
         #: "seen": [[x, y]], "hit": last fight} (``_wave_spent``)
@@ -5157,8 +5164,9 @@ class AIController:
 
     def _charge(self, units, cx: float, cy: float) -> bool:
         """Last stand: a known gun near the wave shoots further than the units see (the main
-        building does), so everybody runs up to it, past what does not shoot.  False: there is
-        none, they are there, or it has been going on for too long."""
+        building does), so everybody runs up to it (aircraft fly straight at it: the ground next
+        to it may lie on another island), past what does not shoot.  False: there is none, they
+        are there, or it has been going on for too long."""
         if self.time - self.wave_prog_t > WAVE_DIRECT_AFTER:
             return False
         guns = [(_dist(v[1], v[2], cx, cy), bid) for bid, v in self.known_buildings.items()
@@ -5166,14 +5174,21 @@ class AIController:
         d, bid = min(guns, default=(1e18, None))
         if d > LAST_STAND_CHARGE_TILES * TILE:
             return False
-        x, y = self._snap(self.known_buildings[bid][1], self.known_buildings[bid][2])
-        far = [u for u in units if _dist(u.x, u.y, x, y) > 3 * TILE]
-        go = [u.id for u in far if not u.moving or u.goal is None
-              or _dist(u.goal[0], u.goal[1], x, y) > 3 * TILE]
-        if go:
-            self._move(go, x, y)
+        gx, gy = self.known_buildings[bid][1], self.known_buildings[bid][2]
+        busy = False
+        for air in (False, True):
+            team = [u for u in units if u.is_air == air]
+            if not team:
+                continue
+            x, y = (gx, gy) if air else self._snap(gx, gy)
+            far = [u for u in team if _dist(u.x, u.y, x, y) > 3 * TILE]
+            go = [u.id for u in far if not u.moving or u.goal is None
+                  or _dist(u.goal[0], u.goal[1], x, y) > 3 * TILE]
+            if go:
+                self._move(go, x, y)
+            busy = busy or bool(far)
         self.wave_leg = None
-        return bool(far)
+        return busy
 
     def _pass_side_defences(self, units, near) -> list:
         """``near`` without the defences a routed (not "direct") wave goes
@@ -10670,6 +10685,8 @@ class AIController:
         if surplus < 0:
             using = {u.repair_id for u in w.units_of(self.pid) if u.order == "repair"}
             for role in POWER_SAVE_ORDER:
+                if role == "repair_station" and self.all_in_t is not None:
+                    continue            # (harvesters and bulldozers are sold on its pad)
                 for b in own_b:
                     if b.role != role or not b.complete or not b.enabled or \
                             not w.can_disable(b.id) or b.id in using:
@@ -10935,7 +10952,10 @@ class AIController:
             return
         if self._emergency_sell_harvester():
             return
-        rank = {r: i for i, r in enumerate(EMERGENCY_SELL_ORDER)}
+        rank = {r: float(i) for i, r in enumerate(EMERGENCY_SELL_ORDER)}
+        if self.last_t is not None and self._sellable_vehicles(self._trainer(own_b)):
+            # (after a last stand another may come: its vehicles are sold on that pad)
+            rank["repair_station"] = rank["barracks"] - 0.5
         spare = [b for b in own_b if b.role in rank and w.can_sell(b.id)[0]
                  and not (fetch and b.role == "vehicle_factory")]
         if spare:
@@ -11085,21 +11105,42 @@ class AIController:
                     for r in ("barracks", "heliport", "power_plant"))
                 if not dozers:
                     limit += data.unit_def(self.faction, "bulldozer").cost
-            if self.time - max(self.train_t, self.all_in_t or 0.0) > LAST_STAND_UNUSED:
+            if self._unused():
                 limit = 1e18                # (what there is buys nothing: go on)
+        rest = ("", gunship.PARKED, gunship.REFUEL, gunship.FIELD)
+        # (loaded helicopters that wait for the wave to gather, see _arming, do not only stand)
+        wait = self.time - max(self.emergency_t, self.all_in_t or 0.0) <= LAST_STAND_ARM_S
+        if any(u.order not in ("idle", "rearm") or u.gs_state not in rest
+               or (wait and u.role in ARMY_ROLES and u.ammo > 0) for u in self._armed_aircraft()):
+            self.air_t = self.time
+        if self.emergency_harv[0] is not None:      # (whoever is on the pad is sold at once)
+            self._emergency_sell_harvester(all_in=True)
         if oil >= limit or self.time - self.emergency_t < EMERGENCY_SELL_PAUSE:
             return
-        busy = self._emergency_sell_harvester(all_in=True)
+        cars = self._sellable_vehicles(keep)
+        for b in own_b:
+            if cars and b.id in self.switched_off and b.role == "repair_station":
+                w.cmd_set_enabled(b.id, True)       # (low power: its pad is needed now)
+        busy = self.emergency_harv[0] is not None or self._emergency_sell_harvester(all_in=True)
         if self.emergency_t == self.time:
             return
         spare = self._sellable(own_b, keep)
-        if self._sellable_vehicles(keep):
-            # (they are sold on the pad of the repair station: it goes after them)
-            spare = [b for b in spare if b.role != "repair_station"] or ([] if busy else spare)
+        if any(w.repair_usable(b) for b in own_b) and (busy or any(
+                self.pad_tries.get(u.id, (0, 0))[0] < LAST_STAND_PAD_TRIES for u in cars)):
+            # (sold on the pad of the repair station: it goes after them, the big gun even later)
+            spare = [b for b in spare if b.role not in ("repair_station", "main_building")]
         if spare and w.cmd_sell(min(spare, key=lambda b: (
                 LAST_STAND_SELL_ORDER.index(b.role), -b.paid, b.id)).id):
             self.sold += 1
             self.emergency_t = self.time
+
+    def _armed_aircraft(self) -> list:
+        return [u for u in self.world.units_of(self.pid) if u.alive and u.is_air
+                and (u.defn.ammo or u.defn.bomb_load is not None)]
+
+    def _unused(self) -> bool:
+        """All in: has nothing been trained for ``LAST_STAND_UNUSED`` s?"""
+        return self.time - max(self.train_t, self.all_in_t or 0.0) > LAST_STAND_UNUSED
 
     def _sellable(self, own_b, keep) -> list:
         """Buildings the last stand does without; ``keep``: the one that trains fighters."""
@@ -11112,16 +11153,19 @@ class AIController:
         elif self._stranded(own_b):
             stay.update(("main_building", "power_plant", "barracks"))
         last = ()
-        if self._island_mode():         # (the way to the enemy; with a transport it goes last)
+        island = self._island_mode()
+        if island:                      # (the way to the enemy; with a transport it goes last)
             last = ("heliport", "airfield", "harbor")
-        elif any(u.alive and u.is_air and (u.defn.ammo or u.defn.bomb_load is not None)
-                 for u in w.units_of(self.pid)):
-            stay.update(("heliport", "airfield"))
+        elif self._armed_aircraft():    # (they rearm there: it goes last, once they only stand)
+            last = ("heliport", "airfield")
         out = [b for b in own_b if b.role in LAST_STAND_SELL_ORDER and b.role not in stay
                and b is not keep and w.can_sell(b.id)[0] and w.sell_value(b.id) > 0]
         rest = [b for b in out if b.role not in last]
         if rest or not last:
             return rest
+        if not island:
+            return out if self._unused() and self.time - max(
+                self.air_t, self.all_in_t or 0.0) > LAST_STAND_IDLE else []
         heli = any(h.heli_mode == "transport" for h in self._lifter_units())
         if not heli and not self._way_over():
             return []
@@ -11176,32 +11220,40 @@ class AIController:
         own repair station pad to be sold: an idle / empty one is sent there
         and sold on arrival.  True while that sale is under way (no building
         is sold meanwhile); a drive that failed is not tried again for
-        ``EMERGENCY_HARV_RETRY`` s, so that a building goes instead."""
+        ``EMERGENCY_HARV_RETRY`` s, so that a building goes instead (``all_in``: only that
+        vehicle waits, ``LAST_STAND_PAD_RETRY`` s; one that leaves the pad repaired, or for want
+        of oil, turns back)."""
         w = self.world
         keep = 0 if all_in else EMERGENCY_KEEP_HARVESTERS
         harv = self._sellable_vehicles(self._trainer(w.buildings_of(self.pid))) if all_in \
             else self._spare_harvesters()
         uid, t0 = self.emergency_harv
         u = w.get(uid) if uid is not None else None
-        if u is not None and u.alive and u.owner == self.pid:
+        if u is not None and u.alive and u.owner == self.pid and (not all_in or u in harv):
             if w.can_sell_unit(u.id)[0] and len(harv) > keep:
                 if w.cmd_sell_unit(u.id):
                     self.sold += 1
                     self.emergency_t = self.time
                     self.emergency_harv = (None, 0.0)
                     return True
-            if u.order == "repair" and self.time - t0 < EMERGENCY_HARV_WAIT:
+            if self.time - t0 < EMERGENCY_HARV_WAIT and (u.order == "repair" or (
+                    all_in and self._to_pad(u))):
                 return True             # still driving to the pad
         if uid is not None:             # (it did not get there in time)
             self._release_emergency_harv()
-            self.emergency_harv = (None, self.time + EMERGENCY_HARV_RETRY)
+            if all_in:
+                n = self.pad_tries.get(uid, (0, 0))[0]
+                self.pad_tries[uid] = [n + 1, self.time + LAST_STAND_PAD_RETRY]
+            else:
+                self.emergency_harv = (None, self.time + EMERGENCY_HARV_RETRY)
             return False
-        if self.time < t0:
+        if all_in:
+            harv = [h for h in harv if self.pad_tries.get(h.id, (0, 0))[1] <= self.time]
+        elif self.time < t0:
             return False                # (the last drive failed a moment ago)
         if len(harv) <= keep:
             return False
-        stations = [b for b in w.buildings_of(self.pid) if w.repair_usable(b)]
-        if not stations:
+        if not any(w.repair_usable(b) for b in w.buildings_of(self.pid)):
             return False
         # an idle or empty one first (its cargo would be lost); a refinery's free
         # harvester is worth nothing
@@ -11209,17 +11261,23 @@ class AIController:
         if not harv:
             return False
         h = min(harv, key=lambda h: (h.order != "idle", h.cargo))
-        st = min(stations, key=lambda b: _dist(b.x, b.y, h.x, h.y))
         if w.can_sell_unit(h.id)[0]:
             if w.cmd_sell_unit(h.id):
                 self.sold += 1
                 self.emergency_t = self.time
                 return True
             return False
-        if w.cmd_repair([h.id], st.id, park=True):
+        if self._to_pad(h):
             self.emergency_harv = (h.id, self.time)
             return True
         return False
+
+    def _to_pad(self, u) -> bool:
+        """Send ``u`` to the nearest own repair station, to stay on its pad."""
+        w = self.world
+        st = min((b for b in w.buildings_of(self.pid) if w.repair_usable(b)),
+                 key=lambda b: _dist(b.x, b.y, u.x, u.y), default=None)
+        return st is not None and bool(w.cmd_repair([u.id], st.id, park=True))
 
     def _spare_harvesters(self) -> list:
         """Own harvesters (not bulldozers in tanker mode)."""
@@ -13447,6 +13505,7 @@ class AIController:
             "sniper_t": self.sniper_t,
             "engineer_t": self.engineer_t,
             "mutant_t": self.mutant_t,
+            "mutant_cmd_t": [[int(k), float(v)] for k, v in self.mutant_cmd_t.items()],
             "switched_off": list(self.switched_off),
             "artillery": [[int(k), float(v[0]), float(v[1])] for k, v in self.artillery.items()],
             "picket_id": self.picket_id,
@@ -13475,7 +13534,8 @@ class AIController:
             "emergency_t": self.emergency_t,
             "last_stand": {
                 "t": self.last_t, "all_in_t": self.all_in_t, "income_t": self.income_t,
-                "train_t": self.train_t,
+                "train_t": self.train_t, "air_t": self.air_t,
+                "pad": [[int(k), *v] for k, v in self.pad_tries.items()],
                 "earned": list(self.earned),
                 "watch": None if self.wave_watch is None else {
                     **self.wave_watch, "low": [[int(k), v] for k, v in
@@ -13678,6 +13738,7 @@ class AIController:
         for k in ("research_t", "recon_t", "scanner_t", "wall_t", "raid_t", "artillery_t",
                   "sniper_t", "engineer_t", "mutant_t"):
             setattr(ai, k, float(d.get(k, -1e9)))
+        ai.mutant_cmd_t = _load_times(d.get("mutant_cmd_t"))
         ai.switched_off = [int(i) for i in d.get("switched_off", [])]
         try:
             ai.artillery = {int(r[0]): [float(r[1]), float(r[2])]
@@ -13759,13 +13820,26 @@ class AIController:
         return ai
 
 
+def _load_times(v) -> Dict[int, float]:
+    """Saved ``[[uid, time], ...]``; missing or broken: empty."""
+    try:
+        return {int(r[0]): float(r[1]) for r in v or []}
+    except (TypeError, ValueError, IndexError):
+        return {}
+
+
 def _load_last_stand(ai: "AIController", d) -> None:
-    """The last stand (section 103); older or broken saves load the defaults."""
+    """The last stand (section 109); older or broken saves load the defaults."""
     if not isinstance(d, dict):
         return
     for k, name in (("t", "last_t"), ("all_in_t", "all_in_t"), ("income_t", "income_t")):
         setattr(ai, name, float(d[k]) if _num(d.get(k)) else None)
-    ai.train_t = float(d["train_t"]) if _num(d.get("train_t")) else -1e9
+    for k in ("train_t", "air_t"):
+        setattr(ai, k, float(d[k]) if _num(d.get(k)) else -1e9)
+    try:
+        ai.pad_tries = {int(r[0]): [int(r[1]), float(r[2])] for r in d.get("pad", [])}
+    except (IndexError, TypeError, ValueError):
+        ai.pad_tries = {}
     try:
         ai.earned = [float(d["earned"][0]), float(d["earned"][1])]
         ai.mortar_wait = {r[0]: [float(v) for v in r[1:4]] for r in d["mortar"]}
