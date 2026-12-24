@@ -43,8 +43,8 @@ def max_players(map_size) -> int:
     return MAP_MAX_PLAYERS.get(map_size, 2)
 
 
-#: map type (New Game screen): how much of the land is mountains.  "mixed" is
-#: the classic generation (old saves regenerate exactly as before)
+#: map type (New Game screen): the share of mountains ("open", "mountain") or a theme
+#: (MAP_THEMES).  "mixed" is the classic generation (old saves regenerate exactly as before)
 MAP_TYPES = ("open", "mountain", "mixed", "canyon", "crater", "city", "riverbed")
 MAP_TYPE_NAMES = {"open": "Open land", "mountain": "Mountain", "mixed": "Mixed",
                   "canyon": "Canyon", "crater": "Crater", "city": "Ruined city",

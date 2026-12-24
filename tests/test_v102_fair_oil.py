@@ -3,6 +3,7 @@ the fairness check that keeps the best of several candidate maps."""
 import math
 import os
 import threading
+from types import SimpleNamespace
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -11,7 +12,8 @@ import pytest
 
 from wasteland import data, mapfair, mapgen
 from wasteland.mapgen import (BRIDGE, FAIR_ENOUGH, MOUNTAIN, OIL, ROAD, SAND, SCENERY_GROUND, WATER,
-                              GameMap, OilField, candidate_count, variant_seed)
+                              GameMap, OilField, candidate_count, candidate_score, fair_enough,
+                              variant_seed)
 from wasteland.settings import MAP_SIZES, RESOURCE_LEVELS, RESOURCE_RESERVE_MULT
 
 
@@ -82,9 +84,14 @@ def test_the_choice_is_remembered_per_arguments(monkeypatch):
     first = len(calls)
     assert 1 <= first <= candidate_count(64, 2, "normal")
     assert key(GameMap.generate(4, 64, generator=8)) == key(a) and len(calls) == first
-    GameMap.generate(4, "small", generator=8, resources="high")
+    # the resources change nothing about the choice, everything else does
+    assert GameMap.generate(4, "small", generator=8, resources="high").variant == a.variant
+    assert len(calls) == first
+    GameMap.generate(4, "small", generator=8, map_type="open")
     assert len(calls) > first
+    first = len(calls)
     GameMap.generate(4, "small", generator=7)           # (older generators never compare)
+    assert len(calls) == first
 
 
 def test_the_cache_is_bounded_and_takes_threads():
@@ -106,16 +113,93 @@ def test_the_cache_is_bounded_and_takes_threads():
 
 
 def test_the_fairest_candidate_is_kept():
-    for seed in (1, 2, 3):
-        m = GameMap.generate(seed, "small", generator=8)
+    for seed, np_, size in ((1, 2, "small"), (2, 2, "small"), (3, 2, "small"), (1, 3, "medium")):
+        m = GameMap.generate(seed, size, np_, generator=8)
         scores = []
-        for k in range(candidate_count(64, 2, "normal")):
-            c = gen(seed, "small", variant=k)
-            scores.append(mapfair.score(c) + (0 if any(f.rich for f in c.oil_fields)
-                                              else mapgen.NO_RICH_PENALTY))
-            if scores[-1] <= FAIR_ENOUGH:
+        for k in range(candidate_count(MAP_SIZES[size], np_, "normal")):
+            scores.append(candidate_score(gen(seed, size, np_, variant=k)))
+            if min(scores) <= fair_enough(np_) or (
+                    k - scores.index(min(scores)) >= mapgen.FAIR_PATIENCE
+                    and min(scores) <= 2 * fair_enough(np_)):
                 break
         assert m.variant == scores.index(min(scores))
+
+
+@pytest.mark.parametrize("scores,built,kept", [
+    ([50, 40, 45, 41, 42, 43, 1], 5, 1),                # three in a row without a better one
+    ([50, 40, 45, 41, 39, 43, 1], 7, 6),
+    ([90, 80, 85, 81, 82, 83, 81], 7, 1),               # ... but the best is poor
+    ([50, 5, 1, 1, 1, 1, 1], 2, 1),                     # good enough
+    ([30, 30, 30, 30, 1, 1, 1], 4, 0)])                 # (the first of equal ones)
+def test_the_search_ends_early(monkeypatch, scores, built, kept):
+    seen = []
+    monkeypatch.setattr(mapgen, "FAIR_CANDIDATES", {"normal": {64: 7}})
+    monkeypatch.setattr(GameMap, "_build", classmethod(
+        lambda cls, *a, variant=0: seen.append(variant) or SimpleNamespace(variant=variant)))
+    monkeypatch.setattr(mapgen, "candidate_score", lambda m: scores[m.variant])
+    assert GameMap.generate(1, "small", generator=8).variant == kept
+    assert seen == list(range(built))
+
+
+def test_more_players_do_not_take_much_longer(monkeypatch):
+    """Every start is compared with every other, so with more players no candidate is ever as
+    even as with two: other limits (and never a time limit), so that the search ends."""
+    assert [fair_enough(k) for k in range(1, 7)] == sorted(fair_enough(k) for k in range(1, 7))
+    assert fair_enough(2) == FAIR_ENOUGH < fair_enough(3)
+    built = []
+    real = GameMap._build
+    monkeypatch.setattr(GameMap, "_build", classmethod(
+        lambda cls, *a, **kw: built.append(a[:3]) or real(*a, **kw)))
+    for seed in range(1, 7):
+        GameMap.generate(seed, "medium", 4, generator=8)
+    assert len(built) <= 6 * 5                          # (all seven of each, before)
+
+
+def test_the_resources_leave_the_land_as_it_is():
+    """The variant is chosen with "mid" resources: "low" used to prefer the candidates without
+    an expansion, the only ones of a small map that kept a rich field."""
+    changed = 0
+    for seed in range(1, 10):
+        low, mid, high = (GameMap.generate(seed, "small", generator=8, resources=r)
+                          for r in RESOURCE_LEVELS)
+        changed += mid.variant > 0
+        assert low.variant == mid.variant == high.variant
+        assert low.start_positions == mid.start_positions == high.start_positions
+        assert bytes(low.levels) == bytes(mid.levels) == bytes(high.levels)
+        assert len(low.land_fields()) <= len(mid.land_fields()) <= len(high.land_fields())
+        assert len(low.land_fields()) < len(high.land_fields())
+        for m in (low, high):
+            # (only the ground at the fields and the ways carved to them differ)
+            same = sum(a == b for a, b in zip(m.tiles, mid.tiles))
+            assert same > 0.93 * len(m.tiles)
+            assert [f.tiles for f in m.oil_fields[:4]] == [f.tiles for f in mid.oil_fields[:4]]
+    assert changed
+
+
+def test_a_comparison_can_be_cancelled(monkeypatch):
+    built = []
+    real = GameMap._build
+    monkeypatch.setattr(GameMap, "_build", classmethod(
+        lambda cls, *a, **kw: built.append(1) or real(*a, **kw)))
+    seed = next(s for s in range(1, 30) if GameMap.generate(s, "small", generator=8).variant >= 2)
+    whole = key(GameMap.generate(seed, "small", generator=8))
+    mapgen._VARIANTS.clear()
+    for after in (0, 1, 2):
+        built.clear()
+        with pytest.raises(mapgen.GenerationCancelled):
+            GameMap.generate(seed, "small", generator=8, cancelled=lambda: len(built) >= after)
+        assert len(built) == after and not mapgen._VARIANTS._chosen
+    # ... also before the last step, the map with the wanted resources
+    built.clear()
+    GameMap.generate(seed, "small", generator=8, resources="low")
+    last = len(built) - 1
+    mapgen._VARIANTS.clear()
+    built.clear()
+    with pytest.raises(mapgen.GenerationCancelled):
+        GameMap.generate(seed, "small", generator=8, resources="low",
+                         cancelled=lambda: len(built) >= last)
+    assert not mapgen._VARIANTS._chosen
+    assert key(GameMap.generate(seed, "small", generator=8, cancelled=lambda: False)) == whole
 
 
 def test_variant_seeds():
@@ -209,6 +293,23 @@ def test_low_mid_high(size, np_, water):
         assert low.start_positions == high.start_positions
         first = [[f.tiles for f in m.oil_fields[:3 * np_]] for m in (low, high)]
         assert first[0] == first[1]
+
+
+@pytest.mark.parametrize("size,np_,water", [("small", 2, "normal"), ("small", 2, "high"),
+                                            ("small", 2, "lakes"), ("medium", 3, "normal"),
+                                            ("medium", 4, "normal"), ("large", 5, "high")])
+def test_a_crater_keeps_its_rich_oil_on_low(size, np_, water):
+    for seed in (1, 2, 4):
+        low, mid = (gen(seed, size, np_, water=water, map_type="crater", resources=r)
+                    for r in ("low", "mid"))
+        rich = [f.tiles for f in low.oil_fields if f.rich]
+        # (the "great" lake may fill the crater: no land for them)
+        assert rich or mid.water_layout == "great"
+        assert rich == [f.tiles for f in mid.oil_fields if f.rich]
+        assert len(low.land_fields()) <= len(mid.land_fields())
+        assert sum(f.capacity for f in low.oil_fields) < sum(f.capacity for f in mid.oil_fields)
+        assert {f.group for f in low.land_fields()} == {-1} | set(range(max(
+            f.group for f in low.land_fields()) + 1))
 
 
 @pytest.mark.parametrize("np_", [2, 3, 4, 6])
@@ -322,6 +423,27 @@ def test_routes():
     assert mapfair.report(sea)["routes"] == {}
     sea.tiles[32 * 64 + 31] = BRIDGE
     assert mapfair.count_routes(sea, 0, 1) == 0         # (one tile does not span it)
+
+
+def test_a_field_nobody_can_drive_to_is_found():
+    m = hand_made()
+    assert mapfair.cut_off(m) == 0
+    for d in range(-2, 4):                              # a pocket round one field
+        for x, y in ((26 + d, 12), (26 + d, 17), (24, 14 + d), (29, 14 + d)):
+            m.tiles[y * 64 + x] = MOUNTAIN
+    assert mapfair.cut_off(m) == 1
+    # ... with a way in, but through another field, which nobody can cross
+    m.tiles[15 * 64 + 24] = OIL
+    m.oil_fields.append(OilField(9, 24, 15, [(24, 15)]))
+    assert mapfair.score(m) < 200 and mapfair.cut_off(m) == 1
+    before = candidate_score(m)
+    m.tiles[13 * 64 + 24] = SAND
+    assert mapfair.cut_off(m) == 0 and candidate_score(m) < before - 5000
+    m.water = "islands"                                 # (there it is no fault)
+    for x in range(64):
+        m.tiles[32 * 64 + x] = WATER
+    assert mapfair.cut_off(m) > 0 and candidate_score(m) < 5000
+    assert mapfair.cut_off(hand_made(wall=MOUNTAIN, second_gap=False)) == 0
 
 
 def test_islands_compare_what_there_is():

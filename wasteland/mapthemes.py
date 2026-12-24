@@ -22,7 +22,7 @@ import math
 import random
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .mapgen import (_N4, _N8, _PASSABLE_LUT, BRIDGE_MAX_LEN, DIRT, MOUNTAIN, OIL, ROAD, ROCK,
+from .mapgen import (_N4, _N8, BRIDGE_MAX_LEN, DIRT, MOUNTAIN, OIL, ROAD, ROCK,
                      RUBBLE, RUIN, SAND, WATER, Ruin)
 
 Point = Tuple[float, float]
@@ -58,11 +58,6 @@ ROUTE_APART = 11.0
 ROUTE_CORE = 2.3
 #: a pond of at most this many tiles in the way dries up; larger water is bridged
 ROUTE_POND = 45
-
-#: :func:`count_ways`: a way takes this much room (tiles, disc radius) from the next one,
-#: except within WAY_BASE tiles of the two bases (all ways may leave a base by one exit)
-WAY_BLOCK = 4
-WAY_BASE = 14.0
 
 
 # ---------------------------------------------------------------------------
@@ -602,6 +597,7 @@ def _city_block(g, rng: random.Random, x0: int, y0: int, x1: int, y1: int, d: fl
             for i in tiles:
                 t[i] = RUIN
 
+
 # ---------------------------------------------------------------------------
 # routes
 # ---------------------------------------------------------------------------
@@ -900,14 +896,16 @@ def _carve_route(g, rng: random.Random, copies, width: float) -> None:
                 t[i] = _ground(g, i, d > r - 1.0)
     # network crossings lie at the same point of every copy: one group, built all or none;
     # over the random lakes of "normal" water each one stands alone
-    for q in range(min((len(crossings.get(j, ())) for j in range(len(copies))), default=0)):
-        runs = [crossings[j][q] for j in range(len(copies))]
-        if all(r[2] for r in runs) and max(r[0] for r in runs) - min(r[0] for r in runs) <= 6:
+    for run in list(crossings.get(0, ())):
+        # (the nearest one of every copy: one of them may cross a lake before that)
+        runs = [min((r for r in crossings.get(j, ()) if r[2]), key=lambda r: abs(r[0] - run[0]),
+                    default=None) for j in range(len(copies))]
+        if run[2] and all(runs) and max(r[0] for r in runs) - min(r[0] for r in runs) <= 6:
             g.route_crossings.append([_crossing(copies[j], r) for j, r in enumerate(runs)])
-            for j in range(len(copies)):
-                crossings[j][q] = (0, 0, -1)
+            for j, r in enumerate(runs):
+                crossings[j].remove(r)
     for j in sorted(crossings):
-        g.route_crossings += [[_crossing(copies[j], r)] for r in crossings[j] if r[2] >= 0]
+        g.route_crossings += [[_crossing(copies[j], r)] for r in crossings[j]]
 
 
 def _dry_pond(g, i: int) -> bool:
@@ -944,7 +942,6 @@ def place_route_bridges(g) -> None:
     distance), straight across or along the other axis."""
     if not g.route_crossings:
         return
-    n = g.n
     groups = []
     for cand in g.route_crossings:
         for x, y, _h, _a in cand:           # (free ends: no mountain right at the bank)
@@ -986,73 +983,3 @@ def _pass_walls(g, rng: random.Random, copies, width: float, hub: bool) -> None:
                                 <= r + (g.detail[i] - 0.5) * 2.0 and t[i] in (SAND, DIRT, ROCK)
                                 and not g.route_mask[i] and not kw[i] and not g.protect[i]):
                             t[i] = MOUNTAIN
-
-
-# ---------------------------------------------------------------------------
-# measuring
-# ---------------------------------------------------------------------------
-
-def find_ways(m, a: int, b: int, max_ways: int = 3) -> List[List[int]]:
-    """Separate ground ways between the bases of players ``a`` and ``b`` of a finished map
-    (tile indices): the shortest one, then again and again the shortest that stays more than
-    ``WAY_BLOCK`` tiles away from the ones before (except near the two bases)."""
-    n, t = m.width, m.tiles
-    w = n + 2                               # (bordered: no edge tests in the search)
-    free = bytearray(w * w)
-    for y in range(n):
-        free[(y + 1) * w + 1:(y + 1) * w + 1 + n] = t[y * n:(y + 1) * n].translate(_PASSABLE_LUT)
-    ends = [(sx + 1, sy + 1) for sx, sy in (m.start_positions[a], m.start_positions[b])]
-    src, dst = ((y + 1) * w + x + 1 for x, y in ends)
-    disc = [(dx, dy) for dy in range(-WAY_BLOCK, WAY_BLOCK + 1)
-            for dx in range(-WAY_BLOCK, WAY_BLOCK + 1) if dx * dx + dy * dy <= WAY_BLOCK ** 2]
-    r2 = WAY_BASE ** 2
-    out: List[List[int]] = []
-    while len(out) < max_ways:
-        dist = [0] * (w * w)                # (steps from ``src`` + 1; 0: not seen)
-        dist[src] = 1
-        front = [src]
-        d = 1
-        while front and not dist[dst]:
-            d += 1
-            nxt = []
-            for i in front:
-                for j in (i - 1, i + 1, i - w, i + w):
-                    if free[j] and not dist[j]:
-                        dist[j] = d
-                        nxt.append(j)
-            front = nxt
-        if not dist[dst]:
-            break
-        # of all shortest ways the one nearest the straight line between the bases
-        path = [dst]
-        while path[-1] != src:
-            i = path[-1]
-            d = dist[i] - 1
-            path.append(min((j for j in (i - 1, i + 1, i - w, i + w) if dist[j] == d),
-                            key=lambda j: (sum(math.hypot(j % w - 1 - ex, j // w - 1 - ey)
-                                               for ex, ey in ends), j)))
-        out.append([(i // w - 1) * n + i % w - 1 for i in reversed(path)])
-        for i in path:
-            x, y = i % w - 1, i // w - 1
-            for dx, dy in disc:
-                xx, yy = x + dx, y + dy
-                if 0 <= xx < n and 0 <= yy < n and all(
-                        (xx - ex) ** 2 + (yy - ey) ** 2 > r2 for ex, ey in ends):
-                    free[(yy + 1) * w + xx + 1] = 0
-    return out
-
-
-def count_ways(m, a: int, b: int, max_ways: int = 3) -> int:
-    """How many separate ground ways join the bases of ``a`` and ``b`` (:func:`find_ways`)."""
-    return len(find_ways(m, a, b, max_ways))
-
-
-def neighbour_pairs(m) -> List[Tuple[int, int]]:
-    """The pairs of bases next to each other round the map centre."""
-    c = m.width / 2.0
-    sp = m.start_positions
-    k = len(sp)
-    if k < 2:
-        return []
-    order = sorted(range(k), key=lambda p: math.atan2(sp[p][1] + 1.5 - c, sp[p][0] + 1.5 - c))
-    return [(order[i], order[(i + 1) % k]) for i in range(k if k > 2 else 1)]

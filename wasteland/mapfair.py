@@ -77,7 +77,7 @@ class Grid:
 
         Stops past ``limit``, or as soon as ``done(target, cost)`` is true: it is called once
         for every tile of ``targets`` (tile -> target), nearest first."""
-        w, S, D = self.w, self.straight, self.diag
+        w, S, D, last = self.w, self.straight, self.diag, _RING - 1
         dist = [INF] * self.size
         dist[src] = 0
         ring: List[List[int]] = [[] for _ in range(_RING)]
@@ -88,11 +88,11 @@ class Grid:
         for i in targets or ():
             mark[i] = 1
         while left and d <= limit:
-            cur = ring[d & (_RING - 1)]
+            cur = ring[d & last]
             if not cur:
                 d += 1
                 continue
-            ring[d & (_RING - 1)] = []
+            ring[d & last] = []
             left -= len(cur)
             for i in cur:
                 if dist[i] != d:
@@ -107,49 +107,49 @@ class Grid:
                     e = d + ca
                     if e < dist[a]:
                         dist[a] = e
-                        ring[e & 63].append(a)
+                        ring[e & last].append(a)
                         left += 1
                     if cu:
                         j = u - 1
                         if D[j] and d + D[j] < dist[j]:
                             dist[j] = e = d + D[j]
-                            ring[e & 63].append(j)
+                            ring[e & last].append(j)
                             left += 1
                     if cv:
                         j = v - 1
                         if D[j] and d + D[j] < dist[j]:
                             dist[j] = e = d + D[j]
-                            ring[e & 63].append(j)
+                            ring[e & last].append(j)
                             left += 1
                 if cb:
                     e = d + cb
                     if e < dist[b]:
                         dist[b] = e
-                        ring[e & 63].append(b)
+                        ring[e & last].append(b)
                         left += 1
                     if cu:
                         j = u + 1
                         if D[j] and d + D[j] < dist[j]:
                             dist[j] = e = d + D[j]
-                            ring[e & 63].append(j)
+                            ring[e & last].append(j)
                             left += 1
                     if cv:
                         j = v + 1
                         if D[j] and d + D[j] < dist[j]:
                             dist[j] = e = d + D[j]
-                            ring[e & 63].append(j)
+                            ring[e & last].append(j)
                             left += 1
                 if cu:
                     e = d + cu
                     if e < dist[u]:
                         dist[u] = e
-                        ring[e & 63].append(u)
+                        ring[e & last].append(u)
                         left += 1
                 if cv:
                     e = d + cv
                     if e < dist[v]:
                         dist[v] = e
-                        ring[e & 63].append(v)
+                        ring[e & last].append(v)
                         left += 1
             d += 1
         return dist
@@ -324,6 +324,30 @@ def report(m: GameMap) -> dict:
         single = sum(1 for v in out["routes"].values() if v < 2)
         out["score"] += ROUTE_PENALTY * single // len(pairs)
     return out
+
+
+def cut_off(m: GameMap) -> int:
+    """How many starts and land fields nobody can drive to from the first start (units do not
+    cross oil; every one counts on "islands")."""
+    g = Grid(m)
+    w, free = g.w, bytearray(g.straight)
+    fields = [[g.at(x, y) for x, y in f.tiles] for f in m.land_fields()]
+    for f in fields:
+        for i in f:
+            free[i] = 0
+    starts = [_start(g, m, p) for p in range(len(m.start_positions))]
+    stack = starts[:1]
+    seen = bytearray(g.size)
+    for i in stack:
+        seen[i] = 1
+    while stack:
+        i = stack.pop()
+        for j in (i - 1, i + 1, i - w, i + w):
+            if free[j] and not seen[j]:
+                seen[j] = 1
+                stack.append(j)
+    return (sum(not seen[i] for i in starts)
+            + sum(not any(seen[i + d] for i in f for d in (-1, 1, -w, w)) for f in fields))
 
 
 def score(m: GameMap) -> int:
