@@ -38,7 +38,7 @@ from .settings import MAP_TYPES, MAX_PLAYERS, WATER_LEVELS, saves_dir
 
 SAVE_FORMAT_VERSION = 1
 SAVE_FORMAT_ID = "wasteland-save"
-#: highest ``GameMap.variant`` a save may hold (section 102; far more than are compared)
+#: highest ``GameMap.variant`` a save may hold (section 103; far more than are compared)
 MAX_VARIANT = 255
 NUM_SLOTS = 10
 QUICKSAVE = "quicksave"
@@ -200,7 +200,7 @@ def _check_generator(m) -> None:
         raise SaveError("This save needs a newer version of the game")
     if "map_type" in m and m.get("map_type") not in MAP_TYPES:
         raise SaveError("This save needs a newer version of the game")
-    # section 102: the candidate map the fairness check kept (generator 8 on)
+    # section 103: the candidate map the fairness check kept (generator 8 on)
     v = m.get("variant", 0)
     if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= MAX_VARIANT:
         raise SaveError("Save data is damaged (map variant)")

@@ -4452,7 +4452,7 @@ class Sidebar:
                         lines.append((f"Field reserve: {int(f.reserve)}", Theme.AMBER))
                         kind = "Offshore field" if getattr(f, "offshore", False) else \
                             "Deep field" if getattr(f, "deep", False) else ""
-                        if getattr(f, "rich", False):       # section 102: both in one line
+                        if getattr(f, "rich", False):       # section 103: both in one line
                             kind = (f"Rich {(kind or 'Oil field').lower()}: "
                                     f"+{data.RICH_FIELD_PUMP_MULT - 1:.0%} pumping")
                         if kind:
@@ -4691,6 +4691,12 @@ class Sidebar:
             lines.append((f"Ammo {a}/{m}", Theme.TEXT if a > m * 0.25 else
                           (Theme.WARN if a else Theme.BAD)))
             lines.append(("bar", a / max(1, m)))
+        fl = st.get("flares")                  # a helicopter's (section 102)
+        if fl:
+            txt = f"Flares {fl['left']}/{fl['max']}"
+            if fl["left"] < fl["max"]:
+                txt += f" - next in {int(math.ceil(fl['next']))} s"
+            lines.append((txt, Theme.TEXT if fl["left"] else Theme.WARN))
         ms = st.get("missiles")
         if ms:
             n = ms.get("left", 0)

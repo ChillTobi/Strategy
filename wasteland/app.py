@@ -491,7 +491,7 @@ class GameScene(Scene):
 # ---------------------------------------------------------------------------
 
 #: loading a new game: the stage shown while the map is still being generated (several candidate
-#: maps are compared, section 102) and how far the progress bar is once it is there
+#: maps are compared, section 103) and how far the progress bar is once it is there
 FAIR_MAP_STAGE = "Looking for a fair map"
 MAP_SHARE = 0.3
 
@@ -536,7 +536,7 @@ class LoadingScene(Scene):
     def _new_map(self, o: dict):
         """The map of a new game, from the preview's background thread: the New Game
         screen or the lobby usually had it drawn already, and while the thread is still
-        comparing maps (section 102) the window and the network connection stay alive.
+        comparing maps (section 103) the window and the network connection stay alive.
         None if that failed (the world then generates it itself)."""
         from .preview import PreviewCache
         app = self.app

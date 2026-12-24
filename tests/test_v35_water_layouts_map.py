@@ -357,7 +357,7 @@ def _check_high(m):
     if m.generator < 8:
         assert sum(river.values()) % _river_group(m) == 0, (m.water_layout, river)
     else:
-        # section 102: also the crossings of the routes between the bases, as many as bases in
+        # section 103: also the crossings of the routes between the bases, as many as bases in
         # a group (so two for two players); where a route meets a lake on one side of the map
         # only, that bridge is a group of its own
         k = 2 if m.num_players <= 2 else m.num_players

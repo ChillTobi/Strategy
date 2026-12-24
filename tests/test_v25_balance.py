@@ -133,7 +133,7 @@ def test_ifv_fires_its_own_cannon_and_the_main_building_keeps_its_range():
     assert d.weapons == ("ifv_cannon", "ifv_rocket")
     c = data.WEAPONS["ifv_cannon"]
     hq = data.WEAPONS["hq_machine_cannon"]
-    assert c.targets_air and c.targets_ground
+    assert c.targets_ground and not c.targets_air      # section 102
     assert c.range == 6.5 and c.damage == 12 and c.damage < hq.damage
     assert abs(hq.range - 10.125) < 1e-9
     mb = data.building_def("coalition", "main_building")
@@ -296,7 +296,7 @@ def test_a_harvester_sent_for_sale_is_released_when_too_few_are_left():
 
 
 def test_a_harvester_late_for_the_pad_is_released_and_a_building_sold():
-    """(section 102: the drive failed, so a building goes; a fresh try comes later)"""
+    """(section 103: the drive failed, so a building goes; a fresh try comes later)"""
     w, ai, harv, dozers = _harvester_sale_setup()
     uid, t0 = ai.emergency_harv
     w.time += ai_mod.EMERGENCY_HARV_WAIT + 1.0

@@ -1,4 +1,4 @@
-"""Section 102 (map generator 8): map themes and separate routes between the bases."""
+"""Section 103 (map generator 8): map themes and separate routes between the bases."""
 import math
 import random
 

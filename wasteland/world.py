@@ -2609,8 +2609,9 @@ class World(StormMixin, BridgeMixin):
             # section 100: the Deck Rocket Launcher and the planes' flares are upgrades
             if e.defn.submarine:
                 e.deck_rocket = self.ability_unlocked(pid, role, "deck_rocket")
-            if e.defn.gunship is not None:
-                n = e.defn.gunship.flares if self.ability_unlocked(pid, role, "flares") else 0
+            if e.defn.gunship is not None or e.defn.flares:
+                full = e.defn.gunship.flares if e.defn.gunship is not None else e.defn.flares
+                n = full if self.ability_unlocked(pid, role, "flares") else 0
                 # (fitted at once, loaded)
                 e.gs_flares = min(n, e.gs_flares + max(0, n - e.flares_max))
                 e.flares_max = n
@@ -7328,6 +7329,9 @@ class World(StormMixin, BridgeMixin):
                            "state": u.rearm_state}
         if u.missiles_max > 0:              # section 89: the Hawk's heat-seeking missiles
             out["missiles"] = {"left": u.missiles, "max": u.missiles_max}
+        if u.flares_max and u.defn.gunship is None:     # section 102: the Vulture
+            out["flares"] = {"left": u.gs_flares, "max": u.flares_max,
+                             "next": u.gs_flare_t if u.gs_flares < u.flares_max else 0.0}
         if u.defn.gunship is not None:      # section 71
             gd = u.defn.gunship
             if u.defn.bomber is not None:
@@ -9320,7 +9324,7 @@ class World(StormMixin, BridgeMixin):
                 self.emit("field_depleted", field_id=field.id)
 
     def pump_rate(self, rig: Building) -> float:
-        """Oil / s ``rig`` pumps (deep fields: upgrade bonus; rich fields: section 102)."""
+        """Oil / s ``rig`` pumps (deep fields: upgrade bonus; rich fields: section 103)."""
         rate = rig.defn.pump_rate
         f = self.map.field_by_id(rig.field_id) if rig.field_id is not None else None
         if getattr(f, "deep", False):
@@ -10324,6 +10328,9 @@ class World(StormMixin, BridgeMixin):
                 e.update(self, dt)
                 if e.alive:
                     if d.gunship is not None:
+                        gunships.append(e)
+                    elif e.flares_max:          # a helicopter with flares (section 102)
+                        gunship.tick_heli_flares(e, dt)
                         gunships.append(e)
                     (air if e.is_air else ships if d.naval else ground).append(e)
                     if d.crushes and not e.is_air and (e.x != x0 or e.y != y0):

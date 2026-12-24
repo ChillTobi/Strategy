@@ -2826,6 +2826,10 @@ class WorldRenderer:
             else:
                 self._bar(surf, r.centerx - 10, y, 20, 2, ammo / amax, _AMMO)
         gd = getattr(u.defn, "gunship", None)
+        if gd is None and getattr(u, "flares_max", 0):      # a helicopter's flares (section 102)
+            for i in range(u.flares_max):
+                pygame.draw.circle(surf, (255, 236, 160) if i < u.gs_flares else (70, 62, 52),
+                                   (r.centerx - 4 * (u.flares_max - 1) + i * 8, r.bottom + 8), 2)
         if gd is not None:      # section 71: the fuel bar and a pip per flare charge
             fr = max(0.0, min(1.0, u.gs_fuel / gd.fuel))
             self._bar(surf, r.centerx - 10, r.bottom + 5, 20, 2, fr,
@@ -3892,7 +3896,7 @@ class WorldRenderer:
     def _draw_deep_fields(self, surf, pid, ox, oy, vr) -> None:
         """Deep oil fields (``OilField.deep``): a subtle ring of gas bubbles
         on a free tile of the field; brighter once the viewer owns the Drill
-        Improvement upgrade (they pump more then).  Rich fields (section 102):
+        Improvement upgrade (they pump more then).  Rich fields (section 103):
         gold glints on the oil (:meth:`_rich_glints`)."""
         world = self.world
         m = getattr(world, "map", None)

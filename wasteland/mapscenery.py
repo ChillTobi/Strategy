@@ -1,4 +1,4 @@
-"""Scenery of generator 8 maps (docs/ARCHITECTURE.md section 102): dunes, dead forests and
+"""Scenery of generator 8 maps (docs/ARCHITECTURE.md section 103): dunes, dead forests and
 wreck fields, an overlay (``GameMap.scenery``) that slows ground units down.
 
 :func:`place_scenery` runs on the finished map and changes nothing but the overlay.  Tile sets

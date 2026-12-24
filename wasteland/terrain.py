@@ -60,7 +60,7 @@ MINIMAP_COLORS = {
     BRIDGE: (52, 92, 104),  # the deck is drawn as a sprite over the water
     CLIFF: (92, 80, 66), RAMP: (140, 118, 88),
 }
-#: scenery on the minimap / preview (section 102): (colour, share of it over the tile's own at
+#: scenery on the minimap / preview (section 103): (colour, share of it over the tile's own at
 #: most, blurred cover (0..255) where the tint starts and where it is full)
 SCENERY_COLORS = {SCENERY_DUNE: ((220, 190, 134), 0.40, 40, 130),
                   SCENERY_FOREST: ((98, 92, 58), 0.46, 70, 190),
@@ -75,7 +75,7 @@ BED_RIM_COLOR = (170, 152, 122)
 CITY_RUIN_COLOR = (158, 148, 138)
 CITY_RUBBLE_COLOR = (92, 87, 82)
 
-#: decals that lie flat on the ground (under every standing one, section 102)
+#: decals that lie flat on the ground (under every standing one, section 103)
 FLAT_DECALS = frozenset(("crater", "scorch"))
 
 #: tiles drawn as water: a bridge deck (standing or fallen) is a dynamic
@@ -344,7 +344,7 @@ def plateau_shade(k: float, tt: int, lv, i: int, w: int, h: int) -> float:
 def ground_colors(m: GameMap) -> List[Color]:
     """Minimap / preview colour of every tile before any shading: the tile's own
     (``MINIMAP_COLORS``), pale clay on a dry river bed, pale ruins on a "city" map and a soft
-    tint over the scenery (section 102).  The tint follows the blurred cover, so it marks a few
+    tint over the scenery (section 103).  The tint follows the blurred cover, so it marks a few
     broad patches rather than every single grove or wreck."""
     w, h, t = m.width, m.height, m.tiles
     pal = [MINIMAP_COLORS.get(i, (0, 0, 0)) for i in range(256)]
@@ -562,14 +562,14 @@ class TerrainRenderer:
         self._has_shallow = any(getattr(game_map, "shallow", b""))
         self._init_landmarks()
         self._place_decals(random.Random(self._rng_seed))
-        #: section 102: dunes, dead forests and wreck fields (generator 8)
+        #: section 103: dunes, dead forests and wreck fields (generator 8)
         self._scenery = bytes(game_map.scenery)
         self._has_dunes = SCENERY_DUNE in self._scenery
         self._scenery_ground = any(k in self._scenery for k in (SCENERY_FOREST, SCENERY_WRECKS))
         self._decal_reach = 64          # px a decal may reach from its anchor
         if self._has_dunes or self._scenery_ground:
             self._place_scenery_decals()
-        #: section 102: the floor of a dry river bed ("riverbed" maps): cracked clay
+        #: section 103: the floor of a dry river bed ("riverbed" maps): cracked clay
         self._bed: Optional[bytes] = None
         if game_map.dry_bed and any(game_map.dry_bed):
             self._bed = bytes(255 if on and t in OPEN_GROUND else 0
@@ -1735,7 +1735,7 @@ class TerrainRenderer:
             big.fill((255, 236, 200, 255), special_flags=pygame.BLEND_RGBA_MULT)
             surf.blit(big, (org, org), special_flags=pygame.BLEND_RGB_ADD)
 
-        # 2b. scenery (section 102): dune ridges, the ground of groves and wreck fields
+        # 2b. scenery (section 103): dune ridges, the ground of groves and wreck fields
         if self._scenery_ground:
             self._draw_scenery_ground(surf, tx0, ty0, tiles_w, tiles_h, X0, Y0)
         if self._has_dunes:
@@ -1973,7 +1973,7 @@ class TerrainRenderer:
                 spr, (ax, ay) = lst[var % len(lst)]
                 surf.blit(spr, (int(x) + ax - X0, int(y) + ay - Y0))
 
-    # -- scenery (generator 8, ARCHITECTURE.md section 102) ----------------
+    # -- scenery (generator 8, ARCHITECTURE.md section 103) ----------------
     def _scenery_mask(self, kind: int, tx0: int, ty0: int, tw: int, th: int):
         """Blurred cover of scenery ``kind`` round a chunk: (values, x, y, w, h) in tiles, or
         None.  The window is 3 tiles larger than the chunk, so the soft edges, the noise and the

@@ -722,7 +722,7 @@ LOW_RESERVE_PER_RIG = 3000.0
 #: only uncontested fields are claimed, with dwindling oil up to the wider ratio
 EXPANSION_RATIO = 0.9
 EXPANSION_RATIO_LOW_OIL = 1.1
-#: rich fields (section 102): this many tiles nearer in the site score; once the army
+#: rich fields (section 103): this many tiles nearer in the site score; once the army
 #: stands they are claimed up to the wider ratio early; rigs beyond ``max_rigs`` on a map
 #: that has some, per difficulty; best fields tried (else the 4 best)
 RICH_FIELD_BONUS = 12
@@ -736,7 +736,7 @@ CONTEST_FIELDS_AFTER = 900.0
 THIRD_RIG_ARMY = 12
 THIRD_RIG_AFTER = {"easy": 300.0, "normal": 300.0, "hard": 240.0}
 THIRD_RIG_HARVEST = {"easy": 330.0, "normal": 330.0, "hard": 300.0}
-#: harvesters allowed beyond two per rig for each rich rig (it pumps faster: section 102)
+#: harvesters allowed beyond two per rig for each rich rig (it pumps faster: section 103)
 RICH_EXTRA_HARVESTERS = 1
 #: escort size for a rig on a contested field
 ESCORT_MAX = 4
@@ -2229,11 +2229,11 @@ class AIController:
         return self.time >= CONTEST_FIELDS_AFTER or self._oil_running_low()
 
     def _rich_fields(self) -> bool:
-        """Does the map have a rich oil field that still holds oil? (section 102)"""
+        """Does the map have a rich oil field that still holds oil? (section 103)"""
         return any(f.rich and f.reserve > 0 for f in self.world.map.land_fields())
 
     def _max_rigs(self) -> int:
-        """Oil rigs the AI wants: more on maps with rich fields (section 102)."""
+        """Oil rigs the AI wants: more on maps with rich fields (section 103)."""
         n = int(self.prof["max_rigs"])
         return n + RICH_EXTRA_RIGS.get(self.difficulty, 0) if self._rich_fields() else n
 
@@ -2664,7 +2664,7 @@ class AIController:
         if expansion and self._contest_fields():
             ratio = EXPANSION_RATIO_LOW_OIL
         rich = self._rich_fields()
-        # (section 102: rich fields lie in the middle - worth a fight, with an army)
+        # (section 103: rich fields lie in the middle - worth a fight, with an army)
         rich_ratio = EXPANSION_RATIO_LOW_OIL if rich and self.time >= 420.0 \
             and self._army_ready() else ratio
         island = self._island_mode()
@@ -10579,7 +10579,8 @@ class AIController:
         # section 100: the submarines' deck rocket and the planes' flares
         if roles["u_boat"] >= 1 and data.upgrade_available(self.faction, "deck_rocket"):
             scored.append((3.0 + 0.6 * min(roles["u_boat"], 4), "deck_rocket"))
-        planes = roles["gunship"] + roles["bomber"]
+        planes = roles["gunship"] + roles["bomber"] + (
+            roles["light_heli"] // 2 if self.faction == "raiders" else 0)
         if planes >= 1 and data.upgrade_available(self.faction, "flares"):
             scored.append((3.2 + 0.5 * planes, "flares"))
         scored.sort(key=lambda t: -t[0])
@@ -10794,7 +10795,7 @@ class AIController:
             self.broke_t = self.time
         return no_harv
 
-    # -- the last stand (section 102) --------------------------------------------
+    # -- the last stand (section 103) --------------------------------------------
     def _last_stand(self) -> bool:
         """No income for ``LAST_STAND_AFTER`` s and little oil: the army only gets smaller, so
         everybody attacks and nobody is called back.  Once begun it lasts until there is an

@@ -1,4 +1,4 @@
-"""Scenery of generator 8 (section 102): dunes, dead forests and wreck fields."""
+"""Scenery of generator 8 (section 103): dunes, dead forests and wreck fields."""
 import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")

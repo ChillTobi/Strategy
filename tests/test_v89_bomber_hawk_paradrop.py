@@ -202,7 +202,7 @@ def test_hawk_fires_four_missiles_at_aircraft_then_only_the_gun():
     ev = fly(w, 12, ("shot",))
     rockets = [e for e in ev if e["weapon"] == "aa_missile"]
     assert len(rockets) == 4 and h.missiles == 0
-    assert any(e["weapon"] == "heli_mg" for e in ev)        # it closed in for the gun
+    assert any(e["weapon"] == "hawk_cannon" for e in ev)        # it closed in for the gun
     m = data.WEAPONS["aa_missile"]
     assert m.targets_air and not m.targets_ground
 
