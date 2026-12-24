@@ -272,7 +272,10 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("rocket_pods", "Twin Rocket Pods", 34, 8.45, 1.8, "rocket", "rocket", 340,
               burst=2, turret=True),
     # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
-    WeaponDef("heli_mg", "Chin Gun", 9, 6.5, 0.2, "mg", "bullet", 1000, targets_air=True),
+    WeaponDef("heli_mg", "Chin Gun", 9, 7.15, 0.2, "mg", "bullet", 1000, targets_air=True),
+    # the Hawk's auto cannon (section 102): 10 % more damage than the chin gun
+    WeaponDef("hawk_cannon", "Auto Cannon", 9.9, 6.5, 0.2, "autocannon", "bullet", 1000,
+              targets_air=True),
     # the Hawk's heat-seeking missiles (section 89): aircraft only, 4 of them beside the chin
     # gun; they find their target by themselves - a designation gives them nothing
     WeaponDef("aa_missile", "Heat-Seeking Missile", 90, 9.0, 1.6, "rocket", "rocket", 420,
@@ -295,7 +298,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # lighter (12 instead of 22) and short-ranged (6.5 tiles instead of
     # 10.125: the main building's gun alone keeps its long range)
     WeaponDef("ifv_cannon", "IFV Cannon", 12, 6.5, 0.35, "autocannon", "bullet", 900,
-              targets_air=True, turret=True),
+              targets_air=False, turret=True),       # aircraft: the rocket only (section 102)
     # the Speed Boat's version of it (section 101): 10 % more damage and range
     WeaponDef("boat_cannon", "Boat Cannon", 13.2, 7.15, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
@@ -304,7 +307,7 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     WeaponDef("ifv_rocket", "IFV Rocket", 60, 5.5, 4.0, "rocket", "rocket", 320,
               targets_ground=False, targets_air=True, turret=True, hit_chance=0.8),
     WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
-              turret=True),
+              turret=True, targets_air=False),
     # old military base (section 46): the base's own mounted gun (no turret model)
     WeaponDef("base_mg", "Mounted Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950),
     # Raiders' Lamp Tower (section 39): a flame cannon instead of the autocannon. Shorter range,
@@ -969,6 +972,7 @@ class UnitDef:
     #: ``troop_capacity`` slots, an infantry unit takes 1); 0 = no vehicles
     vehicle_capacity: int = 0
     # -- airfield / gunship (ARCHITECTURE.md section 71) -------------------------------
+    flares: int = 0              # flare charges of a helicopter (section 102)
     gunship: Optional[GunshipDef] = None   # fuel, circling flight, flares
     bomber: Optional[BomberDef] = None     # attack runs along a line (section 89)
     missiles: int = 0              # shots of its ``own_stock`` weapon (the Hawk, section 89)
@@ -1506,14 +1510,17 @@ def _build_units() -> Dict[Tuple[str, str], UnitDef]:
             kw["available"] = fid in kw.pop("factions", FACTION_IDS)
             raider_cost = _RAIDER_COSTS.get(role) if fid == "raiders" else None
             if role == "light_heli" and fid == "coalition":     # section 89: the Hawk
-                kw["weapons"] = tuple(kw["weapons"]) + ("aa_missile",)
+                kw["weapons"] = ("hawk_cannon", "aa_missile")   # section 102
+                kw["hp"] = round(kw["hp"] * 1.10)
                 kw["missiles"] = HAWK_MISSILES
-                kw["description"] = ("Very fast recon helicopter. Its machine gun hits ground "
+                kw["description"] = ("Very fast recon helicopter. Its auto cannon hits ground "
                                      "and air targets, 4 heat-seeking missiles hit aircraft "
                                      "only (not in tank destroyer mode); rearms at a heliport. "
                                      "Weak armour.")
-            if role == "light_heli" and fid == "raiders":     # the Vulture is 10 % faster than the Hawk
-                kw["speed"] = _UNIT_BASE["light_heli"]["speed"] * 1.10
+            if role == "light_heli" and fid == "raiders":     # section 102: the Vulture
+                kw["speed"] = _UNIT_BASE["light_heli"]["speed"] * 1.10 * 1.20
+                kw["ammo"] = round(kw["ammo"] * 1.20)
+                kw["flares"] = 1                                # with the Flare Launcher upgrade
             if role == "heavy":
                 kw["weapons"] = _HEAVY_WEAPONS[fid]
                 if fid == "raiders":     # the Scrap Crawler cannot fortify
@@ -1738,8 +1745,9 @@ _BUILDING_BASE = {
                      description="Trains infantry. Needs no energy."),
     "light_tower": dict(footprint=(1, 1), hp=500, cost=350, build_time=8, power=0, sight=11,
                         weapons=("tower_mg",),
-                        description="Search-light tower: wide vision and an autocannon "
-                                    "against ground units (not aircraft). Needs no energy."),
+                        description="Search-light tower: wide vision, a fortified base and an "
+                                    "autocannon against ground units (not aircraft). Needs no "
+                                    "energy."),
     "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=2000, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
                             produces=("buggy", "patrol_jeep", "ifv", "cannon_truck", "aa_jeep", "rocket_truck",
@@ -1960,6 +1968,9 @@ def _build_buildings() -> Dict[Tuple[str, str], BuildingDef]:
             kw["produces"] = tuple(r for r in kw.get("produces", ())
                                    if r not in PENDING_MODEL_ROLES
                                    and fid in _UNIT_BASE[r].get("factions", FACTION_IDS))
+            if fid == "coalition" and role == "light_tower":   # section 102: hits aircraft too
+                kw["cost"] = kw["cost"] + 100
+                kw["hp"] = round(kw["hp"] * 1.30)
             kw["researches"] = tuple(u for u in kw.get("researches", ())
                                      if fid in _UPGRADE_BASE[u].get("factions", FACTION_IDS))
             kw["description"] = _faction_text(fid, kw.get("description", ""))
@@ -2367,9 +2378,10 @@ _UPGRADE_BASE = {
                                     "it also fires a guided rocket at ground and air targets, "
                                     "as far as a fortified Artillery reaches."),
     "flares": dict(cost=1000, time=40.0, researched_at="airfield",
-                   roles=("gunship", "bomber"), unlocks=("flares",), factions=("raiders",),
+                   roles=("gunship", "bomber", "light_heli"), unlocks=("flares",), factions=("raiders",),
                    description="Flares decoy incoming rockets by themselves: 2 for every "
-                               "Gunship, 1 for every Fire Bomber. Each reloads in 20 s."),
+                               "Gunship, 1 for every Fire Bomber and Vulture Copter. "
+                               "Each reloads in 20 s."),
     "advanced_shells": dict(cost=2500, time=75.0, researched_at="science_center",
                             roles=("cannon_truck", "corvette"), unlocks=("shells",),
                             factions=("coalition",),

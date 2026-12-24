@@ -159,7 +159,7 @@ def test_tank_destroyer_mode_swaps_the_gun_for_ten_ground_rockets():
     assert h.ammo == 10                                # reloaded on the pad
     # and back to the chin gun
     assert w.cmd_td_mode([h.id], False) == 1
-    assert not h.td and h.weapons[0].id == "heli_mg"
+    assert not h.td and h.weapons[0].id == "hawk_cannon"
     run(w, 25)
     assert h.ammo == h.ammo_max == 40
 
@@ -204,10 +204,10 @@ def test_the_info_panel_and_the_model_show_the_rockets_not_the_chin_gun():
     from wasteland.view import WorldRenderer
     w, hp, h = _hawk_on_pad()
     d = h.defn
-    assert "Chin Gun" in hud.weapon_text(d, tuple(x.id for x in h.weapons))
+    assert "Auto Cannon" in hud.weapon_text(d, tuple(x.id for x in h.weapons))
     assert w.cmd_td_mode([h.id], True) == 1
     text = hud.weapon_text(d, tuple(x.id for x in h.weapons))
-    assert "Tank Rocket" in text and "Chin Gun" not in text
+    assert "Tank Rocket" in text and "Auto Cannon" not in text
     assert hud.weapon_text(d) == hud.weapon_text(d, d.weapons)     # the build-menu text is unchanged
     # the model: the chin gun comes off, rocket pods go on
     um = models.unit_model("coalition", "light_heli")

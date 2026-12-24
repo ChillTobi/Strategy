@@ -25,8 +25,8 @@ def test_speed_boat_gun_is_ten_percent_above_the_ifvs():
     assert (ifv.damage, ifv.range) == (12, 6.5)
     assert boat.damage == pytest.approx(ifv.damage * 1.1)
     assert boat.range == pytest.approx(ifv.range * 1.1)
-    assert (boat.cooldown, boat.warhead, boat.targets_air) == \
-        (ifv.cooldown, ifv.warhead, ifv.targets_air)
+    assert (boat.cooldown, boat.warhead) == (ifv.cooldown, ifv.warhead)
+    assert boat.targets_air and not ifv.targets_air     # section 102: the IFV's rocket only
     assert sound._WEAPON_SOUND["boat_cannon"] == sound._WEAPON_SOUND["ifv_cannon"]
 
 

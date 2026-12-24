@@ -98,7 +98,7 @@ def test_flame_tank_hurts_infantry_and_sets_a_one_second_fire():
     assert foe.hp < hp0 * 0.5 or not foe.alive
 
 
-def test_vulture_is_ten_percent_faster_than_the_hawk():
+def test_vulture_is_32_percent_faster_than_the_hawk():
     hawk = data.unit_def("coalition", "light_heli").speed
     vult = data.unit_def("raiders", "light_heli").speed
-    assert abs(vult / hawk - 1.10) < 0.01
+    assert abs(vult / hawk - 1.32) < 0.01          # section 102: 20 % on top of 10 %

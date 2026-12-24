@@ -250,10 +250,11 @@ def test_sniper_does_visible_damage_to_a_building():
     assert data.damage_multiplier("sniper", "building") == 0.15
 
 
-def test_hawk_and_vulture_gun_reaches_6_5_tiles():
-    assert abs(data.WEAPONS["heli_mg"].range - 6.5 * 64) < 1 or abs(data.WEAPONS["heli_mg"].range - 6.5) < 0.01
-    for fac in ("coalition", "raiders"):
-        assert "heli_mg" in data.unit_def(fac, "light_heli").weapons
+def test_hawk_and_vulture_guns():                           # section 102
+    assert abs(data.WEAPONS["hawk_cannon"].range - 6.5) < 0.01
+    assert abs(data.WEAPONS["heli_mg"].range - 7.15) < 0.01
+    assert "hawk_cannon" in data.unit_def("coalition", "light_heli").weapons
+    assert "heli_mg" in data.unit_def("raiders", "light_heli").weapons
 
 
 def test_the_call_for_help_throttle_survives_save_and_load():

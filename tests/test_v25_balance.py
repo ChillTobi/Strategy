@@ -133,7 +133,7 @@ def test_ifv_fires_its_own_cannon_and_the_main_building_keeps_its_range():
     assert d.weapons == ("ifv_cannon", "ifv_rocket")
     c = data.WEAPONS["ifv_cannon"]
     hq = data.WEAPONS["hq_machine_cannon"]
-    assert c.targets_air and c.targets_ground
+    assert c.targets_ground and not c.targets_air      # section 102
     assert c.range == 6.5 and c.damage == 12 and c.damage < hq.damage
     assert abs(hq.range - 10.125) < 1e-9
     mb = data.building_def("coalition", "main_building")

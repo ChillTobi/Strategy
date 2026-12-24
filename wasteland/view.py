@@ -2826,6 +2826,10 @@ class WorldRenderer:
             else:
                 self._bar(surf, r.centerx - 10, y, 20, 2, ammo / amax, _AMMO)
         gd = getattr(u.defn, "gunship", None)
+        if gd is None and getattr(u, "flares_max", 0):      # a helicopter's flares (section 102)
+            for i in range(u.flares_max):
+                pygame.draw.circle(surf, (255, 236, 160) if i < u.gs_flares else (70, 62, 52),
+                                   (r.centerx - 4 * (u.flares_max - 1) + i * 8, r.bottom + 8), 2)
         if gd is not None:      # section 71: the fuel bar and a pip per flare charge
             fr = max(0.0, min(1.0, u.gs_fuel / gd.fuel))
             self._bar(surf, r.centerx - 10, r.bottom + 5, 20, 2, fr,

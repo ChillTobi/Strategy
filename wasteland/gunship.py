@@ -642,6 +642,10 @@ def update(u, world, dt: float, scan: bool) -> None:
         u.target_id = None
 
 
+#: flare reload time and range of a helicopter (section 102)
+_HELI_FLARES = data.GunshipDef()
+
+
 def _tick_flares(u, d, dt: float) -> None:
     if u.gs_flares < u.flares_max:
         u.gs_flare_t -= dt
@@ -1232,13 +1236,20 @@ def _aim(u, world, scan: bool, allowed: bool, follow) -> None:
 # ---------------------------------------------------------------------------
 # flares (called from World.update with every gunship)
 # ---------------------------------------------------------------------------
+def tick_heli_flares(u, dt: float) -> None:
+    """Reload the flare of a helicopter (section 102); same times as a gunship's."""
+    _tick_flares(u, _HELI_FLARES, dt)
+
+
 def flare_defence(world, gunships: Iterable) -> None:
     """Each airborne gunship with a charge decoys the nearest incoming rocket / missile
     aimed at it within ``flare_range`` (the rocket burns out beside it)."""
     for u in gunships:
-        if not u.alive or u.gs_flares <= 0 or u.gs_state not in AIRBORNE:
-            continue
         d = u.defn.gunship
+        if not u.alive or u.gs_flares <= 0 or \
+                not (u.gs_state in AIRBORNE if d is not None else u.air_layer):
+            continue
+        d = d or _HELI_FLARES
         best = None
         bd = 1e18
         for p in world.projectiles:
