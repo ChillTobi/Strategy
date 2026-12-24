@@ -2377,7 +2377,7 @@ _UPGRADE_BASE = {
                                        "and their weapons reach 10 % further (the mortar "
                                        "too; sight is unchanged). "
                                        "Requires a {com_station}."),
-    "sea_mines": dict(cost=2000, time=60.0, researched_at="harbor",
+    "sea_mines": dict(cost=3000, time=60.0, researched_at="harbor",
                       requires=("science_center",),
                       roles=("corvette",), unlocks=("mine",),
                       factions=("coalition",),
@@ -2387,7 +2387,7 @@ _UPGRADE_BASE = {
                                   "included - and show up under radar detection. "
                                   "Requires a {science_center}."),
     # section 100
-    "deck_rocket": dict(cost=1500, time=50.0, researched_at="harbor",
+    "deck_rocket": dict(cost=3000, time=50.0, researched_at="harbor",
                         requires=("science_center",),
                         roles=("u_boat",), unlocks=("deck_rocket",), factions=("raiders",),
                         description="A launcher on the deck of every submarine: on the surface "
