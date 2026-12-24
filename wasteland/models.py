@@ -341,254 +341,324 @@ def _skull(x, y, z, s, P) -> List[Part]:
 # infantry
 # ---------------------------------------------------------------------------
 
-#: cloth and gear of the foot soldiers (section 103): lighter than the vehicles' paint and set
-#: apart from each other, so that a figure 17 px tall still shows legs, vest, arms and head
+#: cloth and gear of the foot soldiers (sections 103, 104): lighter than the vehicles' paint
+#: and set apart from each other, so that a figure 18 px tall still shows legs, vest and head
 _TROOPS = {
-    "coalition": dict(coat=(150, 156, 98), coat2=(118, 124, 76), vest=(82, 84, 58),
-                      pants=(190, 172, 124), boots=(84, 66, 48), helmet=(116, 130, 74),
-                      pouch=(168, 150, 104), glove=(70, 66, 54), gun=(62, 64, 68),
-                      wood=(142, 98, 58)),
-    "raiders": dict(coat=(158, 104, 62), coat2=(124, 78, 48), vest=(104, 66, 42),
-                    pants=(176, 150, 110), boots=(84, 56, 40), helmet=(136, 112, 78),
-                    pouch=(178, 144, 92), glove=(84, 58, 40), gun=(72, 68, 66),
-                    wood=(156, 104, 60)),
+    "coalition": dict(coat=(160, 166, 106), coat2=(134, 140, 88), vest=(92, 92, 64),
+                      pants=(206, 190, 144), boots=(108, 84, 60), helmet=(124, 134, 84),
+                      pouch=(160, 144, 102), gun=(58, 60, 64), wood=(142, 98, 58),
+                      skin=(236, 186, 146), hair=(84, 58, 40)),
+    "raiders": dict(coat=(150, 100, 62), coat2=(122, 80, 52), vest=(104, 68, 46),
+                    pants=(200, 174, 132), boots=(104, 74, 54), helmet=(136, 112, 78),
+                    pouch=(170, 136, 88), gun=(70, 66, 64), wood=(156, 104, 60),
+                    skin=(224, 168, 126), hair=(58, 42, 34)),
 }
+_STEEL = (186, 190, 192)
 
 
-def _leg(m: Model, s: int, swing: float, hip: float, C, wraps: bool) -> None:
-    """One leg with a bent knee and a boot; ``swing`` > 0 puts it ahead, < 0 trails it with
-    the heel off the ground."""
-    dx = math.sin(swing) * hip * 1.05 + (0.5 if s < 0 else -0.5) * (swing == 0.0)
-    lift = 1.0 if swing < 0 else 0.0
-    knee = (dx * 0.5 + (0.9 if swing else 0.35), s * 1.45, hip * 0.53 + lift * 0.1)
-    foot = (dx, s * 1.65, 1.0 + lift)
-    m.add(beam((0.0, s * 1.15, hip + 0.3), knee, 1.9, 1.9, C.pants))
-    m.add(beam(knee, foot, 1.5, 1.6, C.pouch if wraps else C.pants))
-    m.add(box_at(knee[0] + 0.3, knee[1] - 0.75, knee[2] - 0.6, knee[0] + 1.1, knee[1] + 0.75,
-                 knee[2] + 0.7, C.vest))                                        # knee pad
-    m.add(box_at(dx - 1.0, s * 1.65 - 0.95, lift, dx + 1.7, s * 1.65 + 0.95, lift + 1.4, C.boots))
+def _loft(rings, color, n: int = 7, y: float = 0.0, **kw) -> Part:
+    """A rounded body: ellipses ``(x, z, rx, ry)`` stacked upwards."""
+    v = [(x + rx * math.cos(math.tau * (i + 0.5) / n), y + ry * math.sin(math.tau * (i + 0.5) / n), z)
+         for x, z, rx, ry in rings for i in range(n)]
+    f = [tuple(range(n)), tuple(range(len(v) - n, len(v)))]
+    f += [(k * n + i, k * n + (i + 1) % n, k * n + n + (i + 1) % n, k * n + n + i)
+          for k in range(len(rings) - 1) for i in range(n)]
+    return Part(v, f, color, **kw)
+
+
+def _limb(p0, p1, r0: float, r1: float, color, **kw) -> Part:
+    """A tapering arm or leg segment with round ends."""
+    ax = [p1[i] - p0[i] for i in range(3)]
+    ln = math.sqrt(sum(c * c for c in ax)) or 1.0
+    u = [c / ln for c in ax]
+    ref = (0.0, 0.0, 1.0) if abs(u[2]) < 0.9 else (1.0, 0.0, 0.0)
+    e = [u[1] * ref[2] - u[2] * ref[1], u[2] * ref[0] - u[0] * ref[2], u[0] * ref[1] - u[1] * ref[0]]
+    el = math.sqrt(sum(c * c for c in e))
+    e = [c / el for c in e]
+    g = [u[1] * e[2] - u[2] * e[1], u[2] * e[0] - u[0] * e[2], u[0] * e[1] - u[1] * e[0]]
+    n = 5
+    v = []
+    for t, r in ((-0.4 * r0, 0.75 * r0), (ln * 0.12, r0), (ln + 0.4 * r1, 0.8 * r1)):
+        for i in range(n):
+            co, si = r * math.cos(math.tau * i / n), r * math.sin(math.tau * i / n)
+            v.append(tuple(p0[k] + u[k] * t + e[k] * co + g[k] * si for k in range(3)))
+    f = [tuple(range(n)), tuple(range(2 * n, 3 * n))]
+    f += [(k * n + i, k * n + (i + 1) % n, k * n + n + (i + 1) % n, k * n + n + i)
+          for k in range(2) for i in range(n)]
+    return Part(v, f, color, **kw)
+
+
+def _boot(m: Model, x: float, y: float, z: float, C) -> None:
+    m.add(hull([(x + dx, y + dy, z + dz) for dx, w, dz in ((-0.8, 0.6, 0.0), (1.7, 0.45, 0.0),
+                                                           (-0.7, 0.6, 1.5), (0.6, 0.55, 1.5),
+                                                           (1.6, 0.4, 0.6))
+                for dy in (-w, w)], C.boots))
+
+
+def _leg(m: Model, s: int, swing: float, hip: float, C) -> None:
+    """Thigh, shin and boot; ``swing`` > 0 strides ahead, < 0 trails with the heel raised."""
+    fx = math.sin(swing) * hip * 0.95 + (0.0 if swing else 0.5 if s < 0 else -0.6)
+    lift = 1.5 if swing < 0 else 0.0
+    knee = (fx * 0.5 + (1.0 if swing > 0 else 1.3 if swing < 0 else 0.35),
+            s * (1.0 if swing else 1.2), hip * 0.53)
+    m.add(_limb((0.0, s * 0.85, hip), knee, 1.15, 0.85, C.pants))
+    m.add(_limb(knee, (fx, s * (1.0 if swing else 1.45), 1.3 + lift), 0.85, 0.62, C.pants))
+    _boot(m, fx, s * (1.0 if swing else 1.45), lift, C)
 
 
 def _kneeling_legs(m: Model, hip: float, C) -> None:
     """Left foot planted ahead, right knee and shin on the ground."""
-    m.add(beam((0.0, -1.3, hip), (2.8, -1.5, 3.1), 1.9, 1.9, C.pants))
-    m.add(beam((2.8, -1.5, 3.3), (2.7, -1.5, 1.0), 1.6, 1.6, C.pants))
-    m.add(box_at(1.9, -2.4, 0.0, 4.4, -0.6, 1.3, C.boots))
-    m.add(beam((0.0, 1.3, hip), (0.9, 1.4, 0.95), 1.9, 1.9, C.pants))
-    m.add(beam((0.9, 1.4, 0.85), (-2.6, 1.4, 0.85), 1.6, 1.6, C.pants))
-    m.add(box_at(-4.2, 0.5, 0.0, -2.5, 2.3, 1.4, C.boots))
+    m.add(_limb((0.0, -0.9, hip), (3.2, -1.2, 4.1), 1.15, 0.9, C.pants))
+    m.add(_limb((3.2, -1.2, 4.1), (2.9, -1.2, 1.2), 0.85, 0.65, C.pants))
+    _boot(m, 2.8, -1.2, 0.0, C)
+    m.add(_limb((0.0, 0.9, hip), (0.8, 1.3, 1.0), 1.15, 0.9, C.pants))
+    m.add(_limb((0.8, 1.3, 0.95), (-2.6, 1.3, 0.8), 0.8, 0.65, C.pants))
+    m.add(_limb((-3.0, 1.3, 1.5), (-3.2, 1.3, 0.55), 0.55, 0.5, C.boots))
 
 
-def _arm(m: Model, shoulder, elbow, hand, sleeve, lower, glove) -> None:
-    m.add(beam(shoulder, elbow, 1.45, 1.45, sleeve))
-    m.add(beam(elbow, hand, 1.2, 1.2, lower))
-    m.add(box(1.2, 1.2, 1.1, glove, x=hand[0], y=hand[1], z=hand[2] - 0.55))
+def _arm(m: Model, shoulder, hand, C, sleeve, bend) -> None:
+    """Shoulder to hand over an elbow that hangs off the straight line by ``bend``; the upper
+    arm wears the owner's colour."""
+    el = tuple((shoulder[i] + hand[i]) / 2.0 + bend[i] for i in range(3))
+    m.add(_limb(shoulder, el, 0.92, 0.72, (0, 0, 0), team=True))
+    m.add(_limb(el, hand, 0.7, 0.52, sleeve))
+    m.add(_loft([(hand[0], hand[2] - 0.45, 0.55, 0.5), (hand[0], hand[2] + 0.4, 0.55, 0.5)],
+                C.skin, 5, hand[1]))
 
 
 def _humanoid(f, P, kind: str, stride: float = 0.0, kneel: bool = False,
               aim: bool = False) -> Model:
-    """Infantry figure facing +x (section 103).  ``stride`` swings the legs (radians);
-    ``kneel`` puts it on one knee (the sniper's stance); ``aim``: weapon at the shoulder,
-    leaning into it."""
+    """Infantry figure facing +x (sections 103, 104), about seven heads tall and made of
+    rounded parts.  ``stride`` swings the legs (radians); ``kneel`` puts it on one knee (the
+    sniper's stance); ``aim``: weapon at the shoulder, leaning into it; otherwise the weapon
+    is carried slantwise across the body."""
     coal = f == "coalition"
     C = SimpleNamespace(**_TROOPS[f])
     if kind == "flame":                     # heavy fire-proof coat
-        C.coat, C.coat2, C.vest = (176, 146, 98), (142, 114, 74), (96, 74, 52)
+        C.coat, C.coat2, C.vest = (182, 154, 106), (150, 122, 82), (112, 88, 62)
     elif kind == "medic":
-        C.vest = (222, 220, 208)
+        C.vest = (232, 230, 220)
     elif kind == "engineer":
-        C.vest = (226, 140, 44) if coal else (112, 82, 58)
+        C.vest = (232, 146, 48) if coal else (124, 92, 66)
     m = Model()
-    hip = 3.7 if kneel else 6.0
+    hip = 4.4 if kneel else 7.2
     if kneel:
         _kneeling_legs(m, hip, C)
-    elif aim:
-        _leg(m, -1, 0.32, hip, C, not coal)         # braced: left foot ahead
-        _leg(m, 1, -0.22, hip, C, not coal)
     else:
-        _leg(m, -1, stride, hip, C, not coal)
-        _leg(m, 1, -stride, hip, C, not coal)
-    top = hip + 4.6
-    lean = 0.5 if aim else 0.3 if stride else 0.0
-    # jacket (its skirt over the hips), chest and vest
-    m.add(tapered_box(3.0, 4.3, 2.6, 4.0, 1.4, C.coat2, z=hip - 0.5))
-    m.add(tapered_box(2.6, 4.0, 3.0, 5.2, 3.5, C.coat, z=hip + 0.9, dx=lean))
-    m.add(tapered_box(1.4, 3.6, 1.4, 4.0, 2.7, C.vest, x=1.15 + lean * 0.3, z=hip + 1.1,
-                      dx=lean * 0.7))
+        for s in (-1, 1):
+            _leg(m, s, (0.34 if s < 0 else -0.2) if aim else -s * stride, hip, C)
+    top = hip + 5.0                         # base of the neck
+    lean = 0.9 if aim else 0.7 if stride else 0.15
+    # trunk: seat, jacket with a waist and a rounded chest, vest over it
+    m.add(_loft([(0.0, hip - 0.9, 0.9, 1.4), (0.0, hip + 0.2, 1.25, 1.75),
+                 (lean * 0.15, hip + 1.3, 1.1, 1.5)], C.coat2))
+    m.add(_loft([(lean * 0.2, hip + 1.2, 1.05, 1.45), (lean * 0.6, hip + 3.1, 1.4, 1.95),
+                 (lean * 0.9, hip + 4.3, 1.2, 1.9), (lean, top, 0.65, 0.9)], C.coat, 10))
+    m.add(_loft([(lean * 0.2 + 0.2, hip + 1.4, 1.1, 1.35), (lean * 0.6 + 0.25, hip + 3.0, 1.45, 1.6),
+                 (lean * 0.9 + 0.2, hip + 4.1, 1.2, 1.3)], C.vest))
+    m.add(_loft([(lean * 0.15, hip + 0.8, 1.25, 1.62), (lean * 0.15, hip + 1.35, 1.2, 1.58)],
+                C.boots))                                                       # belt
     if kind == "medic":
-        m.add(box_at(1.8 + lean, -0.4, hip + 1.5, 2.1 + lean, 0.4, hip + 3.5, P.red))
-        m.add(box_at(1.8 + lean, -1.1, hip + 2.1, 2.1 + lean, 1.1, hip + 2.9, P.red))
+        m.add(box_at(1.5 + lean * 0.6, -0.3, hip + 2.1, 1.95 + lean * 0.6, 0.3, hip + 3.9, P.red))
+        m.add(box_at(1.5 + lean * 0.6, -0.9, hip + 2.7, 1.95 + lean * 0.6, 0.9, hip + 3.3, P.red))
     elif kind == "engineer" and coal:
-        for y in (-1.2, 1.2):                       # reflective strips
-            m.add(box_at(1.8 + lean, y - 0.3, hip + 1.1, 2.05 + lean, y + 0.3, hip + 3.8,
-                         (244, 240, 190)))
-    elif kind != "flame":
-        if coal:
-            for y in (-1.3, 0.0, 1.3):              # magazine pouches
-                m.add(box_at(1.7 + lean * 0.4, y - 0.5, hip + 1.1, 2.4 + lean * 0.4, y + 0.5,
-                             hip + 2.4, C.pouch))
-        else:                                       # bandolier
-            m.add(beam((1.95 + lean, -2.0, hip + 4.2), (1.9, 1.6, hip + 1.0), 0.5, 1.0,
-                       (214, 170, 70)))
-    m.add(box_at(-1.5, -2.2, hip + 0.4, 1.6, 2.2, hip + 1.1, C.boots))          # belt
-    # head, set a little ahead of the shoulders
-    hx = lean + 0.55
-    m.add(box_at(hx - 0.7, -0.7, top - 0.2, hx + 0.7, 0.7, top + 0.6, P.skin))
-    m.add(hull([(hx + x, y, z) for x in (-1.2, 1.2) for y in (-1.15, 1.15)
-                for z in (top + 0.5, top + 2.7)] + [(hx + 1.6, 0, top + 1.3)],
-               mix(P.skin, (255, 226, 190), 0.45)))
-    htop = top + 2.0
-    _headgear(m, P, C, kind, coal, hx, top, htop)
-    # shoulders in the owner's colour
-    for s in (-1, 1):
-        m.add(tapered_box(2.4, 1.6, 1.7, 1.1, 1.3, (0, 0, 0), x=lean, y=s * 2.95, z=top - 1.3,
-                          team=True))
-    if not coal and kind not in ("medic", "engineer"):
-        m.add(tapered_box(2.7, 1.8, 1.6, 1.0, 0.9, P.plate, x=lean, y=-3.05, z=top - 0.1))
-        m.add(_spike((lean, -3.1, top + 0.6), (lean - 0.2, -3.9, top + 2.4), 0.5, P.metal2))
-    # the load on the back
-    if kind == "medic":
-        m.add(box_at(-3.4, -1.9, hip + 0.9, -1.3, 1.9, top + 0.2, (236, 234, 224)))
-        m.add(box_at(-3.65, -0.45, hip + 1.5, -3.4, 0.45, top - 0.3, P.red))
-        m.add(box_at(-3.65, -1.3, hip + 2.4, -3.4, 1.3, top - 1.2, P.red))
-        m.add(box_at(-2.8, -1.2, top + 0.2, -1.9, 1.2, top + 0.45, P.red))
-    elif kind == "engineer":
-        _tool_pack(m, P, coal, hip, top)
-    elif kind == "sniper":
-        _ghillie(m, P, coal, hip, top)
-    elif kind == "flame":
-        _fuel_tanks(m, P, coal, hip, top)
-    elif kind == "rocket":
-        m.add(box_at(-2.9, -1.9, hip + 0.7, -1.3, 1.0, top - 0.8, C.pouch))
-        for y in (-1.3, 0.1):                       # two spare rockets
-            m.add(cyl_between((-2.2, y, hip + 1.2), (-2.6, y, top + 1.0), 0.6, 6, C.coat2))
-            m.add(cyl_between((-2.6, y, top + 1.0), (-2.9, y, top + 2.5), 0.75, 6,
-                              (206, 88, 48), r1=0.1))
-    elif kind != "mortar":
-        m.add(tapered_box(1.8, 3.6, 1.5, 3.2, 2.7, C.pouch if coal else C.vest, x=-2.2,
-                          z=hip + 1.0))
-        m.add(cyl_between((-2.3, -1.9, top - 0.5), (-2.3, 1.9, top - 0.5), 0.85, 6,
-                          C.coat2 if coal else (168, 62, 40)))                  # bedroll
-    # arms and weapon: ``gz`` is the height of the gun
-    low = C.coat if coal or kind in ("flame", "medic") else P.skin
-    if not coal and kind in ("soldier", "rocket", "mortar", "mortar_crew"):
-        C.coat = mix(P.skin, C.coat, 0.15)          # bare arms
-    if kind == "rocket":
-        gz = top + 0.9
-        right, left = (2.0, 2.5, top - 0.6), (3.6, 1.6, top - 0.1)
-    elif kind == "medic":
-        gz = top - 2.2
-        right, left = (2.8, 2.4, top - 2.2), (3.0, -1.5, gz)
-    else:
-        gz = top - (0.5 if aim and kind != "flame" else 1.6 if kind == "sniper" else 2.3)
-        right, left = (1.0 + lean, 1.7, gz - 0.5), (3.6 + lean, 0.9, gz - 0.4)
-    _arm(m, (lean, 2.9, top - 0.8), (0.7 + lean, 3.2, min(top - 2.6, right[2] + 0.2)), right,
-         C.coat, low, C.glove)
-    _arm(m, (lean, -2.9, top - 0.8), (1.9 + lean, -2.6, min(top - 2.0, left[2] - 0.2)), left,
-         C.coat, low, C.glove)
-    if kind == "medic":
-        m.add(box_at(-0.9 + lean, -3.75, top - 2.4, 0.9 + lean, -3.55, top - 1.4, P.red))
-    if kind == "soldier":
-        _rifle(m, P, C, coal, lean, gz)
-    elif kind == "rocket":
-        _launcher(m, P, C, coal, gz)
-    elif kind == "medic":
-        m.add(box_at(1.6, 1.6, top - 4.6, 4.0, 3.2, top - 2.7, (236, 234, 224)))    # med kit
-        m.add(box_at(2.5, 3.2, top - 4.3, 3.1, 3.4, top - 3.0, P.red))
-        m.add(box_at(2.0, 3.2, top - 3.95, 3.6, 3.4, top - 3.35, P.red))
-        _sidearm(m, P, 3.0, -1.5, top - 1.7)
-    elif kind == "engineer":
-        # compact carbine, shorter than the trooper's rifle; a big wrench at the belt
-        m.add(beam((-0.2 + lean, 1.6, gz), (4.6 + lean, 1.2, gz), 0.8, 1.1, C.gun))
-        m.add(box_at(1.6 + lean, 1.0, gz - 1.4, 2.4 + lean, 1.7, gz - 0.3, C.gun))
-        m.add(beam((-0.6, -2.7, hip + 1.8), (0.6, -2.9, hip - 2.4), 0.7, 0.6, (190, 194, 196)))
-        m.add(box_at(-1.5, -3.2, hip + 1.6, 0.2, -2.3, hip + 2.8, (190, 194, 196)))
-    elif kind == "sniper":
-        _long_rifle(m, P, coal, top)
-    elif kind == "flame":
-        _gas_mask(m, P, top, hx)
-        _flame_gun(m, P, coal, top)
-    elif kind == "mortar":
-        # the mortar carried on the move: tube slung over the shoulder, baseplate on the back
-        m.add(beam((-0.4, 1.5, gz), (4.6, 1.3, gz), 0.7, 0.9, C.gun))
-        m.add(cyl_between((-5.4, -1.0, hip - 0.4), (2.2, 0.4, top + 1.4), 1.2, 8, (168, 172, 166)))
-        m.add(cyl_between((2.0, 0.35, top + 1.3), (2.7, 0.5, top + 1.65), 1.25, 8, P.gun))
-        m.add(cylinder(2.3, 0.7, 10, (104, 108, 104), x=-3.6, y=0.0, z=hip + 1.0))
-        m.add(box_at(-4.0, -1.8, hip - 0.6, -2.8, 1.8, hip + 0.4, P.hazard if coal else P.rust3))
+        m.add(_loft([(lean * 0.45 + 0.2, hip + 2.2, 1.5, 1.72), (lean * 0.5 + 0.2, hip + 2.7, 1.52, 1.75)],
+                    (246, 242, 190)))                                           # reflective band
+    elif kind in ("soldier", "rocket", "mortar") and not coal:                  # bandolier
+        m.add(beam((1.5 + lean, -1.3, hip + 4.1), (1.45, 1.2, hip + 1.4), 0.4, 0.7, (214, 170, 70)))
+    elif kind in ("soldier", "rocket", "mortar"):
+        for y in (-0.75, 0.75):                                                 # pouches
+            m.add(_loft([(1.4, hip + 1.4, 0.45, 0.55), (1.5, hip + 2.5, 0.45, 0.5)], C.pouch, 6, y))
+    # neck and head, a little ahead of the shoulders
+    hx = lean + 0.35
+    m.add(_loft([(lean, top - 0.3, 0.62, 0.62), (hx - 0.05, top + 0.9, 0.55, 0.55)], C.skin, 6))
+    m.add(_loft([(hx + 0.25, top + 0.5, 0.45, 0.4), (hx + 0.15, top + 1.0, 0.95, 0.75),
+                 (hx, top + 1.9, 1.2, 1.02),
+                 (hx - 0.1, top + 2.75, 0.9, 0.8)], C.skin, 8))
+    m.add(box_at(hx + 1.0, -0.17, top + 1.4, hx + 1.4, 0.17, top + 1.9, C.skin))        # nose
+    _headgear(m, P, C, kind, coal, hx, top)
+    _back_load(m, P, C, kind, coal, hip, top)
+    # weapon and arms
+    sleeve = C.skin if not coal and kind in ("soldier", "rocket", "mortar", "mortar_crew") else C.coat
+    if not coal and kind not in ("medic", "engineer", "flame", "sniper"):
+        m.add(_loft([(lean, top - 1.2, 1.1, 0.95), (lean, top - 0.5, 0.95, 0.8),
+                     (lean, top, 0.4, 0.35)], P.plate, 6, -2.25))               # scrap shoulder plate
+    right, left = _weapon(m, P, C, kind, coal, hip, top, lean, stride, aim, kneel)
+    sz = top - 0.75
+    _arm(m, (lean * 0.95, 1.95, sz), right, C, sleeve, (-0.7, 0.75, -0.75))
+    _arm(m, (lean * 0.95, -1.95, sz), left, C, sleeve, (0.0, -0.6, -0.8))
     # (edge lines would turn parts this small black: the sprite gets one outline instead)
-    for p in m.parts:
-        p.outline = False
+    for q in m.parts:
+        q.outline = False
     return m
 
 
-def _headgear(m: Model, P, C, kind: str, coal: bool, hx: float, top: float, htop: float) -> None:
-    """Helmet, hard hat, hood, bandana ... - what tells the trades apart from above."""
+def _headgear(m: Model, P, C, kind: str, coal: bool, hx: float, top: float) -> None:
+    """Helmet, hard hat, hood, bandana ...: what tells the trades apart; the face stays free."""
+    z = top + 2.05
     if kind == "sniper":
-        _sniper_hood(m, P, coal, top, htop, hx)
+        cloth = mix(C.coat, C.coat2, 0.5) if coal else C.coat2
+        m.add(_loft([(hx - 0.95, top + 0.1, 0.85, 1.35), (hx - 0.85, top + 1.6, 0.9, 1.3),
+                     (hx - 0.75, top + 2.3, 0.9, 1.25)], cloth))
+        m.add(_loft([(hx - 0.2, top + 2.3, 1.38, 1.27), (hx - 0.2, top + 2.65, 1.34, 1.24)],
+                    (0, 0, 0), team=True))
+        m.add(_loft([(hx - 0.2, top + 2.65, 1.3, 1.2), (hx - 0.25, top + 3.25, 1.0, 0.95),
+                     (hx - 0.35, top + 3.6, 0.45, 0.45)], cloth))
+        return
+    if kind == "flame":                             # hooded, with a respirator
+        m.add(_loft([(hx - 0.8, top + 0.3, 0.85, 1.25), (hx - 0.6, top + 1.8, 0.95, 1.22),
+                     (hx - 0.55, top + 2.3, 0.95, 1.2)], C.coat))
+        m.add(_loft([(hx - 0.1, top + 2.3, 1.3, 1.18), (hx - 0.1, top + 2.7, 1.24, 1.14)],
+                    (0, 0, 0), team=True))
+        m.add(_loft([(hx - 0.1, top + 2.7, 1.2, 1.1), (hx - 0.15, top + 3.2, 0.95, 0.9),
+                     (hx - 0.2, top + 3.5, 0.45, 0.45)], C.coat))
+        m.add(cyl_between((hx + 0.8, 0.0, top + 1.1), (hx + 1.9, 0.0, top + 0.7), 0.5, 6, C.gun))
+        for y in (-0.45, 0.45):
+            m.add(cyl_between((hx + 0.85, y, top + 1.9), (hx + 1.15, y, top + 1.9), 0.38, 6,
+                              (214, 164, 80), shine=0.8))
         return
     if coal:
-        hcol = {"medic": (238, 236, 226), "engineer": (240, 190, 40)}.get(kind, C.helmet)
-        m.add(cylinder(1.85, 0.4, 10, mix(hcol, (30, 30, 24), 0.35), x=hx - 0.35, z=htop - 0.2))
-        m.add(dome(1.75, 1.6, 10, 2, hcol, x=hx - 0.35, z=htop + 0.1))
+        hcol = {"medic": (240, 238, 230), "engineer": (242, 194, 44)}.get(kind, C.helmet)
+        cx = hx - 0.2
+        m.add(_loft([(cx - 0.75, z - 0.6, 0.75, 1.25), (cx - 0.6, z + 0.1, 0.85, 1.28)], hcol))
+        band = {} if kind == "medic" else dict(team=True)
+        m.add(_loft([(cx, z + 0.1, 1.48, 1.34), (cx, z + 0.45, 1.44, 1.31)],
+                    hcol if kind == "medic" else (0, 0, 0), 10, **band))
+        m.add(_loft([(cx, z + 0.45, 1.36, 1.24), (cx - 0.02, z + 1.05, 1.1, 1.02),
+                     (cx - 0.05, z + 1.5, 0.5, 0.5)], hcol, 10))
+        if kind == "engineer":                      # the hard hat's peak
+            m.add(_loft([(cx + 1.75, z + 0.1, 0.75, 1.0), (cx + 1.7, z + 0.3, 0.7, 0.95)], hcol))
         if kind == "medic":
-            m.add(box_at(hx - 1.5, -0.38, htop + 1.4, hx + 0.8, 0.38, htop + 1.85, P.red))
-            m.add(box_at(hx - 0.73, -1.15, htop + 1.4, hx + 0.03, 1.15, htop + 1.85, P.red))
-            return
-        if kind == "engineer":
-            m.add(box_at(hx + 0.6, -1.7, htop - 0.2, hx + 2.9, 1.7, htop + 0.15, hcol))  # peak
-        else:                                       # goggles pushed up on the helmet
-            m.add(box_at(hx + 0.85, -1.1, htop + 0.35, hx + 1.55, 1.1, htop + 0.95,
-                         (70, 96, 110), shine=0.6))
-        m.add(box_at(hx - 1.7, -0.42, htop + 1.2, hx + 0.5, 0.42, htop + 1.85, (0, 0, 0),
-                     team=True))
+            m.add(box_at(cx - 0.8, -0.25, z + 1.5, cx + 0.7, 0.25, z + 1.65, P.red))
+            m.add(box_at(cx - 0.3, -0.75, z + 1.5, cx + 0.2, 0.75, z + 1.65, P.red))
         return
-    # Raiders: head wrap, goggles and something of their own
-    if kind == "medic":
-        m.add(box_at(hx - 1.35, -1.3, top + 1.9, hx + 1.3, 1.3, top + 2.9, (232, 226, 206)))
-        m.add(box_at(hx + 1.3, -0.4, top + 2.0, hx + 1.5, 0.4, top + 2.8, P.red))
-    else:
-        m.add(box_at(hx - 1.35, -1.3, top + 1.9, hx + 1.3, 1.3, top + 2.8, (0, 0, 0), team=True))
-        m.add(beam((hx - 1.2, 0.5, top + 2.3), (hx - 2.8, 0.9, top + 1.1), 0.5, 0.9, (0, 0, 0),
-                   team=True))                      # the knot's tail
-    m.add(box_at(hx + 1.15, -1.1, top + 1.35, hx + 1.6, 1.1, top + 1.95, (66, 60, 56), shine=0.6))
+    # Raiders: hair, a head scarf with a knot, goggles
+    m.add(_loft([(hx - 0.8, top + 0.9, 0.55, 0.95), (hx - 0.65, top + 2.15, 0.7, 1.05)], C.hair))
+    m.add(_loft([(hx - 0.1, top + 2.6, 1.14, 1.0), (hx - 0.15, top + 3.0, 0.85, 0.8),
+                 (hx - 0.2, top + 3.3, 0.35, 0.35)], C.hair))
+    band = dict(color=(232, 226, 206)) if kind == "medic" else dict(color=(0, 0, 0), team=True)
+    m.add(_loft([(hx - 0.1, top + 2.15, 1.28, 1.12), (hx - 0.1, top + 2.6, 1.2, 1.06)], n=8, **band))
+    m.add(_limb((hx - 1.2, 0.3, top + 2.3), (hx - 2.1, 0.6, top + 1.0), 0.4, 0.25, **band))
     if kind == "engineer":                          # welding mask flipped up
-        m.add(box_at(hx + 0.3, -1.4, top + 2.7, hx + 1.9, 1.4, top + 4.1, (96, 98, 98)))
-        m.add(box_at(hx + 1.85, -0.9, top + 3.1, hx + 2.1, 0.9, top + 3.6, (90, 190, 130),
-                     shine=0.6))
-    elif kind not in ("flame", "medic"):            # mohawk
-        for i, h in enumerate((1.2, 1.7, 1.3)):
-            m.add(box_at(hx - 1.3 + i * 0.8, -0.35, top + 2.7, hx - 0.5 + i * 0.8, 0.35,
-                         top + 2.8 + h, (60, 44, 36)))
+        m.add(_loft([(hx + 0.2, top + 2.8, 1.15, 1.05), (hx + 0.5, top + 3.9, 0.9, 0.85)],
+                    (104, 106, 106)))
+        m.add(box_at(hx + 1.2, -0.55, top + 3.1, hx + 1.55, 0.55, top + 3.6, (96, 200, 140), shine=0.6))
+    elif kind == "soldier":                         # a mohawk
+        m.add(hull([(hx + x, y, top + h) for x, h in ((-1.3, 2.4), (0.8, 2.9), (0.5, 3.9), (-0.9, 3.8))
+                    for y in (-0.28, 0.28)], C.hair))
 
 
-def _rifle(m: Model, P, C, coal: bool, x: float, z: float) -> None:
-    """Assault rifle (Coalition) / wood-stocked scrap rifle with a curved magazine."""
-    y = 1.35
-    fur = C.gun if coal else C.wood
-    m.add(beam((x - 1.5, y, z - 0.35), (x + 0.6, y, z), 0.8, 1.3, fur))
-    m.add(beam((x + 0.4, y, z), (x + 3.0, y, z), 0.95, 1.3, C.gun))
-    m.add(beam((x + 2.8, y, z), (x + 4.6, y, z), 0.9, 1.0, C.coat2 if coal else C.wood))
-    m.add(beam((x + 4.4, y, z + 0.1), (x + 6.4, y, z + 0.1), 0.5, 0.55, C.gun))
-    m.add(beam((x + 1.6, y, z - 0.5), (x + (1.9 if coal else 2.5), y, z - 2.0), 0.7, 0.8,
-               (44, 44, 46)))
-    if coal:
-        m.add(box_at(x + 0.9, y - 0.3, z + 0.6, x + 2.4, y + 0.3, z + 1.2, (44, 44, 46)))   # sight
-
-
-def _launcher(m: Model, P, C, coal: bool, z: float) -> None:
-    """Rocket tube on the right shoulder; the Raiders' has the warhead sticking out."""
-    y = 2.1
-    tube = (120, 134, 82) if coal else (168, 88, 48)
-    m.add(cyl_between((-4.6, y, z), (4.4, y, z), 1.2, 8, tube))
-    m.add(cyl_between((-1.4, y, z), (-0.2, y, z), 1.32, 8, (0, 0, 0), team=True))
-    m.add(cyl_between((-5.6, y, z), (-4.6, y, z), 1.75, 8, (72, 72, 70), r1=1.2))
-    if coal:
-        m.add(cyl_between((4.4, y, z), (5.2, y, z), 1.45, 8, (72, 72, 70)))
-        m.add(box_at(1.0, 0.5, z + 0.3, 2.4, 1.2, z + 1.6, (60, 62, 64)))       # sight box
+def _back_load(m: Model, P, C, kind: str, coal: bool, hip: float, top: float) -> None:
+    """What the trade carries on its back."""
+    if kind == "medic":
+        m.add(_loft([(-1.9, hip + 1.2, 0.9, 1.35), (-2.0, hip + 2.6, 1.1, 1.5),
+                     (-1.8, top - 0.3, 0.8, 1.2)], (240, 238, 230)))
+        m.add(box_at(-3.25, -0.3, hip + 1.7, -2.9, 0.3, hip + 3.7, P.red))
+        m.add(box_at(-3.25, -0.95, hip + 2.4, -2.9, 0.95, hip + 3.0, P.red))
+    elif kind == "engineer":                        # tool bag, gas bottle, a big wrench
+        m.add(_loft([(-1.9, hip + 1.2, 0.9, 1.4), (-1.9, hip + 2.8, 1.0, 1.45),
+                     (-1.7, top - 0.6, 0.7, 1.1)], C.pouch))
+        m.add(_limb((-2.9, -0.7, hip + 1.2), (-2.9, -0.7, top - 0.3), 0.6, 0.6,
+                    P.main2 if coal else P.rust3))
+        m.add(_limb((-2.6, 0.8, hip + 1.6), (-3.0, 1.1, top + 1.2), 0.3, 0.3, _STEEL))
+        m.add(cyl_between((-3.0, 0.7, top + 1.6), (-3.0, 1.6, top + 1.6), 0.7, 6, _STEEL))
+    elif kind == "sniper":                          # a camouflage cape with rag tufts
+        cape = mix(C.coat, C.coat2, 0.4)
+        m.add(_loft([(-1.3, hip - 1.6, 1.3, 2.0), (-1.0, hip + 1.5, 1.4, 2.05),
+                     (-0.6, top - 1.0, 1.2, 2.0), (-0.3, top + 0.1, 0.7, 1.1)], cape))
+        for i, (y, z) in enumerate(((-1.2, hip - 0.4), (0.9, hip + 1.0), (-0.5, hip + 2.4),
+                                    (1.3, hip + 3.2), (0.2, hip - 1.2))):
+            m.add(_limb((-2.2, y, z + 0.5), (-2.9, y * 1.1, z - 0.6), 0.55, 0.25,
+                        C.pouch if i % 2 else C.vest))
+    elif kind == "flame":
+        for y in (-0.95, 0.95):
+            m.add(_limb((-2.4, y, hip + 0.9), (-2.4, y, top - 0.1), 0.92, 0.92,
+                        (122, 118, 106) if not coal else P.main2))
+            m.add(cylinder(1.0, 0.7, 8, (0, 0, 0), x=-2.4, y=y, z=hip + 2.4, team=True))
+        m.add(_limb((-3.6, 0.0, hip + 1.6), (-3.6, 0.0, top - 0.8), 0.5, 0.5, P.hazard))
+        m.add(_limb((-2.0, 1.4, hip + 0.8), (0.6, 2.2, hip + 0.9), 0.28, 0.28, P.black))
+    elif kind == "rocket":
+        m.add(_loft([(-1.8, hip + 1.2, 0.8, 1.3), (-1.8, top - 0.8, 0.7, 1.1)], C.pouch))
+        for y in (-1.0, 0.0):                       # spare rockets
+            m.add(_limb((-2.1, y, hip + 1.6), (-2.4, y, top + 0.6), 0.45, 0.45, C.coat2))
+            m.add(cyl_between((-2.4, y, top + 0.6), (-2.6, y, top + 2.0), 0.6, 6, (210, 92, 50),
+                              r1=0.1))
+    elif kind == "mortar":                          # the tube over the shoulder, the baseplate
+        m.add(cyl_between((-4.0, 0.9, hip + 0.4), (1.2, -1.2, top + 2.4), 0.95, 8, (172, 176, 170)))
+        m.add(cyl_between((-2.6, 0.0, hip + 2.2), (-2.0, 0.0, hip + 2.4), 1.7, 10, (112, 116, 112)))
     else:
-        m.add(cyl_between((4.4, y, z), (5.6, y, z), 1.0, 8, (96, 98, 84), r1=1.45))
-        m.add(cyl_between((5.6, y, z), (7.4, y, z), 1.45, 8, (206, 88, 48), r1=0.15))
-    m.add(box_at(1.4, y - 0.4, z - 2.0, 2.2, y + 0.4, z - 1.0, C.gun))          # grip
+        m.add(_loft([(-1.7, hip + 1.4, 0.8, 1.25), (-1.8, hip + 2.8, 1.0, 1.35),
+                     (-1.6, top - 0.7, 0.7, 1.05)], C.pouch if coal else C.vest))
+        m.add(_limb((-1.8, -1.2, top - 0.5), (-1.8, 1.2, top - 0.5), 0.6, 0.6,
+                    C.coat2 if coal else (172, 70, 46)))                        # bedroll
+
+
+def _weapon(m: Model, P, C, kind: str, coal: bool, hip: float, top: float, lean: float,
+            stride: float, aim: bool, kneel: bool):
+    """The weapon in its carrying or firing position; returns the (right, left) hand."""
+    def line(p, q):
+        """Points along the gun from the butt ``p`` towards ``q``: (distance, drop below)."""
+        ax = [q[i] - p[i] for i in range(3)]
+        ln = math.sqrt(sum(c * c for c in ax))
+        return lambda t, dz=0.0: (p[0] + ax[0] * t / ln, p[1] + ax[1] * t / ln,
+                                  p[2] + ax[2] * t / ln + dz)
+    if kind == "rocket":                            # tube on the right shoulder
+        z, y = top + 0.75, 1.75
+        tube = (128, 142, 88) if coal else (172, 94, 54)
+        at = line((-4.6, y, z), (4.4, y, z)) if aim else line((-4.4, y + 0.3, z - 1.2), (4.2, y - 0.3, z + 1.2))
+        m.add(cyl_between(at(0.0), at(9.0), 0.85, 8, tube))
+        m.add(cyl_between(at(-0.9), at(0.0), 1.3, 8, (76, 76, 74), r1=0.85))
+        m.add(cyl_between(at(3.0), at(4.0), 0.97, 8, (0, 0, 0), team=True))
+        if coal:
+            m.add(cyl_between(at(9.0), at(9.8), 1.1, 8, (76, 76, 74)))
+            m.add(box_at(at(6.2)[0], 0.5, at(6.2)[2], at(7.4)[0], 1.0, at(6.2)[2] + 1.1, C.gun))
+        else:
+            m.add(cyl_between(at(9.0), at(10.0), 0.75, 8, (110, 112, 96), r1=1.1))
+            m.add(cyl_between(at(10.0), at(11.6), 1.1, 8, (210, 92, 50), r1=0.12))
+        return at(6.4, -1.3), at(7.8, -1.0)
+    if kind == "medic":
+        if aim:
+            hand = (4.0, 0.2, top - 0.9)
+            m.add(beam((3.8, 0.2, top - 0.3), (5.3, 0.2, top - 0.3), 0.45, 0.6, C.gun))
+            return hand, (3.7, -0.2, top - 1.1)
+        sw = stride * 2.2                           # kit in one hand, the other arm swings
+        right = (0.5 + sw, 2.6, hip + 0.6)
+        m.add(_loft([(right[0], right[2] - 2.9, 1.3, 0.6), (right[0], right[2] - 0.8, 1.2, 0.55)],
+                    (240, 238, 230), 8, right[1] + 0.1))
+        m.add(box_at(right[0] - 0.25, right[1] + 0.6, right[2] - 2.6, right[0] + 0.25, right[1] + 0.85,
+                     right[2] - 1.1, P.red))
+        m.add(box_at(right[0] - 0.75, right[1] + 0.6, right[2] - 2.1, right[0] + 0.75, right[1] + 0.85,
+                     right[2] - 1.6, P.red))
+        return right, (0.7 - sw, -2.5, hip + 0.4)
+    if kind == "mortar_crew":                       # a shell ready for the tube
+        m.add(_limb((2.9, 0.0, hip + 2.6), (3.5, 0.0, hip + 4.1), 0.62, 0.3, (150, 154, 104)))
+        return (2.7, 0.7, hip + 2.9), (2.7, -0.7, hip + 2.9)
+    if kind == "flame":                             # at the hip, always ready
+        z = hip + 2.5
+        at = line((-0.2, 1.5, z), (7.4, 0.9, z + (0.0 if aim else -0.5)))
+        m.add(cyl_between(at(0.0), at(5.6), 0.4, 6, C.gun))
+        m.add(cyl_between(at(2.6), at(5.2), 0.65, 8, P.metal if coal else P.rust3))
+        m.add(cyl_between(at(5.6), at(7.0), 0.45, 8, _STEEL, r1=0.75))
+        tip = at(6.8, -1.1)
+        m.add(box(0.5, 0.5, 0.45, (255, 150, 40), x=tip[0], y=tip[1], z=tip[2], emissive=True))
+        return at(1.0, -0.4), at(3.6, -0.5)
+    long = kind == "sniper"
+    if aim or (long and kneel):                     # at the shoulder, eye behind the sight
+        z = top + (0.35 if not long else 0.1)
+        at = line((lean + 0.5, 1.05, z - 0.15), (lean + 7.0, 0.7, z))
+    else:                                           # low ready, slantwise across the body
+        at = line((lean + 0.4, 2.0, top - 1.0), (lean + 4.2, -1.5, hip + (0.6 if long else 1.2)))
+    ln = {"soldier": 5.9, "sniper": 7.0}.get(kind, 4.4)
+    m.add(beam(at(-0.4, -0.25), at(1.4), 0.6, 1.0, C.gun if coal and not long else C.wood))
+    m.add(beam(at(1.2), at(ln * 0.55), 0.7, 0.95, C.gun))
+    m.add(beam(at(ln * 0.5), at(ln * 0.75), 0.65, 0.75, C.coat2 if coal else C.wood))
+    m.add(beam(at(ln * 0.7, 0.1), at(ln, 0.1), 0.4, 0.45, C.gun))
+    if long:
+        m.add(cyl_between(at(1.6, 0.85), at(4.0, 0.85), 0.36, 6, (44, 46, 50)))
+        m.add(cyl_between(at(4.0, 0.85), at(4.5, 0.85), 0.5, 6, (90, 130, 150), shine=0.6))
+    else:
+        m.add(beam(at(2.1, -0.4), at(2.4 if coal else 2.9, -1.7), 0.5, 0.65, (44, 44, 46)))
+    return at(1.5, -0.7), at(ln * 0.62, -0.6)
 
 
 def _mortar_deployed(f, P, crew: bool = True, sandbags: bool = True, raise_t: float = 1.0
@@ -633,110 +703,7 @@ def _mortar_seat(f, P) -> Model:
     return _humanoid(f, P, "soldier", kneel=True).move(-0.8, 3.6, 0.0)
 
 
-def _sidearm(m: Model, P, x: float, y: float, z: float) -> None:
-    """Pistol held forward at (x, y, z) (medic / engineer)."""
-    m.add(beam((x, y, z), (x + 2.0, y, z), 0.55, 0.75, P.gun))
-    m.add(box_at(x - 0.1, y - 0.3, z - 1.1, x + 0.5, y + 0.3, z - 0.2, P.gun))
-
-
-def _tool_pack(m: Model, P, coal: bool, hip: float, top: float) -> None:
-    """Engineer's tool pack: box, welding gas bottle, wrench handle, cable."""
-    m.add(box_at(-2.9, -1.8, hip + 0.9, -1.3, 1.8, top - 0.2, P.dark if coal else P.cloth))
-    tank = P.main2 if coal else P.rust3
-    m.add(cyl_between((-3.4, -1.0, hip + 0.6), (-3.4, -1.0, top + 0.9), 0.75, 6, tank))
-    m.add(cylinder(0.4, 0.5, 6, P.metal2, x=-3.4, y=-1.0, z=top + 0.9))
-    m.add(beam((-3.2, 1.1, hip + 1.6), (-3.9, 1.4, top + 1.6), 0.45, 0.45, P.metal2))
-    m.add(box_at(-4.4, 0.9, top + 1.3, -3.4, 2.0, top + 2.0, P.metal2))       # wrench jaw
-    m.add(cyl_between((-3.0, 0.0, hip + 1.1), (-3.0, 0.0, hip + 2.0), 1.1, 8, P.black))
-    m.add(box_at(-2.0, -1.9, hip + 0.3, -0.6, -1.5, hip + 1.5, P.hazard))     # belt pouch
-
-
-def _ghillie(m: Model, P, coal: bool, hip: float, top: float) -> None:
-    """Sniper's camouflage cape over the back (Raiders: a dusty poncho)."""
-    camo = mix(P.main, P.khaki, 0.45) if coal else P.cloth
-    camo2 = mix(P.main, P.dark, 0.5) if coal else mix(P.cloth, P.khaki, 0.5)
-    m.add(tapered_box(1.6, 5.0, 1.2, 4.2, top - hip + 0.2, camo, x=-1.9, z=hip - 0.2))
-    for i, (y, z) in enumerate(((-1.6, hip + 1.0), (0.9, hip + 2.4), (-0.4, top - 0.8),
-                                (1.7, hip + 0.4))):
-        col = camo2 if i % 2 else camo
-        m.add(hull([(-2.6, y - 0.9, z), (-2.6, y + 0.9, z), (-3.4, y, z + 0.4),
-                    (-2.6, y, z + 1.5), (-2.2, y, z - 0.6)], col))
-
-
-def _sniper_hood(m: Model, P, coal: bool, top: float, htop: float, hx: float = 0.0) -> None:
-    """Boonie hat with scrim (Coalition) / team-coloured head wrap (Raiders)."""
-    h = Model()
-    if coal:
-        camo = mix(P.main, P.khaki, 0.45)
-        h.add(cylinder(2.3, 0.25, 10, camo, z=htop - 0.1))                  # brim
-        h.add(frustum(1.6, 1.3, 1.3, 8, camo, z=htop))
-        h.add(box_at(-0.3, -1.65, htop + 0.4, 0.3, 1.65, htop + 0.8, (0, 0, 0), team=True))
-        for a in (0.6, 2.3, 4.0, 5.3):
-            h.add(beam((2.0 * math.cos(a), 2.0 * math.sin(a), htop),
-                       (2.6 * math.cos(a), 2.6 * math.sin(a), htop - 0.9), 0.5, 0.3,
-                       mix(P.main, P.dark, 0.5)))
-    else:
-        h.add(box_at(-1.25, -1.15, top + 1.6, 1.1, 1.15, top + 2.8, (0, 0, 0), team=True))
-        h.add(box_at(-1.3, -0.5, top + 1.0, -0.9, 0.5, top + 1.9, (0, 0, 0), team=True))
-        h.add(box_at(-0.8, -1.0, top + 0.5, 1.3, 1.0, top + 1.2, P.cloth))   # face scarf
-    h.add(box_at(1.05, -0.9, top + 1.25, 1.35, 0.9, top + 1.65, (40, 40, 40), shine=0.6))
-    m.add(h.move(hx, 0.0, 0.0))
-
-
-def _long_rifle(m: Model, P, coal: bool, top: float) -> None:
-    """Long-barrelled scoped rifle shouldered on the right side (+y)."""
-    z = top - 1.6
-    stock = P.gun if coal else P.wood
-    m.add(box_at(-1.8, 1.0, z - 1.0, 0.4, 1.8, z + 0.3, stock))
-    m.add(beam((0.2, 1.4, z), (7.6, 1.4, z - 0.15), 0.55, 0.7, P.gun))
-    m.add(box_at(7.1, 1.12, z - 0.5, 7.9, 1.68, z + 0.2, P.gun))             # muzzle brake
-    scope = P.black if coal else (150, 120, 60)
-    m.add(cyl_between((0.6, 1.4, z + 0.9), (3.6, 1.4, z + 0.9), 0.5, 6, scope))
-    m.add(cyl_between((3.6, 1.4, z + 0.9), (4.3, 1.4, z + 0.95), 0.7, 6, scope, shine=0.6))
-    m.add(beam((5.6, 1.4, z - 0.3), (6.4, 1.0, z - 1.6), 0.3, 0.3, P.gun))     # bipod
-    m.add(beam((5.6, 1.4, z - 0.3), (6.4, 1.8, z - 1.6), 0.3, 0.3, P.gun))
-
-
-def _fuel_tanks(m: Model, P, coal: bool, hip: float, top: float) -> None:
-    """Flamethrower backpack: two fuel tanks (team band) with a pressure
-    bottle between them, a valve block and the hose to the flame gun."""
-    tank = (104, 100, 90) if not coal else P.main2
-    for y in (-1.3, 1.3):
-        m.add(cylinder(1.25, top - hip + 0.9, 6, tank, x=-3.2, y=y, z=hip - 0.2))
-        m.add(cylinder(1.3, 0.7, 6, (0, 0, 0), x=-3.2, y=y, z=hip + 1.6, team=True))
-        m.add(cylinder(1.3, 0.35, 6, P.hazard, x=-3.2, y=y, z=top - 1.0))
-    m.add(cylinder(0.75, top - hip - 0.6, 6, P.metal2, x=-4.4, y=0.0, z=hip + 0.4))
-    m.add(box_at(-3.9, -0.6, top + 0.5, -2.6, 0.6, top + 1.4, P.gun))          # valve
-    # hose: tank bottom -> hip -> the gun's grip
-    m.add(cyl_between((-3.0, 1.3, hip - 0.1), (-0.6, 2.4, hip + 0.6), 0.45, 4, P.black))
-    m.add(cyl_between((-0.6, 2.4, hip + 0.6), (1.0, 1.9, top - 2.9), 0.45, 4, P.black))
-
-
-def _gas_mask(m: Model, P, top: float, hx: float = 0.0) -> None:
-    """Respirator with a filter canister and round goggles (flame trooper)."""
-    h = Model()
-    h.add(box_at(1.0, -0.75, top + 0.7, 1.75, 0.75, top + 1.5, P.gun))
-    h.add(cyl_between((1.7, 0.0, top + 1.0), (2.6, 0.0, top + 0.6), 0.6, 6, P.black))
-    for y in (-0.55, 0.55):
-        h.add(cyl_between((1.1, y, top + 1.85), (1.5, y, top + 1.85), 0.42, 6,
-                          (200, 150, 70), shine=0.8))
-    m.add(h.move(hx, 0.0, 0.0))
-
-
-def _flame_gun(m: Model, P, coal: bool, top: float) -> None:
-    """Flame gun held at the hip: a tube with a heat shroud, a flared
-    nozzle and a glowing pilot light."""
-    z = top - 2.4
-    m.add(cyl_between((-0.6, 1.5, z + 0.2), (5.6, 1.3, z - 0.1), 0.5, 6, P.gun))
-    shroud = P.metal if coal else P.rust3
-    m.add(cyl_between((1.6, 1.42, z + 0.1), (4.8, 1.33, z - 0.05), 0.8, 8, shroud))
-    m.add(cyl_between((5.6, 1.3, z - 0.1), (6.9, 1.28, z - 0.15), 0.55, 8, P.metal2, r1=0.85))
-    m.add(box_at(0.4, 1.1, z - 1.3, 1.1, 1.8, z - 0.1, P.gun))                # grip
-    m.add(box_at(3.0, 1.0, z - 1.0, 3.6, 1.7, z - 0.2, P.gun))                # fore grip
-    m.add(box(0.5, 0.5, 0.45, (255, 150, 40), x=6.6, y=1.28, z=z - 1.0, emissive=True))
-
-
-_INFANTRY_SCALE = 1.25  # figures slightly larger than life for readability
+_INFANTRY_SCALE = 1.3  # figures slightly larger than life for readability
 
 
 #: how a soldier stands while it shoots: the variant ``aim`` (kneeling or braced)
@@ -747,9 +714,9 @@ def _infantry(f, P, kind) -> UnitModel:
     k = _INFANTRY_SCALE
     # the sniper kneels when standing still (its usual, hidden firing stance)
     body = _humanoid(f, P, kind, kneel=kind == "sniper").scale(k)
-    walk = [_humanoid(f, P, kind, 0.55).scale(k), _humanoid(f, P, kind, -0.55).scale(k)]
-    mx, mz = {"soldier": (6.9, 10.1), "rocket": (6.0, 9.2), "medic": (5.0, 8.9),
-              "engineer": (5.1, 10.1), "sniper": (7.9, 6.6), "flame": (7.0, 8.1)}[kind]
+    walk = [_humanoid(f, P, kind, 0.5).scale(k), _humanoid(f, P, kind, -0.5).scale(k)]
+    mx, mz = {"soldier": (7.3, 12.6), "rocket": (5.2, 10.2), "medic": (5.4, 11.9),
+              "engineer": (5.8, 12.6), "sniper": (7.6, 9.5), "flame": (6.9, 9.7)}[kind]
     variants = {}
     if kind != "sniper":
         variants["aim"] = _humanoid(f, P, kind, kneel=kind in _AIM_KNEEL, aim=True).scale(k)
@@ -923,7 +890,7 @@ def _mortar_team(f, P) -> UnitModel:
     soldier seated beside the tube."""
     k = _INFANTRY_SCALE
     body = _humanoid(f, P, "mortar").scale(k)
-    walk = [_humanoid(f, P, "mortar", 0.55).scale(k), _humanoid(f, P, "mortar", -0.55).scale(k)]
+    walk = [_humanoid(f, P, "mortar", 0.5).scale(k), _humanoid(f, P, "mortar", -0.5).scale(k)]
     deploy = Model([_mortar_deployed(f, P, crew=False, sandbags=False, raise_t=0.4),
                     _humanoid(f, P, "mortar_crew").move(-3.0, -2.0, 0.0)]).scale(k)
     fort = _mortar_deployed(f, P).scale(k)

@@ -665,14 +665,15 @@ def _order_parts(comp: _Compiled, projs, yaw: float) -> List[int]:
 
 def render(model: Model, yaw: float = 0.0, team_color: Optional[Sequence[int]] = None,
            scale: float = 1.0, ss: int = 2, outline: bool = True, pad: int = 2,
-           tint: Optional[Tuple[Sequence[int], float]] = None
+           tint: Optional[Tuple[Sequence[int], float]] = None, gain: float = 1.0
            ) -> Tuple[pygame.Surface, Tuple[int, int]]:
     """Render a model rotated by ``yaw`` (radians, about z).
 
     Returns ``(surface, (ax, ay))``: blit the surface at the projected screen
     position of the model origin plus the anchor. ``scale`` magnifies the
     model (icons), ``ss`` is the supersampling factor and ``tint`` an
-    optional ``(rgb, amount)`` blend applied to every face colour.
+    optional ``(rgb, amount)`` blend applied to every face colour; ``gain``
+    brightens the light (foot soldiers).
     """
     comp = model.compiled()
     if not comp.parts:
@@ -727,7 +728,7 @@ def render(model: Model, yaw: float = 0.0, team_color: Optional[Sequence[int]] =
                 if df > 0:
                     inten += FILL_K * df
                 # cheap contact occlusion: faces near the ground are darker
-                inten *= 0.80 + 0.20 * min(1.0, max(0.0, fzc) / 9.0)
+                inten *= (0.80 + 0.20 * min(1.0, max(0.0, fzc) / 9.0)) * gain
                 spec = 0.0
                 if cp.shine:
                     dh = nx * hx + ny * hy + nz * hz

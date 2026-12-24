@@ -837,6 +837,9 @@ class SpriteBank:
     #: the 8 drag directions); corners / junctions render on first use
     WARM_WALL_MASKS = (0, 1, 2, 4, 8, 16, 32, 64, 128, 0x11, 0x22, 0x44, 0x88)
     WRECK_ROTATIONS = 8
+    #: foot soldiers: alpha of the outline, brightness of the light (section 104)
+    TROOP_EDGE = 60
+    TROOP_GAIN = 1.3
     #: the warmup renders every SHIP_WARM_STEP-th heading of a ship (section 57)
     SHIP_WARM_STEP = 4
     ICON_SIZE = (96, 64)
@@ -945,8 +948,11 @@ class SpriteBank:
         key = self._tk(key, faction, color)
         edge = 45 if variant in ("dug", "crawl1", "crawl2") else 120    # melts into the sand
         ss = 4 if um.walk else 2            # (figures this small need the finer sampling)
+        gain = 1.0
+        if um.walk and role != "sand_mutant":   # ... more light and a thin edge (section 104)
+            edge, gain = self.TROOP_EDGE, self.TROOP_GAIN
         return self._cached_rot(key, self.rot_index(angle), self.ROTATIONS,
-                                lambda a: outlined(render(model, a, col, ss=ss), edge))
+                                lambda a: outlined(render(model, a, col, ss=ss, gain=gain), edge))
 
     def ship_water(self, faction: str, role: str, angle: float, mode: str = "idle",
                    phase: int = 0) -> Optional[Sprite]:
@@ -1739,14 +1745,16 @@ class SpriteBank:
                 step = self.SHIP_WARM_STEP if um.waterline else 1
                 for i in range(0, n, step):
                     a = i * _TWO_PI / n
-                    for fr in frames:
-                        jobs.append(lambda f=f, r=role, a=a, fr=fr: self.unit_body(f, r, a, fr))
+                    for fr in frames:       # walking poses: every 2nd heading (~2 ms each)
+                        if not (fr and i % 2):
+                            jobs.append(lambda f=f, r=role, a=a, fr=fr: self.unit_body(f, r, a, fr))
                     for var in um.variants:
                         if var in um.lazy_variants:
                             continue        # short transitions render on demand
                         jobs.append(lambda f=f, r=role, a=a, v=var:
                                     self.unit_body(f, r, a, 0, v))
-                    jobs.append(lambda f=f, r=role, a=a: self.unit_shadow(f, r, a))
+                    if not (um.walk and i % 2):     # (foot soldiers: like the poses)
+                        jobs.append(lambda f=f, r=role, a=a: self.unit_shadow(f, r, a))
                     if um.turret is not None:
                         jobs.append(lambda f=f, r=role, a=a: self.unit_turret(f, r, a))
                     for var in um.turret_variants:
