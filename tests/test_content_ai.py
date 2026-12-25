@@ -115,10 +115,13 @@ def test_ai_builds_the_new_buildings(request, which):
 def test_ai_trains_and_uses_heavy_helicopters(request, which):
     duel = request.getfixturevalue(which)
     for pid in (0, 1):
-        assert duel.trained[pid]["heavy_heli"] >= 1, duel.summary()
-    bombers = [pid for pid in (0, 1)
-               if duel.ais[pid].bomb_runs >= 1 and duel.events[pid]["bomb_drop"] >= 1]
-    assert len(bombers) == 2, duel.summary()
+        # (only the Coalition has the Atlas; the Raiders bomb with their airfield's planes)
+        if duel.world.players[pid].faction == "coalition":
+            assert duel.trained[pid]["heavy_heli"] >= 1, duel.summary()
+            assert duel.ais[pid].bomb_runs >= 1, duel.summary()
+        else:
+            assert duel.trained[pid]["heavy_heli"] == 0, duel.summary()
+        assert duel.events[pid]["bomb_drop"] >= 1, duel.summary()
 
 
 def test_hard_ai_uses_every_ability(duel_hard):
@@ -126,12 +129,16 @@ def test_hard_ai_uses_every_ability(duel_hard):
     for pid in (0, 1):
         ai = duel.ais[pid]
         assert duel.trained[pid]["rocket_truck"] >= 3, duel.summary()
-        assert ai.salvos >= 3 and duel.events[pid]["salvo"] >= 3, duel.summary()
+        coalition = duel.world.players[pid].faction == "coalition"
+        # (the Raiders' Screamer fires salvos, the Coalition's Longbow single rockets)
+        if not coalition:
+            assert ai.salvos >= 3 and duel.events[pid]["salvo"] >= 3, duel.summary()
         # salvos are aimed at enemies, not at empty ground
         assert duel.salvo_hits[pid] >= duel.events[pid]["salvo"] * 0.7, duel.summary()
         assert ai.repairs >= 2 and duel.events[pid]["repair_finished"] >= 1, duel.summary()
         assert duel.events[pid]["reloaded"] >= 1, duel.summary()        # bombers rearm
-        assert duel.trained[pid]["heavy_heli"] >= 2, duel.summary()
+        if coalition:
+            assert duel.trained[pid]["heavy_heli"] >= 2, duel.summary()
         assert duel.built[pid]["flak_tower"] >= 2, duel.summary()      # enemy air seen
 
 

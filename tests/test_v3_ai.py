@@ -168,8 +168,9 @@ def test_ai_trains_and_uses_the_new_units(request, which):
         assert tr["harvester"] >= 1, duel.summary()          # (from the factory)
         ev = duel.events[pid]
         assert ev["recon"] >= 2, duel.summary()
-        assert ev["fortify"] >= 1, duel.summary()            # artillery / siege trucks
-        assert ev["landed"] >= 1, duel.summary()             # helicopters rearm on pads
+        if duel.world.players[pid].faction == "coalition":   # (only it has these units)
+            assert ev["fortify"] >= 1, duel.summary()        # artillery
+            assert ev["landed"] >= 1, duel.summary()         # helicopters rearm on pads
     both = [duel.events[0][k] + duel.events[1][k] for k in V3_EVENTS]
     ev = dict(zip(V3_EVENTS, both))
     assert ev["mark"] >= 1 and ev["field_repaired"] >= 1, duel.summary()
@@ -369,7 +370,7 @@ def test_easy_ai_leaves_the_power_alone():
 
 
 def test_research_follows_what_the_ai_owns():
-    w, ai, hq = _setup()
+    w, ai, hq = _setup(faction="raiders")        # AI player 1: Iron Coalition
     p = w.players[1]
     sc = _place(w, 1, "science_center", hq.tx - 8, hq.ty - 6)
     _place(w, 1, "power_plant", hq.tx + 5, hq.ty)
@@ -382,7 +383,8 @@ def test_research_follows_what_the_ai_owns():
     assert ai._wanted_upgrades()[0] == "cannon_150mm"
     p.oil = 500.0
     ai._manage_research(w.buildings_of(1))
-    assert sc.research is None and ai.research_save == 1500.0
+    cost = data.upgrade_def("coalition", "cannon_150mm").cost
+    assert sc.research is None and ai.research_save == cost
     p.oil = 5000.0
     ai._manage_research(w.buildings_of(1))
     assert sc.research is not None and sc.research["id"] == "cannon_150mm"
@@ -415,6 +417,7 @@ def test_snipers_and_engineers_are_trained_but_capped():
     # (snipers are Coalition-only since the faction update: AI player 1 plays it)
     w, ai, hq = _setup(faction="raiders")
     bar = _place(w, 1, "barracks", hq.tx + 6, hq.ty + 5)
+    _place(w, 1, "com_station", hq.tx - 7, hq.ty + 2)      # (snipers need it)
     w.time = 600.0
     producers = [b for b in w.buildings_of(1) if b.complete and b.defn.produces]
     picks = Counter()

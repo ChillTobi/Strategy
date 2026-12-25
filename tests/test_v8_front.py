@@ -85,13 +85,6 @@ def test_new_commands_have_keys_cursors_and_free_grid_keys():
     assert ABILITY_KEYS["stop_fire"] == pygame.K_w and ABILITY_KEY_NAMES["stop_fire"] == "W"
     assert ABILITY_KEYS["designate"] == pygame.K_d and ABILITY_KEY_NAMES["designate"] == "D"
     assert ABILITY_KEY_NAMES["launch_designated"] == "E"
-    # one key per unit command (F is shared by salvo / fortify only; DELIVER URANIUM
-    # shares H with DETONATE: no bulldozer plants charges - section 46)
-    unit_cmds = [a for a in ABILITY_ORDER
-                 if a not in ("recon", "power", "sell", "fortify", "detect", "tanker",
-                              "deliver_uranium", "shipmode")]
-    keys = [ABILITY_KEYS[a] for a in unit_cmds]
-    assert len(keys) == len(set(keys))
     # every construction menu has a grid key per entry; the bulldozer's own
     # commands (REPAIR, RAM / ATTACK, SELL) do not collide with them
     assert len(set(BUTTON_KEYS)) == len(BUTTON_KEYS) == len(BUTTON_KEY_NAMES)
@@ -105,6 +98,22 @@ def test_new_commands_have_keys_cursors_and_free_grid_keys():
     assert "designate" in TARGET_MODES and TARGET_CURSORS["designate"] in CURSORS
     surf, hot = _make_cursor("designate")
     assert surf.get_width() > 8 and 0 <= hot[0] < surf.get_width()
+
+
+def test_no_unit_has_two_commands_on_one_key(app):  # noqa: F811
+    """Commands may share a key (GUN RUN and FIRE ON SIGHT: V), but never on the
+    same unit: the key would only reach the first of the two buttons."""
+    g = app.top
+    x, y = near_hq(g.world, 5, 6)
+    for (faction, role) in data.UNITS:
+        if not data.unit_available(faction, role):
+            continue
+        u = g.world.spawn_unit(0, role, x, y)
+        u.faction = faction
+        cmds = g.hud._abilities("unit", u)
+        keys = [ABILITY_KEYS[c] for c in cmds]
+        assert len(keys) == len(set(keys)), (faction, role, cmds)
+        g.world.kill(u)
 
 
 # ---------------------------------------------------------------------------

@@ -145,7 +145,10 @@ BUILDING_RISE: Dict[Tuple[str, str], Tuple[float, float]] = {
     ("coalition", "oil_reservoir"): (10, 12), ("raiders", "oil_reservoir"): (10, 12),
     # harbor and sea oil rig (section 45; measured from the sprites)
     ("coalition", "harbor"): (12, 14), ("raiders", "harbor"): (12, 14),
-    ("coalition", "sea_oil_rig"): (17, 18), ("raiders", "sea_oil_rig"): (17, 18),
+    ("coalition", "sea_oil_rig"): (28, 18), ("raiders", "sea_oil_rig"): (28, 18),
+    # airfield and sea wall (measured from the sprites; the wall stays inside its tile)
+    ("coalition", "airfield"): (24, 20), ("raiders", "airfield"): (24, 20),
+    ("coalition", "sea_wall"): (0, 0), ("raiders", "sea_wall"): (0, 0),
     # neutral fortified ruins (section 22)
     ("coalition", "garrison_low"): (18, 16), ("raiders", "garrison_low"): (18, 16),
     ("coalition", "garrison_mid"): (29, 21), ("raiders", "garrison_mid"): (29, 21),

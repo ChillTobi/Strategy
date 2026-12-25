@@ -212,6 +212,8 @@ def test_the_info_panel_and_the_model_show_the_rockets_not_the_chin_gun():
     # the model: the chin gun comes off, rocket pods go on
     um = models.unit_model("coalition", "light_heli")
     assert "td" in um.variants
-    assert WorldRenderer._body_variant(None, h) == "td"
+    view = WorldRenderer.__new__(WorldRenderer)      # (no screen needed for this)
+    view.world, view.anim_time = w, 0.0
+    assert view._body_variant(h) == "td"
     w.cmd_td_mode([h.id], False)
-    assert WorldRenderer._body_variant(None, h) == ""
+    assert view._body_variant(h) == ""

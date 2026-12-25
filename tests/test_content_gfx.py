@@ -119,7 +119,7 @@ def test_new_models_differ_between_factions():
 
 def test_old_roles_keep_their_simple_models():
     um = models.unit_model("coalition", "light_heli")
-    assert um.rotors == [um.rotor] and um.variants == {} and um.extra_rotors == []
+    assert um.rotors == [um.rotor] and set(um.variants) == {"td"} and um.extra_rotors == []
     bm = models.building_model("raiders", "light_tower")
     assert bm.spinner is None and bm.tool_points == []
 
