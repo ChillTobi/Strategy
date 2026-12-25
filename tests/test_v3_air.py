@@ -156,7 +156,7 @@ def test_ammo_reload_takes_its_time_and_is_slower_on_low_power():
     assert run_until(w, lambda: hawk.ammo == 40, 10)
     assert w.time - t0 == pytest.approx(data.unit_def("coalition", "light_heli").ammo_reload,
                                         abs=0.2)
-    # low power: half speed
+    # low power: a third of the speed (section 114)
     hawk.ammo = 0
     w.players[0].oil = 0
     w.spawn_building(0, "com_station", 20, 2)
@@ -168,8 +168,9 @@ def test_ammo_reload_takes_its_time_and_is_slower_on_low_power():
     w.cmd_land([hawk.id])
     assert run_until(w, lambda: hawk.landed, 20)
     t0 = w.time
-    assert run_until(w, lambda: hawk.ammo == 40, 12)
-    assert w.time - t0 > 6.0
+    assert run_until(w, lambda: hawk.ammo == 40, 20)
+    assert w.time - t0 == pytest.approx(
+        data.unit_def("coalition", "light_heli").ammo_reload / data.LOW_POWER_RESUPPLY_FACTOR, abs=0.3)
 
 
 def test_empty_hawk_without_heliport_hovers_and_waits():

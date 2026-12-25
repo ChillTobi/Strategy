@@ -36,6 +36,7 @@ class Duel:
         self.destroyed = []                 # destroyed events (with time)
         self.hq_pos = [(b.x, b.y) for b in (self.hq(0), self.hq(1))]
         self.snapshot = None                # mid-game save data
+        self.found_enemy = [None, None]     # time an enemy building was first known
 
     def hq(self, pid):
         return next((b for b in self.world.buildings_of(pid) if b.role == "main_building"), None)
@@ -57,6 +58,8 @@ class Duel:
         for pid, ai in enumerate(self.ais):
             if self.first_wave[pid] is None and ai.attacks_launched:
                 self.first_wave[pid] = now
+            if self.found_enemy[pid] is None and ai.known_buildings:
+                self.found_enemy[pid] = now
 
     def run(self, minutes, snapshot_at=None):
         for i in range(int(round(minutes * 60 / SIM_DT))):
@@ -141,8 +144,9 @@ def test_ai_attacks_the_enemy_base(request, which):
     duel = request.getfixturevalue(which)
     for pid in (0, 1):
         assert duel.ais[pid].attacks_launched >= 1, duel.summary()
-        # it found the enemy (scouting / attacking)
-        assert duel.ais[pid].known_buildings or duel.world.winner == pid
+        # it found the enemy (scouting / attacking); at the end it may know none, when
+        # it has just destroyed all it knew
+        assert duel.found_enemy[pid] is not None, duel.summary()
     near = [duel.units_lost_near_enemy_base(pid) for pid in (0, 1)]
     assert sum(near) >= 3, (near, duel.summary())
     # someone lost buildings to an attack
