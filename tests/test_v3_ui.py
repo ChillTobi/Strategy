@@ -112,7 +112,9 @@ def test_hotkeys_do_not_collide_within_a_panel():
                               "module",
                               # section 89: Fire Bomber / Atlas only, on keys their
                               # panels do not use otherwise (B, V, P)
-                              "gun_run", "barrels", "paradrop")]
+                              "gun_run", "barrels", "paradrop",
+                              # section 118: SMOKE shares N with the building command LAUNCH
+                              "smoke")]
     keys = [ABILITY_KEYS[a] for a in unit_cmds if a != "fortify"]
     assert len(keys) == len(set(keys))
     # building panels: positional buttons + building commands never share a key

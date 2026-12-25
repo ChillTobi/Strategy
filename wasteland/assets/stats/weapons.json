@@ -75,6 +75,17 @@
     "turret": true,
     "homing": false
   },
+  "bastion_mg": {
+    "name": "Roof Machine Gun",
+    "damage": 9,
+    "range": 5.0,
+    "cooldown": 0.25,
+    "warhead": "mg",
+    "projectile": "bullet",
+    "projectile_speed": 950,
+    "turret": true,
+    "secondary": true
+  },
   "rocket_pods": {
     "name": "Twin Rocket Pods",
     "damage": 34,

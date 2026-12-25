@@ -821,6 +821,10 @@ class WorldRenderer:
         # ---- flames of burning fields and burning rigs ----------------------
         self._draw_fire_flames(surf, buildings, ox, oy, amb_dt)
 
+        # ---- smoke clouds (section 118) lie over the ground units ------------
+        if getattr(world, "smokes", None):
+            self._draw_smokes(surf, viewer_pid, ox, oy, vr)
+
         # ---- aircraft ----------------------------------------------------
         air.sort(key=lambda u: u.y)
         for u in air:
@@ -2508,6 +2512,52 @@ class WorldRenderer:
         except (AttributeError, IndexError, KeyError, TypeError):
             return True
         return False
+
+    #: puffs of a smoke cloud, and their sprites by (radius, alpha step)
+    SMOKE_PUFFS = 26
+    _smoke_imgs: Dict[tuple, object] = {}
+
+    @classmethod
+    def _smoke_puff(cls, r: int, level: int):
+        """A soft grey-white puff of radius ``r``; ``level`` 0..8 is its opacity."""
+        img = cls._smoke_imgs.get((r, level))
+        if img is None:
+            img = pygame.Surface((2 * r, 2 * r), pygame.SRCALPHA)
+            for i in range(r, 0, -2):
+                k = 1.0 - i / r
+                shade = int(178 + 44 * k)
+                pygame.draw.circle(img, (shade, shade, shade - 4,
+                                         int(82 * level / 8 * min(1.0, k * 1.9))), (r, r), i)
+            cls._smoke_imgs[(r, level)] = img
+        return img
+
+    def _draw_smokes(self, surf, pid, ox, oy, vr) -> None:
+        """Every visible smoke cloud: slowly drifting puffs that well up from the
+        tank, then thin out (``world.smokes``)."""
+        now = float(self.world.time)
+        for s in self.world.smokes:
+            r = s["radius"]
+            sx, sy = s["x"] + ox, s["y"] + oy - self._lift(s["x"], s["y"])
+            if not (-r - 40 < sx - vr.x < vr.w + r + 40 and -r - 40 < sy - vr.y < vr.h + r + 40):
+                continue
+            if not self._fire_seen(s, pid):
+                continue
+            grow = min(1.0, (now - s["start"]) / 0.9)
+            grow = 1.0 - (1.0 - grow) ** 2
+            fade = min(1.0, max(0.0, (s["until"] - now) / 2.5))
+            level = int(round(8 * fade * (0.4 + 0.6 * grow)))
+            if level <= 0:
+                continue
+            rng = random.Random(int(s["id"]) * 131 + int(s["start"] * 10))
+            for i in range(self.SMOKE_PUFFS):
+                a = i * 2.399963 + rng.uniform(-0.3, 0.3)
+                d = r * 0.86 * math.sqrt((i + 0.5) / self.SMOKE_PUFFS) * grow
+                ph = rng.uniform(0.0, 6.28)
+                size = int(r * rng.uniform(0.26, 0.40) * (0.55 + 0.45 * grow)) // 2 * 2
+                px = sx + math.cos(a) * d + math.sin(now * 0.8 + ph) * 4.0
+                py = sy + math.sin(a) * d + math.cos(now * 0.6 + ph) * 3.0 - 4.0
+                img = self._smoke_puff(max(4, size), level)
+                surf.blit(img, (px - img.get_width() // 2, py - img.get_height() // 2))
 
     def _fire_strength(self, f) -> float:
         fn = getattr(self.world, "fire_strength", None)

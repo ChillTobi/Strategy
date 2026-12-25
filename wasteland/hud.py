@@ -54,7 +54,7 @@ BUTTON_KEY_NAMES = ("Z", "X", "C", "V", "B", "N", "M", "Q", "E", "R", "T", "Y", 
 #: recon for a com station.  Section 14: W is STOP FIRING (artillery / heavy
 #: tank), D the sniper's DESIGNATE (W / D no longer scroll the camera while
 #: such a unit is selected) and E the launcher's TARGET DESIGNATED.
-ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "stop_fire", "fire_mark", "shell", "mark", "clear_mark",
+ABILITY_ORDER = ("attack", "patrol", "stance", "salvo", "fortify", "smoke", "stop_fire", "fire_mark", "shell", "mark", "clear_mark",
                  "designate", "fire_on_sight", "gun_run", "barrels", "mode", "td", "unload", "paradrop", "rearm", "home", "land", "scanner", "repair", "sabotage",
                  "dig", "knife", "remote", "detonate", "tanker", "shipmode", "module", "mine", "dive", "deliver_uranium", "sell_unit", "buy_missile", "launch", "launch_designated", "recon", "detect", "power",
                  "evacuate", "sell", "auto_attack")
@@ -70,6 +70,7 @@ ABILITY_KEYS = {"attack": pygame.K_a, "patrol": pygame.K_o, "salvo": pygame.K_f,
                 "auto_attack": pygame.K_p, "fire_on_sight": pygame.K_v, "stance": pygame.K_COMMA, "dig": pygame.K_i, "knife": pygame.K_y,
                 "detonate": pygame.K_h, "remote": pygame.K_z, "evacuate": pygame.K_q, "tanker": pygame.K_g, "shipmode": pygame.K_g,
                 "module": pygame.K_g,
+                "smoke": pygame.K_n,          # (shared with the missile launcher's)
                 "mine": pygame.K_SEMICOLON, "dive": pygame.K_QUOTE,
                 "deliver_uranium": pygame.K_h,
                 "detect": pygame.K_c, "launch_designated": pygame.K_e,
@@ -81,7 +82,7 @@ ABILITY_KEY_NAMES = {"attack": "A", "patrol": "O", "salvo": "F", "fortify": "F",
                      "recon": "R", "power": "O", "sell": "Del", "fire_mark": "T",
                      "clear_mark": "X", "shell": "/", "stop_fire": "W", "designate": "D", "auto_attack": "P", "fire_on_sight": "V", "stance": ",",
                      "dig": "I", "knife": "Y", "detonate": "H", "remote": "Z",
-                     "evacuate": "Q", "detect": "C", "tanker": "G", "shipmode": "G", "module": "G", "mine": ";", "dive": "'", "deliver_uranium": "H",
+                     "evacuate": "Q", "detect": "C", "tanker": "G", "shipmode": "G", "module": "G", "smoke": "N", "mine": ";", "dive": "'", "deliver_uranium": "H",
                      "launch_designated": "E", "gun_run": "V", "barrels": "B", "paradrop": "P"}
 #: command buttons that start a target mode of the InputController
 TARGET_ABILITIES = ("attack", "patrol", "salvo", "mark", "scanner", "repair", "sabotage",
@@ -574,6 +575,12 @@ def _draw_glyph(surf: pygame.Surface, kind: str, center, col) -> None:
         pygame.draw.arc(surf, dark, hook.inflate(2, 2), math.pi, 2 * math.pi, 5)
         pygame.draw.arc(surf, col, hook, math.pi, 2 * math.pi, 3)
         pygame.draw.line(surf, col, (hook.x + 1, hook.centery), (hook.x + 1, hook.centery - 3), 3)
+        return
+    if kind == "smoke":
+        for dx, dy, r in ((-6, 3, 5), (6, 3, 5), (0, -3, 7), (-1, 4, 5)):    # a cloud
+            pygame.draw.circle(surf, dark, (cx + dx + 1, cy + dy + 1), r + 1)
+        for dx, dy, r in ((-6, 3, 5), (6, 3, 5), (0, -3, 7), (-1, 4, 5)):
+            pygame.draw.circle(surf, col, (cx + dx, cy + dy), r)
         return
     if kind == "mine":
         for k in range(8):                       # a spiked sea mine
@@ -1778,6 +1785,8 @@ class Sidebar:
                 out.add("fortify")
             if world.can_stance(u):
                 out.add("stance")
+            if d.smoke is not None:
+                out.add("smoke")
             if getattr(d, "can_hold_fire", False):
                 out.add("stop_fire")
             if getattr(d, "can_designate", False) or (d.outpost is not None
@@ -1980,6 +1989,8 @@ class Sidebar:
             return [u for u in units if "tanker" in u.defn.abilities]
         if ability == "shipmode":
             return [u for u in units if u.defn.crane]
+        if ability == "smoke":
+            return [u for u in units if u.defn.smoke is not None]
         if ability == "mine":
             return [u for u in units if "mine" in u.defn.abilities and u.ship_module == "mining"]
         if ability == "module":
@@ -2514,6 +2525,18 @@ class Sidebar:
         else:
             b.status, b.status_col = "200 OIL", Theme.TEXT_DIM
 
+    def _refresh_smoke(self, b: ActionButton, units) -> None:
+        """SMOKE (section 118): the Bastion Tank puts a smoke cloud around itself."""
+        b.glyph, b.name = "smoke", "SMOKE"
+        ready = [u for u in units if self.game.world.can_smoke(u)[0]]
+        if ready:
+            b.status, b.status_col = "READY", Theme.GOOD
+        elif units:
+            u = min(units, key=lambda e: e.smoke_cd)
+            b.enabled, b.reason = False, self.game.world.can_smoke(u)[1]
+            b.status, b.status_col = f"{math.ceil(u.smoke_cd)} S", Theme.AMBER
+            b.progress = 1.0 - u.smoke_cd / u.defn.smoke.reload
+
     def _refresh_mine(self, b: ActionButton, units) -> None:
         """MINE (section 51): the Corvette lays a sea mine where it floats (3 per ship)."""
         world = self.game.world
@@ -2912,6 +2935,10 @@ class Sidebar:
         elif b.role == "fortify":
             deployed = all(u.fortify_state in ("deploying", "fortified") for u in units)
             world.cmd_fortify([u.id for u in units], not deployed)
+        elif b.role == "smoke":
+            if not b.enabled or not world.cmd_smoke([u.id for u in units]):
+                refuse(b.reason or "No smoke now")
+                return
         elif b.role == "mine":
             if not b.enabled or not world.cmd_lay_mine([u.id for u in units]):
                 refuse(b.reason or "Cannot lay a mine now")
@@ -3656,6 +3683,14 @@ class Sidebar:
                               "free, slower than a repair station.", T))
             lines.append((f"{key}Also: right-click the target. {cancel}", D))
             return "Repair"
+        if b.role == "smoke":
+            sd = next((u.defn.smoke for u in self._ability_units("smoke")), None) or data.SmokeDef()
+            lines.append((f"A smoke cloud ({sd.radius:g} tiles) around the tank for "
+                          f"{sd.duration:.0f} s: {sd.miss * 100:.0f}% of the enemy shots into it or "
+                          "out of it miss, and enemy ground units inside see only half as "
+                          "far. Your own side is not affected.", T))
+            lines.append((f"{key}Reloads in {sd.reload:.0f} s.", D))
+            return "Smoke"
         if b.role == "mine":
             lines.append(("The Corvette lays a sea mine where it floats: up to 3 per ship, one "
                           "at a time. Mines are invisible to the enemy, blow up under any "

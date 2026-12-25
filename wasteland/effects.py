@@ -109,6 +109,7 @@ _MUZZLE = {
     "rocket_launcher": (6.8, 13.3, 5),
     "buggy_mg": (8.0, 12.0, 4),
     "jeep_mg": (6.0, 12.5, 4),
+    "bastion_mg": (3.0, 16.8, 4),       # (the roof gun of models._heavy)
     "truck_cannon": (13.0, 12.0, 8),
     "aa_cannon": (8.0, 14.0, 5),
     "heavy_cannon": (22.0, 12.4, 10),
@@ -1456,6 +1457,13 @@ class Effects:
             u = self._entity(ev.get("id"))
             src = (u.x, u.y, getattr(u, "z", 0.0) + 12.0) if u is not None else None
             self.intercept(float(ev["x"]), float(ev["y"]), float(ev.get("z", 8.0)), src)
+        elif t == "smoke":              # section 118: a ring of grenades pops
+            for k in range(8):
+                a = k * math.pi / 4 + 0.3
+                gx = float(ev["x"]) + math.cos(a) * float(ev["radius"]) * 0.6
+                gy = float(ev["y"]) + math.sin(a) * float(ev["radius"]) * 0.6
+                self._add(Particle("glow", gx, gy, 6.0, 0.18, 9, "fire", L_GLOW, delay=0.03 * k))
+                self.emit_smoke(gx, gy, 2.0, 6.0, False, 1.6)
         elif t == "flare":
             u = self._entity(ev.get("id"))
             ux, uy, uz = ((u.x, u.y, getattr(u, "z", 40.0)) if u is not None

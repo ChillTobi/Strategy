@@ -160,7 +160,7 @@ _DUCK = 0.6
 _DUCK_TIME = 0.35
 
 #: sound by weapon id (the soldier's rifle, the hawk's chin gun, ...)
-_WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_mg": "mg",
+_WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_mg": "mg", "bastion_mg": "mg",
                  "heli_mg": "heli_mg", "hawk_cannon": "autocannon",
                  "tower_mg": "autocannon", "hq_machine_cannon": "hq_cannon", "aa_cannon": "flak",
                  "ifv_cannon": "hq_cannon", "shell_cannon": "cannon", "boat_cannon": "hq_cannon",
@@ -3342,6 +3342,9 @@ class SoundManager:
                 self.play("crush", 1.0, x, y)
             elif t == "intercept":
                 self.play("zap", 1.0, x, y)
+            elif t == "smoke":
+                self.play("zap", 0.7, x, y)             # (section 118: the grenades pop
+                self.play("fizzle", 1.0, x, y)          # and hiss)
             elif t == "flare":
                 self.play("zap", 0.8, x, y)             # (section 71: a flare pops)
             elif t == "gunship_taxi":

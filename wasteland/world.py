@@ -51,6 +51,8 @@ HELP_RADIUS_UNIT = 12.0
 HELP_COOLDOWN = 2.0
 #: seconds a helper stays out at the fight before it may go back to its post
 HELP_STAY = 6.0
+#: px between a tank and a light vehicle that still count as a collision (section 118)
+RAM_SLACK = 3.0
 #: unguided shells (cannons, artillery): a unit within its body radius + this
 #: (px) of the impact point takes the direct hit
 SHELL_HIT_SLACK = 6.0
@@ -478,6 +480,8 @@ class World(StormMixin, BridgeMixin):
         #: time), "duration" (s), "intensity" (x data.FIRE_DPS, napalm included),
         #: "kind" ("patch" | "barrel" | "rig"), "source" (burning rig id or None)
         self.fires: List[dict] = []
+        #: smoke clouds (section 118): id, pid, x, y, radius, start, until, miss, sight
+        self.smokes: List[dict] = []
         #: target marks of cruise missiles that already hit: they stay visible
         #: ``MISSILE_MARK_AFTER`` s after the impact (not saved)
         self.missile_afterglow: List[dict] = []
@@ -7359,6 +7363,8 @@ class World(StormMixin, BridgeMixin):
         if u.flares_max and u.defn.gunship is None:     # section 102: the Vulture
             out["flares"] = {"left": u.gs_flares, "max": u.flares_max,
                              "next": u.gs_flare_t if u.gs_flares < u.flares_max else 0.0}
+        if d.smoke is not None:             # section 118
+            out["smoke"] = {"left": u.smoke_cd, "total": d.smoke.reload}
         if u.defn.gunship is not None:      # section 71
             gd = u.defn.gunship
             if u.defn.bomber is not None:
@@ -8718,6 +8724,8 @@ class World(StormMixin, BridgeMixin):
         air = e.air_layer
         best = 0.0
         for w in ent.weapons:
+            if w.secondary:
+                continue        # (it does not choose the main gun's target)
             if w.targets_air if air else w.targets_ground:
                 f = data.damage_multiplier(w.warhead, e.armor)
                 if f > best:
@@ -8815,6 +8823,12 @@ class World(StormMixin, BridgeMixin):
                 shell_splash = weapon.splash * data.SHELL_BLAST_RADIUS
         # lobbed weapons fly to where the target was (splash only, no homing)
         aim = target if weapon.homing else None
+        if self.smokes and self._smoke_spoils(shooter, target):
+            # (section 118: it flies wide of a target it can hardly see)
+            a = self.rng.uniform(0.0, 2.0 * math.pi)
+            r = self.rng.uniform(1.5, 2.5) * TILE
+            tx, ty = self.clamp_point(tx + math.cos(a) * r, ty + math.sin(a) * r)
+            aim = None
         # friendly fire on purpose (force attack on an own entity, section 13)
         force = self.allied(target.owner, shooter.owner)
         if aim is None:
@@ -10386,6 +10400,8 @@ class World(StormMixin, BridgeMixin):
             self._separate_ships(ships, dt)
         if self.fires:
             self._update_fires(dt)
+        if self.smokes:
+            self._update_smokes()
         if self.charges:
             self._tick_charges(dt)
         if self.sites:
@@ -10592,6 +10608,8 @@ class World(StormMixin, BridgeMixin):
                 continue
             reach_base = v.radius
             for e in self._query(v.x, v.y, reach_base + TILE):
+                if v.defn.ram_light > 0.0 and self._ram_light(v, e, mdx, mdy):
+                    continue
                 if (e.kind != "unit" or not e.alive or not e.is_infantry or e.is_air
                         or e.chute_t > 0.0 or self.allied(e.owner, v.owner)):
                     continue
@@ -10602,6 +10620,71 @@ class World(StormMixin, BridgeMixin):
                     self.emit("crush", pid=v.owner, id=v.id, victim=e.id, role=e.role,
                               owner=e.owner, x=e.x, y=e.y)
                     self.kill(e, v.owner, v.id)
+
+    def _ram_light(self, v: Unit, e: Entity, mdx: float, mdy: float) -> bool:
+        """Section 118: ``v`` drives into the enemy light vehicle ``e`` in front of it:
+        ``ram_light`` damage every ``RAM_EVERY`` s.  False: ``e`` is nothing to ram."""
+        if (e.kind != "unit" or not e.alive or e.is_infantry or e.is_air or e.defn.naval
+                or e.defn.is_object or e.armor != "light" or e.carried_by is not None
+                or self.allied(e.owner, v.owner)):
+            return False
+        ex, ey = e.x - v.x, e.y - v.y
+        if (v.ram_t <= 0.0 and ex * mdx + ey * mdy > 0.0
+                and math.hypot(ex, ey) < v.radius + e.radius + RAM_SLACK):
+            v.ram_t = data.RAM_EVERY
+            self.emit("impact", x=(v.x + e.x) * 0.5, y=(v.y + e.y) * 0.5, z=4.0, warhead="ram",
+                      splash=0.0, pid=v.owner, id=v.id, target=e.id, ram=True)
+            self.damage(e, v.defn.ram_light * self.warhead_factor("ram", e), v.owner, v.id)
+        return True
+
+    # -- smoke (section 118) ------------------------------------------------
+    def can_smoke(self, u: Unit) -> Tuple[bool, str]:
+        if u.defn.smoke is None:
+            return False, "No smoke launchers"
+        if u.carried_by is not None:
+            return False, "Not while it is carried"
+        if u.smoke_cd > 0.0:
+            return False, f"Smoke ready in {math.ceil(u.smoke_cd)} s"
+        return True, ""
+
+    def cmd_smoke(self, ids) -> int:
+        """SMOKE: every selected tank with loaded launchers puts a cloud around itself."""
+        n = 0
+        for u in self._units(ids):
+            if not self.can_smoke(u)[0]:
+                continue
+            sd = u.defn.smoke
+            self.smokes.append({"id": u.id, "pid": u.owner, "x": u.x, "y": u.y,
+                                "radius": sd.radius_px, "start": self.time,
+                                "until": self.time + sd.duration, "miss": sd.miss,
+                                "sight": sd.sight_mult})
+            u.smoke_cd = sd.reload
+            self.emit("smoke", pid=u.owner, id=u.id, x=u.x, y=u.y, radius=sd.radius_px)
+            n += 1
+        return n
+
+    def _update_smokes(self) -> None:
+        """Remove clouds that are gone; enemy ground units inside one see less."""
+        self.smokes = [s for s in self.smokes if s["until"] > self.time]
+        for e in self.entities.values():
+            if e.kind == "unit":
+                k = 1.0
+                if not e.is_air:
+                    for s in self.smokes:
+                        if (math.hypot(e.x - s["x"], e.y - s["y"]) <= s["radius"]
+                                and self.hostile(s["pid"], e.owner)):
+                            k = min(k, s["sight"])
+                e.smoked = k
+
+    def _smoke_spoils(self, shooter: Entity, target: Entity) -> bool:
+        """Does this shot fly wide because of an enemy's smoke (one roll per shot)?"""
+        miss = 0.0
+        for s in self.smokes:
+            if s["miss"] > miss and self.hostile(s["pid"], shooter.owner) and any(
+                    not e.air_layer and math.hypot(e.x - s["x"], e.y - s["y"]) <= s["radius"]
+                    for e in (target, shooter)):
+                miss = s["miss"]
+        return miss > 0.0 and self.rng.random() < miss
 
     def _trophy_defence(self, units: List[Unit]) -> None:
         """Trophy system: each ready unit (upgrade researched, fortified if
@@ -10909,6 +10992,7 @@ class World(StormMixin, BridgeMixin):
             "next_barrel_id": self.next_barrel_id,
             "next_mark_id": self.next_mark_id,
             "fires": [dict(f) for f in self.fires],
+            "smokes": [dict(s) for s in self.smokes],
             "next_fire_id": self.next_fire_id,
             **self._weather_to_dict(),      # weather (section 27)
         }
@@ -11002,6 +11086,7 @@ class World(StormMixin, BridgeMixin):
                              float(m["placed"]) + data.MarkDef().duration)
         w.next_mark_id = max([w.next_mark_id] + [int(m["id"]) + 1 for m in w.marks])
         w.next_fire_id = int(d.get("next_fire_id", 1))
+        w.smokes = [dict(s) for s in d.get("smokes", [])]
         for f in d.get("fires", []):
             f = dict(f)
             w.fires.append(f)

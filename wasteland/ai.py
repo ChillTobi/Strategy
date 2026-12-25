@@ -3773,6 +3773,7 @@ class AIController:
         self._home_engineers(home)
         self._manage_hawks(combat)
         self._dodge_crushers()
+        self._use_smoke(combat)
         self._escape_fire(combat)
         self._escape_radiation(combat)
 
@@ -5279,6 +5280,14 @@ class AIController:
                 if _dist(p.x, p.y, u.x, u.y) < CRUSH_HUNT_TILES * TILE and not any(
                         e.kind == "unit" and not e.is_infantry and e.weapons
                         and _dist(e.x, e.y, u.x, u.y) < 6 * TILE for e in near):
+                    self._move([u.id], p.x, p.y)
+                    continue
+            if hunt and u.defn.ram_light > 0.0:
+                # section 118: a light vehicle that stands right in front of it is rammed
+                p = next((e for e in near if e.kind == "unit" and e.armor == "light"
+                          and not e.is_infantry and not e.is_air and not e.defn.is_object
+                          and not e.moving and _dist(e.x, e.y, u.x, u.y) < 2.5 * TILE), None)
+                if p is not None and not u.fortified:
                     self._move([u.id], p.x, p.y)
                     continue
             cur = w.get(u.target_id) if u.order == "attack" else None
@@ -13397,6 +13406,22 @@ class AIController:
             if spot is not None:
                 w.cmd_move([u.id], spot[0], spot[1])
                 self.fire_escapes += 1
+
+    # -- smoke (section 118) -----------------------------------------------------
+    def _use_smoke(self, combat) -> None:
+        """A damaged tank with two or more armed enemies close by lays its smoke
+        (one cloud at a time in the same place)."""
+        if not self.prof["dodge"]:
+            return
+        w = self.world
+        for u in combat:
+            if (u.defn.smoke is None or u.hp > 0.75 * u.max_hp or not w.can_smoke(u)[0]
+                    or any(s["pid"] == self.pid and _dist(s["x"], s["y"], u.x, u.y) < s["radius"]
+                           for s in w.smokes)):
+                continue
+            foes = [e for e in w.visible_enemies(self.pid, u.x, u.y, 8 * TILE) if e.weapons]
+            if len(foes) >= 2:
+                w.cmd_smoke([u.id])
 
     # -- crushing --------------------------------------------------------------
     def _dodge_crushers(self) -> None:

@@ -6787,3 +6787,19 @@ cannon). Range equals `ifv_cannon`. Model `models._light_tank`; the AI trains it
 AI: at most one light tank per six combat units, fewer against aircraft (it has no anti-air), and a
 low weight on easy, so an easy AI does not defend better than before. Three seeded AI games moved to
 other seeds.
+
+## 118. Bastion Tank: ramming, machine gun and smoke
+
+- `UnitDef.ram_light` (130): a tank that moves into an enemy light ground vehicle in front of it does this
+  damage every `data.RAM_EVERY` s (`World._ram_light`, called from `_crush`; `Unit.ram_t` is the timer). It is
+  not `UnitDef.ram`, the bulldozers' ordered attack.
+- `WeaponDef.secondary` (`bastion_mg`): `Entity._fire_secondary` gives this gun its own target (`mg_target`),
+  infantry or a light vehicle in its own range; the main gun's choice of target ignores it. Fortifying and the
+  150mm Cannon do not change it.
+- `UnitDef.smoke` (`SmokeDef`), `World.cmd_smoke`, `World.smokes` (saved): static clouds. `World.fire` rolls
+  `miss` for enemy shots with a ground target or a ground shooter inside (`_smoke_spoils`): the shot loses its
+  target and lands 1.5-2.5 tiles off. `Entity.smoked` halves the sight of enemy ground units inside.
+  Salvos and barrages at a point are aimed at the ground and are not affected.
+- AI (normal, hard): `_use_smoke`; `_wave_fight` rams standing light vehicles close by (hunters only).
+
+Tests: `tests/test_v118_bastion.py`.
