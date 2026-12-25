@@ -139,8 +139,9 @@ def duel_medium():
     then the Coalition loses its rigs before it can pay 3500 for a missile.
     Seed 20 since the balance changes of section 102 and the gunship's
     targeting (section 108): on 14 a missile is bought, but not fired
-    within the 28 minutes."""
-    return V4Duel(20, "medium", "normal", "normal", faction="raiders").run(28)
+    within the 28 minutes.  Seed 4 since the Bastion Tank's machine gun, ramming
+    and smoke (section 118)."""
+    return V4Duel(4, "medium", "normal", "normal", faction="raiders").run(28)
 
 
 # ---------------------------------------------------------------------------

@@ -209,6 +209,9 @@ class WeaponDef:
                                  # such a weapon needs no aiming of the hull
     #: fires only at a target an own sniper designates (the Longbow's extra rockets)
     designated_only: bool = False
+    #: a second gun with its own target, infantry or a light vehicle, beside the main gun's
+    #: (the Bastion Tank's machine gun, section 118); fixed range, no cannon upgrades
+    secondary: bool = False
     spares_infantry: bool = False  # never fired at soldiers (IFV rocket, section 102)
     #: px: every shot lands at a random point within this radius around the aim point
     #: (the Mortar Team's grenade: half a tile, independent of the distance; section 75)
@@ -251,6 +254,8 @@ SHELL_BLAST_RADIUS = 1.10
 # 30 % of the shells land 1.5 - 2.5 tiles beside the target
 TOWER_CANNON_INFANTRY_DAMAGE = 0.9
 TOWER_CANNON_INFANTRY_MISS = 0.3
+#: s between two hits of a tank that drives into a light vehicle (section 118)
+RAM_EVERY = 0.8
 #: the Gunship's cannon (section 108): share of its shells at infantry that fly wide
 GUNSHIP_CANNON_INFANTRY_MISS = 0.30
 
@@ -618,6 +623,23 @@ class RamDef:
 
 
 @dataclass(frozen=True)
+class SmokeDef:
+    """Smoke launchers (section 118, the Bastion Tank): a cloud where the tank stands.
+    ``miss`` of the enemy shots at ground targets inside it, or fired by ground units
+    inside it, fly wide; enemy ground units inside see only ``sight_mult`` as far.
+    The owner's side is not affected."""
+    radius: float = 3.0             # tiles
+    duration: float = 10.0          # s
+    reload: float = 45.0            # s until the launchers are loaded again
+    miss: float = 0.4
+    sight_mult: float = 0.5
+
+    @property
+    def radius_px(self) -> float:
+        return self.radius * TILE
+
+
+@dataclass(frozen=True)
 class BlastDef:
     """A harvester destroyed with oil on board explodes (artillery rework,
     I1): ``damage`` at the centre with linear falloff to 0 at ``radius``
@@ -810,6 +832,9 @@ class UnitDef:
     available: bool = True         # this faction can train it (``factions`` of the base)
     # -- artillery rework (ARCHITECTURE.md section 13) ----------------------------
     troop_capacity: int = 0        # infantry a transport carries (instead of a vehicle)
+    #: damage of driving into an enemy light vehicle, every ``RAM_EVERY`` s (section 118)
+    ram_light: float = 0.0
+    smoke: Optional[SmokeDef] = None   # smoke launchers (section 118)
     ram: Optional[RamDef] = None   # bulldozer blade (ordered attacks only)
     blast: Optional[BlastDef] = None  # explodes when destroyed with cargo (harvester)
     # -- Patrol Jeep (ARCHITECTURE.md section 15) ---------------------------------

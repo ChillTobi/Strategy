@@ -50,6 +50,8 @@ DOCK_EPS = 6.0
 #: px from a construction site (footprint edge) a bulldozer works from
 BUILD_REACH_PX = TILE * 1.05
 #: failed approaches in a row before a bulldozer gives up on a site
+#: s between two looks for a target of a secondary gun that has none (section 118)
+SECONDARY_SCAN = 0.3
 MAX_BUILD_TRIES = 4
 #: turret rotation speed (rad/s) for buildings
 BUILDING_TURRET_RATE = 4.5
@@ -224,6 +226,8 @@ class Entity:
         # stagger target scans so not every entity scans on the same tick
         self.acquire_t = (eid % 12) * SIM_DT
         self.last_attacker: Optional[int] = None
+        self.mg_target: Optional[int] = None    # what the secondary gun shoots at
+        self.smoked = 1.0           # sight factor inside enemy smoke (section 118)
         self.kills = 0
         self.veterancy = 0
         # upgrade effects (feature update 3): recomputed by World.apply_upgrades
@@ -277,7 +281,7 @@ class Entity:
             lv = self.terrain_level
             if lv > 0:
                 s *= data.ELEV_SIGHT_MULT[min(lv, data.MAX_TERRAIN_LEVEL)]
-        return s
+        return s * self.smoked
 
     # -- plateaus / high ground (section 45) ------------------------------
     @property
@@ -361,6 +365,8 @@ class Entity:
         d = self.damage_mult
         if self.upgrade_warhead:
             d *= self.upgrade_warhead.get(w.warhead, 1.0)
+        if w.secondary and self.upgrade_damage > 0.0:
+            d /= self.upgrade_damage        # (the 150mm Cannon upgrade is the main gun's)
         return d
 
     @property
@@ -517,6 +523,8 @@ class Entity:
         for i in range(len(cds)):
             if cds[i] > 0.0:
                 cds[i] = max(0.0, cds[i] - dt)
+            elif can_fire and self.weapons[i].secondary:
+                self._fire_secondary(world, i)
         target = world.get(self.target_id) if self.target_id is not None else None
         if (target is not None and target.kind == "unit" and target.hidden
                 and world.hostile(target.owner, self.owner)):
@@ -569,6 +577,8 @@ class Entity:
         for i, w in enumerate(self.weapons):
             if cds[i] > 0.0:
                 continue
+            if w.secondary:
+                continue        # (it has its own target: _fire_secondary)
             if not aligned and w.boost <= 0.0:
                 continue        # (a vertically launched rocket needs no aim)
             if (w.surface_only or w.own_stock) and self._stowed(w):
@@ -613,6 +623,36 @@ class Entity:
                 if self.ammo <= 0:
                     self.ammo = 0
                     world.emit("ammo_empty", pid=self.owner, id=self.id, x=self.x, y=self.y)
+
+    @staticmethod
+    def _secondary_target(e: "Entity") -> bool:
+        return e.kind == "unit" and not e.air_layer and (e.is_infantry or e.armor == "light")
+
+    def _fire_secondary(self, world, i: int) -> None:
+        """A ready secondary gun (section 118): at the main target if that is infantry or a
+        light vehicle, else at the best one within its own range, whatever the main gun does."""
+        w = self.weapons[i]
+        reach = w.range_px * (self._storm[0] if self._storm is not None else 1.0)
+
+        def ok(e):
+            return (e is not None and e.alive and self._secondary_target(e)
+                    and e.carried_by is None and self.weapon_hits(w, e) and gap(self, e) <= reach
+                    and not (e.hidden and world.hostile(e.owner, self.owner))
+                    and world.is_visible_to(e, self.owner)
+                    and not world.line_blocked(self, w, e.x, e.y, e))
+
+        t = world.get(self.target_id) if self.target_id is not None else None
+        if not ok(t):
+            t = world.get(self.mg_target) if self.mg_target is not None else None
+            if not ok(t) or not world.hostile(t.owner, self.owner):
+                t = world.find_target(self, reach, only=ok)
+        self.mg_target = t.id if t is not None else None
+        if t is None:
+            self.cooldowns[i] = SECONDARY_SCAN
+            return
+        world.fire(self, w, t)
+        self.cooldowns[i] = w.cooldown
+        self.last_fire = world.time
 
     def mark_range(self, w: data.WeaponDef) -> float:
         """Bombardment reach (px) of weapon ``w`` into a sniper mark (units)."""
@@ -811,6 +851,7 @@ class Unit(Entity):
         self.sub_state = "sub" if self.defn.submarine else ""   # "sub"|"surfacing"|"surf"|"diving"
         self.sub_t = 0.0            # s left of the current surfacing / dive
         self.sub_idle = 0.0         # s on the surface without a target
+        self.smoke_cd = 0.0         # s until the smoke launchers are loaded (section 118)
         self.mine_cd = 0.0          # s until the Corvette can lay the next mine
         self.mines = data.MINE_STOCK if "mine" in d.abilities else 0   # mines on board
         self.mine_rl = 0.0          # s of the current mine reload at the Main Dock
@@ -980,7 +1021,7 @@ class Unit(Entity):
                # old-world landmarks (section 46)
                "uranium", "uranium_site", "uranium_drop", "uranium_t", "uranium_bid", "rad_t",
                # sea mines and the U-Boat (section 51)
-               "sub_state", "sub_t", "sub_idle", "mine_cd", "mines", "mine_rl",
+               "sub_state", "sub_t", "sub_idle", "smoke_cd", "smoked", "mg_target", "mine_cd", "mines", "mine_rl",
 
                # transport boat (section 52)
                "shore_pos",
@@ -1808,6 +1849,10 @@ class Unit(Entity):
             world.update_mortar_jeep(self, dt)
         if d.submarine:
             self._update_sub(world, dt)
+        if self.smoke_cd > 0.0:
+            self.smoke_cd = max(0.0, self.smoke_cd - dt)
+        if self.defn.ram_light > 0.0 and self.ram_t > 0.0:
+            self.ram_t = max(0.0, self.ram_t - dt)
         if self.mine_cd > 0.0:
             self.mine_cd = max(0.0, self.mine_cd - dt)
         if self.defn.naval and "mine" in self.defn.abilities:

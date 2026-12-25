@@ -144,7 +144,8 @@ def test_new_ability_buttons_have_conflict_free_hotkeys():
     # DELIVER URANIUM shares H with DETONATE: no bulldozer plants charges - section 46)
     shared = {pygame.K_f, pygame.K_r, pygame.K_DELETE, pygame.K_o, pygame.K_c, pygame.K_g,
               pygame.K_h,
-              pygame.K_b, pygame.K_v, pygame.K_p}   # section 89: BARRELS, GUN RUN, PARADROP
+              pygame.K_b, pygame.K_v, pygame.K_p,   # section 89: BARRELS, GUN RUN, PARADROP
+              pygame.K_n}   # section 118: SMOKE (tank) / LAUNCH (building)
     for k in set(keys) - shared:
         assert keys.count(k) == 1, pygame.key.name(k)
     assert "fire_mark" in WIDE_ABILITIES

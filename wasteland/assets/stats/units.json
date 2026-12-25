@@ -426,9 +426,9 @@
       "build_time": 22,
       "produced_at": ["vehicle_factory"],
       "prereqs": ["science_center", "power_plant"],
-      "weapons": ["heavy_cannon"],
+      "weapons": ["heavy_cannon", "bastion_mg"],
       "radius": 14,
-      "description": "Heavy tank with a long-barrel cannon. Slow but very tough. Has one infantry seat: a rider shoots out of it, an engineer repairs the tank, a medic gives no benefit. Requires {science_center}.",
+      "description": "Heavy tank with a long-barrel cannon and a machine gun that fires at infantry and light vehicles by itself. Slow but very tough. Rams enemy light vehicles by driving into them and lays smoke that spoils 40% of the enemy fire. Has one infantry seat: a rider shoots out of it, an engineer repairs the tank, a medic gives no benefit. Requires {science_center}.",
       "abilities": ["fortify", "hold_fire"],
       "crushes": true,
       "fortify": {
@@ -452,7 +452,15 @@
         "needs_fortified": true
       },
       "troop_capacity": 1,
-      "crew_seat": true
+      "crew_seat": true,
+      "ram_light": 130,
+      "smoke": {
+        "radius": 3.0,
+        "duration": 10.0,
+        "reload": 45.0,
+        "miss": 0.4,
+        "sight_mult": 0.5
+      }
     },
     "light_heli": {
       "name": "Hawk Helicopter",
