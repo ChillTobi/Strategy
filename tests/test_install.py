@@ -62,6 +62,18 @@ def test_pyinstaller_command_linux_and_onedir():
     assert "--windowed" not in cmd and "--icon" not in cmd
 
 
+def test_game_icon_is_shipped_and_packed_into_the_executable():
+    with open(install.ICON_FILE, "rb") as fh:
+        data = fh.read()
+    reserved, kind, count = struct.unpack("<HHH", data[:6])
+    assert (reserved, kind) == (0, 1)
+    sizes = {data[6 + 16 * i] or 256 for i in range(count)}
+    assert {16, 32, 48, 256} <= sizes
+    assert os.path.isfile(os.path.join(install.ICON_DIR, "icon.png"))
+    cmd = install.pyinstaller_command("py", "/b", "/d")
+    assert any(a.startswith(install.ICON_DIR + os.pathsep) for a in cmd)
+
+
 def test_ico_file_layout():
     pngs = [(256, b"\x89PNGbig"), (32, b"\x89PNGsmall!")]
     data = install.ico_bytes(pngs)
