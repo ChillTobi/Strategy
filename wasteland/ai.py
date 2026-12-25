@@ -10790,9 +10790,6 @@ class AIController:
         if mode <= 0 or not data.upgrade_available(self.faction, "special_forces") or \
                 "special_forces" in self.world.players[self.pid].upgrades:
             return False
-        if not any(b.role == "science_center" and b.complete
-                   for b in self.world.buildings_of(self.pid)):
-            return False        # (section 114: saving up for it earlier costs too many units)
         p = self.world.players[self.pid]
         if mode == 1:
             return self.time >= SPECIAL_FORCES_EASY_S and p.oil > SPARE_OIL
