@@ -140,7 +140,8 @@ def test_retaliation_and_alerts_skip_allies():
 def _splash_case(teams):
     w = arena(teams=teams)
     keep_alive(w)
-    tank = w.spawn_unit(0, "heavy", T(10), T(20))
+    # (the Artillery: the Bastion Tank's shell has no blast any more, section 111)
+    tank = w.spawn_unit(0, "cannon_truck", T(10), T(20))
     foe = w.spawn_unit(2, "heavy", T(15), T(20))
     by = w.spawn_unit(1, "soldier", T(15) + 12, T(20))      # inside the shell's blast
     own = w.spawn_unit(0, "soldier", T(15) - 12, T(20))

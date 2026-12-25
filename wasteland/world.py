@@ -234,6 +234,9 @@ class Player:
         self._team = pid
         #: (transient) the world's hook that refreshes its team caches
         self._team_changed = None
+        #: (from the map) start slot of the New Game screen; differs from the
+        #: id when slots before it are empty (section 115)
+        self.slot = pid
 
     @property
     def team(self) -> int:
@@ -252,7 +255,7 @@ class Player:
     @property
     def number(self) -> int:
         """1-based player number (the start marker of the map preview)."""
-        return self.id + 1
+        return self.slot + 1
 
     @property
     def label(self) -> str:
@@ -345,7 +348,7 @@ class World(StormMixin, BridgeMixin):
                  _map: Optional[GameMap] = None, resources: str = "mid",
                  players: Optional[List[dict]] = None, map_type: str = "mixed",
                  weather: str = "clear", water: str = "normal",
-                 generator: Optional[int] = None):
+                 generator: Optional[int] = None, map_players: Optional[int] = None):
         """Create a new game.
 
         ``players`` lists the sides of a free-for-all (section 26), slot i
@@ -353,7 +356,9 @@ class World(StormMixin, BridgeMixin):
         "difficulty": str}``; slot 0 is the human.  None gives the classic
         duel: ``human_faction`` against an AI of the other faction playing at
         ``difficulty``.  ``_empty=True`` creates the map and the players but no
-        entities (used by :meth:`from_dict` and by tests).  ``_map`` lets
+        entities (used by :meth:`from_dict` and by tests).  A slot's ``"start"``
+        (default: its index) and ``map_players`` (starts of the map, default: one
+        per player) leave starts empty (section 115).  ``_map`` lets
         callers reuse an already generated map (it needs a start per player).
         ``water`` (settings.WATER_LEVELS) and ``generator`` (map generator
         version, None: ``mapgen.GENERATOR_VERSION``; section 32) are passed
@@ -378,15 +383,19 @@ class World(StormMixin, BridgeMixin):
         self.weather = weather if weather in WEATHERS else "clear"
         if generator is None:
             generator = GENERATOR_VERSION
-        if _map is not None and _map.num_players < len(slots):
-            raise ValueError(f"the map has {_map.num_players} starts for {len(slots)} players")
+        seats = [sl["start"] for sl in slots]
+        n_starts = max(len(slots), int(map_players or 0), max(seats) + 1)
+        if _map is not None and _map.num_players < n_starts:
+            raise ValueError(f"the map has {_map.num_players} starts for {n_starts} players")
         self._init_weather()            # sandstorm schedule (section 27)
         self.map: GameMap = _map if _map is not None else \
-            GameMap.generate(self.seed, size, num_players=len(slots), resources=self.resources,
+            GameMap.generate(self.seed, size, num_players=n_starts, resources=self.resources,
                              map_type=self.map_type,
                              water=water if water in WATER_LEVELS else "normal",
                              generator=int(generator))
         m = self.map
+        if seats != list(range(len(seats))):
+            m.seat(seats)
         #: water level of the map (settings.WATER_LEVELS; section 32)
         self.water = getattr(m, "water", "normal")
         #: live state of the map's bridges (section 32, ``BridgeMixin``)
@@ -506,6 +515,7 @@ class World(StormMixin, BridgeMixin):
             for i, sl in enumerate(slots)]
         for p, sl in zip(self.players, slots):
             p._team = sl.get("team", p.id)
+        self._sync_slots()
         self._sync_teams()
         if not _empty:
             self._setup_start()
@@ -534,15 +544,23 @@ class World(StormMixin, BridgeMixin):
             ai = bool(sl.get("ai", i > 0))
             if i == 0 and ai:
                 raise ValueError("player 0 must be the human")
-            fac = resolve_faction(sl.get("faction"), seed, i)
+            start = sl.get("start")
+            if isinstance(start, bool) or not isinstance(start, int):
+                start = i
+            fac = resolve_faction(sl.get("faction"), seed, start)
             dif = sl.get("difficulty")
             team = sl.get("team")
             if isinstance(team, bool) or not isinstance(team, int):
                 team = i            # section 80: no / an invalid team -> a team of its own
             out.append({"faction": fac, "ai": ai,
                         "difficulty": (dif if dif in DIFFICULTIES else "normal") if ai else None,
-                        "team": team})
+                        "team": team, "start": start})
         return out
+
+    def _sync_slots(self) -> None:
+        """``Player.slot`` from the map's seats (section 115)."""
+        for p, slot in zip(self.players, self.map.seats):
+            p.slot = slot
 
     # ------------------------------------------------------------------
     # teams (section 80)
@@ -10915,6 +10933,7 @@ class World(StormMixin, BridgeMixin):
         v, internal, gauss = d["rng"]
         w.rng.setstate((v, tuple(internal), gauss))
         w.players = [Player.from_dict(p) for p in d["players"]]
+        w._sync_slots()
         w._sync_teams()
         # section 26: saves before the free-for-all have no per-player
         # difficulty / colour - the world's difficulty and the faction colours

@@ -401,6 +401,8 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
   and for the computer players the difficulty
   (Easy / Normal / Hard). Until you pick AI 2's faction yourself it takes the
   faction opposite to yours (the classic duel).
+  With 3 or more players an AI can also be set to **None**: the map stays the
+  same, but that start and its oil fields are free. At least one AI remains.
 * **Map size** (Small 64 ... Giant 196 tiles), **Map type** (Open land /
   Mountain / Mixed / Canyon / Crater / Ruined city / Dry riverbed) and
   **Water** (Normal / High / Lakes / Islands), both drop-down lists, **Resources** (Low / Mid / High), **Weather** (Clear /

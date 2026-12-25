@@ -535,6 +535,8 @@ class GameMap:
         self.oil_fields: List[OilField] = []
         self.ruins: List[Ruin] = []
         self.start_positions: List[Tuple[int, int]] = []
+        #: who sits where when starts stay empty (section 115, see :meth:`seat`)
+        self.seats: List[int] = []
         self._field_of = [-1] * (width * height)        # land fields only
         #: offshore field id per tile (generator 4+; -1 = none), see offshore_at
         self._offshore_of = [-1] * (width * height)
@@ -863,7 +865,26 @@ class GameMap:
             d["water"] = self.water
         if self.generator >= 8:
             d["variant"] = self.variant
+        if self.seats:
+            d["seats"] = list(self.seats)
         return d
+
+    def seat(self, seats: Sequence[int]) -> None:
+        """Give player i the start ``seats[i]`` (section 115: a map may have more
+        starts than players).  Afterwards ``start_positions[pid]`` is the player's
+        start and the empty ones follow behind; the land stays the same."""
+        seats = [int(s) for s in seats]
+        n = len(self.start_positions)
+        if len(set(seats)) != len(seats) or not all(0 <= s < n for s in seats):
+            raise ValueError(f"bad seats {seats} for {n} starts")
+        order = self._seat_order(self.seats, n)
+        starts = [self.start_positions[order.index(i)] for i in range(n)]     # as generated
+        self.start_positions = [starts[i] for i in self._seat_order(seats, n)]
+        self.seats = [] if seats == list(range(len(seats))) else seats
+
+    @staticmethod
+    def _seat_order(seats: Sequence[int], n: int) -> List[int]:
+        return list(seats) + [i for i in range(n) if i not in seats]
 
     @classmethod
     def from_dict(cls, d: dict) -> "GameMap":
@@ -877,6 +898,8 @@ class GameMap:
             f.reserve = float(r)
         for f, c in zip(m.oil_fields, d.get("capacities", [])):
             f.capacity = float(c)
+        if d.get("seats"):
+            m.seat(d["seats"])
         return m
 
     # -- generation --------------------------------------------------------

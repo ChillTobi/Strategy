@@ -124,6 +124,9 @@ def sanitize_players(raw, map_size: str, faction: str = "coalition",
     valid difficulty.  "random" and unknown factions are resolved with
     :func:`world.resolve_faction` from ``seed`` and the slot index - the same
     draw the New Game screen uses for its slot colours.
+
+    A slot ``{"none": True}`` (section 115) stays empty: it is left out and the others
+    get their ``"start"``.  One computer player always remains.
     """
     from .world import resolve_faction
     if not isinstance(raw, (list, tuple)) or not raw:
@@ -134,6 +137,15 @@ def sanitize_players(raw, map_size: str, faction: str = "coalition",
     slots = [s if isinstance(s, dict) else {} for s in list(raw)[:cap]]
     while len(slots) < 2:
         slots.append({"faction": "random", "ai": True, "difficulty": difficulty})
+    used = [k for k, s in enumerate(slots) if k == 0 or not s.get("none")]
+    if len(used) < 2:
+        used = [0, 1]
+    if len(used) < len(slots):
+        out = sanitize_players([dict(slots[k], none=False, faction=resolve_faction(
+            slots[k].get("faction"), seed, k)) for k in used], map_size, faction, difficulty, seed)
+        for s, k in zip(out, used):
+            s["start"] = k
+        return out
     out = []
     for i, s in enumerate(slots):
         fac = resolve_faction(s.get("faction"), seed, i)
@@ -542,7 +554,8 @@ class LoadingScene(Scene):
         app = self.app
         cache = getattr(app, "preview_cache", None) or PreviewCache()
         key = cache.request(int(o["seed"]), o.get("map_size", "medium"),
-                            len(o.get("players") or ()) or 2, o.get("resources", "mid"),
+                            o.get("map_players") or len(o.get("players") or ()) or 2,
+                            o.get("resources", "mid"),
                             o.get("map_type", "mixed"), o.get("water", "normal"))
         t0 = time.perf_counter()
         while app.running:
@@ -573,7 +586,8 @@ class LoadingScene(Scene):
                           bool(o.get("fog_of_war", True)), _map=game_map,
                           resources=o.get("resources", "mid"),
                           players=o.get("players"), map_type=o.get("map_type", "mixed"),
-                          weather=o.get("weather", "clear"), water=o.get("water", "normal"))
+                          weather=o.get("weather", "clear"), water=o.get("water", "normal"),
+                          map_players=o.get("map_players"))
             ais = [make_ai(world, p.id, p.difficulty or world.difficulty)
                    for p in world.players if p.is_ai]
             meta = {"human_pid": 0}
@@ -903,6 +917,10 @@ class App:
                 if o.get("faction") == "random" else "coalition"
         players = sanitize_players(o.get("players"), o["map_size"], o["faction"],
                                    o["difficulty"], o["seed"])
+        raw = o.get("players")
+        #: starts of the map: empty slots (section 115) keep theirs
+        o["map_players"] = max(len(players), min(max_players(o["map_size"]), len(raw))
+                               if isinstance(raw, (list, tuple)) else 0)
         o["players"] = players
         o["faction"] = players[0]["faction"]
         o["difficulty"] = max((p["difficulty"] for p in players[1:]),

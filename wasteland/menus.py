@@ -795,19 +795,23 @@ WATER_HINTS = {
                "helicopters (Heliport)",
 }
 PLAYERS_TIP = ("Free-for-all: you and up to five computer players, everybody against "
-               "everybody. Small maps are duels, medium maps take 4 players.")
+               "everybody. Small maps are duels, medium maps take 4 players. The map gets a "
+               "start for each of them; with 3 or more, an AI set to None leaves its start empty.")
+#: choice next to the difficulties: nobody plays this slot (section 115)
+NO_AI = "none"
+LAST_AI_NOTE = "At least one AI has to stay in the game"
 
 
-def slot_factions(factions: Sequence[str], seed: int) -> List[str]:
+def slot_factions(factions: Sequence[Optional[str]], seed: int) -> List[Optional[str]]:
     """The concrete faction every slot gets in a game with ``seed``: "random"
     slots are resolved exactly as the game resolves them
-    (``world.resolve_faction``, keyed by the seed and the slot)."""
+    (``world.resolve_faction``, keyed by the seed and the slot).  None: an empty slot."""
     from .world import resolve_faction
-    return [resolve_faction(f, seed, i) for i, f in enumerate(factions)]
+    return [None if f is None else resolve_faction(f, seed, i) for i, f in enumerate(factions)]
 
 
-def slot_colors(factions: Sequence[str], seed: Optional[int] = None,
-                reveal: bool = True) -> List[Tuple[int, int, int]]:
+def slot_colors(factions: Sequence[Optional[str]], seed: Optional[int] = None,
+                reveal: bool = True) -> List[Optional[Tuple[int, int, int]]]:
     """Colour of each New Game slot (pid order) - the ``Player.color`` the
     game will give it.
 
@@ -819,7 +823,16 @@ def slot_colors(factions: Sequence[str], seed: Optional[int] = None,
     :data:`RANDOM_SLOT_COLOR` (used while the seed field is empty: the screen
     assigns with a hidden pre-drawn seed, so the concrete slots stay exact).
     Without a seed the "random" slots are grey and left out of the
-    assignment (a best guess for the concrete slots)."""
+    assignment (a best guess for the concrete slots).  An empty slot (faction
+    None, section 115) takes no colour: None."""
+    if None in factions:
+        # the empty slots drop out of the assignment, the draw keeps the slot numbers
+        full = factions if seed is None else slot_factions(factions, seed)
+        cols = iter(slot_colors([f for f in full if f is not None], seed))
+        out = [None if f is None else next(cols) for f in full]
+        if seed is not None and not reveal:
+            out = [RANDOM_SLOT_COLOR if f == "random" else c for f, c in zip(factions, out)]
+        return out
     if seed is not None:
         cols = [tuple(c) for c in data.assign_player_colors(slot_factions(factions, seed))]
         if not reveal:
@@ -893,13 +906,15 @@ class NewGameScene(OverlayMenu):
                     else "random"
             dif = src.get("difficulty")
             self.slots.append({"faction": fac,
-                               "difficulty": dif if dif in DIFFICULTIES else default_dif})
+                               "difficulty": dif if dif in DIFFICULTIES else default_dif,
+                               "none": src.get("none") is True})
         try:
             n = int(s.num_players)
         except (TypeError, ValueError):
             n = 2
         self.num_players = max(2, min(n, max_players(self.map_size)))
         self.t = 0.0
+        self._note = ("", 0.0)          # status line message, shown until (self.t)
         cache = getattr(app, "preview_cache", None)
         if cache is None:
             cache = PreviewCache()
@@ -932,32 +947,42 @@ class NewGameScene(OverlayMenu):
     @property
     def difficulty(self) -> str:
         """Summary difficulty: the hardest AI in the game."""
-        return max((s["difficulty"] for s in self.slots[1:self.num_players]),
+        return max((self.slots[i]["difficulty"] for i in self.ai_rows()),
                    key=DIFFICULTIES.index, default="normal")
 
     @difficulty.setter
     def difficulty(self, v: str) -> None:
         if v in DIFFICULTIES:
-            for i in range(1, MAX_PLAYERS):
-                self._set_slot_diff(i, v)
+            for s in self.slots[1:]:
+                s["difficulty"] = v
+            self._sync_rows()
 
     @property
     def max_players(self) -> int:
         return max(2, min(MAX_PLAYERS, max_players(self.map_size)))
 
+    def empty(self, i: int) -> bool:
+        """Is slot ``i`` set to None (section 115: its start stays empty)?"""
+        return i > 0 and bool(self.slots[i].get("none"))
+
+    def ai_rows(self) -> List[int]:
+        """The active slots with a computer player."""
+        return [i for i in range(1, self.num_players) if not self.empty(i)]
+
     def factions(self) -> List[str]:
         """Faction choice of every active slot (may contain "random")."""
         return [s["faction"] for s in self.slots[:self.num_players]]
 
-    def colors(self) -> List[Tuple[int, int, int]]:
+    def colors(self) -> List[Optional[Tuple[int, int, int]]]:
         """Colour of every active slot (swatches, preview markers): the
         ``Player.color`` each slot gets in the game started with
         :meth:`options` ("random" slots are resolved from the seed; they stay
-        grey while the seed field is empty)."""
+        grey while the seed field is empty; None for an empty slot)."""
         seed = self.seed()
+        sides = [None if self.empty(i) else f for i, f in enumerate(self.factions())]
         if seed is None:
-            return slot_colors(self.factions(), self.blank_seed, reveal=False)
-        return slot_colors(self.factions(), seed)
+            return slot_colors(sides, self.blank_seed, reveal=False)
+        return slot_colors(sides, seed)
 
     def seed(self) -> Optional[int]:
         try:
@@ -1128,6 +1153,8 @@ class NewGameScene(OverlayMenu):
         put the state into the widgets (after a setter call)."""
         mp = self.max_players
         self.num_players = max(2, min(self.num_players, mp))
+        if not self.ai_rows():
+            self.slots[1]["none"] = False       # somebody has to be there to fight
         for name, v in (("size_seg", self.map_size), ("type_seg", self.map_type),
                         ("res_seg", self.resources), ("weather_seg", self.weather),
                         ("water_dd", self.water)):
@@ -1144,14 +1171,16 @@ class NewGameScene(OverlayMenu):
             seg.value = self.num_players
         for i, dd in enumerate(self.faction_dds):
             on = i < self.num_players
-            dd.visible = on
+            dd.visible = on and not self.empty(i)
             dd.value = self.slots[i]["faction"]
-            if not on:
+            if not dd.visible:
                 dd.open = False
             ds = self.diff_segs[i]
             if ds is not None:
                 ds.visible = on
-                ds.value = self.slots[i]["difficulty"]
+                ds.options = [(d, d.title()) for d in DIFFICULTIES] + \
+                    ([(NO_AI, "None")] if self.num_players > 2 else [])
+                ds.value = NO_AI if self.empty(i) else self.slots[i]["difficulty"]
 
     # -- setters (widget callbacks) ----------------------------------------
     def _set_faction(self, i: int, fid: str) -> None:
@@ -1167,7 +1196,13 @@ class NewGameScene(OverlayMenu):
     def _set_slot_diff(self, i: int, v: str) -> None:
         if i > 0 and v in DIFFICULTIES:
             self.slots[i]["difficulty"] = v
-            self._sync_rows()
+            self.slots[i]["none"] = False
+        elif i > 0 and v == NO_AI:
+            if self.ai_rows() == [i]:
+                self._note = (LAST_AI_NOTE, self.t + 4.0)
+            else:
+                self.slots[i]["none"] = True
+        self._sync_rows()
 
     def _set_diff(self, v):
         self.difficulty = v
@@ -1246,8 +1281,10 @@ class NewGameScene(OverlayMenu):
     def players(self) -> List[dict]:
         """The ``players`` slot list of the options (section 26)."""
         out = [{"faction": self.slots[0]["faction"], "ai": False, "difficulty": None}]
-        for s in self.slots[1:self.num_players]:
-            out.append({"faction": s["faction"], "ai": True, "difficulty": s["difficulty"]})
+        for i in range(1, self.num_players):
+            s = self.slots[i]
+            out.append({"none": True} if self.empty(i) else
+                       {"faction": s["faction"], "ai": True, "difficulty": s["difficulty"]})
         return out
 
     def options(self) -> dict:
@@ -1266,8 +1303,8 @@ class NewGameScene(OverlayMenu):
         s.resources, s.map_type, s.weather = self.resources, self.map_type, self.weather
         s.water = self.water
         s.num_players = self.num_players
-        s.ai_slots = [{"faction": sl["faction"], "difficulty": sl["difficulty"]}
-                      for sl in self.slots[1:]]
+        s.ai_slots = [dict({"faction": sl["faction"], "difficulty": sl["difficulty"]},
+                           **({"none": True} if sl["none"] else {})) for sl in self.slots[1:]]
         s.save()
         self.app.last_faction = self.faction
         self.started = True
@@ -1279,7 +1316,7 @@ class NewGameScene(OverlayMenu):
         self.ui.draw_tooltip(surf, self.app.mouse_pos)
 
     def draw_content(self, surf, c) -> None:
-        from .preview import draw_start_marker
+        from .preview import draw_empty_start, draw_start_marker
         L = self.L
         cols = self.colors()
         mp = self.max_players
@@ -1303,6 +1340,13 @@ class NewGameScene(OverlayMenu):
                 if i % 2 == 0:
                     band = dim_overlay((row.w, row.h), 60)
                     surf.blit(band, row)
+                if self.empty(i):
+                    draw_empty_start(surf, (row.x + 13, cy), 10, i + 1)
+                    blit_text(surf, "Empty", (row.x + 34, cy), 17, Theme.TEXT_DIM,
+                              anchor="midleft")
+                    blit_text(surf, fit_text("nobody starts here", L["fac_col"].w - 10, 14),
+                              (L["fac_col"].x + 8, cy), 14, Theme.TEXT_DIM, anchor="midleft")
+                    continue
                 draw_start_marker(surf, (row.x + 13, cy), 10, cols[i], i + 1)
                 if self.slots[i]["faction"] == "random":
                     blit_text(surf, "?", (row.x + 27, cy - 9), 11, Theme.AMBER, bold=True,
@@ -1327,8 +1371,11 @@ class NewGameScene(OverlayMenu):
         self._draw_preview(surf)
         self._draw_info(surf)
         st = L["status"]
-        n_ai = self.num_players - 1
+        n_ai = len(self.ai_rows())
         parts = [f"You against {n_ai} AI{'s' if n_ai > 1 else ''}"]
+        free = self.num_players - 1 - n_ai
+        if free:
+            parts.append(f"{free} empty start{'s' if free > 1 else ''}")
         if self.water in WATER_SUMMARY:
             parts.append(WATER_SUMMARY[self.water])
         if self.weather == "sandstorm":
@@ -1336,8 +1383,10 @@ class NewGameScene(OverlayMenu):
         if not self.fog:
             parts.append("no fog of war")
         summary = " - ".join(parts)
-        blit_text(surf, fit_text(summary, st.w, 15), st.center, 15, Theme.TEXT_DIM,
-                  anchor="center")
+        col = Theme.TEXT_DIM
+        if self.t < self._note[1]:
+            summary, col = self._note[0], Theme.AMBER
+        blit_text(surf, fit_text(summary, st.w, 15), st.center, 15, col, anchor="center")
 
     def _draw_preview(self, surf) -> None:
         from .preview import caption
