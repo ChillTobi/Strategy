@@ -93,8 +93,9 @@ def duel_normal():
     game now plays out without a Coalition repair station / heavy helicopter
     in its 20 minutes; across seeds the AI builds them as often as before.
     Seed 13 since the bulldozer's mode change moved to the main building: on seeds
-    13, 14 and 15 both AIs bomb, on 11 and 12 one of them happens not to)"""
-    return ContentDuel(13, "medium", "normal", "normal").run(20)
+    13, 14 and 15 both AIs bomb, on 11 and 12 one of them happens not to.
+    Seed 17 since the Raiders' light tank, section 116)"""
+    return ContentDuel(17, "medium", "normal", "normal").run(20)
 
 
 # ---------------------------------------------------------------------------

@@ -175,7 +175,7 @@ PROFILES: Dict[str, dict] = {
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
                      rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
-                     catapult_truck=0.3, ifv=1.5, flame_tank=0.4),
+                     catapult_truck=0.3, ifv=1.5, flame_tank=0.4, light_tank=0.3),
     ),
     "normal": dict(
         think=0.8, first_attack=270.0, attack_interval=135.0, wave_min=6, wave_growth=2,
@@ -213,7 +213,7 @@ PROFILES: Dict[str, dict] = {
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
                      rocket_truck=2.0, sniper=0.9, engineer=0.6, flamethrower=1.2,
-                     catapult_truck=0.9, ifv=1.3, flame_tank=0.9),
+                     catapult_truck=0.9, ifv=1.3, flame_tank=0.9, light_tank=1.6),
     ),
     "hard": dict(
         think=0.5, first_attack=180.0, attack_interval=110.0, wave_min=6, wave_growth=3,
@@ -254,7 +254,7 @@ PROFILES: Dict[str, dict] = {
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
                      rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
-                     catapult_truck=1.8, ifv=2.5, flame_tank=1.6),
+                     catapult_truck=1.8, ifv=2.5, flame_tank=1.6, light_tank=2.0),
     ),
 }
 
@@ -262,7 +262,7 @@ PROFILES: Dict[str, dict] = {
 ARMY_ROLES = ("soldier", "rocket_soldier", "medic", "buggy", "cannon_truck", "aa_jeep",
               "heavy", "light_heli", "rocket_truck", "sniper", "engineer",
               # faction update (Raiders only; production filters by faction)
-              "flamethrower", "catapult_truck", "flame_tank",
+              "flamethrower", "catapult_truck", "flame_tank", "light_tank",
               # section 15: the Coalition's Patrol Jeep (its buggy is gone)
               # and (balance pass) its IFV
               "patrol_jeep", "ifv",
@@ -426,7 +426,7 @@ BOMB_TARGET_VALUE = {"refinery": 10.0, "power_plant": 9.0, "vehicle_factory": 9.
                      "light_tower": 4.0, "main_building": 5.0, "science_center": 8.0,
                      "missile_launcher": 9.0, "airfield": 8.0}
 #: vehicles a heavy helicopter ferries to the front (most valuable first)
-FERRY_ROLES = ("heavy", "rocket_truck", "cannon_truck", "catapult_truck", "aa_jeep")
+FERRY_ROLES = ("heavy", "light_tank", "rocket_truck", "cannon_truck", "catapult_truck", "aa_jeep")
 #: a wave at least this far (tiles) from the staging point gets ferried reinforcements
 FERRY_MIN_TILES = 24
 #: a ferry flight is abandoned after this long (seconds)
@@ -434,7 +434,7 @@ FERRY_TIMEOUT = 120.0
 
 # -- section 47: Lakes / Islands - airlifts (only in ``_island_mode``) ------
 #: vehicles lifted first (anti-air early protects the beachhead)
-LIFT_ORDER = ("heavy", "aa_jeep", "rocket_truck", "ifv", "cannon_truck", "catapult_truck",
+LIFT_ORDER = ("heavy", "aa_jeep", "rocket_truck", "ifv", "light_tank", "cannon_truck", "catapult_truck",
               "patrol_jeep", "buggy")
 #: landing zone candidates: rings (tiles) around the target, bearings per ring
 LIFT_RINGS = (11, 14, 17)
@@ -3491,6 +3491,8 @@ class AIController:
         weights["buggy"] *= 1 + 2.5 * mix["infantry"]
         weights["patrol_jeep"] = weights.get("patrol_jeep", 0.0) * (1 + 2.5 * mix["infantry"])
         weights["soldier"] *= 1 + 1.5 * mix["infantry"]
+        weights["light_tank"] = weights.get("light_tank", 0.0) * (
+            1 + mix["infantry"] + mix["light"]) * max(0.2, 1 - 2 * mix["air"])   # (section 116)
         weights["light_heli"] *= 1 + 1.5 * mix["infantry"] - 0.8 * mix["air"]
         # balance pass: helicopters lose to ground anti-air per oil - fewer of
         # them the more of the enemy army shoots up
@@ -3501,7 +3503,7 @@ class AIController:
         if mix["fire"] > 0:
             for r in ("soldier", "rocket_soldier", "medic"):
                 weights[r] = weights.get(r, 0.0) * max(0.3, 1 - 1.5 * mix["fire"])
-            for r in ("cannon_truck", "heavy", "ifv"):
+            for r in ("cannon_truck", "heavy", "ifv", "light_tank"):
                 weights[r] = weights.get(r, 0.0) * (1 + 3 * mix["fire"])
             for r in ("buggy", "patrol_jeep"):
                 weights[r] = weights.get(r, 0.0) * max(0.5, 1 - 1.5 * mix["fire"])
@@ -3519,6 +3521,11 @@ class AIController:
         ifvs = sum(1 for u in combat if u.role == "ifv") + queued["ifv"]
         if ifvs >= max(1, len(combat) // self.prof.get("ifv_share", IFV_SHARE)):
             weights["ifv"] = 0.0
+        # section 116: light tanks cannot hit aircraft - at most one per six combat units, or
+        # the Raiders' air defence goes short
+        hounds = sum(1 for u in combat if u.role == "light_tank") + queued["light_tank"]
+        if hounds >= max(1, len(combat) // 6):
+            weights["light_tank"] = 0.0
         jeeps = sum(1 for u in combat if u.role == "patrol_jeep") + queued["patrol_jeep"]
         if jeeps >= max(3, len(combat) // 4):
             weights["patrol_jeep"] = 0.0
@@ -10762,7 +10769,7 @@ class AIController:
         # gun army (Raiders), Advanced Artillery Shells for two or more Artillery (Coalition)
         if roles["heavy"] >= 2 and data.upgrade_available(self.faction, "hollow_point"):
             scored.append((2.2 + 0.3 * min(roles["heavy"], 8), "hollow_point"))
-        guns = sum(roles[r] for r in ("soldier", "buggy", "patrol_jeep", "heavy", "ifv",
+        guns = sum(roles[r] for r in ("soldier", "buggy", "patrol_jeep", "heavy", "ifv", "light_tank",
                                       "cannon_truck", "aa_jeep"))
         if guns >= 8 and data.upgrade_available(self.faction, "uranium_ammo"):
             scored.append((1.8 + 0.1 * min(guns, 20), "uranium_ammo"))

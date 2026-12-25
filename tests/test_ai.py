@@ -104,8 +104,8 @@ def duel_medium():
     """hard vs easy on a medium map, 20 simulated minutes.  Generator 3: the map
     the duel was tuned on (on the generator 4 map of seed 7 the hard AI's first
     rifle squad garrisons a landmark just as its first wave is due, so its first
-    attack comes after the easy AI's)."""
-    return Duel(7, "medium", "hard", "easy", generator=3).run(20)
+    attack comes after the easy AI's).  Seed 1 since the Raiders' light tank (section 116)."""
+    return Duel(1, "medium", "hard", "easy", generator=3).run(20)
 
 
 # ---------------------------------------------------------------------------

@@ -117,6 +117,7 @@ _MUZZLE = {
     "hawk_cannon": (14.0, 1.0, 4),
     "hq_machine_cannon": (17.0, 31.0, 6),
     "ifv_cannon": (17.0, 11.2, 5),     # (models._ifv muzzle; not the main building's)
+    "shell_cannon": (18.6, 11.4, 6),    # (models._light_tank muzzle)
     "boat_cannon": (12.6, 5.3, 5),     # (models._speed_boat muzzle)
     "tower_mg": (11.0, 49.0, 4),
     "tower_cannon": (20.0, 23.5, 9),
@@ -1673,7 +1674,7 @@ class Effects:
                 self._add(Particle("puff", x, y, 1.0, 0.6, 2.2, "dust", L_LOW,
                                    vz=10, grow=5, drag=2, alpha=0.55))
             return
-        if wh == "cannon":
+        if wh in ("cannon", "shellcannon"):
             self.explosion(x, y, "small", z, scorch=z < 4)
             for _ in range(3):
                 self._add(Particle("puff", x + rng.uniform(-3, 3), y + rng.uniform(-3, 3), 1.0,

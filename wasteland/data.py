@@ -104,6 +104,9 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     #              inf   light  med   heavy  bldg  air
     "mg":         dict(infantry=1.00, light=0.60, medium=0.30, heavy=0.15, building=0.10, air=0.60),
     "autocannon": dict(infantry=0.80, light=0.90, medium=0.60, heavy=0.35, building=0.30, air=1.00),
+    # explosive autocannon shells (Raiders' light tank, section 116): good against everything
+    # but heavy armour, ground only
+    "shellcannon": dict(infantry=0.90, light=1.00, medium=0.75, heavy=0.40, building=0.70, air=0.00),
     "cannon":     dict(infantry=0.40, light=0.90, medium=1.00, heavy=0.90, building=0.90, air=0.00),
     "rocket":     dict(infantry=0.30, light=1.00, medium=1.00, heavy=1.00, building=0.70, air=1.00),
     "flak":       dict(infantry=0.50, light=0.60, medium=0.40, heavy=0.20, building=0.20, air=1.50),
@@ -302,6 +305,9 @@ WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
     # 10.125: the main building's gun alone keeps its long range)
     WeaponDef("ifv_cannon", "IFV Cannon", 12, 6.5, 0.35, "autocannon", "bullet", 900,
               targets_air=False, turret=True),       # aircraft: the rocket only (section 102)
+    # Raiders' light tank (section 116): a real gun with explosive shells, reach of the IFV's
+    WeaponDef("shell_cannon", "Explosive Autocannon", 26, 6.5, 0.7, "shellcannon", "shell", 700,
+              splash=24, turret=True, homing=False),
     # the Speed Boat's version of it (section 101): 10 % more damage and range
     WeaponDef("boat_cannon", "Boat Cannon", 13.2, 7.15, 0.35, "autocannon", "bullet", 900,
               targets_air=True, turret=True),
@@ -1388,6 +1394,15 @@ _UNIT_BASE = {
                        description="Medium armour, medium range. A constant 3 s stream of "
                                    "flame, then the ground burns for 1 s more; Napalm makes "
                                    "it worse. Ground targets only. Requires {science_center}."),
+    # -- light tank (section 116) ---------------------------------------------
+    "light_tank": dict(category="vehicle", armor="medium", hp=620, speed=74, turn_rate=2.8,
+                       sight=9, cost=800, build_time=16, produced_at=("vehicle_factory",),
+                       weapons=("shell_cannon",), radius=13,
+                       crushes=True, factions=("raiders",),
+                       description="Light tank with medium armour. Its autocannon fires "
+                                   "explosive shells that burst among groups; good against "
+                                   "infantry, vehicles and buildings, weak against heavy "
+                                   "armour. Ground and sea targets only."),
 }
 
 #: every unit role the simulation knows (incl. roles still waiting for models)
@@ -1403,7 +1418,7 @@ _UNIT_NAMES = {
                       engineer="Combat Engineer", recon_scanner="Recon Scanner",
                       flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
                       patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant",
-                      flame_tank="Flame Tank", oil_tanker="Support Ship",
+                      flame_tank="Flame Tank", light_tank="Light Tank", oil_tanker="Support Ship",
                       corvette="Corvette", u_boat="U-Boat",
                       landing_craft="Landing Craft", speed_boat="Speed Boat"),
     "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
@@ -1414,7 +1429,7 @@ _UNIT_NAMES = {
                     heavy_heli="Scrap Condor", gunship="Gunship", bomber="Fire Bomber", sniper="Deadeye", engineer="Wrecker",
                     recon_scanner="Junk Scanner", flamethrower="Torcher",
                     catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
-                    sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Support Barge",
+                    sand_mutant="Sand Mutant", flame_tank="Flame Tank", light_tank="Rust Hound", oil_tanker="Support Barge",
                     corvette="Corvette", u_boat="Dredger Sub",
                     landing_craft="Scrap Ferry", speed_boat="Speed Boat"),
 }
@@ -1432,7 +1447,7 @@ HAWK_MISSILES = 4
 _FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank", "landing_craft", "gunship", "bomber")
 #: prices set by hand (user request): the Raiders' final oil cost, no faction discount
 _RAIDER_COSTS = {"heavy": 1500, "flame_tank": 1200, "aa_jeep": 600, "rocket_truck": 700,
-                 "buggy": 300}
+                 "buggy": 300, "light_tank": 800}
 _FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir", "harbor",
                         "sea_oil_rig", "sea_wall", "airfield", "science_center")
 
@@ -1757,7 +1772,7 @@ _BUILDING_BASE = {
                                     "energy."),
     "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=2000, build_time=22, power=-40,
                             sight=5, prereqs=("barracks",),
-                            produces=("buggy", "patrol_jeep", "ifv", "cannon_truck", "aa_jeep", "rocket_truck",
+                            produces=("buggy", "patrol_jeep", "ifv", "light_tank", "cannon_truck", "aa_jeep", "rocket_truck",
                                       "heavy", "harvester", "catapult_truck", "flame_tank"),
                             description="Builds light and heavy armoured vehicles and "
                                         "harvesters. Requires {barracks}."),
@@ -2370,7 +2385,8 @@ _UPGRADE_BASE = {
                                      "armour, 15 % more to medium, none to light armour."),
     "uranium_ammo": dict(cost=1800, time=75.0, researched_at="science_center",
                          roles=("*",), factions=("raiders",),
-                         warhead_mult=(("mg", 1.1), ("autocannon", 1.1), ("cannon", 1.1)),
+                         warhead_mult=(("mg", 1.1), ("autocannon", 1.1), ("cannon", 1.1),
+                                       ("shellcannon", 1.1)),
                          description="Depleted-uranium rounds: +10 % damage for every machine "
                                      "gun and cannon of the Rust Raiders."),
     # section 75: every infantry unit of both factions
