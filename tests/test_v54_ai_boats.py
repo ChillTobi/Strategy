@@ -506,11 +506,12 @@ def test_a_game_saved_mid_sealift_continues_identically(monkeypatch):
 # ---------------------------------------------------------------------------
 # one whole Islands game (AI against AI), headless
 # ---------------------------------------------------------------------------
-SEED, SIZE, MINUTES = 4, "small", 15
+# (seed 6 since the low power rules, section 114: the old game plays out differently)
+SEED, SIZE, MINUTES = 6, "small", 15
 
 
 def test_whole_islands_game_with_harbors_boats_and_a_sealift():
-    """Hard against hard on a small Islands map (seed 4: one sea, both lands
+    """Hard against hard on a small Islands map (seed 6: one sea, both lands
     reach it).  Both AIs build a harbor and boats; a sealift puts units
     ashore on the other island; the game neither crashes nor stalls.  Halfway
     through the first crossing the game is saved; a copy loaded from that
