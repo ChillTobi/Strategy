@@ -111,7 +111,7 @@ def render_preview(game_map: GameMap, size_px: int,
     dots, and a circle in the player's colour with the 1-based player number
     on each of the first ``num_players`` (default: the map's) starts.
     ``colors`` are the player colours in pid order (default
-    ``data.PLAYER_COLORS``)."""
+    ``data.PLAYER_COLORS``; None: the start stays empty)."""
     size_px = max(16, int(size_px))
     m = game_map
     small = _shaded_tiles(m)
@@ -148,8 +148,12 @@ def render_preview(game_map: GameMap, size_px: int,
     starts = m.start_positions[:max(0, int(num_players))]
     mr = max(6, int(round(size_px * 0.036)))
     for p, (sx, sy) in enumerate(starts):
-        col = tuple(pal[p % len(pal)]) if pal else (220, 220, 220)
-        draw_start_marker(surf, (int((sx + 1.5) * sc), int((sy + 1.5) * sc)), mr, col, p + 1)
+        col = pal[p % len(pal)] if pal else (220, 220, 220)
+        pos = (int((sx + 1.5) * sc), int((sy + 1.5) * sc))
+        if col is None:
+            draw_empty_start(surf, pos, mr, p + 1)
+        else:
+            draw_start_marker(surf, pos, mr, tuple(col), p + 1)
     return surf
 
 
@@ -245,6 +249,16 @@ def draw_landmarks(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
                 pygame.draw.line(surf, RADIATION_RING,
                                  (c[0] + math.cos(a0) * R, c[1] + math.sin(a0) * R),
                                  (c[0] + math.cos(a1) * R, c[1] + math.sin(a1) * R), lw)
+
+
+def draw_empty_start(surf: pygame.Surface, pos: Tuple[int, int], radius: int,
+                     number: int) -> None:
+    """The marker of a start nobody takes (section 115): a dark disc, a thin rim."""
+    pygame.draw.circle(surf, (120, 112, 100), pos, radius + 1)
+    pygame.draw.circle(surf, (34, 31, 27), pos, radius)
+    from .ui_widgets import font
+    img = font(max(9, int(radius * 1.45))).render(str(number), True, (150, 142, 128))
+    surf.blit(img, img.get_rect(center=(pos[0], pos[1] + 1)))
 
 
 def draw_start_marker(surf: pygame.Surface, pos: Tuple[int, int], radius: int,
@@ -461,7 +475,7 @@ class PreviewCache:
         m = self.get(key)
         if m is None:
             return None
-        cols = tuple(tuple(c) for c in colors) if colors else None
+        cols = tuple(None if c is None else tuple(c) for c in colors) if colors else None
         skey = (key, int(size_px), cols, num_players)
         s = self._surfaces.get(skey)
         if s is None:

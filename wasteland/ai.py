@@ -1512,10 +1512,11 @@ class AIController:
 
     def _initial_enemy_guess(self) -> Tuple[float, float]:
         """Without scouting info, assume the nearest other start holds an enemy
-        (free-for-all); in a duel the opposite corner, as always."""
+        (free-for-all); in a duel the opposite corner, as always.  Two players on
+        a bigger map (section 115) need not sit in opposite corners."""
         m = self.world.map
         x, y = self._start_centre()
-        starts = self._enemy_starts() if len(self.world.players) > 2 else None
+        starts = self._enemy_starts() if m.num_players > 2 else None
         if starts:
             return min(starts, key=lambda p: (_dist(x, y, p[0], p[1]), p))
         return (m.width * TILE - x, m.height * TILE - y)
@@ -2014,7 +2015,7 @@ class AIController:
         """Move the enemy-position guess to the next unexplored candidate."""
         w = self.world
         bx, by = self._base_centre()
-        if len(w.players) > 2:
+        if w.map.num_players > 2:
             # free-for-all: the starts of the other players come first
             starts = self._enemy_starts(unexplored=True)
             if starts:

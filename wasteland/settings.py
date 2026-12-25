@@ -225,6 +225,8 @@ class UserSettings:
                 fac, dif = slot.get("faction"), slot.get("difficulty")
                 out.append({"faction": fac if isinstance(fac, str) else "random",
                             "difficulty": dif if dif in DIFFICULTIES else "normal"})
+                if slot.get("none") is True:
+                    out[-1]["none"] = True          # an empty slot (section 115)
             return out
         if name == "num_players":
             n = _number(v)

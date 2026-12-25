@@ -6734,3 +6734,21 @@ All three take 90 s.
 station (repair state `no_power`) or an airfield; `World.deep_field_stalled` stops a rig on a deep
 field below `LOW_POWER_DEEP_FIELD_MIN` of its capacity. Tower fire, Com Station recon and radar were
 already off. The cruise missile still loads at half speed. Tests: `tests/test_v114_low_power.py`.
+
+## 115. Empty start slots
+
+Request: "the AI player can be also set to none and stick with the map configuration". With three or
+more players every AI row of the New Game screen has the choice **None** (`menus.NO_AI`, slot key
+`"none"`). The map is still generated for the chosen player count; the start just stays empty, with
+its oil fields. One AI always remains (a game without an enemy would be won at once).
+
+- Options: an empty slot is `{"none": True}`. `app.sanitize_players` drops it and gives the others a
+  `"start"` (their slot index); `map_players` is the number of starts. "random" factions are still
+  drawn by the slot index.
+- `GameMap.seat(seats)` reorders `start_positions`, so `start_positions[pid]` stays the start of player
+  pid and the empty starts follow behind. `seats` is saved with the map only when it is needed.
+- `Player.slot` (from the seats) keeps the menu's number: "AI 4" stays AI 4 without an AI 3.
+- An AI on a map with more than two starts looks for its enemy at the taken starts, also when only two
+  players are in the game (they need not sit in opposite corners).
+
+Tests: `tests/test_v115_empty_slots.py`.
