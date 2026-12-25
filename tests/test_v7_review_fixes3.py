@@ -83,7 +83,9 @@ def test_artillery_and_atlas_lines_are_not_cut_at_1280(make_app, monkeypatch):  
     assert not any(t.endswith("...") for t in texts), texts
     # whatever is shown of the description ends with a whole sentence
     desc = atlas.defn.description
-    shown = [t for t in texts if t and t in desc]
+    # (the state line "Land on a Heliport to switch mode" wraps: its last word is no description)
+    shown = [t for i, t in enumerate(texts) if t and t in desc
+             and not (t == "mode" and texts[i - 1].endswith("to switch"))]
     if shown:
         assert shown[-1].rstrip().endswith(".")
 

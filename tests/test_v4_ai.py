@@ -359,6 +359,7 @@ def test_coalition_ai_never_picks_the_raiders_units():
     w, ai, hq = _setup(faction="raiders")      # AI player 1: Iron Coalition
     _place(w, 1, "barracks", hq.tx + 6, hq.ty + 5)
     _place(w, 1, "vehicle_factory", hq.tx - 7, hq.ty - 6)
+    _place(w, 1, "com_station", hq.tx - 7, hq.ty + 2)      # (snipers need it)
     w.time = 600.0
     producers = [b for b in w.buildings_of(1) if b.complete and b.defn.produces]
     picks = Counter()
@@ -470,9 +471,14 @@ def test_catapult_targets_clusters_and_spares_own_troops():
     assert t is lone, t
     assert not ai._barrel_safe(group[0].x, group[0].y)
     # own heavy armour barely burns: it does not hold the barrel back
+    # (only the Coalition, player 0, has any)
     w.kill(mine)
-    w.spawn_unit(1, "heavy", group[0].x + 8, group[0].y + 8)
     assert ai._barrel_safe(group[0].x, group[0].y)
+    ai0 = AIController(w, 0, "hard")
+    w.spawn_unit(0, "heavy", T(44), T(20))
+    assert ai0._barrel_safe(T(44), T(20))
+    w.spawn_unit(0, "soldier", T(44) + 20, T(20))
+    assert not ai0._barrel_safe(T(44), T(20))
 
 
 def test_wave_catapult_throws_from_behind():
@@ -612,6 +618,7 @@ def _wants(ai, own_b):
 def test_missile_is_bought_from_spare_oil_once_the_army_stands():
     w, ai, lau = _coalition_ai()
     p = PROFILES["hard"]
+    ai.missiles_bought = 1          # (the very first missile is saved for at once: section 88)
     for i in range(10):
         w.spawn_unit(0, "soldier", T(10 + i % 5), T(12 + i // 5))
     w.players[0].oil = 3500.0 + p["missile_reserve"] - 1.0
@@ -625,7 +632,7 @@ def test_missile_is_bought_from_spare_oil_once_the_army_stands():
     ai._manage_missiles(True)                       # not while the base is attacked
     assert lau.missile_state == ""
     ai._manage_missiles(False)
-    assert lau.missile_state == "loading" and ai.missiles_bought == 1
+    assert lau.missile_state == "loading" and ai.missiles_bought == 2
     assert ai.missile_save == 0.0
 
 
@@ -635,6 +642,7 @@ def test_an_empty_launcher_is_fed_after_a_while_with_a_smaller_army():
     defence force is enough), so its 2000 oil are not wasted."""
     w, ai, lau = _coalition_ai()
     p = PROFILES["hard"]
+    ai.missiles_bought = 1          # (the very first missile is saved for at once: section 88)
     for i in range(10):                             # army ready, share ~0.3
         w.spawn_unit(0, "soldier", T(10 + i % 5), T(12 + i // 5))
     assert ai._army_ready() and ai._army_share() < MISSILE_ARMY_SHARE
@@ -748,16 +756,16 @@ def test_unburnt_moves_destinations_out_of_fire():
 
 def test_fighting_units_step_out_of_fire_but_heavy_armour_stays():
     w = arena()
-    ai = AIController(w, 1, "hard")
+    ai = AIController(w, 0, "hard")         # (the Raiders have no heavy armour)
     w.spawn_building(1, "main_building", 4, 4)
     w.spawn_building(0, "main_building", 56, 56)
-    foe = w.spawn_unit(0, "heavy", T(30), T(26))
-    sol = w.spawn_unit(1, "soldier", T(30), T(30))
-    tank = w.spawn_unit(1, "heavy", T(31), T(30))
+    foe = w.spawn_unit(1, "heavy", T(30), T(26))
+    sol = w.spawn_unit(0, "soldier", T(30), T(30))
+    tank = w.spawn_unit(0, "heavy", T(31), T(30))
     for u in (sol, tank):
         w.cmd_attack([u.id], foe.id)
     foe.weapons, foe.cooldowns = [], []
-    w.add_fire(0, T(30), T(30), data.BARREL_FIRE)
+    w.add_fire(1, T(30), T(30), data.BARREL_FIRE)
     _run(w, [], 0.5)
     assert sol.in_fire(w) and tank.in_fire(w)
     ai._escape_fire([sol, tank])

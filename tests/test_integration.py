@@ -187,7 +187,7 @@ def test_full_session_through_real_input(sprites):
     p.select(dozer)
     # the construction menu: factory + heliport are locked until barracks exist
     assert [b.role for b in g.hud.buttons] == list(data.construction_menu(me.faction))
-    for role in ("vehicle_factory", "heliport"):
+    for role in ("vehicle_factory", "airfield"):
         assert not p.hud_button(role).enabled
     for role in ("power_plant", "refinery", "oil_rig", "barracks", "light_tower"):
         assert p.hud_button(role).enabled
@@ -199,8 +199,8 @@ def test_full_session_through_real_input(sprites):
     assert all(w.map.field_at(x, y) is not None for x, y in rig.tiles())
     p.build(dozer, "refinery", ((hx + field.cx) // 2, (hy + field.cy) // 2))
     barracks = p.build(dozer, "barracks", (hx, hy + 4))
-    for role in ("vehicle_factory", "heliport"):
-        assert p.hud_button(role).enabled
+    assert p.hud_button("vehicle_factory").enabled
+    assert not p.hud_button("airfield").enabled          # (needs a com station too)
 
     # the free harvester delivers oil and the HUD counter follows it up
     oil_before = me.oil
@@ -212,12 +212,12 @@ def test_full_session_through_real_input(sprites):
 
     # train infantry with sidebar clicks
     p.select(barracks)
-    for role in ("soldier", "soldier", "rocket_soldier", "medic"):
+    for role in ("soldier", "soldier", "rocket_soldier", "flamethrower"):
         p.click(p.hud_button(role).rect.center)
-    assert [q["role"] for q in barracks.queue] == ["soldier", "soldier", "rocket_soldier", "medic"]
+    assert [q["role"] for q in barracks.queue] == ["soldier", "soldier", "rocket_soldier", "flamethrower"]
     p.fast_forward(30)
     inf = [u for u in w.units_of(0) if u.defn.is_infantry]
-    assert sorted(u.role for u in inf) == ["medic", "rocket_soldier", "soldier", "soldier"]
+    assert sorted(u.role for u in inf) == ["flamethrower", "rocket_soldier", "soldier", "soldier"]
 
     # box select them and right-click move
     cx = sum(u.x for u in inf) / len(inf)
@@ -236,6 +236,7 @@ def test_full_session_through_real_input(sprites):
 
     # right-click an enemy to attack it
     enemy = w.spawn_unit(1, "buggy", dest[0] + 2 * TILE, dest[1], math.pi)
+    enemy.hp = enemy.max_hp / 3         # (else the AI pulls the damaged buggy back in time)
     p.fast_forward(0.5)
     g.camera.center_on(enemy.x, enemy.y)
     p.step()

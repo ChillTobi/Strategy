@@ -186,7 +186,7 @@ def test_fortified_variants_and_trophy_launcher(faction, role):
 @pytest.mark.parametrize("faction", data.FACTION_IDS)
 def test_hawk_scanner_pod_is_an_extra_not_a_variant(faction):
     um = models.unit_model(faction, "light_heli")
-    assert um.variants == {}
+    assert set(um.variants) <= {"td"}         # (the Coalition Hawk's tank destroyer mode)
     pod = um.extras["scanner"]
     x0, y0, z0, x1, y1, z1 = pod.bounds()
     assert z0 > 0 and (x1 - x0) < 10 and (y1 - y0) < 10
