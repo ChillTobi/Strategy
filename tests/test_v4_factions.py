@@ -167,7 +167,7 @@ def test_new_content_is_fully_defined():
 
 def test_balance_numbers_of_the_request():
     fl = data.WEAPONS["flamethrower"]
-    assert fl.range == 2.5 and not fl.targets_air and fl.fire is data.FLAME_PATCH
+    assert fl.range == 2.5 and not fl.targets_air and fl.fire == data.FLAME_PATCH
     assert fl.ignites
     # devastating vs infantry and buildings, weak vs vehicles
     assert data.damage_multiplier("flame", "infantry") == 1.0

@@ -1,6 +1,7 @@
 """Static game data: factions, weapons, units and buildings.
 
-Everything here is plain data. Look-ups:
+Everything here is plain data.  The stats of the weapons, units, buildings and
+upgrades are read from ``wasteland/assets/stats/*.json`` (section 116).  Look-ups:
 
     unit_def(faction, role)      -> UnitDef
     building_def(faction, role)  -> BuildingDef
@@ -24,6 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Tuple
 
+from . import stats
 from .settings import TILE
 
 # ---------------------------------------------------------------------------
@@ -166,10 +168,6 @@ class FireDef:
 FLAME_PATCH = FireDef(kind="patch", radius=0.75, duration=2.5, intensity=0.6)
 #: burning field of a catapult's oil barrel
 BARREL_FIRE = FireDef(kind="barrel", radius=2.0, duration=8.0, intensity=1.0)
-#: the gunship's incendiary cannon round: a short burning patch at every hit
-INCENDIARY_PATCH = FireDef(kind="patch", radius=1.1, duration=3.0, intensity=0.6)
-#: the Flame Tank's stream scorches the ground for only one second after it
-TANK_FLAME_PATCH = FireDef(kind="patch", radius=0.9, duration=1.0, intensity=0.8)
 #: a burning oil rig is a burning field for everything next to it
 RIG_FIRE = FireDef(kind="rig", radius=2.0, duration=8.0, intensity=1.0)
 
@@ -253,151 +251,10 @@ TOWER_CANNON_INFANTRY_MISS = 0.3
 #: the Gunship's cannon (section 108): share of its shells at infantry that fly wide
 GUNSHIP_CANNON_INFANTRY_MISS = 0.30
 
-#: The Gunship's guns reach as far as a fortified Artillery (field cannon 6.0 x 2.1 = 12.6 tiles).
-GUNSHIP_GUN_RANGE = 6.0 * 2.1
-
-WEAPONS: Dict[str, WeaponDef] = {w.id: w for w in [
-    WeaponDef("rifle", "Assault Rifle", 8, 4.5, 0.7, "mg", "bullet", 900),
-    WeaponDef("rocket_launcher", "Rocket Launcher", 45, 6.0, 2.2, "rocket", "rocket", 320,
-              targets_air=True),
-    # Buggy, Patrol Jeep and Light/Lamp Tower guns hit ground targets only
-    WeaponDef("buggy_mg", "Machine Gun", 9, 5.0, 0.25, "mg", "bullet", 950, turret=True),
-    # Patrol Jeep (section 15): roof machine gun, a little heavier than the buggy's
-    WeaponDef("jeep_mg", "Roof Machine Gun", 10, 5.0, 0.25, "mg", "bullet", 950, turret=True),
-    # cannons fire unguided shells: aimed at the target's position at the shot,
-    # a target that drives away is missed (only the blast can still reach it)
-    WeaponDef("truck_cannon", "Field Cannon", 55, 6.0, 2.0, "cannon", "shell", 420,
-              splash=26, turret=True, homing=False, splash_falloff=0.8, indirect=True),
-    WeaponDef("aa_cannon", "AA Cannon", 18, 7.7, 0.5, "flak", "flak", 650,
-              targets_air=True, splash=12, turret=True),
-    WeaponDef("heavy_cannon", "Heavy Cannon", 100, 8.45, 2.6, "cannon", "shell", 690,
-              turret=True, homing=False),
-    WeaponDef("rocket_pods", "Twin Rocket Pods", 34, 8.45, 1.8, "rocket", "rocket", 340,
-              burst=2, turret=True),
-    # feature update 3: the Hawk's gun also hits aircraft (ammo: UnitDef.ammo)
-    WeaponDef("heli_mg", "Chin Gun", 9, 7.15, 0.2, "mg", "bullet", 1000, targets_air=True),
-    # the Hawk's auto cannon (section 102): 10 % more damage than the chin gun
-    WeaponDef("hawk_cannon", "Auto Cannon", 9.9, 6.5, 0.2, "autocannon", "bullet", 1000,
-              targets_air=True),
-    # the Hawk's heat-seeking missiles (section 89): aircraft only, 4 of them beside the chin
-    # gun; they find their target by themselves - a designation gives them nothing
-    WeaponDef("aa_missile", "Heat-Seeking Missile", 90, 9.0, 1.6, "rocket", "rocket", 420,
-              targets_ground=False, targets_air=True, own_stock=True),
-    # Fire Bomber (section 89): fired only in a gun run along a line, two barrels at a time
-    WeaponDef("bomber_cannon", "Machine Cannons", 60, 8.0, 0.08, "ap", "bullet", 1000,
-              splash=18, homing=False, splash_falloff=0.5),
-    # ... and its burning barrels (BomberDef): like the Barrel Slinger's, but dropped
-    WeaponDef("bomber_barrel", "Fire Barrel", 80, 0.0, 0.0, "firebomb", "barrel", 0,
-              splash=48, homing=False, fire=BARREL_FIRE, ignites=True, indirect=True),
-    # Gunship (section 71): side-mounted cannon and gatling, ground and ships only
-    WeaponDef("gunship_cannon", "Incendiary Cannon", 69, GUNSHIP_GUN_RANGE, 1.8, "cannon", "shell", 520,
-              splash=26, turret=True, homing=False, splash_falloff=0.8,
-              fire=INCENDIARY_PATCH, ignites=True),
-    WeaponDef("gunship_gatling", "Gatling", 8, GUNSHIP_GUN_RANGE, 0.14, "autocannon", "bullet", 1000,
-              turret=True),
-    WeaponDef("hq_machine_cannon", "Machine Cannon", 22, 10.125, 0.35, "autocannon", "bullet", 900,
-              targets_air=True, turret=True),
-    # balance pass: the IFV's own cannon - the main building's warhead, but
-    # lighter (12 instead of 22) and short-ranged (6.5 tiles instead of
-    # 10.125: the main building's gun alone keeps its long range)
-    WeaponDef("ifv_cannon", "IFV Cannon", 12, 6.5, 0.35, "autocannon", "bullet", 900,
-              targets_air=False, turret=True),       # aircraft: the rocket only (section 102)
-    # the Speed Boat's version of it (section 101): 10 % more damage and range
-    WeaponDef("boat_cannon", "Boat Cannon", 13.2, 7.15, 0.35, "autocannon", "bullet", 900,
-              targets_air=True, turret=True),
-    # IFV: rocket against aircraft, vehicles, ships and buildings (not soldiers), reloads
-    # in 4 s; shorter range and a fifth of the rockets fly wide
-    WeaponDef("ifv_rocket", "IFV Rocket", 60, 5.5, 4.0, "rocket", "rocket", 320,
-              targets_air=True, turret=True, hit_chance=0.8, spares_infantry=True),
-    WeaponDef("tower_mg", "Tower Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950,
-              turret=True, targets_air=False),
-    # old military base (section 46): the base's own mounted gun (no turret model)
-    WeaponDef("base_mg", "Mounted Autocannon", 12, 7.0, 0.3, "autocannon", "bullet", 950),
-    # Raiders' Lamp Tower (section 39): a flame cannon instead of the autocannon. Shorter range,
-    # hotter against infantry and light vehicles, a constant 2 s stream then a short rest
-    WeaponDef("tower_flame", "Lamp Flamer", 16, 4.5, 0.3, "flamer", "flame", 360,
-              turret=True, fire=FLAME_PATCH, ignites=True, stream=2.0, stream_rest=1.0),
-    # Raiders' Flame Tank (section 39): medium range, a constant 3 s stream; the ground
-    # burns for just 1 s afterwards (Napalm stretches both)
-    WeaponDef("tank_flame", "Flame Cannon", 16, 4.0, 0.25, "flamer", "flame", 360,
-              turret=True, fire=TANK_FLAME_PATCH, ignites=True, stream=3.0, stream_rest=4.0),
-    # -- content update: towers, rocket truck, heavy helicopter ------------
-    WeaponDef("harbor_cannon", "Harbor Cannon", 70, 10.5, 2.0, "cannon", "shell", 500,
-              splash=24.0, turret=True),
-    # naval update 2 (section 51): the Corvette's auto cannon fires 3-round bursts; the
-    # U-Boat's torpedo homes in on ships and waterside buildings only
-    WeaponDef("corvette_cannon", "Ship Cannon", 60, 7.5, 2.2, "cannon", "shell", 440,
-              splash=22, turret=True, homing=False, splash_falloff=0.8, indirect=True),
-    WeaponDef("torpedo", "Torpedo", 150, 8.0, 5.0, "torpedo", "torpedo", 150,
-              splash=20.0, naval_only=True),
-    # the U-Boat's deck rocket (section 82): fired on the surface only, straight up out of
-    # its tube, then it homes in on a ground or an air target; the reach of a fortified
-    # Artillery (6.0 x 1.4 x 1.5 = 12.6 tiles, as the Gunship's guns)
-    WeaponDef("sub_rocket", "Deck Rocket", 90, 12.6, 5.0, "rocket", "rocket", 330,
-              targets_air=True, splash=18.0, indirect=True, surface_only=True, boost=0.6),
-    WeaponDef("tower_cannon", "Tower Cannon", 85, 9.4, 2.2, "cannon", "shell", 480,
-              splash=16, turret=True, homing=False),
-    WeaponDef("tower_flak", "Flak Battery", 24, 9.0, 0.6, "flak", "flak", 700,
-              targets_ground=False, targets_air=True, splash=16, burst=2, turret=True),
-    # transport boat (section 52): a deck flak gun, air targets only (no ship carries it
-    # since naval update 3, section 69; kept for old references)
-    WeaponDef("boat_flak", "Deck Flak", 20, 8.0, 0.55, "flak", "flak", 680,
-              targets_ground=False, targets_air=True, splash=14, turret=True),
-    # Hawk / Vulture tank destroyer mode (needs the heliport upgrade): ground only,
-    # 10 of them per sortie; at a sniper-designated target +20 % damage, +50 % range
-    WeaponDef("td_rocket", "Tank Rocket", 70, 7.5, 1.4, "rocket", "rocket", 380,
-              targets_air=False),
-    WeaponDef("guided_rocket", "Guided Rocket", 48, 8.0, 1.8, "rocket", "rocket", 300,
-              targets_air=True, turret=True, indirect=True),
-    # Coalition Rocket Tank (replaces the rocket truck): ONE big rocket, slow to
-    # reload.  Mobile it hits ground targets (a sniper-designated one from
-    # 1.5x as far, +25 % damage) and bombards sniper marks; fortified it swaps
-    # to the air-only twin and reaches 1.5x as far (15 tiles).
-    WeaponDef("tank_rocket", "Heavy Rocket", 130, 10.0, 4.5, "rocket", "rocket", 340,
-              targets_air=False, turret=True, splash=22, indirect=True),
-    WeaponDef("tank_rocket_aa", "AA Rocket", 130, 10.0, 3.2, "rocket", "rocket", 380,
-              targets_ground=False, targets_air=True, turret=True, indirect=True),
-    # the same rocket at a sniper-DESIGNATED target of the other layer: mobile it also hits a
-    # designated aircraft, fortified it also hits a designated ground unit
-    WeaponDef("tank_rocket_dz_air", "Designated Rocket", 130, 10.0, 4.5, "rocket", "rocket", 340,
-              targets_ground=False, targets_air=True, turret=True, indirect=True,
-              designated_only=True),
-    WeaponDef("tank_rocket_dz_ground", "Designated Rocket", 130, 10.0, 4.5, "rocket", "rocket",
-              340, targets_ground=True, targets_air=False, turret=True, splash=22,
-              indirect=True, designated_only=True),
-    # Mortar Team (section 75): a lobbed grenade (passes over walls, 3-tile dead zone), unguided
-    # and not precise: it lands up to half a tile (16 px) from the aim point, at any distance
-    WeaponDef("mortar_grenade", "Mortar Grenade", 45, 9.5, 4.0, "mortar", "shell", 260,
-              splash=42, homing=False, splash_falloff=0.6, min_range=3.0, indirect=True,
-              scatter=MORTAR_SCATTER_PX),
-    # not auto-fired: used by the salvo ability (SalvoDef) and the bomb load (BombDef)
-    WeaponDef("salvo_rocket", "Salvo Rocket", 75, 12.0, 0.0, "he", "rocket", 420,
-              splash=28, arc=90.0, indirect=True),
-    WeaponDef("heavy_bomb", "Heavy Bomb", 110, 0.0, 0.0, "bomb", "bomb", 0,
-              splash=40, indirect=True),
-    # -- feature update 3 ------------------------------------------------------
-    # sniper: 3x the soldier's range (13.5 tiles since the artillery rework:
-    # 9 x 1.5), one-shots (nearly) any infantry, slow
-    WeaponDef("sniper_rifle", "Sniper Rifle", 70, 13.5, 3.0, "sniper", "bullet", 1400),
-    # medic / engineer: 40 % of the soldier's rifle (damage per shot and per second)
-    WeaponDef("sidearm", "Sidearm", 3.2, 4.0, 0.7, "mg", "bullet", 900),
-    # Sand Mutant: the soldier's rifle with double damage and +10 % range
-    WeaponDef("mutant_rifle", "Mutant Rifle", 16, 4.95, 0.7, "mg", "bullet", 900),
-    # -- faction update ---------------------------------------------------------
-    # Raiders: short flame stream (40 dps vs infantry / buildings), small fires
-    WeaponDef("flamethrower", "Flamethrower", 12, 2.5, 0.3, "flame", "flame", 360,
-              fire=FLAME_PATCH, ignites=True),
-    # Raiders: lobbed burning barrel - long range with a minimum range, slow
-    # reload, area damage and a burning field (ground only, not homing)
-    WeaponDef("fire_barrel", "Burning Oil Barrel", 70, 12.1, 5.5, "fire", "barrel", 240,
-              splash=48, turret=True, arc=110.0, min_range=3.0, homing=False,
-              fire=BARREL_FIRE, ignites=True, indirect=True),
-    # Coalition: cruise missile (not auto-fired: MissileDef); 1300 at the
-    # centre destroys a power plant / heliport / repair station, not the main
-    # building; cannot be intercepted (projectile kind "missile")
-    WeaponDef("cruise_missile", "Cruise Missile", 1300, 0.0, 0.0, "missile", "missile", 1100,
-              splash=80, arc=160.0, homing=False, splash_falloff=0.6, indirect=True),
-]}
+#: weapons, units and buildings live in ``wasteland/assets/stats/*.json`` (section 116)
+WEAPONS: Dict[str, WeaponDef] = {
+    wid: stats.build(WeaponDef, raw, f"weapons.json: {wid}", id=wid)
+    for wid, raw in stats.read("weapons").items()}
 
 
 @dataclass(frozen=True)
@@ -789,7 +646,6 @@ HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
 #: bulldozer tanker mode (section 23): small tank, small fireball
 TANKER_CAPACITY = 100
 TANKER_FULL_SLOWDOWN = 0.20        # the oil tanker ship: speed lost when loaded to capacity
-WATER_TOWER_EXTRA = 300            # a cannon tower built in the water costs this much more (section 69)
 TANKER_FIELD_SHARE = 0.10          # of a field's capacity a tanker may take
 TANKER_BLAST = BlastDef(radius=1.8, damage=140.0, min_radius=0.7, fire=BLAST_FIRE, chain=1.5)
 #: oil reservoir (section 23): a full one bursts like this (scaled by its fill)
@@ -1089,473 +945,9 @@ class UnitDef:
         return self.category in ("vehicle", "air") and not self.naval
 
 
-# Base (faction-neutral) stats. Faction modifiers are applied below.
-_UNIT_BASE = {
-    "bulldozer": dict(category="vehicle", armor="medium", hp=600, speed=55, turn_rate=3.0,
-                      sight=6, cost=1000, build_time=15, produced_at=("main_building",),
-                      radius=12, can_build=True, crushes=True, building_repair_rate=25.0,
-                      abilities=("repair_building", "tanker"), ram=RamDef(),
-                      description="Constructs buildings and walls, repairs own buildings "
-                                  "for a little oil. No gun, but its blade demolishes "
-                                  "enemy buildings when ordered to attack."),
-    # naval update (section 45): ships are slower than vehicles
-    # naval update 3 (section 69): the oil tanker is the Support Ship - Tanker or
-    # Constructor mode (the role id stays "oil_tanker" for old saves)
-    "oil_tanker": dict(category="vehicle", armor="medium", hp=800, speed=38, turn_rate=1.3,
-                       sight=6, cost=1000, build_time=20, produced_at=("harbor",),
-                       radius=18, cargo_capacity=1000, mixed_capacity=0, crane=True,
-                       crane_repair_rate=20.0, crane_ship_repair=15.0,
-                       naval=True, abilities=("tanker_mode",), blast=TANKER_BLAST,
-                       trophy=TrophyDef(needs_fortified=False),
-                       description="Ship with two modes, switched at the {harbor}. TANKER: "
-                                   "carries up to 1000 oil from Sea Oil Rigs to a refinery "
-                                   "standing in the water. CONSTRUCTOR: no oil, but a crane "
-                                   "that builds Sea Oil Rigs, Cannon Towers in the water and "
-                                   "Concrete Sea Walls, repairs own buildings and repairs own "
-                                   "ships near it. Slower than any vehicle and up to 20% "
-                                   "slower when full; bursts when destroyed with oil on "
-                                   "board. Built at the {harbor}."),
-    # naval update 2 (section 51): the Coalition's Corvette and the Raiders' U-Boat
-    "corvette": dict(category="vehicle", armor="heavy", hp=650, speed=44, turn_rate=1.6,
-                     sight=8, cost=1800, build_time=20, produced_at=("harbor",),
-                     weapons=("corvette_cannon",), radius=17, naval=True, shells=True,
-                     abilities=("mine", "module"), factions=("coalition",),
-                     trophy=TrophyDef(needs_fortified=False),
-                     fortify=FortifyDef(mark_when="mobile", mark_range_mult=2.5,
-                                        mark_precision=0.75, min_range=3.0,
-                                        mark_splash=28.0, mark_scatter=0.3),
-                     description="Patrol ship with a normal shell cannon (ground targets; the "
-                                 "150mm Cannon and Advanced Artillery Shells upgrades work on "
-                                 "it) that also bombards sniper marks from 2.5x range while "
-                                 "sailing (FIRE AT MARK). MODULE (switched at the {harbor}): "
-                                 "MINING - with the Sea Mines upgrade it lays up to 3 sea "
-                                 "mines, one at a time (500 oil per mine to reload); "
-                                 "AUXILIARY - it takes a Longbow Rocket Tank (a vertical "
-                                 "launcher: AA rockets, and rockets at sniper-designated air "
-                                 "and ground targets) or a Bastion Tank (a second gun turret) "
-                                 "on the stern: right-click the corvette at a shore with the "
-                                 "tank, UNLOAD at a shore. Slower than any vehicle. "
-                                 "Built at the {harbor}."),
-    "u_boat": dict(category="vehicle", armor="medium", hp=550, speed=40, turn_rate=1.5,
-                   sight=7, cost=1100, build_time=24, produced_at=("harbor",),
-                   weapons=("torpedo", "sub_rocket"), radius=21, naval=True, submarine=True,
-                   abilities=("dive",), factions=("raiders",),
-                   description="Submarine, hidden under water and out of reach of ships. Its "
-                               "first torpedo is fired submerged, then it surfaces (2 s) and "
-                               "keeps firing homing torpedoes at ships and waterside "
-                               "buildings. With the Deck Rocket Launcher upgrade "
-                               "({science_center}) it also fires a rocket at ground and "
-                               "air targets on the surface: it launches straight up and reaches "
-                               "as far as a fortified Artillery. DIVE takes 2 s and stops "
-                               "the fire. Only a recon scanner box or a sea mine finds it. "
-                               "Built at the {harbor}."),
-    # transport boat (section 52): 5 vehicles or 20 infantry (a vehicle takes
-    # BOAT_VEHICLE_SLOTS of the 20 slots); unarmed since naval update 3 (section 69)
-    # Raiders' Speed Boat (section 83): the fastest ship, the IFV's auto cannon
-    "speed_boat": dict(category="vehicle", armor="medium", hp=380, speed=74, turn_rate=2.8,
-                       sight=8, cost=800, build_time=14, produced_at=("harbor",),
-                       weapons=("boat_cannon",), radius=12, naval=True,
-                       factions=("raiders",),
-                       description="Speed boat: by far the fastest ship, medium armour and "
-                                   "an auto cannon (a little stronger than the IFV's) that hits ground, ships "
-                                   "and aircraft. Good for raids on tankers and for "
-                                   "hunting helicopters over the water. Built at the "
-                                   "{harbor}."),
-    "landing_craft": dict(category="vehicle", armor="medium", hp=1000, speed=42,
-                          turn_rate=1.4, sight=7, cost=1200, build_time=20,
-                          produced_at=("harbor",), radius=18, naval=True,
-                          troop_capacity=20, vehicle_capacity=5,
-                          trophy=TrophyDef(needs_fortified=False),
-                          description="Ship. Carries 5 vehicles or 20 infantry (a vehicle "
-                                      "takes the room of 4 soldiers: e.g. 3 vehicles and 8 "
-                                      "infantry). Loads and unloads at a shore: right-click "
-                                      "it with ground units, UNLOAD at the shore or "
-                                      "Alt+right-click land to unload there. Unarmed. "
-                                      "Everyone on board goes down with it. Built at the "
-                                      "{harbor}."),
-    "harvester": dict(category="vehicle", armor="heavy", hp=900, speed=60, turn_rate=2.6,
-                      sight=5, cost=1000, build_time=15,
-                      produced_at=("vehicle_factory",),
-                      radius=14, can_harvest=True, cargo_capacity=500, crushes=True,
-                      blast=HARVESTER_BLAST,
-                      description="Collects oil from oil rigs and delivers it to a refinery. "
-                                  "Explodes in a fireball when destroyed with oil on board."),
-    "soldier": dict(category="infantry", armor="infantry", hp=60, speed=36, turn_rate=8.0,
-                    sight=6, cost=100, build_time=5, produced_at=("barracks",),
-                    weapons=("rifle",), radius=5,
-                    description="Basic infantry with an assault rifle. Good vs infantry."),
-    "rocket_soldier": dict(category="infantry", armor="infantry", hp=50, speed=32, turn_rate=8.0,
-                           sight=6, cost=200, build_time=8, produced_at=("barracks",),
-                           weapons=("rocket_launcher",), radius=5,
-                           description="Anti-tank and anti-air rockets."),
-    # section 75: Coalition mortar crew - no weapon on the move, a lobbed grenade once fortified
-    "mortar_team": dict(category="infantry", armor="infantry", hp=120, speed=28, turn_rate=8.0,
-                        sight=6, cost=250, build_time=12, produced_at=("barracks",),
-                        prereqs=("vehicle_factory",), weapons=(), radius=6,
-                        abilities=("fortify", "hold_fire"), factions=("coalition",),
-                        fortify=FortifyDef(deploy_time=3.0, range_mult=1.0,
-                                           fortified_weapons=("mortar_grenade",)),
-                        troop_capacity=1, crew_seat=True, fortify_seat=True,
-                        description="Two-man mortar crew, tougher than a soldier (120 hp). It "
-                                    "cannot shoot while moving: FORTIFY (3 s) sets up the "
-                                    "mortar, which lobs a grenade over walls at ground "
-                                    "targets 3 - 9.5 tiles away (small blast, strong vs "
-                                    "infantry, weak vs buildings; it lands up to half a tile "
-                                    "from the aim point). While fortified it holds one more "
-                                    "soldier: a rifleman or rocket trooper shoots, a medic "
-                                    "heals, an engineer repairs. Requires {vehicle_factory}."),
-    "medic": dict(category="infantry", armor="infantry", hp=45, speed=38, turn_rate=8.0,
-                  sight=6, cost=150, build_time=7, produced_at=("barracks",),
-                  weapons=("sidearm",), radius=5, can_heal=True, heal_rate=10, heal_range=2.5,
-                  factions=("coalition",),
-                  description="Heals nearby infantry. Carries a light sidearm."),
-    "buggy": dict(category="vehicle", armor="light", hp=180, speed=120, turn_rate=4.5,
-                  sight=8, cost=400, build_time=9, produced_at=("vehicle_factory",),
-                  weapons=("buggy_mg",), radius=9, factions=("raiders",),
-                  description="Fast light vehicle with a machine gun."),
-    # Patrol Jeep (section 15): Coalition only; its buggy is Raiders only
-    "ifv": dict(category="vehicle", armor="medium", hp=520, speed=80, turn_rate=2.8,
-                sight=9, cost=700, build_time=16, produced_at=("vehicle_factory",),
-                weapons=("ifv_cannon", "ifv_rocket"), radius=13, troop_capacity=5,
-                factions=("coalition",),
-                description="Infantry fighting vehicle: medium armour, a machine cannon "
-                            "and a rocket launcher against aircraft, vehicles and "
-                            "buildings (reloads in 4 s, short range, not very "
-                            "precise). Carries 5 infantry."),
-    "patrol_jeep": dict(category="vehicle", armor="light", hp=220, speed=112, turn_rate=4.0,
-                        sight=8, cost=450, build_time=10, produced_at=("vehicle_factory",),
-                        weapons=("jeep_mg",), radius=10, troop_capacity=2,
-                        med_vehicle=MedVehicleDef(), outpost=OutpostDef(),
-                        mark=MarkDef(), abilities=("fire_on_sight",),
-                        factions=("coalition",),
-                        description="Light jeep with a roof machine gun. Carries 2 infantry. "
-                                    "With 2 medics on board and Advanced Medic Training it "
-                                    "becomes a MedVehicle that heals up to 5 soldiers at "
-                                    "once. With 2 snipers on board and Recon Drop it "
-                                    "becomes a Recon Outpost: it uncovers hidden units, "
-                                    "takes 2 more infantry and can fortify (hidden, marks "
-                                    "targets from far away, shows unseen enemies)."),
-    # artillery rework: the cannon truck is the ARTILLERY (needs a com station)
-    "cannon_truck": dict(category="vehicle", armor="medium", hp=420, speed=70, turn_rate=2.6,
-                         sight=7, cost=900, build_time=14, produced_at=("vehicle_factory",),
-                         prereqs=("com_station",),
-                         weapons=("truck_cannon",), radius=12, crushes=True, shells=True,
-                         abilities=("fortify", "hold_fire"),
-                         # balance tweaks (section 14): fortified range 1.5x -> 2.1x
-                         # (+40 %), mark reach 3x -> 4.5x (+50 %), shells into a
-                         # mark 25 % more precise; Coalition only since v8 (R7)
-                         fortify=FortifyDef(range_mult=2.1, mark_range_mult=4.5,
-                                            min_range=4.0, mark_precision=0.75,
-                                            mark_inner_ref=3.0),
-                         trophy=TrophyDef(), factions=("coalition",),
-                         description="Artillery: medium armour, cannon. Good vs vehicles and "
-                                     "buildings. Fortify: 2.1x range but a 4-tile dead zone; "
-                                     "bombards sniper marks precisely from up to 4.5x range. "
-                                     "Can hold fire. Requires {com_station}."),
-    "aa_jeep": dict(category="vehicle", armor="light", hp=260, speed=95, turn_rate=3.8,
-                    sight=8, cost=600, build_time=12, produced_at=("vehicle_factory",),
-                    weapons=("aa_cannon",), radius=10, factions=("raiders",),
-                    prereqs=("com_station",),
-                    description="AA cannon. Deadly vs aircraft, also hits ground units. "
-                                "Requires {com_station}."),
-    "heavy": dict(category="vehicle", armor="heavy", hp=800, speed=50, turn_rate=1.9,
-                  sight=7, cost=1600, build_time=22, produced_at=("vehicle_factory",),
-                  prereqs=("science_center", "power_plant"), radius=14, crushes=True,
-                  abilities=("fortify", "hold_fire"), fortify=FortifyDef(),
-                  trophy=TrophyDef(),
-                  description="Heavy armoured vehicle."),
-    "light_heli": dict(category="air", armor="air", hp=220, speed=170, turn_rate=4.0,
-                       sight=12, cost=900, build_time=18, produced_at=("heliport",),
-                       weapons=("heli_mg",), radius=14, flying=True,
-                       ammo=40, ammo_reload=4.0, abilities=("land", "scanner"),
-                       scanner=ScannerDef(),
-                       description="Very fast recon helicopter. Its machine gun hits ground "
-                                   "and air targets; rearms at a heliport. Weak armour."),
-    # -- content update ------------------------------------------------------
-    "rocket_truck": dict(category="vehicle", armor="medium", hp=320, speed=72, turn_rate=2.6,
-                         sight=9, cost=800, build_time=18, produced_at=("vehicle_factory",),
-                         prereqs=("com_station",), weapons=("guided_rocket",), radius=12,
-                         abilities=("salvo",), salvo=SalvoDef(), crushes=True,
-                         description="Guided rockets vs ground and air. Salvo: 8 rockets "
-                                     "on a ground area, long reload. Requires {com_station}."),
-    "heavy_heli": dict(category="air", armor="air", hp=650, speed=120, turn_rate=2.4,
-                       sight=9, cost=1500, build_time=26, produced_at=("heliport",),
-                       radius=18, flying=True, abilities=("transport", "bomb", "land"),
-                       bomb_load=BombDef(), troop_capacity=10, factions=("coalition",),
-                       description="Heavy helicopter. Transport: carries one vehicle or up "
-                                   "to 10 infantry (lands to load and unload; infantry can "
-                                   "also jump by parachute in a fly-by). Bomber: drops "
-                                   "6 bombs in a line, rearms at a heliport. The mode is "
-                                   "switched on a heliport."),
-    # -- airfield (section 71) ---------------------------------------------
-    "gunship": dict(category="air", armor="medium", hp=1100, speed=92, turn_rate=1.1,
-                    sight=11, cost=4000, build_time=40, produced_at=("airfield",),
-                    prereqs=("science_center",),
-                    weapons=("gunship_cannon", "gunship_gatling"), radius=22, flying=True,
-                    ammo=420, ammo_reload=8.0, abilities=("land", "flares"),
-                    gunship=GunshipDef(), factions=("raiders",),
-                    description="Heavy four-engine propeller aircraft (a classic plane, no vertical take-off) with an incendiary side cannon (its hits burn on) and a gatling "
-                                "gun. Ordered to a point it circles it and shoots every "
-                                "ground unit and ship in reach (no aircraft): the cannon "
-                                "prefers buildings, ships and heavier vehicles, the gatling "
-                                "infantry and light vehicles. 144 s of fuel "
-                                "and limited ammunition: it lands on its airfield and "
-                                "refuels for 800 oil. Medium armour; with the Flare "
-                                "Launcher upgrade ({airfield}) 2 flares (20 s reload each) "
-                                "decoy incoming rockets. Rocket and flak fire hurts it. "
-                                "Requires {science_center}."),
-    # -- fire bomber (section 89): lives on the airfield like the Gunship, 30 % faster ------
-    "bomber": dict(category="air", armor="medium", hp=650, speed=120, turn_rate=1.6,
-                   sight=10, cost=2000, build_time=28, produced_at=("airfield",),
-                   weapons=("bomber_cannon",), radius=17, flying=True,
-                   ammo=60, ammo_reload=8.0, abilities=("land", "flares"),
-                   gunship=GunshipDef(fuel=300.0, refuel_cost=200, refuel_time=6.0, flares=1,
-                                      orbit_radius=6.0, bay=1),
-                   bomber=BomberDef(), factions=("raiders",),
-                   description="Twin-engine propeller bomber. One load per sortie: 8 burning "
-                               "oil barrels, and two machine cannons that go through armour. "
-                               "GUN RUN and BARRELS: press on the ground, hold and turn the "
-                               "attack line, release. Weak against buildings, cannot hit "
-                               "aircraft. 5 min of fuel; refuels and reloads on its airfield "
-                               "for 200 oil. Napalm makes the barrels burn hotter, the "
-                               "Flare Launcher upgrade ({airfield}) adds one flare."),
-    # -- feature update 3 ----------------------------------------------------
-    "sniper": dict(category="infantry", armor="infantry", hp=40, speed=34, turn_rate=8.0,
-                   sight=14, cost=800, build_time=12, produced_at=("barracks",),
-                   prereqs=("com_station",), weapons=("sniper_rifle",), radius=5,
-                   abilities=("mark", "designate", "fire_on_sight"),
-                   stealth=StealthDef(shot_reveal=3.0, shot_gap=5.0), mark=MarkDef(),
-                   factions=("coalition",),
-                   description="Long-range rifle that kills infantry with a single shot; "
-                               "useless vs vehicles, buildings and aircraft. Hidden while "
-                               "standing still. Mark: target area fortified artillery "
-                               "can bombard. Designate: laser-marks an enemy vehicle, "
-                               "ship or aircraft for a homing cruise missile. FIRE ON SIGHT "
-                               "(on by default): off, it never fires by itself and "
-                               "stays hidden until ordered."),
-    "engineer": dict(category="infantry", armor="infantry", hp=50, speed=36, turn_rate=8.0,
-                     sight=6, cost=250, build_time=10, produced_at=("barracks",),
-                     weapons=("sidearm",), radius=5,
-                     abilities=("field_repair", "sabotage"),
-                     field_repair_rate=7.5, field_repair_range=1.5, sabotage=SabotageDef(),
-                     description="Repairs vehicles in the field (free, slower than a "
-                                 "{repair_station}). Sabotage: destroys an enemy building "
-                                 "after 5 s next to it. Light sidearm."),
-    # -- Sand Mutant (Raiders only) ------------------------------------------------
-    "sand_mutant": dict(category="infantry", armor="infantry", hp=200, speed=36, turn_rate=8.0,
-                        sight=6, cost=1000, build_time=60, produced_at=("barracks",),
-                        prereqs=("science_center",), weapons=("mutant_rifle",), radius=5,
-                        abilities=("dig", "knife", "detonate", "remote", "fire_on_sight"),
-                        stealth=StealthDef(free_move=3.5, detect_range=1.5, move_reveal=2.0,
-                                           shot_reveal=3.0, shot_gap=5.0, defense_detect=2.0),
-                        sabotage=SabotageDef(plant_time=1.0, fuse=3.0),
-                        dig=DigDef(), knife=KnifeDef(), remote_charge=RemoteChargeDef(),
-                        factions=("raiders",), storm_immune=True,
-                        immune_warheads=("radiation",),
-                        description="Hidden infantry that digs into the sand. Plants a charge "
-                                    "on a building (3 s fuse, then it is destroyed; the main "
-                                    "building is badly damaged) or a remote charge on a "
-                                    "vehicle, own or enemy, set off by hand within sniper "
-                                    "range. Dug in: crawls, regenerates, harder to spot. "
-                                    "Knife rush kills 5 soldiers (30 s recharge). Rifle: "
-                                    "double soldier damage. Needs a {science_center}."),
-    # recon scanner box dropped by a helicopter (upgrade "recon_drop"); not produced
-    "recon_scanner": dict(category="object", armor="light", hp=60, speed=0, turn_rate=0.0,
-                          factions=("coalition",),
-                          sight=7, cost=0, build_time=0, produced_at=(), radius=6,
-                          lifetime=240.0,
-                          description="Recon scanner: reveals the area around it for 4 min "
-                                      "(it can also be dropped into water)."),
-    # -- faction update (Raiders only) ------------------------------------------
-    "flamethrower": dict(category="infantry", armor="infantry", hp=70, speed=34, turn_rate=8.0,
-                         sight=5, cost=300, build_time=8, produced_at=("barracks",),
-                         weapons=("flamethrower",), radius=5, factions=("raiders",),
-                         description="Short-range flame stream: devastating vs infantry and "
-                                     "buildings, weak vs vehicles, cannot hit aircraft. Leaves "
-                                     "small fires and sets oil rigs ablaze."),
-    "catapult_truck": dict(category="vehicle", armor="medium", hp=300, speed=58, turn_rate=2.4,
-                           sight=8, cost=1000, build_time=18, produced_at=("vehicle_factory",),
-                           weapons=("fire_barrel",), radius=12, crushes=True,
-                           factions=("raiders",),
-                           description="Hurls burning oil barrels far (not at close range): "
-                                       "area damage and a burning field that hurts everyone "
-                                       "and slows heavy armour. Ground targets only."),
-    # section 39: the Raiders' flame tank
-    "flame_tank": dict(category="vehicle", armor="medium", hp=380, speed=60, turn_rate=2.4,
-                       sight=8, cost=1000, build_time=20, produced_at=("vehicle_factory",),
-                       prereqs=("science_center",), weapons=("tank_flame",), radius=13,
-                       crushes=True, factions=("raiders",),
-                       description="Medium armour, medium range. A constant 3 s stream of "
-                                   "flame, then the ground burns for 1 s more; Napalm makes "
-                                   "it worse. Ground targets only. Requires {science_center}."),
-}
-
+_RAW_UNITS = stats.read("units")
 #: every unit role the simulation knows (incl. roles still waiting for models)
-ALL_UNIT_ROLES = tuple(_UNIT_BASE)
-
-_UNIT_NAMES = {
-    "coalition": dict(bulldozer="Dozer", harvester="Oil Harvester", soldier="Trooper",
-                      rocket_soldier="Rocket Trooper", medic="Field Medic",
-                      mortar_team="Mortar Team", buggy="Scout Buggy", cannon_truck="Artillery", ifv="IFV",
-                      aa_jeep="Skyguard Jeep", heavy="Bastion Tank",
-                      light_heli="Hawk Helicopter", rocket_truck="Longbow Rocket Tank",
-                      heavy_heli="Atlas Heavy Copter", gunship="Gunship", bomber="Fire Bomber", sniper="Sniper",
-                      engineer="Combat Engineer", recon_scanner="Recon Scanner",
-                      flamethrower="Flame Trooper", catapult_truck="Catapult Truck",
-                      patrol_jeep="Patrol Jeep", sand_mutant="Sand Mutant",
-                      flame_tank="Flame Tank", oil_tanker="Support Ship",
-                      corvette="Corvette", u_boat="U-Boat",
-                      landing_craft="Landing Craft", speed_boat="Speed Boat"),
-    "raiders": dict(bulldozer="Scrap Dozer", harvester="Guzzler", soldier="Raider",
-                    rocket_soldier="Tube Gunner", medic="Patcher",
-                    mortar_team="Mortar Team", buggy="Dune Buggy", cannon_truck="Boomstick Truck",
-                    aa_jeep="Flak Jeep", heavy="Scrap Crawler",
-                    light_heli="Vulture Copter", rocket_truck="Screamer Truck",
-                    heavy_heli="Scrap Condor", gunship="Gunship", bomber="Fire Bomber", sniper="Deadeye", engineer="Wrecker",
-                    recon_scanner="Junk Scanner", flamethrower="Torcher",
-                    catapult_truck="Barrel Slinger", patrol_jeep="Patrol Jeep", ifv="IFV",
-                    sand_mutant="Sand Mutant", flame_tank="Flame Tank", oil_tanker="Support Barge",
-                    corvette="Corvette", u_boat="Dredger Sub",
-                    landing_craft="Scrap Ferry", speed_boat="Speed Boat"),
-}
-
-# faction-specific stat modifiers: (hp mult, speed mult, cost mult, damage mult).
-# Tuned with equal-cost same-role fights: cheaper, faster raider units with
-# thinner armour and cruder guns trade roughly evenly with the coalition's.
-_FACTION_MODS = {
-    "coalition": (1.00, 1.00, 1.00, 1.00),
-    "raiders": (0.85, 1.12, 0.90, 0.92),
-}
-#: heat-seeking missiles a Hawk carries (standard mode only, section 89)
-HAWK_MISSILES = 4
-# the oil economy costs the same for both factions (no faction discount)
-_FLAT_COST_UNITS = ("harvester", "sand_mutant", "flame_tank", "landing_craft", "gunship", "bomber")
-#: prices set by hand (user request): the Raiders' final oil cost, no faction discount
-_RAIDER_COSTS = {"heavy": 1500, "flame_tank": 1200, "aa_jeep": 600, "rocket_truck": 700,
-                 "buggy": 300}
-_FLAT_COST_BUILDINGS = ("oil_rig", "refinery", "main_building", "oil_reservoir", "harbor",
-                        "sea_oil_rig", "sea_wall", "airfield", "science_center")
-
-# faction-unique heavy weapons
-_HEAVY_WEAPONS = {"coalition": ("heavy_cannon",), "raiders": ("rocket_pods",)}
-_HEAVY_DESC = {
-    "coalition": "Heavy tank with a long-barrel cannon. Slow but very tough. Has one infantry "
-                 "seat: a rider shoots out of it, an engineer repairs the tank, a medic gives "
-                 "no benefit. Requires {science_center}.",
-    "raiders": "Tracked scrap fortress with twin rocket pods. Requires {science_center}.",
-}
-
-
-#: the Raiders have no snipers (no marks) and, since the balance tweaks
-#: (section 14), no artillery at all: legacy trucks of old saves keep this text
-_ARTILLERY_DESC = {
-    "raiders": "Artillery: medium armour, cannon. Good vs vehicles and buildings. Fortify: "
-               "2.1x range but a 4-tile dead zone. No longer built by the Rust Raiders.",
-}
-
-
-#: the Coalition's buggy (section 15): legacy buggies of old saves keep this text
-_BUGGY_DESC = {
-    "coalition": "Fast light vehicle with a machine gun. No longer built by the Iron "
-                 "Coalition (replaced by the Patrol Jeep).",
-}
-
-
-def _round_cost(c: float) -> int:
-    return int(round(c / 10.0)) * 10
-
-
-# Raiders-only armour classes (the Coalition keeps the shared base values)
-_RAIDER_ARMOR = {"heavy": "medium", "harvester": "medium", "catapult_truck": "light"}
-# Raiders-only immunities: the Torcher is fireproof
-_RAIDER_IMMUNE = {"flamethrower": ("flame",)}
-
-
-#: the Coalition "Longbow Rocket Tank" (section 35): medium armour, ONE heavy rocket that
-#: reloads slowly, no salvo; mobile it fires at ground targets (a sniper-designated one from
-#: 1.5x as far, +25 % damage) and bombards sniper marks, fortified (3 s) it shoots air targets
-#: only (and designated ground ones), 1.5x as far (15 tiles); both rockets reach 10 tiles (the
-#: mark reach is ~14.4 tiles)
-_COALITION_ROCKET_TANK = dict(
-    cost=1200, hp=420, turn_rate=2.0, radius=13, weapons=("tank_rocket", "tank_rocket_dz_air"), salvo=None,
-    abilities=("fortify", "hold_fire"), crushes=True, designated_fire=True,
-    fortify=FortifyDef(deploy_time=3.0, range_mult=1.5, fortified_weapons=("tank_rocket_aa", "tank_rocket_dz_ground"),
-                       mark_range_mult=1.44, mark_when="mobile", mark_precision=0.5,
-                       mark_splash=26.0, mark_scatter=0.2),
-    description="Medium rocket tank (as fast as the Bastion Tank). One heavy rocket, slow to "
-                "reload: ground targets, sniper-designated ones from 1.5x as far for 25% more "
-                "damage, and sniper "
-                "marks (FIRE AT MARK). Fortified (3 s) it shoots air targets, 1.5x as "
-                "far. Sniper-designated targets are hit in both modes - aircraft too, and "
-                "fortified also ground units. Requires {com_station}.",
-)
-
-
-def _build_units() -> Dict[Tuple[str, str], UnitDef]:
-    out = {}
-    for fid in FACTION_IDS:
-        hp_m, sp_m, cost_m, dmg_m = _FACTION_MODS[fid]
-        for role, base in _UNIT_BASE.items():
-            kw = dict(base)
-            if fid == "raiders":
-                kw["armor"] = _RAIDER_ARMOR.get(role, kw["armor"])
-                kw["immune_warheads"] = tuple(kw.get("immune_warheads", ())) + \
-                    _RAIDER_IMMUNE.get(role, ())
-                if role == "light_heli":      # no Junk Scanner for the Raiders
-                    kw["abilities"] = tuple(a for a in kw["abilities"] if a != "scanner")
-                    kw["scanner"] = None
-                    kw["produced_at"] = ("airfield",)       # (the Raiders have no heliport)
-                    kw["description"] = ("Very fast recon helicopter. Its machine gun hits "
-                                         "ground and air targets; built and rearmed at the "
-                                         "{airfield}. Weak armour.")
-            kw["hp"] = round(kw["hp"] * hp_m)
-            kw["speed"] = kw["speed"] * sp_m
-            if role not in _FLAT_COST_UNITS:
-                kw["cost"] = _round_cost(kw["cost"] * cost_m)
-            kw["damage_mult"] = dmg_m
-            kw["available"] = fid in kw.pop("factions", FACTION_IDS)
-            raider_cost = _RAIDER_COSTS.get(role) if fid == "raiders" else None
-            if role == "light_heli" and fid == "coalition":     # section 89: the Hawk
-                kw["weapons"] = ("hawk_cannon", "aa_missile")   # section 102
-                kw["hp"] = round(kw["hp"] * 1.10)
-                kw["missiles"] = HAWK_MISSILES
-                kw["description"] = ("Very fast recon helicopter. Its auto cannon hits ground "
-                                     "and air targets, 4 heat-seeking missiles hit aircraft "
-                                     "only (not in tank destroyer mode); rearms at a heliport. "
-                                     "Weak armour.")
-            if role == "light_heli" and fid == "raiders":     # section 102: the Vulture
-                kw["speed"] = _UNIT_BASE["light_heli"]["speed"] * 1.10 * 1.20
-                kw["ammo"] = round(kw["ammo"] * 1.20)
-                kw["flares"] = 1                                # with the Flare Launcher upgrade
-            if role == "heavy":
-                kw["weapons"] = _HEAVY_WEAPONS[fid]
-                if fid == "raiders":     # the Scrap Crawler cannot fortify
-                    kw["abilities"] = tuple(a for a in kw.get("abilities", ()) if a != "fortify")
-                    kw["fortify"] = None
-                if fid == "coalition":   # section 38: one seat - a gunner, or an engineer who repairs it
-                    kw["troop_capacity"] = 1
-                    kw["crew_seat"] = True
-                kw["description"] = _HEAVY_DESC[fid]
-            elif role == "cannon_truck" and fid in _ARTILLERY_DESC:
-                kw["description"] = _ARTILLERY_DESC[fid]
-            elif role == "buggy" and fid in _BUGGY_DESC:
-                kw["description"] = _BUGGY_DESC[fid]
-            elif role == "patrol_jeep" and fid == "coalition":
-                kw["mortar_jeep"] = MortarJeepDef()         # section 75
-            elif role == "rocket_truck" and fid == "coalition":
-                # section 35: the Coalition's rocket truck is a medium tank (Bastion speed)
-                kw.update(_COALITION_ROCKET_TANK)
-                kw["speed"] = _UNIT_BASE["heavy"]["speed"] * sp_m
-                kw["hp"] = round(kw["hp"] * hp_m)
-            if kw.get("trophy") is not None and fid not in _UPGRADE_BASE["trophy_system"].get(
-                    "factions", FACTION_IDS):
-                kw["trophy"] = None     # no Trophy System for this faction (section 14)
-            if raider_cost is not None:
-                kw["cost"] = raider_cost
-            kw["description"] = _faction_text(fid, kw.get("description", ""))
-            out[(fid, role)] = UnitDef(role=role, faction=fid, name=_UNIT_NAMES[fid][role], **kw)
-    return out
-
+ALL_UNIT_ROLES = tuple(_RAW_UNITS.get("coalition", ()))
 
 def _faction_text(fid: str, text: str) -> str:
     """Fill ``{building_role}`` placeholders with the faction's building names
@@ -1563,6 +955,67 @@ def _faction_text(fid: str, text: str) -> str:
     if "{" not in text:
         return text
     return text.format(**_BUILDING_NAMES[fid])
+
+
+def _build_table(cls, name: str, raw: dict, roles: Tuple[str, ...], key: str = "role") -> dict:
+    """{(faction, role): def} of one stats file; both factions need every role.  ``key`` is
+    the field that holds the role (upgrades: their id)."""
+    if set(raw) != set(FACTION_IDS):
+        raise stats.StatsError(f"{name}.json: expected the factions {', '.join(FACTION_IDS)}")
+    out = {}
+    for fid in FACTION_IDS:
+        odd = set(raw[fid]) ^ set(roles)
+        if odd:
+            raise stats.StatsError(f"{name}.json: {sorted(odd)[0]!r} is not there for both factions")
+        for role in roles:
+            where = f"{name}.json: {fid}.{role}"
+            fixed = {"id": role} if key == "id" else {"faction": fid, "role": role}
+            d = stats.build(cls, raw[fid][role], where, **fixed)
+            try:
+                text = _faction_text(fid, d.description)
+            except (KeyError, IndexError, ValueError) as e:
+                raise stats.StatsError(f"{where}.description: bad placeholder {e}") from e
+            out[(fid, role)] = replace(d, description=text)
+    return out
+
+
+def _check_links() -> None:
+    """Every weapon, unit, building, upgrade and armour class the tables name must exist."""
+    for wid, wp in WEAPONS.items():
+        if wp.warhead not in DAMAGE_TABLE:
+            raise stats.StatsError(f"weapons.json: {wid}.warhead: there is no {wp.warhead!r}")
+    roles = ALL_UNIT_ROLES + ALL_BUILDING_ROLES
+    for (fid, uid), up in UPGRADES.items():
+        for key, ids, known in (
+                ("researched_at", (up.researched_at,), ALL_BUILDING_ROLES),
+                ("requires", up.requires, ALL_BUILDING_ROLES), ("roles", up.roles, roles + ("*",)),
+                ("armor_by_role", [x for x, _m in up.armor_by_role], roles),
+                ("warhead_mult", [x for x, _m in up.warhead_mult], DAMAGE_TABLE),
+                ("vs_armor", [x for x, _m in up.vs_armor], ARMOR_TYPES)):
+            for x in ids:
+                if x not in known:
+                    raise stats.StatsError(f"upgrades.json: {fid}.{uid}.{key}: there is no {x!r}")
+    for name, table in (("units", UNITS), ("buildings", BUILDINGS)):
+        for (fid, role), d in table.items():
+            links = [("weapons", d.weapons, WEAPONS), ("prereqs", d.prereqs, ALL_BUILDING_ROLES),
+                     ("armor", (d.armor,), ARMOR_TYPES)]
+            if name == "units":
+                links.append(("produced_at", d.produced_at, ALL_BUILDING_ROLES))
+                if d.fortify is not None:
+                    links.append(("fortify.fortified_weapons", d.fortify.fortified_weapons, WEAPONS))
+                for key in ("salvo", "bomb_load"):
+                    if getattr(d, key) is not None:
+                        links.append((key + ".weapon", (getattr(d, key).weapon,), WEAPONS))
+            else:
+                free = tuple(u for u in (d.free_unit, d.water_free_unit) if u is not None)
+                links += [("produces", d.produces, ALL_UNIT_ROLES), ("free_unit", free, ALL_UNIT_ROLES),
+                          ("researches", d.researches, UPGRADE_IDS)]
+                if d.missile is not None:
+                    links.append(("missile.weapon", (d.missile.weapon,), WEAPONS))
+            for key, ids, known in links:
+                for x in ids:
+                    if x not in known:
+                        raise stats.StatsError(f"{name}.json: {fid}.{role}.{key}: there is no {x!r}")
 
 
 def unit_def(faction: str, role: str) -> UnitDef:
@@ -1686,210 +1139,13 @@ class BuildingDef:
         return f"{self.faction}_{self.role}"
 
 
-_BUILDING_BASE = {
-    # balance tweaks (section 14): bulldozers can build more (4000 oil, 45 s)
-    "main_building": dict(footprint=(3, 3), hp=3000, cost=4000, build_time=45, power=40,
-                          sight=11, produces=("bulldozer",),
-                          weapons=("hq_machine_cannon",), sellable=False,
-                          repair_value=3000, garrison=6, dozer_slot=1,
-                          engineer_repair=0.004, abilities=("detect",), oil_store=2500,
-                          detector=DetectorDef(),
-                          description="Heart of the base. Required for all construction; "
-                                      "builds bulldozers. Machine cannon defends against "
-                                      "ground and air. Holds 6 infantry that shoot out of "
-                                      "it and one bulldozer; engineers inside repair it "
-                                      "and the bulldozer. DETECTOR uncovers hidden units. "
-                                      "A bulldozer can build another one (also without "
-                                      "one). Cannot be sold."),
-    # section 23: half a power plant, no energy, light armour, holds 1000 oil
-    "oil_reservoir": dict(footprint=(2, 1), hp=450, cost=300, build_time=8, power=0, sight=3,
-                          armor="light", oil_store=1000, explodes_with_oil=True,
-                          water_mode="dual",
-                          description="Stores up to 1000 oil, which raises the oil limit "
-                                      "of the base. Needs no energy but has only light "
-                                      "armour and explodes in a fireball when destroyed "
-                                      "while filled with oil. Must touch a {refinery} or "
-                                      "another one. Built on land by bulldozers, or in "
-                                      "the water on a concrete caisson by a support ship "
-                                      "in Constructor mode (same price)."),
-    "power_plant": dict(footprint=(2, 2), hp=700, cost=300, build_time=10, power=100, sight=5,
-                        description="Generates energy for the base."),
-    "refinery": dict(footprint=(3, 2), hp=1100, cost=2000, build_time=18, power=-30, sight=5,
-                     free_unit="harvester", oil_store=2000, water_mode="partial",
-                     naval_cost=2500,
-                     description="Harvesters unload crude oil here. Comes with one harvester. "
-                                 "May stand partly in the water (2500): it then gets a dock "
-                                 "where support ships in Tanker mode unload (no free ship - "
-                                 "build them at the {harbor}); bulldozers still reach it "
-                                 "from the land. A support ship in Constructor mode "
-                                 "builds it too, from the water next to it."),
-    "oil_rig": dict(footprint=(2, 2), hp=600, cost=500, build_time=12, power=-10, sight=5,
-                    requires_oil_field=True, pump_rate=30.0, storage=1500,
-                    description="Must be placed on an oil field. Pumps oil for harvesters."),
-    # naval update (section 45)
-    "harbor": dict(footprint=(3, 3), hp=1600, cost=3500, build_time=32, power=-40, sight=10,
-                   prereqs=("vehicle_factory",),
-                   produces=("oil_tanker", "landing_craft", "corvette", "u_boat", "speed_boat"),
-                   weapons=("harbor_cannon",), abilities=("detect",), detector=DetectorDef(),
-                   researches=("sea_mines", "deck_rocket"),
-                   water_mode="shore", ship_repair=25.0, repair_cost=0.25, repair_value=3500,
-                   description="Naval base: build it on the shore, partly in the water. "
-                               "Builds ships, repairs own ships near it for a little oil, "
-                               "has a cannon against ground and sea targets and a DETECTOR "
-                               "that uncovers hidden units. Bulldozers build it from the "
-                               "shore, support ships in Constructor mode from the water. "
-                               "Requires {vehicle_factory}."),
-    "sea_oil_rig": dict(footprint=(2, 2), hp=700, cost=1200, build_time=16, power=-20, sight=6,
-                        prereqs=("harbor",), requires_oil_field=True, pump_rate=50.0,
-                        storage=1500, water_mode="sea",
-                        description="Sea only: must be placed on an offshore oil field, built "
-                                    "by a support ship in Constructor mode (crane). Pumps 50 "
-                                    "oil/s for support ships in Tanker mode. Requires {harbor}."),
-    "barracks": dict(footprint=(2, 2), hp=800, cost=400, build_time=12, power=0, sight=5,
-                     produces=("soldier", "rocket_soldier", "medic", "sniper", "engineer",
-                               "flamethrower", "sand_mutant", "mortar_team"),
-                     researches=("medic_training", "special_forces"),
-                     description="Trains infantry. Needs no energy."),
-    "light_tower": dict(footprint=(1, 1), hp=500, cost=350, build_time=8, power=0, sight=11,
-                        weapons=("tower_mg",),
-                        description="Search-light tower: wide vision, a fortified base and an "
-                                    "autocannon against ground units (not aircraft). Needs no "
-                                    "energy."),
-    "vehicle_factory": dict(footprint=(3, 3), hp=1400, cost=2000, build_time=22, power=-40,
-                            sight=5, prereqs=("barracks",),
-                            produces=("buggy", "patrol_jeep", "ifv", "cannon_truck", "aa_jeep", "rocket_truck",
-                                      "heavy", "harvester", "catapult_truck", "flame_tank"),
-                            description="Builds light and heavy armoured vehicles and "
-                                        "harvesters. Requires {barracks}."),
-    "heliport": dict(footprint=(2, 2), hp=900, cost=500, build_time=18, power=-30, sight=6,
-                     prereqs=("barracks",), factions=("coalition",), produces=("light_heli", "heavy_heli"),
-                     researches=("tank_destroyer",), rearms_aircraft=True,
-                     description="Builds helicopters; one helicopter at a time lands on its "
-                                 "pad to rearm, reload or switch mode. Requires {barracks}."),
-    # -- airfield (section 71) -----------------------------------------------
-    "airfield": dict(footprint=AIRFIELD_FOOTPRINT, hp=1800, cost=3000, build_time=34, power=-50,
-                     sight=7, prereqs=("barracks", "com_station"), produces=("gunship", "bomber", "light_heli"), researches=("flares",),
-                     factions=("raiders",), rearms_aircraft=True, heli_spots=AIRFIELD_HELI_SPOTS,
-                     description="Runway and apron, five times the size of a heliport. Builds "
-                                 "helicopters, Fire Bombers and Gunships. The planes live and are "
-                                 "repaired here: they take off after a taxi and a take-off "
-                                 "roll and land here to refuel (Gunship 800 oil, Fire Bomber "
-                                 "200). "
-                                 "Helicopters can land on its apron to reload too (up to "
-                                 "5 at once) but they take up the room the planes need "
-                                 "(a Gunship takes three of the five spots, a Fire Bomber "
-                                 "and a helicopter one each); with every spot spoken for no "
-                                 "more planes can be ordered. Helicopters are repaired here "
-                                 "too, for oil. Requires {com_station}."),
-    # -- content update ------------------------------------------------------
-    "com_station": dict(footprint=(2, 2), hp=900, cost=800, build_time=16, power=-40, sight=10,
-                        prereqs=("barracks",), provides_radar=True,
-                        abilities=("recon",), recon=ReconDef(),
-                        description="Radar and communications: the minimap works while it "
-                                    "has power. Recon: reveals any spot of the map for 10 s "
-                                    "(2 min reload). Unlocks the {flak_tower} and the rocket "
-                                    "truck. Requires {barracks}."),
-    "repair_station": dict(footprint=(3, 3), hp=1000, cost=900, build_time=16, power=-30,
-                           sight=5, prereqs=("vehicle_factory",), repair_rate=30.0,
-                           repair_cost=0.25, repairs=("vehicle", "air"),
-                           pad_tiles=((0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (2, 2)),
-                           description="Repairs vehicles and helicopters on its pad for a "
-                                       "little oil; units parked on the pad can be sold. "
-                                       "Requires {vehicle_factory}."),
-    # section 69: also in the water (``water_mode`` "dual"), built there by a support
-    # ship's crane for ``WATER_TOWER_EXTRA`` more (``naval_cost``, set per faction below)
-    "cannon_tower": dict(footprint=(1, 1), hp=900, cost=700, build_time=14, power=-25, sight=8,
-                         prereqs=("vehicle_factory",), weapons=("tower_cannon",),
-                         needs_power_to_fire=True, water_mode="dual",
-                         description="Heavy cannon against ground and sea targets, strong vs "
-                                     "vehicles. Cannot hit aircraft. Needs power. Built on "
-                                     "land by bulldozers, or in the water on a concrete "
-                                     "caisson by a support ship in Constructor mode (300 "
-                                     "oil more). Requires {vehicle_factory}."),
-    "flak_tower": dict(footprint=(1, 1), hp=600, cost=600, build_time=12, power=-20, sight=10,
-                       prereqs=("com_station",), weapons=("tower_flak",),
-                       needs_power_to_fire=True,
-                       description="Long-range flak against aircraft only. Needs power. "
-                                   "Requires {com_station}."),
-    # -- feature update 3 ----------------------------------------------------
-    "concrete_wall": dict(footprint=(1, 1), hp=600, cost=30, build_time=2.5, power=0, sight=1,
-                          wall=True, auto_target=False, counts_for_victory=False,
-                          description="Wall segment that blocks ground units. Drag to "
-                                      "place a line of segments."),
-    # section 69: the wall for water tiles, built by a support ship's crane; blocks ships
-    "sea_wall": dict(footprint=(1, 1), hp=700, cost=70, build_time=3.5, power=0, sight=1,
-                     wall=True, auto_target=False, counts_for_victory=False, water_mode="sea",
-                     description="Concrete blocks in the water that stop ships. Built by a "
-                                 "support ship in Constructor mode: drag to place a line of "
-                                 "segments."),
-    # neutral fortified ruins infantry can occupy (section 22): created by the
-    # world on a map site, never built; the garrison is its weapon
-    "garrison_low": dict(footprint=(2, 2), hp=700, cost=0, build_time=0, power=0, sight=8,
-                         garrison=5, sellable=False, counts_for_victory=False,
-                         description="Fortified ruin: holds 5 infantry that shoot out of it."),
-    "garrison_mid": dict(footprint=(3, 2), hp=1100, cost=0, build_time=0, power=0, sight=9,
-                         garrison=8, sellable=False, counts_for_victory=False,
-                         description="Fortified house: holds 8 infantry that shoot out of it."),
-    "garrison_high": dict(footprint=(3, 3), hp=1600, cost=0, build_time=0, power=0, sight=10,
-                          garrison=12, sellable=False, counts_for_victory=False,
-                          description="Fortified tower block: holds 12 infantry that shoot "
-                                      "out of it."),
-    # old-world landmarks (section 46): garrison sites on generator 4 maps,
-    # never built; the holder (the side whose infantry is inside) gets a bonus
-    "garrison_military": dict(footprint=(3, 3), hp=3000, cost=0,
-                              build_time=0, power=0, sight=10, garrison=12,
-                              weapons=("base_mg",), sellable=False, buildable=False,
-                              counts_for_victory=False,
-                              description="Old military base: holds 12 infantry and fires "
-                                          "its own mounted autocannon while held. The first "
-                                          "side to take it finds a loot cache of oil."),
-    "garrison_station": dict(footprint=(4, 2), hp=1500, cost=0,
-                             build_time=0, power=0, sight=9, garrison=10, sellable=False,
-                             buildable=False, counts_for_victory=False,
-                             description="Train station: holds 10 infantry. While held, "
-                                         "the holder's ground units drive faster on the "
-                                         "old railways."),
-    "garrison_airport": dict(footprint=(4, 2), hp=1500, cost=0,
-                             build_time=0, power=0, sight=12, garrison=6, sellable=False,
-                             buildable=False, counts_for_victory=False, rearms_aircraft=True,
-                             description="Old airport: holds 6 infantry. While held, the "
-                                         "holder's helicopters land on it to rearm and are "
-                                         "repaired there for free."),
-    "garrison_hospital": dict(footprint=(4, 3), hp=1400, cost=0,
-                              build_time=0, power=0, sight=8, garrison=8, sellable=False,
-                              buildable=False, counts_for_victory=False,
-                              description="Old hospital: holds 8 infantry. While held, the "
-                                          "holder's infantry nearby and inside heals."),
-    "garrison_nuclear": dict(footprint=(3, 3), hp=2000, cost=0,
-                             build_time=0, power=0, sight=8, garrison=5, sellable=False,
-                             buildable=False, counts_for_victory=False,
-                             description="Nuclear plant: holds 5 infantry. Its radiation "
-                                         "hurts every ground unit nearby. A bulldozer can "
-                                         "take uranium from it: +200 energy for good per "
-                                         "load delivered to a main building or power plant."),
-    "science_center": dict(footprint=(3, 3), hp=1200, cost=3000, build_time=24, power=-50,
-                           sight=6, prereqs=("vehicle_factory",),
-                           researches=("cannon_150mm", "drill_improvement", "recon_drop",
-                                       "trophy_system", "napalm", "heavy_armor", "dozer_blade",
-                                       "hollow_point", "uranium_ammo", "advanced_shells",
-                                       ),
-                           description="Researches upgrades. Research halts while it is "
-                                       "disabled or the base is low on power. "
-                                       "Requires {vehicle_factory}."),
-    # -- faction update (Coalition only) ----------------------------------------
-    "missile_launcher": dict(footprint=(2, 2), hp=900, cost=2000, build_time=30, power=-60,
-                             sight=5, prereqs=("science_center",), abilities=("missile",),
-                             missile=MissileDef(), factions=("coalition",),
-                             description="Cruise missile: buy one for 3500 oil, it loads for "
-                                         "5 min, then strike any spot you can see - or a unit "
-                                         "a sniper designates (the missile tracks it). "
-                                         "Destroys a {power_plant}, {heliport} or "
-                                         "{repair_station} in one hit. Requires "
-                                         "{science_center}."),
-}
-
+_RAW_BUILDINGS = stats.read("buildings")
 #: every building role the simulation knows (incl. roles still waiting for models)
-ALL_BUILDING_ROLES = tuple(_BUILDING_BASE)
+ALL_BUILDING_ROLES = tuple(_RAW_BUILDINGS.get("coalition", ()))
+#: building names per faction ({role} placeholders in the descriptions)
+_BUILDING_NAMES = {fid: {r: b.get("name") for r, b in table.items()}
+                   for fid, table in _RAW_BUILDINGS.items()}
+
 # order in which the bulldozer build menu lists buildings (before the
 # PENDING_MODEL_ROLES filter below)
 _CONSTRUCTION_ORDER = ("power_plant", "refinery", "oil_rig", "barracks", "light_tower",
@@ -1912,79 +1168,6 @@ PENDING_MODEL_ROLES: Tuple[str, ...] = ()
 UNIT_ROLES = tuple(r for r in ALL_UNIT_ROLES if r not in PENDING_MODEL_ROLES)
 BUILDING_ROLES = tuple(r for r in ALL_BUILDING_ROLES if r not in PENDING_MODEL_ROLES)
 CONSTRUCTION_MENU = tuple(r for r in _CONSTRUCTION_ORDER if r not in PENDING_MODEL_ROLES)
-
-#: old-world landmarks (section 46): the same names for both factions
-_LANDMARK_NAMES = dict(garrison_military="Old Military Base", garrison_station="Train Station",
-                       garrison_airport="Old Airport", garrison_hospital="Old Hospital",
-                       garrison_nuclear="Nuclear Plant")
-
-_BUILDING_NAMES = {
-    "coalition": dict(main_building="Command Center", power_plant="Power Plant",
-                      refinery="Refinery", oil_rig="Oil Rig", barracks="Barracks",
-                      light_tower="Light Tower", vehicle_factory="Factory",
-                      heliport="Heliport", com_station="Com Station",
-                      repair_station="Repair Depot", cannon_tower="Cannon Tower",
-                      flak_tower="Flak Tower", concrete_wall="Concrete Wall",
-                      science_center="Science Center", oil_reservoir="Oil Reservoir",
-                      missile_launcher="Cruise Missile Launcher", harbor="Main Dock",
-                      airfield="Airfield",
-                      sea_oil_rig="Sea Oil Rig", sea_wall="Concrete Sea Wall",
-                      garrison_low="Watch Post", garrison_mid="Fortified House",
-                      garrison_high="Bunker Tower", **_LANDMARK_NAMES),
-    "raiders": dict(main_building="Stronghold", power_plant="Scrap Generator",
-                    refinery="Crude Refinery", oil_rig="Oil Derrick", barracks="Raider Camp",
-                    light_tower="Lamp Tower", vehicle_factory="Chop Shop",
-                    heliport="Rotor Pad", com_station="Junk Radio",
-                    repair_station="Grease Pit", cannon_tower="Thumper Tower",
-                    flak_tower="Sky Shredder", concrete_wall="Scrap Wall",
-                    science_center="Tinker Lab", missile_launcher="Scrap Missile Rack",
-                    oil_reservoir="Fuel Tank", harbor="Scrap Dock", airfield="Scrap Airfield",
-                    sea_oil_rig="Sea Derrick", sea_wall="Scrap Sea Wall",
-                    garrison_low="Lookout Shack", garrison_mid="Scrap Fort",
-                    garrison_high="Junk Citadel", **_LANDMARK_NAMES),
-}
-
-#: "dual" buildings that cost the same in the water (section 72: the oil depot)
-_NO_WATER_SURCHARGE = ("oil_reservoir",)
-
-_BUILDING_MODS = {  # (hp mult, cost mult)
-    "coalition": (1.00, 1.00),
-    "raiders": (0.90, 0.90),
-}
-
-
-def _build_buildings() -> Dict[Tuple[str, str], BuildingDef]:
-    out = {}
-    for fid in FACTION_IDS:
-        hp_m, cost_m = _BUILDING_MODS[fid]
-        for role, base in _BUILDING_BASE.items():
-            kw = dict(base)
-            kw["hp"] = round(kw["hp"] * hp_m)
-            if role not in _FLAT_COST_BUILDINGS:
-                kw["cost"] = _round_cost(kw["cost"] * cost_m)
-            kw["repair_value"] = _round_cost(kw.get("repair_value", 0) * cost_m)
-            if kw.get("water_mode") == "dual" and role not in _NO_WATER_SURCHARGE:
-                kw["naval_cost"] = kw["cost"] + WATER_TOWER_EXTRA    # (section 69)
-            kw["available"] = fid in kw.pop("factions", FACTION_IDS)
-            if fid == "raiders" and role == "light_tower":    # section 39: a flame cannon
-                kw["weapons"] = ("tower_flame",)
-                kw["description"] = ("Search-light tower: wide vision and a flame cannon. "
-                                     "Hotter than an autocannon against infantry and light "
-                                     "vehicles, but a shorter range and no help against aircraft. "
-                                     "Needs no energy.")
-            kw["produces"] = tuple(r for r in kw.get("produces", ())
-                                   if r not in PENDING_MODEL_ROLES
-                                   and fid in _UNIT_BASE[r].get("factions", FACTION_IDS))
-            if fid == "coalition" and role == "light_tower":   # section 102: hits aircraft too
-                kw["cost"] = kw["cost"] + 100
-                kw["hp"] = round(kw["hp"] * 1.30)
-            kw["researches"] = tuple(u for u in kw.get("researches", ())
-                                     if fid in _UPGRADE_BASE[u].get("factions", FACTION_IDS))
-            kw["description"] = _faction_text(fid, kw.get("description", ""))
-            out[(fid, role)] = BuildingDef(role=role, faction=fid,
-                                           name=_BUILDING_NAMES[fid][role], **kw)
-    return out
-
 
 def building_def(faction: str, role: str) -> BuildingDef:
     return BUILDINGS[(faction, role)]
@@ -2076,7 +1259,6 @@ LANDMARK_KINDS = ("military", "station", "airport", "hospital", "nuclear")
 LANDMARK_FOOTPRINT: Dict[str, Tuple[int, int]] = {
     "military": (3, 3), "station": (4, 2), "airport": (4, 2), "hospital": (4, 3),
     "nuclear": (3, 3)}
-assert all(_BUILDING_BASE["garrison_" + k]["footprint"] == v for k, v in LANDMARK_FOOTPRINT.items())
 MILITARY_LOOT = 1500            # oil, once, to the first player that takes the base
 HOSPITAL_RADIUS = 6.0           # tiles from the footprint edge
 HOSPITAL_HEAL = 4.0             # hp/s, own infantry nearby
@@ -2298,176 +1480,20 @@ class UpgradeDef:
     speed_mult: float = 1.0        # move speed of ``roles`` (Special Force Training: +10 %)
 
 
-#: every infantry role (the roles Special Force Training affects)
-_INFANTRY_ROLES = tuple(r for r, b in _UNIT_BASE.items() if b["category"] == "infantry")
-
-_UPGRADE_BASE = {
-    "cannon_150mm": dict(cost=2500, time=60.0, researched_at="science_center",
-                         roles=("cannon_tower", "heavy", "cannon_truck", "corvette"),
-                         damage_mult=1.25, range_mult=1.2, shell_speed_mult=1.15,
-                         factions=("coalition",),
-                         description="+25 % damage, +20 % range and 15 % faster shells for the "
-                                     "{cannon_tower}, the heavy tank and the artillery."),
-    "drill_improvement": dict(cost=3000, time=45.0, researched_at="science_center",
-                              roles=("oil_rig",), pump_mult=1.6,
-                              description="{oil_rig}s on deep oil fields pump 60 % more "
-                                          "oil."),
-    "recon_drop": dict(cost=800, time=40.0, researched_at="science_center",
-                       factions=("coalition",),
-                       roles=("light_heli",), unlocks=("scanner",),
-                       description="Each Hawk carries one recon scanner box: dropped on a "
-                                   "spot it reveals the area for 2 min. Reloaded on a "
-                                   "{heliport}."),
-    "medic_training": dict(cost=600, time=30.0, researched_at="barracks",
-                           requires=("science_center",), roles=("medic",),
-                           heal_mult=1.6, heal_speed_mult=1.4, factions=("coalition",),
-                           description="Medics heal 60 % more per tick and 40 % faster. "
-                                       "Requires a {science_center}."),
-    # Coalition only since the balance tweaks (section 14)
-    # section 69: 3000, and it also protects the ships (no fortify needed there)
-    "trophy_system": dict(cost=3000, time=50.0, researched_at="science_center",
-                          roles=("heavy", "cannon_truck", "corvette", "oil_tanker",
-                                 "landing_craft"), unlocks=("trophy",),
-                          factions=("coalition",),
-                          description="Fortified heavy tanks and artillery, and every "
-                                      "Corvette, Support Ship and Landing Craft, shoot down "
-                                      "an incoming rocket, then reload for 3 s."),
-    # -- faction update (Raiders only) ------------------------------------------
-    "napalm": dict(cost=1200, time=45.0, researched_at="science_center",
-                   roles=("flamethrower", "catapult_truck", "flame_tank", "light_tower", "bomber"), fire_damage_mult=1.4,
-                   fire_duration_mult=1.5, factions=("raiders",),
-                   description="Sticky fuel: fires started by flamethrowers, barrel "
-                               "catapults, Fire Bombers and burning oil rigs do 40 % more damage and burn "
-                               "50 % longer."),
-    # -- artillery rework (Raiders only) --------------------------------------------
-    "heavy_armor": dict(cost=1000, time=40.0, researched_at="science_center",
-                        roles=("bulldozer", "heavy"), armor_mult=0.6, ram_mult=1.5,
-                        armor_by_role=(("heavy", 0.9),),
-                        unlocks=("ram_light",), factions=("raiders",),
-                        description="Welded plates for every bulldozer: 40 % less damage "
-                                    "taken, +50 % ram damage vs buildings, and the blade can "
-                                    "also attack light vehicles. Scrap Crawlers get 10 % less "
-                                    "damage taken."),
-    # -- tank destroyer / dozer blade ----------------------------------------------------
-    "tank_destroyer": dict(cost=1200, time=45.0, researched_at="heliport",
-                           roles=("light_heli",), unlocks=("td",), factions=("coalition",),
-                           description="Rocket racks for the Hawk: on a {heliport} pad it "
-                                       "switches to TANK DESTROYER mode - 10 rockets for "
-                                       "ground targets only (no machine gun, no scanner "
-                                       "drop). At a sniper-designated target the rockets "
-                                       "do 20 % more damage and reach 50 % further."),
-    "dozer_blade": dict(cost=1000, time=40.0, researched_at="science_center",
-                        roles=("heavy",), front_mult=0.4, factions=("raiders",),
-                        description="A welded dozer blade on the front of the Scrap Crawler "
-                                    "(the tank with the two rocket pods): shots from the "
-                                    "front do 60 % less damage."),
-    # -- section 35 -------------------------------------------------------------------
-    "hollow_point": dict(cost=1500, time=90.0, researched_at="science_center",
-                         roles=("heavy",), factions=("raiders",),
-                         vs_armor=(("heavy", 1.4), ("medium", 1.15)),
-                         description="Hollow-point rocket loads for the Scrap Crawler (the tank "
-                                     "with the two rocket pods): 40 % more damage to heavy "
-                                     "armour, 15 % more to medium, none to light armour."),
-    "uranium_ammo": dict(cost=1800, time=75.0, researched_at="science_center",
-                         roles=("*",), factions=("raiders",),
-                         warhead_mult=(("mg", 1.1), ("autocannon", 1.1), ("cannon", 1.1)),
-                         description="Depleted-uranium rounds: +10 % damage for every machine "
-                                     "gun and cannon of the Rust Raiders."),
-    # section 75: every infantry unit of both factions
-    "special_forces": dict(cost=2500, time=90.0, researched_at="barracks",
-                           requires=("com_station",),
-                           roles=_INFANTRY_ROLES, speed_mult=1.10, range_mult=1.10,
-                           factions=("coalition",),
-                           description="Elite drill for all infantry: they move 10 % faster "
-                                       "and their weapons reach 10 % further (the mortar "
-                                       "too; sight is unchanged). "
-                                       "Requires a {com_station}."),
-    "sea_mines": dict(cost=3000, time=90.0, researched_at="harbor",
-                      requires=("science_center",),
-                      roles=("corvette",), unlocks=("mine",),
-                      factions=("coalition",),
-                      description="The Corvette can lay sea mines (MINE button), up to 3 per "
-                                  "ship, one at a time. Mines are invisible to the enemy, "
-                                  "blow up when an enemy ship comes within 2 tiles - U-Boats "
-                                  "included - and show up under radar detection. "
-                                  "Requires a {science_center}."),
-    # section 100
-    "deck_rocket": dict(cost=3000, time=90.0, researched_at="harbor",
-                        requires=("science_center",),
-                        roles=("u_boat",), unlocks=("deck_rocket",), factions=("raiders",),
-                        description="A launcher on the deck of every submarine: on the surface "
-                                    "it also fires a guided rocket at ground and air targets, "
-                                    "as far as a fortified Artillery reaches. "
-                                    "Requires a {science_center}."),
-    "flares": dict(cost=1000, time=40.0, researched_at="airfield",
-                   roles=("gunship", "bomber", "light_heli"), unlocks=("flares",), factions=("raiders",),
-                   description="Flares decoy incoming rockets by themselves: 2 for every "
-                               "Gunship, 1 for every Fire Bomber and Vulture Copter. "
-                               "Each reloads in 20 s."),
-    "advanced_shells": dict(cost=2500, time=75.0, researched_at="science_center",
-                            roles=("cannon_truck", "corvette"), unlocks=("shells",),
-                            factions=("coalition",),
-                            description="The Artillery can switch its shells (SHELL button). "
-                                        "Blast shells: +15 % blast damage, +10 % blast radius. "
-                                        "Long-range shells: "
-                                        "+50 % range, 15 % less damage, no blast, more precise "
-                                        "at a sniper mark and 3x the mark reach (ships: 1.5x)."),
-}
+_RAW_UPGRADES = stats.read("upgrades")
 
 #: upgrade ids in menu order
-UPGRADE_IDS = tuple(_UPGRADE_BASE)
+UPGRADE_IDS = tuple(_RAW_UPGRADES.get("coalition", ()))
 
-_UPGRADE_NAMES = {
-    "coalition": dict(cannon_150mm="150mm Cannon", drill_improvement="Drill Improvement",
-                      recon_drop="Recon Drop", medic_training="Advanced Medic Training",
-                      trophy_system="Trophy System", napalm="Napalm",
-                      heavy_armor="Heavy Armor", tank_destroyer="Tank Destroyer Kit",
-                      dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
-                      uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells",
-                      special_forces="Special Force Training", sea_mines="Sea Mines",
-                      deck_rocket="Deck Rocket Launcher", flares="Flare Launcher"),
-    "raiders": dict(cannon_150mm="Big Bore Barrels", drill_improvement="Deep Drill Bits",
-                    recon_drop="Junk Scanner Drop", medic_training="Field Surgery",
-                    trophy_system="Rocket Swatter", napalm="Napalm",
-                    heavy_armor="Scrap Plating", tank_destroyer="Rocket Rack",
-                    dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
-                    uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells",
-                    special_forces="Special Force Training", sea_mines="Sea Mines",
-                      deck_rocket="Deck Rocket Launcher", flares="Flare Launcher"),
-}
-
-
-#: per-faction upgrade texts: the Raiders have no artillery (section 14)
-_UPGRADE_DESC = {
-    ("raiders", "cannon_150mm"): "Not available to the Rust Raiders.",
-    ("raiders", "trophy_system"): "Not available to the Rust Raiders.",
-    ("raiders", "advanced_shells"): "Not available to the Rust Raiders.",
-    ("raiders", "sea_mines"): "Not available to the Rust Raiders.",
-    ("raiders", "special_forces"): "Not available to the Rust Raiders.",
-    ("raiders", "medic_training"): "Not available to the Rust Raiders.",
-    ("raiders", "recon_drop"): "Not available to the Rust Raiders.",
-    ("coalition", "deck_rocket"): "Not available to the Iron Coalition.",
-    ("coalition", "flares"): "Not available to the Iron Coalition.",
-    ("coalition", "hollow_point"): "Not available to the Iron Coalition.",
-    ("coalition", "uranium_ammo"): "Not available to the Iron Coalition.",
-}
-
-
-def _build_upgrades() -> Dict[Tuple[str, str], UpgradeDef]:
-    out = {}
-    for fid in FACTION_IDS:
-        for uid, base in _UPGRADE_BASE.items():
-            kw = dict(base)
-            kw["available"] = fid in kw.pop("factions", FACTION_IDS)
-            kw["description"] = _faction_text(
-                fid, _UPGRADE_DESC.get((fid, uid), kw.get("description", "")))
-            out[(fid, uid)] = UpgradeDef(id=uid, name=_UPGRADE_NAMES[fid][uid], **kw)
-    return out
-
-
-UPGRADES: Dict[Tuple[str, str], UpgradeDef] = _build_upgrades()
-BUILDINGS: Dict[Tuple[str, str], BuildingDef] = _build_buildings()
-UNITS: Dict[Tuple[str, str], UnitDef] = _build_units()
+UPGRADES: Dict[Tuple[str, str], UpgradeDef] = _build_table(
+    UpgradeDef, "upgrades", _RAW_UPGRADES, UPGRADE_IDS, key="id")
+BUILDINGS: Dict[Tuple[str, str], BuildingDef] = _build_table(
+    BuildingDef, "buildings", _RAW_BUILDINGS, ALL_BUILDING_ROLES)
+UNITS: Dict[Tuple[str, str], UnitDef] = _build_table(UnitDef, "units", _RAW_UNITS, ALL_UNIT_ROLES)
+_check_links()
+assert all(BUILDINGS[("coalition", "garrison_" + k)].footprint == v for k, v in LANDMARK_FOOTPRINT.items())
+#: id of the weapon, unit, building and upgrade stats in use (multiplayer: all computers need the same)
+STATS_ID = stats.fingerprint(stats.read("weapons"), _RAW_UNITS, _RAW_BUILDINGS, _RAW_UPGRADES)
 
 
 def upgrade_def(faction: str, uid: str) -> UpgradeDef:
