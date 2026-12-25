@@ -253,7 +253,8 @@ def test_attack_on_an_own_unit_is_friendly_fire():
 def test_attack_on_the_ground_moves_into_range_and_keeps_firing_there():
     w = arena()
     keep_alive(w)
-    tank = w.spawn_unit(0, "heavy", T(10), T(20))
+    # (the Artillery: the Bastion Tank's shell has no blast any more, section 111)
+    tank = w.spawn_unit(0, "cannon_truck", T(10), T(20))
     own = w.spawn_unit(0, "buggy", T(30), T(20))
     foe = w.spawn_unit(1, "buggy", T(30), T(21))
     disarm(own, foe)
