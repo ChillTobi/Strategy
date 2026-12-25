@@ -795,6 +795,23 @@
       "description": "Medium armour, medium range. A constant 3 s stream of flame, then the ground burns for 1 s more; Napalm makes it worse. Ground targets only. Requires {science_center}.",
       "crushes": true,
       "available": false
+    },
+    "light_tank": {
+      "name": "Light Tank",
+      "category": "vehicle",
+      "armor": "medium",
+      "hp": 620,
+      "speed": 74.0,
+      "turn_rate": 2.8,
+      "sight": 9,
+      "cost": 800,
+      "build_time": 16,
+      "produced_at": ["vehicle_factory"],
+      "weapons": ["shell_cannon"],
+      "radius": 13,
+      "description": "Light tank with medium armour. Its autocannon fires explosive shells that burst among groups; good against infantry, vehicles and buildings, weak against heavy armour. Ground and sea targets only.",
+      "crushes": true,
+      "available": false
     }
   },
   "raiders": {
@@ -1558,6 +1575,23 @@
       "radius": 13,
       "damage_mult": 0.92,
       "description": "Medium armour, medium range. A constant 3 s stream of flame, then the ground burns for 1 s more; Napalm makes it worse. Ground targets only. Requires {science_center}.",
+      "crushes": true
+    },
+    "light_tank": {
+      "name": "Rust Hound",
+      "category": "vehicle",
+      "armor": "medium",
+      "hp": 527,
+      "speed": 82.88000000000001,
+      "turn_rate": 2.8,
+      "sight": 9,
+      "cost": 800,
+      "build_time": 16,
+      "produced_at": ["vehicle_factory"],
+      "weapons": ["shell_cannon"],
+      "radius": 13,
+      "damage_mult": 0.92,
+      "description": "Light tank with medium armour. Its autocannon fires explosive shells that burst among groups; good against infantry, vehicles and buildings, weak against heavy armour. Ground and sea targets only.",
       "crushes": true
     }
   }

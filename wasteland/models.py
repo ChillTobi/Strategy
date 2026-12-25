@@ -292,7 +292,7 @@ _VEHICLE_PAINT = {
 #: rebuilt in section 105: many parts, so the warmup renders only every 4th heading
 DETAILED_VEHICLES = frozenset((
     "bulldozer", "harvester", "buggy", "patrol_jeep", "cannon_truck", "aa_jeep", "ifv", "heavy",
-    "rocket_truck", "catapult_truck", "flame_tank",
+    "rocket_truck", "catapult_truck", "flame_tank", "light_tank",
     "light_heli", "heavy_heli", "gunship", "bomber"))            # section 106
 
 
@@ -2825,6 +2825,58 @@ def _flame_tank(f, P) -> UnitModel:
     return UnitModel(body=m, turret=t, turret_mount=(0.0, 0.0), muzzle=(14.8, 11.0))
 
 
+def _light_tank(f, P) -> UnitModel:
+    """Raiders' light tank (section 117): a short tracked hull under welded scrap, a round
+    turret with a stubby autocannon in a cooling jacket and its shell drum on the side."""
+    P = _paint(P, f)
+    brass = (214, 170, 78)
+    m = Model()
+    for yc in (-6.6, 6.6):
+        m.add(_track(-12.0, 12.0, yc, 4.4, 5.4, P, 4))
+    m.add(box_at(-11.0, -4.4, 1.8, 10.6, 4.4, 5.4, P.rust2))
+    # hull: steep patched nose, flat deck, engine box at the back
+    m.add(prism_y([(-12.0, 5.4), (10.6, 5.4), (13.0, 6.2), (8.0, 8.8), (-11.4, 8.8)], -6.0, 6.0,
+                  P.rust))
+    m.add(prism_y([(8.7, 8.7), (13.2, 6.4), (13.5, 6.9), (9.0, 9.2)], -5.0, 0.6, P.plate))
+    m.add(prism_y([(9.2, 8.5), (13.2, 6.4), (13.5, 6.9), (9.5, 9.0)], 1.2, 5.0, P.blue))
+    for s in (-1, 1):                               # side skirts from odd plates, a gap for the wheels
+        cols = (P.rust3, P.plate, P.rust) if s < 0 else (P.blue, P.rust3, P.rust)
+        for (x0, x1), col in zip(((-12.0, -4.6), (-4.4, 2.8), (3.0, 10.6)), cols):
+            m.add(prism_x([(s * 6.0, 5.4), (s * 8.9, 5.4), (s * 8.9, 6.6), (s * 7.8, 8.0),
+                           (s * 6.0, 8.0)], x0, x1, col))
+        m.add(box_at(-9.6, s * 9.1 - 0.2, 3.0, -1.0, s * 9.1 + 0.2, 6.0, mix(cols[0], P.dust, 0.3)))
+        m.add(box_at(4.8, s * 7.4 - 1.3, 8.0, 8.4, s * 7.4 + 1.3, 8.6, (0, 0, 0), team=True))
+    m.add(_lamps(12.0, (-4.2, 4.2), 7.8, P, 0.9))
+    m.add(_cham(-11.4, -4.8, 8.8, -6.6, 4.8, 10.4, P.rust2, 0.5))          # engine box
+    m.add(_grille(-11.0, -3.0, -7.2, 3.0, 10.4, P, 4))
+    for y in (-5.6, 5.6):
+        m.add(_stack(-11.2, y, 8.0, 5.6, P, 0.75))
+    for y in (-2.6, 2.6):
+        m.add(_spike((12.6, y, 5.8), (15.2, y, 5.9), 0.6, P.metal2))
+    t = Model()
+    t.add(cylinder(4.9, 0.9, 14, P.gun, z=8.8))
+    t.add(cylinder(4.8, 2.6, 14, P.rust3, z=9.7))                          # round cast turret
+    t.add(cylinder(3.9, 1.1, 14, P.rust, z=12.3))
+    t.add(_hatch(-1.6, 1.0, 13.4, 1.4, P.metal2, P))
+    t.add(box_at(-4.9, -2.0, 10.4, -4.1, 2.0, 12.2, (0, 0, 0), team=True))
+    t.add(_cham(3.4, -2.2, 9.8, 6.2, 2.2, 13.0, P.plate, 0.5))             # mantlet
+    t.add(cyl_between((6.0, 0, 11.4), (11.4, 0, 11.4), 1.45, 10, P.metal2))  # cooling jacket
+    for x in (7.2, 8.8, 10.4):
+        t.add(cyl_between((x, 0, 11.4), (x + 0.5, 0, 11.4), 1.6, 10, P.gun, outline=False))
+    t.add(cyl_between((11.4, 0, 11.4), (16.4, 0, 11.4), 0.9, 8, P.gun))
+    t.add(cyl_between((16.2, 0, 11.4), (18.6, 0, 11.4), 1.45, 8, P.metal))  # muzzle brake
+    t.add(cyl_between((17.0, 0, 11.4), (17.6, 0, 11.4), 1.6, 8, P.black, outline=False))
+    # shell drum on the left, brass shells showing, and the feed chute
+    t.add(cyl_between((0.0, -6.6, 11.2), (4.0, -6.6, 11.2), 2.3, 12, P.olive))
+    t.add(cyl_between((4.0, -6.6, 11.2), (4.3, -6.6, 11.2), 1.8, 12, P.black, outline=False))
+    for a in range(6):
+        y, z = -6.6 + 1.2 * math.cos(a * math.pi / 3), 11.2 + 1.2 * math.sin(a * math.pi / 3)
+        t.add(cyl_between((4.2, y, z), (4.9, y, z), 0.42, 6, brass, r1=0.15, outline=False))
+    t.add(beam((2.0, -5.0, 12.6), (3.8, -1.8, 12.6), 1.6, 0.8, P.gun))
+    t.add(_roll(-5.6, -2.6, 2.6, 10.0, 0.8, P.stow))
+    return UnitModel(body=m, turret=t, turret_mount=(-0.5, 0.0), muzzle=(18.6, 11.4))
+
+
 _NV_BOOT = (150, 58, 46)            # Coalition antifouling red under the boot-top
 _NV_BOOT_TOP = (56, 56, 60)         # the black boot-top stripe
 _NV_FOUL = (92, 66, 46)             # Raiders: fouled, rust-black bottom
@@ -4298,6 +4350,7 @@ _UNIT_BUILDERS = {
     "landing_craft": _landing_craft,
     "speed_boat": _speed_boat,
     "flame_tank": _flame_tank,
+    "light_tank": _light_tank,
     "bulldozer": _bulldozer,
     "harvester": _harvester,
     "soldier": lambda f, P: _infantry(f, P, "soldier"),

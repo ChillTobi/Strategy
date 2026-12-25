@@ -186,7 +186,7 @@ mountains are extruded, and everything casts shadows.
   cannot see gets a 3-second glimpse of it (a pulsing red ring marks the
   spot) - hunt down snipers and artillery that shell you from afar. The AI
   does the same with a few fast units.
-* **Crushing**: bulldozers, harvesters, heavy tanks, artillery and rocket
+* **Crushing**: bulldozers, harvesters, heavy and light tanks, artillery and rocket
   trucks run over enemy infantry. A harvester destroyed with oil on board
   **explodes** in a fireball that hurts everything around it - a loaded
   harvester right beside it goes up as well.
@@ -937,6 +937,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | (map feature) | Watch Post / Fortified House / Bunker Tower (Coalition), Lookout Shack / Scrap Fort / Junk Citadel (Raiders) | - | neutral ruins drawn as fortified concrete buildings with a grey banner | - | - | building | 700 / 1100 / 1600 | Any infantry (incl. snipers and Sand Mutants) can move in by right-clicking a marked ruin: 5 / 8 / 12 per building. The garrison shoots out with its own weapons; EVACUATE (Q) lets it out; if the building falls the occupants get out hurt. An enemy-held ruin cannot be entered |
 | flamethrower (Raiders only) | - | Torcher | barracks | - / 270 | - / 60 | infantry (immune to flame) | - / 38 | Flamethrower (12 dmg every 0.3 s, 2.5 tiles, ground, flame warhead); leaves burning patches (0.75 tiles, 2.5 s); attacking an oil rig sets it on fire |
 | catapult truck (Raiders only) | - | Barrel Slinger | factory | - / 900 | - / 255 | light | - / 65 | Burning Oil Barrel (70 dmg, 3 to 12.1 tiles, ground incl. buildings, every 5.5 s, splash 48 px); leaves a burning field (2 tiles, 8 s); crushes infantry |
+| light tank (Raiders only) | - | Rust Hound | factory | - / 800 | - / 527 | medium | - / 83 | Explosive Autocannon (24 dmg every 0.7 s, 6.5 tiles like the IFV, ground and sea only): real shells that burst (0.75 tiles); weak against heavy armour; crushes infantry |
 | flame tank (Raiders only) | - | Flame Tank | factory (needs science center) | - / 1200 | - / 323 | medium | - / 67 | Flame Cannon (16 dmg every 0.25 s, 4 tiles, ground only): a **constant 3 s stream**, then a 4 s rest; the ground burns for just 1 s afterwards; Napalm makes it worse |
 | recon scanner | Recon Scanner | - (Coalition only) | dropped by a Hawk (Recon Drop) | - | 60 / 51 | light | - | Reveals 7 tiles around it for 4 min (also when dropped into water), then expires |
 
@@ -1012,6 +1013,7 @@ and idle units step out of a fire.
 | mg | 1 | 0.6 | 0.3 | 0.15 | 0.1 | 0.6 |
 | autocannon | 0.8 | 0.9 | 0.6 | 0.35 | 0.3 | 1 |
 | cannon | 0.4 | 0.9 | 1 | 0.9 | 0.9 | 0 |
+| shellcannon (Rust Hound) | 0.9 | 1 | 0.75 | 0.4 | 0.7 | 0 |
 | rocket | 0.3 | 1 | 1 | 1 | 0.7 | 1 |
 | flak | 0.5 | 0.6 | 0.4 | 0.2 | 0.2 | 1.5 |
 | he (salvo rockets) | 1 | 0.9 | 0.8 | 0.6 | 0.8 | 0 |

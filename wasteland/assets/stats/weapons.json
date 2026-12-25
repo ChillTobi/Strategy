@@ -200,6 +200,18 @@
     "projectile_speed": 900,
     "turret": true
   },
+  "shell_cannon": {
+    "name": "Explosive Autocannon",
+    "damage": 26,
+    "range": 6.5,
+    "cooldown": 0.7,
+    "warhead": "shellcannon",
+    "projectile": "shell",
+    "projectile_speed": 700,
+    "splash": 24,
+    "turret": true,
+    "homing": false
+  },
   "boat_cannon": {
     "name": "Boat Cannon",
     "damage": 13.2,

@@ -110,7 +110,7 @@
       "description": "Not available to the Iron Coalition.",
       "roles": ["*"],
       "available": false,
-      "warhead_mult": [["mg", 1.1], ["autocannon", 1.1], ["cannon", 1.1]]
+      "warhead_mult": [["mg", 1.1], ["autocannon", 1.1], ["cannon", 1.1], ["shellcannon", 1.1]]
     },
     "special_forces": {
       "name": "Special Force Training",
@@ -275,7 +275,7 @@
       "researched_at": "science_center",
       "description": "Depleted-uranium rounds: +10 % damage for every machine gun and cannon of the Rust Raiders.",
       "roles": ["*"],
-      "warhead_mult": [["mg", 1.1], ["autocannon", 1.1], ["cannon", 1.1]]
+      "warhead_mult": [["mg", 1.1], ["autocannon", 1.1], ["cannon", 1.1], ["shellcannon", 1.1]]
     },
     "special_forces": {
       "name": "Special Force Training",

@@ -553,7 +553,7 @@
       "power": -40,
       "sight": 5,
       "prereqs": ["barracks"],
-      "produces": ["buggy", "aa_jeep", "rocket_truck", "heavy", "harvester", "catapult_truck", "flame_tank"],
+      "produces": ["buggy", "light_tank", "aa_jeep", "rocket_truck", "heavy", "harvester", "catapult_truck", "flame_tank"],
       "description": "Builds light and heavy armoured vehicles and harvesters. Requires {barracks}."
     },
     "heliport": {

@@ -6776,3 +6776,14 @@ their results are what the files hold now (also `_UPGRADE_BASE`).
 - Still in Python: the damage table, fire, terrain and economy constants.
 
 Tests: `tests/test_v116_stats.py`.
+
+## 117. Raiders light tank (Rust Hound)
+
+Unit `light_tank` (vehicle factory, 800 oil, no further requirement), weapon `shell_cannon`: unguided
+`shell` projectiles with splash and their own warhead `shellcannon` (Uranium Ammunition counts it as a
+cannon). Range equals `ifv_cannon`. Model `models._light_tank`; the AI trains it (`weights`). Tests:
+`tests/test_v117_light_tank.py`.
+
+AI: at most one light tank per six combat units, fewer against aircraft (it has no anti-air), and a
+low weight on easy, so an easy AI does not defend better than before. Three seeded AI games moved to
+other seeds.

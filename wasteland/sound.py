@@ -163,7 +163,7 @@ _DUCK_TIME = 0.35
 _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_mg": "mg",
                  "heli_mg": "heli_mg", "hawk_cannon": "autocannon",
                  "tower_mg": "autocannon", "hq_machine_cannon": "hq_cannon", "aa_cannon": "flak",
-                 "ifv_cannon": "hq_cannon", "boat_cannon": "hq_cannon",
+                 "ifv_cannon": "hq_cannon", "shell_cannon": "cannon", "boat_cannon": "hq_cannon",
                  "tower_flak": "flak", "boat_flak": "flak", "sniper_rifle": "sniper", "truck_cannon": "artillery",
                  "heavy_cannon": "tank_cannon", "tower_cannon": "tower_cannon", "harbor_cannon": "naval_cannon",
                  "rocket_launcher": "rocket", "guided_rocket": "guided_rocket",
@@ -177,7 +177,7 @@ _WEAPON_SOUND = {"rifle": "rifle", "sidearm": "pistol", "buggy_mg": "mg", "jeep_
                  "mutant_rifle": "rifle", "mortar_grenade": "mortar",
                  "aa_missile": "guided_rocket", "bomber_cannon": "autocannon"}
 #: fallback by warhead for weapons not listed above
-_WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "ap": "autocannon", "cannon": "cannon",
+_WARHEAD_SOUND = {"mg": "mg", "autocannon": "autocannon", "ap": "autocannon", "cannon": "cannon", "shellcannon": "cannon",
                   "rocket": "rocket", "flak": "flak", "he": "salvo_rocket", "flame": "flame",
                   "fire": "barrel_throw", "firebomb": "barrel_throw", "sniper": "sniper", "torpedo": "torpedo"}
 #: quietest a missile blast gets, however far from the camera (it shakes the map)
@@ -186,7 +186,7 @@ _BLAST_MIN_VOLUME = 0.35
 _IMPACT_SOUND = {"cannon": ("impact", 0.8), "rocket": ("rocket_hit", 0.75),
                  "he": ("explosion_small", 0.8), "mortar": ("explosion_small", 0.75)}
 #: heavier shells and rockets burst louder than the rest of their warhead
-_WEAPON_IMPACT = {"truck_cannon": ("shell_burst", 0.9), "gunship_cannon": ("shell_burst", 0.7),
+_WEAPON_IMPACT = {"shell_cannon": ("explosion_small", 0.55), "truck_cannon": ("shell_burst", 0.9), "gunship_cannon": ("shell_burst", 0.7),
                   "tank_rocket": ("explosion_small", 0.95),
                   "tank_rocket_dz_ground": ("explosion_small", 0.95),
                   "torpedo": ("explosion_small", 0.9)}
@@ -203,7 +203,7 @@ _WHISTLE_LEAD = 0.85
 # -- looping engine / rotor beds --------------------------------------------
 _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": "loop_light",
                  "cannon_truck": "loop_truck", "rocket_truck": "loop_truck", "ifv": "loop_heavy",
-                 "catapult_truck": "loop_truck", "flame_tank": "loop_truck", "heavy": "loop_heavy",
+                 "catapult_truck": "loop_truck", "flame_tank": "loop_truck", "light_tank": "loop_heavy", "heavy": "loop_heavy",
                  "bulldozer": "loop_dozer", "harvester": "loop_harvester", "oil_tanker": "loop_ship", "corvette": "loop_ship", "u_boat": "loop_sub",
                  "light_heli": "rotor_light", "heavy_heli": "rotor_heavy",
                  "gunship": "prop_plane", "bomber": "prop_plane"}
@@ -265,7 +265,7 @@ _REV_OF_LOOP = {"loop_light": "rev_light", "loop_truck": "rev_truck",
 _REV_RANK = ("loop_light", "loop_truck", "loop_dozer", "loop_harvester", "loop_heavy",
              SPEEDBOAT_LOOP, SHIP_LOOP, SUB_LOOP, TANKER_LOOP)
 #: impacts in open water: splash level by warhead (bullets only plink)
-_SPLASH_LEVEL = {"mg": 0.35, "autocannon": 0.45, "ap": 0.45, "firebomb": 0.8, "sniper": 0.3, "cannon": 0.8, "rocket": 0.75,
+_SPLASH_LEVEL = {"mg": 0.35, "autocannon": 0.45, "ap": 0.45, "firebomb": 0.8, "sniper": 0.3, "cannon": 0.8, "shellcannon": 0.6, "rocket": 0.75,
                  "he": 0.9, "bomb": 1.0, "missile": 1.0, "flak": 0.4}
 
 

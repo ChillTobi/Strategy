@@ -106,6 +106,9 @@ DAMAGE_TABLE: Dict[str, Dict[str, float]] = {
     #              inf   light  med   heavy  bldg  air
     "mg":         dict(infantry=1.00, light=0.60, medium=0.30, heavy=0.15, building=0.10, air=0.60),
     "autocannon": dict(infantry=0.80, light=0.90, medium=0.60, heavy=0.35, building=0.30, air=1.00),
+    # explosive autocannon shells (Raiders' light tank, section 117): good against everything
+    # but heavy armour, ground only
+    "shellcannon": dict(infantry=0.90, light=1.00, medium=0.75, heavy=0.40, building=0.70, air=0.00),
     "cannon":     dict(infantry=0.40, light=0.90, medium=1.00, heavy=0.90, building=0.90, air=0.00),
     "rocket":     dict(infantry=0.30, light=1.00, medium=1.00, heavy=1.00, building=0.70, air=1.00),
     "flak":       dict(infantry=0.50, light=0.60, medium=0.40, heavy=0.20, building=0.20, air=1.50),
