@@ -37,6 +37,7 @@ IS_WINDOWS = os.name == "nt"
 INSTALLED_MARKER = ".wasteland-installed"
 # the game's icon (drawn by tools/make_icon.py)
 ICON_DIR = os.path.join(ROOT, "wasteland", "assets", "icon")
+STATS_DIR = os.path.join(ROOT, "wasteland", "assets", "stats")
 ICON_FILE = os.path.join(ICON_DIR, "icon.ico")
 
 
@@ -277,6 +278,8 @@ def pyinstaller_command(python, build_dir, dist_dir, onefile=True, icon=None,
            # recorded radio voice lines (wasteland/sound.py reads them at start-up)
            "--add-data", os.path.join(ROOT, "wasteland", "assets", "voices") + os.pathsep
            + os.path.join("wasteland", "assets", "voices"),
+           # weapon, unit and building stats (wasteland/stats.py)
+           "--add-data", STATS_DIR + os.pathsep + os.path.join("wasteland", "assets", "stats"),
            # the window / taskbar icon (wasteland/app.py)
            "--add-data", ICON_DIR + os.pathsep + os.path.join("wasteland", "assets", "icon")]
     if windows:

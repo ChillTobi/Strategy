@@ -6752,3 +6752,24 @@ its oil fields. One AI always remains (a game without an enemy would be won at o
   players are in the game (they need not sit in opposite corners).
 
 Tests: `tests/test_v115_empty_slots.py`.
+
+## 116. Stats files
+
+Request: "Arrange the units/buildings first in a json style" (the first step towards a unit editor).
+The stats of the weapons, units and buildings moved from Python tables in `data.py` to
+`wasteland/assets/stats/weapons.json`, `units.json` and `buildings.json`. They are the only source: there
+is no copy in the code. Older sections name `_UNIT_BASE`, `_build_units`, `_RAIDER_COSTS` and so on;
+their results are what the files hold now.
+
+- Layout: `{weapon id: {...}}` and `{faction: {role: {...}}}`. The values are final. No faction modifier
+  is applied any more, so a change to one faction leaves the other as it is.
+- The fields are those of `WeaponDef`, `UnitDef` and `BuildingDef`. A field that is left out has the
+  default of the class; parts such as `fortify` or `salvo` are written in full.
+- `stats.build` checks every field name and type, `data._check_links` every weapon, role, upgrade and
+  armour class. A mistake raises `stats.StatsError` with file, entry and field.
+- `stats.plain` and `stats.dumps` write the same format back (for the editor).
+- Multiplayer: the hello carries `data.STATS_ID`, a hash of the three files. The host refuses a computer
+  with other stats ("The host plays with different unit stats").
+- Still in Python: upgrades, the damage table, fire, terrain and economy constants.
+
+Tests: `tests/test_v116_stats.py`.
