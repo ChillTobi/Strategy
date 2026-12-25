@@ -6759,7 +6759,7 @@ Request: "Arrange the units/buildings first in a json style" (the first step tow
 The stats of the weapons, units and buildings moved from Python tables in `data.py` to
 `wasteland/assets/stats/weapons.json`, `units.json` and `buildings.json`. They are the only source: there
 is no copy in the code. Older sections name `_UNIT_BASE`, `_build_units`, `_RAIDER_COSTS` and so on;
-their results are what the files hold now.
+their results are what the files hold now (also `_UPGRADE_BASE`).
 
 - Layout: `{weapon id: {...}}` and `{faction: {role: {...}}}`. The values are final. No faction modifier
   is applied any more, so a change to one faction leaves the other as it is.
@@ -6768,8 +6768,11 @@ their results are what the files hold now.
 - `stats.build` checks every field name and type, `data._check_links` every weapon, role, upgrade and
   armour class. A mistake raises `stats.StatsError` with file, entry and field.
 - `stats.plain` and `stats.dumps` write the same format back (for the editor).
-- Multiplayer: the hello carries `data.STATS_ID`, a hash of the three files. The host refuses a computer
+- Multiplayer: the hello carries `data.STATS_ID`, a hash of the four files. The host refuses a computer
   with other stats ("The host plays with different unit stats").
-- Still in Python: upgrades, the damage table, fire, terrain and economy constants.
+- `upgrades.json` (request: "Move the upgrades to json too") has the same layout with the upgrade id in
+  place of the role and the fields of `UpgradeDef`. The order of the file is the menu order. `roles` lists every
+  role an upgrade affects (`"*"`: all); a new infantry unit has to be added to `special_forces`.
+- Still in Python: the damage table, fire, terrain and economy constants.
 
 Tests: `tests/test_v116_stats.py`.

@@ -1,8 +1,8 @@
 """Reads and writes the stats files in ``wasteland/assets/stats/`` (section 116).
 
-``weapons.json`` is ``{weapon id: {field: value}}``; ``units.json`` and
-``buildings.json`` are ``{faction: {role: {field: value}}}``.  The fields are those
-of ``data.WeaponDef`` / ``UnitDef`` / ``BuildingDef`` (their comments say what each
+``weapons.json`` is ``{weapon id: {field: value}}``; ``units.json``,
+``buildings.json`` and ``upgrades.json`` are ``{faction: {role: {field: value}}}``.  The fields are those
+of ``data.WeaponDef`` / ``UnitDef`` / ``BuildingDef`` / ``UpgradeDef`` (their comments say what each
 one means); a field that is left out has the default of the class.  The values are
 final: no faction modifier is applied to them any more.
 
@@ -21,7 +21,7 @@ from dataclasses import MISSING, fields, is_dataclass
 from typing import Any, Dict, Union, get_args, get_origin, get_type_hints
 
 STATS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "stats")
-FILES = ("weapons", "units", "buildings")
+FILES = ("weapons", "units", "buildings", "upgrades")
 
 
 class StatsError(ValueError):

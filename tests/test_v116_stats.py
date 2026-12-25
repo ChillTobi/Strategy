@@ -1,4 +1,4 @@
-"""The stats files (section 116): weapons.json, units.json, buildings.json."""
+"""The stats files (section 116): weapons, units, buildings and upgrades (.json)."""
 import copy
 import json
 import os
@@ -23,6 +23,9 @@ def test_a_def_survives_the_way_to_json_and_back():
     for (fid, role), d in list(data.UNITS.items()) + list(data.BUILDINGS.items()):
         raw = json.loads(stats.dumps(stats.plain(d, ("faction", "role"))))
         assert repr(stats.build(type(d), raw, role, faction=fid, role=role)) == repr(d)
+    for (_fid, uid), d in data.UPGRADES.items():
+        raw = json.loads(stats.dumps(stats.plain(d, ("id",))))
+        assert repr(stats.build(data.UpgradeDef, raw, uid, id=uid)) == repr(d)
     for wid, w in data.WEAPONS.items():
         raw = json.loads(stats.dumps(stats.plain(w, ("id",))))
         assert repr(stats.build(data.WeaponDef, raw, wid, id=wid)) == repr(w)
@@ -33,6 +36,16 @@ def test_the_values_are_final():
     assert raw["coalition"]["rocket_truck"]["cost"] == data.unit_def("coalition", "rocket_truck").cost == 1200
     assert raw["raiders"]["heavy"]["cost"] == data.unit_def("raiders", "heavy").cost == 1500
     assert "{" not in data.unit_def("raiders", "heavy").description
+
+
+def test_the_upgrades_fit_the_units_and_buildings():
+    for fid in data.FACTION_IDS:
+        for uid in data.UPGRADE_IDS:
+            d = data.upgrade_def(fid, uid)
+            offered = uid in data.building_def(fid, d.researched_at).researches
+            assert offered == d.available, (fid, uid)
+    infantry = {r for r in data.ALL_UNIT_ROLES if data.unit_def("coalition", r).is_infantry}
+    assert set(data.upgrade_def("coalition", "special_forces").roles) == infantry
 
 
 @pytest.mark.parametrize("change, message", [
@@ -79,6 +92,10 @@ def test_an_edited_price_reaches_the_game_and_changes_the_id(tmp_path):
      "units.json: raiders.heavy.armor: there is no 'hevy'"),
     (lambda r: r["buildings"]["raiders"]["barracks"].update(produces=["wizard"]),
      "buildings.json: raiders.barracks.produces: there is no 'wizard'"),
+    (lambda r: r["upgrades"]["raiders"]["napalm"].update(roles=["dragon"]),
+     "upgrades.json: raiders.napalm.roles: there is no 'dragon'"),
+    (lambda r: r["upgrades"]["raiders"]["hollow_point"].update(vs_armor=[["steel", 1.4]]),
+     "upgrades.json: raiders.hollow_point.vs_armor: there is no 'steel'"),
     (lambda r: r["units"]["raiders"].pop("heavy"), "units.json: 'heavy' is not there for both"),
     (lambda r: r["units"]["raiders"]["heavy"].update(description="Needs {castle}"),
      "units.json: raiders.heavy.description: bad placeholder"),

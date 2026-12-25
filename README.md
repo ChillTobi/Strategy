@@ -878,7 +878,7 @@ sits the storm out.
 ## Factions, units and buildings
 
 All numbers below come from the stats files in `wasteland/assets/stats/`
-(`weapons.json`, `units.json`, `buildings.json`). You can change them there: the game
+(`weapons.json`, `units.json`, `buildings.json`, `upgrades.json`). You can change them there: the game
 reads them when it starts, and all players of a multiplayer game need the same files.
 Range and damage belong to the weapon, everything else to the unit or building.
 As a rule, Raider units have
@@ -1100,9 +1100,9 @@ start.sh / start.bat      start the game from .venv (installs first if needed)
 docs/ARCHITECTURE.md      the module contract (APIs between the modules)
 wasteland/
   settings.py             constants (tile size, sidebar, projection, light) + UserSettings
-  data.py                 factions, upgrades, economy tuning; the fields of every stat
+  data.py                 factions, damage table, economy tuning; the fields of every stat
   stats.py                reads the stats files
-  assets/stats/           weapons.json, units.json, buildings.json
+  assets/stats/           weapons.json, units.json, buildings.json, upgrades.json
   mapgen.py               procedural map generation (GameMap, OilField, Ruin)
   mapfair.py              fairness score of a map: oil, building room, separate ways
   mapthemes.py            map themes and the ways between the bases

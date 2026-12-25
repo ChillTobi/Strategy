@@ -1,7 +1,7 @@
 """Static game data: factions, weapons, units and buildings.
 
-Everything here is plain data.  The stats of the weapons, units and buildings are
-read from ``wasteland/assets/stats/*.json`` (section 116).  Look-ups:
+Everything here is plain data.  The stats of the weapons, units, buildings and
+upgrades are read from ``wasteland/assets/stats/*.json`` (section 116).  Look-ups:
 
     unit_def(faction, role)      -> UnitDef
     building_def(faction, role)  -> BuildingDef
@@ -957,8 +957,9 @@ def _faction_text(fid: str, text: str) -> str:
     return text.format(**_BUILDING_NAMES[fid])
 
 
-def _build_table(cls, name: str, raw: dict, roles: Tuple[str, ...]) -> dict:
-    """{(faction, role): def} of one stats file; both factions need every role."""
+def _build_table(cls, name: str, raw: dict, roles: Tuple[str, ...], key: str = "role") -> dict:
+    """{(faction, role): def} of one stats file; both factions need every role.  ``key`` is
+    the field that holds the role (upgrades: their id)."""
     if set(raw) != set(FACTION_IDS):
         raise stats.StatsError(f"{name}.json: expected the factions {', '.join(FACTION_IDS)}")
     out = {}
@@ -968,7 +969,8 @@ def _build_table(cls, name: str, raw: dict, roles: Tuple[str, ...]) -> dict:
             raise stats.StatsError(f"{name}.json: {sorted(odd)[0]!r} is not there for both factions")
         for role in roles:
             where = f"{name}.json: {fid}.{role}"
-            d = stats.build(cls, raw[fid][role], where, faction=fid, role=role)
+            fixed = {"id": role} if key == "id" else {"faction": fid, "role": role}
+            d = stats.build(cls, raw[fid][role], where, **fixed)
             try:
                 text = _faction_text(fid, d.description)
             except (KeyError, IndexError, ValueError) as e:
@@ -982,6 +984,17 @@ def _check_links() -> None:
     for wid, wp in WEAPONS.items():
         if wp.warhead not in DAMAGE_TABLE:
             raise stats.StatsError(f"weapons.json: {wid}.warhead: there is no {wp.warhead!r}")
+    roles = ALL_UNIT_ROLES + ALL_BUILDING_ROLES
+    for (fid, uid), up in UPGRADES.items():
+        for key, ids, known in (
+                ("researched_at", (up.researched_at,), ALL_BUILDING_ROLES),
+                ("requires", up.requires, ALL_BUILDING_ROLES), ("roles", up.roles, roles + ("*",)),
+                ("armor_by_role", [x for x, _m in up.armor_by_role], roles),
+                ("warhead_mult", [x for x, _m in up.warhead_mult], DAMAGE_TABLE),
+                ("vs_armor", [x for x, _m in up.vs_armor], ARMOR_TYPES)):
+            for x in ids:
+                if x not in known:
+                    raise stats.StatsError(f"upgrades.json: {fid}.{uid}.{key}: there is no {x!r}")
     for name, table in (("units", UNITS), ("buildings", BUILDINGS)):
         for (fid, role), d in table.items():
             links = [("weapons", d.weapons, WEAPONS), ("prereqs", d.prereqs, ALL_BUILDING_ROLES),
@@ -1467,182 +1480,20 @@ class UpgradeDef:
     speed_mult: float = 1.0        # move speed of ``roles`` (Special Force Training: +10 %)
 
 
-#: every infantry role (the roles Special Force Training affects)
-_INFANTRY_ROLES = tuple(r for r, b in _RAW_UNITS.get("coalition", {}).items()
-                        if b.get("category") == "infantry")
-
-_UPGRADE_BASE = {
-    "cannon_150mm": dict(cost=2500, time=60.0, researched_at="science_center",
-                         roles=("cannon_tower", "heavy", "cannon_truck", "corvette"),
-                         damage_mult=1.25, range_mult=1.2, shell_speed_mult=1.15,
-                         factions=("coalition",),
-                         description="+25 % damage, +20 % range and 15 % faster shells for the "
-                                     "{cannon_tower}, the heavy tank and the artillery."),
-    "drill_improvement": dict(cost=3000, time=45.0, researched_at="science_center",
-                              roles=("oil_rig",), pump_mult=1.6,
-                              description="{oil_rig}s on deep oil fields pump 60 % more "
-                                          "oil."),
-    "recon_drop": dict(cost=800, time=40.0, researched_at="science_center",
-                       factions=("coalition",),
-                       roles=("light_heli",), unlocks=("scanner",),
-                       description="Each Hawk carries one recon scanner box: dropped on a "
-                                   "spot it reveals the area for 2 min. Reloaded on a "
-                                   "{heliport}."),
-    "medic_training": dict(cost=600, time=30.0, researched_at="barracks",
-                           requires=("science_center",), roles=("medic",),
-                           heal_mult=1.6, heal_speed_mult=1.4, factions=("coalition",),
-                           description="Medics heal 60 % more per tick and 40 % faster. "
-                                       "Requires a {science_center}."),
-    # Coalition only since the balance tweaks (section 14)
-    # section 69: 3000, and it also protects the ships (no fortify needed there)
-    "trophy_system": dict(cost=3000, time=50.0, researched_at="science_center",
-                          roles=("heavy", "cannon_truck", "corvette", "oil_tanker",
-                                 "landing_craft"), unlocks=("trophy",),
-                          factions=("coalition",),
-                          description="Fortified heavy tanks and artillery, and every "
-                                      "Corvette, Support Ship and Landing Craft, shoot down "
-                                      "an incoming rocket, then reload for 3 s."),
-    # -- faction update (Raiders only) ------------------------------------------
-    "napalm": dict(cost=1200, time=45.0, researched_at="science_center",
-                   roles=("flamethrower", "catapult_truck", "flame_tank", "light_tower", "bomber"), fire_damage_mult=1.4,
-                   fire_duration_mult=1.5, factions=("raiders",),
-                   description="Sticky fuel: fires started by flamethrowers, barrel "
-                               "catapults, Fire Bombers and burning oil rigs do 40 % more damage and burn "
-                               "50 % longer."),
-    # -- artillery rework (Raiders only) --------------------------------------------
-    "heavy_armor": dict(cost=1000, time=40.0, researched_at="science_center",
-                        roles=("bulldozer", "heavy"), armor_mult=0.6, ram_mult=1.5,
-                        armor_by_role=(("heavy", 0.9),),
-                        unlocks=("ram_light",), factions=("raiders",),
-                        description="Welded plates for every bulldozer: 40 % less damage "
-                                    "taken, +50 % ram damage vs buildings, and the blade can "
-                                    "also attack light vehicles. Scrap Crawlers get 10 % less "
-                                    "damage taken."),
-    # -- tank destroyer / dozer blade ----------------------------------------------------
-    "tank_destroyer": dict(cost=1200, time=45.0, researched_at="heliport",
-                           roles=("light_heli",), unlocks=("td",), factions=("coalition",),
-                           description="Rocket racks for the Hawk: on a {heliport} pad it "
-                                       "switches to TANK DESTROYER mode - 10 rockets for "
-                                       "ground targets only (no machine gun, no scanner "
-                                       "drop). At a sniper-designated target the rockets "
-                                       "do 20 % more damage and reach 50 % further."),
-    "dozer_blade": dict(cost=1000, time=40.0, researched_at="science_center",
-                        roles=("heavy",), front_mult=0.4, factions=("raiders",),
-                        description="A welded dozer blade on the front of the Scrap Crawler "
-                                    "(the tank with the two rocket pods): shots from the "
-                                    "front do 60 % less damage."),
-    # -- section 35 -------------------------------------------------------------------
-    "hollow_point": dict(cost=1500, time=90.0, researched_at="science_center",
-                         roles=("heavy",), factions=("raiders",),
-                         vs_armor=(("heavy", 1.4), ("medium", 1.15)),
-                         description="Hollow-point rocket loads for the Scrap Crawler (the tank "
-                                     "with the two rocket pods): 40 % more damage to heavy "
-                                     "armour, 15 % more to medium, none to light armour."),
-    "uranium_ammo": dict(cost=1800, time=75.0, researched_at="science_center",
-                         roles=("*",), factions=("raiders",),
-                         warhead_mult=(("mg", 1.1), ("autocannon", 1.1), ("cannon", 1.1)),
-                         description="Depleted-uranium rounds: +10 % damage for every machine "
-                                     "gun and cannon of the Rust Raiders."),
-    # section 75: every infantry unit of both factions
-    "special_forces": dict(cost=2500, time=90.0, researched_at="barracks",
-                           requires=("com_station",),
-                           roles=_INFANTRY_ROLES, speed_mult=1.10, range_mult=1.10,
-                           factions=("coalition",),
-                           description="Elite drill for all infantry: they move 10 % faster "
-                                       "and their weapons reach 10 % further (the mortar "
-                                       "too; sight is unchanged). "
-                                       "Requires a {com_station}."),
-    "sea_mines": dict(cost=3000, time=90.0, researched_at="harbor",
-                      requires=("science_center",),
-                      roles=("corvette",), unlocks=("mine",),
-                      factions=("coalition",),
-                      description="The Corvette can lay sea mines (MINE button), up to 3 per "
-                                  "ship, one at a time. Mines are invisible to the enemy, "
-                                  "blow up when an enemy ship comes within 2 tiles - U-Boats "
-                                  "included - and show up under radar detection. "
-                                  "Requires a {science_center}."),
-    # section 100
-    "deck_rocket": dict(cost=3000, time=90.0, researched_at="harbor",
-                        requires=("science_center",),
-                        roles=("u_boat",), unlocks=("deck_rocket",), factions=("raiders",),
-                        description="A launcher on the deck of every submarine: on the surface "
-                                    "it also fires a guided rocket at ground and air targets, "
-                                    "as far as a fortified Artillery reaches. "
-                                    "Requires a {science_center}."),
-    "flares": dict(cost=1000, time=40.0, researched_at="airfield",
-                   roles=("gunship", "bomber", "light_heli"), unlocks=("flares",), factions=("raiders",),
-                   description="Flares decoy incoming rockets by themselves: 2 for every "
-                               "Gunship, 1 for every Fire Bomber and Vulture Copter. "
-                               "Each reloads in 20 s."),
-    "advanced_shells": dict(cost=2500, time=75.0, researched_at="science_center",
-                            roles=("cannon_truck", "corvette"), unlocks=("shells",),
-                            factions=("coalition",),
-                            description="The Artillery can switch its shells (SHELL button). "
-                                        "Blast shells: +15 % blast damage, +10 % blast radius. "
-                                        "Long-range shells: "
-                                        "+50 % range, 15 % less damage, no blast, more precise "
-                                        "at a sniper mark and 3x the mark reach (ships: 1.5x)."),
-}
+_RAW_UPGRADES = stats.read("upgrades")
 
 #: upgrade ids in menu order
-UPGRADE_IDS = tuple(_UPGRADE_BASE)
+UPGRADE_IDS = tuple(_RAW_UPGRADES.get("coalition", ()))
 
-_UPGRADE_NAMES = {
-    "coalition": dict(cannon_150mm="150mm Cannon", drill_improvement="Drill Improvement",
-                      recon_drop="Recon Drop", medic_training="Advanced Medic Training",
-                      trophy_system="Trophy System", napalm="Napalm",
-                      heavy_armor="Heavy Armor", tank_destroyer="Tank Destroyer Kit",
-                      dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
-                      uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells",
-                      special_forces="Special Force Training", sea_mines="Sea Mines",
-                      deck_rocket="Deck Rocket Launcher", flares="Flare Launcher"),
-    "raiders": dict(cannon_150mm="Big Bore Barrels", drill_improvement="Deep Drill Bits",
-                    recon_drop="Junk Scanner Drop", medic_training="Field Surgery",
-                    trophy_system="Rocket Swatter", napalm="Napalm",
-                    heavy_armor="Scrap Plating", tank_destroyer="Rocket Rack",
-                    dozer_blade="Dozer Blade", hollow_point="Hollow Point Load",
-                    uranium_ammo="Uranium Ammunition", advanced_shells="Advanced Artillery Shells",
-                    special_forces="Special Force Training", sea_mines="Sea Mines",
-                      deck_rocket="Deck Rocket Launcher", flares="Flare Launcher"),
-}
-
-
-#: per-faction upgrade texts: the Raiders have no artillery (section 14)
-_UPGRADE_DESC = {
-    ("raiders", "cannon_150mm"): "Not available to the Rust Raiders.",
-    ("raiders", "trophy_system"): "Not available to the Rust Raiders.",
-    ("raiders", "advanced_shells"): "Not available to the Rust Raiders.",
-    ("raiders", "sea_mines"): "Not available to the Rust Raiders.",
-    ("raiders", "special_forces"): "Not available to the Rust Raiders.",
-    ("raiders", "medic_training"): "Not available to the Rust Raiders.",
-    ("raiders", "recon_drop"): "Not available to the Rust Raiders.",
-    ("coalition", "deck_rocket"): "Not available to the Iron Coalition.",
-    ("coalition", "flares"): "Not available to the Iron Coalition.",
-    ("coalition", "hollow_point"): "Not available to the Iron Coalition.",
-    ("coalition", "uranium_ammo"): "Not available to the Iron Coalition.",
-}
-
-
-def _build_upgrades() -> Dict[Tuple[str, str], UpgradeDef]:
-    out = {}
-    for fid in FACTION_IDS:
-        for uid, base in _UPGRADE_BASE.items():
-            kw = dict(base)
-            kw["available"] = fid in kw.pop("factions", FACTION_IDS)
-            kw["description"] = _faction_text(
-                fid, _UPGRADE_DESC.get((fid, uid), kw.get("description", "")))
-            out[(fid, uid)] = UpgradeDef(id=uid, name=_UPGRADE_NAMES[fid][uid], **kw)
-    return out
-
-
-UPGRADES: Dict[Tuple[str, str], UpgradeDef] = _build_upgrades()
+UPGRADES: Dict[Tuple[str, str], UpgradeDef] = _build_table(
+    UpgradeDef, "upgrades", _RAW_UPGRADES, UPGRADE_IDS, key="id")
 BUILDINGS: Dict[Tuple[str, str], BuildingDef] = _build_table(
     BuildingDef, "buildings", _RAW_BUILDINGS, ALL_BUILDING_ROLES)
 UNITS: Dict[Tuple[str, str], UnitDef] = _build_table(UnitDef, "units", _RAW_UNITS, ALL_UNIT_ROLES)
 _check_links()
 assert all(BUILDINGS[("coalition", "garrison_" + k)].footprint == v for k, v in LANDMARK_FOOTPRINT.items())
-#: id of the weapon, unit and building stats in use (multiplayer: all computers need the same)
-STATS_ID = stats.fingerprint(stats.read("weapons"), _RAW_UNITS, _RAW_BUILDINGS)
+#: id of the weapon, unit, building and upgrade stats in use (multiplayer: all computers need the same)
+STATS_ID = stats.fingerprint(stats.read("weapons"), _RAW_UNITS, _RAW_BUILDINGS, _RAW_UPGRADES)
 
 
 def upgrade_def(faction: str, uid: str) -> UpgradeDef:
