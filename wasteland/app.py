@@ -661,14 +661,24 @@ class LoadingScene(Scene):
 # app
 # ---------------------------------------------------------------------------
 
+ICON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon", "icon.png")
+
+
 def _window_icon() -> pygame.Surface:
-    s = pygame.Surface((32, 32), pygame.SRCALPHA)
-    pygame.draw.rect(s, (40, 34, 28), (0, 0, 32, 32), border_radius=6)
-    pygame.draw.rect(s, (160, 50, 30), (8, 6, 16, 22), border_radius=3)
-    pygame.draw.line(s, (60, 16, 10), (8, 13), (23, 13), 2)
-    pygame.draw.line(s, (60, 16, 10), (8, 21), (23, 21), 2)
-    pygame.draw.circle(s, (242, 172, 52), (16, 17), 3)
-    return s
+    """The window / taskbar icon (the artwork is drawn by ``tools/make_icon.py``)."""
+    return pygame.transform.smoothscale(pygame.image.load(ICON_FILE), (64, 64))
+
+
+def _own_taskbar_entry():
+    """Windows groups a script under python.exe and shows Python's icon on the
+    taskbar unless the program names itself."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("WastelandCommand.Game")
+    except (AttributeError, OSError):
+        pass
 
 
 class App:
@@ -683,12 +693,14 @@ class App:
             self.settings.fullscreen = False
         elif self.args.fullscreen:
             self.settings.fullscreen = True
-        self.screen = self._create_window()
-        pygame.display.set_caption(GAME_TITLE)
+        # both before the window opens: some systems keep the first icon they see
+        _own_taskbar_entry()
         try:
             pygame.display.set_icon(_window_icon())
-        except pygame.error:
-            pass
+        except (pygame.error, OSError):
+            pass                    # a missing icon must not stop the game
+        self.screen = self._create_window()
+        pygame.display.set_caption(GAME_TITLE)
         pygame.mouse.set_visible(False)
         self.clock = pygame.time.Clock()
         self.sound: Optional[SoundManager] = None

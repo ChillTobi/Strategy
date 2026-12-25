@@ -1088,6 +1088,7 @@ audio.
 main.py                   entry point (python main.py)
 requirements.txt
 install.py                installer: venv (default) or --exe build with PyInstaller
+tools/make_icon.py        draws the game icon (wasteland/assets/icon/)
 install.sh / install.bat  standard installation (Linux / Windows)
 start.sh / start.bat      start the game from .venv (installs first if needed)
 docs/ARCHITECTURE.md      the module contract (APIs between the modules)

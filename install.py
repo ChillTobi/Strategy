@@ -33,9 +33,11 @@ ENTRY_SCRIPT = os.path.join(ROOT, "main.py")
 DEFAULT_VENV = os.path.join(ROOT, ".venv")
 EXE_NAME = "WastelandCommand"
 PYINSTALLER_REQ = "pyinstaller>=6.0"
-ICON_SIZES = (256, 64, 48, 32, 16)
 IS_WINDOWS = os.name == "nt"
 INSTALLED_MARKER = ".wasteland-installed"
+# the game's icon (drawn by tools/make_icon.py)
+ICON_DIR = os.path.join(ROOT, "wasteland", "assets", "icon")
+ICON_FILE = os.path.join(ICON_DIR, "icon.ico")
 
 
 class InstallError(Exception):
@@ -260,32 +262,6 @@ def ico_bytes(png_images):
     return header + b"".join(entries) + b"".join(blobs)
 
 
-def write_icon(out_path):
-    """Render the game icon (needs pygame, so it runs inside the venv)."""
-    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-    os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
-    sys.path.insert(0, ROOT)
-    import pygame
-    pygame.display.init()
-    pygame.display.set_mode((1, 1))
-    from wasteland.sprites import SpriteBank
-    big = SpriteBank().icon("coalition", "main_building", (256, 256))
-    images = []
-    tmp_dir = tempfile.mkdtemp(prefix="wasteland_icon_")
-    try:
-        for size in ICON_SIZES:
-            img = big if size == 256 else pygame.transform.smoothscale(big, (size, size))
-            path = os.path.join(tmp_dir, "icon{}.png".format(size))
-            pygame.image.save(img, path)
-            with open(path, "rb") as fh:
-                images.append((size, fh.read()))
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-    with open(out_path, "wb") as fh:
-        fh.write(ico_bytes(images))
-    pygame.quit()
-
-
 def pyinstaller_command(python, build_dir, dist_dir, onefile=True, icon=None,
                         windows=IS_WINDOWS):
     """The PyInstaller command line (all paths absolute: PyInstaller resolves
@@ -300,7 +276,9 @@ def pyinstaller_command(python, build_dir, dist_dir, onefile=True, icon=None,
            "--collect-submodules", "wasteland",
            # recorded radio voice lines (wasteland/sound.py reads them at start-up)
            "--add-data", os.path.join(ROOT, "wasteland", "assets", "voices") + os.pathsep
-           + os.path.join("wasteland", "assets", "voices")]
+           + os.path.join("wasteland", "assets", "voices"),
+           # the window / taskbar icon (wasteland/app.py)
+           "--add-data", ICON_DIR + os.pathsep + os.path.join("wasteland", "assets", "icon")]
     if windows:
         cmd.append("--windowed")             # no console window behind the game
         if icon:
@@ -344,12 +322,7 @@ def build_exe(python, onefile=True, user=False):
     dist_dir = os.path.join(ROOT, "dist")
     if not os.path.isdir(build_dir):
         os.makedirs(build_dir)
-    icon = None
-    if IS_WINDOWS:
-        icon = os.path.join(build_dir, EXE_NAME + ".ico")
-        if run([python, os.path.abspath(__file__), "--_write-icon", icon], quiet=True) != 0:
-            info("(could not render the program icon - building without one)")
-            icon = None
+    icon = ICON_FILE if IS_WINDOWS and os.path.isfile(ICON_FILE) else None
     if run(pyinstaller_command(python, build_dir, dist_dir, onefile, icon)) != 0:
         raise InstallError("PyInstaller could not build the executable (see the output above).")
     target = exe_path(dist_dir, onefile)
@@ -381,7 +354,6 @@ def parse_args(argv=None):
                    help="with --exe: build a folder with the program and its files "
                         "instead of a single file (starts faster)")
     p.add_argument("--run", action="store_true", help="start the game when done")
-    p.add_argument("--_write-icon", dest="write_icon", metavar="PATH", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     if args.no_venv and args.recreate:
         p.error("--recreate only applies to a virtual environment")
@@ -444,9 +416,6 @@ def install(args):
 
 def main(argv=None):
     args = parse_args(argv)
-    if args.write_icon:
-        write_icon(args.write_icon)
-        return 0
     try:
         return install(args)
     except InstallError as exc:
