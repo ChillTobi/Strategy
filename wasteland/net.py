@@ -38,6 +38,7 @@ import zlib
 from typing import Dict, List, Optional, Tuple
 
 from . import netcrypto
+from .data import STATS_ID
 from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPES, RESOURCE_LEVELS, WATER_LEVELS,
                        WEATHERS, max_players)
 
@@ -653,6 +654,10 @@ class HostSession(Session):
                 conn.send({"error": "version"})
                 conn.close("version mismatch")
                 return
+            if m.get("stats") != STATS_ID:      # (edited stats files: section 116)
+                conn.send({"error": "stats"})
+                conn.close("different unit stats")
+                return
             try:
                 their = bytes.fromhex(str(m.get("pub")))
                 priv, pub = netcrypto.keypair()
@@ -860,7 +865,7 @@ class ClientSession(Session):
         except OSError as exc:
             self._fail(f"Cannot connect ({exc})")
         self.conn = Conn(sock)
-        self.conn.send({"hello": "wasteland", "v": PROTO, "pub": self._pub.hex()})
+        self.conn.send({"hello": "wasteland", "v": PROTO, "stats": STATS_ID, "pub": self._pub.hex()})
         self.state = "hello"
 
     def _fail(self, text: str) -> None:
@@ -893,6 +898,9 @@ class ClientSession(Session):
     def _handle(self, m: dict) -> None:
         t = m.get("t")
         if self.state == "hello":
+            if m.get("error") == "stats":
+                self._fail("The host plays with different unit stats")
+                return
             if m.get("error") == "version" or m.get("hello") != "wasteland":
                 self._fail("The host runs a different version of the game")
                 return

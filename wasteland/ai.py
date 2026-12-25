@@ -3492,7 +3492,7 @@ class AIController:
         weights["patrol_jeep"] = weights.get("patrol_jeep", 0.0) * (1 + 2.5 * mix["infantry"])
         weights["soldier"] *= 1 + 1.5 * mix["infantry"]
         weights["light_tank"] = weights.get("light_tank", 0.0) * (
-            1 + mix["infantry"] + mix["light"]) * max(0.2, 1 - 2 * mix["air"])   # (section 116)
+            1 + mix["infantry"] + mix["light"]) * max(0.2, 1 - 2 * mix["air"])   # (section 117)
         weights["light_heli"] *= 1 + 1.5 * mix["infantry"] - 0.8 * mix["air"]
         # balance pass: helicopters lose to ground anti-air per oil - fewer of
         # them the more of the enemy army shoots up
@@ -3521,7 +3521,7 @@ class AIController:
         ifvs = sum(1 for u in combat if u.role == "ifv") + queued["ifv"]
         if ifvs >= max(1, len(combat) // self.prof.get("ifv_share", IFV_SHARE)):
             weights["ifv"] = 0.0
-        # section 116: light tanks cannot hit aircraft - at most one per six combat units, or
+        # section 117: light tanks cannot hit aircraft - at most one per six combat units, or
         # the Raiders' air defence goes short
         hounds = sum(1 for u in combat if u.role == "light_tank") + queued["light_tank"]
         if hounds >= max(1, len(combat) // 6):

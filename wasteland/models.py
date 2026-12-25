@@ -2826,7 +2826,7 @@ def _flame_tank(f, P) -> UnitModel:
 
 
 def _light_tank(f, P) -> UnitModel:
-    """Raiders' light tank (section 116): a short tracked hull under welded scrap, a round
+    """Raiders' light tank (section 117): a short tracked hull under welded scrap, a round
     turret with a stubby autocannon in a cooling jacket and its shell drum on the side."""
     P = _paint(P, f)
     brass = (214, 170, 78)

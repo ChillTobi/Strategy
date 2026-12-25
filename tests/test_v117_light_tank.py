@@ -1,4 +1,4 @@
-"""Section 116: the Rust Raiders' light tank with its explosive autocannon."""
+"""Section 117: the Rust Raiders' light tank with its explosive autocannon."""
 import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")

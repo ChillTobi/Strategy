@@ -6753,12 +6753,36 @@ its oil fields. One AI always remains (a game without an enemy would be won at o
 
 Tests: `tests/test_v115_empty_slots.py`.
 
-## 116. Raiders light tank (Rust Hound)
+## 116. Stats files
+
+Request: "Arrange the units/buildings first in a json style" (the first step towards a unit editor).
+The stats of the weapons, units and buildings moved from Python tables in `data.py` to
+`wasteland/assets/stats/weapons.json`, `units.json` and `buildings.json`. They are the only source: there
+is no copy in the code. Older sections name `_UNIT_BASE`, `_build_units`, `_RAIDER_COSTS` and so on;
+their results are what the files hold now (also `_UPGRADE_BASE`).
+
+- Layout: `{weapon id: {...}}` and `{faction: {role: {...}}}`. The values are final. No faction modifier
+  is applied any more, so a change to one faction leaves the other as it is.
+- The fields are those of `WeaponDef`, `UnitDef` and `BuildingDef`. A field that is left out has the
+  default of the class; parts such as `fortify` or `salvo` are written in full.
+- `stats.build` checks every field name and type, `data._check_links` every weapon, role, upgrade and
+  armour class. A mistake raises `stats.StatsError` with file, entry and field.
+- `stats.plain` and `stats.dumps` write the same format back (for the editor).
+- Multiplayer: the hello carries `data.STATS_ID`, a hash of the four files. The host refuses a computer
+  with other stats ("The host plays with different unit stats").
+- `upgrades.json` (request: "Move the upgrades to json too") has the same layout with the upgrade id in
+  place of the role and the fields of `UpgradeDef`. The order of the file is the menu order. `roles` lists every
+  role an upgrade affects (`"*"`: all); a new infantry unit has to be added to `special_forces`.
+- Still in Python: the damage table, fire, terrain and economy constants.
+
+Tests: `tests/test_v116_stats.py`.
+
+## 117. Raiders light tank (Rust Hound)
 
 Unit `light_tank` (vehicle factory, 800 oil, no further requirement), weapon `shell_cannon`: unguided
 `shell` projectiles with splash and their own warhead `shellcannon` (Uranium Ammunition counts it as a
 cannon). Range equals `ifv_cannon`. Model `models._light_tank`; the AI trains it (`weights`). Tests:
-`tests/test_v116_light_tank.py`.
+`tests/test_v117_light_tank.py`.
 
 AI: at most one light tank per six combat units, fewer against aircraft (it has no anti-air), and a
 low weight on easy, so an easy AI does not defend better than before. Three seeded AI games moved to

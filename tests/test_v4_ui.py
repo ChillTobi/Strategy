@@ -59,8 +59,6 @@ def faction_roles(monkeypatch):
         monkeypatch.setattr(data, "UNIT_ROLES", data.ALL_UNIT_ROLES)
         monkeypatch.setattr(data, "BUILDING_ROLES", data.ALL_BUILDING_ROLES)
         monkeypatch.setattr(data, "CONSTRUCTION_MENU", data._CONSTRUCTION_ORDER)
-        for k, d in data._build_buildings().items():
-            monkeypatch.setitem(data.BUILDINGS, k, d)
     for (fid, brole), d in list(data.BUILDINGS.items()):
         extra = tuple(r for r in NEW_UNITS
                       if data.unit_available(fid, r) and r not in d.produces

@@ -94,7 +94,7 @@ def duel_normal():
     in its 20 minutes; across seeds the AI builds them as often as before.
     Seed 13 since the bulldozer's mode change moved to the main building: on seeds
     13, 14 and 15 both AIs bomb, on 11 and 12 one of them happens not to.
-    Seed 17 since the Raiders' light tank, section 116)"""
+    Seed 17 since the Raiders' light tank, section 117)"""
     return ContentDuel(17, "medium", "normal", "normal").run(20)
 
 
