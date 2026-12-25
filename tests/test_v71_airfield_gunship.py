@@ -21,6 +21,7 @@ from test_v7_front import make_app  # noqa: F401
 def field(w, tx=10, ty=10, oil=5000):
     """A Raiders airfield (+ a far Coalition building so nobody wins) with a parked gunship."""
     w.spawn_building(0, "power_plant", 50, 50)
+    w.spawn_building(1, "power_plant", 54, 2)       # (section 114: no repair on low power)
     af = w.spawn_building(1, "airfield", tx, ty)
     w.players[1].oil = oil
     g = w.spawn_unit(1, "gunship", af.x, af.y)
@@ -519,7 +520,7 @@ def test_a_damaged_gunship_is_repaired_on_the_airfield_for_oil():
     run(w, 5.0)
     assert g.gs_state == "parked" and g.gs_wait == "repair"
     assert g.max_hp - 300 < g.hp < g.max_hp
-    run(w, 20.0)                                   # (low power slows it)
+    run(w, 20.0)
     assert g.hp == g.max_hp and g.gs_wait == ""
     assert before - w.players[1].oil == pytest.approx(300 * g.defn.cost / g.max_hp * 0.25, abs=1)
 

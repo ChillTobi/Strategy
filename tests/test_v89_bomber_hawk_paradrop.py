@@ -19,6 +19,7 @@ from test_v7_front import make_app  # noqa: F401
 def base(w, tx=10, ty=10, oil=5000):
     """A Raiders airfield with a parked Fire Bomber (+ a far building of the enemy)."""
     w.spawn_building(0, "power_plant", 52, 52)
+    w.spawn_building(1, "power_plant", 54, 2)       # (section 114: no repair on low power)
     af = w.spawn_building(1, "airfield", tx, ty)
     w.players[1].oil = oil
     b = w.spawn_unit(1, "bomber", af.x, af.y)

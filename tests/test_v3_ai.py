@@ -146,7 +146,9 @@ def test_ai_builds_and_researches_with_the_science_center(request, which):
         ai = duel.ais[pid]
         assert duel.built[pid]["science_center"] >= 1, duel.summary()
         assert len(duel.upgrades[pid]) >= (3 if ai.difficulty == "hard" else 1), duel.summary()
-        assert len(duel.upgrades[pid]) <= PROFILES[ai.difficulty]["upgrades"]
+        # (sea mines and Special Force Training do not count: AIController._manage_research)
+        counted = set(duel.upgrades[pid]) - {"sea_mines", "special_forces"}
+        assert len(counted) <= PROFILES[ai.difficulty]["upgrades"]
         # the start buggy found the enemy early
         assert duel.found_enemy[pid] is not None and duel.found_enemy[pid] < 240, \
             duel.summary()
