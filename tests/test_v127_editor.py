@@ -368,9 +368,89 @@ def test_high_and_low_bridges(win):
     for tool, x in (("bridge_high", 20), ("bridge_low", 50)):
         m.choose(tool)
         m._press(x, 41)
+        m._release()
     assert sorted((b[0] // 10, b[5]) for b in m.doc.src.bridges) == [(2, 1), (5, 0)]
     g = m.doc.src.build()
     assert [g.ship_blocked(x, 41) for x in (20, 50)] == [False, True]
-    m._press(20, 41)                                            # the other kind takes its place
+    m._press(20, 41)
+    m._release()                                                # the other kind takes its place
     assert sorted((b[0] // 10, b[5]) for b in m.doc.src.bridges) == [(2, 0), (5, 0)]
     assert cm.MapSource.from_dict(m.doc.src.to_dict()).bridges == m.doc.src.bridges
+
+
+def test_drag_a_bridge_at_an_angle(win):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    win.show()
+    win.show_part("maps")
+    m, v = win.maps, win.maps.view
+    m.doc.paint("water", cm.tiles_of((0, 40, 96, 6)))
+    m._done(m.doc.end())
+    m.choose("bridge_high")
+    v.set_zoom(0.5)
+    v.centre(40, 43)
+
+    def at(x, y):
+        return QPoint(round(((x + 0.5) * 32 - v.x) * v.zoom), round(((y + 0.5) * 32 - v.y) * v.zoom))
+    left = Qt.MouseButton.LeftButton
+    QTest.mousePress(v, left, pos=at(35, 38))
+    QTest.mouseMove(v, at(45, 47))
+    assert not m.doc.src.bridges and any(isinstance(r, list) and len(r) == 4 for r, _main in v.outline)
+    assert "new bridge" in m.where.text()
+    QTest.keyClick(v, Qt.Key.Key_Escape)
+    QTest.mouseRelease(v, left, pos=at(45, 47))
+    assert not m.doc.src.bridges
+    # too long: the text says what it needs, and LONGEST lets it through
+    m._set_longest(6)
+    for ok in (False, True):
+        QTest.mousePress(v, left, pos=at(35, 38))
+        QTest.mouseMove(v, at(45, 47))
+        QTest.mouseRelease(v, left, pos=at(45, 47))
+        assert bool(m.doc.src.bridges) == ok
+        if not ok:
+            assert "LONGEST is set to 6" in win.status.text()
+            m._set_longest(20)
+            assert m.long_b.text() == "20"
+    b = m.doc.src.bridges[0]
+    assert b[4] == 2 and b[5] == 1 and m.doc.src.at(b[0], b[1]) == []
+    # by its middle it can be taken, moved and erased; copies turn with the map
+    x, y = b[0] + b[2] // 2, b[1] + b[3] // 2
+    assert m.doc.grab(x, y) == ("bridges", b)
+    assert m.doc.move("bridges", b, 3, 0) and m.doc.src.bridges[0][0] == b[0] + 3
+    m.doc.paint("erase", [(x + 3, y)])
+    assert m.doc.end() and not m.doc.src.bridges
+    m.doc.symmetry = 2
+    assert m.doc.stamp("bridge", 35, 38, (2, False, 20), (45, 47))
+
+
+def test_roads_and_tracks_are_dragged_straight(win):
+    win.show_part("maps")
+    m = win.maps
+
+    def drag(tool, *way):
+        m.choose(tool)
+        m._press(*way[0])
+        for p in way[1:]:
+            m._drag(*p)
+            m._hover(*p)
+        m._release()
+    m._set_size(2) if hasattr(m, "_set_size") else setattr(m, "size_", 2)
+    drag("road", (20, 40), (30, 60), (45, 50))              # (only where it ends counts)
+    assert m.doc.src.streets == [(20, 40, 45, 50, 2)]
+    m.choose("road")
+    m._press(60, 60)
+    m._drag(70, 70)
+    m.cancel()
+    m._release()
+    assert len(m.doc.src.streets) == 1
+    drag("rail", (20, 60), (40, 70))
+    drag("rail", (55, 64), (40, 70))                        # goes on where the first one ends
+    runs = m.doc.src.rails
+    assert len(runs) == 1 and {tuple(runs[0][0]), tuple(runs[0][-1])} == {(20, 60), (55, 64)}
+    m.doc.paint("erase", [(20, 40)])
+    assert m.doc.end() and not m.doc.src.streets and m.doc.undo() and m.doc.src.streets
+    m._press(70, 30)                                        # a click: a patch
+    m._release()
+    assert m.doc.src.rails
+    m.doc.symmetry = 2
+    assert m.doc.street((20, 44), (30, 46), 1) and m.doc.src.streets[-1] == (75, 51, 65, 49, 1)

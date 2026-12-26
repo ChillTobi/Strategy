@@ -287,8 +287,65 @@ class Landmark:
         return f"Landmark(id={self.id}, {self.kind}, rect=({self.tx},{self.ty},{self.w},{self.h}), site={self.site})"
 
 
+def tile_line(a: Tuple[int, int], b: Tuple[int, int]) -> List[Tuple[int, int]]:
+    """The tiles from a to b, each beside the last one (4-connected)."""
+    (x, y), (x1, y1) = a, b
+    out = [(x, y)]
+    dx, dy = abs(x1 - x), abs(y1 - y)
+    sx, sy = (1 if x1 > x else -1), (1 if y1 > y else -1)
+    i = j = 0
+    while i < dx or j < dy:
+        if j >= dy or (i < dx and (2 * i + 1) * dy <= (2 * j + 1) * dx):
+            x += sx
+            i += 1
+        else:
+            y += sy
+            j += 1
+        out.append((x, y))
+    return out
+
+
+def street_tiles(st: Tuple[int, int, int, int, int]) -> List[Tuple[int, int]]:
+    """The tiles of a street (x0, y0, x1, y1, width in tiles; section 128)."""
+    ax, ay, bx, by, wide = st
+    dx, dy = bx - ax, by - ay
+    ln2, r = dx * dx + dy * dy, wide // 2 + 1
+    out = set(tile_line((ax, ay), (bx, by)))
+    for y in range(min(ay, by) - r, max(ay, by) + r + 1):
+        for x in range(min(ax, bx) - r, max(ax, bx) + r + 1):
+            px, py = x - ax, y - ay
+            u = px * dx + py * dy
+            if u < 0:
+                on = 4 * (px * px + py * py) < wide * wide
+            elif u > ln2:
+                on = 4 * ((x - bx) ** 2 + (y - by) ** 2) < wide * wide
+            else:
+                on = 4 * (px * dy - py * dx) ** 2 < wide * wide * ln2
+            if on:
+                out.add((x, y))
+    return sorted(out)
+
+
+def slant_tiles(a: Tuple[int, int], b: Tuple[int, int]) -> List[Tuple[int, int, int]]:
+    """The tiles under the 2 lanes of an angled bridge from bank tile ``a`` to bank tile ``b``
+    (section 128) as (x, y, place): 0 = in the middle, 1 = at one of the ends (integers only:
+    the same on every machine)."""
+    (ax, ay), (bx, by) = a, b
+    dx, dy = bx - ax, by - ay
+    ln2 = dx * dx + dy * dy
+    out = []
+    for y in range(min(ay, by) - 1, max(ay, by) + 2):
+        for x in range(min(ax, bx) - 1, max(ax, bx) + 2):
+            u = (x - ax) * dx + (y - ay) * dy
+            v = (x - ax) * dy - (y - ay) * dx
+            if 0 <= u <= ln2 and 100 * v * v < 81 * ln2:
+                k = min(u, ln2 - u)
+                out.append((x, y, int(25 * k * k < 16 * ln2)))
+    return out
+
+
 class Bridge:
-    """A straight, axis-aligned bridge over water (generator 2+).
+    """A straight bridge over water (generator 2+), axis-aligned unless ``line`` is set.
 
     ``tiles`` are the deck tiles (water underneath), sorted; ``horizontal``
     is True when the span runs along x; ``width`` is 1 or 2 tiles across;
@@ -302,13 +359,18 @@ class Bridge:
     :func:`bridge_default_high` (kind and span) unless the generator sets it
     (:meth:`_Generator._bridge_heights`: a symmetry group shares one height;
     generator 4 varies the middle spans from its own stream).  ``group``:
-    the symmetry group of a planned river crossing (-1: none)."""
+    the symmetry group of a planned river crossing (-1: none).
+
+    ``line`` (section 128, maps made by hand): the two bank tiles an angled bridge joins,
+    the left one first; ``tiles`` are then the water tiles under its 2 lanes."""
 
     def __init__(self, bid: int, tiles: List[Tuple[int, int]], horizontal: bool,
                  width: int, ends: Tuple[Tuple[int, int], Tuple[int, int]],
-                 kind: str = "river", high: Optional[bool] = None, group: int = -1):
+                 kind: str = "river", high: Optional[bool] = None, group: int = -1,
+                 line: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None):
         self.id = bid
         self.tiles = sorted(tiles)
+        self.line = line
         self.horizontal = horizontal
         self.width = width
         self.ends = ends
@@ -319,7 +381,30 @@ class Bridge:
     @property
     def span(self) -> int:
         """Water tiles along the span."""
+        if self.line:
+            (ax, ay), (bx, by) = self.line
+            return max(1, int(math.hypot(bx - ax, by - ay) + 0.5) - 1)
         return len(self.tiles) // max(1, self.width)
+
+    @property
+    def angle(self) -> Optional[float]:
+        """Direction of an angled bridge (degrees, clockwise from east); None: axis-aligned."""
+        if not self.line:
+            return None
+        (ax, ay), (bx, by) = self.line
+        return round(math.degrees(math.atan2(by - ay, bx - ax)), 1)
+
+    def axis(self, over: float = 0.0) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+        """The two ends of the centre line (tiles), ``over`` tiles past the water."""
+        if self.line:
+            (ax, ay), (bx, by) = self.line
+            k = (0.5 - over) / math.hypot(bx - ax, by - ay)
+            dx, dy = (bx - ax) * k, (by - ay) * k
+            return (ax + 0.5 + dx, ay + 0.5 + dy), (bx + 0.5 - dx, by + 0.5 - dy)
+        tx, ty, w, h = self.rect_tiles()
+        if self.horizontal:
+            return (tx - over, ty + h / 2.0), (tx + w + over, ty + h / 2.0)
+        return (tx + w / 2.0, ty - over), (tx + w / 2.0, ty + h + over)
 
     def rect_tiles(self) -> Tuple[int, int, int, int]:
         """(tx, ty, w, h) bounding box of the deck tiles."""
@@ -328,6 +413,9 @@ class Bridge:
         return min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
 
     def centre_px(self) -> Tuple[float, float]:
+        if self.line:
+            (ax, ay), (bx, by) = self.line
+            return (ax + bx + 1) / 2.0 * data.TILE, (ay + by + 1) / 2.0 * data.TILE
         tx, ty, w, h = self.rect_tiles()
         return (tx + w / 2.0) * data.TILE, (ty + h / 2.0) * data.TILE
 
@@ -337,7 +425,8 @@ class Bridge:
         return {"id": self.id, "tiles": [[x, y] for x, y in self.tiles],
                 "horizontal": self.horizontal, "width": self.width,
                 "ends": [list(self.ends[0]), list(self.ends[1])], "kind": self.kind,
-                "high": self.high, "group": self.group}
+                "high": self.high, "group": self.group,
+                **({"line": [list(p) for p in self.line]} if self.line else {})}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Bridge":
@@ -349,7 +438,8 @@ class Bridge:
                    bool(d["horizontal"]), int(d["width"]),
                    ((int(e0[0]), int(e0[1])), (int(e1[0]), int(e1[1]))),
                    d.get("kind", "river"), None if h is None else bool(h),
-                   int(d.get("group", -1)))
+                   int(d.get("group", -1)),
+                   tuple((int(x), int(y)) for x, y in d["line"]) if d.get("line") else None)
 
     def __repr__(self) -> str:
         hl = "high" if self.high else "low"
@@ -561,6 +651,10 @@ class GameMap:
         self.landmarks: List[Landmark] = []
         self.rail = bytearray(width * height)          # 1 = railway track
         self.rails: List[List[Tuple[int, int]]] = []   # track runs (drawing)
+        #: straight roads of maps made by hand (section 128): (x0, y0, x1, y1, width) in tiles,
+        #: and the ground below their ROAD tiles by index (both only for drawing)
+        self.streets: List[Tuple[int, int, int, int, int]] = []
+        self.street_under: Dict[int, int] = {}
         self._landmark_of = [-1] * (width * height)    # compound rect -> id
         #: water layouts (generator 2+, derived from the seed, never saved):
         #: the layout id (``WATER_LAYOUTS``; "" for water "normal" and on

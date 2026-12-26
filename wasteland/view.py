@@ -576,7 +576,8 @@ class WorldRenderer:
             x0, y0 = self.bridge_anchor(bd)
             span = (bd.span + 2) * TILE
             w, h = (span, bd.width * TILE) if bd.horizontal else (bd.width * TILE, span)
-            if not cull.colliderect((x0 + ox, y0 + oy, w, h)):
+            if not cull.colliderect((x0 + ox, y0 + oy, w, h) if not bd.line else
+                                    (x0 + ox - span / 2, y0 + oy - span / 2, span, span)):
                 continue
             state = look[0]
             jx = jy = 0
@@ -584,8 +585,8 @@ class WorldRenderer:
                 jx = int(round(math.sin(self.anim_time * 61.0 + bid) * 1.5))
                 jy = int(round(math.cos(self.anim_time * 47.0 + bid)))
             hi = bool(getattr(bd, "high", False))   # section 48: ships pass under
-            sh, (sx, sy) = sp.bridge_shadow(bd.span, bd.width, state, bid, bd.horizontal, hi)
-            s, (ax, ay) = sp.bridge(bd.span, bd.width, state, bid, bd.horizontal, hi)
+            sh, (sx, sy) = sp.bridge_shadow(bd.span, bd.width, state, bid, bd.horizontal, hi, bd.angle)
+            s, (ax, ay) = sp.bridge(bd.span, bd.width, state, bid, bd.horizontal, hi, bd.angle)
             if models.bridge_high_look(hi, state):
                 # section 55: the shadow on the far water only, not on the banks
                 key = (bid, id(sh))

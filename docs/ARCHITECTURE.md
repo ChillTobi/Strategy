@@ -6947,3 +6947,31 @@ the tabs Map, Units, Buildings and Landmarks. "Map !" says that CHECK found some
 The tools `bridge_high` and `bridge_low` set the height of a bridge (section 32), which before came from its length.
 A right click or Esc while the left button is held gives up a stroke or a move (`MapView.canceled`,
 `MapPage.cancel`, `MapDocument.cancel`): the map goes back to the state of the last undo step.
+
+## 128. Bridges, roads and railways at an angle
+
+Requests: bridges at an angle; a bridge length that can be seen and set; roads and railways at an angle. Only maps made
+by hand have them; the generator still builds along the axes. A map with one of them is written as format 3.
+
+**Bridges.** In `MapSource.bridges` the fifth value 2 (down to the right) or 3 (up to the right) makes the first four
+the box round the two bank tiles the bridge joins (`slant`, `slant_ends`). `Bridge.line` holds these two tiles, `angle`
+and `axis()` the direction and the centre line.
+
+- `mapgen.slant_tiles` says which tiles the 2 lanes cover, in integers only, so every machine gets the same ones. The
+  water tiles among them are the deck: path finding, ships, collapse and rebuilding work per tile as before.
+  `BridgeMixin._bridge_dist` replaces the distance to the deck's rect for hits and bulldozers.
+- The model is the same one, turned (`bridge_model(angle=)`); its origin is then the middle. Bank ends, approach roads and
+  the sinking deck have a branch for the angle.
+- `MapSource.drag_bridge` finds the bridge for a dragged line: both ends dry over the full width, only water between
+  them, as short as the banks allow. `parts()` are the tiles an object really covers (not the box of an angled bridge).
+- The editor's LONGEST is an argument (`longest`) of `find_bridge` and `drag_bridge`, not a part of the map. A map holds
+  up to `BRIDGE_LONGEST` tiles.
+
+**Roads.** `streets` are `(x0, y0, x1, y1, width)`. `build()` sets their tiles (`street_tiles`) to ROAD where the ground is
+open, and keeps what was below in `GameMap.street_under`, only for drawing: `TerrainRenderer._paint_streets` draws the
+strip into the road mask, so the tiles leave no steps. Painted road tiles are still there (a click, or filling).
+
+**Railways** stay lists of tiles. `_rail_line` puts a stretch that equals `tile_line` of its ends exactly on the line, also on
+generated maps. A track that begins where another ends carries it on.
+
+Tests: `tests/test_v128_angled_bridges.py`, `tests/test_v127_editor.py`.

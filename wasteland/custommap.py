@@ -25,7 +25,11 @@ from .mapgen import (BRIDGE, BRIDGE_MAX_LEN, CLIFF, DIRT, GENERATOR_VERSION, MAX
 from .settings import MAP_SIZES, MAP_TYPES, RESOURCE_RESERVE_MULT, max_players, user_dir
 
 #: 2: with units or buildings (section 127); maps without them are still written as 1
-FORMAT = 2
+FORMAT = 3
+#: tiles of water under a bridge at most, and of land under one end of an angled one
+BRIDGE_LONGEST = 40
+STREET_MAX = 12
+SLANT_LAND = 3
 #: the hand-made maps that come with the game (read only; the player's own are in maps_dir)
 SHIPPED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "maps")
 SUFFIX = ".json"
@@ -117,6 +121,30 @@ def grown(r: Rect, k: int) -> Rect:
     return r[0] - k, r[1] - k, r[2] + 2 * k, r[3] + 2 * k
 
 
+def slant(a: Tuple[int, int], b: Tuple[int, int], high) -> tuple:
+    """The entry of an angled bridge between two bank tiles (the left one first)."""
+    return (a[0], min(a[1], b[1]), b[0] - a[0] + 1, abs(b[1] - a[1]) + 1, 2 if b[1] > a[1] else 3, int(high))
+
+
+def bridge_length(it: tuple) -> int:
+    """Tiles of water a bridge spans."""
+    return max(1, int(math.dist(*slant_ends(it)) + 0.5) - 1) if it[4] > 1 else it[2] if it[4] else it[3]
+
+
+def strip(line: Tuple[int, int, int, int], wide: float) -> List[Tuple[float, float]]:
+    """The corners of a strip ``wide`` tiles across from tile to tile."""
+    ax, ay, bx, by = (v + 0.5 for v in line)
+    k = wide / 2.0 / math.hypot(bx - ax, by - ay)
+    vx, vy = (ay - by) * k, (bx - ax) * k
+    return [(ax + vx, ay + vy), (bx + vx, by + vy), (bx - vx, by - vy), (ax - vx, ay - vy)]
+
+
+def slant_ends(it: tuple) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+    """The two bank tiles of an angled bridge."""
+    x, y, w, h, way = it[:5]
+    return ((x, y), (x + w - 1, y + h - 1)) if way == 2 else ((x, y + h - 1), (x + w - 1, y))
+
+
 def tiles_of(r: Rect) -> List[Tuple[int, int]]:
     return [(x, y) for y in range(r[1], r[1] + r[3]) for x in range(r[0], r[0] + r[2])]
 
@@ -143,9 +171,11 @@ class MapSource:
     Objects are plain tuples: ``starts`` (x, y) of the main building's top-left tile; ``oil``
     (x, y, kind, deep) of a 2x2 field; ``barrels`` (x, y, oil); ``ruins`` (x, y, w, h, height,
     style, damage percent); ``landmarks`` (kind, x, y, quarter turns, layout size, style);
-    ``bridges`` (x, y, w, h, 1 = runs along x, 1 = high) of the deck; ``buildings`` and
+    ``bridges`` (x, y, w, h, 1 = runs along x, 1 = high) of the deck, or, angled, of the box
+    round the two bank tiles it joins with 2 = down to the right, 3 = up to the right instead of
+    1 (section 128); ``buildings`` and
     ``units`` (x, y, role, number of the start whose player owns it, from 0); ``rails`` lists of
-    tiles."""
+    tiles; ``streets`` (x0, y0, x1, y1, width) straight roads over the ground (section 128)."""
 
     def __init__(self, size: int, name: str = "", seed: int = 1, fill: int = SAND):
         n = self.size = int(size)
@@ -164,10 +194,13 @@ class MapSource:
         self.buildings: List[tuple] = []
         self.units: List[tuple] = []
         self.rails: List[List[Tuple[int, int]]] = []
+        self.streets: List[tuple] = []
 
     # -- copies ----------------------------------------------------------------
     OBJECTS = ("starts", "oil", "barrels", "ruins", "landmarks", "bridges", "buildings", "units",
-               "rails")
+               "rails", "streets")
+    #: ... those that take their ground for themselves
+    SOLID = OBJECTS[:-2]
 
     def state(self) -> tuple:
         """Everything as one comparable value (undo)."""
@@ -187,7 +220,8 @@ class MapSource:
     # -- file --------------------------------------------------------------------
     def to_dict(self) -> dict:
         n = self.size
-        d: dict = {"format": 2 if self.units or self.buildings else 1, "name": self.name, "size": n, "seed": self.seed,
+        d: dict = {"format": 3 if self.streets or any(b[4] > 1 or max(b[2:4]) > 3 * BRIDGE_MAX_LEN for b in self.bridges) else
+                   2 if self.units or self.buildings else 1, "name": self.name, "size": n, "seed": self.seed,
                    "map_type": self.map_type}
         text = "".join(GROUND[t] for t in self.ground)
         d["ground"] = [text[y * n:y * n + n] for y in range(n)]
@@ -197,7 +231,7 @@ class MapSource:
                 text = "".join(map(str, v))
                 d[k] = [text[y * n:y * n + n] for y in range(n)]
         for k in self.OBJECTS:
-            if k in ("buildings", "units") and not getattr(self, k):
+            if k in ("buildings", "units", "streets") and not getattr(self, k):
                 continue                # (the map stays the same for older versions)
             d[k] = [[list(p) for p in it] if k == "rails" else list(it) for it in getattr(self, k)]
         return d
@@ -260,13 +294,15 @@ class MapSource:
             s.landmarks.append((kind, _int(x, 0, m, "landmarks"), _int(y, 0, m, "landmarks"), q,
                                 _int(size, 1, 400, "landmarks"), _int(style, 0, 1 << 16, "landmarks")))
         s.bridges = [(_int(x, 0, m, "bridges"), _int(y, 0, m, "bridges"),
-                      _int(w, 1, n, "bridges"), _int(h, 1, n, "bridges"), _int(o, 0, 1, "bridges"),
+                      _int(w, 1, n, "bridges"), _int(h, 1, n, "bridges"), _int(o, 0, 3, "bridges"),
                       _int(hi, 0, 1, "bridges")) for x, y, w, h, o, hi in _items(d, "bridges", 6)]
         for key, roles in (("buildings", BUILDING_ROLES), ("units", UNIT_ROLES)):
             for x, y, role, owner in _items(d, key, 4):
                 if role not in roles:
                     raise MapError(f"{key}: there is no {str(role)[:30]!r}")
                 getattr(s, key).append((_int(x, 0, m, key), _int(y, 0, m, key), role, _int(owner, 0, 99, key)))
+        s.streets = [(*(_int(v, 0, m, "streets") for v in (a, b, c, e)), _int(w, 1, STREET_MAX, "streets"))
+                     for a, b, c, e, w in _items(d, "streets", 5)]
         rails = d.get("rails", [])
         if not isinstance(rails, list) or len(rails) > MAX_OBJECTS or sum(
                 len(r) if isinstance(r, list) else n ** 3 for r in rails) > n * n:
@@ -330,15 +366,20 @@ class MapSource:
                          if _layout_fits(lm, mapgen.landmark_layout(lm.kind, k, lm.orient))), m.width)
             s.landmarks.append((lm.kind, lm.tx, lm.ty, lm.orient, size, lm.style))
         for b in m.bridges:
-            s.bridges.append((*b.rect_tiles(), int(b.horizontal), int(b.high)))
+            s.bridges.append(slant(*b.line, b.high) if b.line else
+                             (*b.rect_tiles(), int(b.horizontal), int(b.high)))
         s.rails = [list(map(tuple, r)) for r in m.rails]
+        s.streets = list(m.streets)
+        for i, t in m.street_under.items():
+            if s.ground[i] == ROAD:
+                s.ground[i] = t
         s.tidy()
         return s
 
     # -- what stands where ----------------------------------------------------------
     @staticmethod
     def rect(kind: str, it: tuple) -> Rect:
-        """The tiles an object covers (kind: a list of :data:`OBJECTS` but rails)."""
+        """The tiles an object covers (kind: a list of :data:`SOLID`)."""
         if kind == "starts":
             return it[0], it[1], 3, 3
         if kind == "oil":
@@ -353,19 +394,39 @@ class MapSource:
         return it[:4]
 
     @staticmethod
+    def parts(kind: str, it: tuple) -> List[Rect]:
+        """The same without the corners an angled bridge leaves free."""
+        if kind == "bridges" and it[4] > 1:
+            return [(x, y, 1, 1) for x, y, end in mapgen.slant_tiles(*slant_ends(it)) if not end]
+        return [MapSource.rect(kind, it)]
+
+    @staticmethod
+    def outline(kind: str, it: tuple):
+        """What the editor draws round an object: its rect, or the corners of an angled deck."""
+        if kind != "bridges" or it[4] < 2:
+            return MapSource.rect(kind, it)
+        a, b = slant_ends(it)
+        return strip((*a, *b), 1.84)
+
+    def touching(self, kind: str, rects: Sequence[Rect]) -> List[tuple]:
+        """The objects of one list that cover a part of these rects."""
+        return [it for it in getattr(self, kind)
+                if any(overlap(p, r) for p in self.parts(kind, it) for r in rects)]
+
+    @staticmethod
     def zone(kind: str, it: tuple) -> Rect:
         """... with the ground round it that has to stay free and level."""
         k = {"starts": START_RING, "oil": 1, "landmarks": 1}.get(kind, 0)
         return grown(MapSource.rect(kind, it), k)
 
     def objects(self) -> Iterable[Tuple[str, tuple]]:
-        for k in self.OBJECTS[:-1]:
+        for k in self.SOLID:
             for it in getattr(self, k):
                 yield k, it
 
     def at(self, x: int, y: int) -> List[Tuple[str, tuple]]:
         """The objects that cover a tile."""
-        return [(k, it) for k, it in self.objects() if overlap(self.rect(k, it), (x, y, 1, 1))]
+        return [(k, it) for k in self.SOLID for it in self.touching(k, [(x, y, 1, 1)])]
 
     # -- order ----------------------------------------------------------------------
     def tidy(self) -> None:
@@ -377,9 +438,12 @@ class MapSource:
         def fits(kind: str, it: tuple, border: int) -> bool:
             r = self.rect(kind, it)
             if not (border <= r[0] and border <= r[1] and r[0] + r[2] <= n - border
-                    and r[1] + r[3] <= n - border) or any(overlap(r, o) for o in taken):
+                    and r[1] + r[3] <= n - border):
                 return False
-            taken.append(self.zone(kind, it) if kind == "starts" else r)
+            parts = self.parts(kind, it)
+            if any(overlap(p, o) for p in parts for o in taken):
+                return False
+            taken.extend([self.zone(kind, it)] if kind == "starts" else parts)
             return True
 
         def level(r: Rect) -> None:
@@ -417,7 +481,7 @@ class MapSource:
                         g[b[1] * n + b[0]] not in (WATER, MOUNTAIN) and fits("barrels", b, BORDER)]
         self._tidy_units(taken)
         covered: Set[Tuple[int, int]] = {t for k, it in self.objects() if k not in ("barrels", "units")
-                                         for t in tiles_of(self.rect(k, it))}
+                                         for r in self.parts(k, it) for t in tiles_of(r)}
         for x, y in covered:
             self.scenery[y * n + x] = self.fords[y * n + x] = 0
         for i, t in enumerate(g):
@@ -426,6 +490,7 @@ class MapSource:
             if self.fords[i] and (t in (WATER, MOUNTAIN) or flat[i]):
                 self.fords[i] = 0
         self._tidy_rails(covered)
+        self.streets = [st for st in dict.fromkeys(self.streets) if max(st[:4]) < n and min(st[:4]) >= 0]
 
     def keep_starts(self, keep: Sequence[int]) -> None:
         """Only the starts with these numbers stay; units and buildings follow their owner
@@ -530,11 +595,12 @@ class MapSource:
             for y in range(lo, hi):
                 b[(y + d) * size + lo + d:(y + d) * size + hi + d] = a[y * old + lo:y * old + hi]
             setattr(self, k, b)
-        for k in self.OBJECTS[:-1]:
+        for k in self.SOLID:
             at = 1 if k == "landmarks" else 0
             setattr(self, k, [(*it[:at], it[at] + d, it[at + 1] + d, *it[at + 2:]) for it in getattr(self, k)])
         self.rails = [[(x + d, y + d) for x, y in run if 0 <= x + d < size and 0 <= y + d < size]
                       for run in self.rails]
+        self.streets = [(a + d, b + d, c + d, e + d, w) for a, b, c, e, w in self.streets]
         self.tidy()
         return count - sum(1 for _ in self.objects())
 
@@ -594,8 +660,10 @@ class MapSource:
     def _bridge_stands(self, b: tuple) -> bool:
         x, y, w, h, along, _high = b
         n, g = self.size, self.ground
+        if along > 1:
+            return self._slant_stands(*slant_ends(b))
         span, wide = (w, h) if along else (h, w)
-        if wide > 2 or span > 3 * BRIDGE_MAX_LEN or not (
+        if wide > 2 or span > BRIDGE_LONGEST or not (
                 1 <= x and 1 <= y and x + w <= n - 1 and y + h <= n - 1):
             return False
         if any(g[yy * n + xx] != WATER for xx, yy in tiles_of((x, y, w, h))):
@@ -605,22 +673,89 @@ class MapSource:
         return all(g[yy * n + xx] not in (WATER, MOUNTAIN) and not self.levels[yy * n + xx]
                    for xx, yy in ends)
 
-    def find_bridge(self, x: int, y: int, wide: int = 2, high: Optional[bool] = None) -> Optional[tuple]:
+    def _slant_stands(self, a: Tuple[int, int], b: Tuple[int, int]) -> bool:
+        """Does an angled bridge fit between two bank tiles: level ground at both ends and
+        water, only water, between them?"""
+        n, g = self.size, self.ground
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        if dx < 1 or not dy or dx * dx + dy * dy > (BRIDGE_LONGEST + 1) ** 2:
+            return False
+        for x, y, end in mapgen.slant_tiles(a, b):
+            if not (1 <= x < n - 1 and 1 <= y < n - 1):
+                return False
+            i = y * n + x
+            if g[i] == MOUNTAIN or self.levels[i] or (end and g[i] == WATER):
+                return False
+        k = max(dx, abs(dy))
+        wet = [g[(a[1] + round(dy * i / k)) * n + a[0] + round(dx * i / k)] == WATER for i in range(k + 1)]
+        if not any(wet):
+            return False
+        i, j = wet.index(True), wet[::-1].index(True)
+        return max(i, j) <= SLANT_LAND and all(wet[i:k + 1 - j])
+
+    def drag_bridge(self, p: Tuple[int, int], q: Tuple[int, int], wide: int = 2,
+                    high: Optional[bool] = None, longest: int = BRIDGE_MAX_LEN) -> Optional[tuple]:
+        """The bridge in the direction of the line from ``p`` to ``q`` over the water it crosses
+        (section 128), None = none fits.  It is as short as the banks allow."""
+        n = self.size
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        ln = math.hypot(dx, dy)
+        if not ln:
+            return self.find_bridge(*p, wide, high, longest)
+        ux, uy = dx / ln, dy / ln
+
+        def tile(s: float) -> Tuple[int, int]:
+            return round(p[0] + ux * s), round(p[1] + uy * s)
+        at = next((s / 2 for s in range(int(ln * 2) + 1) if self._wet(*tile(s / 2))), None)
+        if at is None:
+            return None
+        if not dx or not dy:
+            return self.find_bridge(*tile(at), wide, high, longest, int(not dy))
+
+        def made(a, b) -> Optional[tuple]:
+            a, b = min(a, b), max(a, b)
+            if math.dist(a, b) >= longest + 1.5 or not self._slant_stands(a, b):
+                return None
+            up = mapgen.bridge_default_high("river", int(math.dist(a, b) + 0.5) - 1) if high is None else high
+            return slant(a, b, up)
+        banks = []
+        for way in (-1, 1):
+            ray = [tile(at + way * s / 2) for s in range(1, 2 * longest + 6)]
+            dry = next((i for i, t in enumerate(ray) if not self._wet(*t)), len(ray))
+            near = dict.fromkeys(ray[max(0, dry - 3):dry + 6])
+            banks.append([(x + i, y + j) for x, y in near for i, j in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))
+                          if 0 < x + i < n - 1 and 0 < y + j < n - 1 and not self._wet(x + i, y + j)])
+        found = []
+        for a in dict.fromkeys(banks[0]):
+            for b in dict.fromkeys(banks[1]):
+                d = math.dist(a, b)
+                if d <= 1:
+                    continue
+                turn = abs((b[0] - a[0]) * uy - (b[1] - a[1]) * ux) / d
+                off = abs((a[0] + b[0] - 2 * p[0]) * uy - (a[1] + b[1] - 2 * p[1]) * ux) / 2
+                if turn < 0.2:
+                    found.append((d + 12 * turn + off, a, b))
+        return next(filter(None, (made(a, b) for _cost, a, b in sorted(found)[:80])), None)
+
+    def find_bridge(self, x: int, y: int, wide: int = 2, high: Optional[bool] = None,
+                    longest: int = BRIDGE_MAX_LEN, way: Optional[int] = None) -> Optional[tuple]:
         """The shortest bridge over the water at (x, y), None = none fits.  ``high``: ships pass
-        under it (None: from its length, as on generated maps)."""
+        under it (None: from its length, as on generated maps); ``longest``: tiles of water at
+        most; ``way``: 1 = only along x,
+        0 = only along y."""
         n, g = self.size, self.ground
         if not (0 < x < n - 1 and 0 < y < n - 1) or g[y * n + x] != WATER:
             return None
         best = None
-        for along in (1, 0):
+        for along in (1, 0) if way is None else (way,):
             dx, dy = (1, 0) if along else (0, 1)
             a = b = 0
-            while a <= BRIDGE_MAX_LEN and self._wet(x - dx * (a + 1), y - dy * (a + 1)):
+            while a <= longest and self._wet(x - dx * (a + 1), y - dy * (a + 1)):
                 a += 1
-            while b <= BRIDGE_MAX_LEN and self._wet(x + dx * (b + 1), y + dy * (b + 1)):
+            while b <= longest and self._wet(x + dx * (b + 1), y + dy * (b + 1)):
                 b += 1
             span = a + b + 1
-            if span > BRIDGE_MAX_LEN:
+            if span > longest:
                 continue
             up = int(mapgen.bridge_default_high("river", span) if high is None else high)
             x0, y0 = x - dx * a, y - dy * a
@@ -650,7 +785,7 @@ class MapSource:
             return
         n, g = self.size, self.ground
         yards = {t for lm in self.landmarks for t in tiles_of(self.rect("landmarks", lm))}
-        decks = {t for b in self.bridges for t in tiles_of(b[:4])}
+        decks = {t for b in self.bridges if b[4] < 2 for t in tiles_of(b[:4])}
         blocked = (covered - yards - decks) | self._solid()
         rim = self.rim()
         out: List[List[Tuple[int, int]]] = []
@@ -693,6 +828,14 @@ class MapSource:
             for i in self.rim():
                 t[i] = RAMP if m.ramps[i] else CLIFF
         m.scenery, m.shallow = bytearray(self.scenery), bytearray(self.fords)
+        m.streets = list(self.streets)
+        for st in m.streets:                # (over open ground; what stands there hides them)
+            for x, y in mapgen.street_tiles(st):
+                i = y * n + x
+                if 0 <= x < n and 0 <= y < n and t[i] in (*OPEN_GROUND, RUBBLE):
+                    m.street_under[i] = t[i]
+                    t[i] = ROAD
+                    m.scenery[i] = 0
         if any(self.bed):
             m.dry_bed = bytearray(self.bed)
         mult = data.OIL_FIELD_RESERVE * RESOURCE_RESERVE_MULT[resources]
@@ -714,6 +857,14 @@ class MapSource:
                 t[yy * n + xx] = RUIN
         m.ruins.sort(key=lambda r: (r.ty + r.h, r.tx))
         for x, y, w, h, along, high in self.bridges:
+            if along > 1:
+                a, b = ends = slant_ends((x, y, w, h, along))
+                tiles = [(xx, yy) for xx, yy, _end in mapgen.slant_tiles(a, b)
+                         if self.ground[yy * n + xx] == WATER]
+                m.bridges.append(Bridge(len(m.bridges), tiles, w >= h, 2, ends, "river", bool(high), line=ends))
+                for xx, yy in tiles:
+                    t[yy * n + xx] = BRIDGE
+                continue
             tiles = tiles_of((x, y, w, h))
             ends = ((x - 1, y), (x + w, y)) if along else ((x, y - 1), (x, y + h))
             m.bridges.append(Bridge(len(m.bridges), tiles, bool(along), h if along else w, ends,

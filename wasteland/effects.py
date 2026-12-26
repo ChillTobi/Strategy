@@ -2143,11 +2143,15 @@ class Effects:
         horiz = (x1 - x0) >= (y1 - y0)
         length = (x1 - x0) if horiz else (y1 - y0)
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        bd = self._bridge_def(bid) if bid is not None else None
+        line = bd.axis() if bd is not None and bd.line else None
         n = max(2, min(7, int(length / TILE)))
         for k in range(n):
             f = (k + 0.5) / n
             ex = x0 + (x1 - x0) * (f if horiz else 0.5) + rng.uniform(-4, 4)
             ey = y0 + (y1 - y0) * (0.5 if horiz else f) + rng.uniform(-4, 4)
+            if line:
+                ex, ey = [(p + (q - p) * f) * TILE + rng.uniform(-4, 4) for p, q in zip(*line)]
             d = 0.05 + 0.11 * k + rng.uniform(0.0, 0.06)
             self._add(Particle("glow", ex, ey, 4.0, 0.3, 18, "fire", L_GLOW, delay=d))
             for _ in range(3):
@@ -2180,16 +2184,25 @@ class Effects:
         self._recent_blasts.append((cx, cy, self.time))
         self.shake(cx, cy, 6.0, 0.6)
         # the deck sinks away (the view draws the fallen look underneath)
-        bd = self._bridge_def(bid) if bid is not None else None
         sp = self.sprites
         if bd is not None and sp is not None and hasattr(sp, "bridge"):
             try:
                 surf, (ax, ay) = sp.bridge(bd.span, bd.width, "damaged", bd.id, bd.horizontal,
-                                           bool(getattr(bd, "high", False)))
+                                           bool(getattr(bd, "high", False)), bd.angle)
                 bx, by = bridge_origin(bd)
                 # only the part over the water falls (the abutments stay)
                 sw, sh = surf.get_size()
-                if bd.horizontal:
+                if line:
+                    over = pygame.Surface((sw, sh), pygame.SRCALPHA)
+                    r = math.radians(bd.angle)
+                    vx, vy = -math.sin(r) * 2 * TILE, math.cos(r) * 2 * TILE
+                    (px, py), (qx, qy) = [(x * TILE - bx - ax, y * TILE - by - ay) for x, y in line]
+                    pygame.draw.polygon(over, (255, 255, 255, 255), [
+                        (px - vx, py - vy), (qx - vx, qy - vy), (qx + vx, qy + vy), (px + vx, py + vy)])
+                    surf = surf.copy()
+                    surf.blit(over, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+                    part = pygame.Rect(0, 0, sw, sh)
+                elif bd.horizontal:
                     c0 = max(0, min(sw, TILE - ax))
                     c1 = max(c0, min(sw, (bd.span + 1) * TILE - ax))
                     part = pygame.Rect(c0, 0, c1 - c0, sh)
@@ -2210,8 +2223,10 @@ class Effects:
                 pass
         # decals that lay on the deck went down with it
         pad = 2.0
+        deck = set(bd.tiles) if line else None
         self.decals = [d for d in self.decals
-                       if not (x0 - pad <= d[0] <= x1 + pad and y0 - pad <= d[1] <= y1 + pad)]
+                       if not (x0 - pad <= d[0] <= x1 + pad and y0 - pad <= d[1] <= y1 + pad)
+                       or (deck and (int(d[0] // TILE), int(d[1] // TILE)) not in deck)]
 
     def bridge_hit(self, x: float, y: float) -> None:
         """A bridge takes damage: chips of concrete and grit off the deck."""

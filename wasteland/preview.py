@@ -183,13 +183,7 @@ def draw_bridges(surf: pygame.Surface, m: GameMap, sc: float, ox: float = 0.0,
     for bd in getattr(m, "bridges", ()) or ():
         if not m.bridge_intact(bd.id):
             continue
-        tx, ty, w, h = bd.rect_tiles()
-        if bd.horizontal:
-            a = (ox + (tx - 0.4) * sc, oy + (ty + h / 2.0) * sc)
-            b = (ox + (tx + w + 0.4) * sc, a[1])
-        else:
-            a = (ox + (tx + w / 2.0) * sc, oy + (ty - 0.4) * sc)
-            b = (a[0], oy + (ty + h + 0.4) * sc)
+        a, b = [(ox + x * sc, oy + y * sc) for x, y in bd.axis(0.4)]
         thick = max(1, int(round(sc * bd.width * 0.8)))
         if thick >= 2:
             pygame.draw.line(surf, BRIDGE_EDGE, a, b, thick + 2)

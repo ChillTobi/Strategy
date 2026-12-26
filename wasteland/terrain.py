@@ -30,7 +30,7 @@ from . import groundcover
 from .mapgen import (BRIDGE, CLIFF, RAMP, DIRT, MOUNTAIN, OIL, ROAD, ROCK, RUBBLE, RUIN, SAND, WATER,
                      GameMap, Ruin)
 from .mapgen import (LEVEL_LIFT, LEVEL_Z, MAX_LEVEL, RAMP_E, RAMP_N, RAMP_S, RAMP_W)
-from .mapgen import SCENERY_DUNE, SCENERY_FOREST, SCENERY_WRECKS
+from .mapgen import SCENERY_DUNE, SCENERY_FOREST, SCENERY_WRECKS, tile_line
 from .settings import HEIGHT_SCALE, LIGHT_DIR, TILE
 
 CHUNK = 512                 # chunk size in px (multiple of TILE)
@@ -1527,7 +1527,7 @@ class TerrainRenderer:
         """Like :meth:`_window_vals` for membership in ``kinds``, but with a 3x3
         weighted blur (4 centre / 2 edge / 1 corner) so tile staircases turn
         into organic, rounded shapes.  Isolated single tiles fade out."""
-        tiles = self.map.tiles
+        tiles = self._ground_tiles()
         bw, bh = ww + 2, wh + 2
         b, on = self._window_vals(wx - 1, wy - 1, bw, bh,
                                   lambda x, y, i: 1 if tiles[i] in kinds else 0)
@@ -1547,7 +1547,7 @@ class TerrainRenderer:
         return bytes(out), True
 
     def _mask(self, vals: bytes, wx: int, wy: int, ww: int, wh: int, thr: int, amp: int,
-              sharp: int) -> Tuple[Optional[pygame.Surface], int, int]:
+              sharp: int, streets=()) -> Tuple[Optional[pygame.Surface], int, int]:
         """Soft, noise-ragged alpha mask from tile values, cropped to content.
 
         The mask is built at *half* resolution (``HALF`` px per tile, cheap);
@@ -1555,6 +1555,7 @@ class TerrainRenderer:
         ``(mask, px, py)`` where (px, py) is the world pixel of the mask's
         top-left pixel (a tile centre), or ``(None, 0, 0)`` when empty.
         All four channels hold the mask value until :meth:`_full` / :func:`_whiten`.
+        ``streets``: straight roads drawn into it (section 128).
         """
         xs0, ys0, xs1, ys1 = ww, wh, -1, -1
         for j in range(wh):
@@ -1567,6 +1568,8 @@ class TerrainRenderer:
             last = ww - 1 - next(i for i, v in enumerate(reversed(row)) if v)
             xs0 = min(xs0, first)
             xs1 = max(xs1, last)
+        if streets:
+            xs0, ys0, xs1, ys1 = 0, 0, ww - 1, wh - 1
         if xs1 < 0:
             return None, 0, 0
         xs0, ys0 = max(0, xs0 - 1), max(0, ys0 - 1)
@@ -1577,6 +1580,8 @@ class TerrainRenderer:
         sub = b"".join(vals[j * ww + xs0:j * ww + xs1 + 1] for j in range(ys0, ys1 + 1))
         m = _upscale(_gray_surface(sub, cw, chh), HALF)
         px, py = (wx + xs0) * TILE + HALF, (wy + ys0) * TILE + HALF
+        if streets:
+            self._paint_streets(m, px, py, streets)
         if amp:
             m.blit(self._noise_at(amp, px, py, *m.get_size()), (0, 0),
                    special_flags=pygame.BLEND_RGBA_ADD)
@@ -1584,6 +1589,76 @@ class TerrainRenderer:
         m.fill((c, c, c, c), special_flags=pygame.BLEND_RGBA_SUB)
         _double(m, sharp)
         return m, px, py
+
+    @staticmethod
+    def _paint_streets(m: pygame.Surface, px: int, py: int, streets) -> None:
+        """Straight roads as soft-edged strips in a half-res mask at world px (px, py): the edge
+        falls off over one tile, like that of road tiles."""
+        k = HALF / TILE
+        for x0, y0, x1, y1, wide in streets:
+            a = ((x0 + 0.5) * TILE - px) * k, ((y0 + 0.5) * TILE - py) * k
+            b = ((x1 + 0.5) * TILE - px) * k, ((y1 + 0.5) * TILE - py) * k
+            ln = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+            nx, ny = (a[1] - b[1]) / ln, (b[0] - a[0]) / ln
+            box = pygame.Rect(min(a[0], b[0]), min(a[1], b[1]), 1, 1).union(
+                (max(a[0], b[0]), max(a[1], b[1]), 1, 1)).inflate((wide + 2) * HALF, (wide + 2) * HALF)
+            box = box.clip(m.get_rect())
+            if not box.w or not box.h:
+                continue
+            lay = pygame.Surface(box.size, pygame.SRCALPHA)
+            a, b = (a[0] - box.x, a[1] - box.y), (b[0] - box.x, b[1] - box.y)
+            for i in range(1, HALF + 1):        # (from the faint rim to the solid middle)
+                r, v = wide * HALF / 2.0 + HALF / 2.0 - i, 255 * i // HALF
+                if r <= 0:
+                    break
+                c = (v, v, v, v)
+                pygame.draw.polygon(lay, c, [(a[0] + nx * r, a[1] + ny * r), (b[0] + nx * r, b[1] + ny * r),
+                                             (b[0] - nx * r, b[1] - ny * r), (a[0] - nx * r, a[1] - ny * r)])
+                pygame.draw.circle(lay, c, a, r)
+                pygame.draw.circle(lay, c, b, r)
+            m.blit(lay, box, special_flags=pygame.BLEND_RGBA_MAX)
+
+    def _streets_in(self, x: int, y: int, w: int, h: int) -> list:
+        """The straight roads that touch a window of tiles."""
+        out = []
+        for st in getattr(self.map, "streets", None) or ():
+            r = st[4] / 2.0 + 1
+            if min(st[0], st[2]) - r < x + w and max(st[0], st[2]) + r > x - 1 and \
+                    min(st[1], st[3]) - r < y + h and max(st[1], st[3]) + r > y - 1:
+                out.append(st)
+        return out
+
+    def _ground_tiles(self):
+        """The map's tiles, with the ground below straight roads in place of their ROAD tiles."""
+        under = getattr(self.map, "street_under", None)
+        if not under:
+            return self.map.tiles
+        t = bytearray(self.map.tiles)
+        for i, v in under.items():
+            if t[i] == ROAD:
+                t[i] = v
+        return t
+
+    def _street_marks(self, surf, X0: int, Y0: int, streets) -> None:
+        """The worn dashes along the middle of straight roads."""
+        for x0, y0, x1, y1, wide in streets:
+            ax, ay = (x0 + 0.5) * TILE - X0, (y0 + 0.5) * TILE - Y0
+            dx, dy = (x1 - x0) * TILE, (y1 - y0) * TILE
+            ln = math.hypot(dx, dy)
+            if ln < TILE:
+                continue
+            ux, uy = dx / ln, dy / ln
+            rng = random.Random(f"street:{x0}:{y0}:{x1}:{y1}")
+            size = (abs(int(ux * 12)) + 6, abs(int(uy * 12)) + 6)
+            dash = pygame.Surface(size, pygame.SRCALPHA)
+            cx, cy = size[0] / 2.0, size[1] / 2.0
+            pygame.draw.polygon(dash, (214, 196, 140, 120), [
+                (cx + sx * ux * 6 - sy * uy, cy + sx * uy * 6 + sy * ux)
+                for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+            for i in range(int((ln - 12) // 32) + 1):
+                if rng.random() < 0.7:
+                    d = 16 + i * 32
+                    surf.blit(dash, (ax + ux * d - cx, ay + uy * d - cy))
 
     def _ground_relief(self, surf, half, px, py, X0, Y0) -> None:
         """Per-pixel emboss lighting of a noise height field inside a half-res mask."""
@@ -1738,7 +1813,8 @@ class TerrainRenderer:
         tiles_w, tiles_h = cw // TILE, chh // TILE
         # ground window: chunk + 1 tile border
         gx, gy, gw, gh = tx0 - 1, ty0 - 1, tiles_w + 2, tiles_h + 2
-        tiles = self.map.tiles
+        tiles = self._ground_tiles()
+        streets = self._streets_in(gx, gy, gw, gh)
 
         def of(kinds):
             ks = set(kinds)
@@ -1759,13 +1835,14 @@ class TerrainRenderer:
                 vals, any_on = self._window_blur(gx, gy, gw, gh, set(kinds))
             else:
                 vals, any_on = self._window_vals(gx, gy, gw, gh, of(kinds))
-            if not any_on:
+            ways = streets if kinds[0] == ROAD else ()
+            if not any_on and not ways:
                 continue
-            mask, px, py = self._mask(vals, gx, gy, gw, gh, thr, amp, sharp)
+            mask, px, py = self._mask(vals, gx, gy, gw, gh, thr, amp, sharp, ways)
             if mask is None:
                 continue
             if kinds[0] == ROAD:   # a dusty verge, the asphalt with a crumbling edge
-                verge, vx, vy = self._mask(vals, gx, gy, gw, gh, 52, 70, 1)
+                verge, vx, vy = self._mask(vals, gx, gy, gw, gh, 52, 70, 1, ways)
                 if verge is not None:
                     self._paint(surf, (108, 90, 68, 120), verge, vx, vy, X0, Y0)
                 curb = _edge_band(mask, 1)
@@ -1999,6 +2076,10 @@ class TerrainRenderer:
                  RUBBLE: ("rubble", 255), RUIN: ("rubble", 255), ROAD: ("road", 120),
                  CLIFF: ("rock", 110), RAMP: ("dirt", 150)}
         lm_mask = self._lm_mask
+        under = getattr(m, "street_under", None) or {}
+        streets = self._streets_in(tx0, ty0, tw, th)
+        if streets:
+            self._street_marks(surf, X0, Y0, streets)
         for ty in range(max(0, ty0 - 1), min(self.h, ty0 + th + 1)):
             for tx in range(max(0, tx0 - 1), min(w, tx0 + tw + 1)):
                 i = ty * w + tx
@@ -2021,7 +2102,7 @@ class TerrainRenderer:
                 if r < prob:
                     var = st[key]
                     surf.blit(var[r % len(var)], (bx + (r % 7) - 3, by + (r // 7 % 7) - 3))
-                if tt == ROAD:
+                if tt == ROAD and i not in under:
                     self._lane_marks(surf, tx, ty, bx, by, r)
 
     def _lane_marks(self, surf, tx, ty, bx, by, r) -> None:
@@ -2764,6 +2845,19 @@ class TerrainRenderer:
         ``(points, bbox)``."""
         pts = [((x + 0.5) * TILE, (y + 0.5) * TILE) for x, y in run]
         n = len(pts)
+        # (section 128) a stretch laid from tile to tile is exactly straight, whatever its slope
+        run, i = [tuple(p) for p in run], 0
+        while i < n - 5:
+            j = next((j for j in range(n - 1, i + 4, -1)
+                      if abs(run[j][0] - run[i][0]) + abs(run[j][1] - run[i][1]) == j - i
+                      and (tile_line(run[i], run[j]) == run[i:j + 1]
+                           or tile_line(run[j], run[i])[::-1] == run[i:j + 1])), i + 1)
+            if j > i + 1:
+                (ax, ay), (bx, by) = pts[i], pts[j]
+                for k in range(i, j + 1):
+                    f = (k - i) / (j - i)
+                    pts[k] = (ax + (bx - ax) * f, ay + (by - ay) * f)
+            i = j
         out = []
         for i in range(n):
             k = min(i, n - 1 - i, 2)

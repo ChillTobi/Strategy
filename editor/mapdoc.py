@@ -46,22 +46,7 @@ def brush(x: int, y: int, size: int) -> List[Tuple[int, int]]:
             if (i - c) ** 2 + (j - c) ** 2 <= r2]
 
 
-def line(a: Tuple[int, int], b: Tuple[int, int]) -> List[Tuple[int, int]]:
-    """The tiles from a to b, each beside the last one (4-connected)."""
-    (x, y), (x1, y1) = a, b
-    out = [(x, y)]
-    dx, dy = abs(x1 - x), abs(y1 - y)
-    sx, sy = (1 if x1 > x else -1), (1 if y1 > y else -1)
-    i = j = 0
-    while i < dx or j < dy:
-        if j >= dy or (i < dx and (2 * i + 1) * dy <= (2 * j + 1) * dx):
-            x += sx
-            i += 1
-        else:
-            y += sy
-            j += 1
-        out.append((x, y))
-    return out
+line = mapgen.tile_line
 
 
 class MapDocument:
@@ -197,7 +182,7 @@ class MapDocument:
             return out
         if tool in LEVEL:               # (what stands on level ground keeps it)
             taken = {t for k, it in s.objects() if k in ("starts", "oil", "landmarks", "bridges")
-                     for t in tiles_of(s.zone(k, it))}
+                     for r in (s.parts(k, it) if k == "bridges" else [s.zone(k, it)]) for t in tiles_of(r)}
             out = [t for t in out if t not in taken]
         for x, y in out:
             i = y * n + x
@@ -228,8 +213,8 @@ class MapDocument:
             i = y * n + x
             s.scenery[i] = s.ramps[i] = s.fords[i] = 0
         s.keep_starts([i for i, it in enumerate(s.starts) if not gone.intersection(tiles_of(s.rect("starts", it)))])
-        for k in s.OBJECTS[1:-1]:
-            setattr(s, k, [it for it in getattr(s, k) if not gone.intersection(tiles_of(s.rect(k, it)))])
+        for k in s.SOLID[1:]:
+            setattr(s, k, [it for it in getattr(s, k) if not any(gone.intersection(tiles_of(r)) for r in s.parts(k, it))])
         rails = []
         for run in s.rails:
             part: List[Tuple[int, int]] = []
@@ -241,6 +226,7 @@ class MapDocument:
                     part.append(p)
             rails.append(part)
         s.rails = [r for r in rails if len(r) >= 2]
+        s.streets = [st for st in s.streets if gone.isdisjoint(mapgen.street_tiles(st))]
 
     def area(self, tool: str, x: int, y: int) -> List[Tuple[int, int]]:
         """The connected tiles like the one at (x, y): what filling with ``tool`` changes."""
@@ -281,16 +267,40 @@ class MapDocument:
             self.message = "Drag with the mouse to lay a railway."
             return False
         for q in self.quarters():
-            self.src.rails.append([turned((x, y, 1, 1), n, q)[:2] for x, y in tiles])
+            self._join_rail([turned((x, y, 1, 1), n, q)[:2] for x, y in tiles])
         ok = self._commit()
         self.message = "" if ok else "No railway fits here."
         return ok
 
+    def _join_rail(self, run: List[Tuple[int, int]]) -> None:
+        """Add a track; one that starts or ends where another ends carries it on."""
+        for r in self.src.rails:
+            for new in (run, run[::-1]):
+                if tuple(r[-1]) == new[0]:
+                    r += new[1:]
+                    return
+                if tuple(r[0]) == new[-1]:
+                    r[:0] = new[:-1]
+                    return
+        self.src.rails.append(run)
+
+    def street(self, a: Tuple[int, int], b: Tuple[int, int], wide: int) -> bool:
+        """A straight road from tile to tile, at any angle (section 128)."""
+        n = self.src.size
+        for q in self.quarters():
+            st = (*turned((*a, 1, 1), n, q)[:2], *turned((*b, 1, 1), n, q)[:2], wide)
+            if st not in self.src.streets:
+                self.src.streets.append(st)
+        ok = self._commit()
+        self.message = "" if ok else "The road has to begin and end on the map."
+        return ok
+
     # -- objects -------------------------------------------------------------------------
-    def item(self, tool: str, x: int, y: int, opt) -> Optional[Tuple[str, tuple]]:
+    def item(self, tool: str, x: int, y: int, opt, to=None) -> Optional[Tuple[str, tuple]]:
         """What a stamp would put down with the mouse on tile (x, y): (list, object).
         ``opt``: the tool's option (oil kind, barrel oil, ruin size, (landmark, quarters),
-        bridge width or (width, high), (role, start number) of a unit or building)."""
+        bridge width or (width, high, longest), (role, start number) of a unit or building); ``to``: the
+        tile a bridge was dragged to."""
         s = self.src
         if tool == "start":
             return "starts", (x - 1, y - 1)
@@ -317,7 +327,8 @@ class MapDocument:
                     bx, by = near[0][:2]
             return "buildings", (bx, by, *opt)
         if tool == "bridge":
-            b = s.find_bridge(x, y, *(opt if isinstance(opt, tuple) else (opt,)))
+            opt = opt if isinstance(opt, tuple) else (opt,)
+            b = s.drag_bridge((x, y), to, *opt) if to else s.find_bridge(x, y, *opt)
             return ("bridges", b) if b else None
         return None
 
@@ -343,7 +354,7 @@ class MapDocument:
                 return out
         return []
 
-    def stamp(self, tool: str, x: int, y: int, opt=None) -> bool:
+    def stamp(self, tool: str, x: int, y: int, opt=None, to=None) -> bool:
         """Put an object (and its copies) down.  ``message`` says what did not work."""
         s, n = self.src, self.src.size
         self.message = ""
@@ -359,10 +370,9 @@ class MapDocument:
                 return True
             self.message = "A ramp needs a straight edge of a plateau with level ground in front."
             return False
-        it = self.item(tool, x, y, opt)
+        it = self.item(tool, x, y, opt, to)
         if it is None:
-            self.message = f"A bridge needs water up to {mapgen.BRIDGE_MAX_LEN} tiles wide with flat " \
-                "land on both sides."
+            self.message = self.why_no_bridge(x, y, opt, to)
             return False
         kind, first = it
         if tool == "ruin":
@@ -386,6 +396,13 @@ class MapDocument:
         if done < len(want):
             self.message = f"Only {done} of {len(want)} fit."
         return ok
+
+    def why_no_bridge(self, x: int, y: int, opt, to=None) -> str:
+        wide, high, longest = (*(opt if isinstance(opt, tuple) else (opt,)), None, mapgen.BRIDGE_MAX_LEN)[:3]
+        b = self.item("bridge", x, y, (wide, high, cm.BRIDGE_LONGEST), to)
+        if b:
+            return f"This bridge would be {cm.bridge_length(b[1])} tiles long. LONGEST is set to {longest}."
+        return f"A bridge needs water with flat land on both sides, {cm.BRIDGE_LONGEST} tiles apart at most."
 
     def _turned_items(self, kind: str, it: tuple) -> List[tuple]:
         """An object and its copies."""
@@ -413,7 +430,7 @@ class MapDocument:
                 c = (x, y, w, h, it[4] ^ (q & 1), it[5])
             else:
                 c = (x, y, *it[2:])
-            if not any(overlap(s.rect(kind, c), s.rect(kind, o)) for o in out):
+            if not any(overlap(p, r) for o in out for p in s.parts(kind, c) for r in s.parts(kind, o)):
                 out.append(c)
         return out
 
@@ -444,9 +461,9 @@ class MapDocument:
         only another landmark replaces a landmark (the eraser removes them)."""
         s = self.src
         before = s.state()
-        r = s.zone("starts", it) if kind == "starts" else s.rect(kind, it)
-        for k in s.OBJECTS[:-1]:
-            hit = [o for o in getattr(s, k) if overlap(s.rect(k, o), r)]
+        r = [s.zone("starts", it)] if kind == "starts" else s.parts(kind, it)
+        for k in s.SOLID:
+            hit = s.touching(k, r)
             if k == "oil" and kind == "buildings" and data.building_def("coalition", it[2]).requires_oil_field:
                 continue                # (the rig stands on it)
             if hit and (k == "landmarks" != kind or k in self._KEEPS.get(kind, ())):
