@@ -477,7 +477,7 @@ building is known; when a known building falls, the ring around its ruins
 (and the last-seen positions of enemy ground units) is searched before
 map-wide guesses. Spent rigs do not count toward `max_rigs`; once its own oil
 runs low (or after 15 min) the AI also claims contested central fields and
-guards such a rig with a small escort.
+guards such a rig with a small escort (how it finds the next field: section 125).
 
 Approach modes (direct / avoid / flank / rear, routes around known
 defences, failed-side memory): see section 24.
@@ -7018,6 +7018,68 @@ What it does not do: the oil still piles up. The side that is ahead has more tha
 39 %); once its 48 places are filled with good units and everything is bought, nothing is left to buy.
 
 Tests: `tests/test_v124_ai_spare_oil.py`.
+
+## 125. The AI looks for new oil before the old runs out
+
+Found in games of hard AIs: a field lasts 17 minutes at most, and after 20 minutes most sides were down to one
+working rig or none although free fields with oil were left. Looked at every 10 s in six games (749 looks after
+minute 5 with at most one working rig), the reasons were, several at once possible: the free field rested for
+240 s because a rig was lost there (257), it was nearer to the enemy than to the own base (213), a known enemy
+building stood within 9 tiles (73), no main building (70), too little oil for the rig (25). A bulldozer was
+missing only 11 times. Besides:
+
+- A site is paid when it is placed, the bulldozer drives there afterwards. 50 of 62 lost sites were shot within 5 s
+  of being placed: an enemy stood there already. Fields next to the base had no rest at all.
+- A field was refused for the whole game when the first free tile beside it was a pocket between cliffs
+  (10 of 610 pairs of a player and a field on 22 maps).
+- Three refineries at dry fields kept the AI from building one at a new far rig.
+
+Three switches in `PROFILES`, all off on easy, which plays exactly as before:
+
+| | easy | normal | hard |
+|---|---|---|---|
+| `oil_ahead`: a rig whose field is dry within this many s is fading | 0 | 180 | 300 |
+| `oil_short`: with fewer lasting rigs the next field is urgent | 0 | 2 | 3 |
+| `oil_far`: the next field may lie on the enemy's side | no | no | yes |
+
+- **In time.** `_rig_fading` compares what is left with the pumping rate. A fading rig does not count towards
+  `max_rigs`, `_oil_running_low` looks `oil_ahead` s ahead, and a side short of oil (`_oil_short`) builds the next rig
+  before a refinery for a far one. Refineries without a lasting rig nearby (`_spare_refineries`) do not count towards
+  the three allowed; no refinery is built for a fading rig.
+- **Not where an enemy stands.** `_watched`: no site where an armed enemy (no aircraft) was seen within
+  `FIELD_WATCH_TILES` in the last 45 s (8 s next to the base). Bulldozers on the way to such a place turn round when
+  an armed enemy is near, and nobody is sent there before it is quiet again.
+- **Shorter rest.** A side short of oil comes back after 60 s per rig lost on that field (`field_losses`), 240 s at
+  most. A site shot between two looks of `_think_intel` counts as lost too.
+- **Look first, then build** (hard). Short of oil, with the army ready and once contested fields are open
+  (`_contest_fields`), the AI also takes fields on the enemy's side: not within `FAR_CLAIM_TILES` of another start or
+  behind an enemy's base, and only after all others. The rig is paid only when the field is visible and quiet. Until
+  then it is the `claim_wish`, and the escort for contested rigs goes there first (`_claim_spot`). If it
+  does not get there within `CLAIM_S`, the field rests like after a loss. A contested field where a rig was lost is
+  looked at in the same way.
+- **Cliffs.** `_ring_joins` tries every tile round the rig, not only the first.
+- A rig site the bulldozers gave up (`blacklist`) is sold, so that the field is free again.
+
+Hard AIs, the new against the old AI in the same game, each game played twice with the sides swapped, on seeds not
+used while tuning (Rusty Ford 614 and 615, medium 611, small 613 and, with four players, Crown Mesa 621, Dead City
+622, Iron Strait 623, medium 624; 16 games of 30-35 min, 24 sides each):
+
+| Per side | old | new | only old AIs (8 games) |
+|---|---|---|---|
+| Time after minute 5 with at most one working rig | 27 % | 19 % | 24 % |
+| ... although a free field was left | 24 % | 18 % | 23 % |
+| Working rigs after 20 min | 1.2 | 1.7 | 1.1 |
+| Oil collected | 152 000 | 171 000 | 157 000 |
+| Bulldozers lost | 2.1 | 2.1 | 2.4 |
+| Rigs placed / finished ones lost / sites lost | 11.9 / 4.2 / 3.8 | 12.2 / 4.8 / 3.2 | 13.2 / 4.6 / 4.9 |
+
+The oil is 19 000 more in the same seat (standard error 7 600; more in 17 of 24); against games of old AIs alone it is
+14 000, the rest is oil the other side did not get. Small 613, Dead City 622 and medium 624 show no gain, and neither
+do six more games on seeds where earlier versions had looked bad: medium 221 and 225 about even, Rusty Ford 401 worse
+both ways round (contested rigs lost again and again to pushes and helicopters; `_watched` leaves aircraft out).
+Without looking first the AI lost far more sites with four players and had nothing to show for it.
+
+Tests: `tests/test_v125_ai_new_oil.py`.
 
 ## 127. Editor: two parts, default and settings files, map size, units and buildings on maps
 

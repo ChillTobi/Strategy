@@ -181,6 +181,10 @@ PROFILES: Dict[str, dict] = {
         sea_land_rigs=3,        # land rigs pumping before the sea oil plan starts
         sea_tankers=1,          # oil tankers per sea rig at most
         sea_early=False,        # from half of sea_oil_after when the land fields are short
+        # -- section 125: new oil before the old runs out
+        oil_ahead=0.0,          # a rig whose field lasts less than this many s is fading (0 = off)
+        oil_short=0,            # with fewer lasting rigs than this the next field is urgent
+        oil_far=False,          # ... and may lie on the enemy's side, once the army stands
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
                      rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
@@ -219,6 +223,7 @@ PROFILES: Dict[str, dict] = {
         mortar_teams=1, mortar_jeeps=1, mortar_attack=False, special_forces=2,
         finish_share=0.12, edge=2.5, full_pause=90.0, hunt_squad=3,
         sea_rigs=1, sea_oil_after=600.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
+        oil_ahead=180.0, oil_short=2, oil_far=False,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
         ifv_share=14, army_spill=True, spend_rich=1,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
@@ -263,6 +268,7 @@ PROFILES: Dict[str, dict] = {
         mortar_teams=2, mortar_jeeps=1, mortar_attack=True, special_forces=2,
         finish_share=0.2, edge=1.5, full_pause=45.0, hunt_squad=5,
         sea_rigs=2, sea_oil_after=420.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
+        oil_ahead=300.0, oil_short=3, oil_far=True,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
                      rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
@@ -799,6 +805,21 @@ THIRD_RIG_HARVEST = {"easy": 330.0, "normal": 330.0, "hard": 300.0}
 RICH_EXTRA_HARVESTERS = 1
 #: escort size for a rig on a contested field
 ESCORT_MAX = 4
+#: a field away from the base whose rig was destroyed rests this long (s)
+FIELD_REST_S = 240.0
+#: section 125 (``oil_ahead``): a side short of oil comes back after this many s per rig lost
+#: there; no bulldozer goes where an armed enemy was seen this near (tiles), this lately (s;
+#: at a field next to the base, which the AI sees anyway: the second time)
+FIELD_REST_SHORT_S = 60.0
+FIELD_WATCH_TILES = 9.0
+FIELD_WATCH_S = 45.0
+FIELD_WATCH_NEAR_S = 8.0
+#: ``oil_far``: fields on the enemy's side, and the way there, keep this far (tiles) from every
+#: other start; in the site score they come after the others (tiles).  The escort looks at such
+#: a field first and gives it up after this many s
+FAR_CLAIM_TILES = 20.0
+FAR_CLAIM_SCORE = 40.0
+CLAIM_S = 100.0
 
 # -- sneaky attack approaches (ARCHITECTURE.md section 24) --------------------
 #: route overlay: most cost per tile from one known defence ...
@@ -1227,6 +1248,10 @@ class AIController:
         self.search_done: List[int] = []             # oil field ids already searched
         self.own_rigs: Dict[int, int] = {}           # field id -> own rig id
         self.field_lost: Dict[int, float] = {}       # field id -> time its rig was lost
+        self.field_losses: Dict[int, int] = {}       # field id -> rigs lost there
+        #: [field id, since] the escort looks at before a rig goes there (section 125)
+        self.claim: Optional[list] = None
+        self.claim_wish: Optional[int] = None        # ... the field wanted at the last look
         #: [x, y, time] points to search (around destroyed enemy buildings)
         self.search_spots: List[list] = []
         # --- economy ---
@@ -2073,6 +2098,7 @@ class AIController:
         for fid, rid in self.own_rigs.items():
             if rigs.get(fid) != rid and w.get(rid) is None:
                 self.field_lost[fid] = now
+                self.field_losses[fid] = self.field_losses.get(fid, 0) + 1
         self.own_rigs = rigs
         # a scout / wave that reaches the guessed position and finds nothing
         gx, gy = self.enemy_guess
@@ -2289,14 +2315,18 @@ class AIController:
             if d.order in ("repair_building", "ram", "rebuild_bridge", "take_uranium") and \
                     self._enemy_armed_near(d.x, d.y, 7 * TILE):
                 w.cmd_stop([d.id])
+            elif d.order == "build" and self._watched(d.x, d.y) and \
+                    self._enemy_armed_near(d.x, d.y, 7 * TILE):
+                w.cmd_stop([d.id])      # (section 125: a far site is no better)
         hq = self._hq()
         if hq is None or not dozers:
             self.planned = None
             return
         own_b = w.buildings_of(self.pid)
-        # (a sea rig site is the crane tanker's job, section 61)
+        # (a sea rig site is the crane tanker's job, section 61; a far one waits while an
+        # armed enemy is about, section 125)
         sites = [b for b in own_b if not b.complete and b.id not in self.blacklist
-                 and b.defn.water_mode != "sea"]
+                 and b.defn.water_mode != "sea" and not self._watched(b.x, b.y)]
         working: Dict[int, List] = {}
         idle = []
         for d in dozers:
@@ -2327,6 +2357,8 @@ class AIController:
                 self.site_attempts[s.id] = n
                 if n > 6:
                     self.blacklist.append(s.id)
+                    if s.role == "oil_rig" and self.prof["oil_ahead"] > 0:
+                        w.cmd_sell(s.id)        # (section 125: the field is free again)
                     continue
                 w.cmd_resume_build([d.id], s.id)
                 working.setdefault(s.id, []).append(d)
@@ -2415,7 +2447,7 @@ class AIController:
         """The fields the AI pumps are nearly exhausted (time to contest more)."""
         m = self.world.map
         n = 0
-        left = 0.0
+        left = rate = 0.0
         for b in self.world.buildings_of(self.pid):
             # (sea rigs count too, section 61)
             if b.role in ("oil_rig", "sea_oil_rig") and b.field_id is not None and \
@@ -2425,7 +2457,90 @@ class AIController:
                     continue
                 n += 1
                 left += f.reserve + b.stored_oil
-        return left < LOW_RESERVE_PER_RIG * max(1, n)
+                rate += self.world.pump_rate(b)
+        return left < max(LOW_RESERVE_PER_RIG * max(1, n), self.prof["oil_ahead"] * rate)
+
+    # -- new oil before the old runs out (section 125) ---------------------
+    def _rig_fading(self, b) -> bool:
+        """Own rig ``b`` (finished or not) will run dry within ``oil_ahead`` s."""
+        ahead = self.prof["oil_ahead"]
+        f = self.world.map.field_by_id(b.field_id) if b.field_id is not None else None
+        return ahead > 0 and (f is None or
+                              f.reserve + b.stored_oil < ahead * self.world.pump_rate(b))
+
+    def _lasting_rigs(self) -> int:
+        """Own rigs and rig sites, at sea too, that still pump for a while."""
+        return sum(1 for b in self.world.buildings_of(self.pid)
+                   if b.role in ("oil_rig", "sea_oil_rig") and b.id not in self.blacklist
+                   and not self._rig_spent(b) and not self._rig_fading(b))
+
+    def _oil_short(self) -> bool:
+        """The next field is urgent: too few rigs that last."""
+        return self._lasting_rigs() < self.prof["oil_short"]
+
+    def _field_rests(self, fid: int, short: bool) -> bool:
+        """The enemy destroyed our rig on field ``fid`` lately."""
+        rest = FIELD_REST_S
+        if short:
+            rest = min(rest, FIELD_REST_SHORT_S * self.field_losses.get(fid, 1))
+        return self.time - self.field_lost.get(fid, -1e9) < rest
+
+    def _watched(self, x: float, y: float, near_s: float = 0.0) -> bool:
+        """Was an armed enemy (no aircraft) seen near (x, y) lately?  Next to the base only the
+        last ``near_s`` s count."""
+        if self.prof["oil_ahead"] <= 0:
+            return False
+        bx, by = self._base_centre()
+        lately = near_s if _dist(x, y, bx, by) <= NEAR_FIELD_TILES * TILE else FIELD_WATCH_S
+        for v in self.seen_units.values():
+            if len(v) > 4 and v[2] is not None and self.time - v[1] < lately and \
+                    v[0] not in FLYING_ROLES and \
+                    _dist(x, y, v[2], v[3]) < FIELD_WATCH_TILES * TILE and \
+                    data.unit_def(v[4], v[0]).weapons:
+                return True
+        return False
+
+    def _claims_far(self, short: bool) -> bool:
+        """May a side short of oil take fields on the enemy's side?  With an army."""
+        return short and self.prof["oil_far"] and self._contest_fields() and \
+            not self.last_on and self._army_ready()
+
+    def _far_field_ok(self, x: float, y: float) -> bool:
+        """Is the field at (x, y) neither behind an enemy's base nor an ally's home field?"""
+        w = self.world
+        bx, by = self._base_centre()
+        if any(_seg_dist(sx, sy, bx, by, x, y) <= FAR_CLAIM_TILES * TILE
+               for sx, sy in self._enemy_starts()):
+            return False
+        starts = list(getattr(w.map, "start_positions", ()) or ())
+        return all(_dist(x, y, (sx + 1.5) * TILE, (sy + 1.5) * TILE) > FAR_CLAIM_TILES * TILE
+                   for p, (sx, sy) in zip(w.players, starts)
+                   if p.id != self.pid and not p.defeated)
+
+    def _claim_spot(self) -> Optional[Tuple[float, float]]:
+        """The risky field the escort looks at before a rig goes there."""
+        fid = self.claim_wish
+        f = self.world.map.field_by_id(fid) if fid is not None else None
+        if f is None or not self._oil_short():
+            self.claim = self.claim_wish = None
+            return None
+        if self.claim is None or self.claim[0] != fid or not self.escort:
+            self.claim = [fid, self.time]
+        elif self.time - self.claim[1] > CLAIM_S:           # (nobody gets there: another one)
+            self.field_lost[fid] = self.time
+            self.field_losses[fid] = self.field_losses.get(fid, 0) + 1
+            self.claim = self.claim_wish = None
+            return None
+        return (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
+
+    def _spare_refineries(self, own_b) -> int:
+        """Finished refineries that no lasting rig is near any more."""
+        if self.prof["oil_ahead"] <= 0:
+            return 0
+        rigs = [b for b in own_b if b.role == "oil_rig" and not self._rig_spent(b)
+                and not self._rig_fading(b)]
+        return sum(1 for r in own_b if r.role == "refinery" and r.complete and not any(
+            _dist(r.x, r.y, b.x, b.y) <= FAR_RIG_TILES * TILE for b in rigs))
 
     def _power_balance(self, own_b) -> int:
         """Projected power surplus counting construction sites as finished
@@ -2461,7 +2576,10 @@ class AIController:
         t = self.time
         under_fire = self.time - self.threat_t < 10.0
         near_rig = self._rig_candidate(own_b, expansion=False) is not None
-        max_rigs = self._max_rigs()
+        # (section 125: a field that is nearly empty does not count, the next one is due now)
+        fading = sum(1 for b in own_b if b.role == "oil_rig" and b.id not in self.blacklist
+                     and not self._rig_spent(b) and self._rig_fading(b))
+        max_rigs = self._max_rigs() + fading
         want: List[Tuple[str, bool]] = []
         # rigs first: they pump into their storage while the refinery is built
         if rigs == 0 and (near_rig or self._rig_candidate(own_b, expansion=True) is not None):
@@ -2482,8 +2600,12 @@ class AIController:
         if under_fire and c["light_tower"] < p["towers"] + 1:
             want.append(("light_tower", True))
         # expansions are worth saving for only once the army can protect them
-        expand_now = rigs < 2 or self._army_ready()
-        if self._far_rig(own_b) is not None and c["refinery"] < 3 and \
+        expand_now = rigs - fading < 2 or self._army_ready()
+        if rigs < max_rigs and self._oil_short() and \
+                self._rig_candidate(own_b, expansion=True) is not None:
+            want.append(("oil_rig", expand_now))        # (before the dear refinery)
+        if self._far_rig(own_b) is not None and \
+                c["refinery"] - self._spare_refineries(own_b) < 3 and \
                 not self._opening(THIRD_RIG_HARVEST):
             # a refinery next to a distant rig comes with its own harvester
             want.append(("refinery", expand_now))
@@ -2794,6 +2916,10 @@ class AIController:
                 self.sea["naval_refs"] += 1
             return ok
         ok = bool(w.cmd_build(dozer.id, role, spot[0], spot[1]))
+        if ok and role == "oil_rig" and self.prof["oil_ahead"] > 0:
+            # (section 125: ``_think_intel`` would miss one shot before its next look)
+            self.own_rigs.update((b.field_id, b.id) for b in w.buildings_of(self.pid)
+                                 if b.role == role and (b.tx, b.ty) == tuple(spot))
         if ok and role == "oil_reservoir":
             self.reservoirs += 1
         elif ok and role == "harbor":
@@ -2846,9 +2972,20 @@ class AIController:
             and self._army_ready() else ratio
         island = self._island_mode()
         roads = self._road_fields()
+        short = self._oil_short()
+        far = expansion and self._claims_far(short)
+        # (``_enemy_base`` is only the nearest enemy: a field next to another one is his)
+        foes = self._enemy_starts() if self.prof["oil_far"] and len(w.players) > 2 else ()
+        # (one that would be fading at once is not worth the way)
+        worth = self.prof["oil_ahead"] * data.building_def(self.faction, "oil_rig").pump_rate
+        unseen = set()
+        if expansion:
+            self.claim_wish = None
         for f in w.map.land_fields():         # (offshore fields: naval units later)
             if f.reserve <= 0 or f.id in rigged:
                 continue
+            if f.id in self.own_rigs and self.prof["oil_ahead"] > 0:
+                continue        # (section 125: just lost, ``_think_intel`` notes it first)
             fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
             if island and not self._reach_ok(bx, by, fx, fy):
                 continue        # (section 47: unreachable fields before the top-4 cut)
@@ -2860,24 +2997,36 @@ class AIController:
                 d_enemy = max(d_enemy, self._field_dist(roads[1], fx, fy))
             if not expansion and d_own > NEAR_FIELD_TILES * TILE:
                 continue
-            if expansion and d_own > d_enemy * (rich_ratio if f.rich else ratio):
+            theirs = expansion and (d_own > d_enemy * (rich_ratio if f.rich else ratio) or any(
+                d_own > EXPANSION_RATIO_LOW_OIL * _dist(fx, fy, x, y) for x, y in foes))
+            contested = d_own > d_enemy * EXPANSION_RATIO
+            # (a contested field where a rig was lost: look first, else it rests as long as ever)
+            look = far and (theirs or (contested and f.id in self.field_losses))
+            if theirs and not (far and f.reserve >= worth and self._far_field_ok(fx, fy)):
                 continue
             if expansion and d_own > NEAR_EXPANSION_TILES * TILE and self.time < 420.0:
                 continue            # distant fields only once the base stands
             if d_own > NEAR_FIELD_TILES * TILE and \
-                    self.time - self.field_lost.get(f.id, -1e9) < 240.0:
+                    self._field_rests(f.id, short and (look or not contested)):
                 continue            # its rig was just destroyed: the enemy raids there
+            watched = self._watched(fx, fy, FIELD_WATCH_NEAR_S)
+            if watched and not (look and self.claim is not None and self.claim[0] == f.id):
+                continue            # (a site there would be shot at once)
             # skip fields that are known to sit next to enemy buildings
             if any(_dist(fx, fy, v[1], v[2]) < 9 * TILE for v in self.known_buildings.values()):
                 continue
             score = d_own - 0.25 * d_enemy
-            if d_own > d_enemy * EXPANSION_RATIO:
+            if contested:
                 score += 20 * TILE          # safe fields first
+            if theirs:
+                score += FAR_CLAIM_SCORE * TILE
             if f.rich:
                 score -= RICH_FIELD_BONUS * TILE
+            if look and (watched or not self._tile_visible(f.cx, f.cy)):
+                unseen.add(f.id)
             fields.append((score, f))
         fields.sort(key=lambda t: t[0])
-        for _, f in fields[:RICH_FIELDS_TRIED if rich else 4]:
+        for _, f in fields[:RICH_FIELDS_TRIED if rich or far else 4]:
             spots = self._rig_spots(f, bx, by)
             if spots:
                 hq = self._hq()
@@ -2886,10 +3035,16 @@ class AIController:
                     near = self._ring_passable(spots[0][0], spots[0][1], 2, 2)
                     if ex_t is not None and near is not None and \
                             self._component(*ex_t) != self._component(*near) and \
-                            not self.last_on:
+                            not self.last_on and not self._ring_joins(spots[0], ex_t):
                         # (that tile may be a pocket between cliffs and the field open from
                         # the other side: ``can_place`` knows, a broke side trusts it)
                         continue
+                if f.id in unseen:
+                    # (section 125: a blind site there is shot before the bulldozer arrives)
+                    if self.claim_wish is None:
+                        self.claim_wish = f.id
+                    continue
+                self.claim_wish = None
                 return spots[0]
         return None
 
@@ -2902,6 +3057,15 @@ class AIController:
                     return (x, y)
         return None
 
+    def _ring_joins(self, spot: Tuple[int, int], home: Tuple[int, int]) -> bool:
+        """Can a tile next to a 2x2 rig at ``spot`` be driven to from tile ``home``?  (Section
+        125: with cliffs round the field the first free tile may be a pocket.)"""
+        c = self._component(*home)
+        tx, ty = spot
+        return self.prof["oil_ahead"] > 0 and any(
+            self.world.ground_passable(x, y) and self._component(x, y) == c
+            for y in range(ty - 1, ty + 3) for x in range(tx - 1, tx + 3))
+
     def _far_rig(self, own_b):
         """A completed rig far from every refinery (wants its own refinery)."""
         refs = [b for b in own_b if b.role == "refinery"]
@@ -2911,7 +3075,8 @@ class AIController:
         for b in own_b:
             if b.role != "oil_rig" or not b.complete:
                 continue
-            if b.field_id is not None and self.world.map.oil_fields[b.field_id].reserve < 3000:
+            if b.field_id is not None and (self.world.map.oil_fields[b.field_id].reserve < 3000
+                                           or self._rig_fading(b)):
                 continue
             if min(self._road(b.x, b.y, r.x, r.y, road) for r in refs) > FAR_RIG_TILES * TILE:
                 return b
@@ -3975,7 +4140,8 @@ class AIController:
                 if b.role == "oil_rig" and not self._rig_spent(b) and self._contested(b.x, b.y)]
         if not rigs:
             return None
-        return min(rigs, key=lambda b: _dist(b.x, b.y, bx, by))
+        sites = self.prof["oil_far"] and [b for b in rigs if not b.complete]
+        return min(sites or rigs, key=lambda b: _dist(b.x, b.y, bx, by))
 
     def _manage_escort(self, home, threatened: bool):
         """Guard a rig on a contested field with a few home units.
@@ -3984,7 +4150,12 @@ class AIController:
         """
         w = self.world
         rig = self._contested_rig()
-        if rig is None:
+        spot = (rig.x, rig.y) if rig is not None else None
+        if rig is None or rig.complete:
+            spot = self._claim_spot() or spot       # (section 125: the next field first)
+        else:
+            self.claim = None
+        if spot is None:
             if self.escort:
                 # the rig is gone (or dry): come home
                 sx, sy = self.staging
@@ -3992,9 +4163,10 @@ class AIController:
                 self.escort = []
             return home
         bx, by = self._base_centre()
-        d = _dist(rig.x, rig.y, bx, by)
+        rx, ry = spot
+        d = _dist(rx, ry, bx, by)
         k = min(1.0, 3 * TILE / d) if d > 1 else 0.0
-        gx, gy = self._snap(rig.x + (bx - rig.x) * k, rig.y + (by - rig.y) * k)
+        gx, gy = self._snap(rx + (bx - rx) * k, ry + (by - ry) * k)
         fighters = [u for u in home if self._is_fighter(u)]
         want = min(ESCORT_MAX, len(fighters) // 3)
         if len(self.escort) < want and not threatened:
@@ -4012,7 +4184,7 @@ class AIController:
                 continue
             if u.order == "idle" and not u.moving and _dist(u.x, u.y, gx, gy) > 5 * TILE:
                 back.append(uid)
-            elif u.order == "attack" and _dist(u.x, u.y, rig.x, rig.y) > 12 * TILE:
+            elif u.order == "attack" and _dist(u.x, u.y, rx, ry) > 12 * TILE:
                 back.append(uid)
         if back:
             self._move(back, gx, gy)
@@ -14056,6 +14228,9 @@ class AIController:
             "search_done": list(self.search_done),
             "own_rigs": [[int(k), int(v)] for k, v in self.own_rigs.items()],
             "field_lost": [[int(k), float(v)] for k, v in self.field_lost.items()],
+            "field_losses": [[int(k), int(v)] for k, v in self.field_losses.items()],
+            "claim": list(self.claim) if self.claim is not None else None,
+            "claim_wish": self.claim_wish,
             "search_spots": [list(sp) for sp in self.search_spots],
             "site_attempts": [[int(k), int(v)] for k, v in self.site_attempts.items()],
             "blacklist": list(self.blacklist),
@@ -14296,6 +14471,10 @@ class AIController:
         ai.search_done = [int(i) for i in d.get("search_done", [])]
         ai.own_rigs = {int(k): int(v) for k, v in d.get("own_rigs", [])}
         ai.field_lost = {int(k): float(v) for k, v in d.get("field_lost", [])}
+        ai.field_losses = {int(k): int(v) for k, v in d.get("field_losses", [])}
+        c = d.get("claim")
+        ai.claim = [int(c[0]), float(c[1])] if c else None
+        ai.claim_wish = d.get("claim_wish")
         ai.search_spots = [[float(sp[0]), float(sp[1]), float(sp[2])]
                            for sp in d.get("search_spots", [])]
         ai.site_attempts = {int(k): int(v) for k, v in d.get("site_attempts", [])}
