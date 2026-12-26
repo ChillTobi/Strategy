@@ -1074,6 +1074,9 @@ The **MAPS** page shows the map exactly as the game draws it.
 * Pick a tool on the left and paint: ground, water, fords, mountains, scenery, plateaus with ramps. Objects are
   starts, oil fields (normal, deep, rich, and sea oil on water), oil barrels, ruins, landmarks, railways and bridges:
   ships pass under a **High bridge**, a **Low bridge** stops them while it stands.
+  Click on water for a straight bridge, or drag from bank to bank for one at 45 degrees; LONGEST sets how much water
+  it may cross (up to 40 tiles). Roads and railways are dragged as straight lines, also at 45 degrees; a road that comes near a
+  bridge is joined to it.
   **Move** drags an object, **Erase** removes objects, scenery, ramps and rails.
 * The panel on the right has the tabs **Map** (name, size, small map, check), **Units**, **Buildings** and
   **Landmarks**: choose something in one of the lists, then click on the map. Units and buildings are there from the beginning, for the player you choose above the list

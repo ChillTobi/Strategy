@@ -4085,14 +4085,8 @@ class Sidebar:
         defs = world.map.bridges
         for bid, look in looks.items():
             bd = defs[bid]
-            tx, ty, w, h = bd.rect_tiles()
             # the centre line of the deck, from bank to bank
-            if bd.horizontal:
-                a = (ox + (tx - 0.5) * TILE * k, oy + (ty + h / 2.0) * TILE * k)
-                b = (ox + (tx + w + 0.5) * TILE * k, a[1])
-            else:
-                a = (ox + (tx + w / 2.0) * TILE * k, oy + (ty - 0.5) * TILE * k)
-                b = (a[0], oy + (ty + h + 0.5) * TILE * k)
+            a, b = [(ox + x * TILE * k, oy + y * TILE * k) for x, y in bd.axis(0.5)]
             thick = max(1, int(round(TILE * k * bd.width * 0.8)))
             down = look[-1] == "destroyed" if len(look) >= 4 else look[0] == "destroyed"
             if down:

@@ -6,14 +6,14 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import pygame
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from wasteland import custommap as cm
 from wasteland import data
 from wasteland.custommap import tiles_of
-from wasteland.mapgen import GameMap
-from wasteland.sprites import bridge_approach_decals, bridge_origin
+from wasteland.mapgen import GameMap, street_lines, tile_line
+from wasteland.sprites import bridge_approach_decals, bridge_origin, clip_to_water
 from wasteland.terrain import CHUNK, TerrainRenderer
 from wasteland.ui_widgets import Theme
 
@@ -91,6 +91,8 @@ def changed_chunks(a: GameMap, b: GameMap) -> Optional[Set[Tuple[int, int]]]:
     # (the sleepers of a railway are counted from the end of its run)
     for run in {tuple(map(tuple, r)) for r in a.rails} ^ {tuple(map(tuple, r)) for r in b.rails}:
         tiles += run
+    for x0, y0, x1, y1, *_ in set(street_lines(a)[0]) ^ set(street_lines(b)[0]):
+        tiles += [(x, y) for x, y in tile_line((int(x0), int(y0)), (int(x1), int(y1))) if 0 <= x < n and 0 <= y < n]
     c = CHUNK // TILE
     out = set()
     for x, y in set(tiles):
@@ -321,6 +323,7 @@ class MapView(QWidget):
         if self.map is None:
             return
         z, size = self.zoom, self.map.width * TILE
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.translate(round(-self.x * z), round(-self.y * z))
         missing = set(self._missing())
@@ -350,11 +353,13 @@ class MapView(QWidget):
             x, y = bridge_origin(b)
             key = b.id
             if key not in self._bridges:
-                self._bridges[key] = bridge_approach_decals(m, b, self.terrain.tex)
+                sh, (sx, sy) = bank.bridge_shadow(b.span, b.width, "intact", b.id, b.horizontal, b.high, b.slant)
+                at = int(x + sx), int(y + sy)
+                self._bridges[key] = bridge_approach_decals(m, b, self.terrain.tex) + [
+                    (clip_to_water(m, sh, *at) if b.high else sh, at)]
             for road, (rx, ry) in self._bridges[key]:
                 p.drawPixmap(QPointF(rx, ry), _pixmap_of(road, keep=False))
-            for f in (bank.bridge_shadow, bank.bridge):
-                self._sprite(p, f(b.span, b.width, "intact", b.id, b.horizontal, b.high), x, y)
+            self._sprite(p, bank.bridge(b.span, b.width, "intact", b.id, b.horizontal, b.high, b.slant), x, y)
         for lm in m.landmarks:
             role = "garrison_" + lm.kind
             x, y = lm.site[0] * TILE, lm.site[1] * TILE
@@ -429,7 +434,10 @@ class MapView(QWidget):
         for r, main in self.outline:
             for c, k in ((QColor(0, 0, 0, 160), 4), (QColor(*Theme.AMBER_GLOW, 255 if main else 130), 2)):
                 p.setPen(QPen(c, k * one))
-                p.drawRect(self._rect(r))
+                if isinstance(r, list):         # (an angled bridge, or the line dragged for it)
+                    p.drawPolygon(QPolygonF([QPointF(x * TILE, y * TILE) for x, y in r]))
+                else:
+                    p.drawRect(self._rect(r))
         p.setPen(QPen(QColor(*Theme.AMBER_DIM), 2 * one))
         p.drawRect(QRectF(0, 0, n * TILE, n * TILE))
         f = QFont(self.font())

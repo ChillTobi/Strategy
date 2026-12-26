@@ -189,6 +189,17 @@ class BridgeMixin:
         x, y, w, h = self.bridge_rect_px(bid)
         return (x, y, x + w, y + h)
 
+    def _bridge_dist(self, bid, x: float, y: float) -> float:
+        """Distance (px) of the point (x, y) from the deck of bridge ``bid`` (0: on it)."""
+        bd = self.map.bridges[int(bid)]
+        if not bd.line:
+            return point_rect_dist(x, y, *self._bridge_box(bid))
+        (ax, ay), (bx, by) = bd.axis()
+        ax, ay, bx, by = ax * TILE, ay * TILE, bx * TILE, by * TILE
+        dx, dy = bx - ax, by - ay
+        t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
+        return max(0.0, math.hypot(x - ax - dx * t, y - ay - dy * t) - 0.9 * TILE)
+
     def bridge_centre(self, bid) -> Tuple[float, float]:
         """Centre (px) of the deck of bridge ``bid``."""
         return self.map.bridges[int(bid)].centre_px()
@@ -468,7 +479,7 @@ class BridgeMixin:
             x0, y0, x1, y1 = self._bridge_box(b["id"])
             if x < x0 - reach - 1 or x > x1 + reach + 1 or y < y0 - reach - 1 or y > y1 + reach + 1:
                 continue
-            d = point_rect_dist(x, y, x0, y0, x1, y1)
+            d = self._bridge_dist(b["id"], x, y)
             f = 0.0
             if direct and d <= 2.0:
                 f = 1.0
@@ -605,7 +616,7 @@ class BridgeMixin:
 
     def _at_bridge(self, b: dict, u) -> bool:
         """Is ``u`` within working reach of the deck of ``b``?"""
-        return point_rect_dist(u.x, u.y, *self._bridge_box(b["id"])) <= BUILD_REACH_PX
+        return self._bridge_dist(b["id"], u.x, u.y) <= BUILD_REACH_PX
 
     def bridge_work_spot(self, b: dict, u, attempt: int = 0) -> Optional[Tuple[float, float]]:
         """Centre (px) of a free passable land tile next to the deck of ``b``
@@ -622,14 +633,17 @@ class BridgeMixin:
         if not comp:
             return None
         deck = set(self.map.bridges[b["id"]].tiles)
+        angled = self.map.bridges[b["id"]].line is not None
         cands = []
         for y in range(ty - 1, ty + h + 1):
             for x in range(tx - 1, tx + w + 1):
-                if (x, y) in deck or tx <= x < tx + w and ty <= y < ty + h:
+                if (x, y) in deck or (not angled and tx <= x < tx + w and ty <= y < ty + h):
                     continue
                 if not pf.passable(x, y) or pf.component(x, y) != comp:
                     continue
                 cx, cy = (x + 0.5) * TILE, (y + 0.5) * TILE
+                if angled and self._bridge_dist(b["id"], cx, cy) > 0.9 * TILE:
+                    continue
                 cands.append((round((cx - u.x) ** 2 + (cy - u.y) ** 2, 3), x, y, cx, cy))
         if not cands:
             return None

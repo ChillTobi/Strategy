@@ -2945,12 +2945,11 @@ class Unit(Entity):
             self.become_idle()
             return
         self.bridge_progress = b["progress"]
-        rect = world._bridge_box(b["id"])
-        if point_rect_dist(self.x, self.y, *rect) <= BUILD_REACH_PX:
+        if world._at_bridge(b, self):
             if self.goal is not None or self.path_pending:
                 self.stop_moving()
             self.tries = 0
-            cx, cy = (rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0
+            cx, cy = world.bridge_centre(b["id"])
             desired = math.atan2(cy - self.y, cx - self.x)
             self.angle = turn_toward(self.angle, desired, self.defn.turn_rate * dt)
             self.anim += dt

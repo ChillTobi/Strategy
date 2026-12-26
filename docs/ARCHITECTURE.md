@@ -6947,3 +6947,37 @@ the tabs Map, Units, Buildings and Landmarks. "Map !" says that CHECK found some
 The tools `bridge_high` and `bridge_low` set the height of a bridge (section 32), which before came from its length.
 A right click or Esc while the left button is held gives up a stroke or a move (`MapView.canceled`,
 `MapPage.cancel`, `MapDocument.cancel`): the map goes back to the state of the last undo step.
+
+## 128. Bridges, roads and railways at 45 degrees
+
+Requests: bridges, roads and railways at an angle, then only at 45 degrees, with a proper transition to the land and
+smooth edges; a bridge length that can be seen and set. Only maps made by hand have them; the generator still builds
+along the axes. A map with one of them is written as format 3. `mapgen.snap45` turns a dragged line into one of the 8
+directions (editor and `drag_bridge`); `tidy()` drops anything else from a file.
+
+**Bridges.** In `MapSource.bridges` the fifth value 2 (down to the right) or 3 (up to the right) makes the first four
+the box round the two bank tiles the bridge joins (`slant`, `slant_ends`). `Bridge.line` holds these two tiles, `angle`
+and `axis()` the direction and the centre line, `skew` (`shore_skew`) how the shore runs at each end.
+
+- `mapgen.slant_tiles` says which tiles the 2 lanes cover, in integers only, so every machine gets the same ones. The
+  water tiles among them are the deck: path finding, ships, collapse and rebuilding work per tile as before.
+  `BridgeMixin._bridge_dist` replaces the distance to the deck's rect for hits and bulldozers.
+- The model is the same one, sheared so that its ends and piers run along the shore, then turned
+  (`bridge_model(slant=)`); its origin is then the middle. The wall of an end with land to the south leans back.
+- `parts()` are the tiles an object really covers (not the box of an angled bridge).
+- The editor's LONGEST is an argument (`longest`) of `find_bridge` and `drag_bridge`, not a part of the map. A map holds
+  up to `BRIDGE_LONGEST` tiles.
+
+**Roads.** `streets` are `(x0, y0, x1, y1, width)`; one of an even width runs along the corners of its tiles, like a
+2-lane bridge. `build()` sets their tiles (`street_tiles`) to ROAD where the ground is open, and keeps what was below in
+`GameMap.street_under`, only for drawing. `street_lines` says what is drawn: a road near a bridge swings over to its deck
+(instead of the approach decals of section 55), an angled bridge without a road gets a short one, and an end that leads
+nowhere fades. `TerrainRenderer._paint_streets` draws them into the road mask, so the tiles leave no steps.
+
+**Railways** stay lists of tiles. `_rail_line` puts a stretch that equals `tile_line` of its ends exactly on the line, also on
+generated maps. A track that begins where another ends carries it on.
+
+**Smooth edges.** Tracks and lane marks at an angle are drawn `SMOOTH` (4) times as large and scaled down; angled bridges
+are rendered with 4 instead of 2 samples a pixel each way. What runs along the axes looks as before.
+
+Tests: `tests/test_v128_angled_bridges.py`, `tests/test_v127_editor.py`.

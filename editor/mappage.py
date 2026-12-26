@@ -7,17 +7,18 @@ import subprocess
 import sys
 import tempfile
 from functools import partial
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QStackedWidget,
-                               QVBoxLayout, QWidget)
+                               QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from wasteland import custommap as cm
 from wasteland import data
 from wasteland.custommap import MapError, MapSource
+from wasteland.mapgen import snap45
 from wasteland.preview import render_preview
 from wasteland.settings import (MAP_SIZES, MAP_TYPE_NAMES, MAP_TYPES, WATER_LEVELS, WATER_NAMES, max_players)
 from wasteland.ui_widgets import Theme
@@ -46,7 +47,7 @@ TOOLS = (
         ("sand", "Sand", "Open ground to drive and build on. A little slower than dirt or rock."),
         ("dirt", "Dirt", "Open ground to drive and build on."),
         ("rock", "Rock", "Open, stony ground to drive and build on."),
-        ("road", "Road", "Ground units are faster here."),
+        ("road", "Road", "Ground units are faster here. Drag: a straight road, also at 45 degrees. Click: a patch."),
         ("rubble", "Rubble", "The remains of a city: slows ground units down."),
         ("water", "Water", "Ships only. Ground units need a bridge or a ford."),
         ("ford", "Ford", "Shallow water: ground units and ships both pass, nobody can build."),
@@ -62,9 +63,9 @@ TOOLS = (
         ("flat", "Flatten", "Back to level ground."))),
     ("OBJECTS", (
         ("ruin", "Ruin", "A wrecked building. The game makes a few of them forts that infantry can enter."),
-        ("bridge_high", "High bridge", "Ships pass under it. Click on water up to 8 tiles wide."),
-        ("bridge_low", "Low bridge", "Ships cannot pass while it stands. Click on water up to 8 tiles wide."),
-        ("rail", "Railway", "Drag to lay tracks. Ground units are faster on them."))),
+        ("bridge_high", "High bridge", "Ships pass under it. Click on water, or drag from bank to bank for one at 45 degrees (2 lanes)."),
+        ("bridge_low", "Low bridge", "Ships cannot pass while it stands. Click on water, or drag from bank to bank for one at 45 degrees (2 lanes)."),
+        ("rail", "Railway", "Drag to lay a straight track, also at 45 degrees; start at its end to go on. Units are faster on it."))),
 )
 #: the tabs of the panel on the right after "Map": (tool, tab, label, what it does)
 PLACE = (("unit", "Units", "Unit", "A unit the player has from the beginning."),
@@ -286,6 +287,7 @@ class MapPage(QWidget):
         self.size_ = 3
         self.option: Dict[str, object] = {t: o[1][0][0] for t, o in OPTIONS.items()}
         self.option["bridge_high"] = self.option["bridge_low"] = 2
+        self.longest = 12                   # tiles of water under a new bridge at most
         self.role = {"unit": "soldier", "building": "power_plant", "landmark": "military"}
         self.owner = 0                      # number of the start the next unit or building is for
         self.quarter = 0                    # how a landmark is turned
@@ -293,6 +295,7 @@ class MapPage(QWidget):
         self._last = None                   # last tile of the stroke
         self._track: List[tuple] = []       # tiles of a railway being laid
         self._held = None                   # (list, object, tile it was taken at)
+        self._bank: Optional[Tuple[int, int]] = None        # where a bridge, road or railway begins
         self._game = None
         self.problems: list = []
         self._check = QTimer(self, singleShot=True, interval=350)
@@ -307,7 +310,7 @@ class MapPage(QWidget):
         main.setSpacing(10)
 
         left = Inset()
-        left.setFixedWidth(266)
+        left.setFixedWidth(274)
         lay = QVBoxLayout(left)
         lay.setContentsMargins(8, 8, 4, 8)
         area = QScrollArea()
@@ -633,6 +636,30 @@ class MapPage(QWidget):
             lay.addWidget(c)
             if tip:
                 lay.addWidget(_dim(tip))
+            if self._stamp() == "bridge":
+                lay.addWidget(_head("LONGEST (TILES)"))
+                box = QWidget()                 # (one widget: it goes when the options change)
+                row = QHBoxLayout(box)
+                row.setContentsMargins(0, 0, 0, 0)
+                self.long_b = QLabel(str(self.longest))
+                self.long_b.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.long_b.setToolTip("How many tiles of water a new bridge may cross: "
+                                       f"1 to {cm.BRIDGE_LONGEST}")
+                for text, d in (("-", -1), ("", 0), ("+", 1)):
+                    if not d:
+                        row.addWidget(self.long_b, 1)
+                        continue
+                    b = MetalButton(text)
+                    b.setFixedWidth(38)
+                    b.setStyleSheet("padding: 6px 2px;")
+                    b.setAutoRepeat(True)
+                    b.clicked.connect(lambda _c=False, d=d: self._set_longest(self.longest + d))
+                    row.addWidget(b)
+                lay.addWidget(box)
+
+    def _set_longest(self, n: int) -> None:
+        self.longest = max(1, min(cm.BRIDGE_LONGEST, n))
+        self.long_b.setText(str(self.longest))
 
     def _set_owner(self, k, *_a) -> None:
         self.owner = k
@@ -686,7 +713,7 @@ class MapPage(QWidget):
     def _opt(self):
         v = self.option.get(self.tool)
         if self.tool in FIXED:
-            return (v, FIXED[self.tool][1]) if self.tool in OPTIONS else FIXED[self.tool][1]
+            return (v, FIXED[self.tool][1], self.longest) if self.tool in OPTIONS else FIXED[self.tool][1]
         if self.tool in self.role:
             return self.role[self.tool], self.quarter if self.tool == "landmark" else self.owner
         return v
@@ -707,14 +734,16 @@ class MapPage(QWidget):
     def _press(self, x: int, y: int) -> None:
         self._flush()
         t = self.tool
-        if t in BRUSHES:
+        if t == "rail" or self._stamp() == "bridge" or (t == "road" and self.size_ != FILL):
+            self._last = self._bank = (x, y)    # (a straight line to where the button goes up)
+        elif t in BRUSHES:
             if self.size_ == FILL:
                 self._wet(self.doc.area(t, x, y), t)
                 self._release()
             else:
                 self._last = (x, y)
                 self._wet(brush(x, y, self.size_), t)
-        elif t == "rail" or self._is_wall():
+        elif self._is_wall():
             self._last = (x, y)
             self._track = [(x, y)]
             self.view.wet = [(self._track, t)]
@@ -736,25 +765,40 @@ class MapPage(QWidget):
             self.view.update()
 
     def _drag(self, x: int, y: int) -> None:
+        if self._bank:
+            x, y = snap45(self._bank, (x, y), self.doc.src.size)
         if self._last is None or (x, y) == self._last:
             return
         way = line(self._last, (x, y))[1:]
         self._last = (x, y)
-        if self._track:
+        if self._bank:
+            if self.tool == "rail":             # (_hover shows bridges and roads)
+                self.view.wet = [(line(self._bank, (x, y)), "rail")]
+        elif self._track:
             self._track += way
             self.view.update()
         else:
             self._wet(dict.fromkeys(t for a, b in way for t in brush(a, b, self.size_)), self.tool)
 
     def _release(self) -> None:
-        t, self._last = self.tool, None
-        if t in BRUSHES:
+        t, b, self._last = self.tool, self._last, None
+        if self._bank:
+            a, self._bank = self._bank, None
+            if t == "rail":
+                self._done(self.doc.rail(line(a, b)))
+            elif t != "road":
+                self._done(self.doc.stamp("bridge", *a, self._opt(), b if b != a else None))
+            elif a != b:
+                self._done(self.doc.street(a, b, self.size_))
+            else:                               # (a click: a patch of road)
+                self._wet(brush(*a, self.size_), t)
+                self._done(self.doc.end())
+        elif t in BRUSHES:
             if self.view.wet:
                 QTimer.singleShot(0, lambda: self._done(self.doc.end()))
         elif self._track:
             track, self._track = self._track, []
-            self._done(self.doc.rail(track) if t == "rail" else
-                       self.doc.wall(self.role["building"], self.owner, track))
+            self._done(self.doc.wall(self.role["building"], self.owner, track))
         elif self._held is not None:
             kind, it, (x0, y0) = self._held
             self._held = None
@@ -765,6 +809,7 @@ class MapPage(QWidget):
         if self._last is None and self._held is None:
             return                          # (a click that is already done)
         self._last, self._held, self._track, self.view.wet = None, None, [], []
+        self._bank = None
         self.doc.cancel()
         self.view.update()
         self._hover(*self._mouse)
@@ -788,29 +833,48 @@ class MapPage(QWidget):
         self._mouse = (x, y)
         d, n, t = self.doc, self.doc.src.size, self.tool
         rects: list = []
+        it = None
+        if self._bank:                      # (bridges, roads and tracks go in steps of 45 degrees)
+            x, y = snap45(self._bank, (x, y), n)
         inside = 0 <= x < n and 0 <= y < n
         if self._held is not None:
             kind, it, (x0, y0) = self._held
-            rects = [d.src.rect(kind, d.moved(kind, it, x - x0, y - y0))]
+            rects = [d.src.outline(kind, d.moved(kind, it, x - x0, y - y0))]
         elif not inside:
             pass
+        elif t == "road" and self._bank not in (None, (x, y)):
+            e = 0.0 if self.size_ % 2 else 0.5
+            rects = [cm.strip(tuple(v + e for v in (*self._bank, x, y)), self.size_)]
         elif t in BRUSHES:
             k = max(1, self.size_)
             rects = d.copies((x - (k - 1) // 2, y - (k - 1) // 2, k, k))
         elif t == "move":
             f = d.grab(x, y)
-            rects = [d.src.rect(*f)] if f else []
+            rects = [d.src.outline(*f)] if f else []
         elif t == "ramp":
             r = d.ramp_at(x, y)
             rects = [(a, b, 1, 1) for a, b in r]
         elif t == "rail":
             rects = d.copies((x, y, 1, 1))
         else:
-            it = d.item(self._stamp(), x, y, self._opt())
-            rects = d.copies(d.src.rect(*it)) if it else []
+            a = self._bank or (x, y)
+            it = d.item(self._stamp(), *a, self._opt(), (x, y) if a != (x, y) else None)
+            if it and it[0] == "bridges":
+                rects = [d.src.outline(*it[:1], b) for b in d._turned_items(*it)]
+            else:
+                rects = d.copies(d.src.rect(*it)) if it else []
+            if self._bank:                      # the line that was dragged
+                rects.append([(p[0] + 0.5, p[1] + 0.5) for p in (a, (x, y))])
         self.view.outline = [(r, i == 0) for i, r in enumerate(rects)][::-1]
         self.view.update()
-        self.where.setText(self._what(x, y) if inside else
+        text = self._what(x, y) if inside else ""
+        if inside and self._held is None and self._stamp() == "bridge":
+            a, to = self._bank or (x, y), (x, y) if self._bank not in (None, (x, y)) else None
+            if it:
+                text += f"  -  new bridge: {cm.bridge_length(it[1])} tiles long (longest: {self.longest})"
+            elif self._bank or d.src.ground[y * n + x] == cm.WATER:
+                text += "  -  " + d.why_no_bridge(*a, self._opt(), to)
+        self.where.setText(text if inside else
                            "Mouse wheel: zoom.  Right mouse button or arrow keys: move the map.  "
                            "While drawing: right click or Esc cancels.")
 
@@ -829,7 +893,8 @@ class MapPage(QWidget):
             elif kind == "oil":
                 text = OIL_NAMES["deep" if it[3] else it[2]] + " " + text
             elif kind == "bridges":
-                text = "high bridge: ships pass under it" if it[5] else "low bridge: ships cannot pass"
+                text = ("high" if it[5] else "low") + f" bridge, {cm.bridge_length(it)} tiles long: " + \
+                    ("ships pass under it" if it[5] else "ships cannot pass")
             elif kind == "landmarks":
                 text = LANDMARKS[it[0]].lower()
             elif kind in ("buildings", "units"):

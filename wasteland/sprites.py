@@ -45,7 +45,10 @@ def _fin(sprite: Sprite) -> Sprite:
 def bridge_origin(bd) -> Tuple[float, float]:
     """World px of the top-left corner of the sprite box of bridge ``bd``
     (:class:`wasteland.mapgen.Bridge`): its deck plus one abutment tile on
-    each bank (:func:`models.bridge_model` footprint coordinates)."""
+    each bank (:func:`models.bridge_model` footprint coordinates); of an
+    angled bridge the middle."""
+    if bd.line:
+        return bd.centre_px()
     tx, ty, _w, _h = bd.rect_tiles()
     if bd.horizontal:
         return (tx - 1) * TILE, ty * TILE
@@ -377,9 +380,12 @@ def bridge_approach_decals(m, bd, textures=None) -> List[Tuple[pygame.Surface, T
     out = []
     lanes = max(1, int(bd.width))
     pad = BRIDGE_APPROACH_PAD
+    if bd.line:                                 # (its roads are part of the terrain, section 128)
+        return out
+    joined = _mg.street_lines(m)[1] if getattr(m, "streets", None) else ()
     for k, ((dx, dy, ex, ey), tiles) in enumerate(zip(bridge_ends(bd),
                                                       bridge_approach_tiles(m, bd))):
-        if not tiles:
+        if not tiles or (bd.id, k) in joined:
             continue
         rng = _random.Random(f"bridge-road:{getattr(m, 'seed', 0)}:{bd.id}:{k}")
         nt = len(tiles) // lanes
@@ -1518,7 +1524,7 @@ class SpriteBank:
     # -- bridges (section 32) --------------------------------------------------
     @staticmethod
     def _bridge_key(n_water: int, width: int, state: str, variant: int,
-                    horizontal: bool, high: bool = False) -> tuple:
+                    horizontal: bool, high: bool = False, slant: Optional[tuple] = None) -> tuple:
         if state not in models.BRIDGE_STATES:
             state = "intact"
         # four worn looks per size (section 55); the rebuild looks do not
@@ -1526,25 +1532,28 @@ class SpriteBank:
         # only a standing deck has a high look (section 48)
         v = int(variant) & 3 if state in ("intact", "damaged", "destroyed") else 0
         return (max(1, int(n_water)), 2 if int(width) >= 2 else 1, state, v, bool(horizontal),
-                models.bridge_high_look(high, state))
+                models.bridge_high_look(high, state)) + (() if slant is None else (slant,))
 
     def bridge(self, n_water: int, width: int = 1, state: str = "intact", variant: int = 0,
-               horizontal: bool = True, high: bool = False) -> Sprite:
+               horizontal: bool = True, high: bool = False,
+               slant: Optional[tuple] = None) -> Sprite:
         """Bridge deck sprite (:func:`models.bridge_model`); anchor relative
         to the top-left corner of the box including one abutment tile per
-        bank.  ``high``: the tall look of a bridge ships pass under.
+        bank (with a ``slant``: to the middle).  ``high``: the tall look of a bridge ships pass under.
 
         Section 55: the flat land-end parts (``models.BRIDGE_LAND_TAG``) are
         rendered on their own and dissolve towards the box ends
         (:func:`fade_bridge_ends`) into the approach road decal below, so the
         deck has no hard edge on the bank."""
-        key = ("br",) + self._bridge_key(n_water, width, state, variant, horizontal, high)
+        key = ("br",) + self._bridge_key(n_water, width, state, variant, horizontal, high, slant)
         spr = self._wall_sprites.get(key)
         if spr is None:
             mdl = models.bridge_model(*key[1:])
             land = [p for p in mdl.parts if p.tag == models.BRIDGE_LAND_TAG]
             rest = [p for p in mdl.parts if p.tag != models.BRIDGE_LAND_TAG]
-            if land:
+            if slant is not None:           # (nothing in it is level with the pixels)
+                spr = _fin(render(mdl, 0.0, ss=4))
+            elif land:
                 ls, la = render(Model(land), 0.0)
                 fade_bridge_ends(ls, la, key[1], key[5], seed=key[4] * 7 + key[1])
                 ms, ma = render(Model(rest), 0.0)
@@ -1561,8 +1570,9 @@ class SpriteBank:
         return spr
 
     def bridge_shadow(self, n_water: int, width: int = 1, state: str = "intact",
-                      variant: int = 0, horizontal: bool = True, high: bool = False) -> Sprite:
-        key = ("brs",) + self._bridge_key(n_water, width, state, variant, horizontal, high)
+                      variant: int = 0, horizontal: bool = True, high: bool = False,
+                      slant: Optional[tuple] = None) -> Sprite:
+        key = ("brs",) + self._bridge_key(n_water, width, state, variant, horizontal, high, slant)
         spr = self._wall_sprites.get(key)
         if spr is None:
             # cast onto the water surface (z = models.bridge_water_z), not
@@ -1587,12 +1597,12 @@ class SpriteBank:
         for bd in bridges:
             hi = bool(getattr(bd, "high", False))
             for st in states:
-                k = self._bridge_key(bd.span, bd.width, st, bd.id, bd.horizontal, hi)
+                k = self._bridge_key(bd.span, bd.width, st, bd.id, bd.horizontal, hi, bd.slant)
                 if k in seen:
                     continue
                 seen.add(k)
-                self.bridge(bd.span, bd.width, st, bd.id, bd.horizontal, hi)
-                self.bridge_shadow(bd.span, bd.width, st, bd.id, bd.horizontal, hi)
+                self.bridge(bd.span, bd.width, st, bd.id, bd.horizontal, hi, bd.slant)
+                self.bridge_shadow(bd.span, bd.width, st, bd.id, bd.horizontal, hi, bd.slant)
         return len(seen)
 
     def wall_ghost(self, faction: str, mask: int, sea: bool = False) -> Sprite:

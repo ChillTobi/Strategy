@@ -5815,7 +5815,7 @@ BRIDGE_END_FADE = 16
 BRIDGE_LAND_TAG = "bridge_land"
 #: Part.tag of the bank embankments (no shadow cast onto the far water)
 BRIDGE_BANK_TAG = "bridge_bank"
-_bridge_cache: Dict[Tuple[int, int, str, int, bool, bool], Model] = {}
+_bridge_cache: Dict[tuple, Model] = {}
 
 
 def bridge_high_look(high: bool, state: str) -> bool:
@@ -5841,7 +5841,8 @@ def _rusty(rng, base=_BR_RUST) -> Tuple[int, int, int]:
 
 
 def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed: int = 0,
-                 horizontal: bool = True, high: bool = False) -> Model:
+                 horizontal: bool = True, high: bool = False,
+                 slant: Optional[Tuple[float, int, int]] = None) -> Model:
     """3D model of a bridge across ``n_water`` water tiles, ``width_tiles``
     (1 or 2) lanes wide, in ``state`` (:data:`BRIDGE_STATES`; damaged:
     sagging charred middle, more holes and railing gaps, destroyed: broken
@@ -5870,13 +5871,15 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
     tiles (E-W, ``horizontal``) or ``width_tiles x (n_water + 2)`` (N-S).
     The deck top is z = 0, everything under it is below ground (water at
     z = :data:`BRIDGE_WATER_Z` = -7, or :data:`BRIDGE_WATER_Z_HIGH` = -34
-    under a high deck).  Cached."""
+    under a high deck).  ``slant`` (section 128): the angle of the
+    bridge (degrees clockwise from east) and the skew of its two ends, which run along the
+    shore like its piers; the origin is then its middle.  Cached."""
     n = max(1, int(n_water))
     wt = 2 if int(width_tiles) >= 2 else 1
     if state not in BRIDGE_STATES:
         state = "intact"
     high = bridge_high_look(high, state)
-    key = (n, wt, state, int(seed) & 7, bool(horizontal), high)
+    key = (n, wt, state, int(seed) & 7, bool(horizontal), high, slant)
     m = _bridge_cache.get(key)
     if m is not None:
         return m
@@ -6091,11 +6094,16 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
         over the bank below the deck end."""
         def wall(xa, xb, zb, zt, y, layer=0):
             x0, x1 = sorted((xa, xb))
-            if sgn > 0 or horizontal:
+            south = sgn < 0 and not horizontal
+            if slant is not None:           # (the land lies south of this end)
+                south = sgn * slant[0] < 0
+            if not south:
                 parts.append(box_at(x0, -y, zb, x1, y, zt, _BR_CONC, layer=layer))
                 streaks(x0, x1, y + 0.02, zb + 0.5, zt - 0.3, 0.1)
                 return
             back = (zt - zb) * HEIGHT_SCALE + 0.6
+            if slant is not None:
+                back *= -1.42 * sgn
             parts.append(hull([(x0, -y, zt), (x1, -y, zt), (x0, y, zt), (x1, y, zt),
                                (x0 - back, -y, zb), (x1 - back, -y, zb),
                                (x0 - back, y, zb), (x1 - back, y, zb)], _BR_CONC, layer=layer))
@@ -6294,6 +6302,12 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
                           mix(_BR_CONC, _BR_CONC2, 0.5)))
 
     land_lo, land_hi = ws - LAND, we + LAND
+    if slant is not None:                   # the asphalt darkens towards the road it meets
+        for x, s in ((land_lo, 1), (land_hi, -1)):
+            for i in range(7):
+                x0, x1 = sorted((x + s * i * 4, x + s * (i * 4 + 4)))
+                parts.append(box_at(x0, -D + 2, 0.25, x1, D - 2, 0.27,
+                                    mix(_BR_ASPH, (0, 0, 0), 0.40 * (1.0 - i / 7.0)), outline=False))
     if state == "intact":
         deck(land_lo, land_hi)
         girders(ws - 2, we + 2)
@@ -6368,7 +6382,18 @@ def bridge_model(n_water: int, width_tiles: int = 1, state: str = "intact", seed
         if k < 3:
             rubble(ws + 4, we - 4)
     m = Model(parts)
-    if horizontal:
+    if slant is not None:
+        angle, s0, s1 = slant
+        if abs(s1 - s0) * D > 0.8 * (we - ws):      # (too short to turn its ends apart)
+            s0 = s1 = 0
+
+        def shift(x, y):
+            f = max(0.0, min(1.0, (x - ws) / (we - ws)))
+            return x + y * (s0 + (s1 - s0) * f)
+        if s0 or s1:
+            m = Model([p._with_verts([(shift(x, y), y, z) for x, y, z in p.verts]) for p in m.parts])
+        m = m.move(-L / 2.0, 0).rot_z(math.radians(angle))
+    elif horizontal:
         m = m.move(0, wt * T / 2.0)
     else:
         m = m.rot_z(math.pi / 2).move(wt * T / 2.0, 0)
