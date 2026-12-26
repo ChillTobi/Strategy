@@ -6095,6 +6095,17 @@ on an oil rig), saved under `"fire_bombers"`. The airfield no longer waits for t
 center; `_plane_fits` never builds more planes than the aprons hold, hard adds a second
 airfield.
 
+Before a run the AI weighs `_plane_risk`: the share of its hp the plane would lose to every
+known anti-air weapon whose reach the flight crosses (`_air_guns`: range and damage from the
+stats files, plus `BOMBER_UNSEEN` around each enemy base), at most `BOMBER_RISK`. Lone cheap
+units are not worth a flight (`BOMBER_LONE`), a moving group is led (`BOMBER_LEAD_S`). On the
+way `_reaim_bomber` follows the same group, never one behind the plane, or turns back.
+Before, it flew to where a group stood at take-off and took unseen defences for none.
+Fresh medium maps, before / after: normal (8 games, 25 min) planes lost 7 / 2, value of
+ground units damaged within 10 s of a run 2541 / 5207; hard (6 games, 20 min) lost 6 / 1,
+4600 / 16440 (10706 of it in one game). The Raiders' share of all value did not grow
+(normal 59 / 58 %, hard 65 / 63 %).
+
 ## 90. Texture cuts at chunk borders
 
 Two causes of straight cuts in the baked ground (`terrain.py`). On the map's bottom
