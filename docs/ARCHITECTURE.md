@@ -5076,11 +5076,15 @@ the oil tankers of section 61. Everything is in `wasteland/ai.py` (`_fleet_convo
   nearest to the tanker on its water body is taken. With a real reason a ship may be taken off a
   running raid (escorts come first; a normal AI with two ships then has no raid while it
   escorts); for `"always"` only ships not on a raid.
-- **End**: the tanker idles (back at the harbor / done) or dies (`convoy_losses`), the ship drops
+- **End**: the tanker idles (back at the harbor / done) for `CONVOY_KEEP_S` (25 s; a short pause
+  keeps the pair, `convoy_seen`) or dies (`convoy_losses`), the ship drops
   below `FLEET_REPAIR_HP` (it sails home; another ready ship takes over on the same think), the
   reason lapses, or the ship and tanker are on different water.
 
 ### 62.2 Escorting (`_convoy_drive`)
+
+An escort more than `2 * CONVOY_FAR_TILES` away sails to the first point of the tanker's route that it
+reaches in time (it is hardly faster than a tanker and would only trail behind it).
 - **Fight**: the tanker's attacker (`last_attacker`, an enemy, visible, attackable, within
   `CONVOY_REACT_TILES` (14) of the tanker, while the tanker is damaged and the alert is less than
   10 s old) first, then enemy ships and - for a Corvette - armed enemies (units, towers) visible
