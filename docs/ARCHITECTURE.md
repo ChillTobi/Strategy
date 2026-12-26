@@ -6100,11 +6100,13 @@ known anti-air weapon whose reach the flight crosses (`_air_guns`: range and dam
 stats files, plus `BOMBER_UNSEEN` around each enemy base), at most `BOMBER_RISK`. Lone cheap
 units are not worth a flight (`BOMBER_LONE`), a moving group is led (`BOMBER_LEAD_S`). On the
 way `_reaim_bomber` follows the same group, never one behind the plane, or turns back.
+Waiting for a target it accepts up to `BOMBER_PATIENCE` more (`_bomber_limit`).
 Before, it flew to where a group stood at take-off and took unseen defences for none.
-Fresh medium maps, before / after: normal (8 games, 25 min) planes lost 7 / 2, value of
-ground units damaged within 10 s of a run 2541 / 5207; hard (6 games, 20 min) lost 6 / 1,
-4600 / 16440 (10706 of it in one game). The Raiders' share of all value did not grow
-(normal 59 / 58 %, hard 65 / 63 %).
+Fresh medium maps, before / after: normal (8 games, 25 min) planes lost 7 / 1, value of
+ground units damaged within 10 s of a run 2541 / 5557; hard (6 games, 20 min) lost 6 / 1,
+4600 / 16229 (10706 of it in one game). On small hard maps (seeds 5-8, 20 min) barrels fell
+in 1 of 4 games instead of 3: there it turns back more often. The Raiders' share of all value did not grow
+(normal 59 / 56 %, hard 65 / 63 %).
 
 ## 90. Texture cuts at chunk borders
 

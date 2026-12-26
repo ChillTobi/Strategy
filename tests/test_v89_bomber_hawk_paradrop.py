@@ -391,6 +391,15 @@ def test_ai_bomber_risk_follows_the_defenders_weapons():
     assert ai._fire_bomber_target(b, False) is None         # it would not come back
 
 
+def test_ai_bomber_accepts_more_risk_the_longer_it_waits():
+    from wasteland import ai as rules
+    w, ai, b, _ = flying_bomber([])
+    ai.fb_wait_t = None
+    calm = ai._bomber_limit()
+    ai.fb_wait_t = ai.time - 2 * rules.BOMB_PATIENCE
+    assert ai._bomber_limit() == pytest.approx(calm * (1.0 + rules.BOMBER_PATIENCE))
+
+
 def test_ai_bomber_does_not_fly_out_for_a_single_soldier_or_truck():
     w, ai, b, _ = flying_bomber(["cannon_truck"])
     assert ai._fire_bomber_target(b, False) is None

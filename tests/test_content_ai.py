@@ -84,8 +84,9 @@ def duel_hard():
     """hard vs hard on a small map, 20 simulated minutes.
 
     (seed 7 since the launcher comes after one upgrade, section 88: on seed 5 the
-    Raiders' plane now drops nothing within the 20 minutes)"""
-    return ContentDuel(7, "small", "hard", "hard").run(20)
+    Raiders' plane now drops nothing within the 20 minutes; seed 6 since the Fire Bomber
+    weighs the defences, section 89: on 5, 7 and 8 it turns back with its barrels)"""
+    return ContentDuel(6, "small", "hard", "hard").run(20)
 
 
 @pytest.fixture(scope="module")

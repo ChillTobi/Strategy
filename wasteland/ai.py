@@ -529,6 +529,8 @@ BOMBER_LOOK = 2.0
 #: own base BOMBER_RISK_HOME times that)
 BOMBER_RISK = {"easy": 0.8, "normal": 0.5, "hard": 0.5}
 BOMBER_RISK_HOME = 1.6
+#: waiting for a target it accepts more, at most this much more after BOMB_PATIENCE s
+BOMBER_PATIENCE = 0.6
 #: it flies on this far (tiles) behind the target before it turns, and helicopters follow it
 #: this far
 BOMBER_OVERSHOOT = 6.0
@@ -6474,6 +6476,11 @@ class AIController:
                 lost += dps * max(0.0, min(end, along + half) - max(0.0, along - half))
         return lost / max(1.0, u.defn.speed) / max(1.0, u.hp)
 
+    def _bomber_limit(self) -> float:
+        waited = 0.0 if self.fb_wait_t is None else self.time - self.fb_wait_t
+        return BOMBER_RISK[self.difficulty] * (
+            1.0 + BOMBER_PATIENCE * min(1.0, waited / BOMB_PATIENCE))
+
     def _fire_bomber_target(self, u, threatened: bool, near=None):
         """``(x, y, angle, kind)`` of the best run for ``u``: the most valuable group of
         enemy ground units in sight whose air defence is acceptable; the line lies along
@@ -6484,7 +6491,7 @@ class AIController:
                 if e.alive and e.kind == "unit" and not e.is_air and not e.defn.is_object
                 and not e.defn.naval and e.carried_by is None and w.hostile(e.owner, self.pid)
                 and w.is_visible_to(e, self.pid)]
-        limit = BOMBER_RISK[self.difficulty]
+        limit = self._bomber_limit()
         guns = self._air_guns(u)
         r = BOMBER_GROUP * TILE
         best, bests = None, 0.0
@@ -6540,11 +6547,10 @@ class AIController:
         if u.bombs <= 0:
             return None
         best, bestd = None, None
-        guns = self._air_guns(u)
+        guns, limit = self._air_guns(u), self._bomber_limit()
         for bid in sorted(self.known_buildings):
             v = self.known_buildings[bid]
-            if v[0] != "oil_rig" or self._plane_risk(u, v[1], v[2], guns) > \
-                    BOMBER_RISK[self.difficulty]:
+            if v[0] != "oil_rig" or self._plane_risk(u, v[1], v[2], guns) > limit:
                 continue
             d = _dist(v[1], v[2], u.x, u.y)
             if bestd is None or d < bestd:
