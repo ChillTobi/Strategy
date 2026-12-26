@@ -674,6 +674,47 @@ class World(StormMixin, BridgeMixin):
                 if spot is None:
                     spot = (hq.x, hq.y + 2 * TILE)
                 self.spawn_unit(p.id, role, spot[0], spot[1])
+        self._setup_placed()
+
+    def _setup_placed(self) -> None:
+        """The units and buildings a hand-made map gives its players (section 127).  What a
+        player's faction does not have is left out, and so is all of an empty start."""
+        m = self.map
+        c = m.custom or {}
+        if not c.get("buildings") and not c.get("units"):
+            return
+        seats = m.seats or range(len(self.players))
+        owner = {start: p for p, start in zip(self.players, seats)}
+        for tx, ty, role, start in c.get("buildings", ()):
+            p = owner.get(start)
+            if p is None:
+                continue
+            d = data.building_def(p.faction, role)
+            if d.available and not any(self.building_grid[y * m.width + x] for x in range(tx, tx + d.footprint[0])
+                                       for y in range(ty, ty + d.footprint[1])):
+                b = self.spawn_building(p.id, role, tx, ty, complete=True)
+                b.free_unit_given = True        # (harvesters are placed like any other unit)
+        for tx, ty, role, start in c.get("units", ()):
+            p = owner.get(start)
+            if p is None or not data.unit_def(p.faction, role).available:
+                continue
+            d = data.unit_def(p.faction, role)
+            if d.gunship is not None:           # planes stand on the airfield
+                home = next((b for b in self.entities.values() if b.kind == "building" and b.owner == p.id
+                             and b.role == "airfield" and gunship.room(self, b, d)), None)
+                if home is not None:
+                    gunship.on_spawn(self, self.spawn_unit(p.id, role, home.x, home.y), home)
+                continue
+            if d.category != "air":
+                pf = self.npf if d.naval else self.pf
+                if not pf.passable(tx, ty):
+                    near = pf.nearest_passable(tx, ty)
+                    if near is None:
+                        continue
+                    tx, ty = near
+            u = self.spawn_unit(p.id, role, (tx + 0.5) * TILE, (ty + 0.5) * TILE)
+            if d.can_harvest:
+                self.harvester_seek_work(u)
 
     def _reveal_start_areas(self) -> None:
         """Mark each player's home area and its nearby oil fields as explored.

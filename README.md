@@ -1041,7 +1041,7 @@ hard (each computer player by its own difficulty). Otherwise it plays by the sam
 
 ## Editor
 
-One program for units, buildings, weapons, upgrades and maps.
+One program with two parts: **UNITS** (sections Units, Buildings, Weapons and Upgrades) and **MAPS**.
 
 Start `editor/start.sh` (Linux) or `editor\start.bat` (Windows). The first start installs PySide6
 (Qt) into the game's `.venv`; the game itself does not need it. Or by hand:
@@ -1057,6 +1057,9 @@ Start `editor/start.sh` (Linux) or `editor\start.bat` (Windows). The first start
 * Range and damage belong to the weapon. A unit links to its weapons, and a weapon shows who uses it.
 * Changed values are amber and can be reset one by one. **CHANGES** lists all of them. Undo is Ctrl+Z.
 * The editor checks everything with the game's own rules and saves only what the game can start with.
+* **DEFAULT** goes back to the values the game comes with, for the chosen entry or for everything. **SAVE AS** keeps
+  all values in a file of their own (in `~/.wasteland_command/stats`), **LOAD** brings them back. Both can be undone,
+  and the game only changes when you press **SAVE**.
 * The game uses the new values at its next start. A game built with `--exe` has to be built again.
 * Descriptions are plain text: change them too when they name a number.
 * An ability needs the game's code behind it, so try a changed one in a game.
@@ -1065,11 +1068,15 @@ Start `editor/start.sh` (Linux) or `editor\start.bat` (Windows). The first start
 
 The **MAPS** page shows the map exactly as the game draws it.
 
-* **NEW** starts from a generated map (type, water, players, seed) or from empty sand; **OPEN** lists your maps
+* **NEW** starts from a generated map (type, water, players, seed) or from empty sand; **LOAD** lists your maps
   and those that come with the game (your changes to one of them are saved as your own copy).
 * Pick a tool on the left and paint: ground, water, fords, mountains, scenery, plateaus with ramps. Objects are
-  starts, oil fields (normal, deep, rich, at sea), oil barrels, ruins, landmarks, bridges and railways.
+  starts, oil fields (normal, deep, rich, and sea oil on water), oil barrels, ruins, landmarks, bridges and railways.
   **Move** drags an object, **Erase** removes objects, scenery, ramps and rails.
+* **Building** and **Unit** give a player something from the beginning: choose the player (the number of the start)
+  and the unit or building in the list, then click on the map. Walls are drawn by dragging, oil rigs snap to their
+  field, planes start on the player's airfield. What the player's faction does not have is left out in the game.
+* **SIZE** (top right) changes the size of the map. The middle stays the middle, and a smaller map loses its edges.
 * **Symmetry** 2 or 4 repeats every change on the opposite side or in all four corners, which keeps a map fair.
 * Mouse wheel: zoom. Right mouse button or arrow keys: move the map. `[` and `]`: brush size, `R`: turn a
   landmark, `G`: grid.

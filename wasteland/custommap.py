@@ -24,7 +24,8 @@ from .mapgen import (BRIDGE, BRIDGE_MAX_LEN, CLIFF, DIRT, GENERATOR_VERSION, MAX
                      Bridge, GameMap, Landmark, OilField, Ruin)
 from .settings import MAP_SIZES, MAP_TYPES, RESOURCE_RESERVE_MULT, max_players, user_dir
 
-FORMAT = 1
+#: 2: with units or buildings (section 127); maps without them are still written as 1
+FORMAT = 2
 #: the hand-made maps that come with the game (read only; the player's own are in maps_dir)
 SHIPPED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "maps")
 SUFFIX = ".json"
@@ -55,6 +56,10 @@ MAX_OBJECTS = 2000
 UNEVEN = 25
 
 LANDMARK_KINDS = tuple(data.LANDMARK_FOOTPRINT)
+#: what can stand on a map from the beginning (section 127)
+UNIT_ROLES = tuple(r for r in data.ALL_UNIT_ROLES if r != "recon_scanner")
+BUILDING_ROLES = tuple(r for r in data.ALL_BUILDING_ROLES if not r.startswith("garrison_"))
+WALLS = ("concrete_wall", "sea_wall")
 _STEP = {RAMP_N: (0, -1), RAMP_S: (0, 1), RAMP_E: (1, 0), RAMP_W: (-1, 0)}     # the way up
 
 Rect = Tuple[int, int, int, int]
@@ -100,6 +105,10 @@ def is_shipped(path: Optional[str]) -> bool:
     return bool(path) and os.path.dirname(os.path.abspath(path)) == SHIPPED_DIR
 
 
+def footprint(role: str) -> Tuple[int, int]:
+    return data.building_def("coalition", role).footprint
+
+
 def overlap(a: Rect, b: Rect) -> bool:
     return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
@@ -134,7 +143,9 @@ class MapSource:
     Objects are plain tuples: ``starts`` (x, y) of the main building's top-left tile; ``oil``
     (x, y, kind, deep) of a 2x2 field; ``barrels`` (x, y, oil); ``ruins`` (x, y, w, h, height,
     style, damage percent); ``landmarks`` (kind, x, y, quarter turns, layout size, style);
-    ``bridges`` (x, y, w, h, 1 = runs along x, 1 = high) of the deck; ``rails`` lists of tiles."""
+    ``bridges`` (x, y, w, h, 1 = runs along x, 1 = high) of the deck; ``buildings`` and
+    ``units`` (x, y, role, number of the start whose player owns it, from 0); ``rails`` lists of
+    tiles."""
 
     def __init__(self, size: int, name: str = "", seed: int = 1, fill: int = SAND):
         n = self.size = int(size)
@@ -150,19 +161,23 @@ class MapSource:
         self.ruins: List[tuple] = []
         self.landmarks: List[tuple] = []
         self.bridges: List[tuple] = []
+        self.buildings: List[tuple] = []
+        self.units: List[tuple] = []
         self.rails: List[List[Tuple[int, int]]] = []
 
     # -- copies ----------------------------------------------------------------
-    OBJECTS = ("starts", "oil", "barrels", "ruins", "landmarks", "bridges", "rails")
+    OBJECTS = ("starts", "oil", "barrels", "ruins", "landmarks", "bridges", "buildings", "units",
+               "rails")
 
     def state(self) -> tuple:
         """Everything as one comparable value (undo)."""
         return (self.name, self.seed, self.map_type, bytes(self.ground),
                 tuple(bytes(getattr(self, k)) for k in LAYERS),
-                tuple(tuple(map(tuple, getattr(self, k))) for k in self.OBJECTS))
+                tuple(tuple(map(tuple, getattr(self, k))) for k in self.OBJECTS), self.size)
 
     def set_state(self, s: tuple) -> None:
         self.name, self.seed, self.map_type = s[:3]
+        self.size = s[6]
         self.ground = bytearray(s[3])
         for k, v in zip(LAYERS, s[4]):
             setattr(self, k, bytearray(v))
@@ -172,7 +187,7 @@ class MapSource:
     # -- file --------------------------------------------------------------------
     def to_dict(self) -> dict:
         n = self.size
-        d: dict = {"format": FORMAT, "name": self.name, "size": n, "seed": self.seed,
+        d: dict = {"format": 2 if self.units or self.buildings else 1, "name": self.name, "size": n, "seed": self.seed,
                    "map_type": self.map_type}
         text = "".join(GROUND[t] for t in self.ground)
         d["ground"] = [text[y * n:y * n + n] for y in range(n)]
@@ -182,6 +197,8 @@ class MapSource:
                 text = "".join(map(str, v))
                 d[k] = [text[y * n:y * n + n] for y in range(n)]
         for k in self.OBJECTS:
+            if k in ("buildings", "units") and not getattr(self, k):
+                continue                # (the map stays the same for older versions)
             d[k] = [[list(p) for p in it] if k == "rails" else list(it) for it in getattr(self, k)]
         return d
 
@@ -245,6 +262,11 @@ class MapSource:
         s.bridges = [(_int(x, 0, m, "bridges"), _int(y, 0, m, "bridges"),
                       _int(w, 1, n, "bridges"), _int(h, 1, n, "bridges"), _int(o, 0, 1, "bridges"),
                       _int(hi, 0, 1, "bridges")) for x, y, w, h, o, hi in _items(d, "bridges", 6)]
+        for key, roles in (("buildings", BUILDING_ROLES), ("units", UNIT_ROLES)):
+            for x, y, role, owner in _items(d, key, 4):
+                if role not in roles:
+                    raise MapError(f"{key}: there is no {str(role)[:30]!r}")
+                getattr(s, key).append((_int(x, 0, m, key), _int(y, 0, m, key), role, _int(owner, 0, 99, key)))
         rails = d.get("rails", [])
         if not isinstance(rails, list) or len(rails) > MAX_OBJECTS or sum(
                 len(r) if isinstance(r, list) else n ** 3 for r in rails) > n * n:
@@ -321,8 +343,10 @@ class MapSource:
             return it[0], it[1], 3, 3
         if kind == "oil":
             return it[0], it[1], 2, 2
-        if kind == "barrels":
+        if kind in ("barrels", "units"):
             return it[0], it[1], 1, 1
+        if kind == "buildings":
+            return (it[0], it[1], *footprint(it[2]))
         if kind == "landmarks":
             lay = mapgen.landmark_layout(it[0], it[4], it[3])
             return it[1], it[2], lay["W"], lay["H"]
@@ -365,7 +389,7 @@ class MapSource:
                 if g[i] in (WATER, MOUNTAIN):
                     g[i] = ROCK if g[i] == MOUNTAIN else DIRT
 
-        self.starts = [s for s in self.starts if fits("starts", s, START_BORDER)][:max_players(n)]
+        self.keep_starts([i for i, s in enumerate(self.starts) if fits("starts", s, START_BORDER)][:max_players(n)])
         for s in self.starts:
             level(self.zone("starts", s))
         self.oil = [f for f in self.oil if fits("oil", f, BORDER + 1)]
@@ -383,6 +407,7 @@ class MapSource:
             g[y * n + x] == WATER for x, y in tiles_of(self.zone("oil", f)))]
         self._tidy_levels()
         self.bridges = [b for b in self.bridges if self._bridge_stands(b) and fits("bridges", b, BORDER)]
+        self._tidy_buildings(taken)
         flat = self.levels
         self.ruins = [r for r in self.ruins if fits("ruins", r, 0) and not any(
             flat[y * n + x] or g[y * n + x] in (WATER, MOUNTAIN) or self.fords[y * n + x]
@@ -390,7 +415,8 @@ class MapSource:
         self.barrels = [b for b in self.barrels if 0 <= b[0] < n and 0 <= b[1] < n and
                         not flat[b[1] * n + b[0]] and not self.fords[b[1] * n + b[0]] and
                         g[b[1] * n + b[0]] not in (WATER, MOUNTAIN) and fits("barrels", b, BORDER)]
-        covered: Set[Tuple[int, int]] = {t for k, it in self.objects() if k != "barrels"
+        self._tidy_units(taken)
+        covered: Set[Tuple[int, int]] = {t for k, it in self.objects() if k not in ("barrels", "units")
                                          for t in tiles_of(self.rect(k, it))}
         for x, y in covered:
             self.scenery[y * n + x] = self.fords[y * n + x] = 0
@@ -400,6 +426,117 @@ class MapSource:
             if self.fords[i] and (t in (WATER, MOUNTAIN) or flat[i]):
                 self.fords[i] = 0
         self._tidy_rails(covered)
+
+    def keep_starts(self, keep: Sequence[int]) -> None:
+        """Only the starts with these numbers stay; units and buildings follow their owner
+        and go with him."""
+        if len(keep) == len(self.starts):
+            return
+        new = {old: i for i, old in enumerate(keep)}
+        self.starts = [self.starts[i] for i in keep]
+        for k in ("buildings", "units"):
+            setattr(self, k, [(*it[:3], new[it[3]]) for it in getattr(self, k) if it[3] in new])
+
+    def building_stands(self, it: tuple, rim: Optional[Set[int]] = None) -> str:
+        """Why the ground does not carry a building ("": it does), by the game's rules."""
+        x, y, role, _owner = it
+        n, g, d = self.size, self.ground, data.building_def("coalition", role)
+        w, h = d.footprint
+        if not (BORDER <= x and BORDER <= y and x + w <= n - BORDER and y + h <= n - BORDER):
+            return "Too close to the border of the map."
+        if d.requires_oil_field:
+            sea = d.water_mode == "sea"
+            if any(f[:2] == (x, y) and (f[2] == "sea") == sea for f in self.oil):
+                return ""
+            return "This needs an oil field" + (" at sea." if sea else " on land.")
+        rim = self.rim() if rim is None else rim
+        wet = land = 0
+        for a, b in tiles_of((x, y, w, h)):
+            i = b * n + a
+            if g[i] == WATER:
+                wet += 1
+            elif g[i] == MOUNTAIN or self.fords[i] or self.ramps[i] or i in rim:
+                return "This needs flat ground."
+            else:
+                land += 1
+        mode = d.water_mode
+        if mode == "sea" and land:
+            return "This stands in the water."
+        if mode == "shore" and not (wet and land):
+            return "This stands on the shore: partly on land, partly in the water."
+        if wet and (not mode or (mode == "dual" and land)):
+            return "This cannot stand in the water." if not mode else "All of it on land or all of it in the water."
+        if wet and mode in ("shore", "partial"):
+            if not land:
+                return "A part of it has to stand on land."
+            if not any(self._wet(a, b) for a, b in tiles_of(grown((x, y, w, h), 1))
+                       if not (x <= a < x + w and y <= b < y + h)):
+                return "There is no open water next to it."
+        return ""
+
+    def unit_stands(self, it: tuple, rim: Optional[Set[int]] = None) -> str:
+        """Why a unit cannot start on its tile ("": it can)."""
+        x, y, role, _owner = it
+        n, d = self.size, data.unit_def("coalition", role)
+        if not (BORDER <= x < n - BORDER and BORDER <= y < n - BORDER):
+            return "Too close to the border of the map."
+        if d.category == "air":
+            return ""
+        i = y * n + x
+        if d.naval:
+            return "" if self._wet(x, y) or self.fords[i] else "Ships need water."
+        rim = self.rim() if rim is None else rim
+        if self.ground[i] in (WATER, MOUNTAIN) or (i in rim and not self.ramps[i]):
+            return "Units cannot stand here."
+        return ""
+
+    def _tidy_buildings(self, taken: List[Rect]) -> None:
+        if not self.buildings:
+            return
+        rim, full, out = self.rim(), {t for r in taken for t in tiles_of(r)}, []
+        for it in self.buildings:
+            tiles = tiles_of(self.rect("buildings", it))
+            rig = data.building_def("coalition", it[2]).requires_oil_field
+            if it[3] >= len(self.starts) or self.building_stands(it, rim) or (
+                    ("rig", tiles[0]) in full if rig else not full.isdisjoint(tiles)):
+                continue
+            full.update(tiles)
+            full.add(("rig", tiles[0]))
+            out.append(it)
+            if not rig:
+                taken.append(self.rect("buildings", it))
+        self.buildings = out
+
+    def _tidy_units(self, taken: List[Rect]) -> None:
+        if not self.units:
+            return
+        rim, full, out = self.rim(), {t for r in taken for t in tiles_of(r)}, []
+        for it in self.units:
+            if it[3] < len(self.starts) and it[:2] not in full and not self.unit_stands(it, rim):
+                full.add(it[:2])
+                out.append(it)
+        self.units = out
+
+    def resize(self, size: int) -> int:
+        """Make the map ``size`` tiles wide: the middle stays the middle.  New ground is like
+        most of the open ground there is; returns how many objects were lost at the edge."""
+        old, d = self.size, (size - self.size) // 2
+        count = sum(1 for _ in self.objects())
+        fill = max(OPEN_GROUND, key=lambda t: (self.ground.count(t), t == SAND))
+        self.size = size
+        for k in ("ground", *LAYERS):
+            a, b = getattr(self, k), bytearray([fill if k == "ground" else 0]) * (size * size)
+            lo, hi = max(0, -d), min(old, size - d)
+            for y in range(lo, hi):
+                b[(y + d) * size + lo + d:(y + d) * size + hi + d] = a[y * old + lo:y * old + hi]
+            setattr(self, k, b)
+        for k in self.OBJECTS[:-1]:
+            at = 1 if k == "landmarks" else 0
+            setattr(self, k, [(*it[:at], it[at] + d, it[at + 1] + d, *it[at + 2:]) for it in getattr(self, k)])
+        self.rails = [[(x + d, y + d) for x, y in run if 0 <= x + d < size and 0 <= y + d < size]
+                      for run in self.rails]
+        self.tidy()
+        return count - sum(1 for _ in self.objects())
 
     def rim(self) -> Set[int]:
         """The tiles at the edge of a plateau: cliffs, unless a ramp leads up there."""
@@ -712,6 +849,16 @@ def check(m: GameMap) -> List[Tuple[str, str, Optional[Tuple[int, int]]]]:
     for f in m.land_fields():
         if not touches(f) & set(home):
             out.append(("warn", "Nobody can drive to this oil field.", (f.cx, f.cy)))
+    placed = [(it[3], it[2], data.unit_def if k == "units" else data.building_def, it[:2])
+              for k in ("buildings", "units") for it in (m.custom or {}).get(k, ())]
+    lone = [p for p in placed if sum(p[2](f, p[1]).available for f in data.FACTION_IDS) == 1]
+    if lone:
+        out.append(("warn", f"{len(lone)} unit{'s' if len(lone) > 1 else ''} or buildings belong to one faction only: "
+                    "a player of the other one does not get them.", tuple(lone[0][3])))
+    for role in ("gunship", "bomber"):
+        for p in sorted({p[0] for p in placed if p[1] == role} - {p[0] for p in placed if p[1] == "airfield"}):
+            out.append(("warn", f"Player {p + 1} has a {data.unit_def('raiders', role).name} but no airfield: "
+                        "it will be missing.", None))
     if mapfair.in_radiation(m):
         out.append(("warn", "An oil field lies in a nuclear plant's radiation.", None))
     if len(starts) > 1:

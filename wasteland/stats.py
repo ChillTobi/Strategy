@@ -28,8 +28,11 @@ class StatsError(ValueError):
     """A stats file is missing or holds a mistake."""
 
 
-def path_of(name: str) -> str:
-    return os.path.join(STATS_DIR, name + ".json")
+def path_of(name: str, default: bool = False) -> str:
+    """A stats file, or (``default``) the copy with the values the game comes with, which the
+    editor goes back to.  Nothing else reads the copies; ``python -m wasteland.stats``
+    makes them anew after a balance change (section 127)."""
+    return os.path.join(STATS_DIR, *(["default"] if default else []), name + ".json")
 
 
 def _no_duplicates(pairs):
@@ -41,9 +44,9 @@ def _no_duplicates(pairs):
     return out
 
 
-def read(name: str) -> dict:
+def read(name: str, default: bool = False) -> dict:
     """The plain content of one stats file."""
-    path = path_of(name)
+    path = path_of(name, default)
     try:
         with open(path, encoding="utf-8") as fh:
             raw = json.load(fh, object_pairs_hook=_no_duplicates)
@@ -139,3 +142,16 @@ def dumps(raw: dict) -> str:
 def fingerprint(*tables: dict) -> str:
     """Short id of the stats in use: the computers of a multiplayer game compare it."""
     return hashlib.sha256(json.dumps(tables, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def make_default() -> None:
+    """The present values become the ones the editor's DEFAULT goes back to."""
+    for n in FILES:
+        text = dumps(read(n))
+        with open(path_of(n, True), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+
+
+if __name__ == "__main__":
+    make_default()
+    print("The present stats are the default now.")

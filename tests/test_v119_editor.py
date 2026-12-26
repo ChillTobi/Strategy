@@ -92,7 +92,7 @@ def test_save_writes_only_what_changed(doc):
     assert doc.save() == ["units"] and not doc.dirty
     for n in stats.FILES:
         assert (open(stats.path_of(n), encoding="utf-8").read() == texts[n]) == (n != "units")
-    assert sorted(os.listdir(stats.STATS_DIR)) == sorted(n + ".json" for n in stats.FILES)
+    assert sorted(os.listdir(stats.STATS_DIR)) == sorted([n + ".json" for n in stats.FILES] + ["default"])
     assert Document().value(TANK + ("cost",)) == 1234
     doc.undo()                                  # undo works past a save ...
     doc.save()                                  # ... and gives the very same file

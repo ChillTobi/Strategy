@@ -9,12 +9,14 @@ import tempfile
 from functools import partial
 from typing import Dict, List, Optional
 
+import shiboken6
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from wasteland import custommap as cm
+from wasteland import data
 from wasteland.custommap import MapError, MapSource
 from wasteland.preview import render_preview
 from wasteland.settings import (MAP_SIZES, MAP_TYPE_NAMES, MAP_TYPES, WATER_LEVELS, WATER_NAMES, max_players)
@@ -23,12 +25,25 @@ from wasteland.ui_widgets import Theme
 from . import look, mapdoc
 from .look import Combo, Inset, MetalButton
 from .mapdoc import BRUSHES, FILL, MapDocument, brush, line
-from .mapview import MapView, icons
+from .mapview import MapView, icons, owner_look
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 #: (tool, label, what it does), by group
 TOOLS = (
+    ("CHANGE", (
+        ("move", "Move", "Drag an object to another place."),
+        ("erase", "Erase", "Takes away objects, scenery, ramps and rails. The ground stays."))),
+    ("PLAYERS", (
+        ("start", "Start", "Where a player's main building stands. The first one is yours."),
+        ("building", "Building", "A building the player has from the beginning. Choose it and its player below."),
+        ("unit", "Unit", "A unit the player has from the beginning. Choose it and its player below."))),
+    ("OIL", (
+        ("oil", "Oil field", "For an oil rig. Harvesters can also collect here without one."),
+        ("oil_deep", "Deep oil", "An oil field that always needs a rig."),
+        ("oil_rich", "Rich oil", "Twice the oil, and it flows faster."),
+        ("oil_sea", "Sea oil", "For an oil rig at sea. Paint water first: it needs 4 x 4 tiles of it."),
+        ("barrel", "Oil barrel", "Harvesters and tankers can load it. Explodes when it is shot at."))),
     ("GROUND", (
         ("sand", "Sand", "Open ground to drive and build on. A little slower than dirt or rock."),
         ("dirt", "Dirt", "Open ground to drive and build on."),
@@ -48,23 +63,18 @@ TOOLS = (
         ("ramp", "Ramp", "Click on the straight edge of a plateau."),
         ("flat", "Flatten", "Back to level ground."))),
     ("OBJECTS", (
-        ("start", "Start", "Where a player's main building stands. The first one is yours."),
-        ("oil", "Oil field", "For an oil rig. The option chooses its kind."),
-        ("barrel", "Oil barrel", "Harvesters and tankers can load it. Explodes when it is shot at."),
         ("ruin", "Ruin", "A wrecked building. The game makes a few of them forts that infantry can enter."),
         ("landmark", "Landmark", "A compound of the old world that infantry can take."),
         ("bridge", "Bridge", "Click on water up to 8 tiles wide."),
         ("rail", "Railway", "Drag to lay tracks. Ground units are faster on them."))),
-    ("CHANGE", (
-        ("move", "Move", "Drag an object to another place."),
-        ("erase", "Erase", "Takes away objects, scenery, ramps and rails. The ground stays."))),
 )
 TEXTS = {t: (label, tip) for _g, tools in TOOLS for t, label, tip in tools}
 
+#: tools that are a stamp of the document with a fixed option
+FIXED = {"oil": ("oil", "normal"), "oil_deep": ("oil", "deep"), "oil_rich": ("oil", "rich"),
+         "oil_sea": ("oil", "sea")}
+OIL_NAMES = {"normal": "normal", "deep": "deep", "rich": "rich", "sea": "sea"}
 OPTIONS = {
-    "oil": ("Kind", (("normal", "Normal"), ("deep", "Deep"), ("rich", "Rich"), ("sea", "At sea")),
-            "Normal: harvesters can also collect here without a rig. Deep: always needs a rig. "
-            "Rich: twice the oil, and it flows faster. At sea: for an oil rig at sea, needs open water."),
     "barrel": ("Oil", ((200, "200"), (500, "500"), (800, "800"), (1000, "1000")), ""),
     "ruin": ("Tiles", tuple((s, f"{s[0]} x {s[1]}") for s in mapdoc.RUINS), ""),
     "landmark": ("Kind", (("military", "Military base"), ("hospital", "Hospital"), ("airport", "Airport"),
@@ -72,7 +82,16 @@ OPTIONS = {
     "bridge": ("Lanes", ((1, "1"), (2, "2")), ""),
 }
 KIND_NAMES = {"starts": "start", "oil": "oil field", "barrels": "oil barrel", "ruins": "ruin",
-              "landmarks": "landmark", "bridges": "bridge"}
+              "landmarks": "landmark", "bridges": "bridge", "buildings": "building", "units": "unit"}
+
+
+def role_name(kind: str, role: str) -> str:
+    """The names of a unit or building in both factions."""
+    defs = [(f, (data.unit_def if kind == "unit" else data.building_def)(f, role)) for f in data.FACTION_IDS]
+    have = [(f, d) for f, d in defs if d.available]
+    if len(have) == 1:
+        return f"{have[0][1].name} ({data.FACTIONS[have[0][0]].name} only)"
+    return " / ".join(dict.fromkeys(d.name for _f, d in have))
 
 
 def _head(text: str) -> QLabel:
@@ -203,7 +222,7 @@ class OpenMapDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Open map")
+        self.setWindowTitle("Load a map")
         self.resize(560, 480)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 16)
@@ -229,7 +248,7 @@ class OpenMapDialog(QDialog):
         lay.addWidget(_dim("Changes to a map that comes with the game are saved as your own copy.\n"
                            "Your maps: " + cm.maps_dir() + "\nCopy a map file there to use it, for example one from a friend."))
         foot = QHBoxLayout()
-        folder, no, yes = MetalButton("SHOW FOLDER"), MetalButton("CANCEL"), MetalButton("OPEN")
+        folder, no, yes = MetalButton("SHOW FOLDER"), MetalButton("CANCEL"), MetalButton("LOAD")
         yes.setObjectName("go")
         yes.setDefault(True)
         folder.setAutoDefault(False)
@@ -263,6 +282,8 @@ class MapPage(QWidget):
         self.size_ = 3
         self.option: Dict[str, object] = {t: o[1][0][0] for t, o in OPTIONS.items()}
         self.option["bridge"] = 2
+        self.role = {"unit": "soldier", "building": "power_plant"}
+        self.owner = 0                      # number of the start the next unit or building is for
         self.quarter = 0                    # how a landmark is turned
         self._mouse = (-99, -99)
         self._last = None                   # last tile of the stroke
@@ -303,11 +324,10 @@ class MapPage(QWidget):
         mid = QVBoxLayout()
         mid.setSpacing(8)
         bar = QHBoxLayout()
-        self.new_b, self.open_b, self.try_b = MetalButton("NEW"), MetalButton("OPEN"), MetalButton("TRY IT")
+        self.try_b = MetalButton("TRY IT")
         self.try_b.setToolTip("Start the game on this map, against computer players. Nothing needs to be saved.")
-        for b, f in ((self.new_b, self.new), (self.open_b, self.open), (self.try_b, self.try_it)):
-            b.clicked.connect(lambda _c=False, f=f: f())
-            bar.addWidget(b)
+        self.try_b.clicked.connect(lambda _c=False: self.try_it())
+        bar.addWidget(self.try_b)
         bar.addSpacing(14)
         bar.addWidget(QLabel("Symmetry"))
         row, self.sym_group = self.win._segments(((1, "Off"), (2, "2"), (4, "4")), self._set_symmetry)
@@ -358,6 +378,11 @@ class MapPage(QWidget):
         self.name = QLineEdit(maxLength=cm.MAX_NAME, placeholderText="Give the map a name")
         self.name.editingFinished.connect(self._renamed)
         lay.addWidget(self.name)
+        lay.addWidget(_head("SIZE"))
+        self.size_c = _combo([(n, f"{k.title()}  {n} x {n}") for k, n in MAP_SIZES.items()])
+        self.size_c.setToolTip("Changes the size of this map. The middle stays the middle; a smaller map loses its edges.")
+        self.size_c.activated.connect(lambda _i: self._resize(self.size_c.currentData()))
+        lay.addWidget(self.size_c)
         self.info = _dim()
         lay.addWidget(self.info)
         self.mini = Minimap(v)
@@ -460,6 +485,8 @@ class MapPage(QWidget):
                     b.setToolTip("Fill all connected ground of the same kind")
             box.setLayout(row)
             lay.addWidget(box)
+        elif self.tool in self.role:
+            self._role_options(lay)
         elif self.tool in OPTIONS:
             label, opts, tip = OPTIONS[self.tool]
             lay.addWidget(_head(label.upper()))
@@ -475,6 +502,70 @@ class MapPage(QWidget):
                 b.setToolTip("Train stations turn by quarters, airports half way round. The others stay as they are.")
                 b.clicked.connect(self._turn)
                 lay.addWidget(b)
+
+    def _role_options(self, lay) -> None:
+        """Whose unit or building, and which one (a list with pictures)."""
+        t = self.tool
+        lay.addWidget(_head("FOR PLAYER (number of the start)"))
+        box = QWidget()
+        n = max(2, len(self.doc.src.starts))
+        self.owner = min(self.owner, n - 1)
+        row, self.owner_group = self.win._segments([(i, str(i + 1)) for i in range(n)], self._set_owner)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+        for b in self.owner_group.buttons():
+            b.setMinimumWidth(0)
+            b.setStyleSheet("padding: 5px 5px; font-size: 11px;")
+            b.setChecked(b.key == self.owner)
+        box.setLayout(row)
+        lay.addWidget(box)
+        lay.addWidget(_head(t.upper()))
+        lst = QListWidget()
+        lst.setIconSize(QSize(48, 32))
+        lst.setFixedHeight(230)
+        lst.setWordWrap(True)
+        lst.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        lst.setStyleSheet("font-size: 11px;")
+        for role in cm.UNIT_ROLES if t == "unit" else cm.BUILDING_ROLES:
+            fid, _col = owner_look(data.unit_def if t == "unit" else data.building_def, role, self.owner)
+            pix = look.picture(t + "s", fid, role, 48, 32)
+            icon = QIcon(pix)
+            icon.addPixmap(pix, QIcon.Mode.Selected)        # (Qt would tint it blue)
+            it = QListWidgetItem(icon, role_name(t, role))
+            it.setData(Qt.ItemDataRole.UserRole, role)
+            it.setToolTip(role_name(t, role))
+            lst.addItem(it)
+            if role == self.role[t]:
+                lst.setCurrentItem(it)
+        lst.currentItemChanged.connect(lambda it, _old, t=t: self._set_role(t, it.data(Qt.ItemDataRole.UserRole)))
+        lay.addWidget(lst)
+        QTimer.singleShot(0, lambda: lst.scrollToItem(lst.currentItem()) if shiboken6.isValid(lst) else None)
+
+    def _set_owner(self, k, *_a) -> None:
+        self.owner = k
+        self._hover(*self._mouse)
+
+    def _set_role(self, tool: str, role: str) -> None:
+        self.role[tool] = role
+        self._hover(*self._mouse)
+
+    def _is_wall(self) -> bool:
+        return self.tool == "building" and self.role["building"] in cm.WALLS
+
+    def _resize(self, size: int) -> None:
+        self._flush()
+        if size == self.doc.src.size:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            lost = self.doc.resize(size)
+            self.show_map()
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.refresh()
+        self.win.say(f"The map is {size} x {size} now." + (
+            f" {lost} object{'s' if lost > 1 else ''} at the edge did not fit and went. UNDO brings them back."
+            if lost else ""), "warn" if lost else "good")
 
     def _set_size(self, k, *_a) -> None:
         self.size_ = k
@@ -498,7 +589,15 @@ class MapPage(QWidget):
 
     def _opt(self):
         v = self.option.get(self.tool)
+        if self.tool in FIXED:
+            return FIXED[self.tool][1]
+        if self.tool in self.role:
+            return self.role[self.tool], self.owner
         return (v, self.quarter) if self.tool == "landmark" else v
+
+    def _stamp(self) -> str:
+        """The document's name of the chosen tool."""
+        return FIXED[self.tool][0] if self.tool in FIXED else self.tool
 
     def _set_symmetry(self, k, *_a) -> None:
         self.doc.symmetry = k
@@ -519,17 +618,19 @@ class MapPage(QWidget):
             else:
                 self._last = (x, y)
                 self._wet(brush(x, y, self.size_), t)
-        elif t == "rail":
+        elif t == "rail" or self._is_wall():
             self._last = (x, y)
             self._track = [(x, y)]
-            self.view.wet = [(self._track, "rail")]
+            self.view.wet = [(self._track, t)]
         elif t == "move":
             f = self.doc.grab(x, y)
             self._held = (*f, (x, y)) if f else None
             if f is None:
                 self.win.say("There is nothing to move here.", "warn")
         else:
-            self._done(self.doc.stamp(t, x, y, self._opt()))
+            self._done(self.doc.stamp(self._stamp(), x, y, self._opt()))
+            if t == "start" and self.doc.src.starts:
+                self.owner = len(self.doc.src.starts) - 1       # (what is placed next is his)
         self._hover(x, y)
 
     def _wet(self, tiles, tool: str) -> None:
@@ -543,7 +644,7 @@ class MapPage(QWidget):
             return
         way = line(self._last, (x, y))[1:]
         self._last = (x, y)
-        if self.tool == "rail":
+        if self._track:
             self._track += way
             self.view.update()
         else:
@@ -554,9 +655,10 @@ class MapPage(QWidget):
         if t in BRUSHES:
             if self.view.wet:
                 QTimer.singleShot(0, lambda: self._done(self.doc.end()))
-        elif t == "rail" and self._track:
+        elif self._track:
             track, self._track = self._track, []
-            self._done(self.doc.rail(track))
+            self._done(self.doc.rail(track) if t == "rail" else
+                       self.doc.wall(self.role["building"], self.owner, track))
         elif self._held is not None:
             kind, it, (x0, y0) = self._held
             self._held = None
@@ -597,7 +699,7 @@ class MapPage(QWidget):
         elif t == "rail":
             rects = d.copies((x, y, 1, 1))
         else:
-            it = d.item(t, x, y, self._opt())
+            it = d.item(self._stamp(), x, y, self._opt())
             rects = d.copies(d.src.rect(*it)) if it else []
         self.view.outline = [(r, i == 0) for i, r in enumerate(rects)][::-1]
         self.view.update()
@@ -617,9 +719,11 @@ class MapPage(QWidget):
             if kind == "starts":
                 text += f" {s.starts.index(it) + 1}"
             elif kind == "oil":
-                text = dict(OPTIONS["oil"][1])["deep" if it[3] else it[2]].lower() + " " + text
+                text = OIL_NAMES["deep" if it[3] else it[2]] + " " + text
             elif kind == "landmarks":
                 text = dict(OPTIONS["landmark"][1])[it[0]].lower()
+            elif kind in ("buildings", "units"):
+                text = f"{role_name(kind[:-1], it[2])} of player {it[3] + 1}"
             elif kind == "barrels":
                 text += f" with {it[2]}"
             parts.append(text)
@@ -634,7 +738,9 @@ class MapPage(QWidget):
 
     def _flush(self) -> None:
         """Finish a stroke that is still open and a name being typed."""
-        if self.view.wet and self.tool != "rail":
+        if self._track:
+            self._track, self._last, self.view.wet = [], None, []
+        if self.view.wet:
             self._done(self.doc.end())
         if self.name.hasFocus():
             self._renamed()
@@ -697,9 +803,11 @@ class MapPage(QWidget):
         if not self.name.hasFocus() or self.name.text() != d.src.name:
             self.name.setText(d.src.name)
         self.type_c.setCurrentIndex(self.type_c.findData(d.src.map_type))
+        self.size_c.setCurrentIndex(self.size_c.findData(d.src.size))
+        if self._ready and self.tool in self.role and len(self.owner_group.buttons()) != max(2, len(d.src.starts)):
+            QTimer.singleShot(0, self._options)         # (another number of players)
         n = len(d.src.starts)
-        self.info.setText(f"{cm.size_name(d.src.size).title()} {d.src.size} x {d.src.size}  -  "
-                          f"{n} start{'s' if n != 1 else ''} (up to {max_players(d.src.size)})")
+        self.info.setText(f"{n} start{'s' if n != 1 else ''} (up to {max_players(d.src.size)})")
         if w.page() is not self:
             return
         w.undo_b.setEnabled(d.can_undo)

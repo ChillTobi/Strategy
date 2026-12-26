@@ -1,0 +1,333 @@
+{
+  "coalition": {
+    "cannon_150mm": {
+      "name": "150mm Cannon",
+      "cost": 2500,
+      "time": 60.0,
+      "researched_at": "science_center",
+      "description": "+25 % damage, +20 % range and 15 % faster shells for the {cannon_tower}, the heavy tank and the artillery.",
+      "roles": ["cannon_tower", "heavy", "cannon_truck", "corvette"],
+      "damage_mult": 1.25,
+      "range_mult": 1.2,
+      "shell_speed_mult": 1.15
+    },
+    "drill_improvement": {
+      "name": "Drill Improvement",
+      "cost": 3000,
+      "time": 45.0,
+      "researched_at": "science_center",
+      "description": "{oil_rig}s on deep oil fields pump 60 % more oil.",
+      "roles": ["oil_rig"],
+      "pump_mult": 1.6
+    },
+    "recon_drop": {
+      "name": "Recon Drop",
+      "cost": 800,
+      "time": 40.0,
+      "researched_at": "science_center",
+      "description": "Each Hawk carries one recon scanner box: dropped on a spot it reveals the area for 2 min. Reloaded on a {heliport}.",
+      "roles": ["light_heli"],
+      "unlocks": ["scanner"]
+    },
+    "medic_training": {
+      "name": "Advanced Medic Training",
+      "cost": 600,
+      "time": 30.0,
+      "researched_at": "barracks",
+      "requires": ["science_center"],
+      "description": "Medics heal 60 % more per tick and 40 % faster. Requires a {science_center}.",
+      "roles": ["medic"],
+      "heal_mult": 1.6,
+      "heal_speed_mult": 1.4
+    },
+    "trophy_system": {
+      "name": "Trophy System",
+      "cost": 3000,
+      "time": 50.0,
+      "researched_at": "science_center",
+      "description": "Fortified heavy tanks and artillery, and every Corvette, Support Ship and Landing Craft, shoot down an incoming rocket, then reload for 3 s.",
+      "roles": ["heavy", "cannon_truck", "corvette", "oil_tanker", "landing_craft"],
+      "unlocks": ["trophy"]
+    },
+    "napalm": {
+      "name": "Napalm",
+      "cost": 1200,
+      "time": 45.0,
+      "researched_at": "science_center",
+      "description": "Sticky fuel: fires started by flamethrowers, barrel catapults, Fire Bombers and burning oil rigs do 40 % more damage and burn 50 % longer.",
+      "roles": ["flamethrower", "catapult_truck", "flame_tank", "light_tower", "bomber"],
+      "fire_damage_mult": 1.4,
+      "fire_duration_mult": 1.5,
+      "available": false
+    },
+    "heavy_armor": {
+      "name": "Heavy Armor",
+      "cost": 1000,
+      "time": 40.0,
+      "researched_at": "science_center",
+      "description": "Welded plates for every bulldozer: 40 % less damage taken, +50 % ram damage vs buildings, and the blade can also attack light vehicles. Scrap Crawlers get 10 % less damage taken.",
+      "roles": ["bulldozer", "heavy"],
+      "unlocks": ["ram_light"],
+      "available": false,
+      "armor_mult": 0.6,
+      "ram_mult": 1.5,
+      "armor_by_role": [["heavy", 0.9]]
+    },
+    "tank_destroyer": {
+      "name": "Tank Destroyer Kit",
+      "cost": 1200,
+      "time": 45.0,
+      "researched_at": "heliport",
+      "description": "Rocket racks for the Hawk: on a {heliport} pad it switches to TANK DESTROYER mode - 10 rockets for ground targets only (no machine gun, no scanner drop). At a sniper-designated target the rockets do 20 % more damage and reach 50 % further.",
+      "roles": ["light_heli"],
+      "unlocks": ["td"]
+    },
+    "dozer_blade": {
+      "name": "Dozer Blade",
+      "cost": 1000,
+      "time": 40.0,
+      "researched_at": "science_center",
+      "description": "A welded dozer blade on the front of the Scrap Crawler (the tank with the two rocket pods): shots from the front do 60 % less damage.",
+      "roles": ["heavy"],
+      "available": false,
+      "front_mult": 0.4
+    },
+    "hollow_point": {
+      "name": "Hollow Point Load",
+      "cost": 1500,
+      "time": 90.0,
+      "researched_at": "science_center",
+      "description": "Not available to the Iron Coalition.",
+      "roles": ["heavy"],
+      "available": false,
+      "vs_armor": [["heavy", 1.4], ["medium", 1.15]]
+    },
+    "uranium_ammo": {
+      "name": "Uranium Ammunition",
+      "cost": 1800,
+      "time": 75.0,
+      "researched_at": "science_center",
+      "description": "Not available to the Iron Coalition.",
+      "roles": ["*"],
+      "available": false,
+      "warhead_mult": [["mg", 1.1], ["autocannon", 1.1], ["cannon", 1.1], ["shellcannon", 1.1]]
+    },
+    "special_forces": {
+      "name": "Special Force Training",
+      "cost": 2500,
+      "time": 90.0,
+      "researched_at": "barracks",
+      "requires": ["com_station"],
+      "description": "Elite drill for all infantry: they move 10 % faster and their weapons reach 10 % further (the mortar too; sight is unchanged). Requires a {com_station}.",
+      "roles": ["soldier", "rocket_soldier", "mortar_team", "medic", "sniper", "engineer", "sand_mutant", "flamethrower"],
+      "range_mult": 1.1,
+      "speed_mult": 1.1
+    },
+    "sea_mines": {
+      "name": "Sea Mines",
+      "cost": 3000,
+      "time": 90.0,
+      "researched_at": "harbor",
+      "requires": ["science_center"],
+      "description": "The Corvette can lay sea mines (MINE button), up to 3 per ship, one at a time. Mines are invisible to the enemy, blow up when an enemy ship comes within 2 tiles - U-Boats included - and show up under radar detection. Requires a {science_center}.",
+      "roles": ["corvette"],
+      "unlocks": ["mine"]
+    },
+    "deck_rocket": {
+      "name": "Deck Rocket Launcher",
+      "cost": 3000,
+      "time": 90.0,
+      "researched_at": "harbor",
+      "requires": ["science_center"],
+      "description": "Not available to the Iron Coalition.",
+      "roles": ["u_boat"],
+      "unlocks": ["deck_rocket"],
+      "available": false
+    },
+    "flares": {
+      "name": "Flare Launcher",
+      "cost": 1000,
+      "time": 40.0,
+      "researched_at": "airfield",
+      "description": "Not available to the Iron Coalition.",
+      "roles": ["gunship", "bomber", "light_heli"],
+      "unlocks": ["flares"],
+      "available": false
+    },
+    "advanced_shells": {
+      "name": "Advanced Artillery Shells",
+      "cost": 2500,
+      "time": 75.0,
+      "researched_at": "science_center",
+      "description": "The Artillery can switch its shells (SHELL button). Blast shells: +15 % blast damage, +10 % blast radius. Long-range shells: +50 % range, 15 % less damage, no blast, more precise at a sniper mark and 3x the mark reach (ships: 1.5x).",
+      "roles": ["cannon_truck", "corvette"],
+      "unlocks": ["shells"]
+    }
+  },
+  "raiders": {
+    "cannon_150mm": {
+      "name": "Big Bore Barrels",
+      "cost": 2500,
+      "time": 60.0,
+      "researched_at": "science_center",
+      "description": "Not available to the Rust Raiders.",
+      "roles": ["cannon_tower", "heavy", "cannon_truck", "corvette"],
+      "damage_mult": 1.25,
+      "range_mult": 1.2,
+      "shell_speed_mult": 1.15,
+      "available": false
+    },
+    "drill_improvement": {
+      "name": "Deep Drill Bits",
+      "cost": 3000,
+      "time": 45.0,
+      "researched_at": "science_center",
+      "description": "{oil_rig}s on deep oil fields pump 60 % more oil.",
+      "roles": ["oil_rig"],
+      "pump_mult": 1.6
+    },
+    "recon_drop": {
+      "name": "Junk Scanner Drop",
+      "cost": 800,
+      "time": 40.0,
+      "researched_at": "science_center",
+      "description": "Not available to the Rust Raiders.",
+      "roles": ["light_heli"],
+      "unlocks": ["scanner"],
+      "available": false
+    },
+    "medic_training": {
+      "name": "Field Surgery",
+      "cost": 600,
+      "time": 30.0,
+      "researched_at": "barracks",
+      "requires": ["science_center"],
+      "description": "Not available to the Rust Raiders.",
+      "roles": ["medic"],
+      "heal_mult": 1.6,
+      "heal_speed_mult": 1.4,
+      "available": false
+    },
+    "trophy_system": {
+      "name": "Rocket Swatter",
+      "cost": 3000,
+      "time": 50.0,
+      "researched_at": "science_center",
+      "description": "Not available to the Rust Raiders.",
+      "roles": ["heavy", "cannon_truck", "corvette", "oil_tanker", "landing_craft"],
+      "unlocks": ["trophy"],
+      "available": false
+    },
+    "napalm": {
+      "name": "Napalm",
+      "cost": 1200,
+      "time": 45.0,
+      "researched_at": "science_center",
+      "description": "Sticky fuel: fires started by flamethrowers, barrel catapults, Fire Bombers and burning oil rigs do 40 % more damage and burn 50 % longer.",
+      "roles": ["flamethrower", "catapult_truck", "flame_tank", "light_tower", "bomber"],
+      "fire_damage_mult": 1.4,
+      "fire_duration_mult": 1.5
+    },
+    "heavy_armor": {
+      "name": "Scrap Plating",
+      "cost": 1000,
+      "time": 40.0,
+      "researched_at": "science_center",
+      "description": "Welded plates for every bulldozer: 40 % less damage taken, +50 % ram damage vs buildings, and the blade can also attack light vehicles. Scrap Crawlers get 10 % less damage taken.",
+      "roles": ["bulldozer", "heavy"],
+      "unlocks": ["ram_light"],
+      "armor_mult": 0.6,
+      "ram_mult": 1.5,
+      "armor_by_role": [["heavy", 0.9]]
+    },
+    "tank_destroyer": {
+      "name": "Rocket Rack",
+      "cost": 1200,
+      "time": 45.0,
+      "researched_at": "heliport",
+      "description": "Rocket racks for the Hawk: on a {heliport} pad it switches to TANK DESTROYER mode - 10 rockets for ground targets only (no machine gun, no scanner drop). At a sniper-designated target the rockets do 20 % more damage and reach 50 % further.",
+      "roles": ["light_heli"],
+      "unlocks": ["td"],
+      "available": false
+    },
+    "dozer_blade": {
+      "name": "Dozer Blade",
+      "cost": 1000,
+      "time": 40.0,
+      "researched_at": "science_center",
+      "description": "A welded dozer blade on the front of the Scrap Crawler (the tank with the two rocket pods): shots from the front do 60 % less damage.",
+      "roles": ["heavy"],
+      "front_mult": 0.4
+    },
+    "hollow_point": {
+      "name": "Hollow Point Load",
+      "cost": 1500,
+      "time": 90.0,
+      "researched_at": "science_center",
+      "description": "Hollow-point rocket loads for the Scrap Crawler (the tank with the two rocket pods): 40 % more damage to heavy armour, 15 % more to medium, none to light armour.",
+      "roles": ["heavy"],
+      "vs_armor": [["heavy", 1.4], ["medium", 1.15]]
+    },
+    "uranium_ammo": {
+      "name": "Uranium Ammunition",
+      "cost": 1800,
+      "time": 75.0,
+      "researched_at": "science_center",
+      "description": "Depleted-uranium rounds: +10 % damage for every machine gun and cannon of the Rust Raiders.",
+      "roles": ["*"],
+      "warhead_mult": [["mg", 1.1], ["autocannon", 1.1], ["cannon", 1.1], ["shellcannon", 1.1]]
+    },
+    "special_forces": {
+      "name": "Special Force Training",
+      "cost": 2500,
+      "time": 90.0,
+      "researched_at": "barracks",
+      "requires": ["com_station"],
+      "description": "Not available to the Rust Raiders.",
+      "roles": ["soldier", "rocket_soldier", "mortar_team", "medic", "sniper", "engineer", "sand_mutant", "flamethrower"],
+      "range_mult": 1.1,
+      "available": false,
+      "speed_mult": 1.1
+    },
+    "sea_mines": {
+      "name": "Sea Mines",
+      "cost": 3000,
+      "time": 90.0,
+      "researched_at": "harbor",
+      "requires": ["science_center"],
+      "description": "Not available to the Rust Raiders.",
+      "roles": ["corvette"],
+      "unlocks": ["mine"],
+      "available": false
+    },
+    "deck_rocket": {
+      "name": "Deck Rocket Launcher",
+      "cost": 3000,
+      "time": 90.0,
+      "researched_at": "harbor",
+      "requires": ["science_center"],
+      "description": "A launcher on the deck of every submarine: on the surface it also fires a guided rocket at ground and air targets, as far as a fortified Artillery reaches. Requires a {science_center}.",
+      "roles": ["u_boat"],
+      "unlocks": ["deck_rocket"]
+    },
+    "flares": {
+      "name": "Flare Launcher",
+      "cost": 1000,
+      "time": 40.0,
+      "researched_at": "airfield",
+      "description": "Flares decoy incoming rockets by themselves: 2 for every Gunship, 1 for every Fire Bomber and Vulture Copter. Each reloads in 20 s.",
+      "roles": ["gunship", "bomber", "light_heli"],
+      "unlocks": ["flares"]
+    },
+    "advanced_shells": {
+      "name": "Advanced Artillery Shells",
+      "cost": 2500,
+      "time": 75.0,
+      "researched_at": "science_center",
+      "description": "Not available to the Rust Raiders.",
+      "roles": ["cannon_truck", "corvette"],
+      "unlocks": ["shells"],
+      "available": false
+    }
+  }
+}

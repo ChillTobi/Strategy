@@ -33,6 +33,15 @@ WET_PAINT = {"sand": (205, 178, 128), "dirt": (142, 112, 78), "rock": (128, 118,
              "high": (246, 226, 186), "erase": (214, 80, 60), "rail": (110, 70, 48)}
 
 
+def owner_look(defs, role: str, start: int) -> tuple:
+    """(faction, colour) a start's units and buildings are shown in: as its main building,
+    unless only the other faction has them."""
+    fid = data.FACTION_IDS[start % 2]
+    if not defs(fid, role).available:
+        fid = data.FACTION_IDS[1 - start % 2]
+    return fid, data.PLAYER_COLORS[start % len(data.PLAYER_COLORS)]
+
+
 class Terrain(TerrainRenderer):
     """The game's renderer, quick to build again: the textures only depend on the map's
     look and are kept."""
@@ -349,6 +358,12 @@ class MapView(QWidget):
             fid = "coalition" if i % 2 == 0 else "raiders"
             self._sprite(p, bank.building_shadow(fid, "main_building"), sx * TILE, sy * TILE)
             self._sprite(p, bank.building(fid, "main_building", color=col), sx * TILE, sy * TILE)
+        c = m.custom or {}
+        for tx, ty, role, start in sorted(c.get("buildings", ()), key=lambda b: b[1]):
+            fid, col = owner_look(data.building_def, role, start)
+            x, y = tx * TILE, ty * TILE - m.lift_px((tx + 0.5) * TILE, (ty + 0.5) * TILE)
+            self._sprite(p, bank.building_shadow(fid, role), x, y)
+            self._sprite(p, bank.building_whole(fid, role, color=col), x, y)
         for bx, by, oil in m.barrels:
             x, y = (bx + 0.5) * TILE, (by + 0.5) * TILE
             w, h = (11, 14) if oil >= 600 else (9, 12)
@@ -359,6 +374,16 @@ class MapView(QWidget):
             p.drawRoundedRect(QRectF(x - w / 2, y - h, w, h), 3, 3)
             p.setBrush(QColor(204, 134, 70))
             p.drawEllipse(QRectF(x - w / 2, y - h - 2, w, 5))
+        for tx, ty, role, start in sorted(c.get("units", ()), key=lambda u: u[1]):
+            fid, col = owner_look(data.unit_def, role, start)
+            x, y = (tx + 0.5) * TILE, (ty + 0.5) * TILE
+            y -= m.lift_px(x, y)
+            down = math.pi / 2
+            self._sprite(p, bank.unit_shadow(fid, role, down), x, y)
+            self._sprite(p, bank.unit_body(fid, role, down, color=col), x, y)
+            gun = bank.unit_turret(fid, role, down, down, color=col)
+            if gun is not None:
+                self._sprite(p, gun, x, y)
 
     def _rect(self, r) -> QRectF:
         """A tile rect where it is seen (raised on a plateau)."""
@@ -435,7 +460,9 @@ _SPOTS = {"sand": (4, 58, 3), "dirt": (8, 6, 3), "rock": (16, 6, 3), "road": (24
           "forest": (30, 18, 6), "wrecks": (40, 18, 6), "flat": (56, 22, 3), "plateau": (10, 31, 9),
           "high": (27, 29.5, 13), "ramp": (10, 34.3, 4), "bridge": (47.5, 30, 10), "rail": (20, 44, 4),
           "start": (9.5, 45, 5), "oil": (29, 44, 4), "barrel": (36.5, 43.2, 1.6), "ruin": (43, 43.5, 4.4),
-          "landmark": (54.5, 45, 9.5)}
+          "landmark": (54.5, 45, 9.5),
+          "oil_deep": (7, 55, 4), "oil_rich": (15, 55, 4), "oil_sea": (56, 57, 4),
+          "building": (24.5, 55.3, 4.2), "unit": (33.5, 55.5, 1.9)}
 
 
 def _sample() -> GameMap:
@@ -445,7 +472,7 @@ def _sample() -> GameMap:
     for tool, r in (("dirt", (5, 3, 7, 7)), ("rock", (13, 3, 7, 7)), ("road", (22, 3, 6, 6)),
                     ("rubble", (30, 3, 6, 6)), ("water", (38, 4, 9, 9)), ("water", (50, 5, 8, 9)),
                     ("ford", (52, 5, 3, 9)), ("mountain", (6, 16, 7, 6)), ("dunes", (17, 15, 7, 7)),
-                    ("forest", (27, 15, 7, 7)), ("wrecks", (37, 15, 7, 7)), ("plateau", (6, 27, 9, 8)),
+                    ("water", (52, 53, 8, 8)), ("forest", (27, 15, 7, 7)), ("wrecks", (37, 15, 7, 7)), ("plateau", (6, 27, 9, 8)),
                     ("plateau", (21, 25, 13, 11)), ("high", (24, 27, 7, 6)), ("water", (45, 22, 5, 16))):
         d.paint(tool, tiles_of(r))
         d.end()
@@ -454,6 +481,11 @@ def _sample() -> GameMap:
     d.rail([(x, 44) for x in range(14, 27)])
     d.stamp("start", 9, 44)
     d.stamp("oil", 28, 43, "normal")
+    d.stamp("oil", 6, 54, "deep")
+    d.stamp("oil", 14, 54, "rich")
+    d.stamp("oil", 55, 56, "sea")
+    d.stamp("building", 24, 55, ("vehicle_factory", 0))
+    d.stamp("unit", 33, 55, ("heavy", 0))
     d.stamp("barrel", 36, 43, 800)
     d.stamp("ruin", 43, 43, (3, 3))
     d.stamp("landmark", 55, 45, ("military", 0))
