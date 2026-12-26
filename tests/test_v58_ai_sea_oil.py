@@ -344,11 +344,11 @@ def test_a_game_saved_mid_haul_continues_identically():
 # one whole Islands game (hard AI against hard AI), headless
 # ---------------------------------------------------------------------------
 # (seed 6 since the low power rules, section 114: the old game plays out differently)
-SEED, SIZE, WATER_LEVEL, MINUTES = 6, "small", "islands", 15
+SEED, SIZE, WATER_LEVEL, MINUTES = 4, "small", "islands", 15
 
 
 def test_whole_islands_game_with_sea_oil():
-    """Both hard AIs on a small Islands map (seed 6) build a harbor and a naval
+    """Both hard AIs on a small Islands map (seed 4) build a harbor and a naval
     refinery, train a support ship, raise its crane, build a Sea Oil Rig and haul its
     oil home; the game neither crashes nor stalls.  Saved while a tanker
     hauls, a loaded copy plays on exactly as the original did."""

@@ -31,7 +31,7 @@ from collections import Counter, deque
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import data, gunship
-from .entities import gap, point_rect_dist
+from .entities import angdiff, gap, point_rect_dist
 from .mapgen import OIL, WATER
 from .mapgen import RAMP as _RAMP
 from .pathfinding import MAX_EXPANSIONS
@@ -192,7 +192,8 @@ PROFILES: Dict[str, dict] = {
         recon_pause=0.0, dozer_repair_hp=0.65, manage_power=True, dodge=True,
         crush_hunt=False, walls=0, sell_spent=True,
         catapults=3, burn_raids=True, launcher_after=720.0, launcher_oil=4000.0,
-        launcher_wait=360.0, missile_save=True, missile_reserve=1000.0, missile_min=1200.0,
+        launcher_wait=60.0, missile_save=True, missile_reserve=500.0, missile_min=1200.0,
+        missile_first=True,
         counter_hunters=3,
         route_danger=0.025, route_margin=1, route_units=False, flank_chance=0.25,
         rear_share=0.0, flank_noise=15.0, flank_regroup=False, approach_memory=240.0,
@@ -524,6 +525,28 @@ BOMBER_GROUP = 3.5
 BOMBER_WORTH = 500.0
 BOMBER_RIG_AFTER = 150.0
 BOMBER_LOOK = 2.0
+#: share of its hp a Fire Bomber may be expected to lose on a run (by difficulty; over the
+#: own base BOMBER_RISK_HOME times that)
+BOMBER_RISK = {"easy": 0.8, "normal": 0.5, "hard": 0.5}
+BOMBER_RISK_HOME = 1.6
+#: waiting for a target it accepts more, at most this much more after BOMB_PATIENCE s
+BOMBER_PATIENCE = 0.6
+#: it flies on this far (tiles) behind the target before it turns, and helicopters follow it
+#: this far
+BOMBER_OVERSHOOT = 6.0
+BOMBER_CHASED = 3.0
+#: what an enemy base is assumed to have against aircraft beyond what is known (the AI does
+#: not see it from afar): damage per second, reach in tiles
+BOMBER_UNSEEN = (60.0, 16.0)
+#: on its way it aims anew at what the group does, until this close (tiles)
+BOMBER_REAIM = 11.0
+#: ... and only at a group this near (tiles) to the old aim, not behind the plane (rad)
+BOMBER_FOLLOW = 10.0
+BOMBER_AHEAD = 0.8
+#: a moving group is led by its way of at most this long (s)
+BOMBER_LEAD_S = 6.0
+#: a lone unit is worth the flight only over the own base or from this cost on
+BOMBER_LONE = 1500.0
 BOMBER_STATS = ("built", "lost", "gun_runs", "barrel_runs", "retreats")
 #: statistics (saved under "gunships")
 GUNSHIP_STATS = ("built", "lost", "sorties", "defences", "retreats", "first_t")
@@ -596,6 +619,8 @@ CONVOY_LEAD_TILES = 2.5
 CONVOY_FAR_TILES = 4.0
 #: ... or when its spot moved this far (tiles: the tanker turned)
 CONVOY_MOVE_TILES = 2.5
+#: an escort stays with a tanker that pauses (new orders, nothing to load) this long (s)
+CONVOY_KEEP_S = 25.0
 #: tank states of a tanker on the move between rig and refinery
 CONVOY_STATES = ("to_rig", "loading", "to_ref", "unloading")
 # -- section 71: the Corvette's Auxiliary module (Longbow / Bastion on its stern)
@@ -831,7 +856,7 @@ REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
 SPARE_OIL = 4000.0
 #: section 88: upgrades cost up to 3000 - with this many researched, a due cruise
 #: missile launcher and its first missile come first, for this long (s) at most
-LAUNCHER_FIRST_UPGRADES = 2
+LAUNCHER_FIRST_UPGRADES = 1
 LAUNCHER_FIRST_TIME = 900.0
 SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "napalm", "medic_training", "recon_drop")
 SPECIAL_FORCES_EASY_S = 1200.0  # easy: Special Force Training after 20 min, when rich
@@ -1381,6 +1406,8 @@ class AIController:
         self.convoy_alert_t = -1e9
         self.convoy_hp: Dict[int, float] = {}
         self.convoy_tick_t = -1.0
+        #: ... and when an escorted tanker was last at work
+        self.convoy_seen: Dict[int, float] = {}
         #: section 71: the Corvette's Auxiliary module - the running equip /
         #: unload job {"ship", "kind" (deck role, "" = back to Mining), "veh",
         #: "state" ("dock" / "berth" / "board" / "unload"), "t", "berth",
@@ -6401,16 +6428,71 @@ class AIController:
         self.fb_ids = ids
         return planes
 
-    def _fire_bomber_target(self, u, threatened: bool):
+    def _air_guns(self, u) -> List[Tuple[float, float, float, float]]:
+        """``(x, y, reach px, damage per second)`` against plane ``u`` of everything the AI
+        knows that shoots at aircraft: known buildings, units seen within a minute.  From
+        the weapons themselves, so it follows the stats files."""
+        out = []
+
+        def add(d, x, y):
+            reach = dps = 0.0
+            for name in d.weapons:
+                wpn = data.WEAPONS[name]
+                if wpn.targets_air and not wpn.naval_only:
+                    reach = max(reach, wpn.range)
+                    dps += wpn.damage * wpn.burst / max(0.1, wpn.cooldown) * \
+                        data.damage_multiplier(wpn.warhead, u.armor)
+            if dps > 0.0:
+                if getattr(d, "fortify", None) is not None:
+                    reach *= d.fortify.range_mult       # (a Longbow hits aircraft fortified)
+                if getattr(d, "is_air", False):
+                    reach += BOMBER_CHASED
+                out.append((x, y, reach * TILE, dps))
+        w = self.world
+        for v in self.known_buildings.values():
+            owner = w.players[v[8]] if len(v) > 8 and 0 <= v[8] < len(w.players) else None
+            if owner is not None:
+                add(data.building_def(owner.faction, v[0]), v[1], v[2])
+        for v in self.seen_units.values():
+            if len(v) >= 5 and v[2] is not None and self.time - v[1] < 60.0 and \
+                    (v[4], v[0]) in data.UNITS:
+                add(data.unit_def(v[4], v[0]), v[2], v[3])
+        dps, reach = BOMBER_UNSEEN
+        out += [(x, y, reach * TILE, dps) for x, y in self._enemy_bases()]
+        return out
+
+    def _plane_risk(self, u, x: float, y: float, guns) -> float:
+        """Share of its hp plane ``u`` is likely to lose on a run over (x, y): each gun fires
+        while the flight there and a little beyond is within its reach."""
+        ln = max(1.0, _dist(u.x, u.y, x, y))
+        dx, dy = (x - u.x) / ln, (y - u.y) / ln
+        end = ln + BOMBER_OVERSHOOT * TILE
+        lost = 0.0
+        for gx, gy, r, dps in guns:
+            along = (gx - u.x) * dx + (gy - u.y) * dy
+            off2 = (gx - u.x) ** 2 + (gy - u.y) ** 2 - along * along
+            if off2 < r * r:
+                half = math.sqrt(r * r - off2)
+                lost += dps * max(0.0, min(end, along + half) - max(0.0, along - half))
+        return lost / max(1.0, u.defn.speed) / max(1.0, u.hp)
+
+    def _bomber_limit(self) -> float:
+        waited = 0.0 if self.fb_wait_t is None else self.time - self.fb_wait_t
+        return BOMBER_RISK[self.difficulty] * (
+            1.0 + BOMBER_PATIENCE * min(1.0, waited / BOMB_PATIENCE))
+
+    def _fire_bomber_target(self, u, threatened: bool, near=None):
         """``(x, y, angle, kind)`` of the best run for ``u``: the most valuable group of
         enemy ground units in sight whose air defence is acceptable; the line lies along
-        the group.  None: no such group."""
+        the group, a moving one is led.  ``near`` (x, y): on the way there, only a group
+        about there and ahead.  None: no such group."""
         w = self.world
         foes = [e for e in w.entities.values()
                 if e.alive and e.kind == "unit" and not e.is_air and not e.defn.is_object
                 and not e.defn.naval and e.carried_by is None and w.hostile(e.owner, self.pid)
                 and w.is_visible_to(e, self.pid)]
-        limit = self.prof["bomb_danger"]
+        limit = self._bomber_limit()
+        guns = self._air_guns(u)
         r = BOMBER_GROUP * TILE
         best, bests = None, 0.0
         for c in foes:
@@ -6420,16 +6502,27 @@ class AIController:
             gx = sum(e.x for e in group) / len(group)
             gy = sum(e.y for e in group) / len(group)
             home = threatened and _dist(gx, gy, *self._base_centre()) < 22 * TILE
-            if worth < BOMBER_WORTH * (0.5 if home else 1.0):
+            if worth < BOMBER_WORTH * (0.5 if home else 1.0) or (
+                    len(group) == 1 and not home and worth < BOMBER_LONE):
+                continue
+            # where it will be
+            lead = min(BOMBER_LEAD_S, _dist(gx, gy, u.x, u.y) / u.defn.speed) / len(group)
+            for e in group:
+                if e.moving:
+                    gx += math.cos(e.angle) * e.defn.speed * lead
+                    gy += math.sin(e.angle) * e.defn.speed * lead
+            if near is not None and (
+                    _dist(gx, gy, *near) > BOMBER_FOLLOW * TILE or
+                    abs(angdiff(math.atan2(gy - u.y, gx - u.x), u.angle)) > BOMBER_AHEAD):
                 continue
             # not on top of the own troops
             if any(v.alive and not v.is_air and _dist(v.x, v.y, gx, gy) < 2.5 * TILE
                    for v in w.units_of(self.pid)):
                 continue
-            danger = self._air_danger(gx, gy, u.x, u.y) * (0.5 if home else 1.0)
-            if danger > limit:
+            risk = self._plane_risk(u, gx, gy, guns)
+            if risk > limit * (BOMBER_RISK_HOME if home else 1.0):
                 continue
-            score = worth * (1.6 if home else 1.0) / (1.0 + danger / 40.0) / \
+            score = worth * (1.6 if home else 1.0) / (1.0 + 2.0 * risk) / \
                 (1.0 + _dist(gx, gy, u.x, u.y) / (60 * TILE))
             if score <= bests:
                 continue
@@ -6441,6 +6534,8 @@ class AIController:
                 math.atan2(gy - u.y, gx - u.x)
             if math.cos(ang) * (gx - u.x) + math.sin(ang) * (gy - u.y) < 0.0:
                 ang += math.pi
+            if near is not None:        # (no loop to line up among the enemies)
+                ang = math.atan2(gy - u.y, gx - u.x)
             want = "guns" if hard >= 0.5 * worth else "barrels"
             if gunship.load_of(u, want) <= 0:
                 want = "barrels" if want == "guns" else "guns"
@@ -6452,15 +6547,30 @@ class AIController:
         if u.bombs <= 0:
             return None
         best, bestd = None, None
+        guns, limit = self._air_guns(u), self._bomber_limit()
         for bid in sorted(self.known_buildings):
             v = self.known_buildings[bid]
-            if v[0] != "oil_rig" or self._air_danger(v[1], v[2], u.x, u.y) > \
-                    self.prof["bomb_danger"]:
+            if v[0] != "oil_rig" or self._plane_risk(u, v[1], v[2], guns) > limit:
                 continue
             d = _dist(v[1], v[2], u.x, u.y)
             if bestd is None or d < bestd:
                 best, bestd = (v[1], v[2], math.atan2(v[2] - u.y, v[1] - u.x), "barrels"), d
         return best
+
+    def _reaim_bomber(self, u, threatened: bool) -> None:
+        """The group moves on while the plane is on its way: aim at where it is now, or turn
+        back when what was seen meanwhile makes the run too dangerous."""
+        x, y = u.gs_run_pos
+        if _dist(u.x, u.y, x, y) < BOMBER_REAIM * TILE:
+            return
+        got = self._fire_bomber_target(u, threatened, (x, y))
+        if got is not None:
+            if _dist(got[0], got[1], x, y) > TILE:
+                self.world.cmd_bomber_run([u.id], u.gs_run, *got[:3])
+        elif self._plane_risk(u, x, y, self._air_guns(u)) > \
+                BOMBER_RISK[self.difficulty] * BOMBER_RISK_HOME:
+            self.world.cmd_rearm([u.id])
+            self.fb_stats["retreats"] += 1
 
     def _manage_fire_bombers(self, threatened: bool) -> None:
         """Order attack runs (section 89); home when shot up, before a storm or when
@@ -6486,6 +6596,10 @@ class AIController:
                     and u.gs_run_phase != "attack":
                 w.cmd_rearm([u.id])
                 self.fb_stats["retreats"] += 1
+                continue
+            if look and u.gs_run and u.gs_state == gunship.AIR and \
+                    u.gs_run_phase != "attack" and gunship.load_of(u, u.gs_run) > 0:
+                self._reaim_bomber(u, threatened)
                 continue
             if not look or u.gs_run or u.gs_state not in (gunship.PARKED, gunship.AIR):
                 continue
@@ -8434,6 +8548,13 @@ class AIController:
         ready_ids = {s.id for s in ready}
         by_id = {u.id: u for u in tankers}
         reasons = {u.id: self._convoy_reason(u) for u in tankers if self._convoy_active(u)}
+        # (a tanker that pauses for a moment keeps its escort)
+        for tid in reasons:
+            self.convoy_seen[tid] = now
+        self.convoy_seen = {t: v for t, v in self.convoy_seen.items()
+                            if t in by_id and now - v < CONVOY_KEEP_S}
+        kept = {t: self._convoy_reason(by_id[t]) for t in set(self.convoy.values())
+                if t in self.convoy_seen and t not in reasons}
         # end escorts: the tanker idles / is gone, the ship repairs, no reason left
         for sid in sorted(self.convoy):
             tid = self.convoy[sid]
@@ -8441,7 +8562,7 @@ class AIController:
             if u is None:
                 self.navy["convoy_losses"] += 1         # (the escorted tanker is lost)
                 del self.convoy[sid]
-            elif sid not in ready_ids or not reasons.get(tid) or want <= 0:
+            elif sid not in ready_ids or not (reasons.get(tid) or kept.get(tid)) or want <= 0:
                 del self.convoy[sid]
             else:
                 s = w.get(sid)
@@ -8450,7 +8571,7 @@ class AIController:
         keep = 1 if len(ships) >= 3 else 0
         cap = min(want, max(0, len(ready) - keep))
         for sid in sorted(self.convoy, reverse=True):
-            if len(self.convoy) > cap and reasons.get(self.convoy[sid]) == "always":
+            if len(self.convoy) > cap and (reasons.get(self.convoy[sid]) or "always") == "always":
                 del self.convoy[sid]            # (a ship went home: keep one there)
         if want > 0 and reasons:
             raid = set(self.fleet["ships"]) if self.fleet is not None else set()
@@ -8541,6 +8662,14 @@ class AIController:
         dx, dy = self._convoy_dest(u)
         d = _dist(u.x, u.y, dx, dy)
         lead = CONVOY_LEAD_TILES * TILE * (1.0 if n == 0 else -0.8)
+        off = _dist(s.x, s.y, u.x, u.y)
+        if off > 2 * CONVOY_FAR_TILES * TILE and d > lead:
+            # still far off: a warship is hardly faster than a tanker, so meet it on its
+            # route where both can be at the same time (at the latest where it is going)
+            v = max(1.0, u.defn.speed) / max(1.0, s.defn.speed)
+            k = next((k / 8 for k in range(1, 8) if _dist(
+                s.x, s.y, u.x + (dx - u.x) * k / 8, u.y + (dy - u.y) * k / 8) * v <= d * k / 8), 1.0)
+            lead = max(abs(lead), k * d)
         if d > 1.0:
             lead = min(lead, d) if lead > 0 else lead
             x, y = u.x + (dx - u.x) / d * lead, u.y + (dy - u.y) / d * lead
@@ -13633,6 +13762,7 @@ class AIController:
                 "convoy_alert_t": self.convoy_alert_t,
                 "convoy_hp": [[int(k), float(v)] for k, v in sorted(self.convoy_hp.items())],
                 "convoy_tick_t": self.convoy_tick_t,
+                "convoy_seen": [[int(k), float(v)] for k, v in sorted(self.convoy_seen.items())],
                 # section 71 (older saves have none)
                 "aux": {"job": _copy_aux_job(self.aux_job), "air_t": self.aux_air_t,
                         "shore_t": self.aux_shore_t, "next_t": self.aux_next_t,
@@ -14133,6 +14263,11 @@ def _load_navy(ai: "AIController", n) -> None:
             ai.convoy_hp[int(r[0])] = float(r[1])
     v = n.get("convoy_tick_t")
     ai.convoy_tick_t = float(v) if _num(v) else -1.0
+    ai.convoy_seen = {}
+    raw = n.get("convoy_seen")
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, (list, tuple)) and len(r) == 2 and _num(r[0]) and _num(r[1]):
+            ai.convoy_seen[int(r[0])] = float(r[1])
     _load_aux(ai, n.get("aux"))
     c = n.get("counters")
     if isinstance(c, dict):

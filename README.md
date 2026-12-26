@@ -368,6 +368,7 @@ Manual installation without the scripts: `pip install -r requirements.txt`
 ```bash
 ./start.sh                               # main menu (Windows: start.bat)
 ./start.sh --quickstart coalition        # jump straight into a game
+./start.sh --quickstart coalition --map my_map.json     # on a map made with the editor
 ./start.sh --quickstart raiders --difficulty hard --map-size large --seed 1234
 ./start.sh --quickstart coalition --players 4 --map-size large --map-type mountain
 ./start.sh --help                        # all options
@@ -410,7 +411,8 @@ Settings and save games are stored in `~/.wasteland_command`. Set the
   With 3 or more players an AI can also be set to **None**: the map stays the
   same, but that start and its oil fields are free. At least one AI remains.
 * **Map size** (Small 64 ... Giant 196 tiles), **Map type** (Open land /
-  Mountain / Mixed / Canyon / Crater / Ruined city / Dry riverbed) and
+  Mountain / Mixed / Canyon / Crater / Ruined city / Dry riverbed, and your
+  own maps from the [editor](#maps)) and
   **Water** (Normal / High / Lakes / Islands), both drop-down lists, **Resources** (Low / Mid / High), **Weather** (Clear /
   Sandstorms - hover it for a summary of the storm effects), **Fog of war**
   and the **Seed** (type a number or press RANDOMISE; an empty seed means a
@@ -886,6 +888,7 @@ sits the storm out.
 All numbers below come from the stats files in `wasteland/assets/stats/`
 (`weapons.json`, `units.json`, `buildings.json`, `upgrades.json`). You can change them there: the game
 reads them when it starts, and all players of a multiplayer game need the same files.
+The [editor](#editor) is the easy way to do that.
 Range and damage belong to the weapon, everything else to the unit or building.
 As a rule, Raider units have
 85% hit points, 112% speed, 90% cost and 92% weapon damage compared with the
@@ -1036,6 +1039,46 @@ The AI gets an oil income multiplier of 0.75 on easy, 1.0 on normal and 1.3 on
 hard (each computer player by its own difficulty). Otherwise it plays by the same rules and only sees what its units see
 (it does know the map layout, so it may build on land it has not explored).
 
+## Editor
+
+One program for units, buildings, weapons, upgrades and maps.
+
+Start `editor/start.sh` (Linux) or `editor\start.bat` (Windows). The first start installs PySide6
+(Qt) into the game's `.venv`; the game itself does not need it. Or by hand:
+
+```
+.venv/bin/python -m pip install -r editor/requirements.txt
+.venv/bin/python -m editor
+```
+
+* The list shows all units, buildings, weapons or upgrades. Double-click a number to change it; every
+  value of the chosen entry is on the right. **Every field** also shows those that only have their default.
+* Type a number or a change: `+10%`, `-5%`, `*1.2`. Up and Down go in small steps.
+* Range and damage belong to the weapon. A unit links to its weapons, and a weapon shows who uses it.
+* Changed values are amber and can be reset one by one. **CHANGES** lists all of them. Undo is Ctrl+Z.
+* The editor checks everything with the game's own rules and saves only what the game can start with.
+* The game uses the new values at its next start. A game built with `--exe` has to be built again.
+* Descriptions are plain text: change them too when they name a number.
+* An ability needs the game's code behind it, so try a changed one in a game.
+
+### Maps
+
+The **MAPS** page shows the map exactly as the game draws it.
+
+* **NEW** starts from a generated map (type, water, players, seed) or from empty sand; **OPEN** lists your maps.
+* Pick a tool on the left and paint: ground, water, fords, mountains, scenery, plateaus with ramps. Objects are
+  starts, oil fields (normal, deep, rich, at sea), oil barrels, ruins, landmarks, bridges and railways.
+  **Move** drags an object, **Erase** removes objects, scenery, ramps and rails.
+* **Symmetry** 2 or 4 repeats every change on the opposite side or in all four corners, which keeps a map fair.
+* Mouse wheel: zoom. Right mouse button or arrow keys: move the map. `[` and `]`: brush size, `R`: turn a
+  landmark, `G`: grid.
+* **CHECK** lists what is wrong or unfair (no way between two starts, uneven oil, too little room). Click a line to
+  go there. You can save at any time, but the game only offers maps with at least two starts.
+* **TRY IT** starts the game on the map without saving it.
+* In the game, your maps are at the end of **Map type** (New Game and multiplayer lobby), marked with ». The map
+  sets the size, the water and the number of starts. In multiplayer the host's map is sent to the others.
+* Maps are files in `~/.wasteland_command/maps`. Copy one there to use a friend's map.
+
 ## Audio
 
 All audio is **original**. The effects and music are procedurally synthesised
@@ -1103,6 +1146,7 @@ main.py                   entry point (python main.py)
 requirements.txt
 install.py                installer: venv (default) or --exe build with PyInstaller
 tools/make_icon.py        draws the game icon (wasteland/assets/icon/)
+editor/                   editor for the stats files and for maps (start.sh / start.bat inside)
 install.sh / install.bat  standard installation (Linux / Windows)
 start.sh / start.bat      start the game from .venv (installs first if needed)
 docs/ARCHITECTURE.md      the module contract (APIs between the modules)

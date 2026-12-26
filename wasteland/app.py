@@ -552,6 +552,9 @@ class LoadingScene(Scene):
         None if that failed (the world then generates it itself)."""
         from .preview import PreviewCache
         app = self.app
+        if o.get("custom_map"):
+            from .custommap import MapSource
+            return MapSource.from_dict(o["custom_map"]).build(o.get("resources", "mid"))
         cache = getattr(app, "preview_cache", None) or PreviewCache()
         key = cache.request(int(o["seed"]), o.get("map_size", "medium"),
                             o.get("map_players") or len(o.get("players") or ()) or 2,
@@ -757,6 +760,13 @@ class App:
                     "seed": self.args.seed if self.args.seed is not None
                     else random.randrange(1, 999999),
                     "fog_of_war": self.settings.fog_of_war}
+            if self.args.map:
+                from .custommap import MapError, MapSource, size_name
+                try:
+                    opts["custom_map"] = MapSource.load(self.args.map).to_dict()
+                    opts["map_size"] = size = size_name(opts["custom_map"]["size"])
+                except MapError as exc:
+                    raise SystemExit(f"{self.args.map}: {exc}")
             if self.args.players:
                 # free-for-all quickstart: the human plus N-1 AIs of random factions
                 n = max(2, min(int(self.args.players), max_players(size)))
@@ -875,7 +885,7 @@ class App:
     def start_network_game(self, session) -> None:
         """Load the battle the lobby's host just started."""
         from .multiplayer import game_options
-        self.set_root(LoadingScene(self, new_game=game_options(session.start_info or {}),
+        self.set_root(LoadingScene(self, new_game=game_options(session.start_info or {}, session.custom_map),
                                    net=session))
 
     def open_new_game_from_game(self) -> None:
@@ -902,6 +912,16 @@ class App:
             o["seed"] = random.randrange(1, 999999)
         if o.get("difficulty") not in DIFFICULTIES:
             o["difficulty"] = "normal"
+        own = o.pop("custom_map", None)
+        if own is not None:                 # a hand-made map (section 120)
+            from .custommap import MapError, checked, size_name
+            try:
+                own = o["custom_map"] = checked(own)
+                o["map_size"], o["map_type"], o["water"] = \
+                    size_name(own["size"]), own["map_type"], "normal"
+            except MapError as exc:
+                print(f"[app] map not used: {exc}", file=sys.stderr)
+                own = None
         if o.get("map_size") not in MAP_SIZES:
             o["map_size"] = "medium"
         if o.get("resources") not in RESOURCE_LEVELS:
@@ -915,12 +935,14 @@ class App:
         if o.get("faction") not in data.FACTIONS:
             o["faction"] = resolve_faction("random", o["seed"], 0) \
                 if o.get("faction") == "random" else "coalition"
-        players = sanitize_players(o.get("players"), o["map_size"], o["faction"],
-                                   o["difficulty"], o["seed"])
         raw = o.get("players")
+        if own and isinstance(raw, (list, tuple)):
+            raw = list(raw)[:len(own["starts"])]
+        players = sanitize_players(raw, o["map_size"], o["faction"], o["difficulty"], o["seed"])
         #: starts of the map: empty slots (section 115) keep theirs
         o["map_players"] = max(len(players), min(max_players(o["map_size"]), len(raw))
-                               if isinstance(raw, (list, tuple)) else 0)
+                               if isinstance(raw, (list, tuple)) else 0,
+                               len(own["starts"]) if own else 0)
         o["players"] = players
         o["faction"] = players[0]["faction"]
         o["difficulty"] = max((p["difficulty"] for p in players[1:]),
@@ -1125,6 +1147,8 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
                         "the map size; default: a duel)")
     p.add_argument("--map-type", dest="map_type", choices=MAP_TYPES, default=None,
                    help="map type for --quickstart (default: from settings)")
+    p.add_argument("--map", metavar="FILE", default=None,
+                   help="map file made with the editor for --quickstart")
     p.add_argument("--weather", choices=WEATHERS, default=None,
                    help="weather for --quickstart (default: from settings)")
     p.add_argument("--water", choices=WATER_LEVELS, default=None,

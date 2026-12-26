@@ -98,8 +98,8 @@ def test_a_mixed_mode_tanker_repairs_buildings_but_a_transport_tanker_does_not()
 def test_the_harbor_is_called_main_dock_and_records_who_it_repairs():
     from tests.test_v45_naval import _scene
     from wasteland.settings import SIM_DT
-    assert data._BUILDING_NAMES["coalition"]["harbor"] == "Main Dock"
-    assert data._BUILDING_NAMES["raiders"]["harbor"] == "Scrap Dock"
+    assert data.building_def("coalition", "harbor").name == "Main Dock"
+    assert data.building_def("raiders", "harbor").name == "Scrap Dock"
     w, hb, rig, ref, tanker = _scene()
     tanker.hp = tanker.max_hp * 0.5
     w.players[0].oil = 5000.0

@@ -1381,9 +1381,12 @@ class TerrainRenderer:
         lm_keep, rail = self._lm_keep, self._rail
         hot = [(lm.centre(), lm.radius) for lm in self._lms if lm.radius > 0]
         decals = []  # (kind, variant, world_x, world_y)
+        own = getattr(m, "custom", None) is not None    # (see groundcover.place)
         for y in range(h):
             for x in range(w):
                 tt = m.tiles[y * w + x]
+                if own:
+                    rng.seed(self._rng_seed << 20 | y * w + x)
                 if tt in (WATER, BRIDGE, MOUNTAIN, RUIN, OIL) or near_start(x, y) or (
                         self._has_shallow and m.shallow[y * w + x]):
                     continue
@@ -2202,9 +2205,12 @@ class TerrainRenderer:
         flat = [d for d in self._decals if not sc[int(d[3]) // TILE * w + int(d[2]) // TILE]]
         out = [d for d in flat if d[0] not in groundcover.FLAT]
         flat = [d for d in flat if d[0] in groundcover.FLAT]
+        own = getattr(self.map, "custom", None) is not None
         for i, kind in enumerate(sc):
             if kind not in (SCENERY_FOREST, SCENERY_WRECKS):
                 continue
+            if own:
+                rng.seed(self._rng_seed << 21 | i)
             x0, y0 = i % w * TILE, i // w * TILE
 
             def put(name: str, lst=out) -> None:

@@ -193,6 +193,16 @@ def _check_generator(m) -> None:
     if not isinstance(m, dict):
         return                             # damaged: World.from_dict reports it
     from .mapgen import GENERATOR_VERSION
+    if m.get("custom") is not None:        # a hand-made map (section 120)
+        from .custommap import FORMAT, MapError, checked
+        fmt = m["custom"].get("format") if isinstance(m["custom"], dict) else None
+        if isinstance(fmt, int) and fmt > FORMAT:
+            raise SaveError("This save needs a newer version of the game")
+        try:
+            checked(m["custom"])
+        except MapError as exc:
+            raise SaveError(f"Save data is damaged (map: {exc})") from exc
+        return
     gen = m.get("generator", 1)
     if isinstance(gen, int) and not isinstance(gen, bool) and gen > GENERATOR_VERSION:
         raise SaveError("This save needs a newer version of the game")

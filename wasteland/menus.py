@@ -851,11 +851,28 @@ def slot_colors(factions: Sequence[Optional[str]], seed: Optional[int] = None,
 GENERATING_NOTE = "looking for a fair map"
 
 
-def map_type_dropdown(rect, value, on_change) -> Dropdown:
-    """The "Map type" option (New Game screen and multiplayer lobby)."""
-    return Dropdown(rect, "Map type", [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES],
-                    value, on_change, tooltip=MAP_TYPE_TIP, label_w=100,
-                    option_tips={t: s[0].upper() + s[1:] for t, s in MAP_TYPE_TIPS.items()})
+def map_type_dropdown(rect, value, on_change, own: Sequence[dict] = ()) -> Dropdown:
+    """The "Map type" option (New Game screen and multiplayer lobby).  ``own``: hand-made
+    maps (section 120), offered below the types with the value ``("own", name)``."""
+    from .custommap import summary
+    tips = {t: s[0].upper() + s[1:] for t, s in MAP_TYPE_TIPS.items()}
+    tips.update({("own", d["name"]): "Your own map: " + summary(d) for d in own})
+    return Dropdown(rect, "Map type", [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES]
+                    + [(("own", d["name"]), f"\u00bb {d['name']}") for d in own],
+                    value, on_change, tooltip=MAP_TYPE_TIP, label_w=100, option_tips=tips)
+
+
+def own_maps() -> List[dict]:
+    """The hand-made maps on this computer, one per name."""
+    from .custommap import available
+    return list({d["name"]: d for d in available()}.values())
+
+
+def draw_set_by_map(surf, row: pygame.Rect, label: str, value: str, label_w: int) -> None:
+    """An option a hand-made map decides (instead of its widget)."""
+    blit_text(surf, label, (row.x, row.centery), 17, Theme.TEXT, anchor="midleft")
+    blit_text(surf, f"{value} - set by the map" if value else "set by the map",
+              (row.x + label_w + 8, row.centery), 15, Theme.TEXT_DIM, anchor="midleft")
 
 
 class NewGameScene(OverlayMenu):
@@ -884,6 +901,10 @@ class NewGameScene(OverlayMenu):
         self.water = getattr(s, "water", "normal")
         if self.water not in WATER_LEVELS:
             self.water = "normal"
+        #: the hand-made map to play on (section 120; a custommap dict), else None
+        self.own_maps = own_maps()
+        name = getattr(s, "custom_map", "")
+        self.custom: Optional[dict] = next((d for d in self.own_maps if d["name"] == name), None)
         self.fog = bool(s.fog_of_war)
         self.seed_text = str(random.randrange(1, 999999))
         #: the seed of a game started with an empty seed field, drawn up
@@ -913,6 +934,7 @@ class NewGameScene(OverlayMenu):
         except (TypeError, ValueError):
             n = 2
         self.num_players = max(2, min(n, max_players(self.map_size)))
+        self._use_custom()
         self.t = 0.0
         self._note = ("", 0.0)          # status line message, shown until (self.t)
         cache = getattr(app, "preview_cache", None)
@@ -959,7 +981,16 @@ class NewGameScene(OverlayMenu):
 
     @property
     def max_players(self) -> int:
+        if self.custom is not None:
+            return len(self.custom["starts"])
         return max(2, min(MAX_PLAYERS, max_players(self.map_size)))
+
+    def _use_custom(self) -> None:
+        """A hand-made map sets the size and the number of starts (None leaves them empty)."""
+        if self.custom is not None:
+            from .custommap import size_name
+            self.map_size = size_name(self.custom["size"])
+            self.num_players = len(self.custom["starts"])
 
     def empty(self, i: int) -> bool:
         """Is slot ``i`` set to None (section 115: its start stays empty)?"""
@@ -992,7 +1023,9 @@ class NewGameScene(OverlayMenu):
 
     def map_key(self):
         """Preview cache key of the current map options (None without a seed)."""
-        from .preview import make_key
+        from .preview import custom_key, make_key
+        if self.custom is not None:
+            return custom_key(self.custom, self.resources)
         seed = self.seed()
         if seed is None:
             return None
@@ -1112,8 +1145,10 @@ class NewGameScene(OverlayMenu):
         # at 1024 x 600), both as a Dropdown: four levels, seven types (section 109)
         half = (lw - 20) // 2
         x2 = x + half + 20
-        self.type_seg = self.ui.add(map_type_dropdown((x, y, half, wh), self.map_type,
-                                                      self._set_map_type))
+        L["size_row"] = pygame.Rect(self.size_seg.rect)
+        L["water_row"] = pygame.Rect(x2, y, x + lw - x2, wh)
+        self.type_seg = self.ui.add(map_type_dropdown((x, y, half, wh), self._type_value(),
+                                                      self._set_map_type, self.own_maps))
         wa = Dropdown((x2, y, x + lw - x2, wh), "Water",
                       [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], self.water,
                       self._set_water, tooltip=WATER_TIP, label_w=80)
@@ -1155,7 +1190,10 @@ class NewGameScene(OverlayMenu):
         self.num_players = max(2, min(self.num_players, mp))
         if not self.ai_rows():
             self.slots[1]["none"] = False       # somebody has to be there to fight
-        for name, v in (("size_seg", self.map_size), ("type_seg", self.map_type),
+        for name in ("size_seg", "water_dd"):
+            if hasattr(self, name):
+                getattr(self, name).visible = self.custom is None
+        for name, v in (("size_seg", self.map_size), ("type_seg", self._type_value()),
                         ("res_seg", self.resources), ("weather_seg", self.weather),
                         ("water_dd", self.water)):
             w = getattr(self, name, None)
@@ -1166,7 +1204,7 @@ class NewGameScene(OverlayMenu):
             tg.value = self.fog
         seg = getattr(self, "np_seg", None)
         if seg is not None:
-            seg.options = [(n, str(n)) for n in range(2, mp + 1)]
+            seg.options = [(n, str(n)) for n in range(2 if self.custom is None else mp, mp + 1)]
             seg.rect.w = seg.label_w + 44 * len(seg.options)
             seg.value = self.num_players
         for i, dd in enumerate(self.faction_dds):
@@ -1207,8 +1245,12 @@ class NewGameScene(OverlayMenu):
     def _set_diff(self, v):
         self.difficulty = v
 
+    def _type_value(self):
+        return self.map_type if self.custom is None else ("own", self.custom["name"])
+
     def _set_players(self, n) -> None:
         self.num_players = max(2, min(int(n), self.max_players))
+        self._use_custom()
         self._sync_rows()
         self._map_changed()
 
@@ -1226,8 +1268,12 @@ class NewGameScene(OverlayMenu):
             self._map_changed()
 
     def _set_map_type(self, v):
-        if v in MAP_TYPES:
-            self.map_type = v
+        own = next((d for d in self.own_maps if v == ("own", d["name"])), None)
+        if own is not None or v in MAP_TYPES:
+            self.custom = own
+            self._use_custom()
+            if own is None:
+                self.map_type = v
             self._sync_rows()
             self._map_changed()
 
@@ -1295,13 +1341,15 @@ class NewGameScene(OverlayMenu):
                 "map_size": self.map_size, "map_type": self.map_type,
                 "resources": self.resources, "weather": self.weather,
                 "water": self.water, "seed": seed,
-                "fog_of_war": self.fog, "players": self.players()}
+                "fog_of_war": self.fog, "players": self.players(),
+                **({"custom_map": self.custom} if self.custom is not None else {})}
 
     def start(self) -> None:
         s = self.app.settings
         s.difficulty, s.map_size, s.fog_of_war = self.difficulty, self.map_size, self.fog
         s.resources, s.map_type, s.weather = self.resources, self.map_type, self.weather
         s.water = self.water
+        s.custom_map = self.custom["name"] if self.custom is not None else ""
         s.num_players = self.num_players
         s.ai_slots = [dict({"faction": sl["faction"], "difficulty": sl["difficulty"]},
                            **({"none": True} if sl["none"] else {})) for sl in self.slots[1:]]
@@ -1322,7 +1370,8 @@ class NewGameScene(OverlayMenu):
         mp = self.max_players
         # players header: hint next to the count
         seg = self.np_seg
-        hint = "free-for-all - everybody against everybody" if mp >= MAX_PLAYERS else \
+        hint = "the starts of your own map" if self.custom is not None else \
+            "free-for-all - everybody against everybody" if mp >= MAX_PLAYERS else \
             f"{mp} players max on a {self.map_size} map"
         hx = seg.rect.right + 14
         blit_text(surf, fit_text(hint, L["players_hdr"].right - hx, 14),
@@ -1360,12 +1409,17 @@ class NewGameScene(OverlayMenu):
             else:
                 pygame.draw.circle(surf, (70, 64, 56), (row.x + 13, cy), 10, 1)
                 blit_text(surf, str(i + 1), (row.x + 13, cy), 12, (96, 90, 80), anchor="center")
-                msg = "open - raise the player count" if i < mp else \
+                msg = "this map has no more starts" if self.custom is not None else \
+                    "open - raise the player count" if i < mp else \
                     "more players need a larger map (Medium 4, Large+ 6)"
                 if i == self.num_players or i == mp:
                     blit_text(surf, msg, (row.x + 34, cy), 14, (110, 102, 90), anchor="midleft")
         sep = L["sep"]
         pygame.draw.line(surf, Theme.AMBER_DIM, sep.topleft, sep.topright)
+        if self.custom is not None:
+            draw_set_by_map(surf, L["size_row"], "Map size",
+                            f"{self.map_size.title()} {MAP_SIZES[self.map_size]}", 100)
+            draw_set_by_map(surf, L["water_row"], "Water", "", 80)
         sl = L["seed_label"]
         blit_text(surf, "Seed", (sl.x, sl.centery), 17, Theme.TEXT, anchor="midleft")
         self._draw_preview(surf)
@@ -1376,7 +1430,9 @@ class NewGameScene(OverlayMenu):
         free = self.num_players - 1 - n_ai
         if free:
             parts.append(f"{free} empty start{'s' if free > 1 else ''}")
-        if self.water in WATER_SUMMARY:
+        if self.custom is not None:
+            parts.append(self.custom["name"])
+        elif self.water in WATER_SUMMARY:
             parts.append(WATER_SUMMARY[self.water])
         if self.weather == "sandstorm":
             parts.append("sandstorms")
@@ -1430,6 +1486,9 @@ class NewGameScene(OverlayMenu):
                           anchor="center")
         cap = self.L["caption"]
         text1 = caption(self.map_size, self.map_type, self.num_players)
+        if self.custom is not None:
+            from .custommap import summary
+            text1 = f"{self.custom['name']} - {summary(self.custom)}"
         size1 = 14 if font(14).size(text1)[0] <= cap.w else 13
         blit_text(surf, fit_text(text1, cap.w, size1), cap.center, size1, Theme.TEXT,
                   anchor="center")
@@ -1444,6 +1503,8 @@ class NewGameScene(OverlayMenu):
         blue once the preview is ready, else the level alone, dimmed; ""
         for normal water."""
         from .preview import WATER_CAPTION, water_caption
+        if self.custom is not None:
+            return "", Theme.TEXT_DIM
         if state is None:
             state, val = self.preview_state()
         if state == "ready":

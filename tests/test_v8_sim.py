@@ -210,6 +210,7 @@ def test_a_unit_returns_to_its_post_after_the_target_is_gone(role):
     post = (u.x, u.y)
     e = w.spawn_unit(1, "soldier", T(30) + 4 * TILE, T(30))
     disarm(e)
+    e.hp = e.max_hp = 1e5                    # (the Bastion's machine gun would kill it at once)
     run(w, 0.8)
     assert u.target_id == e.id
     w.cmd_move([e.id], T(58), T(30))         # it flees out of sight

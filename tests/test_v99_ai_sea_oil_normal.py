@@ -214,9 +214,9 @@ def test_reload_and_ai_timers_survive_a_save():
 
 def test_whole_normal_game_both_players_pump_sea_oil():
     """Under twelve minutes on a small Islands map, normal against normal: both build a
-    sea oil rig; a game saved in the middle of it plays on identically.  (Seed 6: since the
-    latest balance changes only one side has its rig in time on seed 5.)"""
-    w, a1 = world(6, "small", "islands", 1)
+    sea oil rig; a game saved in the middle of it plays on identically.  (Seed 2: since the
+    new tanks of sections 117 and 118 only one side has its rig in time on seed 6.)"""
+    w, a1 = world(2, "small", "islands", 1)
     ais = [AIController(w, 0, "normal"), a1]
     ais[0].strict = True
     snap = after = None

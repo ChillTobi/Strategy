@@ -282,10 +282,28 @@ def draw_start_marker(surf: pygame.Surface, pos: Tuple[int, int], radius: int,
 # background generation
 # ---------------------------------------------------------------------------
 
+#: first field of the key of a hand-made map (section 120): (CUSTOM, digest, resources)
+CUSTOM = "custom"
+_SOURCES: "OrderedDict[str, dict]" = OrderedDict()      # digest -> the map's dict
+
+
+def custom_key(d: dict, resources: str = "mid") -> Key:
+    """The cache key of a hand-made map (a checked ``custommap`` dict)."""
+    from .custommap import digest
+    k = digest(d)
+    _SOURCES[k] = d
+    _SOURCES.move_to_end(k)
+    while len(_SOURCES) > 16:
+        _SOURCES.popitem(last=False)
+    return (CUSTOM, k, resources if resources in RESOURCE_LEVELS else "mid")
+
+
 def make_key(seed: int, size, num_players: int, resources: str = "mid",
              map_type: str = "mixed", water: str = "normal") -> Key:
     """Normalised cache key: equal keys always give the same map.  The
     water level is appended only when it is not "normal"."""
+    if seed == CUSTOM:                  # (the three fields of a custom_key)
+        return (seed, size, num_players)
     if isinstance(size, str):
         size = MAP_SIZES.get(size, MAP_SIZES["medium"])
     key = (int(seed), int(size), max(1, min(MAX_PLAYERS, int(num_players))),
@@ -304,6 +322,9 @@ def key_water(key: Key) -> str:
 def _generate(key: Key, cancelled: Optional[Callable[[], bool]] = None) -> GameMap:
     """The map a new game with these options plays on (the newest generator).  Raises
     ``GenerationCancelled`` once ``cancelled()`` is true (asked before each candidate)."""
+    if key[0] == CUSTOM:
+        from .custommap import MapSource
+        return MapSource.from_dict(_SOURCES[key[1]]).build(key[2])
     seed, size, np_, resources, map_type = key[:5]
     return GameMap.generate(seed, size, np_, resources=resources, map_type=map_type,
                             water=key_water(key), generator=GENERATOR_VERSION,

@@ -126,7 +126,7 @@ def duel_fire():
 def duel_medium():
     """normal vs normal on a medium map (Raiders vs Coalition), 28 simulated
     minutes (a normal AI plans the launcher after ``launcher_after`` +
-    ``launcher_wait`` = 18 min, then has to pay for it and a missile).  Seed
+    ``launcher_wait`` = 13 min, then has to pay for it and a missile).  Seed
     14: with the AI counter-fire (section 13, muzzle flash) the Raiders kill
     the Coalition's sniper early on seed 11, and its economy collapses
     before it can afford a missile.  28 minutes since the balance tweaks
@@ -833,3 +833,14 @@ def test_stale_faction_jobs_never_crash_the_ai(faction):
     ai.wave = []
     ai._drive_siege([])                     # (a stale siege ends at once)
     assert ai.siege is None
+
+
+def test_the_launcher_comes_before_a_second_upgrade():
+    """Normal and hard save for the launcher right after the science center (section 88)."""
+    from wasteland import ai as ai_mod
+    for diff in ("normal", "hard"):
+        p = ai_mod.PROFILES[diff]
+        assert p["missile_first"] and p["missile_save"]
+        assert 0 < p["launcher_after"] + p["launcher_wait"] - p["science_after"] <= 240
+    assert ai_mod.LAUNCHER_FIRST_UPGRADES == 1
+    assert not ai_mod.PROFILES["easy"].get("missile_first")

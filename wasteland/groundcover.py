@@ -530,7 +530,9 @@ _SHORE = ((0.16, "reeds"), (0.14, "lush"), (0.07, "green"), (0.04, "boulders"))
 def place(m, rng: random.Random, blocked, n_variants: Dict[str, int]) -> List[tuple]:
     """Scatter the scenery: ``(kind, variant, world x, world y)`` in px.
 
-    ``blocked(x, y, i)`` says which tiles stay clear (starts, compounds, rails, rims)."""
+    ``blocked(x, y, i)`` says which tiles stay clear (starts, compounds, rails, rims).
+    On a hand-made map (section 120) every tile has its own random stream: a change to the
+    map in the editor then only changes the ground around it."""
     w, h, t = m.width, m.height, m.tiles
     wet = (WATER, BRIDGE)
     out = []
@@ -548,10 +550,13 @@ def place(m, rng: random.Random, blocked, n_variants: Dict[str, int]) -> List[tu
     # plants grow in patches
     g, gw = 6, w // 6 + 2
     lush = [rng.random() for _ in range(gw * (h // g + 2))]
+    own = rng.randrange(1 << 30) << 20 if getattr(m, "custom", None) is not None else None
     for y in range(h):
         for x in range(w):
             i = y * w + x
             tt = t[i]
+            if own is not None:
+                rng.seed(own | i)
             r = rng.random()
             if tt in wet:
                 if r < 0.05 and any(tile(x + a, y + b) in (SAND, DIRT, ROCK) for a, b in

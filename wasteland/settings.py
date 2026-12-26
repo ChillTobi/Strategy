@@ -146,6 +146,8 @@ class UserSettings:
     map_type: str = "mixed"
     weather: str = "clear"
     water: str = "normal"
+    #: name of the hand-made map of the last setup (section 120), "" = a generated one
+    custom_map: str = ""
     #: players in the last New Game setup (human included)
     num_players: int = 2
     #: the computer players of the last setup: [{"faction", "difficulty"}, ...]
@@ -207,6 +209,8 @@ class UserSettings:
                 return None
             v = "".join(ch for ch in v if ch.isprintable()).strip()
             return (v[:16] or None) if name == "player_name" else v[:40]
+        if name == "custom_map":
+            return v[:80] if isinstance(v, str) else None
         if name == "resources":
             return v if isinstance(v, str) and v in RESOURCE_LEVELS else None
         if name == "map_type":

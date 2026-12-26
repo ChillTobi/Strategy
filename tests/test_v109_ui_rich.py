@@ -112,7 +112,8 @@ def test_lobby_offers_every_map_type(home, res):
 
 def test_another_version_cannot_join(monkeypatch):
     # every computer generates the map itself: raise net.PROTO with the generator
-    assert (GENERATOR_VERSION, net.PROTO) == (8, 2)
+    # (3: hand-made maps travel whole, section 120)
+    assert (GENERATOR_VERSION, net.PROTO) == (8, 3)
     h = net.HostSession("Game", "Host", port=0, discovery_port=47993)
     try:
         monkeypatch.setattr(net, "PROTO", 1)

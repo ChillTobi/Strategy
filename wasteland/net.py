@@ -37,16 +37,17 @@ import time
 import zlib
 from typing import Dict, List, Optional, Tuple
 
-from . import netcrypto
+from . import custommap, netcrypto
 from .data import STATS_ID
 from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPES, RESOURCE_LEVELS, WATER_LEVELS,
                        WEATHERS, max_players)
 
 #: version of the protocol *and* of what every computer computes for itself: the map
 #: travels as its options only (each side generates it), so a new map generator needs a new
-#: number here (2: map generator 8, section 109).  Another version cannot join and is not
+#: number here (2: map generator 8, section 109; 3: hand-made maps, section 120, which the
+#: host sends whole).  Another version cannot join and is not
 #: listed in the game browser.
-PROTO = 2
+PROTO = 3
 GAME_PORT = 47623
 DISCOVERY_PORT = 47624
 #: simulation ticks per lockstep turn (30 Hz: 3 ticks = 0.1 s)
@@ -301,6 +302,8 @@ class Session:
         self.player_name = clean_name(player_name)
         self.lobby: dict = {"name": "", "options": default_options(), "slots": []}
         self.my_slot = 0
+        #: the hand-made map the lobby is set to (section 120): a checked custommap dict
+        self.custom_map: Optional[dict] = None
         #: things for the UI: ("chat", name, text) / ("info", text) /
         #: ("error", text) / ("start", info) / ("gchat", pid, scope, text) /
         #: ("ping", pid, x, y, kind) / ("left", pid) / ("sync", turn, doc)
@@ -456,7 +459,8 @@ class HostSession(Session):
                 "difficulty": None}
 
     def _resize_slots(self) -> None:
-        n = max_players(self.lobby["options"]["map_size"])
+        own = self.lobby["options"].get("custom_map")
+        n = own["players"] if own else max_players(self.lobby["options"]["map_size"])
         slots = self.lobby["slots"]
         while len(slots) < n:
             slots.append({"kind": "open", "name": "", "cid": None, "faction": "random",
@@ -480,10 +484,47 @@ class HostSession(Session):
             if p.joined:
                 p.conn.send({"t": "info", "text": text})
 
+    def set_custom_map(self, d: Optional[dict]) -> bool:
+        """Host: play on a hand-made map (a checked ``custommap`` dict; None: on a generated
+        one again).  False if more people are seated than it has starts."""
+        if self.in_game:
+            return False
+        o = self.lobby["options"]
+        if d is None:
+            if o.pop("custom_map", None) is None:
+                return True
+            self.custom_map = None
+        else:
+            if sum(1 for s in self.lobby["slots"] if s["kind"] == "human") > len(d["starts"]):
+                return False
+            self.custom_map = d
+            o["map_size"], o["map_type"] = custommap.size_name(d["size"]), d["map_type"]
+            o["custom_map"] = {"id": custommap.digest(d), "name": d["name"], "size": d["size"],
+                               "players": len(d["starts"])}
+            for p in self.peers.values():
+                if p.joined:
+                    p.conn.send({"t": "map", "map": d})
+        # (a player on a slot that goes moves up)
+        slots = self.lobby["slots"]
+        n = len(d["starts"]) if d else len(slots)
+        for i in range(n, len(slots)):
+            if slots[i]["kind"] == "human":
+                j = next(j for j in range(n) if slots[j]["kind"] != "human")
+                slots[j], slots[i] = slots[i], slots[j]
+                for p in self.peers.values():
+                    if p.slot == i:
+                        p.slot = j
+        self._resize_slots()
+        self._last_size = o["map_size"]
+        self._lobby_changed()
+        return True
+
     def set_option(self, key: str, value) -> None:
         if self.in_game:
             return
         o = self.lobby["options"]
+        if key in ("map_size", "map_type", "water") and "custom_map" in o:
+            self.set_custom_map(None)
         if key in _OPTION_VALUES and value in _OPTION_VALUES[key]:
             o[key] = value
         elif key == "fog_of_war":
@@ -559,12 +600,14 @@ class HostSession(Session):
         if not ok or self.in_game:
             return False
         players = []
-        for s in self.lobby["slots"]:
+        for i, s in enumerate(self.lobby["slots"]):
             if s["kind"] not in ("human", "ai"):
                 continue
             players.append({"name": s["name"], "faction": s["faction"], "team": s["team"],
                             "ai": s["kind"] == "ai", "difficulty": s["difficulty"],
                             "cid": s["cid"]})
+            if "custom_map" in self.lobby["options"]:
+                players[-1]["start"] = i        # (closed slots leave their start empty)
         # teams are renumbered 0.. in the order they first appear
         order: List[int] = []
         for p in players:
@@ -690,6 +733,8 @@ class HostSession(Session):
             peer.name, peer.slot, peer.joined = name, free, True
             slots[free] = self._human_slot(name, peer.cid, slots[free]["team"])
             conn.send({"t": "welcome", "slot": free, "name": name})
+            if self.custom_map is not None:
+                conn.send({"t": "map", "map": self.custom_map})
             self._system(f"{name} joined")
             self._lobby_changed()
             return
@@ -921,6 +966,12 @@ class ClientSession(Session):
             self.state = "lobby"
         elif t == "refused":
             self._fail(str(m.get("why") or "The host refused the connection")[:80])
+        elif t == "map" and self.state == "lobby":
+            try:
+                self.custom_map = custommap.checked(m.get("map"))
+            except custommap.MapError:
+                self.conn.close()
+                self._fail("The host's map cannot be used")
         elif t == "lobby" and isinstance(m.get("lobby"), dict):
             self.lobby = m["lobby"]
             self.my_slot = int(m.get("slot") or 0)

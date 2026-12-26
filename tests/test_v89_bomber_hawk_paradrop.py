@@ -364,6 +364,73 @@ def test_ai_runs_over_a_group_with_the_right_load():
     assert ai2.fb_stats == ai.fb_stats and ai2.fb_ids == ai.fb_ids
 
 
+def flying_bomber(foes, defenders=()):
+    """An AI Fire Bomber in the air near its base and enemies in sight at the map's centre."""
+    w, ai, _mb, af = ai_world()
+    b = w.spawn_unit(1, "bomber", af.x, af.y)
+    gunship.on_spawn(w, b, af)
+    fx, fy = w.map.width * TILE / 2, w.map.height * TILE / 2
+    eye = w.spawn_unit(1, "buggy", fx - 5 * TILE, fy)
+    eye.weapons = []
+    out = [w.spawn_unit(0, r, fx, fy + k * TILE) for k, r in enumerate(foes)]
+    out += [w.spawn_unit(0, r, fx + TILE, fy + k * TILE) for k, r in enumerate(defenders)]
+    for m in out:
+        m.hold_fire = True
+    w.update(SIM_DT)
+    ai._think_intel()
+    return w, ai, b, out
+
+
+def test_ai_bomber_risk_follows_the_defenders_weapons():
+    w, ai, b, _ = flying_bomber(["soldier"] * 5)
+    x, y = w.map.width * TILE / 2, w.map.height * TILE / 2
+    calm = ai._plane_risk(b, x, y, ai._air_guns(b))
+    assert ai._fire_bomber_target(b, False) is not None
+    w, ai, b, _ = flying_bomber(["soldier"] * 5, ["rocket_soldier"] * 8)
+    assert ai._plane_risk(b, x, y, ai._air_guns(b)) > calm + 0.3
+    assert ai._fire_bomber_target(b, False) is None         # it would not come back
+
+
+def test_ai_bomber_accepts_more_risk_the_longer_it_waits():
+    from wasteland import ai as rules
+    w, ai, b, _ = flying_bomber([])
+    ai.fb_wait_t = None
+    calm = ai._bomber_limit()
+    ai.fb_wait_t = ai.time - 2 * rules.BOMB_PATIENCE
+    assert ai._bomber_limit() == pytest.approx(calm * (1.0 + rules.BOMBER_PATIENCE))
+
+
+def test_ai_bomber_does_not_fly_out_for_a_single_soldier_or_truck():
+    w, ai, b, _ = flying_bomber(["cannon_truck"])
+    assert ai._fire_bomber_target(b, False) is None
+    w, ai, b, _ = flying_bomber(["cannon_truck"] * 2)
+    assert ai._fire_bomber_target(b, False) is not None
+
+
+def test_ai_bomber_leads_a_moving_group():
+    w, ai, b, men = flying_bomber(["soldier"] * 5)
+    x0, y0 = ai._fire_bomber_target(b, False)[:2]
+    for m in men:
+        m.moving, m.angle = True, 0.0
+    x1, y1 = ai._fire_bomber_target(b, False)[:2]
+    assert x1 > x0 + TILE and abs(y1 - y0) < 1.0
+
+
+def test_ai_bomber_aims_anew_but_never_behind_itself():
+    w, ai, b, men = flying_bomber(["soldier"] * 5)
+    x, y = ai._fire_bomber_target(b, False)[:2]
+    b.gs_state = gunship.AIR
+    b.x, b.y = x - 20 * TILE, y
+    b.angle = 0.0
+    assert w.cmd_bomber_run([b.id], "barrels", x - 5 * TILE, y, 0.0)
+    ai._reaim_bomber(b, False)
+    assert math.hypot(b.gs_run_pos[0] - x, b.gs_run_pos[1] - y) < TILE
+    b.angle = math.pi                       # the group is behind it: no turn among the enemies
+    assert w.cmd_bomber_run([b.id], "barrels", x - 5 * TILE, y, 0.0)
+    ai._reaim_bomber(b, False)
+    assert abs(b.gs_run_pos[0] - (x - 5 * TILE)) < 1.0
+
+
 def test_ai_wants_no_heliport_but_an_airfield_and_a_bomber():
     w, ai, _mb, af = ai_world("hard")
     from collections import Counter
