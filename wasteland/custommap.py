@@ -605,8 +605,9 @@ class MapSource:
         return all(g[yy * n + xx] not in (WATER, MOUNTAIN) and not self.levels[yy * n + xx]
                    for xx, yy in ends)
 
-    def find_bridge(self, x: int, y: int, wide: int = 2) -> Optional[tuple]:
-        """The shortest bridge over the water at (x, y), None = none fits."""
+    def find_bridge(self, x: int, y: int, wide: int = 2, high: Optional[bool] = None) -> Optional[tuple]:
+        """The shortest bridge over the water at (x, y), None = none fits.  ``high``: ships pass
+        under it (None: from its length, as on generated maps)."""
         n, g = self.size, self.ground
         if not (0 < x < n - 1 and 0 < y < n - 1) or g[y * n + x] != WATER:
             return None
@@ -621,13 +622,13 @@ class MapSource:
             span = a + b + 1
             if span > BRIDGE_MAX_LEN:
                 continue
-            high = int(mapgen.bridge_default_high("river", span))
+            up = int(mapgen.bridge_default_high("river", span) if high is None else high)
             x0, y0 = x - dx * a, y - dy * a
             for k, off in ((wide, 0), (wide, -1), (1, 0)):
                 r = (x0, y0 + off, span, k) if along else (x0 + off, y0, k, span)
-                if self._bridge_stands((*r, along, high)):
+                if self._bridge_stands((*r, along, up)):
                     if best is None or span < max(best[2:4]):
-                        best = (*r, along, high)
+                        best = (*r, along, up)
                     break
         return best
 

@@ -81,16 +81,6 @@ class Inset(QFrame):
     """A dark field sunk into the metal."""
 
 
-class Title(QLabel):
-    """Title strip with the amber line below it."""
-
-    def paintEvent(self, ev):
-        super().paintEvent(ev)
-        p = QPainter(self)
-        p.setPen(QColor(*Theme.AMBER_DIM))
-        p.drawLine(8, self.height() - 6, self.width() - 9, self.height() - 6)
-
-
 class MetalButton(QPushButton):
     """The big buttons of the menus: metal with four rivets."""
 
@@ -158,8 +148,6 @@ def stylesheet() -> str:
 * {{ font-family: "DejaVu Sans", "Liberation Sans", Arial, Helvetica; font-size: 13px; color: {text}; }}
 QMainWindow, QDialog, QMessageBox {{ background: {panel_dark}; }}
 QToolTip {{ background: {panel_dark}; color: {text}; border: 1px solid {amber_dim}; padding: 5px; }}
-Title {{ background: {inset}; border: 1px solid {panel_light}; color: {amber}; font-size: 21px;
-        font-weight: bold; padding-bottom: 4px; }}
 Inset {{ background: {inset}; border: 1px solid; border-color: {edge_lo} {panel_light} {panel_light} {edge_lo}; }}
 QLabel#dim, QLabel#help {{ color: {text_dim}; }}
 QLabel#help {{ font-size: 11px; }}
@@ -176,6 +164,10 @@ QPushButton:pressed {{ background: {panel_dark}; }}
 QPushButton:disabled {{ color: {text_disabled}; }}
 QPushButton#go {{ color: {amber}; font-size: 16px; }}
 QPushButton#go:disabled {{ color: {text_disabled}; }}
+QPushButton#menu {{ background: transparent; border: 1px solid transparent; padding: 5px 13px; }}
+QPushButton#menu:hover:enabled, QPushButton#menu:focus {{ background: {panel}; border-color: {amber_dim}; color: {amber_glow}; }}
+QPushButton#menu:pressed {{ background: {rust_dark}; }}
+QFrame#line {{ background: {panel_light}; border: none; }}
 QPushButton[seg="true"] {{ background: {inset}; border: 1px solid {panel_light}; color: {text_dim};
         font-weight: normal; padding: 7px 16px; }}
 QPushButton[seg="true"]:hover, QPushButton[seg="true"]:focus {{ color: {text}; }}

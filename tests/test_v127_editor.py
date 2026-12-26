@@ -211,10 +211,11 @@ def win(home, monkeypatch):
 
 def test_two_parts_and_their_buttons(win):
     win.show_kind("weapons")
-    assert win.sections.isVisible() and win.default_b.isVisible() and win.as_b.isVisible() and not win.new_b.isVisible()
+    assert win.sections.isVisible() and win.default_b.isEnabled() and not win.new_b.isEnabled() \
+        and not win.try_b.isEnabled()
     win.show_part("maps")
-    assert not win.sections.isVisible() and win.new_b.isVisible() and win.load_b.isVisible() \
-        and not win.default_b.isVisible()
+    assert not win.sections.isVisible() and win.new_b.isEnabled() and win.try_b.isEnabled() \
+        and not win.default_b.isEnabled()
     win.show_part("stats")
     assert win.kind == "weapons"
 
@@ -267,3 +268,109 @@ def test_placing_in_the_window(win):
     assert m.doc.src.size == 64 == m.view.map.width == m.size_c.currentData() and "UNDO" in win.status.text()
     win.undo()
     assert m.doc.src.size == 96 == m.view.map.width and len(m.doc.src.units) == 1
+
+
+def test_the_menu_is_above_everything(win):
+    from PySide6.QtCore import QPoint
+    row = (win.new_b, win.load_b, win.save_b, win.as_b, win.default_b, win.undo_b, win.redo_b, win.try_b)
+    for part in ("stats", "maps"):
+        win.show_part(part)
+        win.maps._hover(-99, -99)
+        win.grab()
+        at = [b.mapTo(win, QPoint(0, 0)) for b in row]
+        assert all(b.isVisible() for b in row) and [p.x() for p in at] == sorted(p.x() for p in at)
+        assert max(p.y() for p in at) + row[0].height() < win.part_group.buttons()[0].mapTo(win, QPoint(0, 0)).y()
+        assert win.minimumSizeHint().width() <= 1200 and win.minimumSizeHint().height() <= 700, part
+
+
+def test_the_tabs_beside_the_map(win):
+    win.show_part("maps")
+    m = win.maps
+    assert m.tool == "sand" and m.list["unit"].currentItem() is None and m.list["unit"].count() == len(cm.UNIT_ROLES)
+    m.list["unit"].setCurrentRow(3)                             # a click in the list chooses the tool
+    assert m.tool == "unit" and m._opt() == (cm.UNIT_ROLES[3], 0) and not m.tool_b["sand"].isChecked()
+    m._set_owner(1)
+    assert m._opt() == (cm.UNIT_ROLES[3], 1) and m.list["unit"].currentRow() == 3
+    m.tab_group.buttons()[0].click()                            # the map's own card; the tool stays
+    assert m.mini.isVisible() and not m.lists.isVisible() and m.tool == "unit"
+    m.tab_group.buttons()[3].click()
+    assert m.tool == "landmark" and m.turn_b.isVisible() and not m.owner_box.isVisible()
+    m.list["landmark"].setCurrentRow(3)
+    m._turn()
+    m._press(40, 40)
+    assert [tuple(it)[0] for it in m.doc.src.landmarks] == ["station"]
+    m.choose("water")
+    assert m.list["landmark"].isVisible() and m.list["landmark"].currentItem() is None and m.tool_b["water"].isChecked()
+
+
+def test_right_click_and_escape_cancel(win):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    win.show_part("maps")
+    m, v = win.maps, win.maps.view
+    m.doc.stamp("ruin", 60, 60, (3, 3))
+    m._done(True)
+    before = m.doc.src.state()
+    left, right = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton
+
+    def at(x, y):
+        return QPoint(round(((x + 0.5) * 32 - v.x) * v.zoom), round(((y + 0.5) * 32 - v.y) * v.zoom))
+    m._set_role("building", "concrete_wall")
+    for tool in ("water", "erase", "rail", "building", "move"):
+        for how in ("right", "esc", None):
+            m.choose(tool)
+            a, b = (at(60, 60), at(70, 60)) if tool in ("move", "erase") else (at(30, 30), at(40, 30))
+            QTest.mousePress(v, left, pos=a)
+            QTest.mouseMove(v, b)
+            if how == "right":
+                QTest.mouseClick(v, right, pos=b)
+            elif how == "esc":
+                QTest.keyClick(v, Qt.Key.Key_Escape)
+            QTest.mouseMove(v, at(35, 35) if how else b)
+            QTest.mouseRelease(v, left, pos=b)
+            for _ in range(3):
+                QApplication.processEvents()
+            if how:
+                assert m.doc.src.state() == before and not v.wet and "Cancelled" in win.status.text(), (tool, how)
+            elif tool != "building":            # (that player has no start)
+                assert m.doc.src.state() != before, tool
+                win.undo()
+            assert m.doc.src.state() == before
+    x = v.x
+    v.set_zoom(1.0)
+    v.centre(48, 48)
+    x = v.x
+    QTest.mousePress(v, right, pos=QPoint(200, 200))            # otherwise the right button moves the map
+    QTest.mouseMove(v, QPoint(150, 200))
+    QTest.mouseRelease(v, right, pos=QPoint(150, 200))
+    assert v.x == x + 50
+
+
+def test_a_map_is_saved_under_another_name(win, monkeypatch):
+    win.show_part("maps")
+    m = win.maps
+    m.doc.stamp("start", 14, 20)
+    m.choose("unit")
+    assert not m.save() and m.name.isVisible()                  # (it needs a name first)
+    assert m.save_as("One") and m.save_as("Two")
+    assert sorted(os.path.basename(p) for p in map(cm.file_for, ("One", "Two")) if os.path.exists(p)) == [
+        "One.json", "Two.json"] and m.doc.src.name == "Two" and not m.doc.dirty
+    monkeypatch.setattr(win, "ask", lambda *a: False)
+    assert not m.save_as("One") and m.doc.src.name == "Two" and not m.doc.dirty and not m.save_as("  ")
+
+
+def test_high_and_low_bridges(win):
+    win.show_part("maps")
+    m = win.maps
+    m.doc.paint("water", cm.tiles_of((0, 40, 96, 3)))
+    m._done(m.doc.end())
+    for tool, x in (("bridge_high", 20), ("bridge_low", 50)):
+        m.choose(tool)
+        m._press(x, 41)
+    assert sorted((b[0] // 10, b[5]) for b in m.doc.src.bridges) == [(2, 1), (5, 0)]
+    g = m.doc.src.build()
+    assert [g.ship_blocked(x, 41) for x in (20, 50)] == [False, True]
+    m._press(20, 41)                                            # the other kind takes its place
+    assert sorted((b[0] // 10, b[5]) for b in m.doc.src.bridges) == [(2, 0), (5, 0)]
+    assert cm.MapSource.from_dict(m.doc.src.to_dict()).bridges == m.doc.src.bridges

@@ -1042,6 +1042,7 @@ hard (each computer player by its own difficulty). Otherwise it plays by the sam
 ## Editor
 
 One program with two parts: **UNITS** (sections Units, Buildings, Weapons and Upgrades) and **MAPS**.
+The menu at the top (NEW, LOAD, SAVE, SAVE AS, DEFAULT, UNDO, REDO, TRY IT) is for the part that is shown.
 
 Start `editor/start.sh` (Linux) or `editor\start.bat` (Windows). The first start installs PySide6
 (Qt) into the game's `.venv`; the game itself does not need it. Or by hand:
@@ -1071,14 +1072,18 @@ The **MAPS** page shows the map exactly as the game draws it.
 * **NEW** starts from a generated map (type, water, players, seed) or from empty sand; **LOAD** lists your maps
   and those that come with the game (your changes to one of them are saved as your own copy).
 * Pick a tool on the left and paint: ground, water, fords, mountains, scenery, plateaus with ramps. Objects are
-  starts, oil fields (normal, deep, rich, and sea oil on water), oil barrels, ruins, landmarks, bridges and railways.
+  starts, oil fields (normal, deep, rich, and sea oil on water), oil barrels, ruins, landmarks, railways and bridges:
+  ships pass under a **High bridge**, a **Low bridge** stops them while it stands.
   **Move** drags an object, **Erase** removes objects, scenery, ramps and rails.
-* **Building** and **Unit** give a player something from the beginning: choose the player (the number of the start)
-  and the unit or building in the list, then click on the map. Walls are drawn by dragging, oil rigs snap to their
+* The panel on the right has the tabs **Map** (name, size, small map, check), **Units**, **Buildings** and
+  **Landmarks**: choose something in one of the lists, then click on the map. Units and buildings are there from the beginning, for the player you choose above the list
+  (the number of the start). Walls are drawn by dragging, oil rigs snap to their
   field, planes start on the player's airfield. What the player's faction does not have is left out in the game.
+* **SAVE AS** saves the map under another name; the old one stays.
 * **SIZE** (top right) changes the size of the map. The middle stays the middle, and a smaller map loses its edges.
 * **Symmetry** 2 or 4 repeats every change on the opposite side or in all four corners, which keeps a map fair.
-* Mouse wheel: zoom. Right mouse button or arrow keys: move the map. `[` and `]`: brush size, `R`: turn a
+* Mouse wheel: zoom. Right mouse button or arrow keys: move the map. While you draw or move something,
+  a right click or `Esc` cancels it. `[` and `]`: brush size, `R`: turn a
   landmark, `G`: grid.
 * **CHECK** lists what is wrong or unfair (no way between two starts, uneven oil, too little room). Click a line to
   go there. You can save at any time, but the game only offers maps with at least two starts.

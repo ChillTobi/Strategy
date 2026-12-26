@@ -6939,3 +6939,11 @@ with one of them is written as format 2, which older versions refuse; all others
 - With symmetry, a copy belongs to the player whose start is the copy of the owner's start; without one it is left out.
 
 Tests: `tests/test_v127_editor.py`.
+
+**Layout** (later request). NEW, LOAD, SAVE, SAVE AS, DEFAULT, UNDO, REDO and TRY IT are a menu strip above UNITS and
+MAPS (`EditorWindow._menu`), always in the same places: NEW and TRY IT are grey for values, DEFAULT for maps. Units, buildings and
+landmarks are tools too, but are chosen on the right (`PLACE`, `MapPage._side_panel`): one panel of stacked cards with
+the tabs Map, Units, Buildings and Landmarks. "Map !" says that CHECK found something.
+The tools `bridge_high` and `bridge_low` set the height of a bridge (section 32), which before came from its length.
+A right click or Esc while the left button is held gives up a stroke or a move (`MapView.canceled`,
+`MapPage.cancel`, `MapDocument.cancel`): the map goes back to the state of the last undo step.
