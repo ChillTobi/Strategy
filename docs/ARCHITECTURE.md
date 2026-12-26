@@ -6822,3 +6822,38 @@ in `editor/requirements.txt`); the game never imports it.
   where the other faction's version has it.
 
 Tests: `tests/test_v119_editor.py` (the window tests are skipped without PySide6).
+
+## 120. Hand-made maps and the map editor
+
+Request: a map editor in the unit editor. The program is now called "Editor"; maps are its fifth page.
+
+**In the game** (`wasteland/custommap.py`, no Qt):
+
+- `MapSource` is what a map file holds: the ground, levels, ramps, scenery and fords as rows of letters and the
+  objects (starts, oil, barrels, ruins, landmarks, bridges, rails) as lists. The ground is the one *under* the
+  objects, so removing one leaves no hole. `build(resources)` makes the `GameMap`; it only depends on the file and
+  the resources, so every computer gets the same map. `from_map` turns a generated map into a source.
+- `tidy()` drops what cannot stand (order: starts, oil, landmarks, bridges, ruins, barrels) and is applied to every
+  source that is read. `from_dict` refuses anything else with a `MapError`: map files and the host's map are
+  foreign data.
+- `check(map)` lists errors and warnings (ways between the starts, oil, room, evenness).
+- Files: `~/.wasteland_command/maps/*.json`. `available()` lists the ones with two starts or more.
+- `GameMap.custom` holds the source; saves store it, with `generator` = `SAVE_MARK` so that older versions refuse
+  the save.
+- New Game: option `custom_map` (the whole dict); size, water and number of starts come from the map. Players get
+  their start through `"start"`, like with empty slots (section 116).
+- Multiplayer: the host sends the map (`{"t": "map", "map": ...}`) when it chooses one and to everybody who joins;
+  the options only name it. `net.PROTO` is 3.
+
+**In the editor**: `mapdoc.py` (no Qt: brushes, stamps, symmetry, undo by whole states, files), `mapview.py` (the
+canvas) and `mappage.py` (tools, dialogs, checks).
+
+- The canvas draws with the game's `TerrainRenderer` and `SpriteBank`. Its textures are kept between versions of a
+  map, and only the chunks near a change are drawn again, a few per event loop turn. During a stroke the tiles are
+  only tinted; the real picture comes when the mouse button is released.
+- On hand-made maps every tile rolls its small decoration (craters, plants, wrecks) from its own random stream, so
+  a change leaves the rest of the ground alone. Generated maps look as before.
+- A symmetric change turns the tiles and the object's rect by quarters. Landmarks take the nearest layout they have.
+- TRY IT starts `main.py --quickstart coalition --map FILE` on a temporary file.
+
+Tests: `tests/test_v120_custom_maps.py`, `tests/test_v120_map_editor.py` (its window tests need PySide6).

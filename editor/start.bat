@@ -1,5 +1,5 @@
 @echo off
-rem Start the unit editor from the game's virtual environment (.venv).
+rem Start the editor from the game's virtual environment (.venv).
 rem Installs the game and the editor's PySide6 first if they are missing.
 setlocal
 
@@ -36,7 +36,7 @@ exit /b 0
 
 :failed
 echo.
-echo The unit editor could not be started - see the messages above.
+echo The editor could not be started - see the messages above.
 echo If the installation was interrupted, run install.bat again.
 pause
 popd 2>nul

@@ -9,7 +9,7 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, QSortFilterP
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
-                               QScrollArea, QSplitter, QStyledItemDelegate, QTableView, QVBoxLayout,
+                               QScrollArea, QSplitter, QStackedWidget, QStyledItemDelegate, QTableView, QVBoxLayout,
                                QWidget)
 
 from wasteland.data import FACTIONS, FACTION_IDS
@@ -17,10 +17,12 @@ from wasteland.stats import StatsError
 
 from . import fields, look, texts
 from .look import Inset, MetalButton, MetalPanel, Theme, Title
+from .mappage import MapPage
 from .model import CLASSES, MISSING, PLACE_FIELDS, Conflict, Document, fields_of, new_part, number_text, \
     parse_number
 
-KINDS = (("units", "UNITS"), ("buildings", "BUILDINGS"), ("weapons", "WEAPONS"), ("upgrades", "UPGRADES"))
+KINDS = (("units", "UNITS"), ("buildings", "BUILDINGS"), ("weapons", "WEAPONS"), ("upgrades", "UPGRADES"),
+         ("maps", "MAPS"))
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 PLACE_ROLE = Qt.ItemDataRole.UserRole + 2
 
@@ -192,7 +194,7 @@ class EditorWindow(QMainWindow):
         self.all_fields = False
         self._rows: Dict[tuple, tuple] = {}     # path -> (label, editor, reset button)
         self._last: Dict[tuple, tuple] = {}     # (kind, faction) -> last chosen entry
-        self.setWindowTitle("Wasteland Command - Unit Editor")
+        self.setWindowTitle("Wasteland Command - Editor")
         self.setStyleSheet(look.stylesheet())
         self.resize(1460, 860)
         self._build()
@@ -224,7 +226,7 @@ class EditorWindow(QMainWindow):
         main = QVBoxLayout(plate)
         main.setContentsMargins(16, 14, 16, 14)
         main.setSpacing(10)
-        title = Title("UNIT EDITOR", alignment=Qt.AlignmentFlag.AlignCenter)
+        title = Title("EDITOR", alignment=Qt.AlignmentFlag.AlignCenter)
         title.setFixedHeight(42)
         main.addWidget(title)
 
@@ -243,7 +245,11 @@ class EditorWindow(QMainWindow):
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(12)
         split.setChildrenCollapsible(False)
-        main.addWidget(split, 1)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(split)
+        main.addWidget(self.pages, 1)
+        self.maps = MapPage(self)
+        self.pages.addWidget(self.maps)
 
         left = QWidget()
         lay = QVBoxLayout(left)
@@ -351,6 +357,10 @@ class EditorWindow(QMainWindow):
                            (QKeySequence.StandardKey.Find, self.search.setFocus)):
             QShortcut(QKeySequence(keys), self, activated=slot)
 
+    def page(self):
+        """What UNDO, REDO and SAVE are about: the map page or this window (the stats)."""
+        return self.maps if self.kind == "maps" else self
+
     # -- names and worked out values -------------------------------------------
     def name_for(self, path, value) -> str:
         """Name of what a field's value stands for (a building role, a weapon ...)."""
@@ -417,7 +427,13 @@ class EditorWindow(QMainWindow):
             b.setChecked(b.key == kind)
         for b in self.faction_group.buttons():
             b.setChecked(b.key == self.faction)
-        self.faction_box.setVisible(kind != "weapons")
+        self.faction_box.setVisible(kind not in ("weapons", "maps"))
+        self.list_b.setVisible(kind != "maps")
+        self.pages.setCurrentIndex(int(kind == "maps"))
+        if kind == "maps":
+            self.maps.enter()
+            return
+        self.refresh()
         self.every.setVisible(kind != "weapons")
         self.every_label.setVisible(kind != "weapons")
         last = self._last.get((kind, self.faction))
@@ -672,10 +688,16 @@ class EditorWindow(QMainWindow):
         QTimer.singleShot(0, lambda: self.show_entry(self.place, keep=True))
 
     def undo(self) -> None:
+        if self.kind == "maps":
+            self.maps.undo()
+            return
         self.flush()
         self._step(self.doc.undo())
 
     def redo(self) -> None:
+        if self.kind == "maps":
+            self.maps.redo()
+            return
         self.flush()
         self._step(self.doc.redo())
 
@@ -737,6 +759,9 @@ class EditorWindow(QMainWindow):
 
     def refresh(self) -> None:
         """After a change: list, marks, buttons and the check of the whole."""
+        if self.kind == "maps":
+            self.maps.refresh()
+            return
         self.table.refresh()
         self._head()
         self._marks()
@@ -765,6 +790,9 @@ class EditorWindow(QMainWindow):
         return box.clickedButton() is y
 
     def save(self, overwrite: bool = False) -> bool:
+        return self.maps.save() if self.kind == "maps" else self.save_stats(overwrite)
+
+    def save_stats(self, overwrite: bool = False) -> bool:
         self.flush()
         if not self.doc.dirty:
             return True
@@ -773,7 +801,7 @@ class EditorWindow(QMainWindow):
         except Conflict as e:
             if self.ask("Changed on disk", f"{e} was changed by another program since the editor read it.\n\n"
                         "Saving replaces those changes with yours.", "REPLACE IT"):
-                return self.save(True)
+                return self.save_stats(True)
             return False
         except (StatsError, OSError) as e:
             self.refresh()
@@ -785,15 +813,25 @@ class EditorWindow(QMainWindow):
 
     def closeEvent(self, ev):
         self.flush()
-        if not self.doc.dirty:
+        self.maps.flush()
+        what = [f"{len(self.doc.changes())} changed values"] if self.doc.dirty else []
+        if self.maps.dirty:
+            what.append(f"the map \"{self.maps.doc.src.name or 'without a name'}\"")
+        if not what:
             ev.accept()
             return
         box = QMessageBox(self)
         box.setWindowTitle("Unsaved changes")
-        box.setText(f"{len(self.doc.changes())} changes are not saved yet.")
+        box.setText("Not saved yet: " + " and ".join(what) + ".")
         save = box.addButton("SAVE", QMessageBox.ButtonRole.AcceptRole)
         drop = box.addButton("DISCARD", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("CANCEL", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         b = box.clickedButton()
-        ev.setAccepted(b is drop or (b is save and self.save()))
+        ok = b is drop
+        if b is save:
+            ok = not self.doc.dirty or self.save_stats()
+            if ok and self.maps.dirty:
+                self.show_kind("maps")
+                ok = self.maps.save()
+        ev.setAccepted(ok)

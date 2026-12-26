@@ -1,5 +1,5 @@
 #!/bin/sh
-# Start the unit editor from the game's virtual environment (.venv).
+# Start the editor from the game's virtual environment (.venv).
 # Installs the game and the editor's PySide6 first if they are missing.
 
 # change into the game folder, also when started through a symlink

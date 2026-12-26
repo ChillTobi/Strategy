@@ -9,7 +9,7 @@ def main() -> int:
         from PySide6.QtGui import QIcon
         from PySide6.QtWidgets import QApplication, QMessageBox
     except ImportError as e:
-        print(f"The unit editor needs PySide6 ({e}).\nInstall it with:  "
+        print(f"The editor needs PySide6 ({e}).\nInstall it with:  "
               f"{os.path.basename(sys.executable)} -m pip install -r editor/requirements.txt", file=sys.stderr)
         return 1
     from wasteland import stats
@@ -17,7 +17,7 @@ def main() -> int:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("WastelandCommand.Editor")
     app = QApplication(sys.argv)
-    app.setApplicationName("Wasteland Command - Unit Editor")
+    app.setApplicationName("Wasteland Command - Editor")
     icon = os.path.join(os.path.dirname(stats.STATS_DIR), "icon")
     if os.path.isdir(icon):
         for name in sorted(os.listdir(icon)):
@@ -27,7 +27,7 @@ def main() -> int:
     try:
         from .window import EditorWindow
     except stats.StatsError as e:               # a file was broken by hand
-        QMessageBox.critical(None, "Unit Editor", f"The stats files hold a mistake:\n\n{e}\n\n"
+        QMessageBox.critical(None, "Wasteland Command - Editor", f"The stats files hold a mistake:\n\n{e}\n\n"
                              f"Correct it in {stats.STATS_DIR} and start the editor again.")
         return 1
     win = EditorWindow()

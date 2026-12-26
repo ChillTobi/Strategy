@@ -30,8 +30,10 @@ import pygame
 
 from . import data, net
 from .app import GameScene, make_ai
+from .custommap import summary
 from .menus import (FACTION_CHOICES, GENERATING_NOTE, WATER_TIP, WEATHER_TIP, ConfirmScene,
-                    MessageScene, OverlayMenu, SettingsScene, map_type_dropdown, slot_colors)
+                    MessageScene, OverlayMenu, SettingsScene, draw_set_by_map, map_type_dropdown, own_maps,
+                    slot_colors)
 from .settings import (DIFFICULTIES, MAP_SIZES, MAP_TYPES, MAX_PLAYERS,
                        RESOURCE_LEVELS, SIM_DT, WATER_LEVELS, WATER_NAMES, WEATHER_NAMES,
                        WEATHERS)
@@ -169,8 +171,9 @@ def restore(doc: dict):
     return world, [a for a in ais if a is not None]
 
 
-def game_options(info: dict) -> dict:
-    """The host's start message as :class:`app.LoadingScene` options."""
+def game_options(info: dict, custom_map: Optional[dict] = None) -> dict:
+    """The host's start message as :class:`app.LoadingScene` options (``custom_map``: the
+    hand-made map the session holds, section 120)."""
     o = dict(net.default_options())
     src = info.get("options") or {}
     for key, allowed in (("map_size", MAP_SIZES), ("map_type", MAP_TYPES),
@@ -193,6 +196,14 @@ def game_options(info: dict) -> dict:
                         "difficulty": (dif if dif in DIFFICULTIES else "normal") if ai else None,
                         "team": team if isinstance(team, int) and not isinstance(team, bool)
                         else i})
+    if src.get("custom_map") and custom_map:
+        n = len(custom_map["starts"])
+        o["custom_map"], o["map_players"] = custom_map, n
+        seats = [p.get("start") for p in info.get("players") or []]
+        if len(set(map(str, seats))) == len(seats) and all(
+                isinstance(s, int) and not isinstance(s, bool) and 0 <= s < n for s in seats):
+            for p, s in zip(players, seats):
+                p["start"] = s
     o["players"] = players
     o["faction"] = "coalition"
     o["difficulty"] = "normal"
@@ -424,6 +435,9 @@ class LobbyScene(OverlayMenu):
             except AttributeError:
                 pass
         self.cache = cache
+        #: the host's hand-made maps (section 120)
+        self.own_maps = own_maps() if session.is_host else []
+        self._own_key: tuple = (None, None, None)
         self._want = None
         self._key = None
         self._debounce = 0.0
@@ -449,6 +463,11 @@ class LobbyScene(OverlayMenu):
     def slots(self) -> list:
         return self.session.lobby.get("slots") or []
 
+    def custom(self) -> Optional[dict]:
+        """The hand-made map the lobby is set to (a custommap dict)."""
+        own = self.options().get("custom_map")
+        return self.session.custom_map if own else None
+
     def used(self) -> list:
         """The slots that become players (in player order)."""
         return [sl for sl in self.slots() if sl["kind"] in ("human", "ai")]
@@ -464,14 +483,24 @@ class LobbyScene(OverlayMenu):
 
     def colors(self) -> list:
         """The in-game colour of every player (rows and preview markers)."""
+        if self.options().get("custom_map"):        # (one per start: closed slots stay empty)
+            return slot_colors([sl["faction"] if sl["kind"] in ("human", "ai") else None
+                                for sl in self.slots()], self.seed())
         facs = [sl["faction"] for sl in self.used()]
         facs += ["random"] * (2 - len(facs))
         return slot_colors(facs, self.seed())
 
     def map_key(self):
         """Preview cache key of the lobby's map (None before the lobby arrived)."""
-        from .preview import make_key
+        from .preview import custom_key, make_key
         o = self.options()
+        if o.get("custom_map"):
+            d, res = self.custom(), o.get("resources", "mid")
+            if d is None:
+                return None
+            if self._own_key[0] is not d or self._own_key[1] != res:
+                self._own_key = (d, res, custom_key(d, res))
+            return self._own_key[2]
         seed = self.seed()
         if seed is None or o.get("map_size") not in MAP_SIZES:
             return None
@@ -583,16 +612,25 @@ class LobbyScene(OverlayMenu):
         def opt(key):
             return lambda v: s.set_option(key, v)
         wh = opt_h - 6
-        add(Segmented((x, y, lw, wh), "Map size",
-                      [(k, f"{k.title()} {v}") for k, v in MAP_SIZES.items()],
-                      o.get("map_size"), opt("map_size"), label_w=100))
+        own = o.get("custom_map")
+        L["size_row"] = pygame.Rect(x, y, lw, wh)
+        if not own:
+            add(Segmented((x, y, lw, wh), "Map size",
+                          [(k, f"{k.title()} {v}") for k, v in MAP_SIZES.items()],
+                          o.get("map_size"), opt("map_size"), label_w=100))
         y += opt_h
         half = (lw - 20) // 2
         x2 = x + half + 20
-        add(map_type_dropdown((x, y, half, wh), o.get("map_type"), opt("map_type")))
-        add(Dropdown((x2, y, x + lw - x2, wh), "Water",
-                     [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS], o.get("water"),
-                     opt("water"), tooltip=WATER_TIP, label_w=80))
+        maps = self.own_maps
+        if own and not any(d["name"] == own["name"] for d in maps):
+            maps = maps + ([self.custom()] if self.custom() else [])
+        add(map_type_dropdown((x, y, half, wh), ("own", own["name"]) if own else o.get("map_type"),
+                              self._set_map_type, maps))
+        L["water_row"] = pygame.Rect(x2, y, x + lw - x2, wh)
+        if not own:
+            add(Dropdown((x2, y, x + lw - x2, wh), "Water",
+                         [(k, WATER_NAMES.get(k, k.title())) for k in WATER_LEVELS],
+                         o.get("water"), opt("water"), tooltip=WATER_TIP, label_w=80))
         y += opt_h
         add(Segmented((x, y, half, wh), "Resources", [(k, k.title()) for k in RESOURCE_LEVELS],
                       o.get("resources"), opt("resources"), label_w=100))
@@ -638,6 +676,14 @@ class LobbyScene(OverlayMenu):
     def _set_kind(self, i: int, v: str) -> None:
         kind, _, dif = str(v).partition(":")
         self.session.set_slot(i, kind, dif or "normal")
+
+    def _set_map_type(self, v) -> None:
+        own = next((d for d in self.own_maps if v == ("own", d["name"])), None)
+        if own is None:
+            self.session.set_option("map_type", v)
+        elif not self.session.set_custom_map(own):
+            self._say(f"{own['name']} has only {len(own['starts'])} starts.", Theme.WARN)
+            self._sig = None                    # (the list shows the old choice again)
 
     def _randomise(self) -> None:
         if self.seed_input is not None:
@@ -787,6 +833,11 @@ class LobbyScene(OverlayMenu):
         tr = blit_text(surf, fit_text(s.lobby.get("name") or "", hdr.w // 2, 17, True),
                        (hdr.x, hdr.y + 13), 17, Theme.AMBER, bold=True, anchor="midleft")
         hint = f"{len(slots)} players max on a {o.get('map_size', '')} map"
+        if o.get("custom_map"):
+            hint = f"a map with {len(slots)} starts"
+            draw_set_by_map(surf, L["size_row"], "Map size",
+                            f"{str(o.get('map_size')).title()} {o['custom_map']['size']}", 100)
+            draw_set_by_map(surf, L["water_row"], "Water", "", 80)
         right = hdr.right
         if self.address:
             port = "" if s.port == net.GAME_PORT else f":{s.port}"
@@ -810,8 +861,9 @@ class LobbyScene(OverlayMenu):
                 pygame.draw.circle(surf, (70, 64, 56), (row.x + 13, cy), 10, 1)
                 blit_text(surf, str(i + 1), (row.x + 13, cy), 12, (96, 90, 80), anchor="center")
                 if sl is None:
-                    msg = "more players need a larger map (Medium 4, Large+ 6)" \
-                        if i == len(slots) else ""
+                    msg = "" if i != len(slots) else "this map has no more starts" \
+                        if o.get("custom_map") else \
+                        "more players need a larger map (Medium 4, Large+ 6)"
                 elif sl["kind"] == "open":
                     msg = "open - waiting for a player"
                 else:
@@ -823,8 +875,9 @@ class LobbyScene(OverlayMenu):
                 continue
             if k % 2 == 0:
                 surf.blit(dim_overlay((row.w, row.h), 60), row)
-            draw_start_marker(surf, (row.x + 13, cy), 10, cols[k] if k < len(cols) else
-                              Theme.TEXT_DIM, k + 1)
+            j = i if o.get("custom_map") else k     # (a hand-made map: slot = start)
+            draw_start_marker(surf, (row.x + 13, cy), 10, cols[j] if j < len(cols) and cols[j] else
+                              Theme.TEXT_DIM, j + 1)
             k += 1
             mine = i == s.my_slot
             if sl["kind"] == "human":
@@ -915,6 +968,8 @@ class LobbyScene(OverlayMenu):
         inner = fr.inflate(-8, -8)
         state, val = self.preview_state()
         n = self.num_players()
+        if o.get("custom_map"):
+            n = len(self.slots())
         img = None
         if state == "ready":
             img = self.cache.surface(self._key, inner.w, self.colors(), n)
@@ -943,6 +998,9 @@ class LobbyScene(OverlayMenu):
                           anchor="center")
         cap = self.L["caption"]
         text1 = caption(o.get("map_size", "medium"), o.get("map_type", "mixed"), n)
+        own = self.custom()
+        if own is not None:
+            text1 = f"{own['name']} - {summary(own)}"
         blit_text(surf, fit_text(text1, cap.w, 14), cap.center, 14, Theme.TEXT, anchor="center")
         wc = self.L["water_cap"]
         if state == "ready":
@@ -950,7 +1008,7 @@ class LobbyScene(OverlayMenu):
                                        getattr(val, "water_layout", "")), WATER_CAPTION
         else:
             text2, col = water_caption(o.get("water", "normal"), ""), Theme.TEXT_DIM
-        if text2:
+        if text2 and own is None:
             blit_text(surf, fit_text(text2, wc.w, 14), wc.center, 14, col, anchor="center")
 
 
