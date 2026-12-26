@@ -7081,6 +7081,53 @@ Without looking first the AI lost far more sites with four players and had nothi
 
 Tests: `tests/test_v125_ai_new_oil.py`.
 
+## 126. AI: Fire Bombers that hit something
+
+Since section 89 the Raiders' planes came home, but two runs in three hit nothing. Why, from the flights of ten games:
+the target was a group in sight at the moment of the order, and the flight there takes 15-35 s. Harvesters drove off,
+attackers walked on, and when the group had left everybody's sight the plane went on to the old place and emptied its
+load there; on the last 11 tiles the aim could not be changed at all. Known buildings did not count (an oil rig only
+after 150 s without a group), so a parked plane mostly waited for a group to come into sight. Barrels were only kept
+clear of own troops at the middle of the line: one run burnt 800 oil worth of them.
+
+`PROFILES[...]["bomber_aim"]` (normal, hard) switches the new rules on; easy plays as before.
+
+- `_run_marks` lists what a run can hit as far as the AI knows: enemy ground units in sight, where they will be when
+  the plane is there and how far they may have strayed from that (`BOMBER_DRIFT`), and `known_buildings`.
+- `_run_harm` is the damage (in oil) to expect of one line: length and reach of the guns or barrels, damage table,
+  fire, the burning of an oil rig. Buildings that survive count `BOMBER_HURT`, kills `BOMBER_KILL`, rigs `BOMBER_RIG`.
+- `_best_run` compares lines over the richest spots (`_run_lines`: straight from the plane, along the group, through
+  two targets) with both loads and takes the one that pays most: damage minus `_plane_price`, the price of the plane x
+  risk squared. At least `BOMBER_GAIN` must be left, about the price of the refuel (`BOMBER_GAIN_AIR` for a plane that
+  is out already). No barrels where the fire reaches own or allied troops or where they are heading (`_burns_own`);
+  the guns do not hurt them.
+- `_route_risk` is `_plane_risk` for the whole flight, the way home included; the limit is `BOMBER_ROUND_TRIP` x
+  `BOMBER_RISK`. What is known of an enemy base replaces what is assumed (`_route_guns`). Helicopters that were seen
+  and lost again still count, wide about their base (`BOMBER_FLYERS`): without that they shot down two of the lost
+  planes in three, often on a flight ordered seconds after another one had turned back because of them.
+- In the air only the danger that turning back would spare counts (`_back_risk`). Compared with the danger of the whole
+  flight the planes often flew home from the edge of the target, with their load and through the same guns.
+- `_follow_run`, every think step on the last `BOMBER_EYES` tiles: aim anew without a loop; a target too close for
+  the middle of the line gets its beginning. While nothing worth it is in sight the line is pushed on, so the plane
+  holds its fire until it is over the place (`fb_goals`, saved). Nothing there either: another target, else home with
+  the load. Farther away it turns back only when the danger it sees by now costs more than the run is worth.
+- `bomber_wait`: s without a group before a building is attacked: 90 on normal, 0 on hard.
+
+11 games of 30 min on other seeds than those the constants were set on, before and after (damage as it was booked, by
+the plane that did it, in oil; the last column: own troops burnt):
+
+| AI, maps | planes built / lost | runs | runs with 100 oil of damage or more | damage per plane | own |
+|---|---|---|---|---|---|
+| hard, small | 6 / 1, now 6 / 0 | 9, now 11 | 56 %, now 91 % | 280, now 920 | 0, now 0 |
+| hard, medium | 9 / 4, now 10 / 8 | 37, now 15 | 22 %, now 93 % | 780, now 2150 | 460, now 0 |
+| normal, both | 7 / 2, now 7 / 3 | 23, now 6 | 26 %, now 100 % | 640, now 1090 | 1110, now 0 |
+
+There are fewer runs, because the plane waits for something worth its price, and on medium maps more planes are lost:
+the good targets stand in the enemy's base. Who wins did not change. (`_back_risk` was added after a look at the
+small ones of these games.) A think step of the hard Raiders takes 0.3 ms more.
+
+Tests: `tests/test_v126_bomber_targets.py`.
+
 ## 127. Editor: two parts, default and settings files, map size, units and buildings on maps
 
 Requests: a default and a load setting for the units; map size, NEW and LOAD easier to find; units and buildings on

@@ -152,6 +152,8 @@ PROFILES: Dict[str, dict] = {
         fire_bombers=1,         # section 89: Fire Bombers kept
         airfield_after=1200.0,  # earliest airfield (needs the com station)
         gunship_hp=0.6,        # a sortie is broken off below this share of the hp
+        bomber_aim=False,       # section 126: Fire Bombers weigh the damage of a run, hold their fire
+        bomber_wait=150.0,      # ... s without a group before a known building is attacked
         sea_mines=0,            # sea mines kept lying (Coalition, Sea Mines upgrade)
         navy_sweep=False,       # section 69: ready ships patrol toward the enemy for targets
         outposts=0,             # section 69: Recon Outposts spotting for the artillery
@@ -217,6 +219,7 @@ PROFILES: Dict[str, dict] = {
         boats=2, harbor_after=480.0,
         warships=3, navy_after=330.0, navy_save=60.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
         navy_shared=40.0, gunships=1, fire_bombers=1, airfield_after=780.0, gunship_hp=0.6,
+        bomber_aim=True, bomber_wait=90.0,
         navy_sweep=True, outposts=1, aa_posts=2, aa_after=660.0,
         convoy_escorts=1, convoy_always=False,
         aux_corvettes=1, aux_after=0.0, aux_train=True, aux_spare=False,
@@ -262,6 +265,7 @@ PROFILES: Dict[str, dict] = {
         boats=3, harbor_after=360.0,
         warships=5, navy_after=300.0, navy_save=60.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
         navy_shared=40.0, gunships=2, fire_bombers=2, airfield_after=600.0, gunship_hp=0.6,
+        bomber_aim=True, bomber_wait=0.0,
         navy_sweep=True, outposts=1, aa_posts=3, aa_after=480.0,
         convoy_escorts=2, convoy_always=True,
         aux_corvettes=2, aux_after=0.0, aux_train=True, aux_spare=True,
@@ -585,6 +589,45 @@ BOMBER_AHEAD = 0.8
 BOMBER_LEAD_S = 6.0
 #: a lone unit is worth the flight only over the own base or from this cost on
 BOMBER_LONE = 1500.0
+#: section 126, a run weighed by the damage it should do (``bomber_aim``).  Least damage (oil)
+#: worth a flight from the airfield / a run of a plane that is there already
+BOMBER_GAIN = 200.0
+BOMBER_GAIN_AIR = 120.0
+#: a target may be this share of the way it could drive meanwhile beside where it is expected:
+#: standing / on the move
+BOMBER_DRIFT = (0.12, 0.35)
+#: worth of the damage to a building that survives (it is repaired), of a kill and of an oil rig
+#: (its income is gone too), x the price
+BOMBER_HURT = 0.6
+BOMBER_KILL = 1.5
+BOMBER_RIG = 2.0
+#: average strength of a shot or barrel that falls near a target, s a unit stays in the fire
+#: (standing / on the move; a building burns to the end)
+BOMBER_NEAR_HIT = 0.75
+BOMBER_IN_FIRE = (2.5, 1.5)
+#: s from the order on the apron until the plane is on its way
+BOMBER_START_S = 8.0
+#: this close (tiles) it looks for its target in every think step ...
+BOMBER_EYES = 20.0
+#: ... and it needs this much way (tiles) before the first shot to line up anew
+BOMBER_SETTLE = 1.3
+#: rad: ... and may turn this far for it without a loop; the farthest a plane on its way turns
+#: for another target
+BOMBER_STRAIGHT = 0.45
+BOMBER_TURN = 1.2
+#: the danger of a whole flight, the way home included, may be this many times BOMBER_RISK; s
+#: of fire every gun on the way has ready when the plane comes in reach
+BOMBER_ROUND_TRIP = 1.5
+BOMBER_SALVO = 1.5
+#: share of the strength of an enemy aircraft lost from sight that is still reckoned with,
+#: about its base
+BOMBER_FLYERS = 0.35
+#: spots of targets looked at per plane and load
+BOMBER_SPOTS = 10
+#: it flies on this close (tiles) to the place of a target it does not see yet
+BOMBER_BLIND = 4.0
+#: own troops this near (tiles) the line: no barrels
+BOMBER_OWN = 2.2
 BOMBER_STATS = ("built", "lost", "gun_runs", "barrel_runs", "retreats")
 #: statistics (saved under "gunships")
 GUNSHIP_STATS = ("built", "lost", "sorties", "defences", "retreats", "first_t")
@@ -1549,6 +1592,7 @@ class AIController:
         self.fb_look_t = 0.0                         # next look for a target
         self.fb_wait_t: Optional[float] = None       # no target since
         self.fb_stats = {k: 0 for k in BOMBER_STATS}
+        self.fb_goals: Dict[int, list] = {}          # section 126: plane id -> [x, y, worth]
         # --- section 61: sea oil (naval refinery, sea oil rigs, oil tankers) ---
         self.sea_fids: List[int] = []                # offshore fields pumped / planned (in order)
         self.sea_rigs: Dict[int, list] = {}          # field id -> [own sea rig id, finished 0/1]
@@ -7030,19 +7074,21 @@ class AIController:
         self.fb_ids = ids
         return planes
 
-    def _air_guns(self, u) -> List[Tuple[float, float, float, float]]:
+    def _air_guns(self, u, lost: bool = False) -> List[Tuple[float, float, float, float]]:
         """``(x, y, reach px, damage per second)`` against plane ``u`` of everything the AI
         knows that shoots at aircraft: known buildings, units seen within a minute.  From
-        the weapons themselves, so it follows the stats files."""
+        the weapons themselves, so it follows the stats files.  ``lost`` (section 126): and
+        the aircraft that have left the place where they were seen (as long as they are
+        remembered), wide about their base."""
         out = []
 
-        def add(d, x, y):
-            reach = dps = 0.0
+        def add(d, x, y, share=1.0, reach=0.0):
+            dps = 0.0
             for name in d.weapons:
                 wpn = data.WEAPONS[name]
                 if wpn.targets_air and not wpn.naval_only:
                     reach = max(reach, wpn.range)
-                    dps += wpn.damage * wpn.burst / max(0.1, wpn.cooldown) * \
+                    dps += share * wpn.damage * wpn.burst / max(0.1, wpn.cooldown) * \
                         data.damage_multiplier(wpn.warhead, u.armor)
             if dps > 0.0:
                 if getattr(d, "fortify", None) is not None:
@@ -7060,6 +7106,13 @@ class AIController:
                     (v[4], v[0]) in data.UNITS:
                 add(data.unit_def(v[4], v[0]), v[2], v[3])
         dps, reach = BOMBER_UNSEEN
+        for uid, v in self.seen_units.items() if lost else ():
+            e = w.get(uid)
+            if e is not None and e.alive and e.is_air and len(v) >= 5 and \
+                    (v[2] is None or self.time - v[1] >= 60.0) and \
+                    (v[4], v[0]) in data.UNITS:
+                add(data.unit_def(v[4], v[0]), *(self._enemy_spots().get(e.owner) or
+                                                 self._enemy_base()), BOMBER_FLYERS, reach)
         out += [(x, y, reach * TILE, dps) for x, y in self._enemy_bases()]
         return out
 
@@ -7088,6 +7141,8 @@ class AIController:
         enemy ground units in sight whose air defence is acceptable; the line lies along
         the group, a moving one is led.  ``near`` (x, y): on the way there, only a group
         about there and ahead.  None: no such group."""
+        if self.prof.get("bomber_aim"):
+            return self._best_run(u, threatened, near)[0]
         w = self.world
         foes = [e for e in w.entities.values()
                 if e.alive and e.kind == "unit" and not e.is_air and not e.defn.is_object
@@ -7159,10 +7214,336 @@ class AIController:
                 best, bestd = (v[1], v[2], math.atan2(v[2] - u.y, v[1] - u.x), "barrels"), d
         return best
 
+    # -- where a run pays (section 126) --------------------------------------------
+    def _run_marks(self, u, kind: str) -> list:
+        """What a ``kind`` run can hit as far as the AI knows: the enemy's ground units in
+        sight, each where it will be when the plane is there, and his known buildings.
+        ``(x, y, half width, half height, oil per hp, hp, armour, drift px, moving, rig)``"""
+        w = self.world
+        v = u.defn.speed
+        # (the rounds strike ahead of the plane; the barrels take a moment to fall)
+        off = BOMBER_START_S if u.gs_state == gunship.PARKED else 0.0
+        off -= u.defn.bomber.gun_lead * TILE / v if kind == "guns" else 0.0
+        out = []
+        for e in w.entities.values():
+            if not e.alive or e.kind != "unit" or e.is_air or e.defn.is_object or \
+                    e.defn.naval or e.carried_by is not None or \
+                    not w.hostile(e.owner, self.pid) or not w.is_visible_to(e, self.pid):
+                continue
+            t = max(0.0, off + _dist(u.x, u.y, e.x, e.y) / v)
+            x, y, go = e.x, e.y, 0.0
+            if e.moving:
+                go = e.defn.speed * min(t, BOMBER_LEAD_S)
+                x, y = x + math.cos(e.angle) * go, y + math.sin(e.angle) * go
+            out.append((x, y, 0.0, 0.0, e.defn.cost / e.max_hp, e.hp, e.armor,
+                        BOMBER_DRIFT[bool(e.moving)] * e.defn.speed * t, bool(e.moving), False))
+        for bid in sorted(self.known_buildings):
+            b = self.known_buildings[bid]
+            pid = self._kb_owner(bid, b)
+            if pid is None or not 0 <= pid < len(w.players) or not w.hostile(pid, self.pid):
+                continue
+            d = data.building_def(w.players[pid].faction, b[0])
+            e = w.get(bid)
+            hp = e.hp if e is not None and w.is_visible_to(e, self.pid) else d.hp
+            rig = bool(d.requires_oil_field)
+            if d.cost > 0:
+                out.append((b[1], b[2], b[5] * TILE / 2.0, b[6] * TILE / 2.0,
+                            d.cost * (BOMBER_RIG if rig else 1.0) / d.hp, hp, "building",
+                            0.0, False, rig))
+        return out
+
+    def _run_harm(self, u, kind: str, x: float, y: float, ang: float,
+                  marks) -> Tuple[float, int]:
+        """``(damage in oil, targets)`` to expect of a ``kind`` run along the line through (x, y)
+        in direction ``ang``, from the reach and damage of the weapon itself.  A building or
+        a dear unit counts as two targets."""
+        b = u.defn.bomber
+        wpn = data.WEAPONS[b.gun if kind == "guns" else b.barrel]
+        half = b.length_px(kind) / 2.0
+        per_px = (u.defn.ammo if kind == "guns" else b.barrels) / (2.0 * half)
+        shot = per_px * wpn.damage * u.damage_for(wpn) * BOMBER_NEAR_HIT
+        fire = wpn.fire
+        hot = long = 0.0
+        if fire is not None:
+            hot = self.world.fire_factor(self.pid, "fire_damage_mult")
+            long = self.world.fire_factor(self.pid, "fire_duration_mult")
+        c, s = math.cos(ang), math.sin(ang)
+        far = wpn.splash if fire is None else max(wpn.splash, fire.radius_px)
+
+        def chance(off, reach, drift):
+            # ... that a target ``off`` px away, give or take ``drift``, is within ``reach``
+            if drift < 1.0:
+                return 1.0 if off <= reach else 0.0
+            return max(0.0, min(off + drift, reach) - max(off - drift, -reach)) / (2.0 * drift)
+        total, n = 0.0, 0
+        for mx, my, hw, hh, price, hp, armor, drift, moving, rig in marks:
+            along = abs((mx - x) * c + (my - y) * s)
+            off = abs((my - y) * c - (mx - x) * s)
+            wide, deep = abs(c) * hw + abs(s) * hh, abs(s) * hw + abs(c) * hh
+            if off > deep + far + drift or along > half + wide + far + drift:
+                continue
+            r = wide + 0.8 * wpn.splash
+            way = min(half, along + r) - max(-half, along - r)
+            hit = burn = 0.0
+            p = q = chance(off, deep + wpn.splash, drift) * chance(along, half + r, drift)
+            if way > 0.0:
+                hit = way * shot * data.damage_multiplier(wpn.warhead, armor)
+            if fire is not None:
+                r = wide + fire.radius_px
+                heat = min(data.FIRE_STACK_CAP,
+                           (min(half, along + r) - max(-half, along - r)) * per_px)
+                if heat > 0.0:
+                    q = chance(off, deep + fire.radius_px, drift) * \
+                        chance(along, half + r, drift)
+                    burn = data.FIRE_DPS.get(armor, 0.0) * heat * hot * (
+                        fire.duration * long if armor == "building" else BOMBER_IN_FIRE[moving])
+                if rig and off <= deep and along < half:
+                    hit += data.RIG_BURN_DPS * data.RIG_FIRE.duration * hot * long
+            got = 0.0
+            for part, dmg in ((p, hit + burn), (q - p, burn)):
+                got += part * (hp * BOMBER_KILL if dmg >= hp else
+                               dmg * (BOMBER_HURT if armor == "building" else 1.0))
+            if got > 0.0:
+                n += 2 if armor == "building" or price * hp >= BOMBER_LONE else 1
+                total += price * got
+        return total, n
+
+    def _run_start(self, u, kind: str) -> float:
+        """px before the middle of its line at which a ``kind`` run begins."""
+        b = u.defn.bomber
+        return b.length_px(kind) / 2.0 + (b.gun_lead * TILE if kind == "guns" else
+                                          0.8 * u.defn.speed * data.BOMB_FALL_TIME)
+
+    def _run_lines(self, u, kind: str, marks, near) -> list:
+        """``(x, y, angle, marks about there)`` of the runs worth a look: from the plane
+        straight over the richest spots, along the group there, and through two targets."""
+        rich = []
+        for i, m in enumerate(marks):
+            if near is not None and _dist(m[0], m[1], *near) > BOMBER_FOLLOW * TILE:
+                continue
+            about = [o for o in marks if _dist(o[0], o[1], m[0], m[1]) <= 8 * TILE]
+            worth = sum(o[4] * o[5] for o in about
+                        if _dist(o[0], o[1], m[0], m[1]) <= BOMBER_GROUP * TILE)
+            rich.append((-worth / (1.0 + _dist(m[0], m[1], u.x, u.y) / (60 * TILE)), i, about))
+        rich.sort(key=lambda v: v[:2])
+        out, taken = [], []
+        for _, i, about in rich:
+            m = marks[i]
+            if len(taken) >= BOMBER_SPOTS:
+                break
+            if any(_dist(m[0], m[1], *t) < 1.5 * TILE for t in taken):
+                continue
+            taken.append(m[:2])
+            group = [o for o in about if _dist(o[0], o[1], m[0], m[1]) <= BOMBER_GROUP * TILE]
+            gx = sum(o[0] for o in group) / len(group)
+            gy = sum(o[1] for o in group) / len(group)
+            for x, y in ((gx, gy), (m[0], m[1])):
+                d = max(1.0, _dist(u.x, u.y, x, y))
+                ang = math.atan2(y - u.y, x - u.x)
+                if near is not None:
+                    # no loop to line up among the enemies: it only turns a little, and what is
+                    # too close for the middle of the line is hit by its beginning
+                    if abs(angdiff(ang, u.angle)) > (BOMBER_AHEAD if d > BOMBER_EYES * TILE
+                                                     else BOMBER_STRAIGHT):
+                        continue
+                    k = max(1.0, (self._run_start(u, kind) + BOMBER_SETTLE * TILE) / d)
+                    x, y = u.x + (x - u.x) * k, u.y + (y - u.y) * k
+                    if k > 1.0 and self.world.clamp_point(x, y) != (x, y):
+                        continue
+                out.append((x, y, ang, about))
+            if near is not None or len(group) < 2 and len(about) < 2:
+                continue
+            sxx = sum((o[0] - gx) ** 2 for o in group)
+            syy = sum((o[1] - gy) ** 2 for o in group)
+            sxy = sum((o[0] - gx) * (o[1] - gy) for o in group)
+            lines = [(gx, gy, 0.5 * math.atan2(2.0 * sxy, sxx - syy))] \
+                if sxx + syy > TILE * TILE else []
+            lines += [((m[0] + o[0]) / 2.0, (m[1] + o[1]) / 2.0, math.atan2(o[1] - m[1], o[0] - m[0]))
+                      for o in sorted(about, key=lambda o: -o[4] * o[5])[:4] if o is not m]
+            for x, y, ang in lines:         # (flown away from the plane)
+                if math.cos(ang) * (x - u.x) + math.sin(ang) * (y - u.y) < 0.0:
+                    ang += math.pi
+                out.append((x, y, ang, about))
+        return out
+
+    def _own_ground(self, u) -> list:
+        """Where the own and allied ground units are and will be when ``u`` gets there."""
+        w = self.world
+        out = []
+        for e in w.entities.values():
+            if e.alive and e.kind == "unit" and not e.is_air and e.carried_by is None and \
+                    w.allied(e.owner, self.pid):
+                out.append((e.x, e.y))
+                if e.moving:
+                    go = e.defn.speed * min(BOMBER_LEAD_S, _dist(e.x, e.y, u.x, u.y) / u.defn.speed)
+                    out.append((e.x + math.cos(e.angle) * go, e.y + math.sin(e.angle) * go))
+        return out
+
+    def _burns_own(self, u, x: float, y: float, ang: float, own) -> bool:
+        """Would barrels along that line burn own troops (the fire makes no difference)?"""
+        half = u.defn.bomber.length_px("barrels") / 2.0
+        c, s = math.cos(ang), math.sin(ang)
+        return any(math.hypot(max(0.0, abs((ox - x) * c + (oy - y) * s) - half),
+                              (oy - y) * c - (ox - x) * s) < BOMBER_OWN * TILE for ox, oy in own)
+
+    def _route_guns(self, u) -> list:
+        """``_air_guns``, but what is known to stand in an enemy base takes the place of what
+        it is assumed to have."""
+        guns = self._air_guns(u, True)
+        bases = self._enemy_bases()
+        known = guns[:len(guns) - len(bases)]
+        dps, reach = BOMBER_UNSEEN
+        for x, y in bases:
+            rest = dps - sum(g[3] for g in known if _dist(g[0], g[1], x, y) < reach * TILE)
+            if rest > 0.0:
+                known.append((x, y, reach * TILE, rest))
+        return known
+
+    def _route_risk(self, u, x: float, y: float, ang: float, kind: str, guns,
+                    near: bool = False) -> float:
+        """Share of its hp ``u`` is likely to lose on a whole flight: to the point where it
+        lines up (``near``: it has), along the line and home again.  Every gun it comes by
+        has its first salvo ready."""
+        c, s = math.cos(ang), math.sin(ang)
+        back = self._run_start(u, kind) + u.defn.bomber.line_up * TILE
+        over = u.defn.bomber.length_px(kind) / 2.0 + 2.0 * TILE
+        way = [(u.x, u.y), (x + over * c, y + over * s)]
+        if not near:
+            way.insert(1, (x - back * c, y - back * s))
+        home = gunship.nearest_airfield(self.world, u)
+        if home is not None:
+            way.append(gunship.approach_point(home))
+        legs = []
+        for (ax, ay), (ex, ey) in zip(way, way[1:]):
+            ln = max(1.0, _dist(ax, ay, ex, ey))
+            legs.append((ax, ay, (ex - ax) / ln, (ey - ay) / ln, ln))
+        lost = 0.0
+        for gx, gy, r, dps in guns:
+            px = 0.0
+            for ax, ay, dx, dy, ln in legs:
+                along = (gx - ax) * dx + (gy - ay) * dy
+                off2 = (gx - ax) ** 2 + (gy - ay) ** 2 - along * along
+                if off2 < r * r:
+                    half = math.sqrt(r * r - off2)
+                    px += max(0.0, min(ln, along + half) - max(0.0, along - half))
+            if px > 0.0:
+                lost += dps * (px / u.defn.speed + BOMBER_SALVO)
+        return lost / max(1.0, u.hp)
+
+    def _back_risk(self, u, guns) -> float:
+        """The danger ``u`` is in anyway, when it turns back at once."""
+        return self._route_risk(u, u.x, u.y, u.angle, "barrels", guns, True)
+
+    @staticmethod
+    def _plane_price(u, risk: float, back: float = 0.0) -> float:
+        """What a flight with ``risk`` costs on average (oil), more than turning back with
+        the risk ``back``: a little is repaired cheaply, from about its whole hp on the plane
+        is gone."""
+        return u.defn.cost * max(0.0, min(1.0, risk) ** 2 - min(1.0, back) ** 2)
+
+    def _best_run(self, u, threatened: bool, near=None, ahead: bool = False) -> tuple:
+        """``(run, damage)``: the run ``(x, y, angle, kind)`` that pays most, the danger for
+        the plane taken off, and the damage in oil to expect; ``(None, 0.0)``: none pays.
+        ``near``: the target of a plane on its way, only what lies about there and can be hit
+        without a loop; ``ahead``: only what does not lie behind it."""
+        w = self.world
+        parked = u.gs_state == gunship.PARKED
+        waited = 0.0 if self.fb_wait_t is None else self.time - self.fb_wait_t
+        guns, limit = self._route_guns(u), self._bomber_limit() * BOMBER_ROUND_TRIP
+        own = self._own_ground(u)
+        bx, by = self._base_centre()
+        back = 0.0 if parked else self._back_risk(u, guns)
+        best, bests, bestd = None, 0.0, 0.0
+        for kind in gunship.RUN_KINDS:
+            if gunship.load_of(u, kind) <= 0:
+                continue
+            marks = self._run_marks(u, kind)
+            if parked and waited < self.prof["bomber_wait"]:
+                marks = [m for m in marks if m[6] != "building"]
+            for x, y, ang, about in self._run_lines(u, kind, marks, near):
+                if ahead and abs(angdiff(math.atan2(y - u.y, x - u.x), u.angle)) > BOMBER_TURN:
+                    continue
+                home = threatened and _dist(x, y, bx, by) < 22 * TILE
+                least = (BOMBER_GAIN if parked else BOMBER_GAIN_AIR) * (0.5 if home else 1.0)
+                harm, n = self._run_harm(u, kind, x, y, ang, about)
+                if harm < least or n < 2 and near is None and not home:
+                    continue                # (n: not for a single cheap unit)
+                # far away or with a turn into the line it comes later
+                late = (1.0 + _dist(x, y, u.x, u.y) / (60 * TILE)) * (
+                    1.0 + 0.15 * abs(angdiff(ang, math.atan2(y - u.y, x - u.x))))
+                gain = harm * (1.6 if home else 1.0)
+                if gain / late <= 1.02 * bests:     # (the first line of a group is its middle)
+                    continue
+                risk = self._route_risk(u, x, y, ang, kind, guns, near is not None)
+                pays = gain - self._plane_price(u, risk, back)
+                if pays < least or pays / late <= 1.02 * bests or \
+                        risk - back > limit * (BOMBER_RISK_HOME if home else 1.0):
+                    continue
+                if kind == "barrels" and self._burns_own(u, x, y, ang, own):
+                    continue
+                best, bests, bestd = (x, y, ang, kind), pays / late, harm
+        return best, bestd
+
+    def _fly_run(self, u, run, worth: float = 0.0) -> bool:
+        """Order ``run`` (x, y, angle, kind) and remember where its target is and what the
+        run is worth."""
+        x, y, ang, kind = run
+        if not self.world.cmd_bomber_run([u.id], kind, x, y, ang):
+            return False
+        self.fb_goals[u.id] = [x, y, worth]
+        return True
+
+    def _follow_run(self, u, threatened: bool) -> None:
+        """A plane on its way (section 126) aims at where its target is now.  As long as it sees
+        none it holds its fire; with nothing at the place either it takes another target or
+        flies home with its load."""
+        w = self.world
+        x, y = u.gs_run_pos
+        goal = self.fb_goals.setdefault(u.id, [x, y, BOMBER_GAIN])
+        harm = self._run_harm(u, u.gs_run, x, y, u.gs_run_dir, self._run_marks(u, u.gs_run))[0]
+        if u.gs_run == "barrels" and self._burns_own(u, x, y, u.gs_run_dir, self._own_ground(u)):
+            harm = 0.0
+        run, more = self._best_run(u, threatened, (x, y))
+        if run is not None and more >= harm and _dist(run[0], run[1], x, y) > TILE:
+            self._fly_run(u, run, more)
+            return
+        d = _dist(u.x, u.y, goal[0], goal[1])
+        ang = math.atan2(goal[1] - u.y, goal[0] - u.x)
+        step = self.prof["think"] * u.defn.speed        # (it flies this far between two looks)
+        start = self._run_start(u, u.gs_run) + BOMBER_SETTLE * TILE
+        if d > max(BOMBER_REAIM * TILE, start + 2.0 * step):
+            # (more danger on the way than its damage is worth, as far as is known by now)
+            guns = self._route_guns(u)
+            if self._plane_price(u, self._route_risk(u, x, y, u.gs_run_dir, u.gs_run, guns),
+                                 self._back_risk(u, guns)) > max(harm, goal[2]):
+                w.cmd_rearm([u.id])
+                self.fb_stats["retreats"] += 1
+            elif harm < BOMBER_GAIN_AIR:
+                run, more = self._best_run(u, threatened, ahead=True)
+                if run is not None:         # it moved on, or there is something better ahead
+                    self._fly_run(u, run, more)
+            return
+        if harm >= BOMBER_GAIN_AIR:
+            return
+        if d > BOMBER_BLIND * TILE and abs(angdiff(ang, u.angle)) < 1.0:
+            # nothing in sight yet: on to the place, the line begins farther on
+            if _dist(u.x, u.y, x, y) < start + 2.0 * step:
+                k = start + 3.0 * step
+                w.cmd_bomber_run([u.id], u.gs_run, u.x + math.cos(ang) * k,
+                                 u.y + math.sin(ang) * k, ang)
+            return
+        run, more = self._best_run(u, threatened)
+        if run is None or not self._fly_run(u, run, more):
+            w.cmd_rearm([u.id])
+            self.fb_stats["retreats"] += 1
+
     def _reaim_bomber(self, u, threatened: bool) -> None:
         """The group moves on while the plane is on its way: aim at where it is now, or turn
         back when what was seen meanwhile makes the run too dangerous."""
         x, y = u.gs_run_pos
+        if self.prof.get("bomber_aim"):
+            self._follow_run(u, threatened)
+            return
         if _dist(u.x, u.y, x, y) < BOMBER_REAIM * TILE:
             return
         got = self._fire_bomber_target(u, threatened, (x, y))
@@ -7185,6 +7566,10 @@ class AIController:
         now = self.time
         clear = self._storm_state() == "clear"
         look = clear and now >= self.fb_look_t
+        aim = bool(self.prof.get("bomber_aim"))
+        searched = False
+        self.fb_goals = {u.id: self.fb_goals[u.id] for u in planes
+                         if u.gs_run and u.id in self.fb_goals}
         if look:
             self.fb_look_t = now + BOMBER_LOOK
         for u in planes:
@@ -7199,28 +7584,38 @@ class AIController:
                 w.cmd_rearm([u.id])
                 self.fb_stats["retreats"] += 1
                 continue
-            if look and u.gs_run and u.gs_state == gunship.AIR and \
+            if u.gs_run and u.gs_state == gunship.AIR and (look or aim and _dist(
+                    u.x, u.y, *u.gs_run_pos) < BOMBER_EYES * TILE) and \
                     u.gs_run_phase != "attack" and gunship.load_of(u, u.gs_run) > 0:
                 self._reaim_bomber(u, threatened)
                 continue
-            if not look or u.gs_run or u.gs_state not in (gunship.PARKED, gunship.AIR):
+            if u.gs_run or u.gs_state not in (gunship.PARKED, gunship.AIR) or not (
+                    look or aim and u.gs_state == gunship.AIR):
                 continue
             parked = u.gs_state == gunship.PARKED
             if parked and (u.gs_go or u.hp < GUNSHIP_READY_HP * u.max_hp or
                            w.players[self.pid].oil < u.defn.gunship.refuel_cost):
                 continue
-            got = self._fire_bomber_target(u, threatened)
+            if parked and aim:
+                if searched:
+                    continue                # one search per look: the next plane has its turn soon
+                searched = True
+            worth = 0.0
+            if aim:
+                got, worth = self._best_run(u, threatened)
+            else:
+                got = self._fire_bomber_target(u, threatened)
             if got is None:
                 if self.fb_wait_t is None:
                     self.fb_wait_t = now
-                if parked and now - self.fb_wait_t >= BOMBER_RIG_AFTER:
+                if parked and not aim and now - self.fb_wait_t >= BOMBER_RIG_AFTER:
                     got = self._fire_bomber_rig(u)
             if got is None:
                 if not parked:
                     w.cmd_rearm([u.id])
                 continue
-            x, y, ang, kind = got
-            if w.cmd_bomber_run([u.id], kind, x, y, ang):
+            kind = got[3]
+            if self._fly_run(u, got, worth):
                 self.fb_wait_t = None
                 self.fb_stats["gun_runs" if kind == "guns" else "barrel_runs"] += 1
 
@@ -14360,6 +14755,7 @@ class AIController:
                          "stats": dict(self.gs_stats)},
             "fire_bombers": {"ids": sorted(self.fb_ids), "next_t": self.fb_next_t,
                              "look_t": self.fb_look_t, "wait_t": self.fb_wait_t,
+                             "goals": {str(k): list(v) for k, v in sorted(self.fb_goals.items())},
                              "stats": dict(self.fb_stats)},
             "navy": {
                 "on": self.navy_on, "why": self.navy_why,
@@ -14828,6 +15224,11 @@ def _load_fire_bombers(ai: "AIController", n) -> None:
     ai.fb_next_t = float(n["next_t"]) if _num(n.get("next_t")) else 0.0
     ai.fb_look_t = float(n["look_t"]) if _num(n.get("look_t")) else 0.0
     ai.fb_wait_t = float(n["wait_t"]) if _num(n.get("wait_t")) else None
+    raw = n.get("goals")
+    if isinstance(raw, dict):
+        ai.fb_goals = {int(k): [float(x) for x in v] for k, v in raw.items()
+                       if str(k).isdigit() and isinstance(v, (list, tuple)) and len(v) == 3
+                       and all(_num(x) for x in v)}
     st = n.get("stats")
     if isinstance(st, dict):
         for k in BOMBER_STATS:
