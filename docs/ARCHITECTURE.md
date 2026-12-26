@@ -6894,3 +6894,23 @@ files are the source, change them in the editor.
   7 of 8, with them behind the bases both sides lead about equally often.
 
 Tests: `tests/test_v121_shipped_maps.py`.
+
+## 122. Free-for-all: everybody gets one attacker
+
+Found while checking the balance of the maps of section 121. Without scouting an AI attacks the nearest start. On a
+symmetric map two are equally near, and the tie went to the smaller x: on Crown Mesa starts 1 and 3 both attacked 4,
+2 and 4 both attacked 1, and nobody attacked 3. `AIController._next_start` now takes, among the starts within
+`START_TIE` of the nearest, the next one round the map, the same way round for every AI (the way depends on the
+world's seed). A clearly nearer enemy still comes first.
+
+Four hard AIs, 20 min, 12 games per map (every split of the factions over the starts twice); average share of all
+units and buildings:
+
+| Map | start 1 / 2 / 3 / 4 before | after | Coalition's share before | after |
+|---|---|---|---|---|
+| Crown Mesa | 19 / 35 / 42 / 4 % | 29 / 21 / 19 / 30 % | 49 % | 45 % |
+| Dead City | 27 / 21 / 25 / 27 % | 24 / 22 / 29 / 24 % | 42 % | 54 % |
+| Iron Strait (no tie) | 23 / 23 / 28 / 25 % | - | 48 % | - |
+
+The standard error is 2-3 points for a start and about 2 for a faction, so the maps themselves were left alone.
+Tests: `tests/test_v122_ai_targets.py`.

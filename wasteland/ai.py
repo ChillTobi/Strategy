@@ -883,6 +883,8 @@ BUILDING_REPAIR_MIN_OIL = 250.0
 #: are switched on again in the reverse order once the power is back
 #: the science center waits this long (after ``science_after``) for the first heavy helicopter
 SCIENCE_HELI_WAIT = 120.0
+#: enemy starts up to this much further away than the nearest count as equally near
+START_TIE = 1.1
 #: enemy engineers this close to an own building are hunted by this many defenders
 SABOTEUR_ALERT_TILES = 4
 SABOTEUR_HUNTERS = 3
@@ -1545,8 +1547,24 @@ class AIController:
         x, y = self._start_centre()
         starts = self._enemy_starts() if m.num_players > 2 else None
         if starts:
-            return min(starts, key=lambda p: (_dist(x, y, p[0], p[1]), p))
+            return self._next_start(x, y, starts)
         return (m.width * TILE - x, m.height * TILE - y)
+
+    def _next_start(self, x: float, y: float, starts) -> Tuple[float, float]:
+        """The nearest of ``starts``.  Several about equally near (a symmetric map, section
+        122): the next one round the map, the same way round for every AI of a game, so
+        that nobody gets all the attackers and nobody none."""
+        dist = {p: _dist(x, y, p[0], p[1]) for p in starts}
+        near = min(dist.values()) * START_TIE
+        tied = [p for p in starts if dist[p] <= near]
+        if len(tied) == 1:
+            return tied[0]
+        m = self.world.map
+        cx, cy = m.width * TILE / 2.0, m.height * TILE / 2.0
+        way = 1 if self.world.seed % 2 else -1
+        own = math.atan2(y - cy, x - cx)
+        return min(tied, key=lambda p: (
+            round((way * (math.atan2(p[1] - cy, p[0] - cx) - own)) % math.tau, 6), dist[p], p))
 
     def _enemy_starts(self, unexplored: bool = False) -> List[Tuple[float, float]]:
         """Start centres (px) of the other players still in the game;
@@ -2046,7 +2064,7 @@ class AIController:
             # free-for-all: the starts of the other players come first
             starts = self._enemy_starts(unexplored=True)
             if starts:
-                self.enemy_guess = min(starts, key=lambda p: (_dist(bx, by, p[0], p[1]), p))
+                self.enemy_guess = self._next_start(bx, by, starts)
                 return
         best = None
         bestd = 1e18
