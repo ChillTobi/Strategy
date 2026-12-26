@@ -1962,6 +1962,11 @@ class AIController:
                 return ((nx + 0.5) * TILE, (ny + 0.5) * TILE)
         return (x, y)
 
+    def _clear(self, x: float, y: float) -> Tuple[float, float]:
+        """:meth:`_snap`, and out of a fire (easy goes where it always went)."""
+        x, y = self._snap(x, y)
+        return (x, y) if self.difficulty == "easy" else self._unburnt(x, y)
+
     def _unirradiated(self, x: float, y: float) -> Tuple[float, float]:
         """(x, y), or - inside a nuclear plant's radiation zone - the
         nearest passable tile without radiation just outside the zone,
@@ -2452,7 +2457,7 @@ class AIController:
             hx, hy = hq.x, hq.y
             if _dist(d.x, d.y, hx, hy) > 9 * TILE and not stranded:
                 fx, fy = self._front_dir()
-                w.cmd_move([d.id], *self._snap(hx - fx * 3 * TILE + 2 * TILE,
+                w.cmd_move([d.id], *self._clear(hx - fx * 3 * TILE + 2 * TILE,
                                                 hy - fy * 3 * TILE))
 
     # -- build order ---------------------------------------------------
@@ -4420,7 +4425,7 @@ class AIController:
                     if not (u.order == "attack" and u.target_id == src.id):
                         self._attack([u.id], src.id)
                 elif u.order == "idle" and _dist(u.x, u.y, job["x"], job["y"]) > 3 * TILE:
-                    w.cmd_attack_move([u.id], job["x"], job["y"])
+                    w.cmd_attack_move([u.id], *self._unburnt(job["x"], job["y"]))
             taken = set(job["units"])
             return [u for u in home if u.id not in taken]
         # only shooters that shell the base area (never into the enemy's base)
@@ -4449,7 +4454,7 @@ class AIController:
         if not hunters:
             return home
         ids = [u.id for u in hunters]
-        w.cmd_attack_move(ids, x, y)
+        w.cmd_attack_move(ids, *self._unburnt(x, y))
         self.counter = {"src": sid, "x": x, "y": y, "units": ids, "t": self.time}
         self.counter_hunts += 1
         taken = set(ids)
@@ -5182,7 +5187,7 @@ class AIController:
                 return False
             job["i"] = min(left)[1]
             x, y, _f = cells[job["i"]]
-            job["x"], job["y"] = (x, y) if air else self._snap(x, y)
+            job["x"], job["y"] = (x, y) if air else self._unburnt(*self._snap(x, y))
             job["t"] = self.time
             w.cmd_attack_move(self._free_ids([u.id for u in units]), job["x"], job["y"])
         job["seen"] = sorted(done)
@@ -6373,7 +6378,7 @@ class AIController:
                 g = t.goal
                 if t.order == "idle" or not t.moving or (
                         g is not None and _dist(g[0], g[1], px, py) > 1.5 * TILE):
-                    w.cmd_move([t.id], px, py)
+                    w.cmd_move([t.id], *self._unburnt(px, py))
             elif not t.moving:
                 if w.cmd_fortify([t.id], True):
                     self.mortar_stats["fortifies"] += 1
@@ -12923,7 +12928,7 @@ class AIController:
             p = w.get(self.picket_id)
             sx, sy = self.staging
             fx, fy = self._front_dir()
-            gx, gy = self._snap(sx + fx * PICKET_TILES * TILE, sy + fy * PICKET_TILES * TILE)
+            gx, gy = self._clear(sx + fx * PICKET_TILES * TILE, sy + fy * PICKET_TILES * TILE)
             if p is not None and p.order not in ABILITY_ORDERS and \
                     _dist(p.x, p.y, gx, gy) > 3 * TILE and (p.order == "idle" or not p.moving):
                 w.cmd_move([p.id], gx, gy)
@@ -13163,7 +13168,7 @@ class AIController:
                     self.outpost = None
                     self.outpost_next_t = now + OUTPOST_RETRY
                 elif j.order == "idle" or not j.moving:
-                    w.cmd_move([j.id], sx, sy)
+                    w.cmd_move([j.id], *self._unburnt(sx, sy))
             return home
         if st == "move":
             if j.fortify_state:

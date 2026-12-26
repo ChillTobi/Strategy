@@ -395,6 +395,18 @@ def test_half_a_wave_goes_for_the_beaten_enemy_only():
     assert ai.wave == [] and ai.wave_no == 5
 
 
+def test_the_search_does_not_lead_into_a_fire():
+    w, ai = hunt_game("oil_rig", 0, 0)
+    squad = army(w, 5, role="aa_jeep")
+    job = {"foe": 1, "units": [u.id for u in squad], "x": None, "y": None, "t": w.time, "seen": []}
+    assert ai._drive_hunt(job, squad)
+    tx, ty = int(job["x"] // TILE), int(job["y"] // TILE)
+    w.pf.add_fire(tx, ty, 1)
+    job.update(x=None, seen=[])
+    assert ai._drive_hunt(job, squad)
+    assert not w.pf.burning(int(job["x"] // TILE), int(job["y"] // TILE))
+
+
 # -- saves ---------------------------------------------------------------------------------------
 def test_the_state_is_saved_and_old_saves_load():
     w, ai, big, small, far = ffa()
