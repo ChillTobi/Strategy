@@ -2188,17 +2188,19 @@ class Effects:
         if bd is not None and sp is not None and hasattr(sp, "bridge"):
             try:
                 surf, (ax, ay) = sp.bridge(bd.span, bd.width, "damaged", bd.id, bd.horizontal,
-                                           bool(getattr(bd, "high", False)), bd.angle)
+                                           bool(getattr(bd, "high", False)), bd.slant)
                 bx, by = bridge_origin(bd)
                 # only the part over the water falls (the abutments stay)
                 sw, sh = surf.get_size()
                 if line:
                     over = pygame.Surface((sw, sh), pygame.SRCALPHA)
                     r = math.radians(bd.angle)
-                    vx, vy = -math.sin(r) * 2 * TILE, math.cos(r) * 2 * TILE
+                    ux, uy = math.cos(r) * 2 * TILE, math.sin(r) * 2 * TILE
+                    (s0, s1), (vx, vy) = bd.skew, (-uy, ux)     # (cut along the shores)
                     (px, py), (qx, qy) = [(x * TILE - bx - ax, y * TILE - by - ay) for x, y in line]
                     pygame.draw.polygon(over, (255, 255, 255, 255), [
-                        (px - vx, py - vy), (qx - vx, qy - vy), (qx + vx, qy + vy), (px + vx, py + vy)])
+                        (px + k * (vx + s * ux), py + k * (vy + s * uy)) for px, py, s, k in (
+                            (px, py, s0, -1), (qx, qy, s1, -1), (qx, qy, s1, 1), (px, py, s0, 1))])
                     surf = surf.copy()
                     surf.blit(over, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
                     part = pygame.Rect(0, 0, sw, sh)

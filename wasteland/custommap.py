@@ -29,7 +29,6 @@ FORMAT = 3
 #: tiles of water under a bridge at most, and of land under one end of an angled one
 BRIDGE_LONGEST = 40
 STREET_MAX = 12
-SLANT_LAND = 3
 #: the hand-made maps that come with the game (read only; the player's own are in maps_dir)
 SHIPPED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "maps")
 SUFFIX = ".json"
@@ -490,7 +489,8 @@ class MapSource:
             if self.fords[i] and (t in (WATER, MOUNTAIN) or flat[i]):
                 self.fords[i] = 0
         self._tidy_rails(covered)
-        self.streets = [st for st in dict.fromkeys(self.streets) if max(st[:4]) < n and min(st[:4]) >= 0]
+        self.streets = [st for st in dict.fromkeys(self.streets)
+                        if max(st[:4]) < n and min(st[:4]) >= 0 and mapgen.snap45(st[:2], st[2:4]) == st[2:4]]
 
     def keep_starts(self, keep: Sequence[int]) -> None:
         """Only the starts with these numbers stay; units and buildings follow their owner
@@ -674,68 +674,53 @@ class MapSource:
                    for xx, yy in ends)
 
     def _slant_stands(self, a: Tuple[int, int], b: Tuple[int, int]) -> bool:
-        """Does an angled bridge fit between two bank tiles: level ground at both ends and
-        water, only water, between them?"""
+        """Does a bridge at 45 degrees fit between two bank tiles: water, only water, between
+        them and level ground to get onto it at both ends?"""
         n, g = self.size, self.ground
         dx, dy = b[0] - a[0], b[1] - a[1]
-        if dx < 1 or not dy or dx * dx + dy * dy > (BRIDGE_LONGEST + 1) ** 2:
+        if dx < 2 or abs(dy) != dx or 2 * dx * dx > (BRIDGE_LONGEST + 1) ** 2:
             return False
-        for x, y, end in mapgen.slant_tiles(a, b):
-            if not (1 <= x < n - 1 and 1 <= y < n - 1):
+        s = 1 if dy > 0 else -1
+        for x, y, _end in mapgen.slant_tiles(a, b):
+            if not (1 <= x < n - 1 and 1 <= y < n - 1) or g[y * n + x] == MOUNTAIN or self.levels[y * n + x]:
                 return False
-            i = y * n + x
-            if g[i] == MOUNTAIN or self.levels[i] or (end and g[i] == WATER):
-                return False
-        k = max(dx, abs(dy))
-        wet = [g[(a[1] + round(dy * i / k)) * n + a[0] + round(dx * i / k)] == WATER for i in range(k + 1)]
-        if not any(wet):
+        if not all(self._wet(a[0] + k, a[1] + s * k) for k in range(1, dx)):
             return False
-        i, j = wet.index(True), wet[::-1].index(True)
-        return max(i, j) <= SLANT_LAND and all(wet[i:k + 1 - j])
+        for (x, y), k in ((a, -1), (b, 1)):
+            for i, j in ((x, y), (x + k, y), (x, y + s * k)):
+                if g[j * n + i] in (WATER, MOUNTAIN) or self.levels[j * n + i]:
+                    return False
+        return True
 
     def drag_bridge(self, p: Tuple[int, int], q: Tuple[int, int], wide: int = 2,
                     high: Optional[bool] = None, longest: int = BRIDGE_MAX_LEN) -> Optional[tuple]:
-        """The bridge in the direction of the line from ``p`` to ``q`` over the water it crosses
-        (section 128), None = none fits.  It is as short as the banks allow."""
-        n = self.size
-        dx, dy = q[0] - p[0], q[1] - p[1]
-        ln = math.hypot(dx, dy)
-        if not ln:
+        """The bridge in the direction of the line from ``p`` to ``q`` (along an axis or at 45
+        degrees, the nearest) over the water it crosses (section 128), None = none fits."""
+        q = mapgen.snap45(p, q)
+        if p == q:
             return self.find_bridge(*p, wide, high, longest)
-        ux, uy = dx / ln, dy / ln
-
-        def tile(s: float) -> Tuple[int, int]:
-            return round(p[0] + ux * s), round(p[1] + uy * s)
-        at = next((s / 2 for s in range(int(ln * 2) + 1) if self._wet(*tile(s / 2))), None)
+        dx, dy = (q[0] > p[0]) - (q[0] < p[0]), (q[1] > p[1]) - (q[1] < p[1])
+        way = [(p[0] + dx * k, p[1] + dy * k) for k in range(max(abs(q[0] - p[0]), abs(q[1] - p[1])) + 1)]
+        at = next((t for t in way if self._wet(*t)), None)
         if at is None:
             return None
         if not dx or not dy:
-            return self.find_bridge(*tile(at), wide, high, longest, int(not dy))
-
-        def made(a, b) -> Optional[tuple]:
-            a, b = min(a, b), max(a, b)
-            if math.dist(a, b) >= longest + 1.5 or not self._slant_stands(a, b):
-                return None
-            up = mapgen.bridge_default_high("river", int(math.dist(a, b) + 0.5) - 1) if high is None else high
-            return slant(a, b, up)
-        banks = []
-        for way in (-1, 1):
-            ray = [tile(at + way * s / 2) for s in range(1, 2 * longest + 6)]
-            dry = next((i for i, t in enumerate(ray) if not self._wet(*t)), len(ray))
-            near = dict.fromkeys(ray[max(0, dry - 3):dry + 6])
-            banks.append([(x + i, y + j) for x, y in near for i, j in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))
-                          if 0 < x + i < n - 1 and 0 < y + j < n - 1 and not self._wet(x + i, y + j)])
-        found = []
-        for a in dict.fromkeys(banks[0]):
-            for b in dict.fromkeys(banks[1]):
-                d = math.dist(a, b)
-                if d <= 1:
-                    continue
-                turn = abs((b[0] - a[0]) * uy - (b[1] - a[1]) * ux) / d
-                off = abs((a[0] + b[0] - 2 * p[0]) * uy - (a[1] + b[1] - 2 * p[1]) * ux) / 2
-                if turn < 0.2:
-                    found.append((d + 12 * turn + off, a, b))
-        return next(filter(None, (made(a, b) for _cost, a, b in sorted(found)[:80])), None)
+            return self.find_bridge(*at, wide, high, longest, int(not dy))
+        for off in (0, 1, -1, 2, -2):       # (a little to the side, if the shore is ragged)
+            x, y = at[0] + off, at[1]
+            if not self._wet(x, y):
+                continue
+            ends = []
+            for s in (-1, 1):
+                k = next((k for k in range(1, longest + 2) if not self._wet(x + s * k * dx, y + s * k * dy)), None)
+                ends.append(k and (x + s * k * dx, y + s * k * dy))
+            if not all(ends):
+                continue
+            a, b = sorted(ends)
+            if math.dist(a, b) < longest + 1.5 and self._slant_stands(a, b):
+                up = mapgen.bridge_default_high("river", int(math.dist(a, b) + 0.5) - 1) if high is None else high
+                return slant(a, b, up)
+        return None
 
     def find_bridge(self, x: int, y: int, wide: int = 2, high: Optional[bool] = None,
                     longest: int = BRIDGE_MAX_LEN, way: Optional[int] = None) -> Optional[tuple]:
@@ -861,7 +846,8 @@ class MapSource:
                 a, b = ends = slant_ends((x, y, w, h, along))
                 tiles = [(xx, yy) for xx, yy, _end in mapgen.slant_tiles(a, b)
                          if self.ground[yy * n + xx] == WATER]
-                m.bridges.append(Bridge(len(m.bridges), tiles, w >= h, 2, ends, "river", bool(high), line=ends))
+                m.bridges.append(Bridge(len(m.bridges), tiles, w >= h, 2, ends, "river", bool(high), line=ends,
+                                        skew=mapgen.shore_skew(self._wet, a, b)))
                 for xx, yy in tiles:
                     t[yy * n + xx] = BRIDGE
                 continue

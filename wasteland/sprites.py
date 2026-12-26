@@ -113,20 +113,6 @@ def fade_bridge_ends(surf: pygame.Surface, anchor: Tuple[int, int], n_water: int
     _mask_mult(surf, mask)
 
 
-def _fade_angled_ends(surf: pygame.Surface, anchor: Tuple[int, int], n_water: int,
-                      angle: float, seed: int = 0) -> None:
-    """:func:`fade_bridge_ends` for a bridge turned by ``angle`` (``anchor``: the offset of
-    ``surf`` from its middle)."""
-    L, pad = (n_water + 2) * TILE, 6
-    mask = pygame.Surface((L + 2 * pad, 6 * TILE), pygame.SRCALPHA)
-    mask.fill((255, 255, 255, 255))
-    fade_bridge_ends(mask, (-pad, 0), n_water, True, seed)
-    mask = pygame.transform.rotate(mask, -angle)
-    whole = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
-    whole.blit(mask, (-anchor[0] - mask.get_width() // 2, -anchor[1] - mask.get_height() // 2))
-    _mask_mult(surf, whole)
-
-
 #: section 55: tiles an approach road may cross (land at ground level)
 _APPROACH_GROUND = frozenset((_mg.SAND, _mg.DIRT, _mg.ROCK, _mg.ROAD, _mg.RUBBLE))
 #: approach road length past the bank tile (tiles, inclusive range), per end
@@ -180,19 +166,6 @@ def bridge_approach_tiles(m, bd) -> List[List[Tuple[int, int]]]:
     import random as _random
     out = []
     lanes = max(1, int(bd.width))
-    if bd.line:                             # (the tiles along the centre line)
-        (ax, ay), (bx, by) = bd.axis(0.5)
-        ln = math.hypot(bx - ax, by - ay)
-        for k, (x, y, s) in enumerate(((ax, ay, -1), (bx, by, 1))):
-            rng = _random.Random(f"bridge-approach:{getattr(m, 'seed', 0)}:{bd.id}:{k}")
-            level, tiles = _bank_level(m, int(x), int(y)), []
-            for i in range(1 + rng.randint(*BRIDGE_APPROACH_TILES)):
-                t = (int(x + s * i * (bx - ax) / ln), int(y + s * i * (by - ay) / ln))
-                if not _approach_ok(m, *t, level):
-                    break
-                tiles.append(t)
-            out.append(tiles)
-        return out
     for k, (dx, dy, ex, ey) in enumerate(bridge_ends(bd)):
         rng = _random.Random(f"bridge-approach:{getattr(m, 'seed', 0)}:{bd.id}:{k}")
         want = 1 + rng.randint(*BRIDGE_APPROACH_TILES)
@@ -407,31 +380,12 @@ def bridge_approach_decals(m, bd, textures=None) -> List[Tuple[pygame.Surface, T
     out = []
     lanes = max(1, int(bd.width))
     pad = BRIDGE_APPROACH_PAD
-    if bd.line:
-        for k, (tiles, (x, y)) in enumerate(zip(bridge_approach_tiles(m, bd), bd.axis())):
-            if not tiles:
-                continue
-            rng = _random.Random(f"bridge-road:{getattr(m, 'seed', 0)}:{bd.id}:{k}")
-            Lp = len(tiles) * TILE
-            a = bd.angle + (0.0 if k else 180.0)
-            surf = pygame.transform.rotate(_approach_local(rng, Lp, lanes, textures), -a)
-            x = x * TILE + math.cos(math.radians(a)) * Lp / 2.0
-            y = y * TILE + math.sin(math.radians(a)) * Lp / 2.0
-            w, h = surf.get_size()
-            x0, y0 = int(round(x - w / 2.0)), int(round(y - h / 2.0))
-            level = _bank_level(m, *tiles[0])
-            cut = pygame.Surface((w, h), pygame.SRCALPHA)
-            cut.fill((255, 255, 255, 255))
-            for ty in range(y0 // TILE, (y0 + h - 1) // TILE + 1):
-                for tx in range(x0 // TILE, (x0 + w - 1) // TILE + 1):
-                    if not _approach_ok(m, tx, ty, level):
-                        cut.fill((255, 255, 255, 0), (tx * TILE - x0, ty * TILE - y0, TILE, TILE))
-            _mask_mult(surf, cut)
-            out.append((surf, (x0, y0)))
+    if bd.line:                                 # (its roads are part of the terrain, section 128)
         return out
+    joined = _mg.street_lines(m)[1] if getattr(m, "streets", None) else ()
     for k, ((dx, dy, ex, ey), tiles) in enumerate(zip(bridge_ends(bd),
                                                       bridge_approach_tiles(m, bd))):
-        if not tiles:
+        if not tiles or (bd.id, k) in joined:
             continue
         rng = _random.Random(f"bridge-road:{getattr(m, 'seed', 0)}:{bd.id}:{k}")
         nt = len(tiles) // lanes
@@ -1570,7 +1524,7 @@ class SpriteBank:
     # -- bridges (section 32) --------------------------------------------------
     @staticmethod
     def _bridge_key(n_water: int, width: int, state: str, variant: int,
-                    horizontal: bool, high: bool = False, angle: Optional[float] = None) -> tuple:
+                    horizontal: bool, high: bool = False, slant: Optional[tuple] = None) -> tuple:
         if state not in models.BRIDGE_STATES:
             state = "intact"
         # four worn looks per size (section 55); the rebuild looks do not
@@ -1578,31 +1532,30 @@ class SpriteBank:
         # only a standing deck has a high look (section 48)
         v = int(variant) & 3 if state in ("intact", "damaged", "destroyed") else 0
         return (max(1, int(n_water)), 2 if int(width) >= 2 else 1, state, v, bool(horizontal),
-                models.bridge_high_look(high, state)) + (() if angle is None else (angle,))
+                models.bridge_high_look(high, state)) + (() if slant is None else (slant,))
 
     def bridge(self, n_water: int, width: int = 1, state: str = "intact", variant: int = 0,
                horizontal: bool = True, high: bool = False,
-               angle: Optional[float] = None) -> Sprite:
+               slant: Optional[tuple] = None) -> Sprite:
         """Bridge deck sprite (:func:`models.bridge_model`); anchor relative
         to the top-left corner of the box including one abutment tile per
-        bank (with an ``angle``: to the middle).  ``high``: the tall look of a bridge ships pass under.
+        bank (with a ``slant``: to the middle).  ``high``: the tall look of a bridge ships pass under.
 
         Section 55: the flat land-end parts (``models.BRIDGE_LAND_TAG``) are
         rendered on their own and dissolve towards the box ends
         (:func:`fade_bridge_ends`) into the approach road decal below, so the
         deck has no hard edge on the bank."""
-        key = ("br",) + self._bridge_key(n_water, width, state, variant, horizontal, high, angle)
+        key = ("br",) + self._bridge_key(n_water, width, state, variant, horizontal, high, slant)
         spr = self._wall_sprites.get(key)
         if spr is None:
             mdl = models.bridge_model(*key[1:])
             land = [p for p in mdl.parts if p.tag == models.BRIDGE_LAND_TAG]
             rest = [p for p in mdl.parts if p.tag != models.BRIDGE_LAND_TAG]
-            if land:
+            if slant is not None:           # (nothing in it is level with the pixels)
+                spr = _fin(render(mdl, 0.0, ss=4))
+            elif land:
                 ls, la = render(Model(land), 0.0)
-                if angle is None:
-                    fade_bridge_ends(ls, la, key[1], key[5], seed=key[4] * 7 + key[1])
-                else:
-                    _fade_angled_ends(ls, la, key[1], angle, seed=key[4] * 7 + key[1])
+                fade_bridge_ends(ls, la, key[1], key[5], seed=key[4] * 7 + key[1])
                 ms, ma = render(Model(rest), 0.0)
                 x0, y0 = min(la[0], ma[0]), min(la[1], ma[1])
                 x1 = max(la[0] + ls.get_width(), ma[0] + ms.get_width())
@@ -1618,8 +1571,8 @@ class SpriteBank:
 
     def bridge_shadow(self, n_water: int, width: int = 1, state: str = "intact",
                       variant: int = 0, horizontal: bool = True, high: bool = False,
-                      angle: Optional[float] = None) -> Sprite:
-        key = ("brs",) + self._bridge_key(n_water, width, state, variant, horizontal, high, angle)
+                      slant: Optional[tuple] = None) -> Sprite:
+        key = ("brs",) + self._bridge_key(n_water, width, state, variant, horizontal, high, slant)
         spr = self._wall_sprites.get(key)
         if spr is None:
             # cast onto the water surface (z = models.bridge_water_z), not
@@ -1644,12 +1597,12 @@ class SpriteBank:
         for bd in bridges:
             hi = bool(getattr(bd, "high", False))
             for st in states:
-                k = self._bridge_key(bd.span, bd.width, st, bd.id, bd.horizontal, hi, bd.angle)
+                k = self._bridge_key(bd.span, bd.width, st, bd.id, bd.horizontal, hi, bd.slant)
                 if k in seen:
                     continue
                 seen.add(k)
-                self.bridge(bd.span, bd.width, st, bd.id, bd.horizontal, hi, bd.angle)
-                self.bridge_shadow(bd.span, bd.width, st, bd.id, bd.horizontal, hi, bd.angle)
+                self.bridge(bd.span, bd.width, st, bd.id, bd.horizontal, hi, bd.slant)
+                self.bridge_shadow(bd.span, bd.width, st, bd.id, bd.horizontal, hi, bd.slant)
         return len(seen)
 
     def wall_ghost(self, faction: str, mask: int, sea: bool = False) -> Sprite:

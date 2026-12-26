@@ -585,8 +585,8 @@ class WorldRenderer:
                 jx = int(round(math.sin(self.anim_time * 61.0 + bid) * 1.5))
                 jy = int(round(math.cos(self.anim_time * 47.0 + bid)))
             hi = bool(getattr(bd, "high", False))   # section 48: ships pass under
-            sh, (sx, sy) = sp.bridge_shadow(bd.span, bd.width, state, bid, bd.horizontal, hi, bd.angle)
-            s, (ax, ay) = sp.bridge(bd.span, bd.width, state, bid, bd.horizontal, hi, bd.angle)
+            sh, (sx, sy) = sp.bridge_shadow(bd.span, bd.width, state, bid, bd.horizontal, hi, bd.slant)
+            s, (ax, ay) = sp.bridge(bd.span, bd.width, state, bid, bd.horizontal, hi, bd.slant)
             if models.bridge_high_look(hi, state):
                 # section 55: the shadow on the far water only, not on the banks
                 key = (bid, id(sh))

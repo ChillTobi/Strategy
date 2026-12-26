@@ -435,22 +435,22 @@ def test_roads_and_tracks_are_dragged_straight(win):
             m._hover(*p)
         m._release()
     m._set_size(2) if hasattr(m, "_set_size") else setattr(m, "size_", 2)
-    drag("road", (20, 40), (30, 60), (45, 50))              # (only where it ends counts)
-    assert m.doc.src.streets == [(20, 40, 45, 50, 2)]
+    drag("road", (20, 40), (30, 60), (38, 60))              # (only where it ends counts)
+    assert m.doc.src.streets == [(20, 40, 39, 59, 2)]
     m.choose("road")
     m._press(60, 60)
     m._drag(70, 70)
     m.cancel()
     m._release()
     assert len(m.doc.src.streets) == 1
-    drag("rail", (20, 60), (40, 70))
-    drag("rail", (55, 64), (40, 70))                        # goes on where the first one ends
+    drag("rail", (20, 60), (31, 69))
+    drag("rail", (50, 70), (30, 70))                        # goes on where the first one ends
     runs = m.doc.src.rails
-    assert len(runs) == 1 and {tuple(runs[0][0]), tuple(runs[0][-1])} == {(20, 60), (55, 64)}
+    assert len(runs) == 1 and {tuple(runs[0][0]), tuple(runs[0][-1])} == {(20, 60), (50, 70)}
     m.doc.paint("erase", [(20, 40)])
     assert m.doc.end() and not m.doc.src.streets and m.doc.undo() and m.doc.src.streets
     m._press(70, 30)                                        # a click: a patch
     m._release()
     assert m.doc.src.rails
     m.doc.symmetry = 2
-    assert m.doc.street((20, 44), (30, 46), 1) and m.doc.src.streets[-1] == (75, 51, 65, 49, 1)
+    assert m.doc.street((20, 44), (30, 46), 1) and m.doc.src.streets[-1] == (75, 51, 65, 51, 1)

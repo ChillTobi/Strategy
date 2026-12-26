@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QGridLayout,
 from wasteland import custommap as cm
 from wasteland import data
 from wasteland.custommap import MapError, MapSource
+from wasteland.mapgen import snap45
 from wasteland.preview import render_preview
 from wasteland.settings import (MAP_SIZES, MAP_TYPE_NAMES, MAP_TYPES, WATER_LEVELS, WATER_NAMES, max_players)
 from wasteland.ui_widgets import Theme
@@ -46,7 +47,7 @@ TOOLS = (
         ("sand", "Sand", "Open ground to drive and build on. A little slower than dirt or rock."),
         ("dirt", "Dirt", "Open ground to drive and build on."),
         ("rock", "Rock", "Open, stony ground to drive and build on."),
-        ("road", "Road", "Ground units are faster here. Drag: a straight road at any angle. Click: a patch."),
+        ("road", "Road", "Ground units are faster here. Drag: a straight road, also at 45 degrees. Click: a patch."),
         ("rubble", "Rubble", "The remains of a city: slows ground units down."),
         ("water", "Water", "Ships only. Ground units need a bridge or a ford."),
         ("ford", "Ford", "Shallow water: ground units and ships both pass, nobody can build."),
@@ -62,9 +63,9 @@ TOOLS = (
         ("flat", "Flatten", "Back to level ground."))),
     ("OBJECTS", (
         ("ruin", "Ruin", "A wrecked building. The game makes a few of them forts that infantry can enter."),
-        ("bridge_high", "High bridge", "Ships pass under it. Click on water, or drag from bank to bank at any angle (2 lanes)."),
-        ("bridge_low", "Low bridge", "Ships cannot pass while it stands. Click on water, or drag from bank to bank at any angle (2 lanes)."),
-        ("rail", "Railway", "Drag to lay a straight track at any angle; start at its end to go on. Units are faster on it."))),
+        ("bridge_high", "High bridge", "Ships pass under it. Click on water, or drag from bank to bank for one at 45 degrees (2 lanes)."),
+        ("bridge_low", "Low bridge", "Ships cannot pass while it stands. Click on water, or drag from bank to bank for one at 45 degrees (2 lanes)."),
+        ("rail", "Railway", "Drag to lay a straight track, also at 45 degrees; start at its end to go on. Units are faster on it."))),
 )
 #: the tabs of the panel on the right after "Map": (tool, tab, label, what it does)
 PLACE = (("unit", "Units", "Unit", "A unit the player has from the beginning."),
@@ -764,6 +765,8 @@ class MapPage(QWidget):
             self.view.update()
 
     def _drag(self, x: int, y: int) -> None:
+        if self._bank:
+            x, y = snap45(self._bank, (x, y), self.doc.src.size)
         if self._last is None or (x, y) == self._last:
             return
         way = line(self._last, (x, y))[1:]
@@ -831,6 +834,8 @@ class MapPage(QWidget):
         d, n, t = self.doc, self.doc.src.size, self.tool
         rects: list = []
         it = None
+        if self._bank:                      # (bridges, roads and tracks go in steps of 45 degrees)
+            x, y = snap45(self._bank, (x, y), n)
         inside = 0 <= x < n and 0 <= y < n
         if self._held is not None:
             kind, it, (x0, y0) = self._held
@@ -838,7 +843,8 @@ class MapPage(QWidget):
         elif not inside:
             pass
         elif t == "road" and self._bank not in (None, (x, y)):
-            rects = [cm.strip((*self._bank, x, y), self.size_)]
+            e = 0.0 if self.size_ % 2 else 0.5
+            rects = [cm.strip(tuple(v + e for v in (*self._bank, x, y)), self.size_)]
         elif t in BRUSHES:
             k = max(1, self.size_)
             rects = d.copies((x - (k - 1) // 2, y - (k - 1) // 2, k, k))

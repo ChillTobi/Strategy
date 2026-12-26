@@ -285,10 +285,12 @@ class MapDocument:
         self.src.rails.append(run)
 
     def street(self, a: Tuple[int, int], b: Tuple[int, int], wide: int) -> bool:
-        """A straight road from tile to tile, at any angle (section 128)."""
+        """A straight road from tile to tile, along an axis or at 45 degrees (section 128)."""
         n = self.src.size
+        b = mapgen.snap45(a, b, n)
         for q in self.quarters():
-            st = (*turned((*a, 1, 1), n, q)[:2], *turned((*b, 1, 1), n, q)[:2], wide)
+            k = 2 - wide % 2                    # (an even road lies on the corners of its tiles)
+            st = (*turned((*a, k, k), n, q)[:2], *turned((*b, k, k), n, q)[:2], wide)
             if st not in self.src.streets:
                 self.src.streets.append(st)
         ok = self._commit()

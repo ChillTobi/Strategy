@@ -39,7 +39,7 @@ import math
 import random
 import threading
 from collections import deque
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import data
 from .settings import (HEIGHT_SCALE, MAP_SIZES, MAP_THEMES, MAP_TYPES, MAX_PLAYERS, RESOURCE_EXTRA_FIELDS,
@@ -305,22 +305,121 @@ def tile_line(a: Tuple[int, int], b: Tuple[int, int]) -> List[Tuple[int, int]]:
     return out
 
 
+def snap45(a: Tuple[int, int], b: Tuple[int, int], size: int = 0) -> Tuple[int, int]:
+    """The end of a line from ``a`` towards ``b`` in the nearest of the 8 directions (along an
+    axis or at 45 degrees); ``size``: it stays on a map of that size."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    p, q = abs(dx), abs(dy)
+    sx, sy = (dx > 0) - (dx < 0), (dy > 0) - (dy < 0)
+    if 5 * p < 2 * q:                       # (tan 22.5 is about 2 / 5)
+        sx, k = 0, q
+    elif 5 * q < 2 * p:
+        sy, k = 0, p
+    else:
+        k = (p + q + 1) // 2
+    while size and k and not (0 <= a[0] + sx * k < size and 0 <= a[1] + sy * k < size):
+        k -= 1
+    return a[0] + sx * k, a[1] + sy * k
+
+
+def shore_skew(wet, a: Tuple[int, int], b: Tuple[int, int]) -> Tuple[int, int]:
+    """How the shore runs at the two ends of a bridge at 45 degrees from bank tile ``a`` to
+    ``b``: 0 = square to the bridge, else the way along the deck per way across it (to the
+    right of a-b), 1 or -1.  ``wet(x, y)``: is that tile water?"""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    out = []
+    for (x, y), s in ((a, 1), (b, -1)):
+        ix, iy = (s if dx > 0 else -s), (s if dy > 0 else -s)
+        u, v = wet(x + ix, y), wet(x, y + iy)
+        turn = 1 if (dx > 0) == (dy > 0) else -1
+        out.append(0 if u == v else turn if u else -turn)
+    return out[0], out[1]
+
+
+def street_lines(m) -> Tuple[List[tuple], Set[Tuple[int, int]]]:
+    """The straight roads of a map as they are drawn: ``([(x0, y0, x1, y1, width, fades at the
+    start, fades at the end, on tiles)], {(bridge id, end)})`` in tiles (floats).  A road that
+    comes near a bridge goes on to its deck (those ends are in the set), an angled bridge without
+    one gets a short road of its own; a road that leads nowhere ends in the sand."""
+    roads = []
+    for x0, y0, x1, y1, w in m.streets:
+        e = 0.5 if w % 2 else 1.0
+        roads.append((x0 + e, y0 + e, x1 + e, y1 + e, float(w)))
+    more, joined = [], set()
+
+    def near(ln, x: float, y: float) -> Tuple[float, float, float]:
+        ax, ay, bx, by = ln[:4]
+        dx, dy = bx - ax, by - ay
+        f = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / ((dx * dx + dy * dy) or 1.0)))
+        cx, cy = ax + dx * f, ay + dy * f
+        return math.hypot(x - cx, y - cy), cx, cy
+    for b in m.bridges:
+        if not (roads or b.line):
+            continue
+        p0, p1 = b.axis()
+        ln = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) or 1.0
+        ux, uy = (p1[0] - p0[0]) / ln, (p1[1] - p0[1]) / ln
+        for k, ((x, y), s) in enumerate(((p0, -1), (p1, 1))):
+            vx, vy = ux * s, uy * s
+            sx, sy = x - vx * 0.7, y - vy * 0.7         # (under the deck)
+            qx, qy = x + vx * 1.0, y + vy * 1.0
+            d, cx, cy, i = min((near(r, qx, qy) + (i,) for i, r in enumerate(roads)), default=(9.0, 0.0, 0.0, 0))
+            if d < 2.6 and (cx - x) * vx + (cy - y) * vy > -0.4:
+                r = roads[i]
+                w = min(r[4], float(b.width))
+                more.append((sx, sy, qx, qy, w))
+                ln = math.hypot(r[2] - r[0], r[3] - r[1])
+                for j, f in ((0, 1), (2, -1)):      # (it swings over from its end, not in a corner)
+                    if ln > 1 and math.hypot(cx - r[j], cy - r[j + 1]) < 0.3:
+                        t = min(3.0, ln * 0.6) * f / ln
+                        cx, cy = r[j] + (r[2] - r[0]) * t, r[j + 1] + (r[3] - r[1]) * t
+                        roads[i] = (cx, cy, *r[2:]) if f > 0 else (*r[:2], cx, cy, r[4])
+                        break
+                more.append((qx, qy, cx, cy, w))
+                joined.add((b.id, k))
+            elif b.line:
+                n = 0.0
+                level = m.level_at(int(qx), int(qy))
+                while n < 5.5 and m.tile(int(x + vx * (n + 1)), int(y + vy * (n + 1))) in (
+                        SAND, DIRT, ROCK, ROAD, RUBBLE) and \
+                        m.level_at(int(x + vx * (n + 1)), int(y + vy * (n + 1))) == level:
+                    n += 0.5
+                more.append((sx, sy, x + vx * max(0.6, n), y + vy * max(0.6, n), 2.0))
+    out = roads + more
+    lines = []
+    for i, r in enumerate(out):
+        fades = []
+        for x, y, ox, oy in ((r[0], r[1], r[2], r[3]), (r[2], r[3], r[0], r[1])):
+            ln = math.hypot(x - ox, y - oy) or 1.0
+            d = r[4] / 2.0 + 0.6
+            tx, ty = int(x + (x - ox) / ln * d), int(y + (y - oy) / ln * d)
+            free = 1.5 < x < m.width - 1.5 and 1.5 < y < m.height - 1.5
+            free = free and not any(j != i and near(o, x, y)[0] < o[4] / 2.0 + 0.4 for j, o in enumerate(out))
+            free = free and not (m.tile(tx, ty) == ROAD and ty * m.width + tx not in m.street_under)
+            if i >= len(roads) and (x, y) == (r[0], r[1]):
+                free = False                            # (at the deck)
+            fades.append(free)
+        lines.append((*r, *fades, i < len(roads)))
+    return lines, joined
+
+
 def street_tiles(st: Tuple[int, int, int, int, int]) -> List[Tuple[int, int]]:
-    """The tiles of a street (x0, y0, x1, y1, width in tiles; section 128)."""
+    """The tiles of a street (x0, y0, x1, y1, width in tiles; section 128).  One of an even
+    width runs along the corners of its tiles: 2 wide it covers rows y and y + 1."""
     ax, ay, bx, by, wide = st
     dx, dy = bx - ax, by - ay
-    ln2, r = dx * dx + dy * dy, wide // 2 + 1
+    ln2, r, e = dx * dx + dy * dy, wide // 2 + 1, 1 - wide % 2
     out = set(tile_line((ax, ay), (bx, by)))
     for y in range(min(ay, by) - r, max(ay, by) + r + 1):
         for x in range(min(ax, bx) - r, max(ax, bx) + r + 1):
-            px, py = x - ax, y - ay
+            px, py = 2 * (x - ax) - e, 2 * (y - ay) - e         # (in half tiles)
             u = px * dx + py * dy
             if u < 0:
-                on = 4 * (px * px + py * py) < wide * wide
-            elif u > ln2:
-                on = 4 * ((x - bx) ** 2 + (y - by) ** 2) < wide * wide
+                on = px * px + py * py < wide * wide
+            elif u > 2 * ln2:
+                on = (px - 2 * dx) ** 2 + (py - 2 * dy) ** 2 < wide * wide
             else:
-                on = 4 * (px * dy - py * dx) ** 2 < wide * wide * ln2
+                on = (px * dy - py * dx) ** 2 < wide * wide * ln2
             if on:
                 out.add((x, y))
     return sorted(out)
@@ -328,7 +427,7 @@ def street_tiles(st: Tuple[int, int, int, int, int]) -> List[Tuple[int, int]]:
 
 def slant_tiles(a: Tuple[int, int], b: Tuple[int, int]) -> List[Tuple[int, int, int]]:
     """The tiles under the 2 lanes of an angled bridge from bank tile ``a`` to bank tile ``b``
-    (section 128) as (x, y, place): 0 = in the middle, 1 = at one of the ends (integers only:
+    (section 128) as (x, y, place): 1 = a bank tile it rests on, else 0 (integers only:
     the same on every machine)."""
     (ax, ay), (bx, by) = a, b
     dx, dy = bx - ax, by - ay
@@ -340,7 +439,7 @@ def slant_tiles(a: Tuple[int, int], b: Tuple[int, int]) -> List[Tuple[int, int, 
             v = (x - ax) * dy - (y - ay) * dx
             if 0 <= u <= ln2 and 100 * v * v < 81 * ln2:
                 k = min(u, ln2 - u)
-                out.append((x, y, int(25 * k * k < 16 * ln2)))
+                out.append((x, y, int(k == 0)))
     return out
 
 
@@ -361,14 +460,17 @@ class Bridge:
     generator 4 varies the middle spans from its own stream).  ``group``:
     the symmetry group of a planned river crossing (-1: none).
 
-    ``line`` (section 128, maps made by hand): the two bank tiles an angled bridge joins,
-    the left one first; ``tiles`` are then the water tiles under its 2 lanes."""
+    ``line`` (section 128, maps made by hand): the two bank tiles an angled bridge (45 degrees) joins,
+    the left one first; ``tiles`` are then the water tiles under its 2 lanes and ``skew``
+    how the shore runs at its ends (:func:`shore_skew`)."""
 
     def __init__(self, bid: int, tiles: List[Tuple[int, int]], horizontal: bool,
                  width: int, ends: Tuple[Tuple[int, int], Tuple[int, int]],
                  kind: str = "river", high: Optional[bool] = None, group: int = -1,
-                 line: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None):
+                 line: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None,
+                 skew: Tuple[int, int] = (0, 0)):
         self.id = bid
+        self.skew = skew
         self.tiles = sorted(tiles)
         self.line = line
         self.horizontal = horizontal
@@ -394,11 +496,16 @@ class Bridge:
         (ax, ay), (bx, by) = self.line
         return round(math.degrees(math.atan2(by - ay, bx - ax)), 1)
 
+    @property
+    def slant(self) -> Optional[Tuple[float, int, int]]:
+        """What the sprites need of an angled bridge: its angle and the skew of its ends."""
+        return (self.angle, *self.skew) if self.line else None
+
     def axis(self, over: float = 0.0) -> Tuple[Tuple[float, float], Tuple[float, float]]:
         """The two ends of the centre line (tiles), ``over`` tiles past the water."""
         if self.line:
             (ax, ay), (bx, by) = self.line
-            k = (0.5 - over) / math.hypot(bx - ax, by - ay)
+            k = (0.7 - over) / math.hypot(bx - ax, by - ay)
             dx, dy = (bx - ax) * k, (by - ay) * k
             return (ax + 0.5 + dx, ay + 0.5 + dy), (bx + 0.5 - dx, by + 0.5 - dy)
         tx, ty, w, h = self.rect_tiles()
@@ -426,7 +533,7 @@ class Bridge:
                 "horizontal": self.horizontal, "width": self.width,
                 "ends": [list(self.ends[0]), list(self.ends[1])], "kind": self.kind,
                 "high": self.high, "group": self.group,
-                **({"line": [list(p) for p in self.line]} if self.line else {})}
+                **({"line": [list(p) for p in self.line], "skew": list(self.skew)} if self.line else {})}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Bridge":
@@ -439,7 +546,8 @@ class Bridge:
                    ((int(e0[0]), int(e0[1])), (int(e1[0]), int(e1[1]))),
                    d.get("kind", "river"), None if h is None else bool(h),
                    int(d.get("group", -1)),
-                   tuple((int(x), int(y)) for x, y in d["line"]) if d.get("line") else None)
+                   tuple((int(x), int(y)) for x, y in d["line"]) if d.get("line") else None,
+                   tuple(int(v) for v in d.get("skew", (0, 0))))
 
     def __repr__(self) -> str:
         hl = "high" if self.high else "low"

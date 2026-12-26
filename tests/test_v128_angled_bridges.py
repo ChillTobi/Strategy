@@ -25,7 +25,7 @@ def source(vertical=False):
     return s
 
 
-def world(high=True, p=(26, 25), q=(38, 39)):
+def world(high=True, p=(25, 25), q=(39, 39)):
     s = source()
     b = s.drag_bridge(p, q, 2, high)
     s.bridges.append(b)
@@ -53,8 +53,8 @@ def test_every_direction_makes_a_bridge_units_can_cross(vertical):
         p = (round(32 - 9 * math.cos(r)), round(32 - 9 * math.sin(r)))
         q = (round(32 + 9 * math.cos(r)), round(32 + 9 * math.sin(r)))
         b = s.drag_bridge(p, q, 2, True, 20)
-        if b is None:                       # (nearly along the river)
-            assert abs(math.cos(r) if vertical else math.sin(r)) < 0.65
+        if b is None:                       # (along the river)
+            assert abs(math.cos(r) if vertical else math.sin(r)) < 0.4
             continue
         made += 1
         t = cm.MapSource(64)
@@ -64,10 +64,14 @@ def test_every_direction_makes_a_bridge_units_can_cross(vertical):
         assert t.bridges == [b]
         m = t.build()
         bd = m.bridges[0]
-        if bd.line:
+        assert (b[4] > 1) == bool(bd.line)
+        if bd.line:                         # (45 degrees, its ends along the shore)
+            (ax, ay), (bx, by) = bd.line
+            assert abs(bx - ax) == abs(by - ay) and bd.angle in (45.0, -45.0)
+            assert bd.skew == ((1, 1) if (bd.angle > 0) == vertical else (-1, -1))
             want = math.degrees(math.atan2(q[1] - p[1], q[0] - p[0])) % 180
             off = abs(bd.angle % 180 - want)
-            assert min(off, 180 - off) < 13 and bd.width == 2
+            assert min(off, 180 - off) < 25 and bd.width == 2
         # both banks are one land, tile by tile side by side
         lands = cm.land_areas(m)
         a, c = [(x + 1) + (y + 1) * 64 for x, y in s.starts]
@@ -80,7 +84,7 @@ def test_file_and_digest():
     s = source()
     before = s.to_dict()
     assert before["format"] == 1            # (maps without one stay readable for older versions)
-    s.bridges.append(s.drag_bridge((26, 25), (38, 39), 2, False))
+    s.bridges.append(s.drag_bridge((25, 25), (39, 39), 2, False))
     d = s.to_dict()
     assert d["format"] == 3 and cm.MapSource.from_dict(d).bridges == s.bridges
     d["bridges"][0][4] = 4
@@ -88,7 +92,7 @@ def test_file_and_digest():
         cm.MapSource.from_dict(d)
     bd = s.build().bridges[0]
     e = Bridge.from_dict(bd.to_dict())
-    assert (e.line, e.tiles, e.span, e.angle, e.high) == (bd.line, bd.tiles, bd.span, bd.angle, bd.high)
+    assert (e.line, e.tiles, e.span, e.slant, e.high) == (bd.line, bd.tiles, bd.span, bd.slant, bd.high)
     # moved to another map size it keeps its shape, without water it goes
     old = s.bridges[0]
     s.resize(96)
@@ -107,8 +111,8 @@ def test_the_longest_bridge_is_a_setting():
     assert not s.find_bridge(40, 40) and not s.find_bridge(40, 40, 2, True, 24)
     b = s.find_bridge(40, 40, 2, True, 25)
     assert cm.bridge_length(b) == 25 and b[4] == 0
-    c = s.drag_bridge((50, 28), (70, 57), 2, True, cm.BRIDGE_LONGEST)
-    assert 26 <= cm.bridge_length(c) <= cm.BRIDGE_LONGEST and not s.drag_bridge((50, 28), (70, 57), 2, True, 25)
+    c = s.drag_bridge((50, 28), (78, 56), 2, True, cm.BRIDGE_LONGEST)
+    assert 26 <= cm.bridge_length(c) <= cm.BRIDGE_LONGEST and not s.drag_bridge((50, 28), (78, 56), 2, True, 25)
     s.bridges = [b, c]
     s.tidy()
     assert s.bridges == [b, c]
@@ -160,9 +164,47 @@ def test_ships_pass_only_under_a_high_one(high):
     assert run(w, 60, lambda: ship.x > 50 * TILE) == high
 
 
+def test_lines_go_in_steps_of_45_degrees():
+    a = (30, 30)
+    for deg in range(0, 360, 5):
+        r = math.radians(deg)
+        b = mapgen.snap45(a, (round(30 + 20 * math.cos(r)), round(30 + 20 * math.sin(r))))
+        dx, dy = b[0] - 30, b[1] - 30
+        assert not dx or not dy or abs(dx) == abs(dy)
+        assert abs(math.hypot(dx, dy) - 20) < 3
+        off = (math.degrees(math.atan2(dy, dx)) - deg) % 360
+        assert min(off, 360 - off) < 25
+    assert mapgen.snap45((5, 5), (0, 1), 64) == (0, 0) and mapgen.snap45((5, 2), (0, -4), 64) == (3, 0)
+    s = source()
+    s.streets = [(5, 5, 9, 9, 1), (5, 5, 9, 8, 1)]
+    s.tidy()
+    assert s.streets == [(5, 5, 9, 9, 1)]
+
+
+def test_a_road_goes_on_to_the_bridge_and_ends_in_the_sand():
+    s = source()
+    s.bridges = [s.drag_bridge((25, 25), (39, 39), 2, True), s.find_bridge(50, 32, 2, True)]
+    m = s.build()
+    lines, joined = mapgen.street_lines(m)
+    assert len(lines) == 2 and not joined           # (short roads of the angled one)
+    assert all(fade1 and not fade0 for *_xy, fade0, fade1, _on in lines)
+    x, y = s.bridges[1][:2]
+    s.streets = [(20, 20, 28, 28, 2), (x, 10, x, y - 2, 2)]
+    m = s.build()
+    lines, joined = mapgen.street_lines(m)
+    assert joined == {(0, 0), (1, 0)}
+    # the 2-lane road lies on the same two rows of tiles as the 2-lane bridge
+    assert lines[1][0] == x + 1.0 == m.bridges[1].axis()[0][0]
+    assert {t[0] for t in mapgen.street_tiles(s.streets[1])} == {x, x + 1}
+    for i in (0, 1):                                # it fades only where it begins
+        assert lines[i][5:7] == (True, False)
+    from wasteland.sprites import bridge_approach_decals
+    assert bridge_approach_decals(m, m.bridges[0]) == [] and len(bridge_approach_decals(m, m.bridges[1])) == 1
+
+
 def test_streets_are_road_over_the_old_ground():
     s = source()
-    s.streets = [(5, 20, 50, 28, 2), (8, 40, 30, 58, 1), (40, 24, 46, 44, 3)]
+    s.streets = [(5, 20, 50, 20, 2), (8, 40, 26, 58, 1), (40, 24, 56, 40, 3)]
     s.ground[21 * 64 + 10] = cm.DIRT
     d = s.to_dict()
     assert d["format"] == 3 and cm.MapSource.from_dict(d).streets == s.streets
