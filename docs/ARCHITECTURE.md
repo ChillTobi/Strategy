@@ -6914,3 +6914,28 @@ units and buildings:
 
 The standard error is 2-3 points for a start and about 2 for a faction, so the maps themselves were left alone.
 Tests: `tests/test_v122_ai_targets.py`.
+
+## 127. Editor: two parts, default and settings files, map size, units and buildings on maps
+
+Requests: a default and a load setting for the units; map size, NEW and LOAD easier to find; units and buildings on
+maps; deep, rich and sea oil easier to find (they were an option of the oil tool); the editor split in Units and Maps.
+
+**Stats.** `wasteland/assets/stats/default/` holds a copy of the four stats files that only the editor's DEFAULT and
+LOAD read. **After every balance change run `python -m wasteland.stats`**; a test compares the copies.
+A settings file (SAVE AS) holds all four files in one. `Document.load_from` lays it over the defaults, so files of an
+older version still load: entries they do not have keep the default, unknown ones are dropped (both are counted).
+DEFAULT and LOAD are one undo step with the path `WHOLE`.
+
+**Maps.** Two new object lists in `MapSource`: `buildings` and `units`, `(x, y, role, start number from 0)`. A map
+with one of them is written as format 2, which older versions refuse; all others stay format 1 with the same digest.
+
+- `tidy()` drops what cannot stand: `building_stands` and `unit_stands` follow the rules of `World.placement_problem`
+  (shore, water, plateau edges, oil field). When a start goes, what belongs to it goes too (`keep_starts`).
+- `World._setup_placed` spawns them once, at a new game: buildings first, complete and free, then the units. Start
+  numbers go through `map.seats`; an empty start and what the player's faction does not have are left out. A placed
+  refinery brings no harvester. Gunships and Fire Bombers are parked on the first airfield with room.
+- `MapSource.resize` keeps the middle and fills new ground with the most common open ground; the size is a part of the
+  undo state.
+- With symmetry, a copy belongs to the player whose start is the copy of the owner's start; without one it is left out.
+
+Tests: `tests/test_v127_editor.py`.

@@ -6,8 +6,9 @@ import random
 from typing import List, Optional, Sequence, Tuple
 
 from wasteland import custommap as cm
+from wasteland import data
 from wasteland import mapgen
-from wasteland.custommap import MapSource, overlap, tiles_of
+from wasteland.custommap import MapSource, grown, overlap, tiles_of
 from wasteland.mapgen import DIRT, MOUNTAIN, ROAD, ROCK, RUBBLE, SAND, WATER, GameMap
 from wasteland.settings import max_players
 
@@ -18,7 +19,7 @@ SCENERY = {"dunes": 1, "forest": 2, "wrecks": 3}
 LEVEL = {"flat": 0, "plateau": 1, "high": 2}
 BRUSHES = (*GROUND, "ford", *SCENERY, *LEVEL, "erase")
 #: tools that put something down with one click
-STAMPS = ("start", "oil", "barrel", "ruin", "landmark", "bridge", "ramp")
+STAMPS = ("start", "oil", "barrel", "ruin", "landmark", "bridge", "ramp", "building", "unit")
 SIZES = (1, 2, 3, 5, 8, 12)
 FILL = 0
 RUINS = ((2, 2), (3, 2), (2, 3), (3, 3), (4, 3))
@@ -89,6 +90,14 @@ class MapDocument:
 
     def new(self, name: str, size: int) -> None:
         self.reset(MapSource(size, cm.clean_name(name), self.rng.randrange(1, 10 ** 6)))
+
+    def resize(self, size: int) -> int:
+        """Another size for this map (one undo step); how many objects were lost at the edge."""
+        if size == self.src.size:
+            return 0
+        lost = self.src.resize(size)
+        self._commit()
+        return lost
 
     def generate(self, name: str, size: int, players: int, map_type: str, water: str, seed: int) -> None:
         """Start from a map of the game's generator (its fairest one for these options)."""
@@ -218,7 +227,8 @@ class MapDocument:
         for x, y in tiles:
             i = y * n + x
             s.scenery[i] = s.ramps[i] = s.fords[i] = 0
-        for k in s.OBJECTS[:-1]:
+        s.keep_starts([i for i, it in enumerate(s.starts) if not gone.intersection(tiles_of(s.rect("starts", it)))])
+        for k in s.OBJECTS[1:-1]:
             setattr(s, k, [it for it in getattr(s, k) if not gone.intersection(tiles_of(s.rect(k, it)))])
         rails = []
         for run in s.rails:
@@ -273,7 +283,7 @@ class MapDocument:
     def item(self, tool: str, x: int, y: int, opt) -> Optional[Tuple[str, tuple]]:
         """What a stamp would put down with the mouse on tile (x, y): (list, object).
         ``opt``: the tool's option (oil kind, barrel oil, ruin size, (landmark, quarters),
-        bridge width)."""
+        bridge width, (role, start number) of a unit or building)."""
         s = self.src
         if tool == "start":
             return "starts", (x - 1, y - 1)
@@ -289,6 +299,16 @@ class MapDocument:
             q = mapgen._lm_orient(kind, q)
             lay = mapgen.landmark_layout(kind, s.size, q)
             return "landmarks", (kind, x - lay["W"] // 2, y - lay["H"] // 2, q, s.size, 0)
+        if tool == "unit":
+            return "units", (x, y, *opt)
+        if tool == "building":
+            w, h = cm.footprint(opt[0])
+            bx, by = x - (w - 1) // 2, y - (h - 1) // 2
+            if data.building_def("coalition", opt[0]).requires_oil_field:
+                near = [f for f in s.oil if overlap(grown(s.rect("oil", f), 1), (x, y, 1, 1))]
+                if near:                # (a rig snaps to its field)
+                    bx, by = near[0][:2]
+            return "buildings", (bx, by, *opt)
         if tool == "bridge":
             b = s.find_bridge(x, y, opt)
             return ("bridges", b) if b else None
@@ -366,6 +386,16 @@ class MapDocument:
         out = []
         for q in self.quarters():
             x, y, w, h = turned(s.rect(kind, it), n, q)
+            if kind in ("buildings", "units"):
+                # a copy belongs to the player of the start's copy
+                own = it[3] if not q else self._start_copy(it[3], q)
+                if own is None:
+                    continue
+                a, b = s.rect(kind, it)[2:]
+                c = (x + (w - a) // 2, y + (h - b) // 2, it[2], own)
+                if not any(overlap(s.rect(kind, c), s.rect(kind, o)) for o in out):
+                    out.append(c)
+                continue
             if kind == "landmarks":
                 o = mapgen._lm_orient(it[0], it[3] + q)
                 lay = mapgen.landmark_layout(it[0], it[4], o)
@@ -380,6 +410,28 @@ class MapDocument:
                 out.append(c)
         return out
 
+    def _start_copy(self, i: int, q: int) -> Optional[int]:
+        """The number of the start that lies where start ``i`` is after turning the map."""
+        s = self.src
+        if i >= len(s.starts):
+            return None
+        r = turned(s.rect("starts", s.starts[i]), s.size, q)
+        return next((j for j, o in enumerate(s.starts) if overlap(s.rect("starts", o), r)), None)
+
+    def wall(self, role: str, owner: int, tiles: Sequence[Tuple[int, int]]) -> bool:
+        """A wall along a line of tiles, in one step."""
+        self.message = ""
+        put = 0
+        for x, y in dict.fromkeys(tiles):
+            for it in self._turned_items("buildings", (x, y, role, owner)):
+                put += self._put("buildings", it)
+        if not put:
+            self.message = self._why("buildings", (*tiles[0], role, owner))
+        return self._commit()
+
+    #: what a new unit or building does not take the place of
+    _KEEPS = {"units": ("oil", "ruins", "bridges", "buildings"), "buildings": ("oil", "bridges")}
+
     def _put(self, kind: str, it: tuple) -> bool:
         """Add one object in place of what is there; False: it cannot stand.  Starts stay, and
         only another landmark replaces a landmark (the eraser removes them)."""
@@ -388,7 +440,9 @@ class MapDocument:
         r = s.zone("starts", it) if kind == "starts" else s.rect(kind, it)
         for k in s.OBJECTS[:-1]:
             hit = [o for o in getattr(s, k) if overlap(s.rect(k, o), r)]
-            if hit and k == "landmarks" != kind:
+            if k == "oil" and kind == "buildings" and data.building_def("coalition", it[2]).requires_oil_field:
+                continue                # (the rig stands on it)
+            if hit and (k == "landmarks" != kind or k in self._KEEPS.get(kind, ())):
                 s.set_state(before)
                 return False
             if k != "starts":
@@ -409,6 +463,12 @@ class MapDocument:
             return f"A map of this size holds {max_players(n)} starts at most."
         if kind == "oil" and it[2] == "sea":
             return "A field at sea needs 4 x 4 tiles of open water."
+        if kind in ("buildings", "units"):
+            if it[3] >= len(s.starts):
+                return f"Player {it[3] + 1} has no start yet. Place start {it[3] + 1} first."
+            why = s.building_stands(it) if kind == "buildings" else s.unit_stands(it)
+            if why:
+                return why
         x, y, w, h = s.rect(kind, it)
         b = cm.START_BORDER if kind == "starts" else 2
         if x < b or y < b or x + w > n - b or y + h > n - b:
@@ -424,7 +484,8 @@ class MapDocument:
     def grab(self, x: int, y: int) -> Optional[Tuple[str, tuple]]:
         """The object at a tile (small ones first)."""
         found = self.src.at(x, y)
-        return min(found, key=lambda f: self.src.rect(*f)[2] * self.src.rect(*f)[3]) if found else None
+        # (a rig comes before its field)
+        return min(found[::-1], key=lambda f: self.src.rect(*f)[2] * self.src.rect(*f)[3]) if found else None
 
     def moved(self, kind: str, it: tuple, dx: int, dy: int) -> tuple:
         if kind == "landmarks":

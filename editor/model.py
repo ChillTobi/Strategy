@@ -9,11 +9,13 @@ from __future__ import annotations
 import copy
 import dataclasses
 import inspect
+import json
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union, get_args, get_origin, get_type_hints
 
 from wasteland import data, stats
+from wasteland.settings import user_dir
 
 Path = Tuple[str, ...]
 
@@ -31,6 +33,21 @@ class _Missing:
 
 #: "this field is not in the file": it has the default of its class
 MISSING = _Missing()
+
+
+#: the mark of a settings file (all four stats files in one)
+SETTINGS = "wasteland-command-stats"
+WHOLE: Path = ()                    # the "path" of a step that changed everything at once
+
+
+def settings_dir() -> str:
+    """Folder of the player's saved settings (created on demand)."""
+    d = os.path.join(user_dir(), "stats")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    return d
 
 
 class Conflict(Exception):
@@ -254,7 +271,67 @@ class Document:
         self._undone.clear()
         return True
 
+    def set_all(self, raw: Dict[str, dict]) -> bool:
+        """Change everything in one step; False: it is like that already."""
+        if raw == self.raw:
+            return False
+        self._done.append((WHOLE, self.raw, copy.deepcopy(raw)))
+        self._undone.clear()
+        self.raw = copy.deepcopy(raw)
+        return True
+
+    # -- default and settings files ----------------------------------------
+    def set_default(self, place: Optional[Path] = None) -> bool:
+        """Back to the values the game comes with: of one entry or of everything."""
+        new = {n: stats.read(n, default=True) for n in stats.FILES}
+        if place is not None:
+            entry, new = self._look(new, place), copy.deepcopy(self.raw)
+            if entry is MISSING:
+                return False
+            self._look(new, place[:-1])[place[-1]] = entry
+        return self.set_all(new)
+
+    def save_as(self, path: str) -> None:
+        """Write all values, saved or not, to a settings file."""
+        text = stats.dumps({"format": SETTINGS, "version": 1, **self.raw})
+        with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(path + ".tmp", path)
+
+    def load_from(self, path: str) -> Tuple[bool, int, int]:
+        """Take over a settings file (one step; nothing is saved yet).  What it does not know
+        keeps its default, what this version does not know is left out: (changed, entries of
+        the first kind, values of the second).  ``StatsError``: the file cannot be used."""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError, RecursionError) as e:
+            raise stats.StatsError("it cannot be read") from e
+        if not isinstance(d, dict) or d.get("format") != SETTINGS:
+            raise stats.StatsError("this is not a settings file of the editor")
+        new = {n: stats.read(n, default=True) for n in stats.FILES}
+        kept = dropped = 0
+        for n in stats.FILES:
+            table = d.get(n) if isinstance(d.get(n), dict) else {}
+            for place in self.entries(n, new):
+                mine = self._look(table, place[1:])
+                if not isinstance(mine, dict):
+                    kept += 1
+                    continue
+                known = {k: v for k, v in mine.items() if k in fields_of(CLASSES[n])
+                         and k not in PLACE_FIELDS[n]}
+                dropped += len(mine) - len(known)
+                self._look(new, place[:-1])[place[-1]] = known
+            theirs = {(n, *p) for a, t in table.items() if isinstance(t, dict)
+                      for p in ([(a,)] if n == "weapons" else [(a, r) for r in t])}
+            dropped += len(theirs - set(self.entries(n, new)))
+        data.load_stats(new)                # (says what is wrong with it)
+        return self.set_all(new), kept, dropped
+
     def _put(self, path: Path, value) -> None:
+        if path == WHOLE:
+            self.raw = copy.deepcopy(value)
+            return
         place, rest = self._split(path)
         cls, holder, at = CLASSES[place[0]], self.raw, path[:-1]
         for name in rest[:-1]:
@@ -297,11 +374,12 @@ class Document:
         return path
 
     # -- changes -----------------------------------------------------------
-    def entries(self, name: str):
+    def entries(self, name: str, raw: Optional[dict] = None):
         """Places of all entries of a file: ``("units", faction, role)``."""
+        raw = self.raw if raw is None else raw
         if name == "weapons":
-            return [(name, w) for w in self.raw[name]]
-        return [(name, f, r) for f, table in self.raw[name].items() for r in table]
+            return [(name, w) for w in raw[name]]
+        return [(name, f, r) for f, table in raw[name].items() for r in table]
 
     def entry_changed(self, place: Path) -> bool:
         return self._look(self.raw, place) != self._look(self.saved, place)

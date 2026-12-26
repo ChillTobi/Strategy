@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import copy
+import os
 from functools import partial
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, QSortFilterProxyModel, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
                                QScrollArea, QSplitter, QStackedWidget, QStyledItemDelegate, QTableView, QVBoxLayout,
                                QWidget)
@@ -18,11 +19,12 @@ from wasteland.stats import StatsError
 from . import fields, look, texts
 from .look import Inset, MetalButton, MetalPanel, Theme, Title
 from .mappage import MapPage
-from .model import CLASSES, MISSING, PLACE_FIELDS, Conflict, Document, fields_of, new_part, number_text, \
-    parse_number
+from .model import (CLASSES, MISSING, PLACE_FIELDS, WHOLE, Conflict, Document, fields_of, new_part, number_text,
+                    parse_number, settings_dir)
 
-KINDS = (("units", "UNITS"), ("buildings", "BUILDINGS"), ("weapons", "WEAPONS"), ("upgrades", "UPGRADES"),
-         ("maps", "MAPS"))
+#: the two parts of the editor, and the sections of the first one
+PARTS = (("stats", "UNITS"), ("maps", "MAPS"))
+KINDS = (("units", "Units"), ("buildings", "Buildings"), ("weapons", "Weapons"), ("upgrades", "Upgrades"))
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 PLACE_ROLE = Qt.ItemDataRole.UserRole + 2
 
@@ -192,6 +194,7 @@ class EditorWindow(QMainWindow):
         self.kind, self.faction = "units", FACTION_IDS[0]
         self.place = None
         self.all_fields = False
+        self._section = "units"                 # last section of the UNITS part
         self._rows: Dict[tuple, tuple] = {}     # path -> (label, editor, reset button)
         self._last: Dict[tuple, tuple] = {}     # (kind, faction) -> last chosen entry
         self.setWindowTitle("Wasteland Command - Editor")
@@ -228,9 +231,19 @@ class EditorWindow(QMainWindow):
         main.setSpacing(10)
         title = Title("EDITOR", alignment=Qt.AlignmentFlag.AlignCenter)
         title.setFixedHeight(42)
-        main.addWidget(title)
+        head = QHBoxLayout()
+        row, self.part_group = self._segments(PARTS, lambda k, *_: self.show_part(k))
+        for b in self.part_group.buttons():
+            b.setFixedSize(150, 42)
+            b.setStyleSheet("font-size: 16px; font-weight: bold;")
+        head.addLayout(row)
+        head.addSpacing(8)
+        head.addWidget(title, 1)
+        main.addLayout(head)
 
-        top = QHBoxLayout()
+        self.sections = QWidget()
+        top = QHBoxLayout(self.sections)
+        top.setContentsMargins(0, 0, 0, 0)
         row, self.kind_group = self._segments(KINDS, lambda k, *_: self.show_kind(k))
         top.addLayout(row)
         top.addStretch()
@@ -240,7 +253,7 @@ class EditorWindow(QMainWindow):
         row.setContentsMargins(0, 0, 0, 0)
         self.faction_box.setLayout(row)
         top.addWidget(self.faction_box)
-        main.addLayout(top)
+        main.addWidget(self.sections)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(12)
@@ -350,6 +363,16 @@ class EditorWindow(QMainWindow):
         self.save_b.setMinimumHeight(38)
         foot.addSpacing(10)
         foot.addWidget(self.status, 1)
+        self.new_b, self.default_b = MetalButton("NEW"), MetalButton("DEFAULT")
+        self.load_b, self.as_b = MetalButton("LOAD"), MetalButton("SAVE AS")
+        self.new_b.setToolTip("Start another map: generated or empty")
+        self.default_b.setToolTip("Back to the values the game comes with: this entry or everything")
+        self.as_b.setToolTip("Keep all values in a file of their own, to load them again later or on another computer")
+        for b, f in ((self.new_b, lambda: self.maps.new()), (self.default_b, self.default),
+                     (self.load_b, self.load), (self.as_b, self.save_as)):
+            b.setMinimumHeight(38)
+            b.clicked.connect(lambda _c=False, f=f: f())
+            foot.addWidget(b)
         foot.addWidget(self.save_b)
         main.addLayout(foot)
         for keys, slot in ((QKeySequence.StandardKey.Save, self.save), (QKeySequence.StandardKey.Undo, self.undo),
@@ -420,9 +443,21 @@ class EditorWindow(QMainWindow):
         if isinstance(w, (fields.NumberEdit, fields.LineText)):
             w._finish()
 
+    def show_part(self, part: str) -> None:
+        self.show_kind("maps" if part == "maps" else self._section)
+
     def show_kind(self, kind: str) -> None:
         self.flush()
         self.kind = kind
+        if kind != "maps":
+            self._section = kind
+        for b in self.part_group.buttons():
+            b.setChecked((b.key == "maps") == (kind == "maps"))
+        self.sections.setVisible(kind != "maps")
+        for b, on in ((self.new_b, kind == "maps"), (self.default_b, kind != "maps"), (self.as_b, kind != "maps")):
+            b.setVisible(on)
+        self.load_b.setToolTip("Open one of your maps or one that comes with the game" if kind == "maps" else
+                               "Load values that were kept with SAVE AS")
         for b in self.kind_group.buttons():
             b.setChecked(b.key == kind)
         for b in self.faction_group.buttons():
@@ -704,6 +739,9 @@ class EditorWindow(QMainWindow):
     def _step(self, path) -> None:
         if path is None:
             return
+        if path == WHOLE:
+            self.show_kind(self.kind)
+            return
         place, _rest = self.doc._split(path)
         if place != self.place:
             self.go_to(place)
@@ -788,6 +826,73 @@ class EditorWindow(QMainWindow):
         box.setDefaultButton(box.addButton(no, QMessageBox.ButtonRole.RejectRole))
         box.exec()
         return box.clickedButton() is y
+
+    def default(self) -> None:
+        """DEFAULT: one entry or everything as the game comes with it."""
+        self.flush()
+        box = QMessageBox(self)
+        box.setWindowTitle("Default")
+        box.setText("Go back to the values the game comes with?\n\nUNDO takes it back. "
+                    "The game only changes when you press SAVE.")
+        one = box.addButton(f"ONLY {self.doc.name_of(self.place).upper()}", QMessageBox.ButtonRole.AcceptRole) \
+            if self.place is not None else None
+        every = box.addButton("EVERYTHING", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(box.addButton("CANCEL", QMessageBox.ButtonRole.RejectRole))
+        box.exec()
+        b = box.clickedButton()
+        if b is not None and b in (one, every):
+            self.to_default(None if b is every else self.place)
+
+    def to_default(self, place=None) -> None:
+        name = "Everything" if place is None else self.doc.name_of(place)
+        try:
+            changed = self.doc.set_default(place)
+        except StatsError as e:
+            self.say(f"The default values cannot be read: {e}", "bad")
+            return
+        self.show_kind(self.kind)
+        self.say(f"{name} has its default values again. Press SAVE to use them in the game." if changed else
+                 f"{name} already has its default values.", "good" if changed else "dim")
+
+    def load(self) -> None:
+        if self.kind == "maps":
+            self.maps.open()
+            return
+        self.flush()
+        path, _f = QFileDialog.getOpenFileName(self, "Load settings", settings_dir(), "Settings (*.json)")
+        if path:
+            self.load_settings(path)
+
+    def load_settings(self, path: str) -> None:
+        name = os.path.basename(path)
+        try:
+            changed, kept, dropped = self.doc.load_from(path)
+        except StatsError as e:
+            self.say(f"{name} cannot be used: {e}", "bad")
+            return
+        self.show_kind(self.kind)
+        text = f"{name} is loaded. Press SAVE to use it in the game." if changed else \
+            f"{name} holds the values that are here already."
+        if kept:
+            text += f" {kept} entries are not in the file and have their default values."
+        if dropped:
+            text += f" {dropped} values of it are unknown to this version of the game."
+        self.say(text, "warn" if kept or dropped else "good")
+
+    def save_as(self) -> None:
+        self.flush()
+        path, _f = QFileDialog.getSaveFileName(self, "Save settings as", os.path.join(settings_dir(), "my balance.json"),
+                                               "Settings (*.json)")
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            self.doc.save_as(path)
+        except OSError as e:
+            self.say(f"Not saved: {e}", "bad")
+            return
+        self.say(f"All values are in {os.path.basename(path)} now. The game itself uses what SAVE writes.", "good")
 
     def save(self, overwrite: bool = False) -> bool:
         return self.maps.save() if self.kind == "maps" else self.save_stats(overwrite)
