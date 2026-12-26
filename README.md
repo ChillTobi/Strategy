@@ -886,6 +886,7 @@ sits the storm out.
 All numbers below come from the stats files in `wasteland/assets/stats/`
 (`weapons.json`, `units.json`, `buildings.json`, `upgrades.json`). You can change them there: the game
 reads them when it starts, and all players of a multiplayer game need the same files.
+The [unit editor](#unit-editor) is the easy way to do that.
 Range and damage belong to the weapon, everything else to the unit or building.
 As a rule, Raider units have
 85% hit points, 112% speed, 90% cost and 92% weapon damage compared with the
@@ -1036,6 +1037,26 @@ The AI gets an oil income multiplier of 0.75 on easy, 1.0 on normal and 1.3 on
 hard (each computer player by its own difficulty). Otherwise it plays by the same rules and only sees what its units see
 (it does know the map layout, so it may build on land it has not explored).
 
+## Unit editor
+
+Start `editor/start.sh` (Linux) or `editor\start.bat` (Windows). The first start installs PySide6
+(Qt) into the game's `.venv`; the game itself does not need it. Or by hand:
+
+```
+.venv/bin/python -m pip install -r editor/requirements.txt
+.venv/bin/python -m editor
+```
+
+* The list shows all units, buildings, weapons or upgrades. Double-click a number to change it; every
+  value of the chosen entry is on the right. **Every field** also shows those that only have their default.
+* Type a number or a change: `+10%`, `-5%`, `*1.2`. Up and Down go in small steps.
+* Range and damage belong to the weapon. A unit links to its weapons, and a weapon shows who uses it.
+* Changed values are amber and can be reset one by one. **CHANGES** lists all of them. Undo is Ctrl+Z.
+* The editor checks everything with the game's own rules and saves only what the game can start with.
+* The game uses the new values at its next start. A game built with `--exe` has to be built again.
+* Descriptions are plain text: change them too when they name a number.
+* An ability needs the game's code behind it, so try a changed one in a game.
+
 ## Audio
 
 All audio is **original**. The effects and music are procedurally synthesised
@@ -1103,6 +1124,7 @@ main.py                   entry point (python main.py)
 requirements.txt
 install.py                installer: venv (default) or --exe build with PyInstaller
 tools/make_icon.py        draws the game icon (wasteland/assets/icon/)
+editor/                   unit editor for the stats files (start.sh / start.bat inside)
 install.sh / install.bat  standard installation (Linux / Windows)
 start.sh / start.bat      start the game from .venv (installs first if needed)
 docs/ARCHITECTURE.md      the module contract (APIs between the modules)

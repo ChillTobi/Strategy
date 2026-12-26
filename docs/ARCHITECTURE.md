@@ -6803,3 +6803,22 @@ other seeds.
 - AI (normal, hard): `_use_smoke`; `_wave_fight` rams standing light vehicles close by (hunters only).
 
 Tests: `tests/test_v118_bastion.py`.
+
+## 119. Unit editor
+
+Request: a unit editor in the style of the game, in its own folder. `python -m editor` (PySide6, listed only
+in `editor/requirements.txt`); the game never imports it.
+
+- `data.load_stats(raw)` makes and checks all defs from the content of the four stats files without touching
+  the module's tables. The game builds its tables with it, the editor checks unsaved values with it. New
+  checks: `bomber.gun` / `bomber.barrel` must exist, no negative numbers (except `power`), and `hp`, `radius`
+  and `time` above zero.
+- `editor/model.py` (no Qt): `Document` with values by path, undo, list of changes, `problem()` and `save()`
+  (all files are written beside the old ones first; `Conflict` if a file changed since it was read). Fields,
+  types and help texts come from the dataclasses in `data.py`: a new field shows up by itself.
+- `editor/texts.py`: names, units, groups and list columns. A field that is not in a group comes under OTHER.
+- `editor/look.py`: Qt style from `ui_widgets.Theme`; metal plate and pictures are drawn by the game's code.
+- `editor/fields.py`, `editor/window.py`: widgets and window. An ability with its own values can only be added
+  where the other faction's version has it.
+
+Tests: `tests/test_v119_editor.py` (the window tests are skipped without PySide6).
