@@ -628,6 +628,8 @@ BOMBER_SPOTS = 10
 BOMBER_BLIND = 4.0
 #: own troops this near (tiles) the line: no barrels
 BOMBER_OWN = 2.2
+#: s the parked planes stay down after a turn-back, times the number in a row; at most
+BOMBER_REST = (90.0, 300.0)
 BOMBER_STATS = ("built", "lost", "gun_runs", "barrel_runs", "retreats")
 #: statistics (saved under "gunships")
 GUNSHIP_STATS = ("built", "lost", "sorties", "defences", "retreats", "first_t")
@@ -1025,6 +1027,8 @@ HUNT_CELL = 10
 HUNT_FIELD_TILES = 15.0
 HUNT_CELL_S = 45.0
 HUNT_RETRY = 60.0
+#: ... times this for each hunt for the same enemy in vain (up to the second)
+HUNT_VAIN = 3.0
 #: broke without bulldozer / refinery: buildings sold first to restart
 EMERGENCY_SELL_ORDER = ("missile_launcher", "science_center", "com_station", "repair_station",
                         "heliport", "concrete_wall", "flak_tower", "cannon_tower", "light_tower",
@@ -1277,7 +1281,10 @@ class AIController:
         #: squad looking for the last buildings / units of an enemy {"foe", "units": [ids],
         #: "x", "y", "t", "seen": [squares looked at]}
         self.hunt: Optional[dict] = None
-        self.hunt_next_t = 0.0
+        #: a wave below the usual size was sent for this enemy only (three or more players)
+        self.wave_for: Optional[int] = None
+        #: enemy -> [time of the next hunt, hunts in vain]
+        self.hunt_rest: Dict[int, list] = {}
         self.hunts = 0                               # counter (statistics / tests)
         #: id -> [role, last_seen, x, y, faction, owner]   (recently seen enemy units,
         #: for counters; older entries may be shorter)
@@ -1592,6 +1599,8 @@ class AIController:
         self.fb_look_t = 0.0                         # next look for a target
         self.fb_wait_t: Optional[float] = None       # no target since
         self.fb_stats = {k: 0 for k in BOMBER_STATS}
+        self.fb_rest_t = 0.0                         # no take-off before
+        self.fb_backs = 0                            # turned back since the last run flown
         self.fb_goals: Dict[int, list] = {}          # section 126: plane id -> [x, y, worth]
         # --- section 61: sea oil (naval refinery, sea oil rigs, oil tankers) ---
         self.sea_fids: List[int] = []                # offshore fields pumped / planned (in order)
@@ -2359,9 +2368,13 @@ class AIController:
             if d.order in ("repair_building", "ram", "rebuild_bridge", "take_uranium") and \
                     self._enemy_armed_near(d.x, d.y, 7 * TILE):
                 w.cmd_stop([d.id])
-            elif d.order == "build" and self._watched(d.x, d.y) and \
-                    self._enemy_armed_near(d.x, d.y, 7 * TILE):
-                w.cmd_stop([d.id])      # (section 125: a far site is no better)
+            elif d.order == "build" and d.build_id is not None:
+                # (section 125: only if the site itself is no better, as for ``sites`` below -
+                # else it would be sent there again in the same step)
+                s = w.get(d.build_id)
+                if s is not None and self._watched(s.x, s.y) and \
+                        self._enemy_armed_near(d.x, d.y, 7 * TILE):
+                    w.cmd_stop([d.id])
         hq = self._hq()
         if hq is None or not dozers:
             self.planned = None
@@ -2564,8 +2577,12 @@ class AIController:
     def _claim_spot(self) -> Optional[Tuple[float, float]]:
         """The risky field the escort looks at before a rig goes there."""
         fid = self.claim_wish
+        if fid is None and self.claim is not None and self.escort and \
+                self.claim[0] not in self.own_rigs and self.time - self.claim[1] <= CLAIM_S and \
+                self.world.field_rig(self.claim[0]) is None:
+            fid = self.claim[0]         # (in sight now, but the site is not placed yet: stay)
         f = self.world.map.field_by_id(fid) if fid is not None else None
-        if f is None or not self._oil_short():
+        if f is None or f.reserve <= 0 or not self._oil_short():
             self.claim = self.claim_wish = None
             return None
         if self.claim is None or self.claim[0] != fid or not self.escort:
@@ -3018,8 +3035,10 @@ class AIController:
         roads = self._road_fields()
         short = self._oil_short()
         far = expansion and self._claims_far(short)
-        # (``_enemy_base`` is only the nearest enemy: a field next to another one is his)
-        foes = self._enemy_starts() if self.prof["oil_far"] and len(w.players) > 2 else ()
+        # (``_enemy_base`` is only the nearest enemy: a field next to another one is his - but a
+        # side without oil and without the army to look first has nothing to lose)
+        foes = self._enemy_starts() if self.prof["oil_far"] and len(w.players) > 2 and (
+            far or self._lasting_rigs() > 0) else ()
         # (one that would be fading at once is not worth the way)
         worth = self.prof["oil_ahead"] * data.building_def(self.faction, "oil_rig").pump_rate
         unseen = set()
@@ -3971,8 +3990,14 @@ class AIController:
     def _rich_weights(self, weights: Dict[str, float], combat, queued, cap: int) -> None:
         """Section 124: with oil to spare the places in the army are what is short.  Turns the
         weights of ``_pick_unit`` to dearer units; the cheap ones keep a share of the places."""
+        air = self._enemy_mix()["air"]
+        flak = [r for r in weights if data.unit_available(self.faction, r) and r not in FLYING_ROLES
+                and any(data.WEAPONS[i].targets_air and not data.WEAPONS[i].designated_only
+                        for i in data.unit_def(self.faction, r).weapons)] if air > 0 else []
+        if sum(1 for u in combat if u.role in flak) >= max(0.2, air) * len(combat):
+            flak = []
         cheap = [r for r in weights if data.unit_available(self.faction, r) and
-                 r not in ("medic", "engineer") and
+                 r not in ("medic", "engineer") and r not in flak and
                  data.unit_def(self.faction, r).cost < RICH_CHEAP_COST]
         have = Counter(u.role for u in combat) + queued
         no_room = sum(have[r] for r in ARMY_ROLES) >= int(RICH_TAKEN * cap) and \
@@ -3981,7 +4006,7 @@ class AIController:
         for r in weights:
             if (r in cheap and no_room) or (dear and have[r] >= RICH_ROLE_SHARE * cap):
                 weights[r] = 0.0
-            elif dear and data.unit_available(self.faction, r):
+            elif dear and data.unit_available(self.faction, r) and r not in flak:
                 weights[r] *= data.unit_def(self.faction, r).cost / RICH_COST
 
     # ==================================================================
@@ -4098,6 +4123,7 @@ class AIController:
             self._gather_home(home)
         if last:                    # (posts, garrisons and raids: everybody joins the wave)
             home = self._manage_snipers(home, combat)
+            home = self._manage_hunt(home, False)
         else:
             home = self._manage_escort(home, threatened)
             # feature update 3: defensive artillery, its spotter, sabotage raids
@@ -4174,8 +4200,11 @@ class AIController:
     def _contested(self, x: float, y: float) -> bool:
         """Is world point (x, y) about as close to the enemy as to us?"""
         bx, by = self._base_centre()
-        ex, ey = self._enemy_base()
-        return _dist(x, y, bx, by) > EXPANSION_RATIO * _dist(x, y, ex, ey)
+        foes = [self._enemy_base()]
+        if self.prof["oil_far"] and len(self.world.players) > 2:
+            foes += self._enemy_starts()        # (section 125: as in ``_rig_candidate``)
+        d = _dist(x, y, bx, by)
+        return any(d > EXPANSION_RATIO * _dist(x, y, ex, ey) for ex, ey in foes)
 
     def _contested_rig(self):
         """An own (working or unfinished) rig on a contested oil field."""
@@ -4651,8 +4680,14 @@ class AIController:
         # the first wave and overdue waves go anyway as a probing raid: they
         # only engage what lies outside the enemy defenses (see _drive_wave)
         force = full or overdue or last or self.wave_no == 0
-        if self._pick_target(send, force=force) is None:
+        goal = self._pick_target(send, force=force)
+        if goal is None:
             return              # only strong defenses known: keep building up
+        small = finish and len(self.world.players) > 2 and nf < need and not full and \
+            not late and not last and not (overdue and nf >= max(4, int(need * 0.7)))
+        if small and not self._goal_of(goal, self.prey):
+            return              # (... and what is left of the beaten one is too well defended)
+        self.wave_for = self.prey if small else None
         self.wave = [u.id for u in send]
         self.wave_size0 = len(self.wave)
         self.wave_no += 1
@@ -4807,6 +4842,9 @@ class AIController:
         force = force or len(units) >= self.prof["army_cap"] * 0.7 or self._last_stand()
         old = self.wave_target
         tgt = self._pick_target(units, force=force)
+        if tgt is not None and self.wave_for is not None and not self._last_stand() and \
+                not self._goal_of(tgt, self.wave_for):
+            tgt = None          # (sent out small for one enemy: home, not on to the next one)
         if old is None or tgt is None or tgt[2] != old[2] or \
                 _dist(tgt[0], tgt[1], old[0], old[1]) > 3 * TILE:
             # a new destination: new route, new leg, fresh progress watchdog
@@ -4976,6 +5014,11 @@ class AIController:
         if self.prey != best:
             self.prey, self.prey_t = best, self.time
 
+    def _goal_of(self, goal, pid: Optional[int]) -> bool:
+        """Is target ``goal`` a building of player ``pid`` (or only a place to search)?"""
+        v = self.known_buildings.get(goal[2]) if goal[2] is not None else None
+        return goal[2] is None or v is not None and self._kb_owner(goal[2], v) == pid
+
     def _finishing(self) -> bool:
         """Do the waves go for a beaten enemy?"""
         return self.prey is not None and self.prey in self.beaten
@@ -5025,18 +5068,19 @@ class AIController:
         if len(cands) < n + keep:
             return []
         squad = cands[:n]
-        for ok in (lambda u: any(wp.targets_air and not wp.designated_only and not wp.own_stock
-                                 for wp in u.weapons), self._breaker):
+        for i, ok in ((-2, lambda u: any(wp.targets_air and not wp.designated_only and not
+                                         wp.own_stock for wp in u.weapons)),
+                      (-1, self._breaker)):
             if not any(ok(u) for u in squad):
-                more = next((u for u in cands[n:] if ok(u)), None)
+                more = next((u for u in cands[n:] if ok(u) and u not in squad), None)
                 if more is None:
                     return []
-                squad[-1 if ok is self._breaker else -2] = more
+                squad[i] = more
         return squad
 
     def _manage_hunt(self, home, threatened: bool) -> list:
         """An enemy without a known building is still in the game: a small squad looks through the
-        map for what is left of it, its start and the oil fields first.  Returns ``home`` without
+        map for what is left of it, its start and the oil fields preferred.  Returns ``home`` without
         the squad."""
         w = self.world
         if self.prof["hunt_squad"] <= 0 or (self.hunt is None and self.time < FINISH_AFTER):
@@ -5044,9 +5088,10 @@ class AIController:
         job = self.hunt
         foes = self._enemy_pids()
         if job is None:
-            if threatened or self.time < self.hunt_next_t:
+            if threatened:
                 return home
-            gone = [o for o in foes if self._vanished(o)]
+            gone = [o for o in foes if self._vanished(o)
+                    and self.time >= self.hunt_rest.get(o, (0.0,))[0]]
             if not gone:
                 return home
             t = self.wave_target
@@ -5064,7 +5109,7 @@ class AIController:
             foe = min(gone, key=lambda o: (_dist(sx, sy, starts[o][0] * TILE,
                                                  starts[o][1] * TILE), o))
             job = self.hunt = {"foe": foe, "units": [u.id for u in squad], "x": None, "y": None,
-                               "t": self.time, "seen": []}
+                               "t": self.time, "seen": [], "met": False}
             self.hunts += 1
         units = [u for u in (w.get(i) for i in job["units"]) if u is not None and u.alive]
         foe = job["foe"]
@@ -5074,7 +5119,14 @@ class AIController:
                 gone = set(job["units"])
                 return [u for u in home if u.id not in gone]
         self.hunt = None
-        self.hunt_next_t = self.time + (HUNT_RETRY if foe in foes else 0.0)
+        if foe in foes:
+            # (nothing found, or nobody came back: the next squad would fare the same soon)
+            n = self.hunt_rest.get(foe, (0.0, 0))[1]
+            n = 0 if job["met"] and units else n + 1
+            self.hunt_rest[foe] = [
+                self.time + HUNT_RETRY * HUNT_VAIN ** min(max(0, n - 1), 2), n]
+        else:
+            self.hunt_rest.pop(foe, None)
         if units:
             self._move([u.id for u in units], *self.staging)
         return home
@@ -5089,20 +5141,25 @@ class AIController:
                 and not (e.kind == "building" and e.defn.wall)]
         known = [(e.x, e.y) for e in seen] + [
             (v[1], v[2]) for bid, v in self.known_buildings.items()
-            if self._kb_owner(bid, v) == foe]
+            if self._kb_owner(bid, v) == foe] + [
+            (v[2], v[3]) for v in self.seen_units.values()      # (where it was a moment ago)
+            if len(v) > 5 and v[5] == foe and v[2] is not None]
         air = all(u.is_air for u in units)
         known = [p for p in known if air or self._reach_ok(cx, cy, *p)]
+        power = sum(siege_power(u) for u in units)
+        job["met"] = job.get("met", False) or bool(seen)
         if known:
             x, y = min(known, key=lambda p: _dist(p[0], p[1], cx, cy))
-            if self._danger_at(x, y) > sum(siege_power(u) for u in units) or seen and \
+            if self._danger_at(x, y) > power or seen and \
                     not any(u.can_attack(e) for u in units for e in seen):
                 return False
+            turn = job["x"] is not None         # (they are on the way to a square)
             for u in units:
                 t = self._best_target(u, seen)
                 if t is not None:
                     if u.order != "attack" or u.target_id != t.id:
                         self._attack([u.id], t.id)
-                elif not u.moving or u.order == "idle":
+                elif turn or not u.moving or u.order == "idle":
                     self._move([u.id], *((x, y) if air else self._snap(x, y)))
             job["x"] = None
             return True
@@ -5119,7 +5176,8 @@ class AIController:
             left = [(_dist(x, y, cx, cy) + 0.5 * _dist(x, y, sx * TILE, sy * TILE)
                      - (HUNT_FIELD_TILES * TILE if f else 0.0), i)
                     for i, (x, y, f) in enumerate(cells)
-                    if i not in done and (air or self._reach_ok(cx, cy, x, y))]
+                    if i not in done and (air or self._reach_ok(cx, cy, x, y))
+                    and self._danger_at(x, y) <= power]     # (not into another enemy's guns)
             if not left:
                 return False
             job["i"] = min(left)[1]
@@ -6498,8 +6556,8 @@ class AIController:
                         vx += (jeep.x - foe.x) / f
                         vy += (jeep.y - foe.y) / f
                     n = max(1e-6, math.hypot(vx, vy))
-                    w.cmd_move([jeep.id], *self._snap(jeep.x + vx / n * 7 * TILE,
-                                                      jeep.y + vy / n * 7 * TILE))
+                    w.cmd_move([jeep.id], *self._unburnt(*self._snap(
+                        jeep.x + vx / n * 7 * TILE, jeep.y + vy / n * 7 * TILE)))
                 return
         # -- post: 6 - 8 tiles behind the front (hard: 8 tiles from a wave's target)
         atk = self._mortar_attack_ref()
@@ -6511,7 +6569,7 @@ class AIController:
                 return
             j["spot"] = [spot[0], spot[1]]
             j["ref"] = [ref[0], ref[1]]
-        px, py = j["spot"]
+        px, py = self._unburnt(*j["spot"])
         if _dist(jeep.x, jeep.y, px, py) > 1.5 * TILE and not any(
                 e.kind == "unit" and e.alive and not e.is_air and e.owner in enemies
                 for e in w.visible_enemies(self.pid, px, py, (MORTAR_JEEP_BACK + 1.2) * TILE)):
@@ -7240,7 +7298,8 @@ class AIController:
         for bid in sorted(self.known_buildings):
             b = self.known_buildings[bid]
             pid = self._kb_owner(bid, b)
-            if pid is None or not 0 <= pid < len(w.players) or not w.hostile(pid, self.pid):
+            if pid is None or not 0 <= pid < len(w.players) or w.players[pid].defeated or \
+                    not w.hostile(pid, self.pid):
                 continue
             d = data.building_def(w.players[pid].faction, b[0])
             e = w.get(bid)
@@ -7517,6 +7576,8 @@ class AIController:
             if self._plane_price(u, self._route_risk(u, x, y, u.gs_run_dir, u.gs_run, guns),
                                  self._back_risk(u, guns)) > max(harm, goal[2]):
                 w.cmd_rearm([u.id])
+                self.fb_backs += 1
+                self.fb_rest_t = self.time + min(BOMBER_REST[1], BOMBER_REST[0] * self.fb_backs)
                 self.fb_stats["retreats"] += 1
             elif harm < BOMBER_GAIN_AIR:
                 run, more = self._best_run(u, threatened, ahead=True)
@@ -7574,6 +7635,8 @@ class AIController:
             self.fb_look_t = now + BOMBER_LOOK
         for u in planes:
             self._rescue_plane(u)
+            if u.gs_run and u.gs_run_phase == "attack":
+                self.fb_backs = 0
             if not clear:
                 if u.gs_state == gunship.AIR or u.gs_go:
                     w.cmd_rearm([u.id])
@@ -7597,6 +7660,8 @@ class AIController:
                            w.players[self.pid].oil < u.defn.gunship.refuel_cost):
                 continue
             if parked and aim:
+                if now < self.fb_rest_t and not threatened:
+                    continue                # (what drove the last one home is still about)
                 if searched:
                     continue                # one search per look: the next plane has its turn soon
                 searched = True
@@ -12350,7 +12415,7 @@ class AIController:
         up (``_undeploy_strays``), all of them are home units again and join the next wave."""
         w = self.world
         self.artillery, self.aa_posts = {}, {}
-        self.outpost = self.raid = self.burn = self.counter = self.hunt = None
+        self.outpost = self.raid = self.burn = self.counter = None
         self.picket_id = self.scout_id = None
         self.escort, self.retreating = [], []
         j = self.mortar_jeep
@@ -14619,7 +14684,8 @@ class AIController:
                 "beaten": list(self.beaten), "edge": self.edge,
                 "prey": self.prey, "prey_t": self.prey_t,
                 "judged_t": self.judged_t, "hunt": _copy_job(self.hunt),
-                "hunt_next_t": self.hunt_next_t},
+                "hunt_rest": {str(k): list(v) for k, v in sorted(self.hunt_rest.items())},
+                "wave_for": self.wave_for},
             "search_done": list(self.search_done),
             "own_rigs": [[int(k), int(v)] for k, v in self.own_rigs.items()],
             "field_lost": [[int(k), float(v)] for k, v in self.field_lost.items()],
@@ -14755,6 +14821,7 @@ class AIController:
                          "stats": dict(self.gs_stats)},
             "fire_bombers": {"ids": sorted(self.fb_ids), "next_t": self.fb_next_t,
                              "look_t": self.fb_look_t, "wait_t": self.fb_wait_t,
+                             "rest_t": self.fb_rest_t, "backs": self.fb_backs,
                              "goals": {str(k): list(v) for k, v in sorted(self.fb_goals.items())},
                              "stats": dict(self.fb_stats)},
             "navy": {
@@ -15023,15 +15090,18 @@ def _load_finish(ai: "AIController", d) -> None:
         ai.beaten, ai.edge = [int(o) for o in d["beaten"]], bool(d["edge"])
         ai.prey = None if d["prey"] is None else int(d["prey"])
         ai.prey_t, ai.judged_t = float(d["prey_t"]), float(d["judged_t"])
-        ai.hunt_next_t = float(d["hunt_next_t"])
+        ai.hunt_rest = {int(k): [float(v[0]), int(v[1])] for k, v in d["hunt_rest"].items()}
+        ai.wave_for = None if d["wave_for"] is None else int(d["wave_for"])
         h = d["hunt"]
         ai.hunt = None if h is None else {
             "foe": int(h["foe"]), "units": [int(i) for i in h["units"]],
             "x": None if h["x"] is None else float(h["x"]),
             "y": None if h["y"] is None else float(h["y"]),
-            "t": float(h["t"]), "i": int(h.get("i", -1)), "seen": [int(i) for i in h["seen"]]}
+            "t": float(h["t"]), "i": int(h.get("i", -1)), "seen": [int(i) for i in h["seen"]],
+            "met": bool(h["met"])}
     except (KeyError, IndexError, TypeError, ValueError):
         ai.foe_look, ai.beaten, ai.edge, ai.prey, ai.hunt = {}, [], False, None, None
+        ai.hunt_rest, ai.wave_for = {}, None
 
 
 def _load_last_stand(ai: "AIController", d) -> None:
@@ -15224,6 +15294,8 @@ def _load_fire_bombers(ai: "AIController", n) -> None:
     ai.fb_next_t = float(n["next_t"]) if _num(n.get("next_t")) else 0.0
     ai.fb_look_t = float(n["look_t"]) if _num(n.get("look_t")) else 0.0
     ai.fb_wait_t = float(n["wait_t"]) if _num(n.get("wait_t")) else None
+    ai.fb_rest_t = float(n["rest_t"]) if _num(n.get("rest_t")) else 0.0
+    ai.fb_backs = int(n["backs"]) if _num(n.get("backs")) else 0
     raw = n.get("goals")
     if isinstance(raw, dict):
         ai.fb_goals = {int(k): [float(x) for x in v] for k, v in raw.items()

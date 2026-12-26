@@ -106,6 +106,21 @@ def test_aircraft_over_the_base_may_still_be_answered_with_cheap_units():
     assert "rocket_soldier" in picks(w, ai, full, 32)
 
 
+def test_with_enemy_aircraft_about_the_anti_aircraft_units_are_not_held_back():
+    """(The Coalition's rocket soldier is cheap and its only simple answer to helicopters.)"""
+    def share(faction, air):
+        w, ai = rich_ai()
+        w.players[RAIDERS].faction = faction
+        ai._enemy_mix = lambda: {"inf": 0.3, "veh": 0.7 - air, "air": air}
+        men = [u for u in army(w, 30, "heavy")]
+        got = {r: 1.0 for r in ("rocket_soldier", "soldier", "heavy", "ifv")}
+        ai._rich_weights(got, men, ai_mod.Counter(), 40)
+        return got
+    calm, flown = share("coalition", 0.0), share("coalition", 0.3)
+    assert flown["rocket_soldier"] == 1.0 > calm["rocket_soldier"]
+    assert flown["soldier"] == calm["soldier"] and flown["heavy"] == calm["heavy"]
+
+
 def test_easy_plays_on_as_before():
     assert [PROFILES[d]["spend_rich"] for d in ("easy", "normal", "hard")] == [0, 1, 2]
     assert not PROFILES["easy"]["rich_upgrades"] and not PROFILES["normal"].get("rich_upgrades")

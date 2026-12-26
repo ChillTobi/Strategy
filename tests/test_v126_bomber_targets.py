@@ -245,6 +245,38 @@ def test_a_target_too_close_for_the_middle_of_the_line_gets_its_beginning():
     assert run_until(w, lambda: b.ammo == 0, 5.0)
 
 
+def test_after_turning_back_the_planes_rest_longer_each_time():
+    w, ai, b, fx, fy = plane_and_enemy()
+    rig_at(w, ai, fx, fy)
+    rests = []
+    for _ in range(5):
+        in_the_air(b, fx - 30 * TILE, fy)
+        ai._fly_run(b, (fx, fy, 0.0, "barrels"), 500.0)
+        ai._plane_price = lambda *a: 1e9                    # (guns came into sight on the way)
+        ai._follow_run(b, False)
+        del ai._plane_price
+        assert not b.gs_run
+        rests.append(round(ai.fb_rest_t - ai.time))
+    assert rests == [90, 180, 270, 300, 300]
+    b.gs_state, b.gs_go, b.hp = gunship.PARKED, False, b.max_hp
+    ai.fb_look_t = 0.0
+    ai._manage_fire_bombers(False)
+    assert not b.gs_run
+    ai2 = AIController.from_dict(w, json.loads(json.dumps(ai.to_dict())))
+    assert (ai2.fb_rest_t, ai2.fb_backs) == (ai.fb_rest_t, 5)
+    ai.fb_look_t = 0.0
+    ai._manage_fire_bombers(True)                           # (the base is under attack: now)
+    assert b.gs_run
+
+
+def test_what_a_defeated_player_left_is_no_target():
+    w, ai, b, fx, fy = plane_and_enemy()
+    rig_at(w, ai, fx, fy)
+    assert ai._run_marks(b, "barrels")
+    w.players[0].defeated = True
+    assert ai._run_marks(b, "barrels") == []
+
+
 def test_allied_players_are_no_targets():
     w, ai, b, fx, fy = plane_and_enemy(eye=(0, 4))
     foes(w, "heavy", [(fx + k * TILE, fy) for k in range(3)])

@@ -303,6 +303,11 @@ def test_the_escort_looks_at_a_far_field_before_the_rig_is_paid():
     del ai.seen_units[foe.id]
     w.kill(foe)
     assert candidate(ai) == f.id and ai.claim_wish is None
+    # in sight, but no oil or no bulldozer yet: they stay, for ``CLAIM_S`` at most
+    since = ai.claim[1]
+    w.time += 5.0
+    ai._manage_escort(left, False)
+    assert ai.claim == [f.id, since] and len(ai.escort) == 3
     # its site keeps them there
     b = rig(w, f, complete=False)
     ai._manage_escort(left, False)
@@ -370,6 +375,48 @@ def test_a_far_site_waits_while_the_enemy_stands_there():
     w.update(0.05)
     ai._think_economy()
     assert d.order != "build"
+
+
+@pytest.mark.parametrize("role,diff", [("refinery", "hard"), ("oil_rig", "normal")])
+def test_an_enemy_beside_the_road_does_not_cost_the_site(role, diff):
+    """The site decides whether a bulldozer turns round, not the place where it is just now."""
+    w, ai, f = far_side(diff)
+    site = rig(w, f, complete=False) if role == "oil_rig" else \
+        w.spawn_building(0, role, 30, 54, complete=False)
+    d = w.spawn_unit(0, "bulldozer", T(24), T(36))
+    w.cmd_resume_build([d.id], site.id)
+    see(w, ai, "buggy", 26, 36)
+    ai._enemy_armed_near = lambda x, y, r: ai_mod._dist(x, y, T(26), T(36)) < r
+    assert ai._watched(d.x, d.y) and not ai._watched(site.x, site.y)
+    for _ in range(12):
+        ai._think_economy()
+        assert d.order == "build" and d.build_id == site.id
+    assert ai.site_attempts.get(site.id, 0) == 0 and site.id not in ai.blacklist
+
+
+def test_the_escort_of_a_rig_near_any_enemy_stays():
+    """With three or more players the nearest enemy is not the only one next to a field."""
+    w, ai, f = far_side()
+    b = rig(w, f, complete=False)
+    ex, ey = ai._enemy_base()
+    ai._enemy_base = lambda: (T(200), T(2))                  # (the one the army goes for)
+    assert not ai._contested(b.x, b.y)
+    w.players.append(type(w.players[1])(2, "raiders", True, 0))
+    w.map.start_positions.append((int(ex // TILE), int(ey // TILE)))
+    assert ai._contested(b.x, b.y)
+    ai.prof = PROFILES["normal"]
+    assert not ai._contested(b.x, b.y)
+
+
+def test_a_broke_side_takes_the_last_field_whoever_lives_next_to_it():
+    w, ai, f = far_side(army=False)
+    ai._enemy_base = lambda: (T(200), T(2))
+    ai._tile_visible = lambda x, y: True
+    w.players.append(type(w.players[1])(2, "raiders", True, 0))
+    w.map.start_positions.append((f.cx + 4, f.cy + 4))
+    assert ai._lasting_rigs() == 0 and candidate(ai) == f.id
+    rig(w, field(w, 20, 6), 30000.0)
+    assert ai._lasting_rigs() == 1 and candidate(ai) is None
 
 
 def test_a_site_given_up_frees_the_field():

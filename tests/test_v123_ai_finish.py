@@ -315,19 +315,101 @@ def test_no_squad_without_need_or_without_units():
     assert ai._manage_hunt(men, False) == men and ai.hunt is None
 
 
+def test_after_a_hunt_in_vain_the_next_one_waits_longer():
+    """(A last U-boat under water is not found: no squad after the other into the others' guns.)"""
+    w, ai = hunt_game("oil_rig", 0, 0)
+    men = army(w, 12, role="aa_jeep")
+    waits = []
+    for back in (False, False, False, False, True):
+        w.time = ai.hunt_rest.get(1, (w.time,))[0]
+        ai._manage_hunt(men, False)
+        assert ai.hunt["foe"] == 1
+        ai.hunt["met"] = back
+        ai._drive_hunt = lambda job, units: False
+        ai._manage_hunt(men, False)
+        del ai._drive_hunt
+        waits.append(round(ai.hunt_rest[1][0] - w.time))
+        assert ai.hunt is None and ai._manage_hunt(men, False) == men and ai.hunt is None
+    assert waits == [60, 180, 540, 540, 60]                 # (the last one had found something)
+    w.players[1].defeated = True
+    ai.hunt = {"foe": 1, "units": [], "x": None, "y": None, "t": w.time, "seen": [], "met": False}
+    ai._manage_hunt(men, False)
+    assert ai.hunt_rest == {}
+
+
+def test_the_squad_stays_out_of_another_enemys_guns_and_remembers_what_it_saw():
+    w, ai = hunt_game("oil_rig", 0, 0)
+    squad = army(w, 5, role="aa_jeep")
+    job = {"foe": 1, "units": [u.id for u in squad], "x": None, "y": None, "t": w.time, "seen": []}
+    cells = ai._hunt_cells()
+    assert ai._drive_hunt(job, squad)
+    first = cells[job["i"]]
+    ai._danger_at = lambda x, y: 1e9 if (x, y) == first[:2] else 0.0
+    job.update(x=None, seen=[])
+    assert ai._drive_hunt(job, squad) and cells[job["i"]] != first
+    ai._danger_at = lambda x, y: 0.0
+    ai.seen_units[999] = ["light_heli", w.time - 30.0, T(88), T(20), "raiders", 1]
+    assert ai._drive_hunt(job, squad) and job["x"] is None
+    assert all(ai_mod._dist(*u.goal, T(88), T(20)) < 4 * TILE for u in squad)
+
+
+def test_a_side_without_oil_hunts_too():
+    w, ai = hunt_game("oil_rig", 0, 0)
+    army(w, 12, role="aa_jeep")
+    ai.last_on, ai.broke_t = True, w.time
+    ai._last_stand = lambda: True
+    ai._think_intel()
+    ai._think_military()
+    assert ai.hunt is not None and len(ai.hunt["units"]) == 5
+    ai._call_everybody(ai._classify_units()[2])
+    assert ai.hunt is not None
+
+
+def small_wave(towers):
+    """Half a wave at home; the beaten player 2 has a power plant left, under towers or not."""
+    w, ai, big, small, far = ffa()
+    for i in range(towers):
+        small.append(w.spawn_building(2, "cannon_tower", 8 + 3 * (i % 2), 60 + 3 * (i // 2)))
+    know(ai, *big, *small, *far)
+    ai._judge_foes = lambda foes: None
+    ai.beaten, ai.prey, ai.edge = [2], 2, False
+    ai.wave_no, ai.next_attack_t = 5, w.time - 1.0
+    men = [u for u in w.units_of(0) if u.weapons][:ai._wave_size() // 2 + 1]
+    assert 4 <= len(men) < ai._wave_size()
+    return w, ai, men, small
+
+
+def test_half_a_wave_goes_for_the_beaten_enemy_only():
+    w, ai, men, small = small_wave(0)
+    ai._maybe_launch(men)
+    assert ai.wave and ai.wave_target[2] == small[0].id and ai.wave_for == 2
+    # the last building falls: home, not on to the strong neighbour
+    w.kill(small[0])
+    del ai.known_buildings[small[0].id]
+    ai._choose_wave_target()
+    assert ai.wave == [] and ai.wave_target is None
+    # what is left stands under too many guns: no launch at somebody else instead
+    w, ai, men, small = small_wave(6)
+    assert ai._pick_target(men, force=False) is None or not ai._goal_of(ai._pick_target(men), 2)
+    ai._maybe_launch(men)
+    assert ai.wave == [] and ai.wave_no == 5
+
+
 # -- saves ---------------------------------------------------------------------------------------
 def test_the_state_is_saved_and_old_saves_load():
     w, ai, big, small, far = ffa()
     ai._watch_foes()
-    ai.hunt = {"foe": 3, "units": [5, 6], "x": 100.0, "y": 200.0, "t": 880.0, "i": 7, "seen": [1, 2]}
-    ai.hunt_next_t = 950.0
+    ai.hunt = {"foe": 3, "units": [5, 6], "x": 100.0, "y": 200.0, "t": 880.0, "i": 7, "seen": [1, 2],
+               "met": True}
+    ai.hunt_rest, ai.wave_for = {2: [950.0, 2]}, 2
     d = json.loads(json.dumps(ai.to_dict()))
     ai2 = AIController.from_dict(w, d)
-    for k in ("foe_look", "beaten", "edge", "prey", "prey_t", "judged_t", "hunt", "hunt_next_t"):
+    for k in ("foe_look", "beaten", "edge", "prey", "prey_t", "judged_t", "hunt", "hunt_rest",
+              "wave_for"):
         assert getattr(ai2, k) == getattr(ai, k), k
     del d["finish"]
     d["seen_units"] = [[9, "soldier", w.time, 100.0, 100.0, "raiders"]]     # (without the owner)
     ai3 = AIController.from_dict(w, d)
-    assert ai3.prey is None and ai3.beaten == [] and ai3.hunt is None
+    assert ai3.prey is None and ai3.beaten == [] and ai3.hunt is None and ai3.hunt_rest == {}
     ai3._watch_foes()
     assert ai3.prey == 1 or ai3.prey == 2

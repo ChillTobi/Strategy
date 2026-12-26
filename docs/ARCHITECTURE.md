@@ -6951,11 +6951,15 @@ Zero switches a rule off: easy plays exactly as before.
   and the first target is the one of section 122. Who is human plays no part.
 - **Against a beaten enemy** the next wave follows after `FINISH_PAUSE` s with `FINISH_SIZE` of the usual size, and the
   rest of a wave stays as long as it is stronger than what stands there (`_mop_up`). `keep_home` units stay behind
-  unless every enemy is beaten, and a threatened base still calls everybody back.
+  unless every enemy is beaten, and a threatened base still calls everybody back. With three or more players a wave
+  below the usual size is for this enemy only (`wave_for`): it does not start when his rest stands under too many
+  guns, and it comes home when he is gone instead of marching on to a strong one.
 - **The hunt** (`_manage_hunt`): an enemy is still in the game but nothing of it is known. A squad of fast fighters,
   one of them able to shoot at aircraft and one at buildings, looks through the map in squares of `HUNT_CELL` tiles,
-  the start and the oil fields first. It comes from the units at home, or from a wave that only searches as well. A
-  defended place is left to the waves. On islands only aircraft go.
+  its start and the oil fields preferred, or goes where a unit was seen a moment ago. It comes from the units at home,
+  or from a wave that only searches as well, in the last stand (section 109) too. A defended place is left to the
+  waves, and so are squares under known guns of others. After a hunt in vain the next one for the same enemy waits
+  `HUNT_RETRY` s, then three and nine times as long (`hunt_rest`). On islands only aircraft go.
 
 Tried and left out: calling back the last units of a wave while a full army waits at home (hardly ever happened), and
 turning on a leader whose known worth is 1.5 times that of the others. It named the strongest player in 84 % of the
@@ -6972,6 +6976,8 @@ Four hard AIs, 30 min, 20 games (the four maps of the shared list and fresh seed
 
 Duels keep their winners: hard beats easy after 16.2 minutes on average (17.6 before), normal beats easy after 22.6
 (23.5), hard beats normal after 23.7 (24.1); 9 of 11 duels between hard AIs end within 40 minutes (7 before).
+
+(These numbers are from this part alone, without sections 124-126 and the corrections of the review.)
 
 Known limits: a last U-boat under water is not found. Units at posts (artillery, anti-aircraft, mortars, escorts) do not
 join the waves, so an AI without income can still wait for minutes with a third of its army at home.
@@ -6991,6 +6997,8 @@ Profile key `spend_rich`: 0 easy (plays exactly as before), 1 normal, 2 hard. "S
 - **Places** (1, 2): with `RICH_OIL` to spare and `RICH_TAKEN` of the cap taken, `_rich_weights` trains units cheaper
   than `RICH_CHEAP_COST` only up to `RICH_CHEAP_SHARE` of the cap (half on normal, a quarter on hard; medics and
   engineers do not count). Not in the last stand (section 109) and not during an air raid, when the flak has to come fast.
+  Against an enemy that flies, units that hit aircraft are not held back until they are a fifth of the army, or as
+  large a share as his aircraft (the Coalition's rocket soldier is cheap and would be the first to go).
 - **Dearer units** (2): the weight of a role grows with its cost, but none gets more than `RICH_ROLE_SHARE` of the cap.
   In field battles of drawn armies the dearer mix won 22 of 24 with equal heads and 12 of 24 with equal oil: it is no
   better for its price, only for its place.
@@ -7048,14 +7056,19 @@ Three switches in `PROFILES`, all off on easy, which plays exactly as before:
   the three allowed; no refinery is built for a fading rig.
 - **Not where an enemy stands.** `_watched`: no site where an armed enemy (no aircraft) was seen within
   `FIELD_WATCH_TILES` in the last 45 s (8 s next to the base). Bulldozers on the way to such a place turn round when
-  an armed enemy is near, and nobody is sent there before it is quiet again.
+  an armed enemy is near, and nobody is sent there before it is quiet again. The site decides, not the place where the
+  bulldozer is: with an enemy beside the road only it would be stopped and sent on in the same step, and the site
+  given up after six such rounds.
 - **Shorter rest.** A side short of oil comes back after 60 s per rig lost on that field (`field_losses`), 240 s at
   most. A site shot between two looks of `_think_intel` counts as lost too.
 - **Look first, then build** (hard). Short of oil, with the army ready and once contested fields are open
   (`_contest_fields`), the AI also takes fields on the enemy's side: not within `FAR_CLAIM_TILES` of another start or
   behind an enemy's base, and only after all others. The rig is paid only when the field is visible and quiet. Until
-  then it is the `claim_wish`, and the escort for contested rigs goes there first (`_claim_spot`). If it
-  does not get there within `CLAIM_S`, the field rests like after a loss. A contested field where a rig was lost is
+  then it is the `claim_wish`, and the escort for contested rigs goes there first (`_claim_spot`). It stays until the
+  site stands, also when oil or a bulldozer is missing at that moment, but not longer than `CLAIM_S`. If it
+  does not get there in that time, the field rests like after a loss. With three or more players a field next to any
+  enemy's start is his (`_contested` too, so the escort stays with the site). Only a side without a lasting rig
+  and without the army to look first takes such a field blindly: it has nothing to lose. A contested field where a rig was lost is
   looked at in the same way.
 - **Cliffs.** `_ring_joins` tries every tile round the rig, not only the first.
 - A rig site the bulldozers gave up (`blacklist`) is sold, so that the field is free again.
@@ -7093,7 +7106,8 @@ clear of own troops at the middle of the line: one run burnt 800 oil worth of th
 `PROFILES[...]["bomber_aim"]` (normal, hard) switches the new rules on; easy plays as before.
 
 - `_run_marks` lists what a run can hit as far as the AI knows: enemy ground units in sight, where they will be when
-  the plane is there and how far they may have strayed from that (`BOMBER_DRIFT`), and `known_buildings`.
+  the plane is there and how far they may have strayed from that (`BOMBER_DRIFT`), and `known_buildings` of players
+  still in the game.
 - `_run_harm` is the damage (in oil) to expect of one line: length and reach of the guns or barrels, damage table,
   fire, the burning of an oil rig. Buildings that survive count `BOMBER_HURT`, kills `BOMBER_KILL`, rigs `BOMBER_RIG`.
 - `_best_run` compares lines over the richest spots (`_run_lines`: straight from the plane, along the group, through
@@ -7102,7 +7116,8 @@ clear of own troops at the middle of the line: one run burnt 800 oil worth of th
   is out already). No barrels where the fire reaches own or allied troops or where they are heading (`_burns_own`);
   the guns do not hurt them.
 - `_route_risk` is `_plane_risk` for the whole flight, the way home included; the limit is `BOMBER_ROUND_TRIP` x
-  `BOMBER_RISK`. What is known of an enemy base replaces what is assumed (`_route_guns`). Helicopters that were seen
+  `BOMBER_RISK`. After a plane turned back the parked ones wait `BOMBER_REST` s, longer each time in a row: what drove
+  it home is still about, and every landing costs a refuel. What is known of an enemy base replaces what is assumed (`_route_guns`). Helicopters that were seen
   and lost again still count, wide about their base (`BOMBER_FLYERS`): without that they shot down two of the lost
   planes in three, often on a flight ordered seconds after another one had turned back because of them.
 - In the air only the danger that turning back would spare counts (`_back_risk`). Compared with the danger of the whole
