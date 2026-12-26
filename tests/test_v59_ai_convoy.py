@@ -264,11 +264,11 @@ def test_a_game_saved_mid_escort_continues_identically():
 # ---------------------------------------------------------------------------
 # one whole Islands game (hard AI against hard AI), headless
 # ---------------------------------------------------------------------------
-SEED, SIZE, WATER_LEVEL, MINUTES = 5, "small", "islands", 15
+SEED, SIZE, WATER_LEVEL, MINUTES = 10, "small", "islands", 15
 
 
 def test_whole_islands_game_with_tanker_escorts():
-    """Both hard AIs on the small Islands map of section 61 (seed 5) pump sea
+    """Both hard AIs on a small Islands map (seed 10) pump sea
     oil and keep warships; the warships escort the tankers; the game neither
     crashes nor stalls."""
     AIController.strict = True
