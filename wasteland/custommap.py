@@ -25,6 +25,8 @@ from .mapgen import (BRIDGE, BRIDGE_MAX_LEN, CLIFF, DIRT, GENERATOR_VERSION, MAX
 from .settings import MAP_SIZES, MAP_TYPES, RESOURCE_RESERVE_MULT, max_players, user_dir
 
 FORMAT = 1
+#: the hand-made maps that come with the game (read only; the player's own are in maps_dir)
+SHIPPED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "maps")
 SUFFIX = ".json"
 MAX_FILE = 4 * 1024 * 1024
 MAX_NAME = 40
@@ -84,14 +86,18 @@ def file_for(name: str) -> str:
     return os.path.join(maps_dir(), base + SUFFIX)
 
 
-def map_files() -> List[str]:
-    """The map files, by name."""
-    d = maps_dir()
+def map_files(d: Optional[str] = None) -> List[str]:
+    """The player's map files (or those in folder ``d``), by name."""
+    d = d or maps_dir()
     try:
         names = sorted((n for n in os.listdir(d) if n.lower().endswith(SUFFIX)), key=str.lower)
     except OSError:
         return []
     return [os.path.join(d, n) for n in names]
+
+
+def is_shipped(path: Optional[str]) -> bool:
+    return bool(path) and os.path.dirname(os.path.abspath(path)) == SHIPPED_DIR
 
 
 def overlap(a: Rect, b: Rect) -> bool:
@@ -734,11 +740,16 @@ def playable(d: dict) -> bool:
 _LISTED: Dict[tuple, Optional[dict]] = {}
 
 
-def available() -> List[dict]:
-    """The maps a game can be played on (their dicts), by name.  Broken and unfinished files
-    are left out; a file is only read again after it changed."""
+def shipped() -> List[dict]:
+    """The maps that come with the game, like :func:`available`."""
+    return available(SHIPPED_DIR)
+
+
+def available(folder: Optional[str] = None) -> List[dict]:
+    """The player's maps a game can be played on (their dicts), by name.  Broken and unfinished
+    files are left out; a file is only read again after it changed."""
     out = []
-    for path in map_files():
+    for path in map_files(folder):
         try:
             st = os.stat(path)
         except OSError:

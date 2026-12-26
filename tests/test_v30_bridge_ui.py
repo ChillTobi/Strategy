@@ -747,6 +747,7 @@ def _ng_app(bank, res, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("res", [(1024, 600), (1920, 1080)])
 def test_new_game_water_option(bank, tmp_path, monkeypatch, res):
+    from wasteland.custommap import shipped
     from wasteland.menus import WATER_TIP
     from wasteland.ui_widgets import Dropdown, font
     a, ng = _ng_app(bank, res, tmp_path, monkeypatch)
@@ -764,9 +765,10 @@ def test_new_game_water_option(bank, tmp_path, monkeypatch, res):
     for w2 in ng.ui.widgets:
         if w2 is not dd and w2.visible:
             assert not dd.rect.colliderect(w2.rect), getattr(w2, "label", "")
-    # section 109: seven map types, a Dropdown as well
+    # section 109: seven map types, a Dropdown as well; section 121: and the hand-made maps
     mt = ng.type_seg
-    assert isinstance(mt, Dropdown) and [v for v, _ in mt.options] == list(MAP_TYPES)
+    assert isinstance(mt, Dropdown) and [v for v, _ in mt.options] == \
+        list(MAP_TYPES) + [("own", d["name"]) for d in shipped()]
     assert ng.content_rect().contains(mt.rect)
     for d in (dd, mt):
         for _, lab in d.options:

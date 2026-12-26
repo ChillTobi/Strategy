@@ -210,13 +210,14 @@ class OpenMapDialog(QDialog):
         self.list = QListWidget()
         self.list.setIconSize(QSize(72, 72))
         look._sprites()
-        for path in cm.map_files():
+        for path in cm.map_files() + cm.map_files(cm.SHIPPED_DIR):
             it = QListWidgetItem()
             try:
                 s = MapSource.load(path)
                 n = len(s.starts)
                 it.setText(f"{s.name}\n{cm.size_name(s.size).title()} {s.size} x {s.size}  -  "
-                           + (f"{n} players" if n >= 2 else "not playable yet"))
+                           + (f"{n} players" if n >= 2 else "not playable yet")
+                           + ("  -  comes with the game" if cm.is_shipped(path) else ""))
                 it.setIcon(QIcon(look.pixmap(render_preview(s.build(), 72))))
                 it.setData(Qt.ItemDataRole.UserRole, path)
             except MapError as e:
@@ -225,8 +226,8 @@ class OpenMapDialog(QDialog):
             self.list.addItem(it)
         self.list.itemDoubleClicked.connect(lambda _it: self._take())
         lay.addWidget(self.list, 1)
-        lay.addWidget(_dim(("There are no maps yet. " if not self.list.count() else "") + "Folder: " + cm.maps_dir()
-                           + "\nCopy a map file there to use it, for example one from a friend."))
+        lay.addWidget(_dim("Changes to a map that comes with the game are saved as your own copy.\n"
+                           "Your maps: " + cm.maps_dir() + "\nCopy a map file there to use it, for example one from a friend."))
         foot = QHBoxLayout()
         folder, no, yes = MetalButton("SHOW FOLDER"), MetalButton("CANCEL"), MetalButton("OPEN")
         yes.setObjectName("go")

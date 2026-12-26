@@ -10,6 +10,7 @@ from wasteland import data, hud, net, preview, saveload
 from wasteland import multiplayer as mp
 from wasteland.ai import RICH_EXTRA_RIGS, AIController
 from wasteland.app import App, GameScene, LoadingScene
+from wasteland.custommap import shipped
 from wasteland.mapgen import (GENERATOR_VERSION, SCENERY_DUNE, SCENERY_FOREST, SCENERY_WRECKS, GameMap,
                               GenerationCancelled)
 from wasteland.menus import MAP_TYPE_TIP, MAP_TYPE_TIPS, RICH_TIP, SLOW_GROUND_TIP, TIPS
@@ -67,7 +68,8 @@ def test_new_game_offers_every_map_type(home, res):
     app.open_new_game()
     ng = app.top
     dd = ng.type_seg
-    assert isinstance(dd, Dropdown) and [v for v, _ in dd.options] == list(MAP_TYPES)
+    assert isinstance(dd, Dropdown) and [v for v, _ in dd.options] == \
+        list(MAP_TYPES) + [("own", d["name"]) for d in shipped()]     # (section 121)
     for _, lab in dd.options:
         assert font(16).size(lab)[0] <= dd.box.w - 34, lab
     for t in MAP_TYPES:
@@ -504,7 +506,7 @@ def test_the_open_list_takes_the_keys(screen, monkeypatch):
     click(app, dd.box.center)
     for _ in range(20):
         key(app, pygame.K_DOWN)
-    assert dd.hover_row == len(MAP_TYPES) - 1
+    assert dd.hover_row == len(MAP_TYPES) + len(shipped()) - 1
     key(app, pygame.K_x)                                 # no hotkey behind the list either
     assert dd.open
     key(app, pygame.K_ESCAPE)

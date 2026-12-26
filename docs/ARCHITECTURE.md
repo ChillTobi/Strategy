@@ -6878,3 +6878,19 @@ canvas) and `mappage.py` (tools, dialogs, checks).
 - TRY IT starts `main.py --quickstart coalition --map FILE` on a temporary file.
 
 Tests: `tests/test_v120_custom_maps.py`, `tests/test_v120_map_editor.py` (its window tests need PySide6).
+
+## 121. Maps that come with the game
+
+Request: "Make three or four handmade maps for the game". Four map files (section 120) in
+`wasteland/assets/maps` (`custommap.SHIPPED_DIR`): Rusty Ford (small, 2 starts), Crown Mesa (medium, 4),
+Dead City and Iron Strait (large, 4). They were drawn with the editor's own tools and its symmetry; the
+files are the source, change them in the editor.
+
+- `custommap.shipped()` lists them, `menus.own_maps()` puts them before the player's maps. A map of the player's
+  with the same name takes the place of a shipped one.
+- The editor opens them too; `MapDocument.target()` never writes into `SHIPPED_DIR`, saving makes the player's copy.
+- `check()` has nothing to say about any of them and the starts differ by 7 % at most.
+- Rusty Ford was moved round after AI games (hard, 20 min): with the rich fields beside the ford the Raiders led in
+  7 of 8, with them behind the bases both sides lead about equally often.
+
+Tests: `tests/test_v121_shipped_maps.py`.

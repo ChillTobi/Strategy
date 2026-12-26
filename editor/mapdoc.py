@@ -102,9 +102,10 @@ class MapDocument:
         self.reset(MapSource.load(path), path)
 
     def target(self) -> str:
-        """The file :meth:`save` writes."""
+        """The file :meth:`save` writes (a map that comes with the game: a copy of it)."""
         p = cm.file_for(self.src.name)
-        if self.path and os.path.abspath(p) != os.path.abspath(self.path):
+        if self.path and not cm.is_shipped(self.path) and \
+                os.path.abspath(p) != os.path.abspath(self.path):
             try:                        # (a file that is not called like its map keeps its name)
                 if MapSource.load(self.path).name == self.src.name:
                     return self.path
