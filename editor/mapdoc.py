@@ -265,6 +265,13 @@ class MapDocument:
         """The stroke is over: one undo step (False: it changed nothing)."""
         return self._commit()
 
+    def cancel(self) -> bool:
+        """Give up the stroke: everything is as it was before it (False: nothing had changed)."""
+        if self.src.state() == self._now:
+            return False
+        self.src.set_state(self._now)
+        return True
+
     def rail(self, tiles: Sequence[Tuple[int, int]]) -> bool:
         """Lay a railway along a line of neighbouring tiles."""
         n = self.src.size
@@ -283,7 +290,7 @@ class MapDocument:
     def item(self, tool: str, x: int, y: int, opt) -> Optional[Tuple[str, tuple]]:
         """What a stamp would put down with the mouse on tile (x, y): (list, object).
         ``opt``: the tool's option (oil kind, barrel oil, ruin size, (landmark, quarters),
-        bridge width, (role, start number) of a unit or building)."""
+        bridge width or (width, high), (role, start number) of a unit or building)."""
         s = self.src
         if tool == "start":
             return "starts", (x - 1, y - 1)
@@ -310,7 +317,7 @@ class MapDocument:
                     bx, by = near[0][:2]
             return "buildings", (bx, by, *opt)
         if tool == "bridge":
-            b = s.find_bridge(x, y, opt)
+            b = s.find_bridge(x, y, *(opt if isinstance(opt, tuple) else (opt,)))
             return ("bridges", b) if b else None
         return None
 

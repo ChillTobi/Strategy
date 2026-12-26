@@ -105,6 +105,7 @@ class MapView(QWidget):
     pressed = Signal(int, int)
     dragged = Signal(int, int)
     released = Signal()
+    canceled = Signal()                 # right button or Esc while the left button is held
     hovered = Signal(int, int)
     scrolled = Signal()
 
@@ -265,6 +266,9 @@ class MapView(QWidget):
         if ev.button() == Qt.MouseButton.LeftButton and self.map is not None:
             self._down = True
             self.pressed.emit(*self.tile_at(ev.position()))
+        elif self._down and ev.button() == Qt.MouseButton.RightButton:
+            self._down = False              # (the left button is still held: its release does nothing now)
+            self.canceled.emit()
         elif ev.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
             self._pan = ev.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -304,6 +308,9 @@ class MapView(QWidget):
             self.scroll(dx * 90, dy * 90)
         elif ev.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Minus):
             self.step_zoom(1 if ev.key() == Qt.Key.Key_Plus else -1)
+        elif ev.key() == Qt.Key.Key_Escape and self._down:
+            self._down = False
+            self.canceled.emit()
         else:
             super().keyPressEvent(ev)
 
@@ -458,7 +465,7 @@ _ICONS: Dict[str, object] = {}
 _SPOTS = {"sand": (4, 58, 3), "dirt": (8, 6, 3), "rock": (16, 6, 3), "road": (24, 6, 3), "rubble": (32, 6, 3),
           "water": (42, 8, 4), "ford": (53, 9, 5), "mountain": (9, 18.2, 7), "dunes": (20, 18, 6),
           "forest": (30, 18, 6), "wrecks": (40, 18, 6), "flat": (56, 22, 3), "plateau": (10, 31, 9),
-          "high": (27, 29.5, 13), "ramp": (10, 34.3, 4), "bridge": (47.5, 30, 10), "rail": (20, 44, 4),
+          "high": (27, 29.5, 13), "ramp": (10, 34.3, 4), "bridge_high": (47.5, 28, 8), "bridge_low": (47.5, 34.5, 8), "rail": (20, 44, 4),
           "start": (9.5, 45, 5), "oil": (29, 44, 4), "barrel": (36.5, 43.2, 1.6), "ruin": (43, 43.5, 4.4),
           "landmark": (54.5, 45, 9.5),
           "oil_deep": (7, 55, 4), "oil_rich": (15, 55, 4), "oil_sea": (56, 57, 4),
@@ -477,7 +484,8 @@ def _sample() -> GameMap:
         d.paint(tool, tiles_of(r))
         d.end()
     d.stamp("ramp", 10, 34)
-    d.stamp("bridge", 47, 30, 2)
+    d.stamp("bridge", 47, 28, (2, True))
+    d.stamp("bridge", 47, 34, (2, False))
     d.rail([(x, 44) for x in range(14, 27)])
     d.stamp("start", 9, 44)
     d.stamp("oil", 28, 43, "normal")

@@ -17,7 +17,7 @@ from wasteland.data import FACTIONS, FACTION_IDS
 from wasteland.stats import StatsError
 
 from . import fields, look, texts
-from .look import Inset, MetalButton, MetalPanel, Theme, Title
+from .look import Inset, MetalButton, MetalPanel, Theme
 from .mappage import MapPage
 from .model import (CLASSES, MISSING, PLACE_FIELDS, WHOLE, Conflict, Document, fields_of, new_part, number_text,
                     parse_number, settings_dir)
@@ -223,22 +223,53 @@ class EditorWindow(QMainWindow):
             row.addWidget(b)
         return row, group
 
+    def _menu(self) -> QWidget:
+        """The menu strip at the very top: the same buttons for both parts, grey where one has no use."""
+        strip = Inset()
+        row = QHBoxLayout(strip)
+        row.setContentsMargins(4, 2, 4, 2)
+        row.setSpacing(2)
+        self.new_b, self.load_b, self.save_b, self.as_b, self.default_b, self.undo_b, self.redo_b, self.try_b = [
+            QPushButton(t) for t in ("NEW", "LOAD", "SAVE", "SAVE AS", "DEFAULT", "UNDO", "REDO", "TRY IT")]
+        self.new_b.setToolTip("Maps: start another one, generated or empty")
+        self.default_b.setToolTip("Units: back to the values the game comes with: this entry or everything")
+        self.try_b.setToolTip("Maps: start the game on this map, against computer players. Nothing needs to be saved.")
+        for b, f in ((self.new_b, lambda: self.maps.new()), (self.load_b, self.load), (self.save_b, self.save),
+                     (self.as_b, self.save_as), (self.default_b, self.default), (self.undo_b, self.undo),
+                     (self.redo_b, self.redo), (self.try_b, lambda: self.maps.try_it())):
+            b.setObjectName("menu")
+            b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _c=False, f=f: f())
+            if b in (self.undo_b, self.try_b):
+                line = QFrame()
+                line.setObjectName("line")
+                line.setFixedSize(1, 18)
+                row.addSpacing(6)
+                row.addWidget(line)
+                row.addSpacing(6)
+            row.addWidget(b)
+        row.addStretch()
+        title = QLabel("EDITOR")
+        title.setObjectName("name")
+        row.addWidget(title)
+        row.addSpacing(8)
+        return strip
+
     def _build(self) -> None:
         plate = MetalPanel()
         self.setCentralWidget(plate)
         main = QVBoxLayout(plate)
         main.setContentsMargins(16, 14, 16, 14)
         main.setSpacing(10)
-        title = Title("EDITOR", alignment=Qt.AlignmentFlag.AlignCenter)
-        title.setFixedHeight(42)
+        main.addWidget(self._menu())
         head = QHBoxLayout()
         row, self.part_group = self._segments(PARTS, lambda k, *_: self.show_part(k))
         for b in self.part_group.buttons():
-            b.setFixedSize(150, 42)
+            b.setFixedSize(112, 42)
             b.setStyleSheet("font-size: 16px; font-weight: bold;")
         head.addLayout(row)
-        head.addSpacing(8)
-        head.addWidget(title, 1)
+        head.addSpacing(18)
         main.addLayout(head)
 
         self.sections = QWidget()
@@ -253,7 +284,7 @@ class EditorWindow(QMainWindow):
         row.setContentsMargins(0, 0, 0, 0)
         self.faction_box.setLayout(row)
         top.addWidget(self.faction_box)
-        main.addWidget(self.sections)
+        head.addWidget(self.sections, 1)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(12)
@@ -263,6 +294,7 @@ class EditorWindow(QMainWindow):
         main.addWidget(self.pages, 1)
         self.maps = MapPage(self)
         self.pages.addWidget(self.maps)
+        head.addWidget(self.maps.bar, 1)
 
         left = QWidget()
         lay = QVBoxLayout(left)
@@ -347,33 +379,13 @@ class EditorWindow(QMainWindow):
         split.setSizes([860, 560])
 
         foot = QHBoxLayout()
-        self.undo_b, self.redo_b = MetalButton("UNDO"), MetalButton("REDO")
-        self.list_b, self.save_b = MetalButton("CHANGES"), MetalButton("SAVE")
-        self.save_b.setObjectName("go")
-        self.save_b.setMinimumWidth(150)
-        self.undo_b.clicked.connect(self.undo)
-        self.redo_b.clicked.connect(self.redo)
-        self.list_b.clicked.connect(lambda: ChangesDialog(self).exec())
-        self.save_b.clicked.connect(self.save)
         self.status = QLabel()
         self.status.setWordWrap(True)
-        for b in (self.undo_b, self.redo_b, self.list_b):
-            b.setMinimumHeight(38)
-            foot.addWidget(b)
-        self.save_b.setMinimumHeight(38)
-        foot.addSpacing(10)
+        self.status.setMinimumHeight(32)
         foot.addWidget(self.status, 1)
-        self.new_b, self.default_b = MetalButton("NEW"), MetalButton("DEFAULT")
-        self.load_b, self.as_b = MetalButton("LOAD"), MetalButton("SAVE AS")
-        self.new_b.setToolTip("Start another map: generated or empty")
-        self.default_b.setToolTip("Back to the values the game comes with: this entry or everything")
-        self.as_b.setToolTip("Keep all values in a file of their own, to load them again later or on another computer")
-        for b, f in ((self.new_b, lambda: self.maps.new()), (self.default_b, self.default),
-                     (self.load_b, self.load), (self.as_b, self.save_as)):
-            b.setMinimumHeight(38)
-            b.clicked.connect(lambda _c=False, f=f: f())
-            foot.addWidget(b)
-        foot.addWidget(self.save_b)
+        self.list_b = MetalButton("CHANGES")
+        self.list_b.clicked.connect(lambda: ChangesDialog(self).exec())
+        foot.addWidget(self.list_b)
         main.addLayout(foot)
         for keys, slot in ((QKeySequence.StandardKey.Save, self.save), (QKeySequence.StandardKey.Undo, self.undo),
                            (QKeySequence.StandardKey.Redo, self.redo),
@@ -454,10 +466,14 @@ class EditorWindow(QMainWindow):
         for b in self.part_group.buttons():
             b.setChecked((b.key == "maps") == (kind == "maps"))
         self.sections.setVisible(kind != "maps")
-        for b, on in ((self.new_b, kind == "maps"), (self.default_b, kind != "maps"), (self.as_b, kind != "maps")):
-            b.setVisible(on)
+        self.maps.bar.setVisible(kind == "maps")
+        (self.maps.view if kind == "maps" else self.view).setFocus()
+        for b, on in ((self.new_b, kind == "maps"), (self.try_b, kind == "maps"), (self.default_b, kind != "maps")):
+            b.setEnabled(on)
         self.load_b.setToolTip("Open one of your maps or one that comes with the game" if kind == "maps" else
                                "Load values that were kept with SAVE AS")
+        self.as_b.setToolTip("Save this map under another name" if kind == "maps" else
+                             "Keep all values in a file of their own, to load them again later or on another computer")
         for b in self.kind_group.buttons():
             b.setChecked(b.key == kind)
         for b in self.faction_group.buttons():
@@ -880,6 +896,9 @@ class EditorWindow(QMainWindow):
         self.say(text, "warn" if kept or dropped else "good")
 
     def save_as(self) -> None:
+        if self.kind == "maps":
+            self.maps.save_as()
+            return
         self.flush()
         path, _f = QFileDialog.getSaveFileName(self, "Save settings as", os.path.join(settings_dir(), "my balance.json"),
                                                "Settings (*.json)")
