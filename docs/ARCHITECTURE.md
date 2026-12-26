@@ -6915,6 +6915,69 @@ units and buildings:
 The standard error is 2-3 points for a start and about 2 for a faction, so the maps themselves were left alone.
 Tests: `tests/test_v122_ai_targets.py`.
 
+## 123. Finishing off a beaten opponent, and whom to attack with three or more players
+
+What AI games showed (four hard AIs, 30 min):
+
+- Waves took the building that is nearest and worth most, no matter whose. An AI worth 74,000 oil saw that an enemy
+  had five undefended buildings left and sent its next waves to a strong one and to an oil rig of a third.
+- With other enemies known nobody looked for the rest of a side whose known buildings were all gone. One lived on for
+  ten minutes with an oil rig, one with a heavy helicopter in transport mode (every armed unit keeps a player in the
+  game, and `Unit.armed` counts its bomb load).
+- A full army stood at home during the pause after a wave.
+- In a duel two of twelve units went home from three undefended buildings, and the winner, without oil, waited minutes
+  until its small army reached the usual size of a wave.
+
+What changed (`ai.py`, section "finishing off a beaten enemy"; settings in `PROFILES`):
+
+| Setting | easy | normal | hard | |
+|---|---|---|---|---|
+| `finish_share` | 0 | 0.12 | 0.2 | an enemy whose known worth is at most this share of the own worth is **beaten** |
+| `edge` | 0 | 2.5 | 1.5 | own army / known army and guns of the enemy: from here on **clearly stronger** |
+| `full_pause` | 0 | 90 s | 45 s | pause between two waves when clearly stronger, or with a full wave at home |
+| `hunt_squad` | 0 | 3 | 5 | units that look for the last buildings and units |
+
+Zero switches a rule off: easy plays exactly as before.
+
+- **Only what is known counts.** `_foe_worth` adds up the known buildings and the armed units seen lately. That number
+  says nothing about a base nobody looked at, so `_judge_foes` also asks for the middle of the base (the known main
+  building, else the start) to have been in sight during the last `FOE_LOOK_TTL` s and for the ground round it to be
+  explored. With three or more players the Com Station therefore looks at the base that was out of sight longest
+  (`_recon_foe`) before it refreshes old buildings.
+- **One enemy after the other** (`_choose_prey`, three or more players): the waves go for the nearest known base. A
+  beaten enemy counts as nearer (`PREY_BEATEN`); buildings of the others count as further away (`PREY_OTHERS` in
+  `_pick_target`), so a wave still takes what lies on its way. The choice stays for `PREY_HOLD` s, while a wave is
+  out, and until a beaten enemy is gone. `focus_pid` (section 26) still decides about towers, staging and the economy,
+  and the first target is the one of section 122. Who is human plays no part.
+- **Against a beaten enemy** the next wave follows after `FINISH_PAUSE` s with `FINISH_SIZE` of the usual size, and the
+  rest of a wave stays as long as it is stronger than what stands there (`_mop_up`). `keep_home` units stay behind
+  unless every enemy is beaten, and a threatened base still calls everybody back.
+- **The hunt** (`_manage_hunt`): an enemy is still in the game but nothing of it is known. A squad of fast fighters,
+  one of them able to shoot at aircraft and one at buildings, looks through the map in squares of `HUNT_CELL` tiles,
+  the start and the oil fields first. It comes from the units at home, or from a wave that only searches as well. A
+  defended place is left to the waves. On islands only aircraft go.
+
+Tried and left out: calling back the last units of a wave while a full army waits at home (hardly ever happened), and
+turning on a leader whose known worth is 1.5 times that of the others. It named the strongest player in 84 % of the
+cases, but such knowledge is rare; the AIs changed their target twice as often and nothing else changed.
+
+Four hard AIs, 30 min, 20 games (the four maps of the shared list and fresh seeds):
+
+| | before | after |
+|---|---|---|
+| players knocked out | 15 | 32 |
+| games with a player knocked out | 12 | 17 |
+| sides that fell below 15 % of the strongest | 26 | 37 |
+| ... and were still in the game five minutes later | 5 | 0 |
+
+Duels keep their winners: hard beats easy after 16.2 minutes on average (17.6 before), normal beats easy after 22.6
+(23.5), hard beats normal after 23.7 (24.1); 9 of 11 duels between hard AIs end within 40 minutes (7 before).
+
+Known limits: a last U-boat under water is not found. Units at posts (artillery, anti-aircraft, mortars, escorts) do not
+join the waves, so an AI without income can still wait for minutes with a third of its army at home.
+
+Tests: `tests/test_v123_ai_finish.py`.
+
 ## 127. Editor: two parts, default and settings files, map size, units and buildings on maps
 
 Requests: a default and a load setting for the units; map size, NEW and LOAD easier to find; units and buildings on
