@@ -854,18 +854,22 @@ GENERATING_NOTE = "looking for a fair map"
 def map_type_dropdown(rect, value, on_change, own: Sequence[dict] = ()) -> Dropdown:
     """The "Map type" option (New Game screen and multiplayer lobby).  ``own``: hand-made
     maps (section 120), offered below the types with the value ``("own", name)``."""
-    from .custommap import summary
+    from .custommap import shipped, summary
+    ours = shipped()
     tips = {t: s[0].upper() + s[1:] for t, s in MAP_TYPE_TIPS.items()}
-    tips.update({("own", d["name"]): "Your own map: " + summary(d) for d in own})
+    tips.update({("own", d["name"]): ("Handmade map: " if d in ours else "Your own map: ")
+                 + summary(d) for d in own})
     return Dropdown(rect, "Map type", [(t, MAP_TYPE_NAMES.get(t, t.title())) for t in MAP_TYPES]
                     + [(("own", d["name"]), f"\u00bb {d['name']}") for d in own],
                     value, on_change, tooltip=MAP_TYPE_TIP, label_w=100, option_tips=tips)
 
 
 def own_maps() -> List[dict]:
-    """The hand-made maps on this computer, one per name."""
-    from .custommap import available
-    return list({d["name"]: d for d in available()}.values())
+    """The hand-made maps on this computer, one per name: first those that come with the
+    game, then the player's own (which replace one of the same name)."""
+    from .custommap import available, shipped
+    own = {d["name"]: d for d in available()}
+    return [d for d in shipped() if d["name"] not in own] + list(own.values())
 
 
 def draw_set_by_map(surf, row: pygame.Rect, label: str, value: str, label_w: int) -> None:
@@ -1370,7 +1374,7 @@ class NewGameScene(OverlayMenu):
         mp = self.max_players
         # players header: hint next to the count
         seg = self.np_seg
-        hint = "the starts of your own map" if self.custom is not None else \
+        hint = "the starts of this map" if self.custom is not None else \
             "free-for-all - everybody against everybody" if mp >= MAX_PLAYERS else \
             f"{mp} players max on a {self.map_size} map"
         hx = seg.rect.right + 14

@@ -1065,7 +1065,8 @@ Start `editor/start.sh` (Linux) or `editor\start.bat` (Windows). The first start
 
 The **MAPS** page shows the map exactly as the game draws it.
 
-* **NEW** starts from a generated map (type, water, players, seed) or from empty sand; **OPEN** lists your maps.
+* **NEW** starts from a generated map (type, water, players, seed) or from empty sand; **OPEN** lists your maps
+  and those that come with the game (your changes to one of them are saved as your own copy).
 * Pick a tool on the left and paint: ground, water, fords, mountains, scenery, plateaus with ramps. Objects are
   starts, oil fields (normal, deep, rich, at sea), oil barrels, ruins, landmarks, bridges and railways.
   **Move** drags an object, **Erase** removes objects, scenery, ramps and rails.
@@ -1075,9 +1076,20 @@ The **MAPS** page shows the map exactly as the game draws it.
 * **CHECK** lists what is wrong or unfair (no way between two starts, uneven oil, too little room). Click a line to
   go there. You can save at any time, but the game only offers maps with at least two starts.
 * **TRY IT** starts the game on the map without saving it.
-* In the game, your maps are at the end of **Map type** (New Game and multiplayer lobby), marked with ». The map
+* In the game, handmade maps are at the end of **Map type** (New Game and multiplayer lobby), marked with ». The map
   sets the size, the water and the number of starts. In multiplayer the host's map is sent to the others.
 * Maps are files in `~/.wasteland_command/maps`. Copy one there to use a friend's map.
+
+### Handmade maps
+
+Four maps come with the game, in New Game and in the multiplayer lobby under **Map type** (marked with »):
+
+| Map | Size | Players | |
+|---|---|---|---|
+| **Rusty Ford** | Small | 2 | A river between the bases: a ford in the middle, a bridge on each side |
+| **Crown Mesa** | Medium | 4 | A two-storey mesa in the middle overlooks four rich oil fields |
+| **Dead City** | Large | 4 | Street fights in a big ruined city with rich oil in its heart |
+| **Iron Strait** | Large | 4 | Two coasts, oil at sea and an island with four high bridges that ships pass under |
 
 ## Audio
 
