@@ -50,6 +50,9 @@ PROFILES: Dict[str, dict] = {
         wave_max=10,
         army_cap=12,            # combat units alive at once
         army_spill=False,       # banked oil stretches army_cap (ARMY_SPILL_OIL; not on easy)
+        spend_rich=0,           # section 124, spare oil: 1 fewer cheap units, 2 dearer ones, more
+                                # factories, a higher army cap sooner and the last upgrades
+        rich_upgrades=0,        # ... so many of ``upgrades`` come from spare oil only
         keep_home=0,            # combat units that stay home during a wave
         queue_depth=1,          # production queue length the AI keeps filled
         towers=1,               # light towers in the base
@@ -217,7 +220,7 @@ PROFILES: Dict[str, dict] = {
         finish_share=0.12, edge=2.5, full_pause=90.0, hunt_squad=3,
         sea_rigs=1, sea_oil_after=600.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
-        ifv_share=14, army_spill=True,
+        ifv_share=14, army_spill=True, spend_rich=1,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
                      rocket_truck=2.0, sniper=0.9, engineer=0.6, flamethrower=1.2,
@@ -232,7 +235,7 @@ PROFILES: Dict[str, dict] = {
         repair_rebuild=180.0, flak_towers=3, repair_hp=0.6,
         salvo_min=2.5, heavy_helis=3, heavy_after=480.0, heavy_gap=150.0, bomb_danger=110.0, bomb_pause=20.0,
         ferry=True,
-        science_after=450.0, upgrades=5, research_pause=30.0, research_slots=2,
+        science_after=450.0, upgrades=8, rich_upgrades=3, research_pause=30.0, research_slots=2,
         snipers=3, engineers=3, mutants=2, ruins=2, specialist_gap=90.0, wave_engineers=2, raids=True, artillery=3, siege=True,
         landmarks=2, uranium=True, loot=True,
         recon_pause=0.0, dozer_repair_hp=0.75, manage_power=True, dodge=True,
@@ -243,7 +246,7 @@ PROFILES: Dict[str, dict] = {
         catapults=4, burn_raids=True, launcher_after=540.0, launcher_oil=4000.0,
         launcher_wait=120.0, missile_save=True, missile_reserve=500.0, missile_min=1000.0,
         missile_first=True,
-        army_spill=True,
+        army_spill=True, spend_rich=2,
         counter_hunters=4,
         route_danger=0.04, route_margin=3, route_units=True, flank_chance=0.55,
         rear_share=0.35, flank_noise=40.0, flank_regroup=True, approach_memory=600.0,
@@ -418,6 +421,27 @@ ARMY_SPILL_STEP = 500.0
 #: ``factory2_after`` once this much oil lies unspent after this time
 FACTORY2_RICH_OIL = 4000.0
 FACTORY2_RICH_AFTER = 600.0
+#: section 124, an AI with oil to spare (this much beyond what it saves for): once RICH_TAKEN of
+#: its army cap is taken - the places are what is short then, before that the production speed -
+#: units cheaper than RICH_CHEAP_COST only up to RICH_CHEAP_SHARE of the cap
+RICH_OIL = 2500.0
+RICH_TAKEN = 0.66
+RICH_CHEAP_COST = 500
+RICH_CHEAP_SHARE = {"easy": 1.0, "normal": 0.5, "hard": 0.25}
+#: ... hard: the dearer a unit, the likelier (its cost over RICH_COST; it also turns more oil
+#: into army per second of a factory), but no more of one role than this share of the cap (the
+#: tanks outlive the others: 29 of 48 units were Scrap Crawlers)
+RICH_COST = 800.0
+RICH_ROLE_SHARE = 0.4
+#: ... a second and a third vehicle factory with this much oil after this time while all of them
+#: are busy; the last upgrades with this much left after paying
+RICH_FACTORY_OIL = {1: 3500.0, 2: 6000.0}
+RICH_FACTORY_AFTER = 360.0
+RICH_RESEARCH_OIL = 2500.0
+#: ... and the army cap is stretched this many times as fast as ``ARMY_SPILL_STEP`` says, to the
+#: full once less than this share of the storage is free
+RICH_SPILL = 2.0
+RICH_FULL = 0.10
 #: parts of the missing artillery weight the Raiders give their heavies
 #: and catapult trucks (were 0.25 / 0.25)
 RAIDER_HEAVY_SHARE = 0.75
@@ -2546,7 +2570,7 @@ class AIController:
                          and self._save_for_big(p["airfield_after"])))
         if self.sea_fids:
             self._sea_wants(want, c, own_b)         # (section 61: sea oil)
-        if c["vehicle_factory"] < 2 and self._second_factory_due():
+        if (c["vehicle_factory"] < 2 and self._second_factory_due()) or self._rich_factory_due(own_b, c):
             want.append(("vehicle_factory", False))
         if c["barracks"] < 2 and t > 480 and self.difficulty != "easy" and \
                 self.world.players[self.pid].oil > 2500:
@@ -2600,6 +2624,14 @@ class AIController:
         return t >= self.prof["factory2_after"] or (
             t > FACTORY2_RICH_AFTER and self.difficulty != "easy"
             and self.world.players[self.pid].oil > FACTORY2_RICH_OIL)
+
+    def _rich_factory_due(self, own_b, c: Dict[str, int]) -> bool:
+        """Section 124: oil piles up although the vehicle factories are at work - the production
+        speed is what is short."""
+        if self.prof["spend_rich"] < 2 or self.time < RICH_FACTORY_AFTER or \
+                self.world.players[self.pid].oil < RICH_FACTORY_OIL.get(c["vehicle_factory"], 1e9):
+            return False
+        return all(b.complete and b.queue for b in own_b if b.role == "vehicle_factory")
 
     # -- tanker mode (section 23) ----------------------------------------
     def _tanker_field(self, u, refs):
@@ -3278,7 +3310,8 @@ class AIController:
             reserve = max(reserve, int(self.missile_save))
         # --- army ---
         n_army = len(combat) + sum(queued(r) for r in ARMY_ROLES)
-        cap = self._army_cap(player.oil - reserve)
+        spare = player.oil - reserve
+        cap = self._army_cap(self._spill(spare))
         if all_in:
             cap = max(cap, LAST_STAND_MASS + 8)
         if n_army >= cap:
@@ -3298,7 +3331,7 @@ class AIController:
                 not self._way_over() and self._crossing(own_b) is None
         self._set_rally(producers)
         for _ in range(3):
-            role = self._pick_unit(producers, combat, all_in)
+            role = self._pick_unit(producers, combat, all_in, cap if spare > RICH_OIL else 0)
             if role is None:
                 return
             b = free_producer(role)
@@ -3404,6 +3437,16 @@ class AIController:
         if extra > 0:
             cap += min(cap // 2, 1 + int(extra // ARMY_SPILL_STEP))
         return cap
+
+    def _spill(self, spare_oil: float) -> float:
+        """Section 124: spare oil as ``_army_cap`` counts it - more of it on hard, and with the
+        storage full (income is lost, however small the storage is) the highest cap at once."""
+        if self.prof["spend_rich"] >= 2 and spare_oil > RICH_OIL:
+            w = self.world
+            if w.oil_room(self.pid) < RICH_FULL * w.oil_capacity(self.pid):
+                return 1e9
+            return ARMY_SPILL_OIL + RICH_SPILL * (spare_oil - ARMY_SPILL_OIL)
+        return spare_oil
 
     def _train_economy_units(self, dozers, harvesters, own_b, producers, reserve,
                              defending, queued, free_producer) -> bool:
@@ -3544,9 +3587,10 @@ class AIController:
         mix["count"] = float(n)
         return mix
 
-    def _pick_unit(self, producers, combat, all_in: bool = False) -> Optional[str]:
+    def _pick_unit(self, producers, combat, all_in: bool = False, rich_cap: int = 0) -> Optional[str]:
         """Choose the next army unit (sticky until trained so we save for it; ``all_in``: one
-        that is paid for now and can finish off a base)."""
+        that is paid for now and can finish off a base; ``rich_cap``: the army cap while there
+        is oil to spare, section 124)."""
         w = self.world
         avail = [r for r in ARMY_ROLES
                  if any(r in b.defn.produces for b in producers) and w.can_produce(self.pid, r)[0]]
@@ -3695,6 +3739,8 @@ class AIController:
         if all_in:
             for r, k in LAST_STAND_WEIGHT.items():
                 weights[r] = weights.get(r, 0.0) * k
+        elif rich_cap and self.prof["spend_rich"] and not air_raid:
+            self._rich_weights(weights, combat, queued, rich_cap)
         total = 0.0
         pool = []
         for r in avail:
@@ -3712,6 +3758,22 @@ class AIController:
                 return r
         self.next_unit = pool[-1][0]
         return self.next_unit
+
+    def _rich_weights(self, weights: Dict[str, float], combat, queued, cap: int) -> None:
+        """Section 124: with oil to spare the places in the army are what is short.  Turns the
+        weights of ``_pick_unit`` to dearer units; the cheap ones keep a share of the places."""
+        cheap = [r for r in weights if data.unit_available(self.faction, r) and
+                 r not in ("medic", "engineer") and
+                 data.unit_def(self.faction, r).cost < RICH_CHEAP_COST]
+        have = Counter(u.role for u in combat) + queued
+        no_room = sum(have[r] for r in ARMY_ROLES) >= int(RICH_TAKEN * cap) and \
+            sum(have[r] for r in cheap) >= int(RICH_CHEAP_SHARE[self.difficulty] * cap)
+        dear = self.prof["spend_rich"] >= 2
+        for r in weights:
+            if (r in cheap and no_room) or (dear and have[r] >= RICH_ROLE_SHARE * cap):
+                weights[r] = 0.0
+            elif dear and data.unit_available(self.faction, r):
+                weights[r] *= data.unit_def(self.faction, r).cost / RICH_COST
 
     # ==================================================================
     # MILITARY
@@ -11334,7 +11396,12 @@ class AIController:
         mines_due = "sea_mines" not in p.upgrades and self.prof.get("sea_mines", 0) > 0 \
             and any(u.role == "corvette" for u in w.units_of(self.pid))
         sf_due = self._special_forces_due()     # (section 77: outside the upgrade budget)
-        if not labs or (counted >= self.prof["upgrades"] and not mines_due and not sf_due):
+        budget = self.prof["upgrades"]
+        # (section 124: the last ones from spare oil)
+        spare_only = counted >= budget - self.prof.get("rich_upgrades", 0)
+        if spare_only and p.oil < SPARE_OIL:
+            budget = counted
+        if not labs or (counted >= budget and not mines_due and not sf_due):
             return
         running = sum(1 for b in labs if b.research)
         if running >= self.prof["research_slots"]:
@@ -11348,7 +11415,7 @@ class AIController:
         if self.planned is not None and self.planned_essential:
             reserve += data.building_def(self.faction, self.planned).cost
         wanted = self._wanted_upgrades()
-        if counted >= self.prof["upgrades"]:
+        if counted >= budget:
             # (the budget is spent: only the mines / Special Force Training)
             wanted = [u for u in ("sea_mines", "special_forces")
                       if (u == "sea_mines" and mines_due) or (u == "special_forces" and sf_due)]
@@ -11365,7 +11432,10 @@ class AIController:
                         continue            # off for lack of power
                     w.cmd_set_enabled(b.id, True)
                 cost = data.upgrade_def(self.faction, uid).cost
-                if p.oil < cost + reserve:
+                if spare_only and uid not in ("sea_mines", "special_forces"):
+                    if p.oil < cost + RICH_RESEARCH_OIL:
+                        continue                # (never saved for)
+                elif p.oil < cost + reserve:
                     # save up for the best one (the production brain keeps
                     # the oil once a basic army stands)
                     self.research_save = float(cost)

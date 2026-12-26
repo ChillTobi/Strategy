@@ -6978,6 +6978,47 @@ join the waves, so an AI without income can still wait for minutes with a third 
 
 Tests: `tests/test_v123_ai_finish.py`.
 
+## 124. AI: what to do with spare oil
+
+An AI that is ahead ends up with 6,000-14,000 oil in a full storage. What stopped it, second by second in games of the
+old code while it had more than 2500: nearly always the army cap, then the production speed (all queues full), hardly
+ever a reserve. The cap counts heads, and a third to half of those 32-48 heads were cheap infantry; a small storage
+(4500-6500) never held enough to stretch the cap; the second factory came at 10-12 min although the oil lay there from
+minute 7; the five upgrades were bought by minute 14.
+
+Profile key `spend_rich`: 0 easy (plays exactly as before), 1 normal, 2 hard. "Spare" is the oil beyond the reserves.
+
+- **Places** (1, 2): with `RICH_OIL` to spare and `RICH_TAKEN` of the cap taken, `_rich_weights` trains units cheaper
+  than `RICH_CHEAP_COST` only up to `RICH_CHEAP_SHARE` of the cap (half on normal, a quarter on hard; medics and
+  engineers do not count). Not in the last stand (section 109) and not during an air raid, when the flak has to come fast.
+- **Dearer units** (2): the weight of a role grows with its cost, but none gets more than `RICH_ROLE_SHARE` of the cap.
+  In field battles of drawn armies the dearer mix won 22 of 24 with equal heads and 12 of 24 with equal oil: it is no
+  better for its price, only for its place.
+- **Cap** (2): `_spill` stretches it `RICH_SPILL` times as fast, and fully as soon as the storage is full. The highest
+  cap is the same as before (48 on hard, 33 on normal), and `_army_cap` itself is unchanged.
+- **Factories** (2): a second and a third vehicle factory with `RICH_FACTORY_OIL`, from `RICH_FACTORY_AFTER`, while all
+  the others are at work.
+- **Upgrades** (2): `upgrades` is 8 on hard, but the last `rich_upgrades` = 3 are bought only from spare oil and never
+  saved for.
+
+New rules against the old ones in the same game, hard, seeds not used for tuning, both sides played:
+
+| | games | new rules | old rules |
+|---|---|---|---|
+| duels won | 8 | 5 | 0 |
+| duels undecided at 40 min, ahead | | 2 | 1 |
+| army value in duels at 10 / 15 / 20 / 25 min | | 16.2 / 22.8 / 30.9 / 28.1k | 12.5 / 16.7 / 17.0 / 12.2k |
+| average share of all value, four players (1 = even) | 6 | 1.27 | 0.73 |
+
+A game with four players depends more on the start than on the rules: on Crown Mesa starts 2 and 4 won whoever had the
+new ones. Normal lost all 5 games against the old hard (4 of them with drafts that gave it at least as much) and won one
+and lost one against the old normal. On the same 16 seeds a game minute cost 4 % more computing time.
+
+What it does not do: the oil still piles up. The side that is ahead has more than 2500 for 37 % of the game (old rules:
+39 %); once its 48 places are filled with good units and everything is bought, nothing is left to buy.
+
+Tests: `tests/test_v124_ai_spare_oil.py`.
+
 ## 127. Editor: two parts, default and settings files, map size, units and buildings on maps
 
 Requests: a default and a load setting for the units; map size, NEW and LOAD easier to find; units and buildings on
