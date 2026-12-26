@@ -1,0 +1,2 @@
+# the unit editor's window (the game itself does not need it)
+PySide6-Essentials>=6.6

@@ -576,6 +576,8 @@ class GameMap:
         #: "islands" only: island id per tile (-1 = water) and the islands
         self.island_of: Optional[List[int]] = None
         self.islands: List[Island] = []
+        #: a hand-made map (section 120): its source, a custommap dict (saved whole)
+        self.custom: Optional[dict] = None
 
     # -- queries -----------------------------------------------------------
     def in_bounds(self, tx: int, ty: int) -> bool:
@@ -860,10 +862,13 @@ class GameMap:
              "resources": self.resources, "map_type": self.map_type,
              "reserves": [f.reserve for f in self.oil_fields],
              "capacities": [f.capacity for f in self.oil_fields]}
-        if self.generator != 1:
+        if self.custom is not None:
+            from .custommap import SAVE_MARK
+            d["custom"], d["generator"] = self.custom, SAVE_MARK
+        elif self.generator != 1:
             d["generator"] = self.generator
             d["water"] = self.water
-        if self.generator >= 8:
+        if self.custom is None and self.generator >= 8:
             d["variant"] = self.variant
         if self.seats:
             d["seats"] = list(self.seats)
@@ -888,12 +893,16 @@ class GameMap:
 
     @classmethod
     def from_dict(cls, d: dict) -> "GameMap":
-        m = cls.generate(int(d["seed"]), int(d["size"]), int(d.get("num_players", 2)),
-                         resources=d.get("resources", "mid"),
-                         map_type=d.get("map_type", "mixed"),
-                         water=d.get("water", "normal"),
-                         generator=int(d.get("generator", 1)),
-                         variant=int(d.get("variant", 0)))
+        if d.get("custom") is not None:
+            from .custommap import MapSource, checked
+            m = MapSource.from_dict(checked(d["custom"])).build(d.get("resources", "mid"))
+        else:
+            m = cls.generate(int(d["seed"]), int(d["size"]), int(d.get("num_players", 2)),
+                             resources=d.get("resources", "mid"),
+                             map_type=d.get("map_type", "mixed"),
+                             water=d.get("water", "normal"),
+                             generator=int(d.get("generator", 1)),
+                             variant=int(d.get("variant", 0)))
         for f, r in zip(m.oil_fields, d.get("reserves", [])):
             f.reserve = float(r)
         for f, c in zip(m.oil_fields, d.get("capacities", [])):

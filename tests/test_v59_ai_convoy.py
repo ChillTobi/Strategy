@@ -18,8 +18,8 @@ import json
 import math
 import time as _time
 
-from wasteland.ai import (CONVOY_ALERT_S, CONVOY_FAR_TILES, CONVOY_GUARD_TILES, AIController,
-                          PROFILES)
+from wasteland.ai import (CONVOY_ALERT_S, CONVOY_FAR_TILES, CONVOY_GUARD_TILES, CONVOY_KEEP_S,
+                          AIController, PROFILES)
 from wasteland.settings import SIM_DT, TILE
 from wasteland.world import World
 
@@ -118,6 +118,37 @@ def test_an_enemy_warship_on_the_water_is_an_alert():
     foe.hold_fire = True
     run(w, ai, 3)
     assert ai.convoy_alert_t > w.time - 5 and ai.convoy
+
+
+def test_a_short_pause_keeps_the_escort():
+    w, ai, hb, ref, rig, tanker, subs = haul_scene("normal")
+    hit(w, ai, tanker)
+    run(w, ai, 3)
+    pair, n = dict(ai.convoy), ai.navy["convoys"]
+    assert pair
+    ai._convoy_active = lambda u: False         # (the tanker waits for new orders)
+    run(w, ai, CONVOY_KEEP_S - 5)
+    assert ai.convoy == pair and ai.navy["convoys"] == n
+    assert AIController.from_dict(w, ai.to_dict()).convoy_seen == ai.convoy_seen != {}
+    run(w, ai, 10)
+    assert ai.convoy == {}, "a tanker that stays idle needs none"
+
+
+def test_a_distant_escort_meets_the_tanker_on_its_route():
+    w, ai, hb, ref, rig, tanker, subs = haul_scene("normal")
+    s, sent = subs[0], []
+    ai._ship_go = lambda ship, x, y: sent.append((x, y))
+    ai._convoy_dest = lambda u: (ref.x, ref.y)
+    tanker.x, tanker.y = rig.x, rig.y
+    d = math.hypot(ref.x - rig.x, ref.y - rig.y)
+    s.x, s.y = ref.x, ref.y                     # it waits where the tanker is going
+    ai._convoy_drive(s, tanker, 0)
+    x, y = sent.pop()
+    a, b = math.hypot(x - rig.x, y - rig.y), math.hypot(x - ref.x, y - ref.y)
+    assert 0.3 * d < a < 0.8 * d and b < 0.8 * d, "they meet between the two"
+    s.x, s.y = rig.x + 5 * TILE, rig.y          # close by: just ahead of it
+    ai._convoy_drive(s, tanker, 0)
+    assert not sent or math.hypot(sent[-1][0] - rig.x, sent[-1][1] - rig.y) < 5.5 * TILE
 
 
 def test_easy_never_escorts():
@@ -264,11 +295,11 @@ def test_a_game_saved_mid_escort_continues_identically():
 # ---------------------------------------------------------------------------
 # one whole Islands game (hard AI against hard AI), headless
 # ---------------------------------------------------------------------------
-SEED, SIZE, WATER_LEVEL, MINUTES = 5, "small", "islands", 15
+SEED, SIZE, WATER_LEVEL, MINUTES = 10, "small", "islands", 15
 
 
 def test_whole_islands_game_with_tanker_escorts():
-    """Both hard AIs on the small Islands map of section 61 (seed 5) pump sea
+    """Both hard AIs on a small Islands map (seed 10) pump sea
     oil and keep warships; the warships escort the tankers; the game neither
     crashes nor stalls."""
     AIController.strict = True

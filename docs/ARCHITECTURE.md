@@ -5076,11 +5076,15 @@ the oil tankers of section 61. Everything is in `wasteland/ai.py` (`_fleet_convo
   nearest to the tanker on its water body is taken. With a real reason a ship may be taken off a
   running raid (escorts come first; a normal AI with two ships then has no raid while it
   escorts); for `"always"` only ships not on a raid.
-- **End**: the tanker idles (back at the harbor / done) or dies (`convoy_losses`), the ship drops
+- **End**: the tanker idles (back at the harbor / done) for `CONVOY_KEEP_S` (25 s; a short pause
+  keeps the pair, `convoy_seen`) or dies (`convoy_losses`), the ship drops
   below `FLEET_REPAIR_HP` (it sails home; another ready ship takes over on the same think), the
   reason lapses, or the ship and tanker are on different water.
 
 ### 62.2 Escorting (`_convoy_drive`)
+
+An escort more than `2 * CONVOY_FAR_TILES` away sails to the first point of the tanker's route that it
+reaches in time (it is hardly faster than a tanker and would only trail behind it).
 - **Fight**: the tanker's attacker (`last_attacker`, an enemy, visible, attackable, within
   `CONVOY_REACT_TILES` (14) of the tanker, while the tanker is damaged and the alert is less than
   10 s old) first, then enemy ships and - for a Corvette - armed enemies (units, towers) visible
@@ -6803,3 +6807,57 @@ other seeds.
 - AI (normal, hard): `_use_smoke`; `_wave_fight` rams standing light vehicles close by (hunters only).
 
 Tests: `tests/test_v118_bastion.py`.
+
+## 119. Unit editor
+
+Request: a unit editor in the style of the game, in its own folder. `python -m editor` (PySide6, listed only
+in `editor/requirements.txt`); the game never imports it.
+
+- `data.load_stats(raw)` makes and checks all defs from the content of the four stats files without touching
+  the module's tables. The game builds its tables with it, the editor checks unsaved values with it. New
+  checks: `bomber.gun` / `bomber.barrel` must exist, no negative numbers (except `power`), and `hp`, `radius`
+  and `time` above zero.
+- `editor/model.py` (no Qt): `Document` with values by path, undo, list of changes, `problem()` and `save()`
+  (all files are written beside the old ones first; `Conflict` if a file changed since it was read). Fields,
+  types and help texts come from the dataclasses in `data.py`: a new field shows up by itself.
+- `editor/texts.py`: names, units, groups and list columns. A field that is not in a group comes under OTHER.
+- `editor/look.py`: Qt style from `ui_widgets.Theme`; metal plate and pictures are drawn by the game's code.
+- `editor/fields.py`, `editor/window.py`: widgets and window. An ability with its own values can only be added
+  where the other faction's version has it.
+
+Tests: `tests/test_v119_editor.py` (the window tests are skipped without PySide6).
+
+## 120. Hand-made maps and the map editor
+
+Request: a map editor in the unit editor. The program is now called "Editor"; maps are its fifth page.
+
+**In the game** (`wasteland/custommap.py`, no Qt):
+
+- `MapSource` is what a map file holds: the ground, levels, ramps, scenery and fords as rows of letters and the
+  objects (starts, oil, barrels, ruins, landmarks, bridges, rails) as lists. The ground is the one *under* the
+  objects, so removing one leaves no hole. `build(resources)` makes the `GameMap`; it only depends on the file and
+  the resources, so every computer gets the same map. `from_map` turns a generated map into a source.
+- `tidy()` drops what cannot stand (order: starts, oil, landmarks, bridges, ruins, barrels) and is applied to every
+  source that is read. `from_dict` refuses anything else with a `MapError`: map files and the host's map are
+  foreign data.
+- `check(map)` lists errors and warnings (ways between the starts, oil, room, evenness).
+- Files: `~/.wasteland_command/maps/*.json`. `available()` lists the ones with two starts or more.
+- `GameMap.custom` holds the source; saves store it, with `generator` = `SAVE_MARK` so that older versions refuse
+  the save.
+- New Game: option `custom_map` (the whole dict); size, water and number of starts come from the map. Players get
+  their start through `"start"`, like with empty slots (section 116).
+- Multiplayer: the host sends the map (`{"t": "map", "map": ...}`) when it chooses one and to everybody who joins;
+  the options only name it. `net.PROTO` is 3.
+
+**In the editor**: `mapdoc.py` (no Qt: brushes, stamps, symmetry, undo by whole states, files), `mapview.py` (the
+canvas) and `mappage.py` (tools, dialogs, checks).
+
+- The canvas draws with the game's `TerrainRenderer` and `SpriteBank`. Its textures are kept between versions of a
+  map, and only the chunks near a change are drawn again, a few per event loop turn. During a stroke the tiles are
+  only tinted; the real picture comes when the mouse button is released.
+- On hand-made maps every tile rolls its small decoration (craters, plants, wrecks) from its own random stream, so
+  a change leaves the rest of the ground alone. Generated maps look as before.
+- A symmetric change turns the tiles and the object's rect by quarters. Landmarks take the nearest layout they have.
+- TRY IT starts `main.py --quickstart coalition --map FILE` on a temporary file.
+
+Tests: `tests/test_v120_custom_maps.py`, `tests/test_v120_map_editor.py` (its window tests need PySide6).

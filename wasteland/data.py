@@ -56,6 +56,10 @@ FACTIONS: Dict[str, Faction] = {
 }
 FACTION_IDS = tuple(FACTIONS)
 
+#: the weapons, units, buildings and upgrades live in ``wasteland/assets/stats/*.json``
+#: (section 116); ``load_stats`` below makes the defs of them
+_RAW = {name: stats.read(name) for name in stats.FILES}
+
 #: player colours (free-for-all with up to 6 players and only two factions):
 #: unit trim, minimap, labels.  The first two are the faction colours.
 PLAYER_COLORS: Tuple[Tuple[int, int, int], ...] = (
@@ -258,12 +262,6 @@ TOWER_CANNON_INFANTRY_MISS = 0.3
 RAM_EVERY = 0.8
 #: the Gunship's cannon (section 108): share of its shells at infantry that fly wide
 GUNSHIP_CANNON_INFANTRY_MISS = 0.30
-
-#: weapons, units and buildings live in ``wasteland/assets/stats/*.json`` (section 116)
-WEAPONS: Dict[str, WeaponDef] = {
-    wid: stats.build(WeaponDef, raw, f"weapons.json: {wid}", id=wid)
-    for wid, raw in stats.read("weapons").items()}
-
 
 @dataclass(frozen=True)
 class SalvoDef:
@@ -973,24 +971,17 @@ class UnitDef:
         return self.category in ("vehicle", "air") and not self.naval
 
 
-_RAW_UNITS = stats.read("units")
 #: every unit role the simulation knows (incl. roles still waiting for models)
-ALL_UNIT_ROLES = tuple(_RAW_UNITS.get("coalition", ()))
+ALL_UNIT_ROLES = tuple(_RAW["units"].get("coalition", ()))
 
-def _faction_text(fid: str, text: str) -> str:
-    """Fill ``{building_role}`` placeholders with the faction's building names
-    (descriptions say "Requires Factory" / "Requires Chop Shop")."""
-    if "{" not in text:
-        return text
-    return text.format(**_BUILDING_NAMES[fid])
-
-
-def _build_table(cls, name: str, raw: dict, roles: Tuple[str, ...], key: str = "role") -> dict:
+def _build_table(cls, name: str, raw: dict, names: dict, key: str = "role") -> dict:
     """{(faction, role): def} of one stats file; both factions need every role.  ``key`` is
-    the field that holds the role (upgrades: their id)."""
+    the field that holds the role (upgrades: their id).  ``names``: {faction: {building
+    role: name}} for the ``{building_role}`` placeholders in the descriptions."""
     if set(raw) != set(FACTION_IDS):
         raise stats.StatsError(f"{name}.json: expected the factions {', '.join(FACTION_IDS)}")
     out = {}
+    roles = tuple(raw["coalition"])
     for fid in FACTION_IDS:
         odd = set(raw[fid]) ^ set(roles)
         if odd:
@@ -999,51 +990,13 @@ def _build_table(cls, name: str, raw: dict, roles: Tuple[str, ...], key: str = "
             where = f"{name}.json: {fid}.{role}"
             fixed = {"id": role} if key == "id" else {"faction": fid, "role": role}
             d = stats.build(cls, raw[fid][role], where, **fixed)
-            try:
-                text = _faction_text(fid, d.description)
-            except (KeyError, IndexError, ValueError) as e:
-                raise stats.StatsError(f"{where}.description: bad placeholder {e}") from e
-            out[(fid, role)] = replace(d, description=text)
+            if "{" in d.description:
+                try:
+                    d = replace(d, description=d.description.format(**names[fid]))
+                except (KeyError, IndexError, ValueError, AttributeError) as e:
+                    raise stats.StatsError(f"{where}.description: bad placeholder {e}") from e
+            out[(fid, role)] = d
     return out
-
-
-def _check_links() -> None:
-    """Every weapon, unit, building, upgrade and armour class the tables name must exist."""
-    for wid, wp in WEAPONS.items():
-        if wp.warhead not in DAMAGE_TABLE:
-            raise stats.StatsError(f"weapons.json: {wid}.warhead: there is no {wp.warhead!r}")
-    roles = ALL_UNIT_ROLES + ALL_BUILDING_ROLES
-    for (fid, uid), up in UPGRADES.items():
-        for key, ids, known in (
-                ("researched_at", (up.researched_at,), ALL_BUILDING_ROLES),
-                ("requires", up.requires, ALL_BUILDING_ROLES), ("roles", up.roles, roles + ("*",)),
-                ("armor_by_role", [x for x, _m in up.armor_by_role], roles),
-                ("warhead_mult", [x for x, _m in up.warhead_mult], DAMAGE_TABLE),
-                ("vs_armor", [x for x, _m in up.vs_armor], ARMOR_TYPES)):
-            for x in ids:
-                if x not in known:
-                    raise stats.StatsError(f"upgrades.json: {fid}.{uid}.{key}: there is no {x!r}")
-    for name, table in (("units", UNITS), ("buildings", BUILDINGS)):
-        for (fid, role), d in table.items():
-            links = [("weapons", d.weapons, WEAPONS), ("prereqs", d.prereqs, ALL_BUILDING_ROLES),
-                     ("armor", (d.armor,), ARMOR_TYPES)]
-            if name == "units":
-                links.append(("produced_at", d.produced_at, ALL_BUILDING_ROLES))
-                if d.fortify is not None:
-                    links.append(("fortify.fortified_weapons", d.fortify.fortified_weapons, WEAPONS))
-                for key in ("salvo", "bomb_load"):
-                    if getattr(d, key) is not None:
-                        links.append((key + ".weapon", (getattr(d, key).weapon,), WEAPONS))
-            else:
-                free = tuple(u for u in (d.free_unit, d.water_free_unit) if u is not None)
-                links += [("produces", d.produces, ALL_UNIT_ROLES), ("free_unit", free, ALL_UNIT_ROLES),
-                          ("researches", d.researches, UPGRADE_IDS)]
-                if d.missile is not None:
-                    links.append(("missile.weapon", (d.missile.weapon,), WEAPONS))
-            for key, ids, known in links:
-                for x in ids:
-                    if x not in known:
-                        raise stats.StatsError(f"{name}.json: {fid}.{role}.{key}: there is no {x!r}")
 
 
 def unit_def(faction: str, role: str) -> UnitDef:
@@ -1167,12 +1120,8 @@ class BuildingDef:
         return f"{self.faction}_{self.role}"
 
 
-_RAW_BUILDINGS = stats.read("buildings")
 #: every building role the simulation knows (incl. roles still waiting for models)
-ALL_BUILDING_ROLES = tuple(_RAW_BUILDINGS.get("coalition", ()))
-#: building names per faction ({role} placeholders in the descriptions)
-_BUILDING_NAMES = {fid: {r: b.get("name") for r, b in table.items()}
-                   for fid, table in _RAW_BUILDINGS.items()}
+ALL_BUILDING_ROLES = tuple(_RAW["buildings"].get("coalition", ()))
 
 # order in which the bulldozer build menu lists buildings (before the
 # PENDING_MODEL_ROLES filter below)
@@ -1508,20 +1457,100 @@ class UpgradeDef:
     speed_mult: float = 1.0        # move speed of ``roles`` (Special Force Training: +10 %)
 
 
-_RAW_UPGRADES = stats.read("upgrades")
 
 #: upgrade ids in menu order
-UPGRADE_IDS = tuple(_RAW_UPGRADES.get("coalition", ()))
+UPGRADE_IDS = tuple(_RAW["upgrades"].get("coalition", ()))
 
-UPGRADES: Dict[Tuple[str, str], UpgradeDef] = _build_table(
-    UpgradeDef, "upgrades", _RAW_UPGRADES, UPGRADE_IDS, key="id")
-BUILDINGS: Dict[Tuple[str, str], BuildingDef] = _build_table(
-    BuildingDef, "buildings", _RAW_BUILDINGS, ALL_BUILDING_ROLES)
-UNITS: Dict[Tuple[str, str], UnitDef] = _build_table(UnitDef, "units", _RAW_UNITS, ALL_UNIT_ROLES)
-_check_links()
-assert all(BUILDINGS[("coalition", "garrison_" + k)].footprint == v for k, v in LANDMARK_FOOTPRINT.items())
+def _check_links(weapons, units, buildings, upgrades) -> None:
+    """Every weapon, unit, building, upgrade and armour class the tables name must exist."""
+    unit_roles, building_roles, upgrade_ids = (
+        tuple(dict.fromkeys(r for _f, r in t)) for t in (units, buildings, upgrades))
+    for wid, wp in weapons.items():
+        if wp.warhead not in DAMAGE_TABLE:
+            raise stats.StatsError(f"weapons.json: {wid}.warhead: there is no {wp.warhead!r}")
+    roles = unit_roles + building_roles
+    for (fid, uid), up in upgrades.items():
+        for key, ids, known in (
+                ("researched_at", (up.researched_at,), building_roles),
+                ("requires", up.requires, building_roles), ("roles", up.roles, roles + ("*",)),
+                ("armor_by_role", [x for x, _m in up.armor_by_role], roles),
+                ("warhead_mult", [x for x, _m in up.warhead_mult], DAMAGE_TABLE),
+                ("vs_armor", [x for x, _m in up.vs_armor], ARMOR_TYPES)):
+            for x in ids:
+                if x not in known:
+                    raise stats.StatsError(f"upgrades.json: {fid}.{uid}.{key}: there is no {x!r}")
+    for name, table in (("units", units), ("buildings", buildings)):
+        for (fid, role), d in table.items():
+            links = [("weapons", d.weapons, weapons), ("prereqs", d.prereqs, building_roles),
+                     ("armor", (d.armor,), ARMOR_TYPES)]
+            if name == "units":
+                links.append(("produced_at", d.produced_at, building_roles))
+                if d.fortify is not None:
+                    links.append(("fortify.fortified_weapons", d.fortify.fortified_weapons, weapons))
+                for key, sub in (("salvo", "weapon"), ("bomb_load", "weapon"), ("bomber", "gun"),
+                                 ("bomber", "barrel")):
+                    if getattr(d, key) is not None:
+                        links.append((f"{key}.{sub}", (getattr(getattr(d, key), sub),), weapons))
+            else:
+                free = tuple(u for u in (d.free_unit, d.water_free_unit) if u is not None)
+                links += [("produces", d.produces, unit_roles), ("free_unit", free, unit_roles),
+                          ("researches", d.researches, upgrade_ids)]
+                if d.missile is not None:
+                    links.append(("missile.weapon", (d.missile.weapon,), weapons))
+            for key, ids, known in links:
+                for x in ids:
+                    if x not in known:
+                        raise stats.StatsError(f"{name}.json: {fid}.{role}.{key}: there is no {x!r}")
+    for k, v in LANDMARK_FOOTPRINT.items():
+        if buildings[("coalition", "garrison_" + k)].footprint != v:
+            raise stats.StatsError(f"buildings.json: coalition.garrison_{k}.footprint: must be {v}")
+
+
+#: numbers of the stats files that must be above zero; all others must not be negative,
+#: except the energy of a building (``power``)
+_ABOVE_ZERO = ("hp", "radius", "time")
+
+
+def _check_limits(raw, where: str, top: bool = True) -> None:
+    for k, v in raw.items():
+        if isinstance(v, dict):
+            _check_limits(v, f"{where}.{k}", False)
+        elif isinstance(v, (int, float)) and k != "power":
+            if top and k in _ABOVE_ZERO and v <= 0:
+                raise stats.StatsError(f"{where}.{k}: must be more than 0, found {v!r}")
+            if v < 0:
+                raise stats.StatsError(f"{where}.{k}: must not be negative, found {v!r}")
+
+
+def load_stats(raw: Dict[str, dict]):
+    """``(weapons, units, buildings, upgrades)`` from the content of the four stats files
+    (``{file name: content}``, see :mod:`.stats`), checked.  Changes nothing in this
+    module: the unit editor checks its unsaved values with it."""
+    weapons = {wid: stats.build(WeaponDef, w, f"weapons.json: {wid}", id=wid)
+               for wid, w in raw["weapons"].items()}
+    names = {fid: {r: b.get("name") for r, b in table.items() if isinstance(b, dict)}
+             for fid, table in raw["buildings"].items() if isinstance(table, dict)}
+    units, buildings, upgrades = (
+        _build_table(cls, name, raw[name], names, key)
+        for cls, name, key in ((UnitDef, "units", "role"), (BuildingDef, "buildings", "role"),
+                               (UpgradeDef, "upgrades", "id")))
+    _check_links(weapons, units, buildings, upgrades)
+    for wid, w in raw["weapons"].items():
+        _check_limits(w, f"weapons.json: {wid}")
+    for name in ("units", "buildings", "upgrades"):
+        for fid, table in raw[name].items():
+            for role, entry in table.items():
+                _check_limits(entry, f"{name}.json: {fid}.{role}")
+    return weapons, units, buildings, upgrades
+
+
+WEAPONS: Dict[str, WeaponDef]
+UNITS: Dict[Tuple[str, str], UnitDef]
+BUILDINGS: Dict[Tuple[str, str], BuildingDef]
+UPGRADES: Dict[Tuple[str, str], UpgradeDef]
+WEAPONS, UNITS, BUILDINGS, UPGRADES = load_stats(_RAW)
 #: id of the weapon, unit, building and upgrade stats in use (multiplayer: all computers need the same)
-STATS_ID = stats.fingerprint(stats.read("weapons"), _RAW_UNITS, _RAW_BUILDINGS, _RAW_UPGRADES)
+STATS_ID = stats.fingerprint(*(_RAW[n] for n in stats.FILES))
 
 
 def upgrade_def(faction: str, uid: str) -> UpgradeDef:

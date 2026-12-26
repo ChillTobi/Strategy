@@ -569,7 +569,8 @@ class Dropdown(Widget):
 
     The open list takes every key: Up / Down move the highlight, Enter picks it, Escape
     closes the list.  ``option_tips`` {value: text}: shown beside the open list for the
-    highlighted row (:meth:`WidgetGroup.draw_tooltip`)."""
+    highlighted row (:meth:`WidgetGroup.draw_tooltip`).  A list too long for the window
+    scrolls (mouse wheel, Up / Down)."""
 
     ROW_H = 28
 
@@ -584,11 +585,24 @@ class Dropdown(Widget):
         self.on_change = on_change
         self.open = False
         self.hover_row = -1
+        self.scroll = 0                 # first option shown in the open list
         self.label_w = label_w if label_w is not None else int(self.rect.w * 0.42)
 
     @property
     def popup_open(self) -> bool:
         return self.open
+
+    def _rows(self) -> int:
+        """How many options the open list shows at once."""
+        n, surf = len(self.options), pygame.display.get_surface()
+        if surf is None:
+            return n
+        b = self.box
+        free = max(surf.get_height() - 4 - b.bottom - 2, b.y - 6) - 4
+        return min(n, max(3, free // self.ROW_H))
+
+    def _scroll_to(self, first: int) -> None:
+        self.scroll = max(0, min(len(self.options) - self._rows(), first))
 
     @property
     def box(self) -> pygame.Rect:
@@ -597,7 +611,7 @@ class Dropdown(Widget):
 
     def _list_rect(self) -> pygame.Rect:
         b = self.box
-        h = self.ROW_H * len(self.options) + 4
+        h = self.ROW_H * self._rows() + 4
         rect = pygame.Rect(b.x, b.bottom + 2, b.w, h)
         surf = pygame.display.get_surface()
         if surf is not None and rect.bottom > surf.get_height() - 4:
@@ -615,11 +629,14 @@ class Dropdown(Widget):
         if self.open:
             lr = self._list_rect()
             if ev.type == pygame.MOUSEMOTION:
-                self.hover_row = (ev.pos[1] - lr.y - 2) // self.ROW_H if lr.collidepoint(ev.pos) else -1
+                self.hover_row = self._row_at(lr, ev.pos) if lr.collidepoint(ev.pos) else -1
+                return True
+            if ev.type == pygame.MOUSEBUTTONDOWN and ev.button in (4, 5):
+                self._scroll_to(self.scroll + (1 if ev.button == 5 else -1))
                 return True
             if ev.type == pygame.MOUSEBUTTONDOWN and ev.button in (1, 3):
                 if lr.collidepoint(ev.pos) and ev.button == 1:
-                    i = (ev.pos[1] - lr.y - 2) // self.ROW_H
+                    i = self._row_at(lr, ev.pos)
                     if 0 <= i < len(self.options):
                         self.select(self.options[i][0])
                         _click_sound()
@@ -634,9 +651,14 @@ class Dropdown(Widget):
         if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1 and self.box.collidepoint(ev.pos):
             self.open = True
             self.hover_row = -1
+            self._scroll_to(next((j for j, o in enumerate(self.options) if o[0] == self.value), 0)
+                            - self._rows() + 1)
             _click_sound()
             return True
         return False
+
+    def _row_at(self, lr: pygame.Rect, pos) -> int:
+        return self.scroll + min(self._rows() - 1, max(0, (pos[1] - lr.y - 2) // self.ROW_H))
 
     def _key(self, key: int) -> None:
         """A key pressed while the list is open."""
@@ -645,7 +667,8 @@ class Dropdown(Widget):
             i = self.hover_row
             if i < 0:                       # nothing highlighted yet: from the current value
                 i = next((j for j, o in enumerate(self.options) if o[0] == self.value), -1)
-            self.hover_row = max(0, min(n - 1, i + (1 if key == pygame.K_DOWN else -1)))
+            self.hover_row = i = max(0, min(n - 1, i + (1 if key == pygame.K_DOWN else -1)))
+            self._scroll_to(min(i, max(self.scroll, i - self._rows() + 1)))
         elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE):
             self.open = False
             if key != pygame.K_ESCAPE and 0 <= self.hover_row < n:
@@ -658,7 +681,7 @@ class Dropdown(Widget):
         if not (self.open and 0 <= i < len(self.options)):
             return "", lr
         return (self.option_tips.get(self.options[i][0], ""),
-                pygame.Rect(lr.x, lr.y + 2 + i * self.ROW_H, lr.w, self.ROW_H))
+                pygame.Rect(lr.x, lr.y + 2 + (i - self.scroll) * self.ROW_H, lr.w, self.ROW_H))
 
     def select(self, value) -> None:
         self.value = value
@@ -684,12 +707,21 @@ class Dropdown(Widget):
         lr = self._list_rect()
         surf.blit(metal_panel(lr.w, lr.h, Theme.PANEL_DARK, rivets=False, seed=11), lr)
         pygame.draw.rect(surf, Theme.AMBER_DIM, lr, 1)
-        for i, (v, lab) in enumerate(self.options):
-            row = pygame.Rect(lr.x + 2, lr.y + 2 + i * self.ROW_H, lr.w - 4, self.ROW_H)
+        rows = self._rows()
+        self._scroll_to(self.scroll)
+        for k, (v, lab) in enumerate(self.options[self.scroll:self.scroll + rows]):
+            i = k + self.scroll
+            row = pygame.Rect(lr.x + 2, lr.y + 2 + k * self.ROW_H, lr.w - 4, self.ROW_H)
             if i == self.hover_row:
                 pygame.draw.rect(surf, (90, 62, 26), row)
             col = Theme.AMBER if v == self.value else Theme.TEXT
-            blit_text(surf, lab, (row.x + 10, row.centery), 16, col, anchor="midleft")
+            blit_text(surf, fit_text(lab, row.w - 20, 16), (row.x + 10, row.centery), 16, col,
+                      anchor="midleft")
+        for up, more in ((True, self.scroll > 0), (False, self.scroll + rows < len(self.options))):
+            if more:
+                x, y, d = lr.right - 12, (lr.y + 8 if up else lr.bottom - 8), (-4 if up else 4)
+                pygame.draw.polygon(surf, Theme.AMBER, [(x - 5, y - d // 2), (x + 5, y - d // 2),
+                                                        (x, y + d // 2)])
 
 
 class Segmented(Widget):
