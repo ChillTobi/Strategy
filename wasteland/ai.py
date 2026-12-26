@@ -192,7 +192,8 @@ PROFILES: Dict[str, dict] = {
         recon_pause=0.0, dozer_repair_hp=0.65, manage_power=True, dodge=True,
         crush_hunt=False, walls=0, sell_spent=True,
         catapults=3, burn_raids=True, launcher_after=720.0, launcher_oil=4000.0,
-        launcher_wait=360.0, missile_save=True, missile_reserve=1000.0, missile_min=1200.0,
+        launcher_wait=60.0, missile_save=True, missile_reserve=500.0, missile_min=1200.0,
+        missile_first=True,
         counter_hunters=3,
         route_danger=0.025, route_margin=1, route_units=False, flank_chance=0.25,
         rear_share=0.0, flank_noise=15.0, flank_regroup=False, approach_memory=240.0,
@@ -833,7 +834,7 @@ REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
 SPARE_OIL = 4000.0
 #: section 88: upgrades cost up to 3000 - with this many researched, a due cruise
 #: missile launcher and its first missile come first, for this long (s) at most
-LAUNCHER_FIRST_UPGRADES = 2
+LAUNCHER_FIRST_UPGRADES = 1
 LAUNCHER_FIRST_TIME = 900.0
 SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "napalm", "medic_training", "recon_drop")
 SPECIAL_FORCES_EASY_S = 1200.0  # easy: Special Force Training after 20 min, when rich

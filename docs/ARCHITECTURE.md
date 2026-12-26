@@ -6047,8 +6047,12 @@ both factions; `MissileDef.cost` 3000 -> 3500 (per shot, the launcher stays at
 Force Training 1500 -> 2000; Drill Improvement 1000 -> 3000 (both factions);
 Sea Mines 1200 -> 2000. The AI reads its budgets from these numbers. With the
 dearer upgrades a normal Coalition AI never got to its missile launcher, so
-research now waits (`_launcher_first`) from two upgrades on while a due
+research now waits (`_launcher_first`) from one upgrade on while a due
 launcher or its first missile is unpaid, for `LAUNCHER_FIRST_TIME` at most.
+On normal the launcher is due at 13 min (`launcher_wait` 60, was 360) and the first
+missile is saved for at once with 500 oil to spare (`missile_first`, as on hard). Measured on
+16 medium duels of 25 min (normal): the missile flew in 15 instead of 8, and the Coalition's
+share of all units and buildings stayed the same (42 % against 41 %).
 
 ## 89. Fire Bomber, Hawk missiles, paratroopers; no Raiders heliport
 
