@@ -16,7 +16,7 @@ from test_v3_air import arena
 RAIDERS = 1
 
 
-def rich_ai(diff="hard", oil=20000.0, stores=3):
+def rich_ai(diff="hard", oil=20000.0, stores=3, spend=None):
     """Raiders AI with every building that trains its army; no enemy in sight, an army that
     counts as ready, no harvesters or bulldozers missing."""
     w = arena()
@@ -32,6 +32,8 @@ def rich_ai(diff="hard", oil=20000.0, stores=3):
     for i in range(3):
         w.spawn_unit(RAIDERS, "bulldozer", (34 + i) * TILE, 45 * TILE)
     ai = AIController(w, RAIDERS, diff)
+    if spend is not None:
+        ai.prof = dict(ai.prof, spend_rich=spend)
     assert ai.faction == "raiders"
     ai.strict = True
     w.players[RAIDERS].oil = oil
@@ -62,9 +64,9 @@ def cheap(role):
 
 
 # -- dearer units ------------------------------------------------------------------
-@pytest.mark.parametrize("diff", ["normal", "hard"])
-def test_with_oil_to_spare_the_last_places_go_to_dear_units(diff):
-    w, ai = rich_ai(diff)
+@pytest.mark.parametrize("diff,spend", [("normal", 1), ("hard", None)])
+def test_with_oil_to_spare_the_last_places_go_to_dear_units(diff, spend):
+    w, ai = rich_ai(diff, spend=spend)
     cap = ai.prof["army_cap"]
     full = army(w, 2 * cap // 3)                        # two thirds of the places taken by infantry
     assert not any(cheap(r) for r in picks(w, ai, full, cap))
@@ -77,7 +79,7 @@ def test_with_oil_to_spare_the_last_places_go_to_dear_units(diff):
 
 def test_hard_keeps_fewer_places_for_cheap_units_than_normal():
     for diff, some in (("normal", True), ("hard", False)):
-        w, ai = rich_ai(diff)
+        w, ai = rich_ai(diff, spend=None if diff == "hard" else 1)
         third = army(w, 11) + army(w, 11, "light_tank")
         assert any(cheap(r) for r in picks(w, ai, third, 32)) is some
 
@@ -86,7 +88,7 @@ def test_the_dearer_a_unit_the_likelier_on_hard():
     def mean(ai, cap):
         p = picks(ai.world, ai, army(ai.world, 4), cap, 600)
         return sum(cost(r) for r in p) / len(p)
-    hard, normal = rich_ai()[1], rich_ai("normal")[1]
+    hard, normal = rich_ai()[1], rich_ai("normal", spend=1)[1]
     assert mean(hard, 32) > 1.25 * mean(hard, 0)
     assert mean(normal, 22) < 1.1 * mean(normal, 0)
 
@@ -121,12 +123,14 @@ def test_with_enemy_aircraft_about_the_anti_aircraft_units_are_not_held_back():
     assert flown["soldier"] == calm["soldier"] and flown["heavy"] == calm["heavy"]
 
 
-def test_easy_plays_on_as_before():
-    assert [PROFILES[d]["spend_rich"] for d in ("easy", "normal", "hard")] == [0, 1, 2]
+@pytest.mark.parametrize("diff", ["easy", "normal"])
+def test_easy_and_normal_play_on_as_before(diff):
+    """(On normal mostly the Raiders have oil to spare: with it they won far too often.)"""
+    assert [PROFILES[d]["spend_rich"] for d in ("easy", "normal", "hard")] == [0, 0, 2]
     assert not PROFILES["easy"]["rich_upgrades"] and not PROFILES["normal"].get("rich_upgrades")
     got = []
     for cap in (0, 12):
-        w, ai = rich_ai("easy")
+        w, ai = rich_ai(diff)
         got.append(picks(w, ai, army(w, 10), cap))
         assert not ai._rich_factory_due(w.buildings_of(RAIDERS), {"vehicle_factory": 1})
         assert ai._spill(9000.0) == 9000.0

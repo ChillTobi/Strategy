@@ -285,15 +285,14 @@ mountains are extruded, and everything casts shadows.
   builds its missile launcher from 11 minutes and saves for its first
   missile at once. On normal and hard it also buys the Tank Destroyer Kit and
   sends half or more of its Hawks against vehicles with tank rockets; the
-  Raiders' AI leans on
-  its Scrap Crawlers in place of the artillery it lacks. On normal and hard
-  an AI that banks oil at its army limit trains up to half again as many
-  units (easy never does), and a rich normal or hard AI adds its second
-  factory from 10 minutes. With oil to spare it also trains better units
-  instead of more cheap ones, and hard buys the last upgrades. Normal and hard
+  Raiders' AI leans on its Scrap Crawlers in place of the artillery it lacks.
+  On normal and hard an AI that banks oil at its army limit trains up to half
+  again as many units (easy never does), and a rich normal or hard AI adds its
+  second factory from 10 minutes. With oil to spare, hard also trains better
+  units instead of more cheap ones and buys the last upgrades. Normal and hard
   finish a beaten opponent: they press on instead of pausing and search the map
-  for his last buildings and units. With three or more players they look for
-  weak neighbours and turn on a leader who runs away with the game. They claim
+  for the last buildings and units. With three or more players they go for one
+  opponent after the other and prefer one who is already beaten. They claim
   the next oil field before the old one is dry - hard, with an army, even on
   the enemy's side. The Raiders' Fire Bombers only fly at targets they can
   reach and hurt. Both factions' AIs build fewer helicopters

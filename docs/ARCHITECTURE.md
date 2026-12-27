@@ -6992,9 +6992,14 @@ ever a reserve. The cap counts heads, and a third to half of those 32-48 heads w
 (4500-6500) never held enough to stretch the cap; the second factory came at 10-12 min although the oil lay there from
 minute 7; the five upgrades were bought by minute 14.
 
-Profile key `spend_rich`: 0 easy (plays exactly as before), 1 normal, 2 hard. "Spare" is the oil beyond the reserves.
+Profile key `spend_rich`: 0 easy and normal (as before), 2 hard. "Spare" is the oil beyond the reserves.
 
-- **Places** (1, 2): with `RICH_OIL` to spare and `RICH_TAKEN` of the cap taken, `_rich_weights` trains units cheaper
+Normal had 1, but there mostly the Raiders have oil to spare. In 72 duels between two normal AIs on 36 maps, every map
+from both sides, the Raiders' share of all value (100 % for a win) was 63 % before sections 123-129, 83 % with them and
+69 % without this one (+6 % with a standard error of 4 on the same maps). None of the other sections did that: without
+the finishing it was 87 % (48 duels).
+
+- **Places** (1, which no difficulty uses now, and 2): with `RICH_OIL` to spare and `RICH_TAKEN` of the cap taken, `_rich_weights` trains units cheaper
   than `RICH_CHEAP_COST` only up to `RICH_CHEAP_SHARE` of the cap (half on normal, a quarter on hard; medics and
   engineers do not count). Not in the last stand (section 109) and not during an air raid, when the flak has to come fast.
   Against an enemy that flies, units that hit aircraft are not held back until they are a fifth of the army, or as
@@ -7231,7 +7236,12 @@ is worth against the Raiders' usual army (share of the own army left minus the e
   on easy). The kit used up the one upgrade that was allowed before it, and the drill came at minute 15 instead of 10.
 - With the kit, Hawks weigh more the more of the enemy army is armoured.
 
-Tried and left out: more heavy tanks and Hawks but fewer snipers and riflemen, up to 4 cannon towers, one IFV per 4, 6
+The Raiders' share of all value in duels between two hard AIs, 48 on 24 maps: 59 % before section 123, 63 % now (+4 %,
+standard error 7); four hard players, 24 games: 55 %, and 60 % with an earlier draft of this section. For normal see
+section 124.
+
+Tried and left out: saving for the second harvester before the first attack (hard 72 %, normal unchanged); harvesters
+that turn back from an enemy force (about as many were lost, only later); more heavy tanks and Hawks but fewer snipers and riflemen, up to 4 cannon towers, one IFV per 4, 6
 or 8 fighters instead of 12. In 24 duels each the Raiders' share stayed between 71 and 92 % (78 % without them).
 
 Also: no fire post of a Mortar Team lies in the zone of a nuclear plant any more (it waited outside for ever).

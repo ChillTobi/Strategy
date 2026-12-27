@@ -229,7 +229,8 @@ PROFILES: Dict[str, dict] = {
         sea_rigs=1, sea_oil_after=600.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
         oil_ahead=180.0, oil_short=2, oil_far=False,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
-        ifv_share=14, army_spill=True, spend_rich=1,
+        ifv_share=14, army_spill=True,
+        spend_rich=0,           # (1 made the Raiders' lead on normal too large, section 124)
         tank_hawks=0.5,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
