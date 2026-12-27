@@ -101,10 +101,10 @@ def duel_normal():
     Seed 13 since the bulldozer's mode change moved to the main building: on seeds
     13, 14 and 15 both AIs bomb, on 11 and 12 one of them happens not to.
     Seed 17 since the Raiders' light tank, section 117; seed 24 since normal saves
-    for the launcher earlier, section 88; seed 25 since sections 123-129: on 24 one of the
+    for the launcher earlier, section 88; seed 28 since sections 123-129: on 24 one of the
     two sides drops no bomb in time now.  The Raiders' bombers fly half as often, but do the
     same damage)"""
-    return ContentDuel(25, "medium", "normal", "normal").run(20)
+    return ContentDuel(28, "medium", "normal", "normal").run(20)
 
 
 # ---------------------------------------------------------------------------
