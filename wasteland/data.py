@@ -1176,7 +1176,7 @@ HARVEST_LOAD_RATE = 100.0        # oil / s loaded at a rig
 #: a harvester that drives up to one takes its oil at once (no refinery trip)
 BARREL_OIL = (200, 1000)         # oil in a barrel: random, multiples of 10
 # naval update 2 (section 51): sea mines and the U-Boat's dive
-MINE_DAMAGE = 260.0              # blast on every ship in range
+MINE_DAMAGE = 325.0              # blast on every ship in range
 # (both measured from the mine to the ship's hull, section 91)
 MINE_BLAST = 3.0                 # tiles
 MINE_TRIGGER = 2.0               # tiles: proximity fuse, an enemy ship this close sets it off

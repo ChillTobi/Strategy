@@ -4484,7 +4484,7 @@ weapon `torpedo`). Both are slower than any vehicle.
   unlocks the `mine` ability: `cmd_lay_mine` lays one mine where the Corvette floats (3 per
   ship, `MINE_COOLDOWN` 3 s between two). `_update_mines`: after `MINE_ARM_TIME` an enemy
   ship (`naval`, a different owner) within `MINE_TRIGGER` (2 tiles from its hull, section 91) sets it off; every
-  ship in `MINE_BLAST` (3 tiles, any owner) takes up to `MINE_DAMAGE` (260). A submerged
+  ship in `MINE_BLAST` (3 tiles, any owner) takes up to `MINE_DAMAGE` (325). A submerged
   U-Boat triggers and is hurt by mines too - the only thing that can harm it besides its
   own kind of detection. `mine_visible_to`: own mines are drawn; enemy mines only while
   `cmd_detect` (main building / Harbor detector) lists them in `rev` (for the detector's
