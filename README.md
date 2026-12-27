@@ -283,7 +283,8 @@ mountains are extruded, and everything casts shadows.
   mixes a few IFVs into its army (one per 12 combat units, 14 on normal),
   meets flamethrowers with armour rather than jeeps, and (on hard) only
   builds its missile launcher from 11 minutes and saves for its first
-  missile at once; the Raiders' AI leans on
+  missile at once. On hard it also buys the Tank Destroyer Kit and sends most
+  of its Hawks against vehicles with tank rockets; the Raiders' AI leans on
   its Scrap Crawlers in place of the artillery it lacks. On normal and hard
   an AI that banks oil at its army limit trains up to half again as many
   units (easy never does), and a rich normal or hard AI adds its second

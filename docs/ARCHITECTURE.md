@@ -7209,3 +7209,26 @@ generated maps. A track that begins where another ends carries it on.
 are rendered with 4 instead of 2 samples a pixel each way. What runs along the axes looks as before.
 
 Tests: `tests/test_v128_angled_bridges.py`, `tests/test_v127_editor.py`.
+
+## 129. AI: Hawks with tank rockets, so that the Coalition keeps up
+
+With sections 123-126 both sides play better, but the Raiders gained more: they had the oil to spare, and what they
+buy with it is Scrap Crawlers, which cost the Coalition 6 of the 9 harvesters it lost in a duel. Up to minute 12 both
+sides were even, then the Raiders' army grew on. Field battles for the same oil showed what the Coalition's usual mix
+is worth against the Raiders' usual army (share of the own army left minus the enemy's): the mix -0.26, Hawks +0.07,
+**Hawks with tank rockets +0.46**. No AI had ever bought the Tank Destroyer Kit (section 32).
+
+- `tank_hawks` in `PROFILES`: the share of the Hawks that carries tank rockets, 0.67 on hard, 0 on easy and normal.
+  `_tank_hawks` lowers it against infantry (the full share from `TANK_HAWK_VEHICLES` seen vehicles on) and aircraft,
+  which the rockets cannot hit.
+- `_wanted_upgrades` asks for the kit with two Hawks and enemy vehicles about.
+- `_switch_hawks` changes the weapon when a Hawk is on a pad to rearm, or next to one because it was just built; none
+  is called home for it. It changes back only when two more than wanted carry rockets.
+- The kit and Drill Improvement no longer wait for the first cruise missile (`LAUNCHER_NOT_BEFORE`, section 88; hard
+  only). The kit used up the one upgrade that was allowed before it, and the drill came at minute 15 instead of 10.
+- With the kit, Hawks weigh more the more of the enemy army is armoured.
+
+Tried and left out: more heavy tanks and Hawks but fewer snipers and riflemen, up to 4 cannon towers, one IFV per 4, 6
+or 8 fighters instead of 12. In 24 duels each the Raiders' share stayed between 71 and 92 % (78 % without them).
+
+Tests: `tests/test_v129_ai_tank_hawks.py`.

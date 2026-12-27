@@ -961,6 +961,8 @@ SPARE_OIL = 4000.0
 #: missile launcher and its first missile come first, for this long (s) at most
 LAUNCHER_FIRST_UPGRADES = 1
 LAUNCHER_FIRST_TIME = 900.0
+#: ... but for these (section 129, hard): cheap and used at once, or paid back by the oil
+LAUNCHER_NOT_BEFORE = ("tank_destroyer", "drill_improvement")
 SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "napalm", "medic_training", "recon_drop")
 SPECIAL_FORCES_EASY_S = 1200.0  # easy: Special Force Training after 20 min, when rich
 #: -- section 77: Mortar Teams, the Mortar Jeep, Special Force Training
@@ -12072,8 +12074,8 @@ class AIController:
             # rich: anything left is better than idle oil
             wanted += [u for u in SPARE_UPGRADES if u not in wanted
                        and data.upgrade_available(self.faction, u)]
-        if waits:       # (section 129: only the cheap tank rockets do not wait for the launcher)
-            wanted = [u for u in wanted if u == "tank_destroyer"]
+        if waits:       # (section 129: what pays at once does not wait for the launcher)
+            wanted = [u for u in wanted if u in LAUNCHER_NOT_BEFORE]
         for uid in wanted:
             for b in labs:
                 if uid not in b.defn.researches or not w.can_research(b.id, uid)[0]:

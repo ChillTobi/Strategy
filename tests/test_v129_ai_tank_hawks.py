@@ -84,7 +84,7 @@ def test_the_raiders_never_want_it():
 
 def test_the_kit_does_not_wait_for_the_cruise_missile():
     w, ai, pad, _b = base(kit=False)
-    w.players[0].upgrades.append("drill_improvement")
+    w.players[0].upgrades.append("recon_drop")
     w.time = PROFILES["hard"]["launcher_after"] + PROFILES["hard"]["launcher_wait"] + 5.0
     own = w.buildings_of(0)
     assert ai._launcher_first(own)
