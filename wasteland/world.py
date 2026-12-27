@@ -413,6 +413,9 @@ class World(StormMixin, BridgeMixin):
         self.entities: Dict[int, Entity] = {}
         self.projectiles: List[Projectile] = []
         self.building_grid: List[int] = [0] * (W * H)
+        self._plan_ids: set = set()  # blueprints (section 130; derived from ``Building.plan``)
+        self._layout_ver = 0         # counts changes of the grid / the blueprints
+        self._layouts: Dict[int, tuple] = {}
         self._has_walls = False      # any wall ever placed (cheap line-of-fire exit)
         self.next_id = 1
         self._events: List[dict] = []
@@ -765,7 +768,12 @@ class World(StormMixin, BridgeMixin):
         self.apply_upgrades(b)
         self.entities[b.id] = b
         self._hq_tick = -1
-        self._occupy(b)
+        if complete:
+            self._occupy(b)
+        else:
+            b.plan = True                   # (section 130: on the grid once a bulldozer begins)
+            self._plan_ids.add(b.id)
+            self._layout_ver += 1
         if b.defn.requires_oil_field:
             f = self.map.field_at(b.tx, b.ty) or self.map.offshore_at(b.tx, b.ty)
             b.field_id = f.id if f is not None else None   # (a sea rig: the offshore field)
@@ -802,6 +810,7 @@ class World(StormMixin, BridgeMixin):
     def _occupy(self, b: Building) -> None:
         """Put a building on the grid: all footprint tiles, blocking all but its pad."""
         W = self.map.width
+        self._layout_ver += 1
         if b.defn.wall:
             self._has_walls = True
         for (x, y) in b.tiles():
@@ -813,6 +822,67 @@ class World(StormMixin, BridgeMixin):
         for (x, y) in b.tiles():
             if self.map.tile(x, y) == WATER:
                 self.npf.set_blocked(x, y, True)
+
+    # -- blueprints (section 130) ----------------------------------------------
+    def layout_grid(self, pid: int) -> List[int]:
+        """``building_grid`` plus the blueprints of ``pid`` and its allies: what
+        ``pid`` plans its base with (read only)."""
+        if not self._plan_ids:
+            return self.building_grid
+        hit = self._layouts.get(pid)
+        if hit is None or hit[0] != self._layout_ver:
+            grid = list(self.building_grid)
+            W = self.map.width
+            for i in sorted(self._plan_ids):
+                b = self.entities.get(i)
+                if b is not None and self.allied(b.owner, pid):
+                    for x, y in b.tiles():
+                        if self.map.in_bounds(x, y) and not grid[y * W + x]:
+                            grid[y * W + x] = i
+            hit = self._layouts[pid] = (self._layout_ver, grid)
+        return hit[1]
+
+    def begin_construction(self, b: Building) -> str:
+        """A bulldozer starts on blueprint ``b``: it becomes a real site, seen by all.
+        First come, first served - every other blueprint in its way is cancelled and
+        paid back, and so is ``b`` itself if somebody else already builds there.
+        Returns why it could not begin ("": it did)."""
+        if not b.plan:
+            return ""
+        W = self.map.width
+        tiles = set(b.tiles())
+        rig = b.defn.requires_oil_field and b.field_id is not None
+        if any(self.building_grid[y * W + x] for x, y in tiles) or (
+                rig and self.field_rig(b.field_id) is not None):
+            self._cancel_plan(b)
+            return "Somebody else already builds here"
+        x0, y0, x1, y1 = b.rect_px()
+        for e in self._query(b.x, b.y, max(b.w, b.h) * TILE):
+            if (e.kind == "unit" and e.alive and e.immobile and not e.is_air
+                    and x0 - 2 <= e.x <= x1 + 2 and y0 - 2 <= e.y <= y1 + 2):
+                return "Blocked by a fortified unit"
+        for i in sorted(self._plan_ids):
+            o = self.entities.get(i)
+            if o is not None and o is not b and (
+                    not tiles.isdisjoint(o.tiles())
+                    or (rig and o.defn.requires_oil_field and o.field_id == b.field_id)):
+                self._cancel_plan(o)
+        b.plan = False
+        self._plan_ids.discard(b.id)
+        self._occupy(b)
+        self._nudge_units_from(b)
+        self._repath_through(set(b.blocked_tiles()))
+        self._refresh_docks()
+        return ""
+
+    def _cancel_plan(self, b: Building) -> None:
+        """Blueprint ``b`` lost its ground: gone, with all its oil back."""
+        self.players[b.owner].oil += b.paid
+        b.alive = False
+        self._unregister_building(b)
+        self.entities.pop(b.id, None)
+        self._buckets_dirty = True
+        self.emit("plan_lost", pid=b.owner, id=b.id, role=b.role, x=b.x, y=b.y, amount=b.paid)
 
     def refresh_terrain(self) -> None:
         """Re-read terrain passability / speed after the map tiles were edited
@@ -1144,7 +1214,8 @@ class World(StormMixin, BridgeMixin):
         if not 0 <= tx < m.width:
             return None
         W = m.width
-        grid = self.building_grid
+        viewer = visible_to if visible_to is not None else pid_filter
+        grid = self.building_grid if viewer is None else self.layout_grid(viewer)
         ty0 = max(0, int(vy // TILE))
         ty1 = min(m.height - 1, int((vy + _MAX_RISE + MAX_LIFT) // TILE))
         seen = set()
@@ -1227,6 +1298,8 @@ class World(StormMixin, BridgeMixin):
         """
         if entity.owner == pid:
             return True
+        if entity.kind == "building" and entity.plan:
+            return not _solo and self.allied(entity.owner, pid)     # (section 130)
         if self._team_mode and not _solo:
             # section 80: an ally's things are seen like one's own, and what
             # any ally sees (designations, detectors) is seen by the team
@@ -1493,6 +1566,7 @@ class World(StormMixin, BridgeMixin):
         W = m.width
         explored = p.explored if (self.fog_of_war and not p.is_ai) else None
         field = None
+        grid = self.layout_grid(pid)        # (enemy blueprints do not count, section 130)
         wm = defn.water_mode
         if builder is not None and builder.defn.naval and not wm:
             return CRANE_NOT_THIS_REASON            # (section 72)
@@ -1517,10 +1591,10 @@ class World(StormMixin, BridgeMixin):
                     return "Unexplored area"
                 if defn.requires_oil_field and wm != "sea" and m.offshore_at(x, y) is not None:
                     return OFFSHORE_OIL_REASON          # (section 48)
-                bid = self.building_grid[y * W + x]
+                bid = grid[y * W + x]
                 if bid:
                     other = self.entities.get(bid)
-                    if (other is None or other.owner == pid
+                    if (other is None or other.owner == pid or other.plan
                             or self.tile_visible(pid, x, y)):
                         return "Blocked by a building"
                     return "Cannot build here"      # do not reveal hidden buildings
@@ -1577,7 +1651,8 @@ class World(StormMixin, BridgeMixin):
             if field.reserve <= 0:
                 return "Oil field is depleted"
             for e in self.entities.values():
-                if e.kind == "building" and e.defn.requires_oil_field and e.field_id == field.id:
+                if e.kind == "building" and e.defn.requires_oil_field and e.field_id == field.id \
+                        and not (e.plan and self.hostile(e.owner, pid)):
                     return "Oil field already has a rig"
         if role == "oil_reservoir" and not self._depot_contact(pid, tx, ty, w, h):
             ref = data.building_def(p.faction, "refinery").name
@@ -2451,8 +2526,6 @@ class World(StormMixin, BridgeMixin):
         b = self.spawn_building(pid, role, tx, ty, complete=False)
         b.paid = float(cost)
         self.emit("building_placed", pid=pid, id=b.id, role=role)
-        self._nudge_units_from(b)
-        self._repath_through(set(b.blocked_tiles()))
         if queue and self._building_now(dozer):
             dozer.build_queue.append(b.id)
             self.emit("build_queued", pid=pid, id=b.id, dozer=dozer.id, role=role,
@@ -2545,7 +2618,7 @@ class World(StormMixin, BridgeMixin):
         if rig is None or rig.kind != "building" or rig.role != "oil_rig":
             return
         for u in self._units(harvester_ids):
-            if u.defn.can_harvest and not u.tanker and u.owner == rig.owner:
+            if u.defn.can_harvest and u.owner == rig.owner:
                 u.harvest_rig(self, rig)
 
     def cmd_heal(self, medic_ids, target_id: int) -> None:
@@ -3102,7 +3175,6 @@ class World(StormMixin, BridgeMixin):
             p.oil -= cost
             b = self.spawn_building(pid, role, tx, ty, complete=False)
             b.paid = float(cost)
-            self._nudge_units_from(b)
             placed.append(b)
         if short:
             self.emit("insufficient_oil", pid=pid)
@@ -3110,7 +3182,6 @@ class World(StormMixin, BridgeMixin):
             if problem and not short:
                 self.emit("cannot_build", pid=pid, reason=problem)
             return 0
-        self._repath_through({t for b in placed for t in b.blocked_tiles()})
         ids = [b.id for b in placed]
         n = len(dozers)
         queued = False
@@ -3136,6 +3207,8 @@ class World(StormMixin, BridgeMixin):
         if not b.defn.wall:
             return out
         W = self.map.width
+        # (a real wall does not lean on blueprints: enemies would see it)
+        grid = self.layout_grid(b.owner) if b.plan else self.building_grid
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
                 if dx == 0 and dy == 0:
@@ -3143,7 +3216,7 @@ class World(StormMixin, BridgeMixin):
                 x, y = b.tx + dx, b.ty + dy
                 if not self.map.in_bounds(x, y):
                     continue
-                o = self.entities.get(self.building_grid[y * W + x])
+                o = self.entities.get(grid[y * W + x])
                 if o is not None and o.owner == b.owner and o.defn.wall:
                     out.append((dx, dy))
         return out
@@ -8242,7 +8315,7 @@ class World(StormMixin, BridgeMixin):
                         plan["garrison"] = plan.get("garrison", []) + dz[:1]
                         rest = [u for u in rest if u not in dz[:1]]
             if target.role == "oil_rig" and target.complete:
-                hv = [u for u in rest if u.defn.can_harvest and not u.tanker]
+                hv = [u for u in rest if u.defn.can_harvest]
                 if hv:
                     plan["harvest"] = hv
                     rest = [u for u in rest if u not in hv]
@@ -9011,7 +9084,7 @@ class World(StormMixin, BridgeMixin):
     def damage(self, target: Entity, amount: float, by_pid: Optional[int] = None,
                by_id: Optional[int] = None) -> None:
         """Apply ``amount`` damage, trigger alerts / retaliation, kill at 0 hp."""
-        if not target.alive or amount <= 0:
+        if not target.alive or amount <= 0 or (target.kind == "building" and target.plan):
             return
         if target.kind == "unit":
             amount *= target.upgrade_armor      # heavy armor (Raiders' bulldozers)
@@ -9238,6 +9311,8 @@ class World(StormMixin, BridgeMixin):
     def _unregister_building(self, e: Building) -> None:
         """Take a dying / sold building off the grid and release its pad."""
         W = self.map.width
+        self._layout_ver += 1
+        self._plan_ids.discard(e.id)
         blocked = set(e.blocked_tiles())
         for (x, y) in e.tiles():
             if self.map.in_bounds(x, y) and self.building_grid[y * W + x] == e.id:
@@ -9302,6 +9377,8 @@ class World(StormMixin, BridgeMixin):
             return
         if site.role != "main_building" and not self.has_main_building(site.owner):
             return          # the main building is required for all construction
+        if site.plan and self.begin_construction(site):
+            return
         bt = max(0.1, site.defn.build_time)
         dp = min(dt / bt, 1.0 - site.build_progress)
         site.build_progress += dp
@@ -9311,6 +9388,8 @@ class World(StormMixin, BridgeMixin):
 
     def complete_building(self, b: Building) -> None:
         """Finish construction (free unit, events, stats)."""
+        if b.plan and self.begin_construction(b):
+            return
         b.complete = True
         b.build_progress = 1.0
         if b.role == "main_building":
@@ -10051,11 +10130,13 @@ class World(StormMixin, BridgeMixin):
             return None
         return self.map.field_by_id(i)
 
-    def field_rig(self, field_id) -> Optional[Building]:
-        """The oil rig (or rig construction site, any owner) on a field."""
+    def field_rig(self, field_id, pid: Optional[int] = None) -> Optional[Building]:
+        """The oil rig (or rig construction site, any owner) on a field; with
+        ``pid`` also a blueprint of this player or its allies (section 130)."""
         for e in self.entities.values():
             if (e.kind == "building" and e.alive and e.defn.requires_oil_field
-                    and e.field_id == field_id):
+                    and e.field_id == field_id
+                    and (not e.plan or (pid is not None and self.allied(e.owner, pid)))):
                 return e
         return None
 
@@ -10958,7 +11039,7 @@ class World(StormMixin, BridgeMixin):
         rich = [p.oil >= data.building_def(p.faction, "main_building").cost
                 for p in self.players]
         for e in self.entities.values():
-            if e.alive:
+            if e.alive and not (e.kind == "building" and e.plan):
                 counts[e.owner] += 1
                 if (e.defn.counts_for_victory if e.kind == "building"
                         else e.armed or (e.defn.can_build and rich[e.owner])):
@@ -11075,7 +11156,10 @@ class World(StormMixin, BridgeMixin):
             if ed["kind"] == "building":
                 b = Building.from_dict(ed)
                 w.entities[b.id] = b
-                w._occupy(b)
+                if b.plan:
+                    w._plan_ids.add(b.id)
+                else:
+                    w._occupy(b)
                 if b.role == "harbor" and b.rest_angle is None:     # (a save before section 96)
                     b.rest_angle = w.dock_rest_angle(b)
             else:

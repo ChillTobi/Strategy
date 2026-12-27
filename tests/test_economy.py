@@ -61,7 +61,7 @@ def build(w, role, pid=0):
     """Order the dozer to build ``role`` and run until it is complete."""
     s = find_spot(w, role, pid) if role != "oil_rig" else rig_spot(w, pid)
     assert w.cmd_build(dozer_of(w, pid).id, role, *s)
-    site = w.get(w.building_grid[s[1] * w.map.width + s[0]])
+    site = w.get(w.layout_grid(0)[s[1] * w.map.width + s[0]])
     assert run_until(w, lambda: site.complete, 120)
     return site
 
@@ -117,7 +117,7 @@ def test_build_prerequisites(world):
     s = find_spot(world, "barracks")
     assert world.cmd_build(dozer_of(world).id, "barracks", *s)
     assert not world.can_build_role(0, "vehicle_factory")[0]
-    site = world.get(world.building_grid[s[1] * world.map.width + s[0]])
+    site = world.get(world.layout_grid(0)[s[1] * world.map.width + s[0]])
     assert run_until(world, lambda: site.complete, 60)
     assert world.can_build_role(0, "vehicle_factory")[0]
     assert world.can_build_role(0, "heliport")[0]
@@ -153,7 +153,7 @@ def test_cmd_build_pays_and_rejects_bad_requests(world):
     assert world.cmd_build(dz.id, "power_plant", *s)
     cost = data.building_def("coalition", "power_plant").cost
     assert p.oil == 1000 - cost
-    site = world.get(world.building_grid[s[1] * world.map.width + s[0]])
+    site = world.get(world.layout_grid(0)[s[1] * world.map.width + s[0]])
     assert not site.complete and site.build_progress == 0
     assert site.hp == pytest.approx(site.max_hp * 0.1)
     assert dz.order == "build" and dz.build_id == site.id
@@ -174,7 +174,7 @@ def test_construction_completes_and_power_updates(world):
     assert p.power_produced == 40 and p.power_consumed == 0
     s = find_spot(world, "power_plant")
     world.cmd_build(dozer_of(world).id, "power_plant", *s)
-    site = world.get(world.building_grid[s[1] * world.map.width + s[0]])
+    site = world.get(world.layout_grid(0)[s[1] * world.map.width + s[0]])
     run(world, 1.0)
     assert p.power_produced == 40           # construction sites give/consume nothing
     hp_mid = None
@@ -198,7 +198,7 @@ def test_two_dozers_build_faster(world):
         extra = [w.spawn_unit(0, "bulldozer", dz.x + 20 * i, dz.y) for i in range(1, n_dozers)]
         s = find_spot(w, "barracks", min_r=4)
         assert w.cmd_build(dz.id, "barracks", *s)
-        site = w.get(w.building_grid[s[1] * w.map.width + s[0]])
+        site = w.get(w.layout_grid(0)[s[1] * w.map.width + s[0]])
         w.cmd_resume_build([e.id for e in extra], site.id)
         t0 = w.time
         assert run_until(w, lambda: site.complete, 60)
@@ -212,7 +212,7 @@ def test_dozer_stops_when_ordered_away_and_resumes(world):
     dz = dozer_of(world)
     s = find_spot(world, "barracks")
     world.cmd_build(dz.id, "barracks", *s)
-    site = world.get(world.building_grid[s[1] * world.map.width + s[0]])
+    site = world.get(world.layout_grid(0)[s[1] * world.map.width + s[0]])
     assert run_until(world, lambda: site.build_progress > 0.2, 30)
     world.cmd_move([dz.id], dz.x + 6 * TILE, dz.y)
     prog = site.build_progress

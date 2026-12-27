@@ -18,7 +18,7 @@ from test_world import T, arena, run, run_until, set_tiles
 
 
 def site_at(w, tx, ty):
-    return w.get(w.building_grid[ty * w.map.width + tx])
+    return w.get(w.layout_grid(0)[ty * w.map.width + tx])
 
 
 def events(w, etype):

@@ -2592,7 +2592,7 @@ class AIController:
         fid = self.claim_wish
         if fid is None and self.claim is not None and self.escort and \
                 self.claim[0] not in self.own_rigs and self.time - self.claim[1] <= CLAIM_S and \
-                self.world.field_rig(self.claim[0]) is None:
+                self.world.field_rig(self.claim[0], self.pid) is None:
             fid = self.claim[0]         # (in sight now, but the site is not placed yet: stay)
         f = self.world.map.field_by_id(fid) if fid is not None else None
         if f is None or f.reserve <= 0 or not self._oil_short():
@@ -2838,7 +2838,7 @@ class AIController:
         for f in w.map.land_fields():         # (offshore fields: section 48)
             if f.reserve <= 0 or w.tanker_field_left(f) < TANKER_MIN_LEFT:
                 continue
-            if w.field_rig(f.id) is not None:
+            if w.field_rig(f.id, self.pid) is not None:
                 continue
             fx, fy = (f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE
             if not self._reach_ok(u.x, u.y, fx, fy):
@@ -3335,7 +3335,7 @@ class AIController:
         """
         w = self.world
         m = w.map
-        grid = w.building_grid
+        grid = w.layout_grid(self.pid)
         W = m.width
         for y in range(ty, ty + bh):
             for x in range(tx, tx + bw):
@@ -10692,7 +10692,7 @@ class AIController:
 
     def _sea_rig_of(self, fid: int):
         """The sea oil rig (or its site) of any owner on field ``fid``."""
-        return self.world.field_rig(fid)
+        return self.world.field_rig(fid, self.pid)
 
     def _sea_land_rigs(self, own_b) -> int:
         return sum(1 for b in own_b if b.role == "oil_rig" and b.complete
@@ -11796,7 +11796,7 @@ class AIController:
             want.add(self._ground_comp(*self._enemy_base()))
         hx, hy = hq.x, hq.y
         for f in w.map.land_fields():         # (offshore fields: section 48)
-            if f.reserve > 0 and w.field_rig(f.id) is None and \
+            if f.reserve > 0 and w.field_rig(f.id, self.pid) is None and \
                     _dist((f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE, hx, hy) < 40 * TILE:
                 want.add(self._ground_comp((f.cx + 0.5) * TILE, (f.cy + 0.5) * TILE))
         want.discard(0)
@@ -12287,7 +12287,7 @@ class AIController:
             return True
 
         def free(f) -> bool:
-            rig = w.field_rig(f.id) if f.reserve > 0 else None
+            rig = w.field_rig(f.id, self.pid) if f.reserve > 0 else None
             return f.reserve > 0 and (rig is None or rig.owner == self.pid)
 
         bx, by = self._base_centre()
@@ -12567,7 +12567,7 @@ class AIController:
         px, py = -fy, fx
         cx, cy = hq.x + fx * WALL_TILES * TILE, hq.y + fy * WALL_TILES * TILE
         reserved = self._reserved_tiles(own_b)
-        grid = w.building_grid
+        grid = w.layout_grid(self.pid)
         cells: List[Tuple[int, int]] = []
         for side in (1.0, -1.0):
             a = (cx + px * side * WALL_GAP * TILE, cy + py * side * WALL_GAP * TILE)
@@ -12894,7 +12894,7 @@ class AIController:
         w = self.world
         m = w.map
         reserved = self._reserved_tiles(w.buildings_of(self.pid))
-        grid = w.building_grid
+        grid = w.layout_grid(self.pid)
         sx, sy = self.staging or self._compute_staging()
         hq = self._hq()
         et = self._exit_tile(hq) if hq is not None else None

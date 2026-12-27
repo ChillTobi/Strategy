@@ -101,6 +101,10 @@ def _hp_color(r: float) -> Tuple[int, int, int]:
     return (230, 60, 40)
 
 
+#: outline of a blueprint (section 130)
+_PLAN = (130, 200, 255)
+
+
 class _Remembered:
     """Snapshot of an enemy building as the viewer last saw it.
 
@@ -759,13 +763,14 @@ class WorldRenderer:
 
         # ---- ships: hull shade, foam line, bow wave and wake (section 57) ----
         sp = self.sprites
-        self._draw_waterfronts(surf, buildings + ghosts, ox, oy)
+        solid = [b for b in buildings if not getattr(b, "plan", False)] + ghosts
+        self._draw_waterfronts(surf, solid, ox, oy)
         for u in ground:
             if getattr(u.defn, "naval", False):
                 self._draw_wake(surf, u, u.x + ox, u.y + oy - self._ulift(u))
 
         # ---- shadows ---------------------------------------------------
-        for b in buildings + ghosts:
+        for b in solid:
             if self._is_wall(b) and hasattr(sp, "wall_shadow"):
                 s, (ax, ay) = sp.wall_shadow(b.faction, self._wall_mask(b), self._bstate(b),
                                              **self._sea_kw(b))
@@ -880,6 +885,7 @@ class WorldRenderer:
         self._draw_marks(surf, viewer_pid, ox, oy, vr, selection)
         self._draw_dead_zones(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_stealth_ranges(surf, selection, viewer_pid, ox, oy, vr)
+        self._draw_defence_ranges(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_missile_marks(surf, viewer_pid, ox, oy, vr)
         self._draw_mutant_overlays(surf, selection, viewer_pid, ox, oy, vr)
         self._draw_radiation(surf, viewer_pid, ox, oy, vr)
@@ -979,6 +985,8 @@ class WorldRenderer:
         oy -= self._blift(b)            # on a plateau: drawn on the raised top
         bx = b.tx * TILE + ox
         by = b.ty * TILE + oy
+        if getattr(b, "plan", False):
+            return self._draw_blueprint(surf, b, bx, by)
         state = self._bstate(b)
         off = self._switched_off(b) and hasattr(sp, "dimmed")
         spr = self._building_sprite(b, state)
@@ -1027,6 +1035,19 @@ class WorldRenderer:
             if b.role == "airfield" and not off and getattr(b, "powered", True):
                 self._runway_lights(surf, bx, by)
         return rect
+
+    def _draw_blueprint(self, surf, b, bx, by) -> pygame.Rect:
+        """A planned building no bulldozer has begun yet (section 130): a blue ghost."""
+        s, (ax, ay) = self.sprites.blueprint(self._building_sprite(b, "complete"))
+        surf.blit(s, (bx + ax, by + ay))
+        x, y, w, h = int(bx) + 1, int(by) + 1, b.w * TILE - 3, b.h * TILE - 3
+        for i in range(0, w, 8):
+            pygame.draw.line(surf, _PLAN, (x + i, y), (x + min(i + 4, w), y))
+            pygame.draw.line(surf, _PLAN, (x + i, y + h), (x + min(i + 4, w), y + h))
+        for i in range(0, h, 8):
+            pygame.draw.line(surf, _PLAN, (x, y + i), (x, y + min(i + 4, h)))
+            pygame.draw.line(surf, _PLAN, (x + w, y + i), (x + w, y + min(i + 4, h)))
+        return pygame.Rect(bx + ax, by + ay, s.get_width(), s.get_height())
 
     def _runway_lights(self, surf, bx, by) -> None:
         """The airfield's edge lights (section 75): all glow softly, a bright pair runs
@@ -3025,10 +3046,11 @@ class WorldRenderer:
             self._brackets(surf, br, col, 9 if sel else 6, 2 if sel else 1)
             if sel and own:
                 self._group_label(surf, b.id, br)
-        if sel or hov or ratio < 0.999:
+        plan = getattr(b, "plan", False)
+        if (sel or hov or ratio < 0.999) and not plan:
             bw = max(24, int(fw * 0.7))
             self._bar(surf, int(fx0 + (fw - bw) / 2), max(rect.top - 6, fy0 - 80), bw, 3, ratio)
-        if not complete:
+        if not complete and not plan:
             prog = max(0.0, min(1.0, getattr(b, "build_progress", 0.0)))
             bw = int(fw * 0.8)
             self._bar(surf, int(fx0 + (fw - bw) / 2), int(fy0 + fh - 7), bw, 3, prog,
@@ -3946,6 +3968,40 @@ class WorldRenderer:
             if hi > rng + 1:
                 # high ground (section 45): the reach against lower ground
                 self._ring(surf, c, hi, (80, 130, 160), 1, 96, -self.anim_time * 0.04)
+
+    #: range rings of selected defences (section 130): ground, aircraft
+    DEFENCE_RINGS = ((255, 150, 80), (130, 210, 255))
+
+    def defence_ranges(self, b) -> List[Tuple[float, Tuple[int, int, int]]]:
+        """(radius px, colour) per range ring of the armed building ``b``: orange what it
+        can hit on the ground, blue aircraft (one ring when both are equal).  Ranges
+        count from the edge of the footprint."""
+        out = []
+        for air, col in enumerate(self.DEFENCE_RINGS):
+            rng = max((b.weapon_range(w) for w in b.weapons
+                       if (w.targets_air if air else w.targets_ground)), default=0.0)
+            if rng > 0 and all(abs(rng + b.w * TILE / 2.0 - r) > 1.0 for r, _c in out):
+                out.append((rng + b.w * TILE / 2.0, col))
+        return out
+
+    def _draw_defence_ranges(self, surf, selection, pid, ox, oy, vr) -> None:
+        """Selected own armed buildings (also blueprints): how far they shoot."""
+        for i in selection or ():
+            b = self.world.entities.get(i)
+            if b is None or b.kind != "building" or b.owner != pid or not b.weapons:
+                continue
+            c = (b.x + ox, b.y + oy - self._blift(b))
+            top = self._elev_top(b)
+            half = b.w * TILE / 2.0
+            for r, col in self.defence_ranges(b):
+                hi = (r - half) * top + half
+                if not vr.inflate(2 * hi + 8, 2 * hi + 8).collidepoint(c):
+                    continue
+                self._ring(surf, c, r, (30, 24, 20), 3, 64, self.anim_time * 0.05)
+                self._ring(surf, c, r, col, 1, 64, self.anim_time * 0.05)
+                if hi > r + 1:              # high ground (section 45): against lower ground
+                    self._ring(surf, c, hi, tuple(v * 2 // 3 for v in col), 1, 96,
+                               -self.anim_time * 0.04)
 
     def _draw_dead_zones(self, surf, selection, pid, ox, oy, vr) -> None:
         """Selected own fortified artillery: its minimum-range dead zone (a

@@ -359,7 +359,7 @@ def test_bulldozers_build_main_buildings_and_losing_one_of_two_is_no_defeat():
     p.oil = 5000
     assert w.cmd_build(dozer.id, "main_building", 20, 22)
     assert p.oil == 1000
-    site = w.get(w.building_grid[22 * w.map.width + 20])
+    site = w.get(w.layout_grid(0)[22 * w.map.width + 20])
     assert run_until(w, lambda: site.complete, 60)
     assert not w.can_sell(site.id)[0]
     w.kill(hq)

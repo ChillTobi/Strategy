@@ -81,7 +81,7 @@ mountains are extruded, and everything casts shadows.
   field's capacity); **deep** fields always need a rig. Fields run dry over
   time. **Oil barrels** lie scattered over the map (200-1000 oil each, in
   mirrored pairs so both sides get the same): a **harvester**
-  (up to 500 oil) or a **tanker** (a bulldozer in tanker mode, G; up to 100 oil)
+  (up to 500 oil) or a **tanker** (a bulldozer in tanker mode, G; up to 100 oil, it can also load at your oil rigs)
   drives over one (or right-click it) and loads it; the oil counts once it is
   unloaded at a refinery (what does not fit stays in the barrel).
   Barrels are fragile: shells, bullets, fire and burning wrecks set them
@@ -709,6 +709,12 @@ complete, the repair station, cannon tower and science center with a
 factory, the flak tower with a com station, and (Coalition only) the cruise
 missile launcher with a science center.
 
+A placed building is first only a **blueprint**: a blue ghost that enemies can
+neither see nor attack, and that blocks nobody's way. It becomes a real
+construction site, visible to everyone, when the bulldozer starts to work on it.
+If two players plan on the same ground, the one whose bulldozer starts first gets
+it; the other blueprint is cancelled and paid back in full.
+
 Buildings can only be placed on explored land that your bulldozer can drive
 to (the area around your start and its oil fields are known from the
 beginning). Without a main building, bulldozers can only build a new main
@@ -939,8 +945,8 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | medic | Field Medic | - (Coalition only) | barracks | 150 | 45 | infantry | 38 | Heals 10 hp/s within 2.5 tiles (Advanced Medic Training: x1.6, 40% faster); Sidearm (3.2 dmg, 4 tiles, ground) |
 | sniper (Coalition only) | Sniper | - | barracks (needs com station) | 800 / 720 | 40 / 34 | infantry | 34 / 38 | Sniper Rifle (70 dmg, 13.5 tiles, ground, every 3 s; sniper warhead: deadly to infantry only); sight 14 tiles; hidden while standing still; **Mark** (2.5 tiles, stays until replaced or cleared) for fortified artillery; **Designate** one enemy ground unit within 20 tiles for a homing cruise missile (red laser dot; follows the target out of range) |
 | engineer | Combat Engineer | Wrecker | barracks | 250 / 220 | 50 / 42 | infantry | 36 / 40 | Sidearm (3.2 dmg, 4 tiles, ground); field repair of own vehicles 7.5 hp/s (free); **Sabotage**: destroys an enemy building after 5 s next to it (main building: -40% hp) |
-| buggy (Raiders only) | - | Dune Buggy | factory (one at the start) | - / 300 | - / 153 | light | - / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
-| patrol jeep (Coalition only) | Patrol Jeep | - | factory (one at the start) | 450 / - | 220 / - | light | 112 / - | Roof Machine Gun (10 dmg, 5 tiles, ground, turret); carries **2 infantry** (any type; bail out with half their health when it is destroyed); **MedVehicle** with exactly 2 medics on board + Advanced Medic Training: heals up to 5 own infantry within 3 tiles at 22.4 hp/s each; does not crush infantry |
+| buggy (Raiders only) | - | Dune Buggy | factory (one at the start) | - / 250 | - / 153 | light | - / 134 | Machine Gun (9 dmg, 5 tiles, ground) |
+| patrol jeep (Coalition only) | Patrol Jeep | - | factory (one at the start) | 350 / - | 220 / - | light | 112 / - | Roof Machine Gun (10 dmg, 5 tiles, ground, turret); carries **2 infantry** (any type; bail out with half their health when it is destroyed); **MedVehicle** with exactly 2 medics on board + Advanced Medic Training: heals up to 5 own infantry within 3 tiles at 22.4 hp/s each; does not crush infantry |
 | cannon truck (artillery, Coalition only) | Artillery | - | factory (needs com station) | 900 / - | 420 / - | medium | 70 / - | Field Cannon (55 dmg, 6 tiles, ground, splash 16 px); **Fortify**: 2.1x range (12.6 tiles), half damage from mg / autocannon / sniper, dead zone of 4 tiles; **Fire at Mark**: bombards a sniper mark from ~7 to 27 tiles, shells scatter over the mark (25% tighter than on a plain spot); **Stop Firing** toggle; crushes infantry |
 | aa jeep (Raiders only) | - | Flak Jeep | factory (needs com station) | - / 600 | - / 221 | light | - / 106 | AA Cannon (18 dmg, 7.7 tiles, ground+air) |
 | heavy | Bastion Tank | Scrap Crawler | factory (needs power plant and science center) | 1600 / 1500 | 800 / 680 | heavy / medium (Scrap Crawler) | 50 / 56 | C: Heavy Cannon (100 dmg, 8.45 tiles, ground, fast shell without a blast) and a Roof Machine Gun (9 dmg every 0.25 s, 5 tiles) with its own targets: infantry and light vehicles; rams light vehicles; **Smoke**<br>R: Twin Rocket Pods (2 x 34 dmg, 8.45 tiles, ground); **Fortify**: 1.5x range, half damage from mg / autocannon / sniper; **Stop Firing** toggle; crushes infantry |
@@ -970,7 +976,7 @@ working; they simply cannot train new ones. A Trophy System researched by the Ra
 | sea oil rig | Sea Oil Rig | Sea Derrick | 2x2 | 1200 / 1200 | 700 / 630 | -20 | harbor | Only on an **offshore oil field** (all four tiles water); pumps **50 oil/s**, stores 1500, sits on a field with **twice** the oil of a land field; built by a Support Ship in Constructor mode, whose crane works from the water next to it; hauled away by tankers |
 | oil rig | Oil Rig | Oil Derrick | 2x2 | 500 / 500 | 600 / 540 | -10 | - | pumps 30 oil/s (45 on a rich field), stores 1500, must sit on an oil field |
 | barracks | Barracks | Raider Camp | 2x2 | 400 / 360 | 800 / 720 | 0 | - | Trooper, Rocket Trooper, Field Medic (Coalition), Combat Engineer, Mortar Team (Coalition), Sniper (Coalition) / Torcher (Raiders); research: Advanced Medic Training (Coalition) |
-| light tower | Light Tower | Lamp Tower | 1x1 | 450 / 320 | 650 / 450 | 0 | - | Coalition: Tower Autocannon (12 dmg, 7 tiles, ground only). **Raiders: Lamp Flamer** (16 dmg every 0.3 s, 4.5 tiles, ground only): hotter than the autocannon against infantry and light vehicles, a constant 2 s stream then a 1 s rest; fires without power |
+| light tower | Light Tower | Lamp Tower | 1x1 | 300 / 300 | 650 / 450 | 0 | - | Coalition: Tower Autocannon (12 dmg, 7 tiles, ground only). **Raiders: Lamp Flamer** (16 dmg every 0.3 s, 4.5 tiles, ground only): hotter than the autocannon against infantry and light vehicles, a constant 2 s stream then a 1 s rest; fires without power |
 | factory (role `vehicle_factory`) | Factory | Chop Shop | 3x3 | 2000 / 1800 | 1400 / 1260 | -40 | barracks | Longbow Rocket Truck, Bastion Tank, Oil Harvester; Coalition also the Patrol Jeep and the Artillery, Raiders the Dune Buggy, the Flak Jeep and the Barrel Slinger |
 | heliport | Heliport | - (Coalition only) | 2x2 | 500 / - | 900 / - | -30 | barracks | Hawk Helicopter, Atlas Heavy Copter; one landing slot: rearms, reloads bombs and scanner boxes, switches the heavy helicopter's mode |
 | airfield | - | Scrap Airfield (Raiders only) | 5x4 | - / 3000 (flat) | - / 1620 | -50 | barracks, com station | Five times the size of a heliport: a **runway** along the top (take-off roll west to east), a taxi lane and an **apron with 5 parking spots**. Builds the **Vulture Copter**, the **Fire Bomber** (one spot) and the **Gunship**, which it houses and repairs (production of a Gunship waits while no bay is free; a damaged one on the apron is repaired for up to a quarter of its price). A Gunship, being a big plane, takes **three** neighbouring spots, a **helicopter that lands here to reload (up to 5, LAND / RELOAD)** takes one - so helicopters block the Gunships' bays (they park at the far end first). Gunships on the ground are ground targets; destroying the airfield destroys the parked ones. |

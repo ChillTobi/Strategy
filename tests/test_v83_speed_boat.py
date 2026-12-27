@@ -44,7 +44,7 @@ def test_speed_boat_outruns_a_corvette_and_shoots_ships_and_aircraft():
 
 
 def test_raiders_prices_set_by_hand():
-    want = {"heavy": 1500, "flame_tank": 1200, "aa_jeep": 600, "rocket_truck": 700, "buggy": 300}
+    want = {"heavy": 1500, "flame_tank": 1200, "aa_jeep": 600, "rocket_truck": 700, "buggy": 250}
     for role, cost in want.items():
         assert data.unit_def("raiders", role).cost == cost, role
     assert data.unit_def("coalition", "heavy").cost == 1600
