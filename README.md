@@ -287,7 +287,14 @@ mountains are extruded, and everything casts shadows.
   its Scrap Crawlers in place of the artillery it lacks. On normal and hard
   an AI that banks oil at its army limit trains up to half again as many
   units (easy never does), and a rich normal or hard AI adds its second
-  factory from 10 minutes. Both factions' AIs build fewer helicopters
+  factory from 10 minutes. With oil to spare it also trains better units
+  instead of more cheap ones, and hard buys the last upgrades. Normal and hard
+  finish a beaten opponent: they press on instead of pausing and search the map
+  for his last buildings and units. With three or more players they look for
+  weak neighbours and turn on a leader who runs away with the game. They claim
+  the next oil field before the old one is dry - hard, with an army, even on
+  the enemy's side. The Raiders' Fire Bombers only fly at targets they can
+  reach and hurt. Both factions' AIs build fewer helicopters
   against an army full of anti-air, and an AI that has lost all its oil rigs
   sells a spare harvester (or a building) to rebuild one. The Coalition's
   normal and hard AI keeps a Mortar Team or two fortified at fire posts
