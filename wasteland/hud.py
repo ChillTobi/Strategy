@@ -1391,6 +1391,10 @@ class Sidebar:
         elif t == "build_queued":
             self.notify(f"{self._bname(pid, ev.get('role', ''))} added to the build queue "
                         f"(#{int(ev.get('pos', 0))})", "info")
+        elif t == "plan_lost":
+            if ev.get("pid") == pid:
+                name = data.building_def(self.game.world.players[pid].faction, ev["role"]).name
+                self.notify(f"{name} cancelled: somebody else builds there (+{int(ev['amount'])} oil)", "warn")
         elif t == "research_started":
             self.notify(f"Research started: {self._upgrade_name(ev.get('upgrade'))}", "info")
         elif t == "research_complete":
@@ -3734,10 +3738,10 @@ class Sidebar:
             lines.append((f"{key}Also: right-click the building.", D))
             return "Deliver uranium"
         if b.role == "tanker":
-            lines.append(("Change into a small oil tanker: carries 200 oil to a refinery and "
-                          "pumps up to 10% of an oil field. It cannot build in this mode and "
+            lines.append((f"Change into a small oil tanker: carries {int(data.tanker_def('coalition').cargo_capacity)} oil to a refinery, "
+                          "loads at your oil rigs or pumps up to 10% of an oil field. It cannot build in this mode and "
                           "bursts into flames if destroyed with oil on board.", T))
-            lines.append((f"{key}Right-click an oil field, then the refinery. Press again "
+            lines.append((f"{key}Right-click an oil rig or an oil field, then the refinery. Press again "
                           "to build again.", D))
             return "Tanker mode"
         if b.role == "dig":
@@ -4455,7 +4459,10 @@ class Sidebar:
                 lines.append(("Veteran " + "*" * vet, Theme.AMBER_GLOW))
         else:
             d = e.defn
-            if not e.complete:
+            if e.plan:
+                lines.append(("Blueprint: waits for a bulldozer", Theme.AMBER))
+                lines.append(("Enemies cannot see it yet", Theme.TEXT_DIM))
+            elif not e.complete:
                 lines.append((f"Construction: {int(e.build_progress * 100)}%", Theme.AMBER))
                 lines.append(("bar", e.build_progress))
                 dozers = [u for u in world.units_of(e.owner) if u.builds and

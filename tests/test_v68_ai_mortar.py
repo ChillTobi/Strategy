@@ -111,7 +111,7 @@ def test_training_caps_per_difficulty():
     assert trained(w) == 0
     w, ai = train_for("normal")
     assert trained(w) == 1
-    w, ai = train_for("hard")
+    w, ai = train_for("hard", secs=100)     # (later it owns four combat vehicles itself)
     assert trained(w) == 2
     # hard: a third team once it owns four combat vehicles
     w, ai = train_for("hard", vehicles=4, secs=240)

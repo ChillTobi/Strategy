@@ -92,8 +92,8 @@ def test_a_depot_in_the_water_touches_the_refinery_and_works_like_on_land():
     assert w.cmd_build(tk.id, "oil_reservoir", x, y)
     assert w.players[0].oil == pytest.approx(oil0 - 300)
     dep = next(b for b in w.buildings_of(0) if b.role == "oil_reservoir")
-    assert dep.in_water and not w.npf.passable(x, y)
-    assert _run(w, 60, lambda: dep.complete)
+    assert dep.in_water and dep.plan and w.npf.passable(x, y)
+    assert _run(w, 60, lambda: dep.complete) and not w.npf.passable(x, y)
     assert w.oil_capacity(0) == cap0 + 1000
     # a second one chains onto the first, in the water or on land
     nxt = _spots(w, "oil_reservoir", tk, near=(x, y), cond=lambda a, b: all(_wet(w, "oil_reservoir", a, b))

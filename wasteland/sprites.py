@@ -1645,6 +1645,18 @@ class SpriteBank:
             self._ghosts[key] = g
         return g
 
+    def blueprint(self, sprite: Sprite) -> Sprite:
+        """Pale blue see-through copy of a (cached) sprite: a planned building."""
+        surf, anchor = sprite
+        key = ("plan", id(surf))
+        hit = self._filtered.get(key)
+        if hit is None or hit[0] is not surf:
+            out = pygame.transform.grayscale(surf)
+            out.fill((70, 70, 70, 0), special_flags=pygame.BLEND_RGBA_ADD)
+            out.fill((110, 185, 255, 135), special_flags=pygame.BLEND_RGBA_MULT)
+            hit = self._filtered[key] = (surf, out)
+        return hit[1], anchor
+
     # ------------------------------------------------------------------
     # icons
     # ------------------------------------------------------------------

@@ -132,8 +132,9 @@ def duel_decisive():
 
     (seed 12 since the faction update: fire and the cruise missile changed how
     the seed 3 game plays out; seed 7 since the balance changes of section 101; seed 12
-    again since the light tank, section 117: seeds 7, 8 and 9 end undecided)"""
-    return V3Duel(12, "small", "hard", "easy").run(35)
+    again since the light tank, section 117: seeds 7, 8 and 9 end undecided; seed 16
+    since the blueprints and cheaper towers, section 130)"""
+    return V3Duel(16, "small", "hard", "easy").run(35)
 
 
 # ---------------------------------------------------------------------------

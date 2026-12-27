@@ -426,6 +426,8 @@ class Entity:
 
     def can_attack(self, target: "Entity") -> bool:
         """True if any weapon of this entity can hit ``target``."""
+        if target.kind == "building" and target.plan:
+            return False                    # (a blueprint, section 130)
         air = target.air_layer
         for w in self.weapons:
             if w.naval_only and not self._wet(target):
@@ -2720,6 +2722,15 @@ class Unit(Entity):
             desired = math.atan2(site.y - self.y, site.x - self.x)
             self.angle = turn_toward(self.angle, desired, self.defn.turn_rate * dt)
             self.anim += dt
+            if site.plan:
+                problem = world.begin_construction(site)
+                if problem and site.alive:          # (it stays a blueprint: right-click it later)
+                    world.emit("cannot_build", pid=self.owner, reason=problem)
+                    if self.build_queue:
+                        self.build_id = None
+                    else:
+                        self._give_up_build()
+                    return
             world.advance_construction(site, dt)
             return
         if self.goal is None and not self.path_pending:
@@ -3598,7 +3609,9 @@ class Unit(Entity):
             if self.wait_t > 25.0:
                 # waited too long, look for another place
                 self.wait_t = 0.0
-                if next_state == "loading":
+                if next_state == "loading" and self.tanker:
+                    pass                    # (it has no other work: it keeps its place)
+                elif next_state == "loading":
                     world.harvester_seek_work(self, exclude=b.id)
                 else:
                     self._go_refinery(world, exclude=b.id)
@@ -4850,6 +4863,9 @@ class Building(Entity):
         self.h = h
         self.complete = complete
         self.build_progress = 1.0 if complete else 0.0
+        #: only a blueprint so far (section 130): no bulldozer has begun, it is not on
+        #: the grid and enemies can neither see nor hit it
+        self.plan = False
         if not complete:
             self.hp = self.max_hp * 0.1
         self.queue: List[dict] = []
@@ -4904,7 +4920,7 @@ class Building(Entity):
         return max(0, self.defn.dozer_slot - sum(1 for p in self.passengers
                                                   if not p.is_infantry))
 
-    _FIELDS = ("tx", "ty", "w", "h", "complete", "build_progress", "queue", "rally",
+    _FIELDS = ("tx", "ty", "w", "h", "complete", "build_progress", "plan", "queue", "rally",
                "powered", "stored_oil", "field_id", "dock", "docked_id", "free_unit_given",
                "scan_t", "enabled", "paid", "research", "recon_cd", "detect_t", "pad_queue",
                # faction update
@@ -4995,6 +5011,8 @@ class Building(Entity):
         return self.queue[0]["role"] if self.queue else None
 
     def status_text(self) -> str:
+        if self.plan:
+            return "Blueprint: waits for a bulldozer"
         if not self.complete:
             return f"Under construction {int(self.build_progress * 100)}%"
         if self.burn_t > 0.0:

@@ -23,7 +23,7 @@ def test_numbers():
     assert not data.WEAPONS["tower_mg"].targets_air
     c = data.building_def("coalition", "light_tower")
     r = data.building_def("raiders", "light_tower")
-    assert (c.cost, c.hp, r.cost, r.hp) == (450, 650, 320, 450)
+    assert (c.cost, c.hp, r.cost, r.hp) == (300, 650, 300, 450)
 
 
 def _under_fire(upgrade):

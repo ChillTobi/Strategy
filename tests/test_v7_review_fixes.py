@@ -67,7 +67,7 @@ def test_refinery_and_free_harvester_sell_loop_gains_no_oil(faction):
         start = p.oil
         tx, ty = 20 + cycle * 5, 16
         assert w.cmd_build(dozer.id, "refinery", tx, ty)
-        ref = w.entities.get(w.building_grid[ty * w.map.width + tx])
+        ref = w.entities.get(w.layout_grid(0)[ty * w.map.width + tx])
         assert run_until(w, lambda: ref.complete and ref.free_unit_id is not None, 60)
         harv = w.get(ref.free_unit_id)
         assert harv is not None and harv.paid == 0.0

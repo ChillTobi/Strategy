@@ -666,6 +666,8 @@ class BlastDef:
 BLAST_FIRE = FireDef(kind="blast", radius=1.75, duration=5.0, intensity=1.0)
 #: the fireball of a loaded harvester
 HARVESTER_BLAST = BlastDef(fire=BLAST_FIRE)
+#: warheads that set on fire what they kill (section 131)
+BURN_WARHEADS = frozenset(("flame", "flamer", "fire", "firebomb"))
 #: bulldozer tanker mode (section 23): small tank, small fireball
 TANKER_CAPACITY = 100
 TANKER_FULL_SLOWDOWN = 0.20        # the oil tanker ship: speed lost when loaded to capacity

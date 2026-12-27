@@ -40,7 +40,7 @@ def queued_world(n=3):
                 # placed at once so that the next spot is checked against it
                 assert w.cmd_build(dz.id, "power_plant", tx, ty, queue=len(spots) > 1)
     assert len(spots) == n
-    sites = [w.get(w.building_grid[ty * w.map.width + tx]) for tx, ty in spots]
+    sites = [w.get(w.layout_grid(0)[ty * w.map.width + tx]) for tx, ty in spots]
     return w, dz, sites
 
 
@@ -52,8 +52,8 @@ def test_queued_sites_are_paid_placed_and_built_in_order():
     w, dz, sites = queued_world(3)
     assert w.players[0].oil == 10000 - 3 * 300
     assert all(s is not None and not s.complete for s in sites)
-    # the foundations block their tiles at once
-    assert not w.ground_passable(sites[2].tx, sites[2].ty)
+    # only blueprints: they block nothing until a bulldozer begins (section 130)
+    assert sites[2].plan and w.ground_passable(sites[2].tx, sites[2].ty)
     assert dz.order == "build" and dz.build_id == sites[0].id
     assert dz.build_queue == [sites[1].id, sites[2].id]
     assert w.build_plan(dz.id) == [s.id for s in sites]
@@ -86,7 +86,7 @@ def test_queue_on_an_idle_bulldozer_starts_at_once():
 def test_a_plain_placement_redirects_and_clears_the_queue():
     w, dz, sites = queued_world(3)
     assert w.cmd_build(dz.id, "power_plant", 24, 14)
-    new = w.get(w.building_grid[14 * w.map.width + 24])
+    new = w.get(w.layout_grid(0)[14 * w.map.width + 24])
     assert dz.build_id == new.id and dz.build_queue == []
     assert all(s.alive and not s.complete for s in sites)    # the sites stay placed
     # resume by right-click (cmd_resume_build) still works
@@ -108,7 +108,7 @@ def test_destroyed_or_sold_queued_sites_are_skipped():
     oil = p.oil
     assert w.sell_value(sites[1].id) == 300
     assert w.cmd_sell(sites[1].id) == 300 and p.oil == oil + 300
-    w.damage(sites[2], 10 ** 6)
+    w.kill(sites[2])
     w.update(0.05)
     assert sites[2].id not in w.entities
     assert run_until(w, lambda: sites[0].complete, 60)
@@ -117,7 +117,7 @@ def test_destroyed_or_sold_queued_sites_are_skipped():
     assert sites[1].id not in w.entities
     # a started site keeps the 80 % rule
     assert w.cmd_build(dz.id, "power_plant", 12, 18)
-    site = w.get(w.building_grid[18 * w.map.width + 12])
+    site = w.get(w.layout_grid(0)[18 * w.map.width + 12])
     assert run_until(w, lambda: site.build_progress > 0.05, 30)
     assert w.sell_value(site.id) == int(round(300 * data.SELL_RATIO))
 
@@ -255,7 +255,7 @@ def test_ctrl_click_queues_three_buildings_through_the_app(make_app):  # noqa: F
                 click(app, _build_button(g, role).rect.center)
             tx, ty = _spot(w, role, (hx + sx * off[0], hy + sy * off[1]))
             _ctrl_click(app, _screen(g, role, tx, ty))
-            placed.append(w.building_grid[ty * w.map.width + tx])
+            placed.append(w.layout_grid(0)[ty * w.map.width + tx])
             assert g.input.placement_role == role         # still placing
         assert w.build_plan(dz.id) == placed
         assert dz.build_queue == placed[1:]
@@ -301,10 +301,10 @@ def test_plain_click_still_replaces_the_job(make_app):  # noqa: F811
     c = _spot(w, "light_tower", (hx - sx * 4, hy + sy * 5))
     click(app, _screen(g, "light_tower", *c))
     assert g.input.placement_role is None            # no Ctrl: one placement
-    site = w.get(w.building_grid[c[1] * w.map.width + c[0]])
+    site = w.get(w.layout_grid(0)[c[1] * w.map.width + c[0]])
     assert dz.build_id == site.id and dz.build_queue == []
     # the earlier sites stay as foundations (resume by right-click)
-    first = w.get(w.building_grid[a[1] * w.map.width + a[0]])
+    first = w.get(w.layout_grid(0)[a[1] * w.map.width + a[0]])
     assert first is not None and not first.complete
 
 

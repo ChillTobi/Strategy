@@ -340,7 +340,7 @@ def test_sell_refunds_the_queue_and_a_construction_site():
     # a site was prepaid: 80 % of its price back, whatever the progress
     dz = w.spawn_unit(0, "bulldozer", T(20), T(20))
     assert w.cmd_build(dz.id, "power_plant", 22, 18)
-    site = w.get(w.building_grid[18 * w.map.width + 22])
+    site = w.get(w.layout_grid(0)[18 * w.map.width + 22])
     run(w, 2.0)
     assert not site.complete and site.build_progress > 0
     oil = p.oil
@@ -543,8 +543,8 @@ def test_wall_line_is_placed_paid_and_built_segment_by_segment():
     assert len(ev) == 1 and ev[0]["count"] == 10 and ev[0]["cost"] == 300
     walls = [w.get(i) for i in ev[0]["ids"]]
     assert all(b.role == "concrete_wall" and not b.complete for b in walls)
-    # sites block movement at once
-    assert not any(w.ground_passable(x, 20) for x in range(15, 25))
+    # blueprints block nothing yet (section 130)
+    assert all(b.plan for b in walls) and all(w.ground_passable(x, 20) for x in range(15, 25))
     assert dz.order == "build" and len(dz.build_queue) == 9
     assert run_until(w, lambda: all(b.complete for b in walls), 120)
     run(w, 0.5)
@@ -592,7 +592,7 @@ def test_walls_block_paths_and_free_them_when_destroyed():
         w.spawn_building(0, "concrete_wall", 30, y)
     a, b = w.pf.component(20, 24), w.pf.component(40, 24)      # off the arena oil fields
     assert a and b and a != b
-    wall = w.get(w.building_grid[20 * w.map.width + 30])
+    wall = w.get(w.layout_grid(0)[20 * w.map.width + 30])
     w.kill(wall)
     assert w.pf.component(20, 24) == w.pf.component(40, 24)
 
@@ -608,6 +608,8 @@ def test_moving_units_repath_around_a_new_wall():
     assert buggy.path
     dz = w.spawn_unit(0, "bulldozer", T(25), T(36))
     w.cmd_build_wall([dz.id], World.wall_line(25, 22, 25, 38))
+    for b in w.buildings_of(0):
+        w.begin_construction(b)
     assert buggy.path_pending           # re-pathing around the new wall
     assert run_until(w, lambda: buggy.order == "idle", 40)
     assert math.hypot(buggy.x - T(40), buggy.y - T(30)) < TILE

@@ -126,7 +126,7 @@ def test_construction_prerequisites():
     # an unfinished com station does not unlock anything yet
     assert w.cmd_build(dz.id, "com_station", 20, 20)
     assert not w.can_build_role(0, "flak_tower")[0]
-    w.complete_building(w.get(w.building_grid[20 * w.map.width + 20]))
+    w.complete_building(w.get(w.layout_grid(0)[20 * w.map.width + 20]))
     assert w.can_build_role(0, "flak_tower")[0]
     assert w.can_produce(0, "rocket_truck")[0]
     assert w.cmd_build(dz.id, "flak_tower", 24, 20)

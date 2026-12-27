@@ -49,7 +49,7 @@ from .settings import TILE
 #: synthesis sample rate (Hz); the bank is resampled if the mixer runs at another rate
 RATE = 44100
 #: bump whenever a recipe changes: invalidates the PCM cache
-SYNTH_VERSION = 23
+SYNTH_VERSION = 24
 SEED = 99
 CACHE_DIR = "cache"
 _CACHE_MAGIC = b"WLSFX1"
@@ -75,7 +75,7 @@ _MIN_GAP = {"mg": 0.05, "rifle": 0.06, "pistol": 0.08, "heli_mg": 0.05, "autocan
             "dry_fire": 1.0, "flame": 0.25, "barrel_throw": 0.3, "barrel_impact": 0.2,
             "crackle": 1.4, "ignite": 0.8, "fizzle": 0.8, "missile_launch": 1.0,
             "missile_incoming": 0.8, "missile_blast": 0.5, "missile_alarm": 3.0,
-            "missile_ready": 1.0, "lock": 0.15, "death": 0.12, "medic": 1.6, "wrench": 1.3,
+            "missile_ready": 1.0, "lock": 0.15, "death": 0.12, "burn_death": 0.3, "medic": 1.6, "wrench": 1.3,
             "construct": 2.2, "heli_land": 0.8, "heli_takeoff": 0.8, "prop_runup": 2.0, "prop_takeoff": 2.0, "rev_light": 0.3,
             "rev_truck": 0.3, "rev_heavy": 0.3, "rev_dozer": 0.3, "storm_gust": 3.0,
             "geiger_burst": 2.0, "uranium_charge": 1.0, "ship_horn": 1.0, "splash": 0.06,
@@ -104,11 +104,11 @@ _GAIN = {"mg": 0.42, "rifle": 0.38, "pistol": 0.3, "heli_mg": 0.4, "autocannon":
          "bomb": 1.0, "winch": 0.5, "clunk": 0.6, "repair": 0.45, "repaired": 0.55,
          "reloaded": 0.5, "radar_on": 0.5, "radar_off": 0.5, "cash": 0.55, "switch_on": 0.45,
          "switch_off": 0.45, "research": 0.6, "sonar": 0.5, "beacon": 0.45, "mark": 0.45,
-         "hydraulic": 0.55, "alarm": 0.55, "tick": 0.4, "crush": 0.7, "zap": 0.5,
+         "hydraulic": 0.55, "alarm": 0.55, "tick": 0.4, "crush": 0.95, "zap": 0.5,
          "dry_fire": 0.5, "flame": 0.55, "barrel_throw": 0.6, "barrel_impact": 0.8,
          "crackle": 0.4, "ignite": 0.8, "fizzle": 0.45, "missile_launch": 0.95,
          "missile_incoming": 0.55, "missile_blast": 1.0, "missile_alarm": 0.55,
-         "missile_ready": 0.6, "lock": 0.45, "death": 0.5, "medic": 0.4, "wrench": 0.4,
+         "missile_ready": 0.6, "lock": 0.45, "death": 0.5, "burn_death": 0.55, "medic": 0.4, "wrench": 0.4,
          "construct": 0.42, "heli_land": 0.55, "heli_takeoff": 0.55, "prop_runup": 0.6, "prop_takeoff": 0.7, "rev_light": 0.45,
          "rev_truck": 0.5, "rev_heavy": 0.55, "rev_dozer": 0.5, "storm_gust": 0.6,
          "geiger_burst": 0.45, "uranium_charge": 0.6, "ship_horn": 0.6, "splash": 0.5,
@@ -134,7 +134,7 @@ for _cat, _names in (
                     "rocket_hit", "bomb_whistle", "missile_incoming", "barrel_throw")),
         ("gun", ("mg", "rifle", "pistol", "heli_mg", "autocannon", "hq_cannon", "flak",
                  "flak_burst", "ricochet", "flame")),
-        ("voice", ("death",)),
+        ("voice", ("death", "burn_death")),
         ("fx", ("crackle", "crush", "zap", "fizzle", "medic", "wrench", "construct", "winch",
                 "clunk", "repair", "hydraulic", "heli_land", "heli_takeoff", "prop_runup", "prop_takeoff",
                 "dry_fire", "beacon", "tick", "splash", "sub_dive", "sub_surface")),
@@ -2084,6 +2084,27 @@ def _death(rng: random.Random) -> List[float]:
     return _finish(_room(out, rng, 0.12, 0.15, 2200.0))
 
 
+def _burn_death(rng: random.Random) -> List[float]:
+    """A soldier burning to death (section 131): a longer, wavering cry in roaring flames."""
+    n = _n(0.95 + 0.25 * rng.random())
+    nb = (n + _BLOCK - 1) // _BLOCK
+    top = 300.0 + 130.0 * rng.random()
+    wob = rng.uniform(26.0, 34.0)
+    v0, v1 = _VOWELS[0], rng.choice((_VOWELS[5], _VOWELS[1]))
+    pitch, amp, forms = [], [], []
+    for b in range(nb):
+        x = b / max(1, nb - 1)
+        pitch.append(top * (0.82 + 0.3 * x if x < 0.35 else 0.925 - 0.62 * (x - 0.35))
+                     * (1.0 + 0.055 * math.sin(x * wob)))
+        amp.append(min(1.0, x * 12.0) * (1.0 - x) ** 0.6 * (0.8 + 0.2 * math.sin(x * wob * 0.7)))
+        forms.append(v0 if x < 0.6 else v1)
+    out = _norm(_vocal(rng, n, pitch, amp, forms, 0.55), 1.0)
+    roar = _mul(_lp(_noise(rng, n), 900.0), _decay(n, 0.55, 0.05))
+    _mix(out, _norm(roar, 1.0), 0, 0.5)
+    _mix(out, _debris(rng, n / RATE, 16, 0.05, n / RATE * 0.8, 1500.0, 4200.0), 0, 0.25)
+    return _finish(_room(_sat(_norm(out, 1.0), 1.6), rng, 0.12, 0.15, 2400.0))
+
+
 # ---------------------------------------------------------------------------
 # recipes: tools and impacts
 # ---------------------------------------------------------------------------
@@ -2226,12 +2247,31 @@ def _crumble(rng: random.Random) -> List[float]:
 
 
 def _crush(rng: random.Random) -> List[float]:
-    """Tracks rolling over a soldier: a dull crunch with cracking bits."""
-    n = _n(0.35)
-    out = _norm(_mul(_lp(_noise(rng, n), 900.0), _decay(n, 0.06, 0.003)), 0.8)
-    _mix(out, _debris(rng, 0.35, 12, 0.0, 0.18, 1200.0, 3500.0), 0, 0.6)
-    _mix(out, _mul(_sweep(110.0, 55.0, n), _decay(n, 0.05, 0.002)), 0, 0.7)
-    return _finish(_sat(out, 1.6), 0.8)
+    """Tracks smash a soldier (section 131): a heavy thud, cracking bones and a wet
+    squelch that is pressed out and drips."""
+    n = _n(0.62)
+    out = _mul(_sat(_sweep(120.0, 42.0, n), 2.0), _decay(n, 0.07, 0.002))
+    _mix(out, _mul(_lp(_noise(rng, n), 700.0), _decay(n, 0.045, 0.001)), 0, 1.0)
+    for i in range(rng.randint(5, 7)):              # bones: short, dry, resonant snaps
+        m = _n(rng.uniform(0.018, 0.04))
+        f = rng.uniform(900.0, 2300.0)
+        snap = _mul(_hp(_noise(rng, m), 900.0), _decay(m, 0.004, 0.0002))
+        _mix(snap, _mul(_sweep(f, f * 0.7, m), _decay(m, 0.007, 0.0002)), 0, 0.7)
+        _mix(out, snap, _n(0.012 + i * rng.uniform(0.016, 0.034)), rng.uniform(0.5, 0.95))
+    m = _n(0.36)                                    # flesh: noise through a wobbling filter
+    wet = _lp_sweep(_noise(rng, m), 2600.0, 420.0)
+    f0, ph = rng.uniform(17.0, 24.0), rng.uniform(0.0, TAU)
+    env = _decay(m, 0.11, 0.03)
+    wet = [v * env[i] * (0.25 + 0.75 * abs(math.sin(ph + math.pi * f0 * i / RATE
+                                                    * (1.0 - 0.4 * i / m))) ** 1.5)
+           for i, v in enumerate(wet)]
+    _mix(out, _norm(_hp(wet, 160.0), 1.0), _n(0.045), 0.85)
+    for _ in range(4):                              # bubbles and drops
+        m = _n(rng.uniform(0.025, 0.05))
+        f = rng.uniform(260.0, 620.0)
+        _mix(out, _mul(_sweep(f, f * 1.9, m), _decay(m, 0.012, 0.004)),
+             _n(rng.uniform(0.14, 0.42)), rng.uniform(0.12, 0.3))
+    return _finish(_sat(out, 1.7))
 
 
 # ---------------------------------------------------------------------------
@@ -2527,7 +2567,7 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                                          debris=60, echoes=4))
     add("collapse", _collapse, 2)
     add("crumble", _crumble, 2, _P2)
-    add("crush", _crush, 2, _P2)
+    add("crush", _crush, 3, _P2)
     add("barrel_impact", _barrel_impact, 2, _P2)
     add("crackle", _crackle, 2)
     add("ignite", _ignite)
@@ -2607,6 +2647,7 @@ def _recipes() -> Dict[str, Tuple[Callable[[random.Random], List[float]], int, t
                 add(f"voice_{fac}_{kind}", (lambda f, k: lambda r: _voice(r, kind=k,
                                                                           faction=f))(fac, kind), 3)
     add("death", _death, 4)
+    add("burn_death", _burn_death, 3)
     add("medic", _medic, 1, _P2)
     add("wrench", _wrench, 2)
     add("construct", _construct, 3, _P2)
@@ -3479,7 +3520,8 @@ class SoundManager:
             elif t == "under_attack":
                 self.play("alert")
             elif t in ("insufficient_oil", "cannot_build", "unload_failed", "no_rearm_pad",
-                       "repair_aborted", "cannot_dig", "cannot_knife", "cannot_detonate"):
+                       "repair_aborted", "cannot_dig", "cannot_knife", "cannot_detonate",
+                       "plan_lost"):
                 self.play("error")
             elif t == "low_power":
                 self.play("power_down")
@@ -3572,7 +3614,7 @@ class SoundManager:
                 # a soldier dies: a cry instead of the generic small explosion
                 self._pending = [p for p in self._pending
                                  if not (p[5] is not None and p[5] == (x, y))]
-                self.play("death", 1.0, x, y)
+                self.play("burn_death" if event.get("burnt") else "death", 1.0, x, y)
         elif role in (data.WALL_ROLE, data.SEA_WALL_ROLE):
             self._pending = [p for p in self._pending if not (p[5] is not None and
                                                                 p[5] == (x, y))]

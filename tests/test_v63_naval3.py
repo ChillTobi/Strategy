@@ -167,8 +167,8 @@ def test_constructor_builds_a_cannon_tower_in_the_water_for_1000():
     assert w.cmd_build(tk.id, "cannon_tower", tx, ty)
     assert w.players[0].oil == pytest.approx(oil0 - 1000)
     tower = next(b for b in w.buildings_of(0) if b.role == "cannon_tower")
-    assert tower.in_water and not w.npf.passable(tx, ty)
-    assert _run(w, 90, lambda: tower.complete)
+    assert tower.in_water and tower.plan
+    assert _run(w, 90, lambda: tower.complete) and not w.npf.passable(tx, ty)
     # the crane cannot build it on land, a bulldozer still can (700)
     land = next((x, y) for y in range(w.map.height) for x in range(w.map.width)
                 if w.placement_problem(0, "cannon_tower", x, y, builder=dz) == "")
@@ -200,8 +200,8 @@ def test_sea_wall_line_is_built_by_the_crane_and_blocks_ships():
     assert w.players[0].oil == pytest.approx(oil0 - 210)
     walls = [b for b in w.buildings_of(0) if b.role == "sea_wall"]
     assert len(walls) == 3 and all(b.in_water for b in walls)
-    assert all(not w.npf.passable(x, y) for x, y in cells)
     assert _run(w, 60, lambda: all(b.complete for b in walls))
+    assert all(not w.npf.passable(x, y) for x, y in cells)
     assert len(w.wall_links(walls[1])) == 2
     # the enemy can shoot it
     w.damage(walls[0], 50.0, by_pid=1)

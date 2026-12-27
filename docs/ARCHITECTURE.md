@@ -7247,3 +7247,42 @@ or 8 fighters instead of 12. In 24 duels each the Raiders' share stayed between 
 Also: no fire post of a Mortar Team lies in the zone of a nuclear plant any more (it waited outside for ever).
 
 Tests: `tests/test_v129_ai_tank_hawks.py`.
+
+## 130. Blueprints, first come first served; tanker bulldozers at oil rigs
+
+**Blueprints.** A placed building is only a plan (`Building.plan`, saved) until a bulldozer or crane ship reaches it.
+`World._plan_ids` holds them; they are not in `building_grid` and block no path. `is_visible_to` shows them to the owner
+and allies only, `can_attack` and `damage` ignore them, and they do not keep a player in the game (`_check_victory`).
+`layout_grid(pid)` is the grid plus the player's own and allied blueprints: placement rules, clicks and the AI's base
+layout use it, so own buildings still cannot be placed on each other while an enemy's blueprint is never given away.
+
+`begin_construction` (first tick of work) puts the site on the grid and moves units off it. Every other blueprint on its
+tiles or oil field is cancelled with all its oil back (event `plan_lost`). A fortified unit on the ground stops the start;
+the blueprint stays. `field_rig(id)` ignores blueprints, `field_rig(id, pid)` counts the player's own ones.
+
+The view draws a pale blue ghost (`Sprites.blueprint`) with a dashed outline, without shadow or health bar.
+
+**Tanker bulldozers** (section 23) work an own oil rig like a harvester: `cmd_harvest` and the right-click plan take them.
+They carry their 100 oil to the refinery and come back. They still look for no work of their own.
+
+**Range rings.** A selected own armed building, also a blueprint, shows how far it shoots (`_draw_defence_ranges`): orange
+against the ground, blue against aircraft, one ring if both are equal.
+
+Prices: Light Tower and Lamp Tower 300, Patrol Jeep 350, Dune Buggy 250.
+
+Tests: `tests/test_v130_blueprints.py`.
+
+## 131. Blood and burning units
+
+* `Effects.blood` runs on every `destroyed` event of an infantry unit: red spray, flying drops and a stain. Stains are
+  ground decals tagged `"blood"` (12 directions, 3 variants, cached): at most `MAX_BLOOD`, each fades after
+  `BLOOD_TIME`. None on water, nor under soldiers who die in the air.
+* The `crush` event carries `angle`, the way the vehicle drives: a larger splash is thrown that way, and the
+  `destroyed` event that follows adds no second stain. The `crush` sound is a thud, snapping bones and a wet squelch.
+* **Flames.** `damage(burn=True)` (burning fields, `data.BURN_WARHEADS`, the fireball of oil) marks the `destroyed` event
+  `burnt`. Such a soldier staggers on in flames for `BURN_RUN` s (`Effects.burners`, no blood), cries `burn_death` and
+  collapses into a small fire on a charred spot; a vehicle burns in more places and longer.
+* The `explosion` event of a dying soldier carries `troop` and draws no fireball any more.
+* Purely visual: nothing of it is part of the simulation or of a save game.
+
+Tests: `tests/test_v131_blood.py`.

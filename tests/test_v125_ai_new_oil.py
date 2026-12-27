@@ -154,7 +154,9 @@ def test_a_site_shot_between_two_looks_counts_as_lost():
     only_fields(w, ai, lambda d: abs(d - field_dist(ai, f)) < 0.1)
     d = next(u for u in w.units_of(0) if u.role == "bulldozer")
     assert ai._try_build(d, "oil_rig", w.buildings_of(0))
-    w.kill(w.field_rig(f.id))
+    site = w.field_rig(f.id, 0)
+    assert w.begin_construction(site) == ""          # (a blueprint cannot be shot)
+    w.kill(site)
     assert candidate(ai) is None
     ai._think_intel()
     assert ai.field_losses == {f.id: 1} and f.id not in ai.own_rigs

@@ -253,6 +253,8 @@ def test_harvesters_scoop_a_field_while_its_rig_is_under_construction():
     hv = w.get(ref.free_unit_id)
     tx, ty = shallow.tiles[0]
     site = w.spawn_building(0, "oil_rig", tx, ty, complete=False)
+    assert w.field_rig(shallow.id) is None and w.field_rig(shallow.id, 0) is site   # (a blueprint)
+    assert w.begin_construction(site) == ""
     assert w.field_rig(shallow.id) is site and not site.complete
     # a rig site does not block direct harvesting of a shallow field
     assert w.field_problem(shallow.id, hv) == "" and w.field_scoopable(shallow.id, hv)
