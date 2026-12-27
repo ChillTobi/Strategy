@@ -1,4 +1,4 @@
-"""The hard Coalition AI arms its Hawks with tank rockets (docs/ARCHITECTURE.md section 129)."""
+"""The Coalition AI (normal, hard) arms its Hawks with tank rockets (docs/ARCHITECTURE.md section 129)."""
 import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
@@ -55,14 +55,14 @@ def test_tank_rockets_only_where_there_are_vehicles_to_shoot_at():
     assert ai._tank_hawks(6) == 0
 
 
-@pytest.mark.parametrize("diff", ["easy", "normal"])
-def test_easy_and_normal_play_as_before(diff):
-    assert not PROFILES[diff]["tank_hawks"]
+@pytest.mark.parametrize("diff,share", [("easy", 0), ("normal", 3), ("hard", 4)])
+def test_easy_plays_as_before_and_normal_arms_fewer(diff, share):
+    assert bool(PROFILES[diff]["tank_hawks"]) == bool(share)
     w, ai, pad, birds = base(diff)
     seen(ai, heavy=8)
-    assert ai._tank_hawks(6) == 0
+    assert ai._tank_hawks(6) == share
     w.players[0].upgrades.clear()
-    assert "tank_destroyer" not in ai._wanted_upgrades()
+    assert ("tank_destroyer" in ai._wanted_upgrades()) == bool(share)
 
 
 # -- the kit -------------------------------------------------------------------------------
@@ -132,3 +132,80 @@ def test_they_change_back_when_the_enemy_flies_and_not_to_and_fro():
     think(w, ai, 120)
     assert sum(h.td for h in birds) <= 1
     assert all(h.ammo > 0 for h in birds)
+
+
+def test_forgetting_the_enemy_is_no_reason_to_change_back():
+    w, ai, pad, birds = base(hawks=4)
+    px, py = pad.pad_point()
+    for i, h in enumerate(birds):
+        h.x, h.y = px + (i - 1.5) * TILE, py + 1.5 * TILE
+        h.apply_td(True)
+        h.ammo = data.TD_AMMO
+    ai.seen_units.clear()                               # (a sandstorm: nobody in sight for 150 s)
+    think(w, ai, 5)
+    assert all(h.td and h.ammo == data.TD_AMMO for h in birds)
+
+
+def test_full_hawks_change_one_after_the_other_and_not_in_a_fight():
+    w, ai, pad, birds = base(hawks=4)
+    px, py = pad.pad_point()
+    for i, h in enumerate(birds):
+        h.x, h.y = px + (i - 1.5) * TILE, py + 1.5 * TILE
+    seen(ai, heavy=6)
+    foe = w.spawn_unit(1, "heavy", 60 * TILE, 60 * TILE)
+    ai.threats = [foe.id]
+    think(w, ai, 3)
+    assert not any(h.td for h in birds)
+    ai.threats = []
+    worst = 0
+    for _ in range(int(80 / SIM_DT)):
+        if _ % 15 == 0:
+            ai._manage_hawks(list(birds))
+        w.update(SIM_DT)
+        worst = max(worst, sum(h.ammo <= 0 for h in birds))
+    assert worst == 1 and sum(h.td for h in birds) == 3
+
+
+def test_an_empty_hawk_in_the_open_goes_to_rearm():
+    w, ai, pad, birds = base(hawks=1)
+    seen(ai, heavy=6)
+    h = birds[0]
+    h.apply_td(True)
+    h.ammo = 0
+    w.cmd_land_at([h.id], h.x, h.y)
+    run(w, 10)
+    assert h.order == "land" and h.rearm_state == "field"
+    think(w, ai, 60)
+    assert h.ammo == data.TD_AMMO
+
+
+def test_tank_rockets_do_not_fly_at_aircraft_over_the_base():
+    w, ai, pad, birds = base(hawks=2)
+    birds[0].apply_td(True)
+    birds[0].ammo = data.TD_AMMO
+    hq = w.buildings_of(0)[0]
+    foe = w.spawn_unit(1, "light_heli", hq.x + 4 * TILE, hq.y)
+    ai.staging = (hq.x, hq.y)
+    ai.threats, ai.threat_pos = [foe.id], (foe.x, foe.y)
+    ai._defend(list(birds))
+    assert birds[0].order == "idle" and birds[1].order == "attack"
+    tank = w.spawn_unit(1, "heavy", hq.x + 5 * TILE, hq.y)
+    ai.threats.append(tank.id)
+    ai._defend(list(birds))
+    assert birds[0].order == "attack" and birds[0].target_id == tank.id
+
+
+def test_mortar_posts_are_out_of_the_nuclear_plants_zone():
+    from wasteland.world import World
+    w = World(3, "medium", difficulty="hard")
+    ai = AIController(w, 1, "hard")
+    _sid, cx, cy, r, _core = w._rad_zones[0]
+    bx, by = ai._base_centre()
+    found = 0
+    for dx in range(-12, 13, 3):
+        for dy in range(-12, 13, 3):
+            post = ai._mortar_post("atk", (cx + dx * TILE, cy + dy * TILE))
+            if post is not None:
+                found += 1
+                assert w.radiation_at(post[0], post[1], False) == 0
+    assert found > 20

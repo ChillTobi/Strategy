@@ -230,7 +230,7 @@ PROFILES: Dict[str, dict] = {
         oil_ahead=180.0, oil_short=2, oil_far=False,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
         ifv_share=14, army_spill=True, spend_rich=1,
-        tank_hawks=0.0,
+        tank_hawks=0.5,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
                      rocket_truck=2.0, sniper=0.9, engineer=0.6, flamethrower=1.2,
@@ -961,7 +961,7 @@ SPARE_OIL = 4000.0
 #: missile launcher and its first missile come first, for this long (s) at most
 LAUNCHER_FIRST_UPGRADES = 1
 LAUNCHER_FIRST_TIME = 900.0
-#: ... but for these (section 129, hard): cheap and used at once, or paid back by the oil
+#: ... but for these (section 129): cheap and used at once, or paid back by the oil
 LAUNCHER_NOT_BEFORE = ("tank_destroyer", "drill_improvement")
 SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "napalm", "medic_training", "recon_drop")
 SPECIAL_FORCES_EASY_S = 1200.0  # easy: Special Force Training after 20 min, when rich
@@ -4382,7 +4382,9 @@ class AIController:
             if t is not None:
                 self._attack([u.id], t.id)
             elif self.threat_pos is not None and u.order == "idle" and (
-                    not island or u.is_air or self._reach_ok(u.x, u.y, *self.threat_pos)):
+                    not island or u.is_air or self._reach_ok(u.x, u.y, *self.threat_pos)) and \
+                    not (u.td and not any(u.can_attack(v) for v in visible)):
+                # (section 129: tank rockets are no use against aircraft over the base)
                 self._move([u.id], *self.threat_pos)
         if medics and self.threat_pos is not None:
             bx, by = self._base_centre()
@@ -6292,6 +6294,8 @@ class AIController:
                     continue
                 if self._in_tower_range(spot[0], spot[1]):
                     continue
+                if self.world.radiation_at(spot[0], spot[1], False) > 0.0:
+                    continue        # (it would wait outside the plant's zone for ever)
                 return spot
         return None
 
@@ -12759,7 +12763,8 @@ class AIController:
         self._switch_hawks(combat)
         for u in combat:
             if u.is_air and u.order == "land" and u.defn.bomb_load is None \
-                    and u.rearm_state != "reloading" and not (u.td and u.ammo <= 0):
+                    and u.rearm_state != "reloading" and not (
+                        u.td and u.ammo <= 0 and u.rearm_state != "field"):
                 # a Hawk parked on a pad for the sandstorm: back to work
                 w.cmd_stop([u.id])
                 continue
@@ -12792,10 +12797,17 @@ class AIController:
         want = self._tank_hawks(len(hawks))
         have = sum(1 for u in hawks if u.td)
         on = have < want
-        if not on and have <= want + 1:
-            return              # (a switch costs a reload: not to and fro)
+        if not on and (have <= want + 1 or self._enemy_mix()["count"] <= 0):
+            return              # (a switch costs a reload: not to and fro, nor for not knowing)
         for u in hawks:
-            if u.td != on and w.can_td_mode(u.id, on)[0] and w.cmd_td_mode([u.id], on):
+            if u.td == on or not w.can_td_mode(u.id, on)[0]:
+                continue
+            if u.ammo > 0 and not u.landed:
+                # it gives up a full load: not in a fight, and not to queue for the pad
+                pad = w._switch_pad(u)
+                if self.threats or pad is None or not w.pad_open(pad, u):
+                    continue
+            if w.cmd_td_mode([u.id], on):
                 have += 1 if on else -1
                 if have == want:
                     return

@@ -7218,17 +7218,22 @@ sides were even, then the Raiders' army grew on. Field battles for the same oil 
 is worth against the Raiders' usual army (share of the own army left minus the enemy's): the mix -0.26, Hawks +0.07,
 **Hawks with tank rockets +0.46**. No AI had ever bought the Tank Destroyer Kit (section 32).
 
-- `tank_hawks` in `PROFILES`: the share of the Hawks that carries tank rockets, 0.67 on hard, 0 on easy and normal.
+- `tank_hawks` in `PROFILES`: the share of the Hawks that carries tank rockets, 0.67 on hard, 0.5 on normal, 0 on easy.
   `_tank_hawks` lowers it against infantry (the full share from `TANK_HAWK_VEHICLES` seen vehicles on) and aircraft,
   which the rockets cannot hit.
 - `_wanted_upgrades` asks for the kit with two Hawks and enemy vehicles about.
 - `_switch_hawks` changes the weapon when a Hawk is on a pad to rearm, or next to one because it was just built; none
-  is called home for it. It changes back only when two more than wanted carry rockets.
-- The kit and Drill Improvement no longer wait for the first cruise missile (`LAUNCHER_NOT_BEFORE`, section 88; hard
-  only). The kit used up the one upgrade that was allowed before it, and the drill came at minute 15 instead of 10.
+  is called home for it. One with ammunition left only gives it up for a free pad and while the base is not under
+  attack. It changes back only when two more than wanted carry rockets, and never because the enemy is out of sight
+  (a sandstorm lasts as long as the memory of `seen_units`).
+- `_defend` does not send a Hawk with tank rockets to meet aircraft.
+- The kit and Drill Improvement no longer wait for the first cruise missile (`LAUNCHER_NOT_BEFORE`, section 88; not
+  on easy). The kit used up the one upgrade that was allowed before it, and the drill came at minute 15 instead of 10.
 - With the kit, Hawks weigh more the more of the enemy army is armoured.
 
 Tried and left out: more heavy tanks and Hawks but fewer snipers and riflemen, up to 4 cannon towers, one IFV per 4, 6
 or 8 fighters instead of 12. In 24 duels each the Raiders' share stayed between 71 and 92 % (78 % without them).
+
+Also: no fire post of a Mortar Team lies in the zone of a nuclear plant any more (it waited outside for ever).
 
 Tests: `tests/test_v129_ai_tank_hawks.py`.
