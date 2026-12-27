@@ -140,8 +140,10 @@ def duel_medium():
     Seed 20 since the balance changes of section 102 and the gunship's
     targeting (section 108): on 14 a missile is bought, but not fired
     within the 28 minutes.  Seed 4 since the Bastion Tank's machine gun, ramming
-    and smoke (section 118)."""
-    return V4Duel(4, "medium", "normal", "normal", faction="raiders").run(28)
+    and smoke (section 118).  Seed 14 again since sections 123-129: on 4 the
+    launcher stands but no missile is bought now; in 72 normal duels a missile is bought in 40 (45
+    before them)."""
+    return V4Duel(14, "medium", "normal", "normal", faction="raiders").run(28)
 
 
 # ---------------------------------------------------------------------------

@@ -85,8 +85,10 @@ def duel_hard():
 
     (seed 7 since the launcher comes after one upgrade, section 88: on seed 5 the
     Raiders' plane now drops nothing within the 20 minutes; seed 6 since the Fire Bomber
-    weighs the defences, section 89: on 5, 7 and 8 it turns back with its barrels)"""
-    return ContentDuel(6, "small", "hard", "hard").run(20)
+    weighs the defences, section 89: on 5, 7 and 8 it turns back with its barrels; seed 7
+    again since sections 123-129 changed the hard games: on seed 6 one side finishes the
+    20 minutes with a single flak tower)"""
+    return ContentDuel(7, "small", "hard", "hard").run(20)
 
 
 @pytest.fixture(scope="module")
@@ -99,8 +101,10 @@ def duel_normal():
     Seed 13 since the bulldozer's mode change moved to the main building: on seeds
     13, 14 and 15 both AIs bomb, on 11 and 12 one of them happens not to.
     Seed 17 since the Raiders' light tank, section 117; seed 24 since normal saves
-    for the launcher earlier, section 88)"""
-    return ContentDuel(24, "medium", "normal", "normal").run(20)
+    for the launcher earlier, section 88; seed 28 since sections 123-129: on 24 one of the
+    two sides drops no bomb in time now.  The Raiders' bombers fly half as often, but do the
+    same damage)"""
+    return ContentDuel(28, "medium", "normal", "normal").run(20)
 
 
 # ---------------------------------------------------------------------------
