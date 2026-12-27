@@ -187,7 +187,8 @@ mountains are extruded, and everything casts shadows.
   spot) - hunt down snipers and artillery that shell you from afar. The AI
   does the same with a few fast units.
 * **Crushing**: bulldozers, harvesters, heavy and light tanks, artillery and rocket
-  trucks run over enemy infantry. The **Bastion Tank** also **rams light vehicles**
+  trucks run over enemy infantry, with a smash and a splash of blood. Soldiers
+  killed by flames stagger on burning, burnt vehicles keep burning longer. The **Bastion Tank** also **rams light vehicles**
   (buggies, flak jeeps, Barrel Slingers, Patrol Jeeps): drive into one, 130 damage
   every 0.8 s while it pushes.
 * **Smoke** (N, Bastion Tank): a cloud of 3 tiles around the tank for 10 s. 40% of the

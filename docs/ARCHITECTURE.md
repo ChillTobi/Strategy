@@ -7271,3 +7271,18 @@ against the ground, blue against aircraft, one ring if both are equal.
 Prices: Light Tower and Lamp Tower 300, Patrol Jeep 350, Dune Buggy 250.
 
 Tests: `tests/test_v130_blueprints.py`.
+
+## 131. Blood and burning units
+
+* `Effects.blood` runs on every `destroyed` event of an infantry unit: red spray, flying drops and a stain. Stains are
+  ground decals tagged `"blood"` (12 directions, 3 variants, cached): at most `MAX_BLOOD`, each fades after
+  `BLOOD_TIME`. None on water, nor under soldiers who die in the air.
+* The `crush` event carries `angle`, the way the vehicle drives: a larger splash is thrown that way, and the
+  `destroyed` event that follows adds no second stain. The `crush` sound is a thud, snapping bones and a wet squelch.
+* **Flames.** `damage(burn=True)` (burning fields, `data.BURN_WARHEADS`, the fireball of oil) marks the `destroyed` event
+  `burnt`. Such a soldier staggers on in flames for `BURN_RUN` s (`Effects.burners`, no blood), cries `burn_death` and
+  collapses into a small fire on a charred spot; a vehicle burns in more places and longer.
+* The `explosion` event of a dying soldier carries `troop` and draws no fireball any more.
+* Purely visual: nothing of it is part of the simulation or of a save game.
+
+Tests: `tests/test_v131_blood.py`.

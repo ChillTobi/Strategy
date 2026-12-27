@@ -6927,7 +6927,7 @@ class World(StormMixin, BridgeMixin):
                 # its own oil ignites: the chain reaction (BlastDef.chain)
                 own = min(1.0, e.cargo / max(1, e.defn.cargo_capacity))
                 hit += eb.chain * f * own * e.max_hp
-            self.damage(e, hit, credit, None)
+            self.damage(e, hit, credit, None, burn=bd.fire is not None)
         if bd.fire is not None:
             fr = max(bd.min_fire, bd.fire.radius * load)
             fdef = data.FireDef(kind=bd.fire.kind, radius=fr, duration=bd.fire.duration,
@@ -7161,7 +7161,7 @@ class World(StormMixin, BridgeMixin):
                 e.fire_t = self.time
             dmg = data.FIRE_DPS.get(e.armor, 0.0) * min(k, data.FIRE_STACK_CAP) * dt
             if dmg > 0:
-                self.damage(e, dmg, pid if self.hostile(pid, e.owner) else None)
+                self.damage(e, dmg, pid if self.hostile(pid, e.owner) else None, burn=True)
             if e.alive and e.kind == "unit":
                 self._flee_fire(e)
 
@@ -9017,7 +9017,7 @@ class World(StormMixin, BridgeMixin):
         if target is not None and target.alive and (force or self.hostile(target.owner, p.owner)):
             if target.air_layer == p.air:
                 self.damage(target, p.damage * self.warhead_factor(w.warhead, target),
-                            p.owner, p.shooter_id)
+                            p.owner, p.shooter_id, burn=w.warhead in data.BURN_WARHEADS)
         splash = p.splash if p.splash is not None else w.splash
         if splash > 0:
             for e in self.entities_in_radius(p.x, p.y, splash):
@@ -9034,7 +9034,8 @@ class World(StormMixin, BridgeMixin):
                 f = max(0.0, 1.0 - w.splash_falloff * d / splash)
                 if f > 0:
                     self.damage(e, p.damage * f * p.blast_mult
-                                * self.warhead_factor(w.warhead, e), p.owner, p.shooter_id)
+                                * self.warhead_factor(w.warhead, e), p.owner, p.shooter_id,
+                                burn=w.warhead in data.BURN_WARHEADS)
         if self.bridges and not p.air:
             # section 32: splash always, the direct hit only for point fire
             self.damage_bridges(p.x, p.y, splash, p.damage, w.warhead, p.owner,
@@ -9082,8 +9083,9 @@ class World(StormMixin, BridgeMixin):
         return best
 
     def damage(self, target: Entity, amount: float, by_pid: Optional[int] = None,
-               by_id: Optional[int] = None) -> None:
-        """Apply ``amount`` damage, trigger alerts / retaliation, kill at 0 hp."""
+               by_id: Optional[int] = None, burn: bool = False) -> None:
+        """Apply ``amount`` damage, trigger alerts / retaliation, kill at 0 hp
+        (``burn``: by flames, it dies burning: section 131)."""
         if not target.alive or amount <= 0 or (target.kind == "building" and target.plan):
             return
         if target.kind == "unit":
@@ -9119,7 +9121,7 @@ class World(StormMixin, BridgeMixin):
             if attacker is not None:
                 self._call_for_help(target, attacker)
         if target.hp <= 0:
-            self.kill(target, by_pid, by_id)
+            self.kill(target, by_pid, by_id, burnt=burn)
 
     def _muzzle_flash(self, pid: int, shooter: Entity, victim: Entity) -> None:
         """``pid`` was hit by ``shooter`` from far away without seeing it: a
@@ -9220,7 +9222,7 @@ class World(StormMixin, BridgeMixin):
                 victim.target_id = attacker.id
 
     def kill(self, e: Entity, by_pid: Optional[int] = None, by_id: Optional[int] = None,
-             blast: bool = True) -> None:
+             blast: bool = True, burnt: bool = False) -> None:
         """Destroy an entity: events, stats, grid clean-up, removal.
 
         A loaded harvester explodes (:meth:`harvester_blast`) unless
@@ -9296,9 +9298,11 @@ class World(StormMixin, BridgeMixin):
             shooter.kills += 1
             shooter.veterancy = sum(1 for k in (3, 7, 12) if shooter.kills >= k)
         z = e.z
-        self.emit("explosion", x=e.x, y=e.y, z=z, size=size, air=z > 4)
+        troop = {"troop": True} if e.kind == "unit" and e.is_infantry else {}
+        self.emit("explosion", x=e.x, y=e.y, z=z, size=size, air=z > 4, **troop)
         self.emit("destroyed", pid=e.owner, id=e.id, kind=e.kind, role=e.role, x=e.x, y=e.y,
-                  z=z, angle=e.angle, by=(by_pid if killer is not None else None))
+                  z=z, angle=e.angle, by=(by_pid if killer is not None else None),
+                  **({"burnt": True} if burnt else {}))
         self.entities.pop(e.id, None)
         self._buckets_dirty = True
         if e.kind == "building":
@@ -10740,7 +10744,7 @@ class World(StormMixin, BridgeMixin):
                     continue        # behind the vehicle: it drives away from it
                 if math.hypot(ex, ey) < (reach_base + e.radius) * data.CRUSH_REACH:
                     self.emit("crush", pid=v.owner, id=v.id, victim=e.id, role=e.role,
-                              owner=e.owner, x=e.x, y=e.y)
+                              owner=e.owner, x=e.x, y=e.y, angle=math.atan2(mdy, mdx))
                     self.kill(e, v.owner, v.id)
 
     def _ram_light(self, v: Unit, e: Entity, mdx: float, mdy: float) -> bool:

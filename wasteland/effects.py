@@ -145,6 +145,7 @@ _PUFF_COLORS = {
     "smoke": (88, 84, 78),
     "smoke_dark": (38, 35, 32),
     "dust": (166, 146, 108),
+    "blood": (142, 14, 12),
     "flak": (62, 60, 58),
     "fire_y": (255, 222, 130),
     "fire_o": (250, 142, 42),
@@ -265,7 +266,10 @@ class Effects:
     """
 
     MAX_PARTICLES = 750
-    MAX_DECALS = 140
+    MAX_DECALS = 180
+    #: blood stains (section 131): at most this many, each lies this long (s)
+    MAX_BLOOD = 60
+    BLOOD_TIME = 45.0
     MAX_FIRES = 40
     WRECK_TIME = 45.0
 
@@ -282,11 +286,15 @@ class Effects:
         self.world = None
         self._tracked: Dict[int, list] = {}
         self._recent_blasts: List[Tuple[float, float, float]] = []
+        #: soldiers run over just now: (x, y, time)
+        self._crushed: List[Tuple[float, float, float]] = []
+        #: burning soldiers: [x, y, angle, t0, faction, role, colour, flame time]
+        self.burners: List[list] = []
         self._puffs: Dict[tuple, pygame.Surface] = {}
         self._glows: Dict[tuple, pygame.Surface] = {}
         self._rings: Dict[tuple, pygame.Surface] = {}
         self._scorch: Dict[int, List[pygame.Surface]] = {}
-        self._splats: List[pygame.Surface] = []
+        self._splats: Dict[tuple, pygame.Surface] = {}
         # sold buildings sinking into the ground: [surf, x, y, t0, duration, w_px]
         self.sinkers: List[list] = []
         # screen shakes: [x, y, t0, duration, amplitude px]
@@ -387,32 +395,56 @@ class Effects:
             self._scorch[d] = lst
         return lst
 
-    def _splat_variants(self) -> List[pygame.Surface]:
-        """Small dark blotches left where a vehicle ran infantry over."""
-        if not self._splats:
-            rng = random.Random(97)
-            for _ in range(3):
-                d = 18
-                s = pygame.Surface((d, d), pygame.SRCALPHA)
-                for _i in range(8):
-                    rr = rng.uniform(2.0, 4.8)
-                    x = d / 2 + rng.uniform(-4.0, 4.0)
-                    y = d / 2 + rng.uniform(-3.0, 3.0)
-                    pygame.draw.ellipse(s, (78, 22, 16, rng.randint(120, 185)),
-                                        (x - rr, y - rr * 0.7, rr * 2, rr * 1.4))
-                # flattened gear / uniform scraps in the middle
-                a = rng.uniform(0, math.pi)
-                for k in (-1.5, 0.0, 1.5):
-                    cx = d / 2 + math.cos(a) * k * 1.6
-                    cy = d / 2 + math.sin(a) * k * 1.0
-                    pygame.draw.circle(s, (52, 50, 40, 200), (int(cx), int(cy)), 2)
-                for _i in range(7):
-                    a = rng.uniform(0, math.tau)
-                    r = rng.uniform(5.0, 8.5)
-                    pygame.draw.circle(s, (60, 18, 12, 170), (int(d / 2 + math.cos(a) * r),
-                                                              int(d / 2 + math.sin(a) * r)), 1)
-                self._splats.append(s)
-        return self._splats
+    #: directions a blood splash is drawn in
+    BLOOD_DIRS = 12
+
+    def _blood(self, crushed: bool, angle: float) -> pygame.Surface:
+        """A blood stain (section 131), one of three: a pool with drops thrown towards
+        ``angle``; ``crushed``: a long smear with torn gear in it."""
+        k = int(round(angle / math.tau * self.BLOOD_DIRS)) % self.BLOOD_DIRS
+        key = (crushed, k, self.rng.randrange(3))
+        img = self._splats.get(key)
+        if img is not None:
+            return img
+        rng = random.Random(97 + key[2] * 31 + k * 7 + (1000 if crushed else 0))
+        q = 3                                       # drawn larger, then smoothed down
+        d = 58 if crushed else 34
+        # (one opaque colour per shade: overlapping blobs join into a single pool)
+        s = pygame.Surface((d * q, d * q), pygame.SRCALPHA)
+        s.fill((74, 6, 6, 0))
+        c = d / 2.0
+        ca, sa = math.cos(k * math.tau / self.BLOOD_DIRS), math.sin(k * math.tau / self.BLOOD_DIRS)
+
+        def blob(u, v, r, col):
+            x, y = c + ca * u - sa * v, c + (sa * u + ca * v) * 0.8
+            pygame.draw.ellipse(s, col, ((x - r) * q, (y - r * 0.8) * q, 2 * r * q, 1.6 * r * q))
+        rim, wet = (74, 6, 6, 205), (118, 10, 9, 215)
+        size = 6.4 if crushed else 4.2
+        pool = [(rng.uniform(-size, size) * 0.7, rng.uniform(-size, size) * 0.7,
+                 rng.uniform(0.45, 0.8) * size) for _ in range(9)]
+        drops = []
+        for _ in range(30 if crushed else 14):      # thrown forward, a few to the sides
+            u = rng.uniform(0.15, 1.0) ** 0.8 * (c - 3.0) * (1.0 if rng.random() < 0.8 else -0.6)
+            drops.append((u, rng.gauss(0.0, 0.32) * (3.0 + abs(u) * 0.8),
+                          rng.uniform(0.5, 1.5 if crushed else 1.1)))
+        for u, v, r in pool:
+            blob(u, v, r + 0.8, rim)
+        for u, v, r in drops:
+            for j in range(3):                      # a drop with its tail
+                blob(u - j * r * 0.8, v, r * (1.0 - 0.25 * j), rim)
+        for u, v, r in pool:
+            blob(u, v, r * 0.8, wet)
+        if crushed:
+            for v in (-4.5, 4.5):                   # smeared on by the tracks
+                for i in range(9):
+                    blob(4.0 + i * 2.3, v + rng.uniform(-0.6, 0.6), 1.5 - 0.1 * i, rim)
+            for _ in range(5):                      # flattened gear and uniform
+                blob(rng.uniform(-4, 5), rng.uniform(-4, 4), rng.uniform(0.9, 1.7),
+                     rng.choice(((50, 48, 38, 235), (66, 60, 44, 235), (36, 34, 30, 235))))
+        blob(-1.0, -1.5, 1.0, (168, 40, 34, 200))   # a wet glint
+        img = pygame.transform.smoothscale(s, (d, d))
+        self._splats[key] = img
+        return img
 
     #: animation frames of a flame tongue
     TONGUE_FRAMES = 6
@@ -945,16 +977,105 @@ class Effects:
                                delay=rng.uniform(0.0, 0.5)))
         self._add(Particle("ring", x, y, 0.5, 0.45, 4.0, "white", L_GROUND, grow=40.0))
 
-    def crush(self, x: float, y: float) -> None:
-        """Infantry run over by a heavy vehicle: splat decal, dust, bits."""
+    def blood(self, x: float, y: float, z: float = 0.0, crushed: bool = False,
+              angle: Optional[float] = None) -> None:
+        """A soldier dies (section 131): a red burst, flying drops and a stain on the
+        ground.  ``crushed``: a bigger one, thrown the way (``angle``) the vehicle drives."""
         rng = self.rng
-        surf = rng.choice(self._splat_variants())
-        self._add_decal([x, y, surf, -surf.get_width() // 2, -surf.get_height() // 2,
-                         self.time + 25.0, False])
+        ang = rng.uniform(0, math.tau) if angle is None else angle
+        if z < 4.0 and not self._wet(x, y):
+            old = [i for i, d in enumerate(self.decals) if len(d) > 7]
+            if len(old) >= self.MAX_BLOOD:
+                del self.decals[old[0]]
+            surf = self._blood(crushed, ang)
+            self._add_decal([x, y, surf, -surf.get_width() // 2, -surf.get_height() // 2,
+                             self.time + self.BLOOD_TIME, False, "blood"])
+        for _ in range(5 if crushed else 3):        # the spray
+            a = ang + rng.gauss(0.0, 0.7)
+            sp = rng.uniform(10, 38 if crushed else 22)
+            self._add(Particle("puff", x, y, z + rng.uniform(3, 7), rng.uniform(0.25, 0.45),
+                               rng.uniform(2.0, 3.4), "blood", L_LOW, vx=math.cos(a) * sp,
+                               vy=math.sin(a) * sp, vz=rng.uniform(4, 20),
+                               grow=12.0 if crushed else 8.0, drag=2.0, alpha=0.75))
+        for _ in range(16 if crushed else 8):
+            a = ang + rng.gauss(0.0, 0.8 if crushed else 1.1)
+            sp = rng.uniform(15, 85 if crushed else 50)
+            self._add(Particle("drop", x, y, z + rng.uniform(3, 8), rng.uniform(0.5, 1.1),
+                               rng.choice((1.0, 1.0, 2.0)), "blood", L_LOW,
+                               vx=math.cos(a) * sp, vy=math.sin(a) * sp,
+                               vz=rng.uniform(25, 85 if crushed else 60), gravity=260.0))
+
+    #: a burning soldier staggers this long (s), then lies burning
+    BURN_RUN = 1.7
+    MAX_BURNERS = 24
+
+    def burning_soldier(self, ev: dict, x: float, y: float, role: str) -> None:
+        """A soldier killed by flames (section 131) staggers on, burning, and collapses:
+        a few seconds of fire and a charred spot stay."""
+        if len(self.burners) >= self.MAX_BURNERS:
+            self._collapse_burner(self.burners.pop(0))
+        ang = float(ev.get("angle", 0.0) or 0.0) + self.rng.uniform(-1.2, 1.2)
+        fac = self.pid_factions.get(ev.get("pid"))
+        self.burners.append([x, y, ang, self.time, fac, role,
+                             self.pid_colors.get(ev.get("pid")), 0.0])
+
+    def _update_burners(self, dt: float) -> None:
+        rng = self.rng
+        keep = []
+        for b in self.burners:
+            t = (self.time - b[3]) / self.BURN_RUN
+            if t >= 1.0:
+                self._collapse_burner(b)
+                continue
+            b[2] += rng.gauss(0.0, 5.0) * math.sqrt(dt)
+            v = 26.0 * (1.0 - t) ** 0.7
+            nx, ny = b[0] + math.cos(b[2]) * v * dt, b[1] + math.sin(b[2]) * v * dt
+            if self._wet(nx, ny):
+                b[2] += math.pi             # (not into the water)
+            else:
+                b[0], b[1] = nx, ny
+            b[7] += dt * 45.0
+            while b[7] >= 1.0:
+                b[7] -= 1.0
+                self._add(Particle("flame", b[0] + rng.uniform(-3, 3), b[1] + rng.uniform(0, 2),
+                                   rng.uniform(1.0, 15.0), rng.uniform(0.3, 0.5),
+                                   rng.uniform(2.2, 3.6), "fire", L_LOW,
+                                   vx=rng.uniform(-3, 3), vz=rng.uniform(14, 30), alpha=0.8))
+            if rng.random() < dt * 5.0:
+                self.emit_smoke(b[0], b[1], 12.0, 2.2, True, 1.6)
+            keep.append(b)
+        self.burners = keep
+
+    def _collapse_burner(self, b: list) -> None:
+        self.add_scorch(b[0], b[1], 16)
+        self.add_fire(b[0], b[1], self.rng.uniform(2.5, 4.0), 1.7, spread=3.0)
+
+    def _draw_burners(self, surf, ox: float, oy: float) -> None:
+        sp = self.sprites
+        if sp is None or not hasattr(sp, "unit_body"):
+            return
+        for x, y, ang, t0, fac, role, col, _acc in self.burners:
+            t = (self.time - t0) / self.BURN_RUN
+            try:
+                img, (ax, ay) = sp.unit_body(fac or data.FACTION_IDS[0], role, ang,
+                                             1 + int(self.time * 9.0) % 2,
+                                             **({"color": col} if col else {}))
+            except (KeyError, AttributeError, TypeError):
+                continue
+            img = img.copy()                # charring
+            c = int(235 - 190 * min(1.0, t * 1.3))
+            img.fill((c, int(c * 0.86), int(c * 0.75), 255), special_flags=pygame.BLEND_RGBA_MULT)
+            surf.blit(img, (int(x + ox + ax), int(y + oy + ay - self._lift_at(x, y))))
+
+    def crush(self, x: float, y: float, angle: Optional[float] = None) -> None:
+        """Infantry run over by a heavy vehicle: a blood splash, dust, bits of gear."""
+        rng = self.rng
+        self.blood(x, y, 0.0, True, angle)
+        self._crushed.append((x, y, self.time))     # ("destroyed" follows: only one stain)
         for _ in range(2):
             self._add(Particle("puff", x + rng.uniform(-3, 3), y + rng.uniform(-2, 2), 1.0,
                                rng.uniform(0.7, 1.0), 3.4, "dust", L_LOW, vz=8, grow=8,
-                               drag=2, alpha=0.7))
+                               drag=2, alpha=0.5))
         for _ in range(4):
             a = rng.uniform(0, math.tau)
             sp = rng.uniform(20, 45)
@@ -1358,6 +1479,8 @@ class Effects:
                 # a loaded oil harvester goes up (section 13)
                 self.oil_fireball(float(event["x"]), float(event["y"]),
                                   float(event.get("radius", 2.5 * 32.0) or 80.0))
+            elif t == "explosion" and event.get("troop"):
+                pass                # a soldier dies: blood or flames, no fireball (section 131)
             elif t == "explosion":
                 z = float(event.get("z", data.HELI_ALTITUDE if event.get("air") else 0.0))
                 self.explosion(float(event["x"]), float(event["y"]),
@@ -1444,7 +1567,8 @@ class Effects:
                 self.money_sparkle(x, y, 6.0, 8)
                 self.rotor_wash(x, y, 6, 8.0)
         elif t == "crush":
-            self.crush(float(ev["x"]), float(ev["y"]))
+            a = ev.get("angle")
+            self.crush(float(ev["x"]), float(ev["y"]), None if a is None else float(a))
         elif t == "sabotage_started":
             x, y = float(ev["x"]), float(ev["y"])
             self._add(Particle("glow", x, y, 4.0, 0.15, 6, "fire", L_GLOW))
@@ -1741,6 +1865,10 @@ class Effects:
         if udef is not None and udef.category == "infantry":
             self._add(Particle("puff", x, y, 2.0, 0.8, 2.5, "dust", L_LOW, vz=6, grow=4,
                                drag=2, alpha=0.5))
+            if ev.get("burnt") and float(ev.get("z", 0.0) or 0.0) < 4.0 and not self._wet(x, y):
+                self.burning_soldier(ev, x, y, role)
+            elif not any(abs(cx - x) < 2 and abs(cy - y) < 2 for cx, cy, _t in self._crushed):
+                self.blood(x, y, float(ev.get("z", 0.0) or 0.0))
             return
         faction = self.pid_factions.get(ev.get("pid"))
         z = float(ev.get("z", data.HELI_ALTITUDE if udef is not None and udef.flying else 0.0))
@@ -1763,6 +1891,10 @@ class Effects:
         if faction:
             self.add_wreck(faction, role, x, y, float(ev.get("angle", rng.uniform(0, math.tau))))
         self.add_fire(x, y, rng.uniform(8, 14), 3.5 if role in ("heavy", "harvester") else 2.6)
+        if ev.get("burnt"):         # killed by flames: it burns all over, for longer
+            for _ in range(2):
+                self.add_fire(x + rng.uniform(-9, 9), y + rng.uniform(-7, 7),
+                              rng.uniform(12, 20), rng.uniform(2.8, 3.8), spread=6)
 
     # ------------------------------------------------------------------
     # projectile tracking (rocket trails, flak air bursts)
@@ -1893,6 +2025,8 @@ class Effects:
                 f.smoke_acc -= 1.0
                 self.emit_smoke(f.x, f.y, f.z + 4, f.size * 1.2, True, 2.6)
         self.fires = alive_fires
+        if self.burners:
+            self._update_burners(dt)
         # particles
         keep = []
         for p in self.particles:
@@ -1917,7 +2051,7 @@ class Effects:
             p.z += p.vz * dt
             if p.grow:
                 p.size = max(0.5, p.size + p.grow * dt)
-            if kind in ("debris", "faller", "spark") and p.z <= 0.0:
+            if kind in ("debris", "faller", "spark", "drop") and p.z <= 0.0:
                 if kind == "faller":
                     self._land_faller(p)
                     continue
@@ -1949,6 +2083,8 @@ class Effects:
         # decals (wreck expiry)
         if self.decals:
             self.decals = [d for d in self.decals if d[5] is None or d[5] > now]
+        if self._crushed:
+            self._crushed = [c for c in self._crushed if now - c[2] < 0.3]
         if self._recent_blasts:
             self._recent_blasts = [b for b in self._recent_blasts if now - b[2] < 0.5]
 
@@ -1980,6 +2116,7 @@ class Effects:
                 continue
             if d[5] is not None and not d[6] and d[5] - now < 4.0:
                 d[6] = True
+                img = d[2] = img.copy()         # (stains share their pictures)
             if d[6]:
                 img.set_alpha(max(0, int(255 * (d[5] - now) / 4.0)))
             surf.blit(img, (px, py))
@@ -2008,6 +2145,11 @@ class Effects:
     def draw(self, surf: pygame.Surface, cam_x: float, cam_y: float,
              view_rect: pygame.Rect) -> None:
         """Draw all live particles (after units, before fog)."""
+        if self.burners:
+            old_clip = surf.get_clip()
+            surf.set_clip(view_rect)
+            self._draw_burners(surf, view_rect.x - cam_x, view_rect.y - cam_y)
+            surf.set_clip(old_clip)
         if self.sinkers:
             old_clip = surf.get_clip()
             surf.set_clip(view_rect)
@@ -2113,6 +2255,9 @@ class Effects:
                         pygame.draw.rect(surf, (18, 50, 26), (ix - 1, iy - a - 1, 3, 2 * a + 3))
                     pygame.draw.line(surf, col, (ix - a, iy), (ix + a, iy), 1)
                     pygame.draw.line(surf, col, (ix, iy - a), (ix, iy + a), 1)
+                elif kind == "drop":
+                    s = max(1, int(p.size))
+                    surf.fill((128, 10, 9) if s > 1 else (156, 18, 15), (int(sx), int(sy), s, s))
                 elif kind in ("debris", "faller"):
                     s = max(1, int(p.size))
                     surf.fill((44, 38, 32), (int(sx) - s // 2, int(sy) - s // 2, s, s))
@@ -2289,3 +2434,5 @@ class Effects:
         self.shakes.clear()
         self._tracked.clear()
         self._recent_blasts.clear()
+        self._crushed.clear()
+        self.burners.clear()

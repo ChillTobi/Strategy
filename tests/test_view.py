@@ -56,6 +56,8 @@ class FakeUnit:
 
 class FakeBuilding:
     kind = "building"
+    plan = False
+    weapons = ()
 
     def __init__(self, eid, owner, faction, role, tx, ty, complete=True, progress=1.0):
         self.id, self.owner, self.faction, self.role = eid, owner, faction, role
