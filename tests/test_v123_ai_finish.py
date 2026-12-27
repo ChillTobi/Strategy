@@ -419,6 +419,13 @@ def test_the_state_is_saved_and_old_saves_load():
     for k in ("foe_look", "beaten", "edge", "prey", "prey_t", "judged_t", "hunt", "hunt_rest",
               "wave_for"):
         assert getattr(ai2, k) == getattr(ai, k), k
+    # a hunt that has no square yet comes back the same, too
+    w4, ai4 = hunt_game("oil_rig", 0, 0)
+    ai4._drive_hunt = lambda job, units: True
+    ai4._manage_hunt(army(w4, 12), False)
+    assert ai4.hunt is not None
+    d4 = json.loads(json.dumps(ai4.to_dict()))
+    assert AIController.from_dict(w4, d4).to_dict() == d4
     del d["finish"]
     d["seen_units"] = [[9, "soldier", w.time, 100.0, 100.0, "raiders"]]     # (without the owner)
     ai3 = AIController.from_dict(w, d)

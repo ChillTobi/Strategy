@@ -5126,7 +5126,7 @@ class AIController:
             foe = min(gone, key=lambda o: (_dist(sx, sy, starts[o][0] * TILE,
                                                  starts[o][1] * TILE), o))
             job = self.hunt = {"foe": foe, "units": [u.id for u in squad], "x": None, "y": None,
-                               "t": self.time, "seen": [], "met": False}
+                               "t": self.time, "i": -1, "seen": [], "met": False}
             self.hunts += 1
         units = [u for u in (w.get(i) for i in job["units"]) if u is not None and u.alive]
         foe = job["foe"]
