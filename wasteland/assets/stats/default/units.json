@@ -835,7 +835,8 @@
       "radius": 13,
       "description": "Lays hidden land mines (LAY MINE) that blow up under enemy vehicles and soldiers. Carries 6; a {repair_station} loads new ones. Unarmed.",
       "abilities": ["mine"],
-      "land_mines": 6
+      "land_mines": 6,
+      "prereqs": ["repair_station"]
     },
     "scavenger": {
       "name": "Scavenger",
@@ -853,7 +854,8 @@
       "cargo_capacity": 400,
       "description": "Strips wrecks of vehicles and aircraft, friend or foe, for their oil and brings it to a {refinery}. Also takes loose oil barrels, but not oil from rigs or fields. Unarmed.",
       "scavenges": true,
-      "available": false
+      "available": false,
+      "prereqs": ["repair_station"]
     }
   },
   "raiders": {
@@ -1651,7 +1653,8 @@
       "description": "Lays hidden land mines (LAY MINE) that blow up under enemy vehicles and soldiers. Carries 6; a {repair_station} loads new ones. Unarmed.",
       "abilities": ["mine"],
       "land_mines": 6,
-      "available": false
+      "available": false,
+      "prereqs": ["repair_station"]
     },
     "scavenger": {
       "name": "Scavenger",
@@ -1668,7 +1671,8 @@
       "can_harvest": true,
       "cargo_capacity": 400,
       "description": "Strips wrecks of vehicles and aircraft, friend or foe, for their oil and brings it to a {refinery}. Also takes loose oil barrels, but not oil from rigs or fields. Unarmed.",
-      "scavenges": true
+      "scavenges": true,
+      "prereqs": ["repair_station"]
     }
   }
 }

@@ -35,6 +35,17 @@ def test_who_can_build_them():
     assert data.unit_def("raiders", "scavenger").cost == 600
 
 
+@pytest.mark.parametrize("pid,role", ((0, "minelayer"), (1, "scavenger")))
+def test_they_need_a_repair_station(pid, role):
+    w = arena()
+    base(w, pid, "power_plant", "barracks", "vehicle_factory")
+    vf = next(b for b in w.buildings_of(pid) if b.role == "vehicle_factory")
+    w.players[pid].oil = 5000.0
+    assert not w.cmd_train(vf.id, role)
+    w.spawn_building(pid, "repair_station", 40, 40)
+    assert w.cmd_train(vf.id, role)
+
+
 def test_six_mines_with_a_gap_and_a_pause():
     w = arena()
     u = layer(w)

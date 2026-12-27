@@ -142,8 +142,9 @@ def duel_medium():
     within the 28 minutes.  Seed 4 since the Bastion Tank's machine gun, ramming
     and smoke (section 118).  Seed 14 again since sections 123-129: on 4 the
     launcher stands but no missile is bought now; in 72 normal duels a missile is bought in 40 (45
-    before them)."""
-    return V4Duel(14, "medium", "normal", "normal", faction="raiders").run(28)
+    before them).  Seed 20 since the Minelayer (section 132): in 8 duels it buys 7 missiles, as
+    before."""
+    return V4Duel(20, "medium", "normal", "normal", faction="raiders").run(28)
 
 
 # ---------------------------------------------------------------------------

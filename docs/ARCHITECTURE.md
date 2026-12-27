@@ -7305,5 +7305,6 @@ Tests: `tests/test_v131_blood.py`.
   within `SALVAGE_SEEK` tiles of itself or of its last wreck; two Scavengers never take the same one.
 * AI (`_manage_field_crews`, profile keys `land_mines`, `scavengers`; normal and hard, not on Islands): one
   Minelayer mines the way from the enemy, 1 / 2 Scavengers clear wrecks near the base. Bought from spare oil only.
+* Both need a `repair_station` (`prereqs`).
 
 Tests: `tests/test_v132_field_crews.py`.

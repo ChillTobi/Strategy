@@ -6308,7 +6308,12 @@ class AIController:
             return
         if u.mines <= 0:
             self.field_job = None
-            if w.players[self.pid].oil >= 6 * data.LAND_MINE_RELOAD_COST and any(
+            # (never from the oil saved for a building, an upgrade or a missile)
+            saved = max(float(self.research_save), float(self.emergency_need),
+                        float(self.missile_save),
+                        float(data.building_def(self.faction, self.planned).cost)
+                        if self.planned else 0.0)
+            if w.players[self.pid].oil >= saved + 6 * data.LAND_MINE_RELOAD_COST and any(
                     w.repair_usable(b, u) for b in own_b):
                 w.cmd_rearm([u.id], back=True)
             return
