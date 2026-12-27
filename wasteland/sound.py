@@ -202,7 +202,7 @@ _WHISTLE_LEAD = 0.85
 
 # -- looping engine / rotor beds --------------------------------------------
 _LOOP_OF_ROLE = {"buggy": "loop_light", "aa_jeep": "loop_light", "patrol_jeep": "loop_light",
-                 "cannon_truck": "loop_truck", "rocket_truck": "loop_truck", "ifv": "loop_heavy",
+                 "cannon_truck": "loop_truck", "minelayer": "loop_truck", "scavenger": "loop_harvester", "rocket_truck": "loop_truck", "ifv": "loop_heavy",
                  "catapult_truck": "loop_truck", "flame_tank": "loop_truck", "light_tank": "loop_heavy", "heavy": "loop_heavy",
                  "bulldozer": "loop_dozer", "harvester": "loop_harvester", "oil_tanker": "loop_ship", "corvette": "loop_ship", "u_boat": "loop_sub",
                  "light_heli": "rotor_light", "heavy_heli": "rotor_heavy",
@@ -3409,6 +3409,10 @@ class SoundManager:
                     self.play("sub_dive", 0.9, x, y)
                 elif (st == "surfacing" and own) or (st == "surf" and not own):
                     self.play("sub_surface", 0.9, x, y)
+            elif t == "salvage":
+                self.play("winch", 0.7, x, y)       # section 132: the claw takes hold of a wreck
+            elif t == "wreck_salvaged":
+                self.play("clunk", 0.8, x, y)
             elif t == "barrel_collected":
                 # a harvester loads a loose barrel (oil at once): a heavy clunk
                 self.play("clunk", 0.9, x, y)

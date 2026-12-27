@@ -122,8 +122,9 @@ def duel_normal():
 
     (seed 17 since the Patrol Jeep replaced the Coalition's buggy: in the seed
     11 game no enemy came into a sniper's sight next to fortified artillery,
-    so no mark was placed; other seeds still show marks)"""
-    return V3Duel(17, "medium", "normal", "normal", faction="raiders").run(20)
+    so no mark was placed; other seeds still show marks; seed 19 since section 132,
+    for the same reason)"""
+    return V3Duel(19, "medium", "normal", "normal", faction="raiders").run(20)
 
 
 @pytest.fixture(scope="module")

@@ -855,8 +855,11 @@ class Unit(Entity):
         self.sub_idle = 0.0         # s on the surface without a target
         self.smoke_cd = 0.0         # s until the smoke launchers are loaded (section 118)
         self.mine_cd = 0.0          # s until the Corvette can lay the next mine
-        self.mines = data.MINE_STOCK if "mine" in d.abilities else 0   # mines on board
+        self.mines = self.mine_cap   # mines on board
         self.mine_rl = 0.0          # s of the current mine reload at the Main Dock
+        #: the Scavenger (section 132): the wreck it works on and where the last one lay
+        self.wreck_id: Optional[int] = None
+        self.salvage_pos: Optional[Tuple[float, float]] = None
         if self.defn.submarine:
             self.hidden = True
         self.reveal_t = 0.0         # s the unit stays revealed
@@ -1024,6 +1027,8 @@ class Unit(Entity):
                "uranium", "uranium_site", "uranium_drop", "uranium_t", "uranium_bid", "rad_t",
                # sea mines and the U-Boat (section 51)
                "sub_state", "sub_t", "sub_idle", "smoke_cd", "smoked", "mg_target", "mine_cd", "mines", "mine_rl",
+               # the Scavenger (section 132)
+               "wreck_id", "salvage_pos",
 
                # transport boat (section 52)
                "shore_pos",
@@ -1038,7 +1043,7 @@ class Unit(Entity):
                      "salvo_target", "repair_return", "bomb_origin", "attack_pos",
                      "rearm_return", "scanner_target", "still_pos", "fire_pos", "land_pos",
                      "scoop_pos", "designate_pos", "storm_spot", "shore_pos", "gs_orbit",
-                     "gs_back", "gs_run_pos")
+                     "gs_back", "gs_run_pos", "salvage_pos")
 
     def to_dict(self) -> dict:
         d = super().to_dict()
@@ -1471,11 +1476,28 @@ class Unit(Entity):
         return world.time - self.fire_t <= FIRE_HOLD
 
     @property
+    def mine_cap(self) -> int:
+        """Mines this unit carries when full (Corvette, Minelayer)."""
+        if self.defn.land_mines:
+            return self.defn.land_mines
+        return data.MINE_STOCK if "mine" in self.defn.abilities else 0
+
+    @property
+    def lays_mines(self) -> bool:
+        """A Minelayer, or a Corvette with its Mining module."""
+        return "mine" in self.defn.abilities and self.ship_module == "mining"
+
+    @property
+    def wants_land_mines(self) -> bool:
+        """A Minelayer that has laid some of its mines."""
+        return self.mines < self.defn.land_mines
+
+    @property
     def parked(self) -> bool:
         """Sitting on a repair station pad (sellable there)."""
         return (self.order == "repair" and self.dock_id is not None
                 and self.dock_id == self.repair_id
-                and self.repair_state in ("repairing", "no_oil", "no_power", "parked"))
+                and self.repair_state in ("repairing", "no_oil", "no_power", "parked", "loading_mines"))
 
     @property
     def range_mult(self) -> float:
@@ -3453,6 +3475,9 @@ class Unit(Entity):
         if st in ("to_field", "scooping"):
             self._update_scoop(world, dt, cap)
             return
+        if st in ("to_wreck", "salvaging"):
+            self._update_salvage(world, dt, cap)
+            return
         if st in ("to_rig", "loading") or (st == "waiting" and self.refinery_id is None):
             rig = world.get(self.rig_id) if self.rig_id is not None else None
             if rig is None or not world.rig_usable(rig, self.owner):
@@ -3536,6 +3561,51 @@ class Unit(Entity):
                 return
             self.tries += 1
             self.set_goal(world, sx, sy)
+        self.step_move(world, dt)
+
+    def salvage(self, world, wreck: dict) -> None:
+        """Section 132: a Scavenger drives to ``wreck`` and pumps its oil out."""
+        self.release_dock(world)
+        self.target_id = None
+        self.move_queue = []
+        self.order = "harvest"
+        self.rig_id = self.field_id = self.scoop_pos = None
+        self.field_auto = False
+        self.wait_t = 0.0
+        self.tries = 0
+        if self.cargo >= self.defn.cargo_capacity - 1e-6:
+            self._go_refinery(world)
+            return
+        self.refinery_id = None
+        self.wreck_id = wreck["id"]
+        self.salvage_pos = (wreck["x"], wreck["y"])
+        self.harvest_state = "to_wreck"
+        self.set_goal(world, wreck["x"], wreck["y"])
+
+    def _update_salvage(self, world, dt: float, cap: float) -> None:
+        wr = world.wreck(self.wreck_id)
+        if wr is None or self.cargo >= cap - 1e-6:      # empty, burnt out, or the tank is full
+            self.stop_moving()
+            self.wreck_id = None
+            world.harvester_seek_work(self)
+            return
+        if math.hypot(wr["x"] - self.x, wr["y"] - self.y) <= data.SALVAGE_REACH * TILE + self.radius:
+            if self.harvest_state != "salvaging":
+                self.stop_moving()
+                self.harvest_state = "salvaging"
+                world.emit("salvage", pid=self.owner, id=self.id, x=wr["x"], y=wr["y"])
+            self.anim += dt
+            world.take_wreck_oil(self, wr, dt)
+            return
+        self.harvest_state = "to_wreck"
+        if self.goal is None and not self.path_pending:
+            if self.tries >= MAX_BUILD_TRIES:
+                wr["no"].append(self.id)            # it cannot get there: another one
+                self.wreck_id = None
+                world.harvester_seek_work(self)
+                return
+            self.tries += 1
+            self.set_goal(world, wr["x"], wr["y"])
         self.step_move(world, dt)
 
     def harvest_field(self, world, field, auto: bool = False) -> None:
@@ -3810,7 +3880,9 @@ class Unit(Entity):
             self.stop_moving()
             self.become_idle()
             return
-        full = self.hp >= self.max_hp - 1e-6
+        sound = self.hp >= self.max_hp - 1e-6
+        mines = self.wants_land_mines   # (section 132: a Minelayer also loads mines here)
+        full = sound and not mines
         hold = self.storm_grounded      # sandstorm: it never leaves the pad (section 27)
         if hold and self.dock_id != st.id:
             if self.goal is not None or self.path_pending:
@@ -3823,7 +3895,8 @@ class Unit(Entity):
             self._finish_repair(world, st)
             return
         # out of oil for a while: give up instead of blocking the pad / queue
-        if full or world.players[self.owner].oil > 1e-9:
+        if full or world.players[self.owner].oil > (
+                data.LAND_MINE_RELOAD_COST - 1e-6 if sound else 1e-9):
             self.wait_t = 0.0
         else:
             self.wait_t += dt
@@ -3845,6 +3918,9 @@ class Unit(Entity):
         if res != "docked":
             self.repair_state = "waiting" if res == "waiting" else "to_station"
             self._turret_targets(world, scan)
+            return
+        if sound and mines:
+            self._load_land_mines(world, dt)
             return
         if full:
             # parked on the pad (it can be sold here); makes room for others
@@ -3869,11 +3945,32 @@ class Unit(Entity):
                 world.emit("repair_finished", pid=self.owner, id=self.id, station=st.id,
                            x=self.x, y=self.y)
                 self.repair_state = "parked"
+            elif mines:
+                self.hp = self.max_hp       # (repaired: now the mines)
             elif hold:
                 self.hp = self.max_hp       # done: it leaves once the storm is over
                 self.repair_state = "parked"
             else:
                 self._finish_repair(world, st)
+
+    def _load_land_mines(self, world, dt: float) -> None:
+        """Section 132: on the pad the crew loads a mine every ``LAND_MINE_RELOAD_TIME`` s
+        for ``LAND_MINE_RELOAD_COST`` oil (slower without power; it waits for the oil)."""
+        p = world.players[self.owner]
+        self.repair_state = "loading_mines"
+        self.mine_rl = min(data.LAND_MINE_RELOAD_TIME, self.mine_rl + dt * (
+            data.LOW_POWER_RESUPPLY_FACTOR if p.low_power else 1.0))
+        if self.mine_rl < data.LAND_MINE_RELOAD_TIME:
+            return
+        if p.oil < data.LAND_MINE_RELOAD_COST:
+            self.repair_state = "no_oil"
+            return
+        p.oil -= data.LAND_MINE_RELOAD_COST
+        self.mine_rl = 0.0
+        self.mines += 1
+        if not self.wants_land_mines:
+            world.emit("reloaded", pid=self.owner, id=self.id, ability="land_mines",
+                       x=self.x, y=self.y)
 
     def _finish_repair(self, world, st) -> None:
         self.hp = self.max_hp
@@ -4694,7 +4791,8 @@ class Unit(Entity):
             txt = {"to_rig": "Driving to oil rig", "loading": "Loading oil",
                    "to_refinery": "Returning to refinery", "unloading": "Unloading oil",
                    "waiting": "Waiting", "to_field": "Driving to oil field",
-                   "scooping": "Collecting oil (slow)"}.get(self.harvest_state, "Idle")
+                   "scooping": "Collecting oil (slow)",
+                   "to_wreck": "Driving to a wreck", "salvaging": "Stripping a wreck"}.get(self.harvest_state, "Idle")
             return f"{txt} {int(self.cargo)}/{cap}"
         if self.order == "take_uranium":
             need = data.URANIUM_PICKUP_TIME if self.uranium_drop is not None \
@@ -4709,7 +4807,7 @@ class Unit(Entity):
         if self.order == "repair":
             return {"to_station": "Driving to repair", "waiting": "Waiting for repair",
                     "repairing": f"Repairing {int(self.hp_ratio() * 100)}%",
-                    "no_oil": "Repair halted - no oil",
+                    "no_oil": "Repair halted - no oil", "loading_mines": f"Loading mines {self.mines}/{self.defn.land_mines}",
                     "no_power": "Repair halted - no power",
                     "parked": "Parked on the repair pad"}.get(self.repair_state, "Repair")
         if self.order == "repair_building":

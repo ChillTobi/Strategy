@@ -146,7 +146,7 @@
       "power": -40,
       "sight": 5,
       "prereqs": ["barracks"],
-      "produces": ["patrol_jeep", "ifv", "cannon_truck", "rocket_truck", "heavy", "harvester"],
+      "produces": ["patrol_jeep", "ifv", "cannon_truck", "rocket_truck", "heavy", "harvester", "minelayer"],
       "description": "Builds light and heavy armoured vehicles and harvesters. Requires {barracks}."
     },
     "heliport": {
@@ -553,7 +553,7 @@
       "power": -40,
       "sight": 5,
       "prereqs": ["barracks"],
-      "produces": ["buggy", "light_tank", "aa_jeep", "rocket_truck", "heavy", "harvester", "catapult_truck", "flame_tank"],
+      "produces": ["buggy", "light_tank", "aa_jeep", "rocket_truck", "heavy", "harvester", "scavenger", "catapult_truck", "flame_tank"],
       "description": "Builds light and heavy armoured vehicles and harvesters. Requires {barracks}."
     },
     "heliport": {

@@ -820,6 +820,42 @@
       "description": "Light tank with medium armour. Its autocannon fires explosive shells that burst among groups; good against infantry, vehicles and buildings, weak against heavy armour. Ground and sea targets only.",
       "crushes": true,
       "available": false
+    },
+    "minelayer": {
+      "name": "Minelayer",
+      "category": "vehicle",
+      "armor": "medium",
+      "hp": 440,
+      "speed": 72.0,
+      "turn_rate": 2.8,
+      "sight": 6,
+      "cost": 800,
+      "build_time": 14,
+      "produced_at": ["vehicle_factory"],
+      "radius": 13,
+      "description": "Lays hidden land mines (LAY MINE) that blow up under enemy vehicles and soldiers. Carries 6; a {repair_station} loads new ones. Unarmed.",
+      "abilities": ["mine"],
+      "land_mines": 6,
+      "prereqs": ["repair_station"]
+    },
+    "scavenger": {
+      "name": "Scavenger",
+      "category": "vehicle",
+      "armor": "medium",
+      "hp": 400,
+      "speed": 84.0,
+      "turn_rate": 2.8,
+      "sight": 7,
+      "cost": 600,
+      "build_time": 12,
+      "produced_at": ["vehicle_factory"],
+      "radius": 13,
+      "can_harvest": true,
+      "cargo_capacity": 400,
+      "description": "Strips wrecks of vehicles and aircraft, friend or foe, for their oil and brings it to a {refinery}. Also takes loose oil barrels, but not oil from rigs or fields. Unarmed.",
+      "scavenges": true,
+      "available": false,
+      "prereqs": ["repair_station"]
     }
   },
   "raiders": {
@@ -1601,6 +1637,42 @@
       "damage_mult": 0.92,
       "description": "Light tank with medium armour. Its autocannon fires explosive shells that burst among groups; good against infantry, vehicles and buildings, weak against heavy armour. Ground and sea targets only.",
       "crushes": true
+    },
+    "minelayer": {
+      "name": "Minelayer",
+      "category": "vehicle",
+      "armor": "medium",
+      "hp": 440,
+      "speed": 72.0,
+      "turn_rate": 2.8,
+      "sight": 6,
+      "cost": 800,
+      "build_time": 14,
+      "produced_at": ["vehicle_factory"],
+      "radius": 13,
+      "description": "Lays hidden land mines (LAY MINE) that blow up under enemy vehicles and soldiers. Carries 6; a {repair_station} loads new ones. Unarmed.",
+      "abilities": ["mine"],
+      "land_mines": 6,
+      "available": false,
+      "prereqs": ["repair_station"]
+    },
+    "scavenger": {
+      "name": "Scavenger",
+      "category": "vehicle",
+      "armor": "medium",
+      "hp": 400,
+      "speed": 84.0,
+      "turn_rate": 2.8,
+      "sight": 7,
+      "cost": 600,
+      "build_time": 12,
+      "produced_at": ["vehicle_factory"],
+      "radius": 13,
+      "can_harvest": true,
+      "cargo_capacity": 400,
+      "description": "Strips wrecks of vehicles and aircraft, friend or foe, for their oil and brings it to a {refinery}. Also takes loose oil barrels, but not oil from rigs or fields. Unarmed.",
+      "scavenges": true,
+      "prereqs": ["repair_station"]
     }
   }
 }

@@ -271,7 +271,7 @@ class Effects:
     MAX_BLOOD = 60
     BLOOD_TIME = 45.0
     MAX_FIRES = 40
-    WRECK_TIME = 45.0
+    WRECK_TIME = data.WRECK_LIFE        # (as long as the oil in it, section 132)
 
     def __init__(self, seed: Optional[int] = None, sprites=None):
         self.rng = random.Random(seed if seed is not None else 1234)
@@ -1581,6 +1581,11 @@ class Effects:
             u = self._entity(ev.get("id"))
             src = (u.x, u.y, getattr(u, "z", 0.0) + 12.0) if u is not None else None
             self.intercept(float(ev["x"]), float(ev["y"]), float(ev.get("z", 8.0)), src)
+        elif t == "wreck_salvaged":     # section 132: only a dark spot is left of the hulk
+            x, y = float(event["x"]), float(event["y"])
+            self.decals = [d for d in self.decals if len(d) > 7 or d[5] is None
+                           or math.hypot(d[0] - x, d[1] - y) > 24.0]
+            self.add_scorch(x, y, 28)
         elif t == "smoke":              # section 118: a ring of grenades pops
             for k in range(8):
                 a = k * math.pi / 4 + 0.3

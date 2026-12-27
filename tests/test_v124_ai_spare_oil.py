@@ -156,6 +156,7 @@ def test_the_cap_grows_sooner_on_hard_and_to_the_full_when_the_storage_is_full()
 def test_a_small_full_storage_no_longer_stops_the_training():
     w, ai = rich_ai(stores=1)                           # 4500 oil at most: 36 units until now
     army(w, 40, "heavy")
+    ai.prof = dict(ai.prof, scavengers=0)               # (section 132: they would come first)
     ai.planned = None
     for _ in range(3):                                  # (a harvester comes first)
         w.players[RAIDERS].oil = 4500.0
