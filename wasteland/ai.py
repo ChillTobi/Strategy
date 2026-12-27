@@ -187,6 +187,7 @@ PROFILES: Dict[str, dict] = {
         oil_ahead=0.0,          # a rig whose field lasts less than this many s is fading (0 = off)
         oil_short=0,            # with fewer lasting rigs than this the next field is urgent
         oil_far=False,          # ... and may lie on the enemy's side, once the army stands
+        tank_hawks=0.0,         # section 129: this share of the Hawks carries tank rockets
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
                      rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
@@ -229,6 +230,7 @@ PROFILES: Dict[str, dict] = {
         oil_ahead=180.0, oil_short=2, oil_far=False,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
         ifv_share=14, army_spill=True, spend_rich=1,
+        tank_hawks=0.0,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
                      rocket_truck=2.0, sniper=0.9, engineer=0.6, flamethrower=1.2,
@@ -273,6 +275,7 @@ PROFILES: Dict[str, dict] = {
         finish_share=0.2, edge=1.5, full_pause=45.0, hunt_squad=5,
         sea_rigs=2, sea_oil_after=420.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
         oil_ahead=300.0, oil_short=3, oil_far=True,
+        tank_hawks=0.67,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
                      rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
@@ -949,6 +952,8 @@ REPAIR_IMPORTANCE = {"main_building": 3.0, "refinery": 2.5, "power_plant": 2.2,
                      "vehicle_factory": 2.0, "oil_rig": 1.6, "barracks": 1.5,
                      "cannon_tower": 1.5, "flak_tower": 1.3, "light_tower": 1.3,
                      "harbor": 2.0, "concrete_wall": 0.3}
+#: section 129: the full share of Hawks with tank rockets from this share of vehicles on
+TANK_HAWK_VEHICLES = 0.4
 #: with this much oil the AI also buys upgrades it has no special use for
 #: (in this order)
 SPARE_OIL = 4000.0
@@ -3868,6 +3873,8 @@ class AIController:
         # balance pass: helicopters lose to ground anti-air per oil - fewer of
         # them the more of the enemy army shoots up
         weights["light_heli"] *= max(0.3, 1 - 1.5 * mix["aa"])
+        if self.prof.get("tank_hawks", 0.0) > 0 and w.ability_unlocked(self.pid, "light_heli", "td"):
+            weights["light_heli"] *= 1 + mix["armored"]     # (section 129: they hunt tanks)
         # faction update: against flamethrowers / burning barrels infantry
         # burns - medium / heavy armour does not (light vehicles take 0.9 of
         # the fire damage and aircraft are immune anyway)
@@ -11981,6 +11988,10 @@ class AIController:
         shells = roles["cannon_truck"] + roles["corvette"]
         if shells >= 2 and data.upgrade_available(self.faction, "advanced_shells"):
             scored.append((2.4 + 0.4 * min(shells, 6), "advanced_shells"))
+        # section 129: tank rockets for the Hawks once enemy vehicles are about
+        if self._tank_hawks(roles["light_heli"]) and roles["light_heli"] >= 2 and \
+                data.upgrade_available(self.faction, "tank_destroyer"):
+            scored.append((4.4 + 0.2 * min(roles["light_heli"], 6), "tank_destroyer"))
         # section 60: sea mines once two corvettes sail (normal / hard)
         if roles["corvette"] >= 1 and self.prof.get("sea_mines", 0) > 0 and \
                 data.upgrade_available(self.faction, "sea_mines"):
@@ -12043,7 +12054,8 @@ class AIController:
         running = sum(1 for b in labs if b.research)
         if running >= self.prof["research_slots"]:
             return
-        if counted >= LAUNCHER_FIRST_UPGRADES and self._launcher_first(own_b):
+        waits = counted >= LAUNCHER_FIRST_UPGRADES and self._launcher_first(own_b)
+        if waits and self.prof.get("tank_hawks", 0.0) <= 0:
             return
         if self.time - self.research_t < self.prof["research_pause"] or \
                 self.time - self.threat_t < 10.0:
@@ -12060,6 +12072,8 @@ class AIController:
             # rich: anything left is better than idle oil
             wanted += [u for u in SPARE_UPGRADES if u not in wanted
                        and data.upgrade_available(self.faction, u)]
+        if waits:       # (section 129: only the cheap tank rockets do not wait for the launcher)
+            wanted = [u for u in wanted if u == "tank_destroyer"]
         for uid in wanted:
             for b in labs:
                 if uid not in b.defn.researches or not w.can_research(b.id, uid)[0]:
@@ -12740,9 +12754,10 @@ class AIController:
         w = self.world
         if self._storm_state() != "clear":
             return              # no air orders around a sandstorm (section 27)
+        self._switch_hawks(combat)
         for u in combat:
             if u.is_air and u.order == "land" and u.defn.bomb_load is None \
-                    and u.rearm_state != "reloading":
+                    and u.rearm_state != "reloading" and not (u.td and u.ammo <= 0):
                 # a Hawk parked on a pad for the sandstorm: back to work
                 w.cmd_stop([u.id])
                 continue
@@ -12751,6 +12766,37 @@ class AIController:
                     w.nearest_rearm_pad(self.pid, u.x, u.y, u) is not None:
                 w.cmd_rearm([u.id])
         self._manage_scanners(combat)
+
+    def _tank_hawks(self, n: int) -> int:
+        """How many of ``n`` Hawks should carry tank rockets (section 129)?  Fewer against
+        infantry, on which they are wasted, and aircraft, which only the chin gun hits."""
+        share = self.prof.get("tank_hawks", 0.0)
+        if share <= 0 or n <= 0:
+            return 0
+        mix = self._enemy_mix()
+        share *= min(1.0, (mix["light"] + mix["armored"]) / TANK_HAWK_VEHICLES) * \
+            max(0.0, 1 - 2 * mix["air"])
+        return int(share * n + 0.5)
+
+    def _switch_hawks(self, combat) -> None:
+        """Section 129: Hawks on (or next to) a heliport pad swap the chin gun for tank
+        rockets, or back when no longer needed.  They come there to rearm anyway."""
+        if self.prof.get("tank_hawks", 0.0) <= 0:
+            return
+        w = self.world
+        hawks = [u for u in combat if u.role == "light_heli" and u.carried_by is None]
+        if not hawks or not w.ability_unlocked(self.pid, "light_heli", "td"):
+            return
+        want = self._tank_hawks(len(hawks))
+        have = sum(1 for u in hawks if u.td)
+        on = have < want
+        if not on and have <= want + 1:
+            return              # (a switch costs a reload: not to and fro)
+        for u in hawks:
+            if u.td != on and w.can_td_mode(u.id, on)[0] and w.cmd_td_mode([u.id], on):
+                have += 1 if on else -1
+                if have == want:
+                    return
 
     def _scanner_spot(self) -> Optional[Tuple[float, float]]:
         """Where a recon scanner box helps: the fogged wave target, the
