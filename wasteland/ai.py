@@ -188,6 +188,7 @@ PROFILES: Dict[str, dict] = {
         oil_short=0,            # with fewer lasting rigs than this the next field is urgent
         oil_far=False,          # ... and may lie on the enemy's side, once the army stands
         tank_hawks=0.0,         # section 129: this share of the Hawks carries tank rockets
+        harv_first=1,           # ... so many harvesters are saved for even before the first attack
         weights=dict(soldier=4.0, rocket_soldier=1.5, medic=1.0, buggy=3.0, patrol_jeep=3.0,
                      cannon_truck=2.0, aa_jeep=1.0, heavy=0.5, light_heli=1.0,
                      rocket_truck=0.8, sniper=0.4, engineer=0.3, flamethrower=0.4,
@@ -230,7 +231,7 @@ PROFILES: Dict[str, dict] = {
         oil_ahead=180.0, oil_short=2, oil_far=False,
         # balance pass: fewer IFVs than hard (one per 14 combat units)
         ifv_share=14, army_spill=True, spend_rich=1,
-        tank_hawks=0.5,
+        tank_hawks=0.5, harv_first=2,
         weights=dict(soldier=3.0, rocket_soldier=2.0, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=1.5, heavy=1.5, light_heli=1.5,
                      rocket_truck=2.0, sniper=0.9, engineer=0.6, flamethrower=1.2,
@@ -275,7 +276,7 @@ PROFILES: Dict[str, dict] = {
         finish_share=0.2, edge=1.5, full_pause=45.0, hunt_squad=5,
         sea_rigs=2, sea_oil_after=420.0, sea_land_rigs=2, sea_tankers=2, sea_early=True,
         oil_ahead=300.0, oil_short=3, oil_far=True,
-        tank_hawks=0.67,
+        tank_hawks=0.67, harv_first=2,
         weights=dict(soldier=2.0, rocket_soldier=2.5, medic=1.0, buggy=2.0, patrol_jeep=2.0,
                      cannon_truck=3.0, aa_jeep=2.0, heavy=2.5, light_heli=2.0,
                      rocket_truck=2.5, sniper=1.0, engineer=0.8, flamethrower=1.6,
@@ -2437,7 +2438,7 @@ class AIController:
             if role is not None and not self.planned_essential and not self._army_ready():
                 bdef = data.building_def(self.faction, role)
                 spare = (bdef.naval_cost if self.planned_wet else bdef.cost) + 500
-                if w.players[self.pid].oil < spare:
+                if w.players[self.pid].oil < spare or self._harvester_first(own_b):
                     role = None
             if role is not None and not stranded and self._try_build(d, role, own_b):
                 own_b = w.buildings_of(self.pid)
@@ -3528,7 +3529,8 @@ class AIController:
                 return
             if len(harvesters) + queued("harvester") < self._wanted_harvesters() \
                     and free_producer("harvester") is not None \
-                    and not (defending or (harvesters and self._military_urgent())):
+                    and not (defending or (len(harvesters) >= self.prof["harv_first"]
+                                           and self._military_urgent())):
                 # save up for the missing harvester before buying more army
                 reserve = max(reserve, data.unit_def(self.faction, "harvester").cost)
         # (the last stand with no oil left anywhere: all of it goes into the army)
@@ -3720,6 +3722,17 @@ class AIController:
             if b is not None and player.oil >= cost and w.cmd_train(b.id, "harvester"):
                 return True
         return False
+
+    def _harvester_first(self, own_b) -> bool:
+        """Is a harvester of the first ``harv_first`` missing that a factory could train?  Then
+        a tower from spare oil waits (section 129)."""
+        need = self.prof["harv_first"]
+        if need < 2 or self.time - self.threat_t < 10.0 or not any(
+                b.complete and "harvester" in b.defn.produces for b in own_b):
+            return False
+        have = len(self._classify_units()[1]) + sum(
+            1 for b in own_b for q in b.queue if q.get("role") == "harvester")
+        return have < min(need, self._wanted_harvesters())
 
     def _train_heavy_heli(self, reserve, defending, queued, free_producer) -> bool:
         """Keep ``heavy_helis`` heavy helicopters once a basic army exists.
