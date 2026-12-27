@@ -154,6 +154,8 @@ PROFILES: Dict[str, dict] = {
         gunship_hp=0.6,        # a sortie is broken off below this share of the hp
         bomber_aim=False,       # section 126: Fire Bombers weigh the damage of a run, hold their fire
         bomber_wait=150.0,      # ... s without a group before a known building is attacked
+        land_mines=0,           # section 132: land mines kept in front of the base (Coalition)
+        scavengers=0,           # section 132: Scavengers kept (Raiders)
         sea_mines=0,            # sea mines kept lying (Coalition, Sea Mines upgrade)
         navy_sweep=False,       # section 69: ready ships patrol toward the enemy for targets
         outposts=0,             # section 69: Recon Outposts spotting for the artillery
@@ -218,7 +220,7 @@ PROFILES: Dict[str, dict] = {
         lift_flank=False, lift_escort=True, lift_sead=True, lift_pack_ifv=True,
         lift_reinforce=True, lift_evacuate=False, lift_commando=False,
         boats=2, harbor_after=480.0,
-        warships=3, navy_after=330.0, navy_save=60.0, warship_gap=240.0, navy_reach=True, sea_mines=3,
+        warships=3, navy_after=330.0, navy_save=60.0, warship_gap=240.0, navy_reach=True, sea_mines=3, land_mines=5, scavengers=1,
         navy_shared=40.0, gunships=1, fire_bombers=1, airfield_after=780.0, gunship_hp=0.6,
         bomber_aim=True, bomber_wait=90.0,
         navy_sweep=True, outposts=1, aa_posts=2, aa_after=660.0,
@@ -266,7 +268,7 @@ PROFILES: Dict[str, dict] = {
         lift_flank=True, lift_escort=True, lift_sead=True, lift_pack_ifv=True,
         lift_reinforce=True, lift_evacuate=True, lift_commando=True,
         boats=3, harbor_after=360.0,
-        warships=5, navy_after=300.0, navy_save=60.0, warship_gap=150.0, navy_reach=True, sea_mines=6,
+        warships=5, navy_after=300.0, navy_save=60.0, warship_gap=150.0, navy_reach=True, sea_mines=6, land_mines=10, scavengers=2,
         navy_shared=40.0, gunships=2, fire_bombers=2, airfield_after=600.0, gunship_hp=0.6,
         bomber_aim=True, bomber_wait=0.0,
         navy_sweep=True, outposts=1, aa_posts=3, aa_after=480.0,
@@ -967,6 +969,18 @@ LAUNCHER_NOT_BEFORE = ("tank_destroyer", "drill_improvement")
 SPARE_UPGRADES = ("cannon_150mm", "trophy_system", "napalm", "medic_training", "recon_drop")
 SPECIAL_FORCES_EASY_S = 1200.0  # easy: Special Force Training after 20 min, when rich
 #: -- section 77: Mortar Teams, the Mortar Jeep, Special Force Training
+#: section 132: Minelayer and Scavengers - earliest, combat units owned first, oil kept beyond
+#: the price, s between two; mines this far (tiles) from the base centre, this far apart
+FIELD_CREW_AFTER = 420.0
+FIELD_CREW_ARMY = 6
+FIELD_CREW_SPARE = 500.0
+FIELD_CREW_GAP = 150.0
+LAND_MINE_FROM = 13.0
+LAND_MINE_TO = 24.0
+LAND_MINE_APART = 2.5
+LAND_MINE_JOB_S = 45.0
+SALVAGE_AI_TILES = 34.0         # a Scavenger is sent to wrecks this close to the base
+
 MORTAR_AFTER = 200.0            # earliest Mortar Team
 MORTAR_ARMY_MIN = 4             # combat units the AI owns before it trains one
 MORTAR_SPARE = 300.0            # oil kept beyond the price of a Mortar Team
@@ -1554,6 +1568,11 @@ class AIController:
         self.fleet_repair: List[int] = []            # warships sailing home to be repaired
         self.mine_plan: List[list] = []              # [x, y] sea mine spots
         self.mine_h: Optional[int] = None            # the harbor the plan was made for
+        #: section 132: land mine spots, [minelayer id, spot index, start time], next training
+        self.field_plan: List[list] = []
+        self.field_plan_t = -1e9
+        self.field_job: Optional[list] = None
+        self.field_next_t = 0.0
         self.mine_job: Optional[list] = None         # [corvette id, spot index, start time]
         #: section 62: tanker escorts ``{warship id: oil tanker id}``, the last
         #: alert (enemy warship on the tankers' water, tanker / sea rig hit or
@@ -2036,6 +2055,8 @@ class AIController:
                 self.tanker_list.append(u)
             elif d.can_build:
                 dozers.append(u)
+            elif d.scavenges or d.land_mines:
+                continue                # section 132: _manage_field_crews only
             elif d.can_harvest:
                 harvesters.append(u)
             elif d.gunship is not None:
@@ -2371,6 +2392,7 @@ class AIController:
         self._manage_tankers(dozers, own_b)
         self._sea_plan(own_b)                   # (section 61: sea oil)
         self._manage_sea_oil(own_b)
+        self._manage_field_crews(own_b)
         self._manage_uranium(dozers, own_b)
         self._manage_power(own_b)
         self._manage_research(own_b)
@@ -3656,6 +3678,10 @@ class AIController:
         # --- a Mortar Team (section 77) ---
         if self._train_mortar(combat, self.world.players[self.pid].oil - reserve, defending,
                               queued, free_producer):
+            return True
+        # --- a Minelayer / Scavengers (section 132) ---
+        if self._train_field_crew(combat, self.world.players[self.pid].oil - reserve, defending,
+                                  queued, free_producer):
             return True
         # --- gunships (section 84) ---
         if self._train_gunship(reserve, defending, queued, free_producer):
@@ -6198,6 +6224,123 @@ class AIController:
         if cap >= 2 and sum(1 for u in combat if not u.is_infantry and not u.is_air) >= 4:
             cap += 1
         return cap
+
+    # ==================================================================
+    # SECTION 132: the Minelayer (Coalition) and the Scavengers (Raiders)
+    # ==================================================================
+    def _field_crew(self) -> Tuple[str, int]:
+        """(role, number kept) of this side's field crew."""
+        if self.faction == "coalition":
+            return "minelayer", 1 if self.prof.get("land_mines", 0) > 0 else 0
+        return "scavenger", int(self.prof.get("scavengers", 0))
+
+    def _train_field_crew(self, combat, spare, defending, queued, free_producer) -> bool:
+        """Production: from spare oil only, never while the base is attacked."""
+        role, n = self._field_crew()
+        if (n <= 0 or defending or self.time < max(FIELD_CREW_AFTER, self.field_next_t)
+                or len(combat) < FIELD_CREW_ARMY or self._island_mode() or self.last_on):
+            return False
+        ud = data.unit_def(self.faction, role)
+        if spare < ud.cost + FIELD_CREW_SPARE or queued(role) + sum(
+                1 for u in self.world.units_of(self.pid) if u.alive and u.role == role) >= n:
+            return False
+        b = free_producer(role)
+        if b is None or not self.world.cmd_train(b.id, role):
+            return False
+        self.field_next_t = self.time + FIELD_CREW_GAP
+        return True
+
+    def _manage_field_crews(self, own_b) -> None:
+        w = self.world
+        crew = [u for u in w.units_of(self.pid)
+                if u.alive and u.carried_by is None and (u.defn.scavenges or u.defn.land_mines)]
+        if not crew:
+            return
+        bx, by = self._base_centre()
+        layers = [u for u in crew if u.defn.land_mines]
+        for u in crew:
+            if u.order != "repair" and self._enemy_armed_near(u.x, u.y, 8 * TILE):
+                if _dist(u.x, u.y, bx, by) > 5 * TILE and not (
+                        u.order == "move" and u.goal is not None
+                        and _dist(u.goal[0], u.goal[1], bx, by) < 5 * TILE):
+                    self._move([u.id], *self._snap(bx, by))
+                layers = [m for m in layers if m is not u]
+            elif u.defn.scavenges and u.order == "idle" and not u.moving and (
+                    u.cargo < u.defn.cargo_capacity - 1.0):
+                near = [q for q in w.wrecks if self.pid in q["seen"] and u.id not in q["no"]
+                        and _dist(q["x"], q["y"], bx, by) <= SALVAGE_AI_TILES * TILE
+                        and not self._enemy_armed_near(q["x"], q["y"], 8 * TILE)
+                        and not any(o.wreck_id == q["id"] for o in crew if o is not u)]
+                if near:
+                    q = min(near, key=lambda q: (_dist(q["x"], q["y"], u.x, u.y), q["id"]))
+                    w.cmd_salvage([u.id], q["id"])
+        if layers and not self.threats:
+            self._lay_land_mines(layers[0], own_b)
+
+    def _make_field_plan(self, u) -> List[list]:
+        """Mine spots across the way from the base to the enemy, left and right of it."""
+        w = self.world
+        bx, by = self._base_centre()
+        ex, ey = self._enemy_base()
+        n = int(self.prof.get("land_mines", 0))
+        sx, sy = self._snap(bx, by)
+        path = w.pf.find_tiles(int(sx // TILE), int(sy // TILE), int(ex // TILE), int(ey // TILE))
+        out: List[list] = []
+        for i in range(1, len(path)):
+            (ax, ay), (tx, ty) = path[i - 1], path[i]
+            for side in (0, 2, -2):
+                qx, qy = tx - (ty - ay) * side, ty + (tx - ax) * side
+                x, y = (qx + 0.5) * TILE, (qy + 0.5) * TILE
+                if not (LAND_MINE_FROM * TILE <= _dist(x, y, bx, by) <= LAND_MINE_TO * TILE):
+                    continue
+                if (w.map.in_bounds(qx, qy) and w.pf.passable(qx, qy)
+                        and w.map.tile(qx, qy) != WATER
+                        and not w.building_grid[qy * w.map.width + qx]
+                        and all(_dist(x, y, p[0], p[1]) >= LAND_MINE_APART * TILE for p in out)):
+                    out.append([x, y])
+                    if len(out) >= n:
+                        return out
+        return out
+
+    def _lay_land_mines(self, u, own_b) -> None:
+        w = self.world
+        if u.order == "repair":
+            return
+        if u.mines <= 0:
+            self.field_job = None
+            if w.players[self.pid].oil >= 6 * data.LAND_MINE_RELOAD_COST and any(
+                    w.repair_usable(b, u) for b in own_b):
+                w.cmd_rearm([u.id], back=True)
+            return
+        if not self.field_plan and self.time - self.field_plan_t > 60.0:
+            self.field_plan = self._make_field_plan(u)
+            self.field_plan_t = self.time
+        own = [m for m in w.mines if m.get("land") and m["owner"] == self.pid]
+        todo = [i for i, p in enumerate(self.field_plan)
+                if all(_dist(m["x"], m["y"], p[0], p[1]) >= 1.5 * TILE for m in own)
+                and not w.pf.burning(int(p[0] // TILE), int(p[1] // TILE))]
+        job = self.field_job
+        if job is not None and (job[0] != u.id or job[1] not in todo):
+            job = self.field_job = None
+        if job is not None and self.time - job[2] > LAND_MINE_JOB_S:
+            del self.field_plan[job[1]]             # it cannot get there: forget the spot
+            self.field_job = None
+            return
+        if job is None:
+            if not todo:
+                bx, by = self._base_centre()
+                if u.order == "idle" and not u.moving and _dist(u.x, u.y, bx, by) > 9 * TILE:
+                    self._move([u.id], *self._snap(bx, by))
+                return
+            i = min(todo, key=lambda i: (_dist(u.x, u.y, *self.field_plan[i]), i))
+            job = self.field_job = [u.id, i, self.time]
+        x, y = self.field_plan[job[1]]
+        if _dist(u.x, u.y, x, y) <= 0.7 * TILE:
+            if w.can_lay_mine(u)[0] and w.cmd_lay_mine([u.id]):
+                self.field_job = None
+        elif not (u.order == "move" and u.moving and u.goal is not None
+                  and _dist(u.goal[0], u.goal[1], x, y) < TILE):
+            w.cmd_move([u.id], x, y)
 
     def _train_mortar(self, combat, spare, defending, queued, free_producer) -> bool:
         """Production: a Mortar Team from spare oil (needs the Factory: ``can_produce``),
@@ -12225,7 +12368,7 @@ class AIController:
         harvester, tanker or sea rig, or nothing delivered for ``LAST_STAND_AFTER`` s although
         there are).  True if it is the harvesters that are missing."""
         w = self.world
-        no_harv = not any(u.alive and u.defn.can_harvest for u in w.units_of(self.pid)) and \
+        no_harv = not any(u.alive and u.defn.can_harvest and not u.defn.scavenges for u in w.units_of(self.pid)) and \
             not any(q.get("role") == "harvester" for b in own_b for q in b.queue)
         c = self._role_counts(own_b)
         got = w.players[self.pid].stats["oil_harvested"]
@@ -12524,7 +12667,7 @@ class AIController:
     def _spare_harvesters(self) -> list:
         """Own harvesters (not bulldozers in tanker mode)."""
         return [u for u in self.world.units_of(self.pid)
-                if u.alive and u.defn.can_harvest and not u.tanker]
+                if u.alive and u.defn.can_harvest and not u.tanker and not u.defn.scavenges]
 
     def _release_emergency_harv(self) -> None:
         """Forget the harvester sent to be sold; if it still drives to / waits
@@ -14890,6 +15033,9 @@ class AIController:
                              "rest_t": self.fb_rest_t, "backs": self.fb_backs,
                              "goals": {str(k): list(v) for k, v in sorted(self.fb_goals.items())},
                              "stats": dict(self.fb_stats)},
+            "field_crews": {"plan": [list(p) for p in self.field_plan], "plan_t": self.field_plan_t,
+                            "job": None if self.field_job is None else list(self.field_job),
+                            "next_t": self.field_next_t},
             "navy": {
                 "on": self.navy_on, "why": self.navy_why,
                 "pt": list(self.navy_pt) if self.navy_pt is not None else None,
@@ -15132,6 +15278,13 @@ class AIController:
             ai.uranium_failed = {}
         _load_islands(ai, d)
         _load_navy(ai, d.get("navy"))
+        fc = d.get("field_crews")
+        if isinstance(fc, dict):                # (section 132; older saves have none)
+            ai.field_plan = [[float(p[0]), float(p[1])] for p in fc.get("plan", [])]
+            ai.field_plan_t = float(fc.get("plan_t", -1e9))
+            fj = fc.get("job")
+            ai.field_job = [int(fj[0]), int(fj[1]), float(fj[2])] if fj else None
+            ai.field_next_t = float(fc.get("next_t", 0.0))
         _load_gunships(ai, d.get("gunships"))
         _load_fire_bombers(ai, d.get("fire_bombers"))
         _load_seaoil(ai, d.get("seaoil"))

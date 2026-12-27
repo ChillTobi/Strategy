@@ -345,7 +345,7 @@ def test_effects_handle_all_events_and_stay_bounded(bank):
     for y in range(0, 480, 20):
         assert tuple(screen.get_at((620, y)))[:3] == (168, 148, 108)
     # run long enough for the heli wreck to fall, fires to burn out and wrecks to expire
-    for _ in range(int(60 * 30)):
+    for _ in range(int((Effects.WRECK_TIME + 15) * 30)):
         fx.update(1 / 30)
     assert not fx.fires
     assert all(d[5] is None for d in fx.decals)       # only permanent scorch marks remain

@@ -961,6 +961,7 @@ class InputController:
                 self._add_marker(wx, wy, kind)
             elif kind == "collect":
                 b = w.barrel_at(wx, wy, self.pid)
+                b = b or w.wreck_at(wx, wy, self.pid)
                 self._add_marker(b["x"] if b else wx, b["y"] if b else wy, "collect")
             elif kind in URANIUM_CURSORS:
                 c = w.uranium_at(wx, wy, self.pid) if target is None else None
@@ -2420,7 +2421,9 @@ class InputController:
                 special = self._smart_attack_kind(units, target, wx, wy)
                 if special:
                     return special
-            if act == "harvest" and self.world.barrel_at(wx, wy, self.pid) is not None:
+            if act == "harvest" and (self.world.barrel_at(wx, wy, self.pid) is not None or (
+                    target is None and self.world.wreck_at(wx, wy, self.pid) is not None
+                    and any(u.defn.scavenges for u in units))):
                 return "collect"            # a loose oil barrel: oil drop with a plus
             if act in ("collect", "unload"):
                 ura = self._uranium_kind(units, target, wx, wy)

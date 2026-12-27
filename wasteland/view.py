@@ -719,6 +719,7 @@ class WorldRenderer:
         self._draw_docks(surf, ox, oy)
         self._draw_barrels(surf, viewer_pid, ox, oy, vr)
         self._draw_mines(surf, viewer_pid, ox, oy, vr)
+        self._draw_wreck_oil(surf, viewer_pid, ox, oy, vr)
         self._draw_fire_beds(surf, viewer_pid, cam_x, cam_y, ox, oy, vr)
         if hasattr(self.terrain, "draw_ruins"):
             self.terrain.draw_ruins(surf, cam_x, cam_y, vr)
@@ -4228,6 +4229,9 @@ class WorldRenderer:
             if not world.mine_visible_to(m, pid):
                 continue
             own = m["owner"] == pid
+            if m.get("land"):
+                self._draw_land_mine(surf, m, own, ox, oy)
+                continue
             bob = math.sin(self.anim_time * 2.2 + m["id"]) * 1.2
             sx, sy = int(m["x"] + ox), int(m["y"] + oy - self._lift(m["x"], m["y"]) + bob)
             armed = world.time - m["t0"] >= 2.0
@@ -4243,6 +4247,50 @@ class WorldRenderer:
             blink = int(self.anim_time * 3) % 2 == 0
             led = (255, 70, 50) if (not own or armed) and blink else (90, 30, 26)
             pygame.draw.circle(surf, led, (sx, sy - 6), 1)
+
+    def _draw_land_mine(self, surf, m: dict, own: bool, ox, oy) -> None:
+        """A land mine (section 132): a flat steel disc in a ring of dug-up earth."""
+        sx, sy = int(m["x"] + ox), int(m["y"] + oy - self._lift(m["x"], m["y"]))
+        pygame.draw.ellipse(surf, (92, 74, 52), (sx - 9, sy - 6, 18, 12))        # turned earth
+        pygame.draw.ellipse(surf, (122, 100, 70), (sx - 9, sy - 6, 18, 12), 1)
+        pygame.draw.ellipse(surf, (34, 36, 32), (sx - 6, sy - 3, 12, 8))
+        pygame.draw.ellipse(surf, (88, 96, 78), (sx - 6, sy - 4, 12, 7))
+        pygame.draw.ellipse(surf, (128, 136, 112), (sx - 6, sy - 4, 12, 7), 1)
+        pygame.draw.ellipse(surf, (56, 62, 50), (sx - 3, sy - 3, 6, 4))          # pressure plate
+        armed = self.world.time - m["t0"] >= data.MINE_ARM_TIME
+        blink = int(self.anim_time * 3 + m["id"] * 0.7) % 2 == 0
+        col = (255, 70, 50) if not own else (110, 230, 120) if armed else (255, 200, 80)
+        if blink or not own:
+            pygame.draw.circle(surf, col, (sx, sy - 1), 1 if own else 2)
+
+    def _draw_wreck_oil(self, surf, pid, ox, oy, vr) -> None:
+        """Section 132: an oil drop over every seen wreck that holds oil, for a player who
+        can train Scavengers; it empties as the oil is taken and blinks before it is gone."""
+        world = self.world
+        wrecks = getattr(world, "wrecks", None)
+        if not wrecks or not 0 <= pid < len(world.players) or not data.unit_available(
+                world.players[pid].faction, "scavenger"):
+            return
+        x0, y0 = vr.x - ox - TILE, vr.y - oy - TILE
+        x1, y1 = x0 + vr.w + 2 * TILE, y0 + vr.h + 2 * TILE
+        for q in wrecks:
+            if not (x0 < q["x"] < x1 and y0 < q["y"] < y1) or pid not in q["seen"]:
+                continue
+            left = data.WRECK_LIFE - (world.time - q["t0"])
+            if left < 10.0 and int(self.anim_time * 4) % 2:
+                continue
+            sx = int(q["x"] + ox)
+            sy = int(q["y"] + oy - self._lift(q["x"], q["y"]) - 20 + math.sin(
+                self.anim_time * 2.4 + q["id"]) * 1.5)
+            drop = [(sx, sy - 8), (sx + 4, sy - 1), (sx + 5, sy + 2), (sx + 3, sy + 5),
+                    (sx, sy + 6), (sx - 3, sy + 5), (sx - 5, sy + 2), (sx - 4, sy - 1)]
+            pygame.draw.polygon(surf, (62, 48, 30), drop)
+            level = sy + 6 - int(14 * q["oil"] / max(1.0, q["max"]))
+            old = surf.get_clip()
+            surf.set_clip(pygame.Rect(sx - 6, level, 13, sy + 8 - level).clip(old))
+            pygame.draw.polygon(surf, _OIL, drop)
+            surf.set_clip(old)
+            pygame.draw.polygon(surf, (24, 20, 16), drop, 1)
 
     def _draw_barrels(self, surf, pid, ox, oy, vr) -> None:
         """Loose oil barrels the viewer has seen (their tile is explored): a

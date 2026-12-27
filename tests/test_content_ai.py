@@ -88,8 +88,10 @@ def duel_hard():
     weighs the defences, section 89: on 5, 7 and 8 it turns back with its barrels; seed 7
     again since sections 123-129 changed the hard games: on seed 6 one side finishes the
     20 minutes with a single flak tower; seed 15 since the blueprints and cheaper towers,
-    section 130: whether a Raiders bomber gets through varies per seed, as before)"""
-    return ContentDuel(15, "small", "hard", "hard").run(20)
+    section 130: whether a Raiders bomber gets through varies per seed, as before; seed 6
+    since the Minelayer and the Scavengers, section 132: one seed of 5, 6, 7, 15 before and
+    after)"""
+    return ContentDuel(6, "small", "hard", "hard").run(20)
 
 
 @pytest.fixture(scope="module")

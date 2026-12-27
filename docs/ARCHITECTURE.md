@@ -7286,3 +7286,24 @@ Tests: `tests/test_v130_blueprints.py`.
 * Purely visual: nothing of it is part of the simulation or of a save game.
 
 Tests: `tests/test_v131_blood.py`.
+
+## 132. Minelayer and Scavenger
+
+* **Minelayer** (`minelayer`, Coalition; `UnitDef.land_mines` = 6). It uses the sea mine code: ability `"mine"`,
+  `World.cmd_lay_mine`, `Unit.mines`; its entries in `World.mines` carry `"land": True`. `Unit.mine_cap` and
+  `lays_mines` cover both layers. No upgrade needed. `_can_lay_land_mine`: not on water, bridges or buildings, and
+  `LAND_MINE_GAP` from other own mines.
+* `_update_land_mines`: the first enemy ground unit within `LAND_MINE_TRIGGER` sets a mine off; every ground unit
+  within `LAND_MINE_BLAST` is hurt (own too). Ships and flying aircraft neither trigger nor suffer. Visibility and
+  detector as for sea mines (`mine_visible_to`).
+* Reload: `cmd_mine_reload` / RELOAD sends it to the nearest own repair station and back. On the pad it is repaired
+  first, then loads (`repair_state` `"loading_mines"`); a visit for repairs loads mines as well.
+* **Wrecks** (`World.wrecks`, saved): `kill` leaves one for each vehicle or aircraft on land with `WRECK_OIL_SHARE` of
+  its price, gone after `WRECK_LIFE` s. `seen` lists the players who have had it in view.
+* **Scavenger** (`scavenger`, Raiders; `can_harvest` + `scavenges`): the harvest order with the states `to_wreck` and
+  `salvaging`, then the usual trip to a refinery. Rigs and fields are closed to it. `wreck_for` finds the next wreck
+  within `SALVAGE_SEEK` tiles of itself or of its last wreck; two Scavengers never take the same one.
+* AI (`_manage_field_crews`, profile keys `land_mines`, `scavengers`; normal and hard, not on Islands): one
+  Minelayer mines the way from the enemy, 1 / 2 Scavengers clear wrecks near the base. Bought from spare oil only.
+
+Tests: `tests/test_v132_field_crews.py`.

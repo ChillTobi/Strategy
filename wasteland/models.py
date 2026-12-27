@@ -292,7 +292,7 @@ _VEHICLE_PAINT = {
 #: rebuilt in section 105: many parts, so the warmup renders only every 4th heading
 DETAILED_VEHICLES = frozenset((
     "bulldozer", "harvester", "buggy", "patrol_jeep", "cannon_truck", "aa_jeep", "ifv", "heavy",
-    "rocket_truck", "catapult_truck", "flame_tank", "light_tank",
+    "rocket_truck", "catapult_truck", "flame_tank", "light_tank", "minelayer", "scavenger",
     "light_heli", "heavy_heli", "gunship", "bomber"))            # section 106
 
 
@@ -2825,6 +2825,102 @@ def _flame_tank(f, P) -> UnitModel:
     return UnitModel(body=m, turret=t, turret_mount=(0.0, 0.0), muzzle=(14.8, 11.0))
 
 
+def _minelayer(f, P) -> UnitModel:
+    """The Coalition's Minelayer (section 132): an armoured truck with two racks of land mines
+    on its bed and a chute with a plough at the back."""
+    coal = f == "coalition"
+    P = _paint(P, f)
+    body = P.main if coal else P.rust
+    side = mix(body, (0, 0, 0), 0.18)
+    m = Model()
+    m.add(box_at(-13.0, -3.8, 2.2, 13.0, 3.8, 4.4, P.gun))
+    for x in (8.8, -3.6, -9.8):
+        for y in (-6.0, 6.0):
+            m.add(_wheel(x, y, 3.2, 2.8, P))
+    _cab(m, P, body, 5.4, 14.0, 5.6, 4.2, 8.2, 12.6)
+    m.add(_lamps(14.1, (-4.0, 4.0), 6.4, P, 0.85))
+    m.add(_cham(13.6, -5.4, 3.0, 14.8, 5.4, 4.8, P.metal2, 0.3))
+    # bed with low armoured sides and hazard corners
+    m.add(box_at(-13.2, -6.2, 4.6, 4.8, 6.2, 6.0, side))
+    for s in (-1, 1):
+        m.add(prism_y([(-12.4, 6.0), (4.4, 6.0), (3.4, 8.6), (-11.4, 8.6)], s * 6.0 - 0.5,
+                      s * 6.0 + 0.5, body))
+        m.add(box_at(-12.6, s * 6.0 - 0.7, 6.0, -10.8, s * 6.0 + 0.7, 7.4, P.hazard, outline=False))
+        m.add(box_at(1.0, s * 6.1 - 0.7, 6.6, 3.6, s * 6.1 + 0.7, 8.0, (0, 0, 0), team=True))
+    # mines: two rows of discs standing in racks
+    disc, plate = (104, 112, 86), (150, 156, 126)
+    for y in (-3.0, 3.0):
+        m.add(box_at(-9.6, y - 2.6, 6.0, 3.6, y + 2.6, 6.8, P.gun, outline=False))
+        for k in range(5):
+            x = -8.6 + k * 2.7
+            m.add(cyl_between((x, y, 9.0), (x + 1.3, y, 9.0), 2.4, 11, disc))
+            m.add(cyl_between((x + 1.3, y, 9.0), (x + 1.7, y, 9.0), 1.3, 9, plate, outline=False))
+        m.add(beam((-9.4, y, 11.7), (3.4, y, 11.7), 0.5, 0.5, P.metal2, outline=False))
+    # chute and plough
+    m.add(prism_y([(-9.8, 7.6), (-9.8, 6.4), (-16.0, 1.4), (-16.6, 2.4)], -2.4, 2.4, P.metal2))
+    for s in (-1, 1):
+        m.add(prism_y([(-9.8, 9.0), (-9.8, 6.4), (-16.0, 1.4), (-16.6, 3.8)], s * 2.7 - 0.3,
+                      s * 2.7 + 0.3, P.hazard))
+        m.add(prism_x([(s * 1.0, 0.3), (s * 4.6, 0.3), (s * 4.6, 2.6), (s * 1.0, 1.8)], -14.6, -13.8,
+                      P.metal))
+    m.add(cyl_between((-13.4, 0, 3.4), (-12.8, 0, 3.4), 2.0, 11, disc))            # one on its way
+    m.add(_stack(4.6, -4.8, 6.0, 7.6, P, 0.6))
+    m.add(cylinder(0.9, 1.0, 8, (255, 170, 50), x=8.6, y=2.6, z=12.6, emissive=True, outline=False))
+    return UnitModel(body=m, muzzle=(-15.0, 2.0))
+
+
+def _scavenger(f, P) -> UnitModel:
+    """The Raiders' Scavenger (section 132): a patched truck with a claw crane over its nose,
+    a small tank and a heap of scrap on the bed."""
+    coal = f == "coalition"
+    P = _paint(P, f)
+    body = P.main if coal else P.rust
+    red = (168, 58, 38)
+    m = Model()
+    m.add(box_at(-13.4, -3.8, 2.2, 12.0, 3.8, 4.4, P.gun))
+    for x, r in ((7.8, 3.2), (-4.4, 3.5), (-10.4, 3.5)):
+        for y in (-6.0, 6.0):
+            m.add(_wheel(x, y, r, 3.0, P))
+    _cab(m, P, body, 3.4, 11.6, 5.4, 4.2, 8.0, 12.0)
+    m.add(_lamps(11.8, (-3.8, 3.8), 6.2, P, 0.85))
+    for y in (-3.4, 0.0, 3.4):
+        m.add(_spike((11.8, y, 4.4), (14.4, y, 4.2), 0.7, P.metal2))
+    # bed with odd side plates
+    m.add(box_at(-13.6, -6.2, 4.6, 2.8, 6.2, 5.8, P.rust2 if not coal else P.main2))
+    for s, cols in ((-1, (P.plate, P.rust3)), (1, (P.blue, P.plate))):
+        m.add(box_at(-13.4, s * 6.0 - 0.5, 5.8, -5.8, s * 6.0 + 0.5, 8.6, cols[0]))
+        m.add(box_at(-5.6, s * 6.0 - 0.5, 5.8, 1.6, s * 6.0 + 0.5, 7.8, cols[1]))
+        m.add(box_at(-3.6, s * 6.3 - 0.4, 6.0, -0.6, s * 6.3 + 0.4, 7.4, (0, 0, 0), team=True))
+    # tank across the back
+    m.add(cyl_between((-11.0, -5.0, 9.4), (-11.0, 5.0, 9.4), 2.9, 12, red, shine=0.25))
+    for y in (-2.6, 2.6):
+        m.add(cyl_between((-11.0, y - 0.4, 9.4), (-11.0, y + 0.4, 9.4), 3.05, 12, P.metal2,
+                          outline=False))
+    m.add(cylinder(0.9, 0.8, 8, P.metal2, x=-11.0, y=0, z=12.2, outline=False))
+    # scrap heap: plates, a wheel, a pipe, a barrel
+    m.add(prism_y([(-7.8, 5.8), (-1.6, 5.8), (-3.2, 9.0), (-6.6, 8.2)], 0.8, 4.8, P.metal))
+    m.add(cyl_between((-6.8, 3.6, 8.8), (-5.4, 3.0, 9.4), 2.1, 10, P.tire))
+    m.add(beam((-8.0, 1.4, 7.0), (-1.0, 4.6, 9.6), 0.8, 0.8, P.rust3))
+    m.add(prism_y([(-4.6, 6.0), (-1.4, 6.6), (-1.8, 9.8), (-3.8, 9.2)], 3.2, 3.8, P.blue))
+    # crane: post behind the cab, boom over the roof, claw on a cable
+    m.add(cylinder(2.0, 3.2, 10, P.gun, x=-2.0, y=-2.6, z=5.8))
+    m.add(box_at(-3.2, -3.8, 9.0, -0.8, -1.4, 13.4, P.hazard))
+    boom0, elbow, tip = (-2.0, -2.6, 13.0), (5.6, -1.2, 18.2), (13.6, 0.0, 14.6)
+    m.add(beam(boom0, elbow, 1.5, 1.5, P.hazard))
+    m.add(beam(elbow, tip, 1.2, 1.2, P.hazard))
+    m.add(cyl_between((-0.6, -2.4, 10.4), (3.8, -1.6, 15.8), 0.5, 6, P.metal2, outline=False))
+    m.add(cyl_between(tip, (13.8, 0.0, 9.6), 0.3, 5, P.black, outline=False))
+    m.add(cylinder(1.1, 1.2, 8, P.gun, x=13.8, y=0.0, z=8.6))
+    for k in range(3):
+        a = k * math.tau / 3 + 0.5
+        cx, cy = 13.8 + math.cos(a) * 2.4, math.sin(a) * 2.4
+        m.add(beam((13.8, 0.0, 8.8), (cx, cy, 7.2), 0.7, 0.7, P.metal2))
+        m.add(beam((cx, cy, 7.2), (13.8 + math.cos(a) * 1.0, math.sin(a) * 1.0, 5.0), 0.6, 0.6,
+                   P.metal2))
+    m.add(_stack(2.4, 4.8, 5.8, 7.6, P, 0.8))
+    return UnitModel(body=m, muzzle=(13.8, 6.0))
+
+
 def _light_tank(f, P) -> UnitModel:
     """Raiders' light tank (section 117): a short tracked hull under welded scrap, a round
     turret with a stubby autocannon in a cooling jacket and its shell drum on the side."""
@@ -4351,6 +4447,8 @@ _UNIT_BUILDERS = {
     "speed_boat": _speed_boat,
     "flame_tank": _flame_tank,
     "light_tank": _light_tank,
+    "minelayer": _minelayer,
+    "scavenger": _scavenger,
     "bulldozer": _bulldozer,
     "harvester": _harvester,
     "soldier": lambda f, P: _infantry(f, P, "soldier"),

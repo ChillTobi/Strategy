@@ -796,6 +796,10 @@ class UnitDef:
     heal_rate: float = 0.0       # hp / s
     heal_range: float = 0.0      # tiles
     cargo_capacity: int = 0      # harvester oil capacity
+    #: takes oil out of wrecks (and loose barrels), never from rigs or fields (the
+    #: Scavenger, section 132)
+    scavenges: bool = False
+    land_mines: int = 0          # land mines on board (the Minelayer, section 132)
     flying: bool = False
     #: not hindered by a sandstorm (full sight): the Sand Mutant
     storm_immune: bool = False
@@ -1185,6 +1189,20 @@ MINE_STOCK = 3                  # mines a Corvette carries; it reloads at an own
 MINE_MAX_PER_SHIP = MINE_STOCK  # (old name)
 MINE_RELOAD_TIME = 2.5          # s per mine while it lies at the Main Dock
 MINE_COOLDOWN = 3.0              # s between two mines of one corvette
+# -- land mines and wrecks (ARCHITECTURE.md section 132) ----------------------------
+LAND_MINE_DAMAGE = 300.0         # blast on every ground unit in range (half at the rim)
+LAND_MINE_BLAST = 1.5            # tiles, to the unit's hull
+LAND_MINE_TRIGGER = 0.4          # tiles: an enemy ground unit this close sets it off
+LAND_MINE_COOLDOWN = 1.5         # s between two mines of one Minelayer
+LAND_MINE_GAP = 1.0              # tiles between two mines of a side
+LAND_MINE_RELOAD_TIME = 2.0      # s per mine on the pad of a Repair Station
+LAND_MINE_RELOAD_COST = 60       # oil per mine
+WRECK_OIL_SHARE = 0.20           # of the price of a destroyed vehicle / aircraft
+WRECK_MIN_OIL = 30
+WRECK_LIFE = 90.0                # s until a wreck has burnt out (nothing left to take)
+SALVAGE_RATE = 60.0              # oil / s a Scavenger pumps out of a wreck
+SALVAGE_REACH = 1.2              # tiles
+SALVAGE_SEEK = 14.0              # tiles around itself / its last wreck it looks for more
 # -- naval update 3 (ARCHITECTURE.md section 69) ----------------------------------
 MINE_RELOAD_COST = 500           # oil per mine reloaded at the Main Dock (waits without oil)
 #: the Corvette's module (``Unit.ship_module``): "mining" (mines) or "aux" (a tank on deck)

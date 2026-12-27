@@ -444,6 +444,9 @@ class World(StormMixin, BridgeMixin):
         # naval update 2 (section 51): laid sea mines {id, owner, x, y, t0, ship, rev{pid: until}}
         self.mines: List[dict] = []
         self._mine_id = 1
+        #: section 132: wrecks with oil {id, x, y, oil, max, t0, seen: [pid], no: [unit id]}
+        self.wrecks: List[dict] = []
+        self._wreck_id = 1
         #: sniper artillery marks: dicts with "id", "pid", "sniper" (unit id),
         #: "x", "y", "radius" (px), "placed" and "until" (world time; marks
         #: stay, ``until`` is ``placed + MARK_PERMANENT``; section 13)
@@ -2443,6 +2446,10 @@ class World(StormMixin, BridgeMixin):
             b = self.barrel_at(x, y, pid)
             if b is not None:
                 self.cmd_collect_barrel(ids_of("collect"), b["id"])
+            else:
+                q = self.wreck_at(x, y, pid)
+                if q is not None:
+                    self.cmd_salvage(ids_of("collect"), q["id"])
         if plan.get("take_uranium"):
             src = self._uranium_source(pid, target, x, y)
             if src is not None:
@@ -2618,7 +2625,7 @@ class World(StormMixin, BridgeMixin):
         if rig is None or rig.kind != "building" or rig.role != "oil_rig":
             return
         for u in self._units(harvester_ids):
-            if u.defn.can_harvest and u.owner == rig.owner:
+            if u.defn.can_harvest and not u.defn.scavenges and u.owner == rig.owner:
                 u.harvest_rig(self, rig)
 
     def cmd_heal(self, medic_ids, target_id: int) -> None:
@@ -3498,7 +3505,7 @@ class World(StormMixin, BridgeMixin):
             if not gunship.cmd_land(self, g, back=back):
                 self.emit("cannot_move", pid=g.owner, id=g.id, ids=[g.id],
                           reason="No airfield to land on")
-        self.cmd_mine_reload([u.id for u in self._units(ids) if u.defn.naval])
+        self.cmd_mine_reload([u.id for u in self._units(ids) if u.lays_mines])
         for u in self._airworthy([u for u in self._units(ids) if not u.landed and u.is_air]):
             if u.landed or u.order == "rearm" or u.has_cargo or not u.needs_rearm(self):
                 continue
@@ -4380,7 +4387,7 @@ class World(StormMixin, BridgeMixin):
             if not self.repair_usable(st, u):
                 continue
             full = u.hp >= u.max_hp - 1e-6
-            if full and not park:
+            if full and not park and not u.wants_land_mines:
                 continue
             self._start_repair(u, st, None if full else (u.x, u.y))
             u.repair_park = full
@@ -8199,6 +8206,12 @@ class World(StormMixin, BridgeMixin):
                 if hv:
                     plan["collect"] = hv
                     units = [u for u in units if u not in hv]
+        if self.wrecks and x is not None and y is not None and not plan.get("collect") \
+                and target is None and self.wreck_at(x, y, pid) is not None:
+            sc = [u for u in units if u.defn.scavenges]     # Scavengers: strip the wreck
+            if sc:
+                plan["collect"] = sc
+                units = [u for u in units if u not in sc]
         if x is not None and y is not None and (target is None or target.owner != pid):
             # fortified artillery: a right-click into an own sniper mark bombards it
             arty, _mark = self._bombarding(units, x, y)
@@ -8252,7 +8265,7 @@ class World(StormMixin, BridgeMixin):
                     plan["garrison"] = inf              # a free fortified ruin (section 22)
                     rest = [u for u in rest if u not in inf]
                 # harvesters on a shallow oil field: scoop it (section 14)
-                hv = [u for u in rest if u.defn.can_harvest]
+                hv = [u for u in rest if u.defn.can_harvest and not u.defn.scavenges]
                 f = self.field_at_px(x, y) if hv else None
                 if f is not None and (any(self.field_scoopable(f.id, h) for h in hv) or (
                         self.field_rig(f.id) is not None
@@ -8315,7 +8328,7 @@ class World(StormMixin, BridgeMixin):
                         plan["garrison"] = plan.get("garrison", []) + dz[:1]
                         rest = [u for u in rest if u not in dz[:1]]
             if target.role == "oil_rig" and target.complete:
-                hv = [u for u in rest if u.defn.can_harvest]
+                hv = [u for u in rest if u.defn.can_harvest and not u.defn.scavenges]
                 if hv:
                     plan["harvest"] = hv
                     rest = [u for u in rest if u not in hv]
@@ -9305,6 +9318,8 @@ class World(StormMixin, BridgeMixin):
                   **({"burnt": True} if burnt else {}))
         self.entities.pop(e.id, None)
         self._buckets_dirty = True
+        if e.kind == "unit":
+            self._leave_wreck(e)
         if e.kind == "building":
             self._refresh_docks()
         elif blast and e.defn.blast is not None and e.cargo > 0.0 and e.carried_by is None:
@@ -9802,6 +9817,8 @@ class World(StormMixin, BridgeMixin):
     def can_lay_mine(self, u: Unit) -> Tuple[bool, str]:
         if "mine" not in u.defn.abilities:
             return False, "This ship cannot lay mines"
+        if u.defn.land_mines:
+            return self._can_lay_land_mine(u)
         if u.ship_module != "mining":
             return False, "Auxiliary module: no mines - switch to Mining at a Main Dock"
         if not self.ability_unlocked(u.owner, u.role, "mine"):
@@ -9810,6 +9827,23 @@ class World(StormMixin, BridgeMixin):
             return False, "Out of mines - RELOAD at the Main Dock"
         if u.mine_cd > 0.0:
             return False, f"Next mine in {u.mine_cd:.0f} s"
+        return True, ""
+
+    def _can_lay_land_mine(self, u: Unit) -> Tuple[bool, str]:
+        """Section 132: the Minelayer, where it stands."""
+        if u.mines <= 0:
+            return False, "Out of mines - RELOAD at a repair station"
+        if u.mine_cd > 0.0:
+            return False, f"Next mine in {u.mine_cd:.1f} s"
+        tx, ty = u.tile()
+        if (u.carried_by is not None or not self.map.in_bounds(tx, ty)
+                or self.map.tile(tx, ty) == WATER
+                or self.building_grid[ty * self.map.width + tx]):
+            return False, "Cannot lay a mine here"
+        gap = data.LAND_MINE_GAP * TILE
+        if any(m.get("land") and self.allied(m["owner"], u.owner)
+               and math.hypot(m["x"] - u.x, m["y"] - u.y) < gap for m in self.mines):
+            return False, "Too close to another mine"
         return True, ""
 
     def cmd_lay_mine(self, ids) -> int:
@@ -9823,12 +9857,14 @@ class World(StormMixin, BridgeMixin):
                     self.emit("cannot_build", pid=u.owner, reason=reason)
                 continue
             self.mines.append({"id": self._mine_id, "owner": u.owner, "x": u.x, "y": u.y,
-                               "t0": self.time, "ship": u.id, "rev": {}})
+                               "t0": self.time, "ship": u.id, "rev": {},
+                               **({"land": True} if u.defn.land_mines else {})})
             self._mine_id += 1
-            u.mine_cd = data.MINE_COOLDOWN
+            u.mine_cd = data.LAND_MINE_COOLDOWN if u.defn.land_mines else data.MINE_COOLDOWN
             u.mines -= 1
             u.mine_rl = 0.0
-            self.emit("mine_laid", pid=u.owner, id=u.id, x=u.x, y=u.y)
+            self.emit("mine_laid", pid=u.owner, id=u.id, x=u.x, y=u.y,
+                      **({"land": True} if u.defn.land_mines else {}))
             if u.mines <= 0:
                 self.emit("mines_empty", pid=u.owner, id=u.id, x=u.x, y=u.y)
             n += 1
@@ -9839,7 +9875,16 @@ class World(StormMixin, BridgeMixin):
         every ``MINE_RELOAD_TIME`` s while they lie within its reach).  Returns the
         number of ships sent."""
         n = 0
-        for u in self._units(ids):
+        for u in self._mobile(self._units(ids)):
+            if u.wants_land_mines and not u.parked:     # section 132: to a repair station
+                st = min((b for b in self.entities.values() if self.repair_usable(b, u)),
+                         key=lambda b: (math.hypot(b.x - u.x, b.y - u.y), b.id), default=None)
+                if st is None:
+                    self.emit("cannot_build", pid=u.owner, reason="No repair station to reload at")
+                    continue
+                self._start_repair(u, st, (u.x, u.y))
+                n += 1
+                continue
             if (not u.defn.naval or "mine" not in u.defn.abilities
                     or u.ship_module != "mining"
                     or u.mines >= data.MINE_STOCK or self.at_harbor(u)):
@@ -9874,13 +9919,15 @@ class World(StormMixin, BridgeMixin):
     def _update_mines(self) -> None:
         """Armed mines have a proximity fuse: an enemy ship whose hull comes within
         ``MINE_TRIGGER`` sets one off (any ship in the blast is hurt)."""
+        if any(m.get("land") for m in self.mines):
+            self._update_land_mines()
         arm = data.MINE_ARM_TIME
         trig = data.MINE_TRIGGER * TILE
         blast = data.MINE_BLAST * TILE
         hull = 32.0                     # more than the largest ship's radius
         keep = []
         for m in self.mines:
-            if self.time - m["t0"] < arm:
+            if m.get("land") or self.time - m["t0"] < arm:
                 keep.append(m)
                 continue
             hit = False
@@ -9906,6 +9953,36 @@ class World(StormMixin, BridgeMixin):
                     self.damage(e, data.MINE_DAMAGE * (1.0 - 0.5 * min(1.0, d / blast)),
                                 by_pid=m["owner"])
         self.mines = keep
+
+    def _update_land_mines(self) -> None:
+        """Section 132: an armed land mine blows under the first enemy ground unit and hurts
+        every ground unit around it (own ones too)."""
+        blast = data.LAND_MINE_BLAST * TILE
+        hull = 32.0
+
+        def ground(e) -> bool:
+            return (e.kind == "unit" and e.alive and not e.defn.naval and not e.air_layer
+                    and e.z < 4.0 and e.carried_by is None and not e.defn.is_object)
+        for m in list(self.mines):
+            if not m.get("land"):
+                continue
+            if self.time - m["t0"] < data.MINE_ARM_TIME or not any(
+                    ground(e) and self.hostile(e.owner, m["owner"])
+                    and math.hypot(e.x - m["x"], e.y - m["y"]) - e.radius
+                    <= data.LAND_MINE_TRIGGER * TILE
+                    for e in self._query(m["x"], m["y"], data.LAND_MINE_TRIGGER * TILE + hull)):
+                for k in [k for k, v in m["rev"].items() if v <= self.time]:
+                    del m["rev"][k]
+                continue
+            self.mines.remove(m)
+            self.emit("mine_blast", pid=m["owner"], x=m["x"], y=m["y"], radius=blast, land=True)
+            self.emit("explosion", x=m["x"], y=m["y"], z=0.0, size="medium", air=False)
+            for e in self.entities_in_radius(m["x"], m["y"], blast + hull):
+                if ground(e):
+                    d = max(0.0, math.hypot(e.x - m["x"], e.y - m["y"]) - e.radius)
+                    if d <= blast:
+                        self.damage(e, data.LAND_MINE_DAMAGE * (1.0 - 0.5 * d / blast),
+                                    by_pid=m["owner"])
 
     def _scanner_sees(self, entity: Entity, pid: int) -> bool:
         """Does a recon scanner box of ``pid`` lie close enough to spot a submarine?"""
@@ -10098,13 +10175,21 @@ class World(StormMixin, BridgeMixin):
             u.rig_id = u.field_id = u.refinery_id = None
             u.scoop_pos = None
             return
-        best = self.rig_for(u, exclude)
+        if u.defn.scavenges:
+            # section 132: the next wreck around here or around its last one
+            q = self.wreck_for(u)
+            if q is not None:
+                u.salvage(self, q)
+                return
+            u.rig_id = None
+        best = self.rig_for(u, exclude) if not u.defn.scavenges else None
         if best is not None:
             u.harvest_rig(self, best)
             return
         # no rig: the nearest shallow field with surface oil left (section 14;
         # only worth it with a refinery to bring the oil to)
-        field = (self.field_for(u) if self.nearest_refinery(u.owner, u.x, u.y) is not None
+        field = (self.field_for(u) if not u.defn.scavenges
+                 and self.nearest_refinery(u.owner, u.x, u.y) is not None
                  else None)
         if field is not None:
             u.harvest_field(self, field, auto=True)
@@ -10335,7 +10420,8 @@ class World(StormMixin, BridgeMixin):
         they work the rig instead.  Refused (deep field, surface oil gone,
         an enemy rig): one ``cannot_move`` with the reason.  Returns the
         number of harvesters ordered."""
-        units = [u for u in self._units(harvester_ids) if u.defn.can_harvest]
+        units = [u for u in self._units(harvester_ids)
+                 if u.defn.can_harvest and not u.defn.scavenges]
         if not units:
             return 0
         f = self.oil_field(field_id)
@@ -10560,6 +10646,8 @@ class World(StormMixin, BridgeMixin):
             self.projectiles = [p for p in self.projectiles if p.alive]
         if self.barrels:
             self._update_barrels(dt, ev0)
+        if self.wrecks:
+            self._update_wrecks()
         if self.bridges:
             self._update_bridges(dt)
         if self.tick % FOG_EVERY == 0:
@@ -10606,6 +10694,84 @@ class World(StormMixin, BridgeMixin):
         if hv:
             self.cmd_move(hv, b["x"], b["y"])
         return len(hv)
+
+    # -- wrecks (ARCHITECTURE.md section 132) --------------------------------
+    def _leave_wreck(self, u: Unit) -> None:
+        """A destroyed vehicle or aircraft leaves a wreck with ``WRECK_OIL_SHARE`` of its
+        price in oil (none on water, none from ships, soldiers and boxes)."""
+        d = u.defn
+        tx, ty = int(u.x // TILE), int(u.y // TILE)
+        if (d.category not in ("vehicle", "air") or d.naval or not self.map.in_bounds(tx, ty)
+                or self.map.tile(tx, ty) == WATER):
+            return
+        oil = float(max(data.WRECK_MIN_OIL, int(d.cost * data.WRECK_OIL_SHARE / 10.0) * 10))
+        q = {"id": self._wreck_id, "x": u.x, "y": u.y, "oil": oil, "max": oil,
+             "t0": self.time, "seen": [], "no": []}
+        self._wreck_id += 1
+        self.wrecks.append(q)
+        self._see_wreck(q)
+
+    def _see_wreck(self, q: dict) -> None:
+        tx, ty = int(q["x"] // TILE), int(q["y"] // TILE)
+        for p in self.players:
+            if p.id not in q["seen"] and self.tile_visible(p.id, tx, ty):
+                q["seen"].append(p.id)
+
+    def _update_wrecks(self) -> None:
+        self.wrecks = [q for q in self.wrecks
+                       if q["oil"] >= 1.0 and self.time - q["t0"] < data.WRECK_LIFE]
+        if self.tick % FOG_EVERY == 0:
+            for q in self.wrecks:
+                if len(q["seen"]) < len(self.players):
+                    self._see_wreck(q)
+
+    def wreck(self, wid: Optional[int]) -> Optional[dict]:
+        return next((q for q in self.wrecks if q["id"] == wid), None) if wid is not None else None
+
+    def wreck_at(self, x: float, y: float, pid: int, r: float = 26.0) -> Optional[dict]:
+        """The wreck with oil within ``r`` px of (x, y) that ``pid`` has seen."""
+        best, bd = None, r
+        for q in self.wrecks:
+            d = math.hypot(q["x"] - x, q["y"] - y)
+            if d <= bd and pid in q["seen"]:
+                best, bd = q, d
+        return best
+
+    def wreck_for(self, u: Unit, radius: float = data.SALVAGE_SEEK) -> Optional[dict]:
+        """The nearest seen wreck around Scavenger ``u`` or its last wreck that it can reach
+        and no other Scavenger works on."""
+        spots = [(u.x, u.y)] + ([u.salvage_pos] if u.salvage_pos else [])
+        near = [q for q in self.wrecks if u.owner in q["seen"] and u.id not in q["no"]
+                and any(math.hypot(q["x"] - x, q["y"] - y) <= radius * TILE for x, y in spots)]
+        if not near:
+            return None
+        taken = {e.wreck_id for e in self.entities.values()
+                 if e.kind == "unit" and e is not u and e.alive and e.defn.scavenges
+                 and self.allied(e.owner, u.owner) and e.order == "harvest"}
+        comp = self.ground_comp_at(u.x, u.y)
+        near = [q for q in near if q["id"] not in taken
+                and (not comp or self.ground_comp_at(q["x"], q["y"]) == comp)]
+        return min(near, key=lambda q: (math.hypot(q["x"] - u.x, q["y"] - u.y), q["id"]),
+                   default=None)
+
+    def cmd_salvage(self, ids, wreck_id: int) -> int:
+        """Send Scavengers to a wreck; afterwards they go on with others near it."""
+        q = self.wreck(wreck_id)
+        n = 0
+        for u in self._units(ids) if q is not None else ():
+            if u.defn.scavenges:
+                u.clear_orders(self)
+                u.salvage(self, q)
+                n += 1
+        return n
+
+    def take_wreck_oil(self, u: Unit, q: dict, dt: float) -> None:
+        amt = min(data.SALVAGE_RATE * dt, q["oil"], u.defn.cargo_capacity - u.cargo)
+        q["oil"] -= amt
+        u.cargo += amt
+        if q["oil"] < 1.0 and q in self.wrecks:
+            self.wrecks.remove(q)
+            self.emit("wreck_salvaged", pid=u.owner, id=u.id, x=q["x"], y=q["y"], oil=q["max"])
 
     def damage_barrels(self, x: float, y: float, radius: float, amount: float,
                        delay: float = 0.05) -> None:
@@ -11013,7 +11179,7 @@ class World(StormMixin, BridgeMixin):
             return 0.0
         if u.order == "build" and not u.moving and not u.path_pending:
             return 0.0      # a working bulldozer holds its spot at the site
-        if u.dock_id is not None and u.repair_state in ("repairing", "no_oil", "no_power", "parked"):
+        if u.dock_id is not None and u.repair_state in ("repairing", "no_oil", "no_power", "parked", "loading_mines"):
             return 0.0      # a unit on the repair pad holds its spot
         if u.fortify_state:
             return 0.0      # dug in: fortified / deploying units do not budge
@@ -11106,6 +11272,8 @@ class World(StormMixin, BridgeMixin):
             "reveals": [dict(r) for r in self.reveals],
             "mines": [dict(m, rev={str(k): v for k, v in m["rev"].items()}) for m in self.mines],
             "mine_id": self._mine_id,
+            "wrecks": [dict(q, seen=list(q["seen"]), no=list(q["no"])) for q in self.wrecks],
+            "wreck_id": self._wreck_id,
             "marks": [dict(m) for m in self.marks],
             "barrels": [dict(b) for b in self.barrels],
             "charges": [dict(c) for c in self.charges],
@@ -11184,6 +11352,9 @@ class World(StormMixin, BridgeMixin):
         w.mines = [dict(m, rev={int(k): float(v) for k, v in m.get("rev", {}).items()})
                    for m in d.get("mines", [])]                      # (old saves: none)
         w._mine_id = int(d.get("mine_id", 1 + max((m["id"] for m in w.mines), default=0)))
+        w.wrecks = [dict(q, seen=list(q["seen"]), no=list(q["no"]))
+                    for q in d.get("wrecks", [])]                    # (old saves: none)
+        w._wreck_id = int(d.get("wreck_id", 1))
         w.marks = [dict(m) for m in d.get("marks", [])]
         w.barrels = [dict(b) for b in d.get("barrels", [])]       # (old saves: none)
         w.charges = [dict(c) for c in d.get("charges", [])]       # (old saves: none)
