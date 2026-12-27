@@ -85,8 +85,10 @@ def duel_hard():
 
     (seed 7 since the launcher comes after one upgrade, section 88: on seed 5 the
     Raiders' plane now drops nothing within the 20 minutes; seed 6 since the Fire Bomber
-    weighs the defences, section 89: on 5, 7 and 8 it turns back with its barrels)"""
-    return ContentDuel(6, "small", "hard", "hard").run(20)
+    weighs the defences, section 89: on 5, 7 and 8 it turns back with its barrels; seed 7
+    again since sections 123-129 changed the hard games: on seed 6 one side finishes the
+    20 minutes with a single flak tower)"""
+    return ContentDuel(7, "small", "hard", "hard").run(20)
 
 
 @pytest.fixture(scope="module")
