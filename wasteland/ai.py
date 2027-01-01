@@ -649,7 +649,7 @@ BOMBER_GAIN_MORE = 60.0
 BOMBER_STRAFE = 2.5
 #: a plane on its way turns back when the danger costs this many times what its run is worth (the
 #: flight and its refuel are paid for already)
-BOMBER_NERVE = 2.0
+BOMBER_NERVE = 4.0
 BOMBER_STATS = ("built", "lost", "gun_runs", "barrel_runs", "retreats")
 #: statistics (saved under "gunships")
 GUNSHIP_STATS = ("built", "lost", "sorties", "defences", "retreats", "first_t")

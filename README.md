@@ -1275,10 +1275,12 @@ On normal and hard the computer opponent now:
   Longbows fortify next to the base while enemy aircraft are about; one stays
   on guard once the enemy is known to fly, and from about 18 / 11 / 8 minutes in
   any case. Missing ones are trained for the job.
-* **flies Gunships** (Rust Raiders): it builds the Scrap Airfield (from about
-  20 / 13 / 10 minutes) and keeps one Fire Bomber and one Gunship (hard: two of each,
-  with a second airfield). Fire Bombers fly their runs over groups of vehicles and
-  soldiers they can see, or set an oil rig on fire. Gunships attack whoever
+* **flies Fire Bombers and Gunships** (Rust Raiders): it builds the Scrap Airfield
+  (from about 20 / 10 / 8 minutes) and keeps one (easy), three (normal) or five (hard)
+  Fire Bombers and one Gunship; on normal and hard the bombers come first. All
+  bombers that are ready attack together, some with BARRELS and some with a GUN
+  RUN, over groups of vehicles and soldiers they can see, oil rigs and other known
+  buildings. Gunships attack whoever
   attacks its base, else enemy buildings that are not too well defended
   against aircraft, and go home for repairs when shot up.
 * **deploys more artillery** at the front of its base (normal 2, hard 3).

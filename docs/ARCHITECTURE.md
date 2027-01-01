@@ -7308,3 +7308,25 @@ Tests: `tests/test_v131_blood.py`.
 * Both need a `repair_station` (`prereqs`).
 
 Tests: `tests/test_v132_field_crews.py`.
+
+## 133. AI: Fire Bombers in wings
+
+Before this the Raiders' AI mostly owned one Fire Bomber, and most of its ordered runs turned back on the way. Normal
+and hard only (`bomber_aim`); easy keeps its rules.
+
+* **Number.** `fire_bombers` is 3 on normal and 5 on hard, `airfield_after` 600 / 480 s, one Gunship each.
+  `_train_special` trains bombers before the Gunship, which waits for the first `BOMBER_SAVED`; these are saved for,
+  further ones come from spare oil. A lost one may be replaced after `BOMBER_GAP` s. `bomber_wait` is 0: known
+  buildings are targets at once.
+* **Wing.** When `_manage_fire_bombers` finds a run for a parked plane, every other plane that is parked, whole and
+  can pay its refuel starts with it. `_wingman` picks its line beside the leader's; every other wingman prefers the
+  guns (`BOMBER_STRAFE`). `_wing_share` divides the expected fire among the planes with a target within `BOMBER_WING`
+  tiles, so a wing dares more than one plane.
+* **On the way.** `_follow_run` turns back only when the danger costs `BOMBER_NERVE` times what the run is worth (the
+  flight and the refuel are paid for). A plane sent to strafe keeps to its guns when it takes a new aim.
+* **Rest of the load.** A plane in the air without a run takes any further one worth `BOMBER_GAIN_MORE`.
+* `fb_stats["gun_runs"]` / `["barrel_runs"]` count *ordered* runs; the event `bomber_run` is a run really flown.
+
+Flown runs per game on normal (12 duels of up to 30 minutes, the same maps): guns 0.1 -> 4.8, barrels 0.5 -> 6.7.
+
+Tests: `tests/test_v133_bomber_wings.py`.
