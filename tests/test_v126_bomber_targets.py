@@ -61,8 +61,7 @@ def fly(w, ai, seconds, until=lambda: False):
 
 def test_every_difficulty_has_the_switches_and_easy_stays_as_it_was():
     assert [PROFILES[d]["bomber_aim"] for d in ("easy", "normal", "hard")] == [False, True, True]
-    assert PROFILES["easy"]["bomber_wait"] >= PROFILES["normal"]["bomber_wait"] > \
-        PROFILES["hard"]["bomber_wait"]
+    assert [PROFILES[d]["bomber_wait"] for d in ("easy", "normal", "hard")] == [150.0, 0.0, 0.0]
     w, ai, b, fx, fy = plane_and_enemy("easy")
     rig_at(w, ai, fx, fy)
     assert ai._fire_bomber_target(b, False) is None                 # groups in sight only
@@ -73,15 +72,17 @@ def test_every_difficulty_has_the_switches_and_easy_stays_as_it_was():
     assert b.gs_run == "barrels"
 
 
-def test_a_known_oil_rig_is_a_target_at_once_on_hard_and_after_a_while_on_normal():
+def test_a_known_oil_rig_is_a_target_at_once_or_after_the_wait():
     w, ai, b, fx, fy = plane_and_enemy("hard")
     r = rig_at(w, ai, fx, fy)
     x, y, _ang, kind = ai._fire_bomber_target(b, False)
     assert kind == "barrels" and math.hypot(x - r.x, y - r.y) < TILE
     w, ai, b, fx, fy = plane_and_enemy("normal")
     rig_at(w, ai, fx, fy)
+    assert ai._fire_bomber_target(b, False) is not None             # (since section 133)
+    ai.prof = dict(ai.prof, bomber_wait=90.0)
     assert ai._fire_bomber_target(b, False) is None
-    ai.fb_wait_t = ai.time - PROFILES["normal"]["bomber_wait"]
+    ai.fb_wait_t = ai.time - 90.0
     assert ai._fire_bomber_target(b, False) is not None
 
 

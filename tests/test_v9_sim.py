@@ -92,13 +92,13 @@ def test_buggy_is_raiders_only_and_the_patrol_jeep_coalition_only():
     # the Raiders' Dune Buggy is unchanged
     rb = data.unit_def("raiders", "buggy")
     assert rb.name == "Dune Buggy" and rb.weapons == ("buggy_mg",) and rb.troop_capacity == 0
-    assert rb.cost == 300 and rb.hp == round(180 * 0.85)     # 300 since section 83
+    assert rb.cost == 250 and rb.hp == round(180 * 0.85)     # 250 since section 130
 
 
 def test_patrol_jeep_stats():
     d = data.unit_def("coalition", "patrol_jeep")
     assert d.name == "Patrol Jeep" and d.category == "vehicle" and d.armor == "light"
-    assert d.cost == 450 and d.hp == 220 and d.speed == 112
+    assert d.cost == 350 and d.hp == 220 and d.speed == 112
     assert d.speed < data.unit_def("raiders", "buggy").speed
     assert d.speed < data.unit_def("coalition", "buggy").speed
     assert d.produced_at == ("vehicle_factory",) and d.prereqs == ()
