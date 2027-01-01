@@ -1666,6 +1666,7 @@ class Sidebar:
         self._multi_compact = False
         self._produce_compact = False
         multi_cols, multi_min_h = 2, 34
+        produce_gap = 6
         if mode == "produce":
             # a small window: the compact header keeps the buttons clickable
             n = len(subj.defn.produces) + len(subj.defn.researches)
@@ -1677,6 +1678,16 @@ class Sidebar:
                                                 bottom - PRODUCE_STRIP_H) == 2:
                 # whole names: the compact header rather than a third column
                 self._produce_compact = True
+            elif cols == 3:
+                # a long menu: if a name is too long for a third of the width, two columns of
+                # lower buttons, closer together - as long as they stay clickable
+                rows = (n + 1) // 2
+                room = bottom - PRODUCE_STRIP_H - r.y - HEADER_COMPACT_H - 4
+                third = self._grid(1, top, bottom, cols=3)[0].w
+                names = [data.unit_def(subj.faction, ro).name for ro in subj.defn.produces]
+                if (room - 4 * (rows - 1)) / rows >= 32 and not all(
+                        _label_fit(name, third - 8) for name in names):
+                    self._produce_compact, produce_gap = True, 4
         if mode == "multi":
             n_types = len({e.role for e in subj})
             self._multi_compact, multi_cols, multi_min_h = self._multi_layout(n_types, bottom)
@@ -1694,10 +1705,10 @@ class Sidebar:
             roles = list(subj.defn.produces)
             ups = list(subj.defn.researches)
             n = len(roles) + len(ups)
-            cols = self._produce_cols(n, top, bottom - PRODUCE_STRIP_H)
+            cols = 2 if produce_gap < 6 else self._produce_cols(n, top, bottom - PRODUCE_STRIP_H)
             rows = max(1, (n + cols - 1) // cols)
-            fit = (bottom - PRODUCE_STRIP_H - top - 6 * (rows - 1)) // rows
-            rects = self._grid(n, top, bottom - PRODUCE_STRIP_H, cols=cols,
+            fit = (bottom - PRODUCE_STRIP_H - top - produce_gap * (rows - 1)) // rows
+            rects = self._grid(n, top, bottom - PRODUCE_STRIP_H, cols=cols, gap=produce_gap,
                                min_h=max(24, min(40, fit)))
             self.buttons = [ActionButton(rc, "train", ro, subj.faction, i)
                             for i, (rc, ro) in enumerate(zip(rects, roles))]
