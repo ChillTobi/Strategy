@@ -647,6 +647,9 @@ BOMBER_COVER = 0.6
 #: every other wingman prefers the guns this much
 BOMBER_GAIN_MORE = 60.0
 BOMBER_STRAFE = 2.5
+#: a plane on its way turns back when the danger costs this many times what its run is worth (the
+#: flight and its refuel are paid for already)
+BOMBER_NERVE = 2.0
 BOMBER_STATS = ("built", "lost", "gun_runs", "barrel_runs", "retreats")
 #: statistics (saved under "gunships")
 GUNSHIP_STATS = ("built", "lost", "sorties", "defences", "retreats", "first_t")
@@ -7721,7 +7724,8 @@ class AIController:
         is gone."""
         return u.defn.cost * max(0.0, min(1.0, risk) ** 2 - min(1.0, back) ** 2)
 
-    def _best_run(self, u, threatened: bool, near=None, ahead: bool = False) -> tuple:
+    def _best_run(self, u, threatened: bool, near=None, ahead: bool = False,
+                  kinds=gunship.RUN_KINDS) -> tuple:
         """``(run, damage)``: the run ``(x, y, angle, kind)`` that pays most, the danger for
         the plane taken off, and the damage in oil to expect; ``(None, 0.0)``: none pays.
         ``near``: the target of a plane on its way, only what lies about there and can be hit
@@ -7734,7 +7738,7 @@ class AIController:
         bx, by = self._base_centre()
         back = 0.0 if parked else self._back_risk(u, guns)
         best, bests, bestd = None, 0.0, 0.0
-        for kind in gunship.RUN_KINDS:
+        for kind in kinds:
             if gunship.load_of(u, kind) <= 0:
                 continue
             marks = self._run_marks(u, kind)
@@ -7787,7 +7791,9 @@ class AIController:
         harm = self._run_harm(u, u.gs_run, x, y, u.gs_run_dir, self._run_marks(u, u.gs_run))[0]
         if u.gs_run == "barrels" and self._burns_own(u, x, y, u.gs_run_dir, self._own_ground(u)):
             harm = 0.0
-        run, more = self._best_run(u, threatened, (x, y))
+        # (one sent to strafe does not change to its barrels on the way, section 133)
+        run, more = self._best_run(u, threatened, (x, y), kinds=(
+            "guns",) if u.gs_run == "guns" else gunship.RUN_KINDS)
         if run is not None and more >= harm and _dist(run[0], run[1], x, y) > TILE:
             self._fly_run(u, run, more)
             return
@@ -7800,7 +7806,7 @@ class AIController:
             guns = self._route_guns(u)
             if self._plane_price(u, self._route_risk(u, x, y, u.gs_run_dir, u.gs_run, guns) *
                                  self._wing_share(u, x, y),
-                                 self._back_risk(u, guns)) > max(harm, goal[2]):
+                                 self._back_risk(u, guns)) > BOMBER_NERVE * max(harm, goal[2]):
                 w.cmd_rearm([u.id])
                 self.fb_backs += 1
                 self.fb_rest_t = self.time + min(BOMBER_REST[1], BOMBER_REST[0] * self.fb_backs)

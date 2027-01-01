@@ -83,3 +83,30 @@ def test_normal_and_hard_keep_several_and_buy_them_before_the_gunship():
     w.players[1].oil = 5000.0
     assert ai._train_fire_bomber(0, False, none, pick)
     assert [q["role"] for q in af.queue] == ["bomber"]
+
+
+def on_its_way(kind, risk):
+    """A plane ordered onto the group in sight; ``risk``: what the flight is reckoned to cost."""
+    w, ai, planes = wing("normal", 1)
+    b = planes[0]
+    fx, fy = w.map.width * TILE / 2, w.map.height * TILE / 2
+    b.gs_state, b.x, b.y, b.z, b.angle = gunship.AIR, fx - 18 * TILE, fy, 40.0, 0.0
+    assert w.cmd_bomber_run([b.id], kind, fx, fy, 0.0)
+    ai._plane_price = lambda u, risk_, back=0.0: risk
+    return w, ai, b
+
+
+def test_a_plane_sent_to_strafe_does_not_change_to_its_barrels():
+    w, ai, b = on_its_way("guns", 0.0)
+    ai._follow_run(b, False)
+    assert b.gs_run == "guns"
+
+
+def test_a_plane_on_its_way_turns_back_only_for_a_danger_far_beyond_its_target():
+    w, ai, b = on_its_way("barrels", 0.0)
+    ai._best_run = lambda *a, **k: (None, 0.0)
+    ai.fb_goals[b.id] = [*b.gs_run_pos, 5000.0]
+    for share, flies in ((0.9, True), (1.1, False)):
+        ai._plane_price = lambda u, risk, back=0.0: share * rules.BOMBER_NERVE * 5000.0
+        ai._follow_run(b, False)
+        assert bool(b.gs_run) == flies
