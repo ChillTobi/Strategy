@@ -56,6 +56,7 @@ def test_only_the_raiders_plan_an_airfield_once_it_is_due():
 
 def test_it_trains_a_gunship_and_flies_it_over_an_enemy_building():
     w, ai, hq = raider_ai()
+    ai.prof = dict(ai.prof, fire_bombers=0)     # (they come first since section 133)
     w.spawn_building(1, "airfield", hq.tx - 1, hq.ty + 14)
     foe = [b for b in w.buildings_of(0)][0]
     ref = w.spawn_building(0, "refinery", foe.tx, foe.ty + 6)

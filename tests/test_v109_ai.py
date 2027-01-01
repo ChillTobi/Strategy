@@ -600,6 +600,7 @@ def test_all_in_on_an_island_never_saves_for_a_gunship():
         w.spawn_unit(1, "soldier", T(6 + i), T(32))
     w.time = ai.prof["airfield_after"] + 3000.0
     ai.broke_t = w.time - 1000.0
+    ai.prof = dict(ai.prof, fire_bombers=0)     # (else it waits for these, section 133)
     assert ai._train_gunship(0, False, lambda r: 0, lambda r: w.buildings_of(1)[-1])
     n = len(w.units_of(1))
     play(w, [ai], 60.0)

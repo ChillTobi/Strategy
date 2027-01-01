@@ -221,8 +221,8 @@ PROFILES: Dict[str, dict] = {
         lift_reinforce=True, lift_evacuate=False, lift_commando=False,
         boats=2, harbor_after=480.0,
         warships=3, navy_after=330.0, navy_save=60.0, warship_gap=240.0, navy_reach=True, sea_mines=3, land_mines=5, scavengers=1,
-        navy_shared=40.0, gunships=1, fire_bombers=1, airfield_after=780.0, gunship_hp=0.6,
-        bomber_aim=True, bomber_wait=90.0,
+        navy_shared=40.0, gunships=1, fire_bombers=3, airfield_after=600.0, gunship_hp=0.6,
+        bomber_aim=True, bomber_wait=0.0,
         navy_sweep=True, outposts=1, aa_posts=2, aa_after=660.0,
         convoy_escorts=1, convoy_always=False,
         aux_corvettes=1, aux_after=0.0, aux_train=True, aux_spare=False,
@@ -269,7 +269,7 @@ PROFILES: Dict[str, dict] = {
         lift_reinforce=True, lift_evacuate=True, lift_commando=True,
         boats=3, harbor_after=360.0,
         warships=5, navy_after=300.0, navy_save=60.0, warship_gap=150.0, navy_reach=True, sea_mines=6, land_mines=10, scavengers=2,
-        navy_shared=40.0, gunships=2, fire_bombers=2, airfield_after=600.0, gunship_hp=0.6,
+        navy_shared=40.0, gunships=1, fire_bombers=5, airfield_after=480.0, gunship_hp=0.6,
         bomber_aim=True, bomber_wait=0.0,
         navy_sweep=True, outposts=1, aa_posts=3, aa_after=480.0,
         convoy_escorts=2, convoy_always=True,
@@ -636,6 +636,17 @@ BOMBER_BLIND = 4.0
 BOMBER_OWN = 2.2
 #: s the parked planes stay down after a turn-back, times the number in a row; at most
 BOMBER_REST = (90.0, 300.0)
+#: section 133: Fire Bombers saved for; s until a lost one is replaced
+BOMBER_SAVED = 2
+BOMBER_GAP = 30.0
+#: planes whose targets lie this close (tiles) attack together: every further one takes this
+#: share of a plane's fire
+BOMBER_WING = 9.0
+BOMBER_COVER = 0.6
+#: least damage (oil) of a wingman's run and of a further run with what is left of the load;
+#: every other wingman prefers the guns this much
+BOMBER_GAIN_MORE = 60.0
+BOMBER_STRAFE = 2.5
 BOMBER_STATS = ("built", "lost", "gun_runs", "barrel_runs", "retreats")
 #: statistics (saved under "gunships")
 GUNSHIP_STATS = ("built", "lost", "sorties", "defences", "retreats", "first_t")
@@ -1628,6 +1639,7 @@ class AIController:
         self.fb_stats = {k: 0 for k in BOMBER_STATS}
         self.fb_rest_t = 0.0                         # no take-off before
         self.fb_backs = 0                            # turned back since the last run flown
+        self.fb_wing = 0        # parked bombers that would start together (section 133)
         self.fb_goals: Dict[int, list] = {}          # section 126: plane id -> [x, y, worth]
         # --- section 61: sea oil (naval refinery, sea oil rigs, oil tankers) ---
         self.sea_fids: List[int] = []                # offshore fields pumped / planned (in order)
@@ -3682,6 +3694,10 @@ class AIController:
         # --- a Minelayer / Scavengers (section 132) ---
         if self._train_field_crew(combat, self.world.players[self.pid].oil - reserve, defending,
                                   queued, free_producer):
+            return True
+        # --- Fire Bombers before the gunship (section 133) ---
+        if self.prof["bomber_aim"] and \
+                self._train_fire_bomber(reserve, defending, queued, free_producer):
             return True
         # --- gunships (section 84) ---
         if self._train_gunship(reserve, defending, queued, free_producer):
@@ -7232,6 +7248,10 @@ class AIController:
         if want <= 0 or defending or not data.unit_available(self.faction, "gunship"):
             return False
         have = len(self._sync_gunships()) + queued("gunship")
+        if self.prof["bomber_aim"] and sum(
+                1 for u in self.world.units_of(self.pid) if u.alive and u.role == "bomber"
+                ) < min(BOMBER_SAVED, self.prof["fire_bombers"]) and data.unit_available(self.faction, "bomber"):
+            return False                # (section 133: first the cheaper planes)
         if have >= want or self.time < self.gs_next_t or \
                 not self._save_for_big(self.prof["airfield_after"]):
             return False
@@ -7250,7 +7270,8 @@ class AIController:
 
     # -- Fire Bombers (section 89) ------------------------------------------------
     def _train_fire_bomber(self, reserve, defending, queued, free_producer) -> bool:
-        """Keep ``fire_bombers`` Fire Bombers: the first one is saved for."""
+        """Keep ``fire_bombers`` Fire Bombers: the first one is saved for (section 133, normal
+        and hard: the first ``BOMBER_SAVED``)."""
         want = int(self.prof.get("fire_bombers", 0))
         if want <= 0 or defending or not data.unit_available(self.faction, "bomber"):
             return False
@@ -7264,8 +7285,9 @@ class AIController:
                 not self._plane_fits("bomber", queued):
             return False
         spare = self.world.players[self.pid].oil - reserve
-        if spare < ud.cost + (ud.gunship.refuel_cost if have else 0):
-            return have == 0            # save up for the first one
+        saved = BOMBER_SAVED if self.prof["bomber_aim"] else 1
+        if spare < ud.cost + (ud.gunship.refuel_cost if have >= saved else 0):
+            return have < saved         # save up for the first ones
         return bool(self.world.cmd_train(b.id, "bomber"))
 
     def _rescue_plane(self, u) -> None:
@@ -7294,7 +7316,8 @@ class AIController:
         lost = len(self.fb_ids - ids)
         if lost:
             self.fb_stats["lost"] += lost
-            self.fb_next_t = self.time + 2.0 * self.prof["heavy_gap"]
+            self.fb_next_t = self.time + (BOMBER_GAP if self.prof["bomber_aim"] else
+                                          2.0 * self.prof["heavy_gap"])
         self.fb_stats["built"] += len(ids - self.fb_ids)
         self.fb_ids = ids
         return planes
@@ -7656,6 +7679,37 @@ class AIController:
                 lost += dps * (px / u.defn.speed + BOMBER_SALVO)
         return lost / max(1.0, u.hp)
 
+    def _wing_share(self, u, x: float, y: float) -> float:
+        """Share of the enemy's fire ``u`` draws on a run at (x, y) with the planes that attack
+        about there, too (section 133); the parked ones that are ready start with it."""
+        mates = self.fb_wing if u.gs_state == gunship.PARKED else 0
+        for v in self.world.units_of(self.pid):
+            if v.id != u.id and v.alive and v.defn.bomber is not None and v.gs_run and \
+                    _dist(v.gs_run_pos[0], v.gs_run_pos[1], x, y) < BOMBER_WING * TILE:
+                mates += 1
+        return 1.0 / (1.0 + BOMBER_COVER * mates)
+
+    def _wingman(self, u, lead, i: int) -> Optional[tuple]:
+        """The run ``(run, damage)`` of a plane that starts with the ``lead`` run: beside its line
+        or along it.  Every other plane rather strafes with its guns."""
+        x, y, ang = lead[:3]
+        own, best, bests, bestd = self._own_ground(u), None, 0.0, 0.0
+        for kind in gunship.RUN_KINDS:
+            if gunship.load_of(u, kind) <= 0:
+                continue
+            marks = self._run_marks(u, kind)
+            for side in (0.0, 2.0, -2.0, 4.0, -4.0):
+                px = x - math.sin(ang) * side * TILE
+                py = y + math.cos(ang) * side * TILE
+                harm = self._run_harm(u, kind, px, py, ang, marks)[0]
+                worth = harm * (BOMBER_STRAFE if kind == "guns" and i % 2 else 1.0)
+                if harm < BOMBER_GAIN_MORE or worth <= bests or self.world.clamp_point(
+                        px, py) != (px, py) or (
+                        kind == "barrels" and self._burns_own(u, px, py, ang, own)):
+                    continue
+                best, bests, bestd = (px, py, ang, kind), worth, harm
+        return None if best is None else (best, bestd)
+
     def _back_risk(self, u, guns) -> float:
         """The danger ``u`` is in anyway, when it turns back at once."""
         return self._route_risk(u, u.x, u.y, u.angle, "barrels", guns, True)
@@ -7690,9 +7744,12 @@ class AIController:
                 if ahead and abs(angdiff(math.atan2(y - u.y, x - u.x), u.angle)) > BOMBER_TURN:
                     continue
                 home = threatened and _dist(x, y, bx, by) < 22 * TILE
-                least = (BOMBER_GAIN if parked else BOMBER_GAIN_AIR) * (0.5 if home else 1.0)
+                # (out already and the last line flown: the refuel is due anyway)
+                spent = not parked and near is None and not ahead
+                least = (BOMBER_GAIN if parked else BOMBER_GAIN_MORE if spent else
+                         BOMBER_GAIN_AIR) * (0.5 if home else 1.0)
                 harm, n = self._run_harm(u, kind, x, y, ang, about)
-                if harm < least or n < 2 and near is None and not home:
+                if harm < least or n < 2 and near is None and not home and not spent:
                     continue                # (n: not for a single cheap unit)
                 # far away or with a turn into the line it comes later
                 late = (1.0 + _dist(x, y, u.x, u.y) / (60 * TILE)) * (
@@ -7700,7 +7757,8 @@ class AIController:
                 gain = harm * (1.6 if home else 1.0)
                 if gain / late <= 1.02 * bests:     # (the first line of a group is its middle)
                     continue
-                risk = self._route_risk(u, x, y, ang, kind, guns, near is not None)
+                risk = self._route_risk(u, x, y, ang, kind, guns, near is not None) * \
+                    self._wing_share(u, x, y)
                 pays = gain - self._plane_price(u, risk, back)
                 if pays < least or pays / late <= 1.02 * bests or \
                         risk - back > limit * (BOMBER_RISK_HOME if home else 1.0):
@@ -7740,7 +7798,8 @@ class AIController:
         if d > max(BOMBER_REAIM * TILE, start + 2.0 * step):
             # (more danger on the way than its damage is worth, as far as is known by now)
             guns = self._route_guns(u)
-            if self._plane_price(u, self._route_risk(u, x, y, u.gs_run_dir, u.gs_run, guns),
+            if self._plane_price(u, self._route_risk(u, x, y, u.gs_run_dir, u.gs_run, guns) *
+                                 self._wing_share(u, x, y),
                                  self._back_risk(u, guns)) > max(harm, goal[2]):
                 w.cmd_rearm([u.id])
                 self.fb_backs += 1
@@ -7800,6 +7859,10 @@ class AIController:
                          if u.gs_run and u.id in self.fb_goals}
         if look:
             self.fb_look_t = now + BOMBER_LOOK
+        ready = [u for u in planes if aim and u.gs_state == gunship.PARKED and not u.gs_go
+                 and not u.gs_run and u.hp >= GUNSHIP_READY_HP * u.max_hp]
+        ready = ready[:int(w.players[self.pid].oil // planes[0].defn.gunship.refuel_cost)]
+        self.fb_wing = max(0, len(ready) - 1)
         for u in planes:
             self._rescue_plane(u)
             if u.gs_run and u.gs_run_phase == "attack":
@@ -7850,6 +7913,12 @@ class AIController:
             if self._fly_run(u, got, worth):
                 self.fb_wait_t = None
                 self.fb_stats["gun_runs" if kind == "guns" else "barrel_runs"] += 1
+                if parked and aim:      # section 133: the others that are ready come with it
+                    for i, v in enumerate([v for v in ready if v is not u], 1):
+                        more = self._wingman(v, got, i)
+                        if more is not None and self._fly_run(v, *more):
+                            self.fb_stats["gun_runs" if more[0][3] == "guns" else
+                                          "barrel_runs"] += 1
 
     def _gunship_threat(self) -> Optional[Tuple[float, float]]:
         """Centre of the ground attackers at the base (the one nearest to it)."""
